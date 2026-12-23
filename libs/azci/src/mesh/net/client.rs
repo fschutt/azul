@@ -625,18 +625,13 @@ async fn sync_rights(conn: &Connection, home: &Home, pong: &Value) -> Option<Str
 async fn sync_members(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
     let theirs = pong.get("epoch").and_then(Value::as_u64)?;
     let mine = devices::load(home).ok().flatten()?;
-    let (mut send, mut recv) = conn.open_bi().await.ok()?;
     if theirs > mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list"})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list"})).await.ok()?;
         let (list, kept) = devices::offer(home, answer.get("list")?).ok()?;
         return kept.then(|| format!("took the list of members at epoch {} (this machine had {})", list.epoch, mine.list.epoch));
     }
     if theirs < mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
         return (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the list of members at epoch {} (it had {theirs})", mine.list.epoch));
     }
     None

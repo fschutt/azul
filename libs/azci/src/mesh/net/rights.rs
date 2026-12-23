@@ -259,16 +259,21 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, String> {
         Some(signed) => (signed.record.rule_of(me), signed.record.epoch),
         None => (Rule::default(), 0),
     };
-    Ok(Some(Applied { rule, version, me: me.to_string(), keeper: list.founder().map(|device| device.id.clone()).unwrap_or_default() }))
+    let agent = list.find(me).is_some_and(|device| device.role == devices::ROLE_AGENT);
+    Ok(Some(Applied { rule, version, me: me.to_string(), agent, keeper: list.founder().map(|device| device.id.clone()).unwrap_or_default() }))
+}
+
+/// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
+fn home_in_network() -> Result<Option<Home>, String> {
+    if !Home::dir_in(&|name| std::env::var(name).ok()).is_ok_and(|dir| dir.join("members.json").exists()) {
+        return Ok(None);
+    }
+    Home::open_quietly().map(Some)
 }
 
 /// [`applied`] for this machine and this process.
 pub fn here() -> Result<Option<Applied>, String> {
-    // most machines are in no network: they are not asked for a key
-    if !Home::dir_in(&|name| std::env::var(name).ok()).is_ok_and(|dir| dir.join("members.json").exists()) {
-        return Ok(None);
-    }
-    let home = Home::open_quietly()?;
+    let Some(home) = home_in_network()? else { return Ok(None) };
     let me = keys::own_id(&home)?.unwrap_or_default();
     applied(&home, &me)
 }
@@ -276,7 +281,7 @@ pub fn here() -> Result<Option<Applied>, String> {
 /// The rule of the member called `name` as this machine knows it: what a sender asks before it sends. `None` in no network and for a name
 /// that is no member.
 pub fn of_member(name: &str) -> Result<Option<Applied>, String> {
-    let home = Home::open_quietly()?;
+    let Some(home) = home_in_network()? else { return Ok(None) };
     let Some(signed) = devices::load(&home)? else { return Ok(None) };
     match signed.list.devices.iter().find(|device| device.name == name || device.id == name) {
         Some(device) => applied(&home, &device.id),

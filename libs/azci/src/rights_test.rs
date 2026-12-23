@@ -1,7 +1,7 @@
 use super::*;
 
 fn applied(rule: Rule) -> Applied {
-    Applied { rule, version: 7, me: "me".to_string(), keeper: "keeper".to_string() }
+    Applied { rule, version: 7, me: "me".to_string(), keeper: "keeper".to_string(), agent: false }
 }
 
 fn names(list: &[&str]) -> Option<BTreeSet<String>> {
@@ -165,10 +165,10 @@ fn a_secret_under_another_spelling_is_another_secret() {
 
 #[test]
 fn a_secret_is_open_only_when_the_file_the_approval_and_the_settings_all_open_it() {
-    let text = r#"{"secrets": {"from": {"KEY": {"vault": "store", "path": "KEY"}}}}"#;
+    let text = r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "store", "path": "KEY"}}}}"#;
     let lines: BTreeSet<String> = crate::azci_json::read(text).unwrap().asks.iter().map(ToString::to_string).collect();
     for (file, approval, settings) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
-        let asked = crate::azci_json::read(if file { text } else { "{}" }).unwrap();
+        let asked = crate::azci_json::read(if file { text } else { r#"{"version": 1}"# }).unwrap();
         let approved = if approval { lines.clone() } else { BTreeSet::new() };
         let rules = crate::azci_json::Rules::of(Some(&asked), &approved);
         let applied = applied(Rule { secrets: if settings { names(&["KEY"]) } else { names(&[]) }, ..Rule::default() });
@@ -195,4 +195,27 @@ fn only_hardware_that_can_do_it_is_told_so() {
         }
         assert_eq!(compute_possible_in(&root).is_ok(), can, "{files:?}");
     }
+}
+
+#[test]
+fn a_run_asks_a_machine_only_for_what_it_said_it_takes() {
+    let part = |tests: bool, heavy: bool| serde_json::json!({"builds": true, "tests": tests, "heavy": heavy, "why": null, "refuses": null});
+    let builds = Takes::of(&part(false, false));
+    assert_eq!(builds.takes(&kinds_of("cargo build")), Ok(()));
+    assert!(builds.takes(&kinds_of("cargo test")).unwrap_err().contains("no tests"));
+    assert!(builds.takes(&kinds_of("cargo build --release")).unwrap_err().contains("heavy"));
+    assert_eq!(Takes::of(&part(true, true)).takes(&kinds_of("cargo test --release")), Ok(()));
+    // a machine whose settings cannot be read, and an answer without the part, take nothing
+    let broken = Takes::of(&serde_json::json!({"epoch": 0, "why": "the settings are gone"}));
+    assert_eq!(broken.takes(&Kinds::default()), Err("the settings are gone".to_string()));
+    assert!(Takes::of(&serde_json::Value::Null).takes(&Kinds::default()).is_err());
+    assert_eq!(Takes::default().takes(&kinds_of("cargo test")), Ok(()), "a machine that has not answered yet is asked");
+}
+
+#[test]
+fn an_agent_sends_runs_and_takes_none() {
+    let agent = Applied { agent: true, ..applied(Rule::default()) };
+    assert!(agent.takes_from(Origin::Member("a")).unwrap_err().contains("agent"));
+    assert!(agent.takes_from(Origin::Member("keeper")).is_err());
+    assert_eq!(agent.takes_from(Origin::Here), Ok(()));
 }

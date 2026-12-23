@@ -9,7 +9,12 @@
 //! The kinds of work are judged by the commands of a job (`step_class.rs`). What cannot be judged counts as a build and as a test, so a machine
 //! that takes only one of them does not take it.
 
-use std::collections::BTreeSet;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use crate::{
     ci_ask,
@@ -105,6 +110,8 @@ pub struct Applied {
     pub me: String,
     /// The machine that holds the owner key: it signs the settings, so nothing is gained by refusing it.
     pub keeper: String,
+    /// The machine is an agent of the network.
+    pub agent: bool,
 }
 
 impl Applied {
@@ -117,6 +124,9 @@ impl Applied {
 
     /// Whether this one may send a job here at all. Asked before anything of the job is fetched.
     pub fn takes_from(&self, origin: Origin<'_>) -> Result<(), String> {
+        if self.agent && matches!(origin, Origin::Member(id) if id != self.me) {
+            return Err("this machine is an agent of the network: it sends runs and takes none".to_string());
+        }
         let Some(senders) = &self.rule.senders else { return Ok(()) };
         match origin {
             Origin::Here => Ok(()),
@@ -183,6 +193,18 @@ pub fn here() -> Result<Option<Applied>, String> {
     Ok(None)
 }
 
+/// The rule of the machine that the secrets call `runner`: this one ([`crate::secrets::HERE`]) or a member. A machine that is no member has no
+/// settings.
+pub fn of_machine(runner: &str) -> Result<Option<Applied>, String> {
+    if runner == crate::secrets::HERE {
+        return here();
+    }
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::rights::of_member(runner);
+    #[cfg(not(feature = "mesh"))]
+    Ok(None)
+}
+
 /// [`Applied::takes_from`] for this machine.
 pub fn takes_from(origin: Origin<'_>) -> Result<(), String> {
     here()?.map_or(Ok(()), |applied| applied.takes_from(origin))
@@ -198,13 +220,77 @@ pub fn admit(asked: Asked<'_>, command: &str) -> Result<(), String> {
 
 impl Applied {
     /// Holds the job `name` of the workflow `file` against the rule. `root` is the checkout with the scripts that the job starts.
-    pub fn takes_job(&self, origin: Origin<'_>, file: &std::path::Path, name: &str, root: &std::path::Path) -> Result<(), String> {
-        // nothing is known about the run: a step that may be left out counts
-        let options = crate::workflow::Options { root: Some(root.to_path_buf()), ..Default::default() };
-        let mut workflow = crate::workflow::read_file(file, &options)?;
-        workflow.include_called(&options);
-        let keys: BTreeSet<String> = crate::export::chosen(&workflow, &[name.to_string()])?.iter().map(|job| job.key.clone()).collect();
-        keys.iter().try_for_each(|key| self.takes(&kinds_of_job(&workflow, key, root)?, origin, Size::here()))
+    pub fn takes_job(&self, origin: Origin<'_>, file: &Path, name: &str, root: &Path) -> Result<(), String> {
+        self.takes(&kinds_in_file(file, name, root)?, origin, Size::here())
+    }
+}
+
+/// What a machine said it takes, for the run that chooses one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Takes {
+    /// Why it takes no job of this sender; empty when it does.
+    pub refuses: String,
+    pub builds: bool,
+    pub tests: bool,
+    pub heavy: bool,
+}
+
+impl Default for Takes {
+    /// A machine that has not answered yet.
+    fn default() -> Takes {
+        Takes { refuses: String::new(), builds: true, tests: true, heavy: true }
+    }
+}
+
+impl Takes {
+    /// The part of a pong about the settings ([`crate::mesh::net::rights::pong_part`]).
+    pub fn of(part: &serde_json::Value) -> Takes {
+        let on = |key: &str| part[key].as_bool().unwrap_or(false);
+        let why = ["refuses", "why"].iter().find_map(|key| part[*key].as_str());
+        let refuses = why.map(|why| crate::textfmt::one_line(why, 300)).or_else(|| (!part.is_object()).then(|| "it does not say what it takes".to_string()));
+        Takes { refuses: refuses.unwrap_or_default(), builds: on("builds"), tests: on("tests"), heavy: on("heavy") }
+    }
+
+    pub fn takes(&self, kinds: &Kinds) -> Result<(), String> {
+        let no = |what: &str| Err(format!("its settings allow no {what} ({})", kinds.why));
+        match kinds {
+            _ if !self.refuses.is_empty() => Err(self.refuses.clone()),
+            _ if !self.builds && !self.tests => Err("its settings allow neither builds nor tests".to_string()),
+            Kinds { compute: true, .. } => Err(format!("it starts no confidential job ({})", kinds.why)),
+            Kinds { builds: true, .. } if !self.builds => no("builds"),
+            Kinds { tests: true, .. } if !self.tests => no("tests"),
+            Kinds { heavy: true, .. } if !self.heavy => no("heavy runs"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How long the rule of this machine is taken as it was read, while a run asks for it again and again.
+const READ_AGAIN: Duration = Duration::from_secs(3);
+
+/// The jobs of a run, each judged once, and the rule of this machine as a run asks for it.
+#[derive(Default)]
+pub struct Judge {
+    known: RefCell<BTreeMap<(PathBuf, String), Result<Kinds, String>>>,
+    rule: RefCell<Option<(Instant, Result<Option<Applied>, String>)>>,
+}
+
+impl Judge {
+    /// The kinds of the job `name` of the workflow `file` in the checkout `root`.
+    pub fn kinds(&self, file: &Path, name: &str, root: &Path) -> Result<Kinds, String> {
+        let key = (file.to_path_buf(), name.to_string());
+        self.known.borrow_mut().entry(key).or_insert_with(|| kinds_in_file(&root.join(file), name, root)).clone()
+    }
+
+    /// Whether this machine runs the job for itself.
+    pub fn here(&self, file: &Path, name: &str, root: &Path) -> Result<(), String> {
+        let mut rule = self.rule.borrow_mut();
+        let fresh = rule.take().filter(|(read, _)| read.elapsed() < READ_AGAIN).unwrap_or_else(|| (Instant::now(), here()));
+        match &rule.insert(fresh).1 {
+            Ok(None) => Ok(()),
+            Ok(Some(applied)) => applied.takes(&self.kinds(file, name, root)?, Origin::Here, Size::here()),
+            Err(why) => Err(why.clone()),
+        }
     }
 }
 
@@ -308,8 +394,26 @@ pub fn kinds_of(command: &str) -> Kinds {
     kinds
 }
 
+/// The kinds of the job `name` of the workflow `file` with every job that it calls. `root` is the checkout with the scripts that it starts.
+pub fn kinds_in_file(file: &Path, name: &str, root: &Path) -> Result<Kinds, String> {
+    // nothing is known about the run: a step that may be left out counts
+    let options = crate::workflow::Options { root: Some(root.to_path_buf()), ..Default::default() };
+    let mut workflow = crate::workflow::read_file(file, &options)?;
+    workflow.include_called(&options);
+    let keys: BTreeSet<String> = crate::export::chosen(&workflow, &[name.to_string()])?.iter().map(|job| job.key.clone()).collect();
+    let mut all = Kinds::default();
+    for key in &keys {
+        let one = kinds_of_job(&workflow, key, root)?;
+        (all.builds, all.tests, all.heavy, all.compute) = (all.builds || one.builds, all.tests || one.tests, all.heavy || one.heavy, all.compute || one.compute);
+        if !one.why.is_empty() {
+            all.say(&one.why);
+        }
+    }
+    Ok(all)
+}
+
 /// The kinds of the job `key` of a workflow. Every cell of its matrix and every step that is not left out counts.
-pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &std::path::Path) -> Result<Kinds, String> {
+pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds, String> {
     let report = crate::check::check(workflow, &crate::catalogue::Catalogue::default(), Some(root));
     let class = report.classes.iter().find(|class| class.job == key).ok_or_else(|| format!("the workflow has no job {key} that runs"))?;
     let mut kinds = kinds_of_class(class);
@@ -356,11 +460,11 @@ fn labels(runs_on: &str, kinds: &mut Kinds) {
 
 /// Whether this machine has the hardware for confidential compute: a processor that starts sealed guests, or a guest that is one.
 pub fn compute_possible() -> Result<(), String> {
-    compute_possible_in(std::path::Path::new("/"))
+    compute_possible_in(Path::new("/"))
 }
 
 /// [`compute_possible`] with the system below `root`.
-pub fn compute_possible_in(root: &std::path::Path) -> Result<(), String> {
+pub fn compute_possible_in(root: &Path) -> Result<(), String> {
     let on = |file: &str| std::fs::read_to_string(root.join(file)).is_ok_and(|text| matches!(text.trim(), "Y" | "y" | "1"));
     let host = root.join("dev/kvm").exists() && (on("sys/module/kvm_amd/parameters/sev_snp") || on("sys/module/kvm_intel/parameters/tdx"));
     let guest = ["dev/sev-guest", "dev/tdx_guest"].iter().any(|file| root.join(file).exists());
