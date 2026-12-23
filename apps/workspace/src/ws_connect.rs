@@ -501,6 +501,24 @@ pub(crate) enum Answer {
 }
 
 impl Answer {
+    /// Whether the token of a zone in the keychain may be another one after this. A refusal counts: nobody knows how far it came.
+    pub(crate) fn touched_keychain(&self) -> bool {
+        match self {
+            Answer::Token(Ok((_, Kept::Saved | Kept::Refused(_)))) => true,
+            Answer::Token(Ok((_, Kept::AsBefore)) | Err(_))
+            | Answer::Found { .. }
+            | Answer::Servers(_)
+            | Answer::Looked { .. }
+            | Answer::Records(_)
+            | Answer::DcLink(_)
+            | Answer::Resolves(_)
+            | Answer::Registered(_)
+            | Answer::Certificate(_)
+            | Answer::KeySaved(_)
+            | Answer::KeyImported(_) => false,
+        }
+    }
+
     /// What a person has to know who closed the sheet, or signed out: a key or a change that did not come to its place.
     pub(crate) fn not_done(self) -> Option<Words> {
         match self {
