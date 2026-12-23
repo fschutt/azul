@@ -22,7 +22,7 @@ static PROGRAMS: [(&str, &str); 31] = [
     ("node", "reads the version of the Node on the path of a Linux node"),
     ("notify-send", "shows a desktop notice on Linux"),
     ("osascript", "shows a desktop notice on macOS"),
-    ("podman", "makes the closed box of a native job and starts its steps in it"),
+    ("systemd-run", "puts the box of a native job into a cgroup with its limits"),
     ("powershell", "reads and sets the firewall rules of a Windows node"),
     ("ps", "reads the memory, the times and the children of a process"),
     ("schtasks", "creates, asks for and ends the logon task of azci on Windows"),
