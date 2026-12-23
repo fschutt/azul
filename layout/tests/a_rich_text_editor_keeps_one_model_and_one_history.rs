@@ -36,7 +36,7 @@ use azul_layout::{
     },
     widgets::{
         rich_text::doc::{
-            RichBlock, RichBlockKind, RichFormat, RichRun, RichTextDoc,
+            RichBlock, RichBlockKind, RichFormat, RichImage, RichRun, RichTextDoc,
         },
         rich_text_editor::{
             RichTextCommand, RichTextEditor, RichTextEditorOnChangeCallbackType,
@@ -87,8 +87,13 @@ fn mail_doc() -> RichTextDoc {
 /// The editor for `doc` laid out in a window, its host focused; the log
 /// its `on_change` writes into.
 fn editor(doc: RichTextDoc) -> (LayoutWindow, Log) {
+    editor_of(RichTextEditorState::create(doc))
+}
+
+/// The same for the state an editor handed to its app: what the app builds after a change.
+fn editor_of(state: RichTextEditorState) -> (LayoutWindow, Log) {
     let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let widget = RichTextEditor::create(RichTextEditorState::create(doc))
+    let widget = RichTextEditor::create(state)
         .with_on_change(
             RefAny::new(log.clone()),
             record as RichTextEditorOnChangeCallbackType,
@@ -641,4 +646,54 @@ fn the_pages_of_one_editor_share_one_document() {
 
     let texts: Vec<String> = last(&log).doc.blocks().iter().map(RichBlock::flat).collect();
     assert_eq!(texts, vec!["oneA", "two", "three", "fourB"]);
+}
+
+/// Text that is cut across a picture and pasted elsewhere brings the picture along: it used to be gone.
+#[test]
+fn a_picture_in_the_text_that_is_cut_comes_back_with_the_paste() {
+    let picture = RichBlockKind::Image(RichImage {
+        src: AzString::from("media/harbour.png"),
+        alt: AzString::from("Harbour"),
+    });
+    let (mut lw, log) = editor(RichTextDoc::from_blocks(vec![
+        RichBlock::paragraph("one"),
+        RichBlock::new(picture.clone(), Vec::new()),
+        RichBlock::paragraph("two"),
+        RichBlock::paragraph("end"),
+    ]));
+    let place = |lw: &LayoutWindow, text: &str, byte: u32| {
+        let node = text_node(lw, text);
+        let block = lw.text_block_of(dnid(node)).expect("a text block");
+        (block, lw.caret_at_node_byte(block, NodeId::new(node), byte).expect("it is laid out"))
+    };
+    let ((from, start), (to, stop)) = (place(&lw, "one", 1), place(&lw, "two", 2));
+    let one = text_node(&lw, "one");
+    select(&mut lw, one, 1, one, 1);
+    assert!(lw.set_cross_block_selection(from, start, to, stop), "premise: the selection spans the picture");
+
+    let (_, changes) = fire(&lw, EventFilter::Focus(FocusEventFilter::Cut));
+
+    assert!(prevented(&changes), "the editor copies by itself: {changes:?}");
+    assert!(changes.iter().any(|change| matches!(change, CallbackChange::DeleteBackward { .. })));
+    let copied = changes.iter().find_map(|change| match change {
+        CallbackChange::SetCopyContent { content, .. } => Some(content.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("something is on the clipboard");
+    let host_node = dnid(host(&lw));
+    assert!(lw.delete_selection(host_node, false).is_some(), "premise: the selection is deleted");
+    let _ = fire(&lw, EventFilter::Focus(FocusEventFilter::DocumentEdit));
+    let cut = last(&log);
+    let texts: Vec<String> = cut.doc.blocks().iter().map(RichBlock::flat).collect();
+    assert_eq!(texts, ["oo", "end"]);
+
+    let (mut lw, log) = editor_of(cut);
+    let end = text_node(&lw, "end");
+    select(&mut lw, end, 3, end, 3);
+    assert_eq!(lw.paste_clipboard_content(&copied), azul_layout::window::PasteOutcome::Structural);
+    let _ = fire(&lw, EventFilter::Focus(FocusEventFilter::DocumentEdit));
+
+    let blocks: Vec<_> = last(&log).doc.blocks().iter().map(|block| (block.kind.clone(), block.flat())).collect();
+    let line = |text: &str| (RichBlockKind::Paragraph, text.to_string());
+    assert_eq!(blocks, [line("oo"), line("endne"), (picture, String::new()), line("tw")]);
 }
