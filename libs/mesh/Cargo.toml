@@ -1,0 +1,24 @@
+[package]
+name = "azlin-mesh"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The network between the servers of one owner, for azproxy, azci and the storage server: the signed list of the servers, and
+    the link between two of them (TLS 1.3 with hybrid key exchange, then a signature of each side that holds for this
+    connection alone). It knows servers, not what they talk about.
+"""
+publish = false
+
+[lib]
+name = "azlin_mesh"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+azlin-tls = { path = "../tls" }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
