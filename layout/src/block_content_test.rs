@@ -64,3 +64,89 @@ fn a_caret_on_an_empty_text_or_a_run_that_is_no_text_is_left_as_it_is() {
     };
     assert_eq!(hello.canonical_caret(&other_run), other_run);
 }
+
+/// A document with everything that reads otherwise than it is written: collapsed and kept spaces, kept breaks, letters
+/// in another case, a `<br>`, a marker, a box in the line, a piece that is not edited.
+fn document() -> crate::window::LayoutWindow {
+    use azul_core::dom::{AttributeType, Dom, IdOrClass, IdOrClassVec, NodeType};
+    let text = |words: &str| Dom::create_text_do_not_use_without_block_level_wrapper(words);
+    let with = |mut dom: Dom, class: &str, children: Vec<Dom>| {
+        dom = dom.with_ids_and_classes(IdOrClassVec::from(vec![IdOrClass::Class(class.to_string().into())]));
+        for child in children {
+            dom.add_child(child);
+        }
+        dom
+    };
+    let div = Dom::create_div;
+    let item = with(Dom::create_node(NodeType::Li), "item", vec![text("an item")]);
+    let island = with(div(), "island", vec![text("not edited")])
+        .with_attribute(AttributeType::ContentEditable(false));
+    let host = with(
+        div(),
+        "host",
+        vec![
+            with(div(), "collapsed", vec![text("a   b")]),
+            with(div(), "kept", vec![text("a   b\nDear\n")]),
+            with(div(), "large kept", vec![text("stra\u{df}e  one")]),
+            with(div(), "large", vec![text("two")]),
+            with(div(), "broken", vec![text("x"), Dom::create_node(NodeType::Br), text("y")]),
+            with(Dom::create_node(NodeType::Ul), "list", vec![item]),
+            with(div(), "mixed", vec![text("a "), with(div(), "box", vec![text("inner")]), text(" b")]),
+            island,
+        ],
+    )
+    .with_contenteditable(true);
+    let mut dom = Dom::create_body().with_child(host);
+    let (css, _) = azul_css::parser2::new_from_str(
+        ".kept { white-space: pre-wrap; } .large { text-transform: uppercase; } .box { display: inline-block; }",
+    );
+    let mut window = crate::window::LayoutWindow::new(rust_fontconfig::FcFontCache::build()).expect("a window");
+    let mut state = crate::window_state::FullWindowState::default();
+    state.size.dimensions = azul_core::geom::LogicalSize::new(800.0, 600.0);
+    window.current_window_state = state.clone();
+    window
+        .layout_and_generate_display_list(
+            azul_core::styled_dom::StyledDom::create(&mut dom, css),
+            &state,
+            &azul_core::resources::RendererResources::default(),
+            &crate::callbacks::ExternalSystemCallbacks::rust_internal(),
+            &mut Some(Vec::new()),
+        )
+        .expect("a layout pass");
+    window
+}
+
+/// A long document is read for every letter that is typed (the old text of the edit, the value a screen reader reads):
+/// it is read without its styles, and as the same text.
+#[test]
+fn a_text_is_read_without_its_styles_as_the_same_text() {
+    use azul_core::dom::{DomId, NodeId};
+
+    use super::RunStyles;
+    let window = document();
+    let nodes = window.layout_results[&DomId::ROOT_ID].styled_dom.node_data.len();
+    let mut read = 0;
+    for node in (0..nodes).map(NodeId::new) {
+        let edited = window.get_text_before_textinput(DomId::ROOT_ID, node);
+        let written = crate::overlay::flatten_inline_content(&edited);
+        assert_eq!(window.text_of(DomId::ROOT_ID, node), written, "node {node:?}");
+        read += usize::from(!written.is_empty());
+    }
+    assert!(read > 10, "premise: the document has text");
+
+    let one = alloc::sync::Arc::default();
+    let blocks = window.text_block_roots(DomId::ROOT_ID, crate::text_block::BlockFilter::ALL);
+    assert!(blocks.len() >= 8, "premise: a block for each paragraph");
+    let mut plain_runs = 0;
+    for (block, _) in blocks {
+        let (own, plain) = (window.block_content(block), window.block_content_in(block, RunStyles::One(&one)));
+        assert_eq!(plain.flat_text(), own.flat_text());
+        assert_eq!((plain.items().len(), plain.generated()), (own.items().len(), own.generated()));
+        plain_runs += plain
+            .items()
+            .iter()
+            .filter(|item| matches!(item, InlineContent::Text(run) if alloc::sync::Arc::ptr_eq(&run.style, &one)))
+            .count();
+    }
+    assert!(plain_runs >= 8, "the runs carry the one style, only the kept text in other letters its own: {plain_runs}");
+}
