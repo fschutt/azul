@@ -681,6 +681,9 @@ fn a_good_key_for_some_does_not_hide_a_broken_one_for_all() {
     ada.room.send(&ada.me, "lost", service.now);
     settle(&mut ada, &mut service);
     settle(&mut ben, &mut service);
+    // Ben waits a moment for somebody else's key before he makes one
+    service.now += 5000;
+    settle(&mut ben, &mut service);
     settle(&mut ada, &mut service);
     ada.room.send(&ada.me, "found", service.now);
     settle(&mut ada, &mut service);

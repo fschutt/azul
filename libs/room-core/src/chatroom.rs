@@ -768,6 +768,8 @@ pub struct ChatRoom {
     members_rev: Option<u64>,
     /// The highest number of a list of members read here: a lower one was overtaken on its way.
     newest_rev: u64,
+    /// The number of the list of members this device went by last, kept also while the list is read anew.
+    taken_rev: u64,
     members_read_at: Option<u64>,
     keys: BTreeMap<String, HeldKey>,
     waiting_keys: Vec<WireKey>,
@@ -909,6 +911,7 @@ impl ChatRoom {
             departed: BTreeMap::new(),
             members_rev: None,
             newest_rev: 0,
+            taken_rev: 0,
             members_read_at: None,
             keys: BTreeMap::new(),
             waiting_keys: Vec::new(),
@@ -2545,9 +2548,10 @@ impl ChatRoom {
             Some(_) if too_old => ListRead::Overtaken,
             Some(records) => {
                 self.take_members(me, records, answer.left.unwrap_or_default(), changes);
-                set_back = self.members_rev.is_some_and(|rev| answer.members_rev < rev);
+                set_back = answer.members_rev < self.taken_rev;
                 self.members_rev = Some(answer.members_rev);
                 self.newest_rev = answer.members_rev;
+                self.taken_rev = answer.members_rev;
                 self.list_changed = false;
                 self.members_read_at = Some(now_ms);
                 ListRead::Taken
