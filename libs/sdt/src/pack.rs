@@ -6,7 +6,7 @@
 //! random source on its own: the caller passes the time, the ledger of this computer (site ids and version numbers) and the random source.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{BufWriter, ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -120,12 +120,13 @@ pub struct Request<'a> {
 /// Makes the files that a package holds for the browser of a visitor besides the ones of the folder: the PHP runtime and the archive of the
 /// site's code. It is asked for a site whose PHP runs in the browser ([`crate::sitemeta_web::Web::php_in_browser`]).
 pub trait ForBrowser: std::fmt::Debug {
-    /// The files to add, below `/_azl/`.
+    /// The files to add, below `/_azl/`. `sizes` has the files that go into the package with other bytes than the ones of the folder, and how
+    /// many: PHP in the browser reads those.
     ///
     /// # Errors
     ///
     /// Whatever must not go into a package, with the file and the way out.
-    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], limits: &Limits) -> Result<Added>;
+    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], sizes: &BTreeMap<String, u64>, limits: &Limits) -> Result<Added>;
 }
 
 /// What [`ForBrowser::add`] made.
@@ -545,7 +546,7 @@ fn sent_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Change
 }
 
 /// What the packager changes or adds: the pages with the browser check and the script of the check.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Changed {
     pages: Vec<(String, Vec<u8>)>,
     /// The path in the site and the bytes.
@@ -824,10 +825,26 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     }
     let site_id = ledger.site_id(meta)?;
     let mut changed = browser_check_of(meta, &found.files)?;
+    let mut smaller = match optimizer {
+        Some(optimizer) => optimizer.optimize(meta, &found.files)?,
+        None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
+    };
+    for (path, bytes) in std::mem::take(&mut smaller.changed) {
+        // A page that has the browser check in it already is not changed again.
+        if let Err(at) = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&path)) {
+            changed.pages.insert(at, (path, bytes));
+        }
+    }
     let mut added = Added::default();
     if meta.web.php_in_browser() {
         match request.browser {
-            Some(browser) => added = browser.add(meta, &found.files, limits)?,
+            Some(browser) => {
+                // With files for the browser every page gets the start tag, see below.
+                let mut tagged = changed.clone();
+                start_tag_into(&found.files, &mut tagged)?;
+                let sizes = tagged.pages.iter().map(|(path, bytes)| (path.clone(), bytes.len() as u64)).collect();
+                added = browser.add(meta, &found.files, &sizes, limits)?;
+            }
             None => warnings.push("the PHP of this site runs on the server: this program has no PHP runtime for the browser".to_string()),
         }
         warnings.append(&mut added.warnings);
@@ -836,17 +853,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         check_own_worker(&ctx, &found.files, &allow)?;
         start_tag_into(&found.files, &mut changed)?;
     }
-    let mut smaller = match optimizer {
-        Some(optimizer) => optimizer.optimize(meta, &found.files)?,
-        None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
-    };
     warnings.append(&mut smaller.warnings);
-    for (path, bytes) in std::mem::take(&mut smaller.changed) {
-        // A page that has the browser check in it already is not changed again.
-        if let Err(at) = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&path)) {
-            changed.pages.insert(at, (path, bytes));
-        }
-    }
     let mut built = built_text(&site.signed, meta, &changed, &mut warnings);
     if let Some(prepend) = &added.prepend {
         match with_prepend(&built, prepend) {
