@@ -166,3 +166,29 @@ fn column_backgrounds_cover_their_columns() {
     );
     assert_eq!(pixels_differing(&test, &reference), 0, "no red table shows");
 }
+
+/// The border of a collapsed cell is the one of its state: under the pointer the cell showed the border it has at rest.
+#[test]
+fn a_cell_under_the_pointer_has_the_border_of_its_state() {
+    use azul_core::{dom::DomId, resources::RendererResources, styled_dom::HoverChange};
+    use azul_layout::callbacks::ExternalSystemCallbacks;
+    let mut lw = laid_out(&page(
+        "table { border-collapse: collapse } td { border: 4px solid rgb(1, 2, 3); width: 40px; height: 20px } \
+         #c:hover { border-color: rgb(201, 202, 203) }",
+        "<table><tr><td id=\"c\"></td></tr></table>",
+    ));
+    let cell = crate::table_markup::node(&lw, "c").node.into_crate_internal().expect("the cell");
+    let painted = |lw: &azul_layout::window::LayoutWindow, colour: &str| {
+        lw.layout_results[&DomId::ROOT_ID].display_list.items.iter().any(|item| format!("{item:?}").contains(colour))
+    };
+    let (at_rest, lit) = ("r: 1, g: 2, b: 3", "r: 201, g: 202, b: 203");
+    assert!(painted(&lw, at_rest) && !painted(&lw, lit), "premise: the cell at rest");
+    let mut styled = lw.layout_results.remove(&DomId::ROOT_ID).expect("laid out").styled_dom;
+    let hover = HoverChange { left_nodes: Vec::new(), entered_nodes: vec![cell] };
+    let _ = styled.restyle_on_state_change(None, Some(hover), None);
+    lw.layout_cache.reset_incremental();
+    let state = lw.current_window_state.clone();
+    let (images, system) = (RendererResources::default(), ExternalSystemCallbacks::rust_internal());
+    lw.layout_and_generate_display_list(styled, &state, &images, &system, &mut None).expect("a layout pass");
+    assert!(painted(&lw, lit), "the border of :hover");
+}
