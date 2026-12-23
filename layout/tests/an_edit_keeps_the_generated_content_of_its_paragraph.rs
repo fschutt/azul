@@ -89,7 +89,7 @@ fn type_at(lw: &mut LayoutWindow, at: TextCursor, letter: &str) {
         dom: DomId::ROOT_ID,
         node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(PARAGRAPH))),
     }));
-    lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(PARAGRAPH), 0);
+    lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(PARAGRAPH));
     let _ = lw.record_text_input(letter);
     let _ = lw.apply_text_changeset();
 }

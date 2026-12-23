@@ -114,7 +114,7 @@ impl Harness {
             .focus_manager
             .set_focused_node(Some(dnid(CONTAINER)));
         self.lw
-            .start_editing_at(end, DomId::ROOT_ID, NodeId::new(LABEL_P), 0);
+            .start_editing_at(end, DomId::ROOT_ID, NodeId::new(LABEL_P));
         self.lw.text_edit_manager.blink.set_visibility(true);
         self.lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
     }

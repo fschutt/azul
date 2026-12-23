@@ -1,0 +1,48 @@
+fix(wasix): the files of commands in /bin have the mode 0755
+
+
+
+Fork branch ci-wip/azci-engine-19 at 8690dc443c80.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after absolute-timeouts.patch.
+
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 3435a9e..ba497ef 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -71,6 +71,10 @@ fn add_command_env_defaults(environment: &mut Vec<Vec<u8>>, defaults: Vec<String
+     }
+ }
+ 
++/// The mode of the files that stand for commands: a program looks for the
++/// execute bits before it starts one.
++const COMMAND_MODE: u32 = 0o755;
++
+ async fn write_readonly_buffer_to_fs(
+     fs: &WasiFsRoot,
+     path: &Path,
+@@ -81,9 +85,10 @@ async fn write_readonly_buffer_to_fs(
+     }
+ 
+     if let Some(root_fs) = fs.writable_root() {
+-        return root_fs
++        root_fs
+             .new_open_options_ext()
+-            .insert_ro_file(path, contents.clone());
++            .insert_ro_file(path, contents.clone())?;
++        return root_fs.set_mode(path, COMMAND_MODE);
+     }
+ 
+     let mut file = fs
+@@ -94,7 +99,11 @@ async fn write_readonly_buffer_to_fs(
+         .open(path)?;
+     file.copy_from_owned_buffer(contents)
+         .await
+-        .map_err(virtual_fs::FsError::from)
++        .map_err(virtual_fs::FsError::from)?;
++    match fs.set_mode(path, COMMAND_MODE) {
++        Err(FsError::Unsupported) => Ok(()),
++        other => other,
++    }
+ }
+ 
+ /// Data required to construct a [`WasiEnv`].

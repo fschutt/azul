@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-start-in-pwd: a program starts in the directory of PWD
+
+---
+ library/std/src/sys/pal/wasi/mod.rs | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/library/std/src/sys/pal/wasi/mod.rs b/library/std/src/sys/pal/wasi/mod.rs
+index 056f632a..67c59e98 100644
+--- a/library/std/src/sys/pal/wasi/mod.rs
++++ b/library/std/src/sys/pal/wasi/mod.rs
+@@ -18,7 +18,23 @@ mod cabi_realloc;
+ #[deny(unsafe_op_in_unsafe_fn)]
+ #[expect(dead_code)]
+ mod common;
+-pub use common::{cleanup, init, unsupported};
++#[cfg(not(target_env = "p1"))]
++pub use common::init;
++pub use common::{cleanup, unsupported};
++
++/// wasi-libc starts every program in `/`; the host names the working directory
++/// in `PWD`. A `PWD` that is not there leaves the program where it is.
++// SAFETY: must be called only once during runtime initialization.
++#[cfg(target_env = "p1")]
++pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
++    // SAFETY: no other thread exists yet, and getenv gives null or a C string.
++    unsafe {
++        let pwd = libc::getenv(c"PWD".as_ptr());
++        if !pwd.is_null() && *pwd as u8 == b'/' {
++            libc::chdir(pwd);
++        }
++    }
++}
+ 
+ pub fn abort_internal() -> ! {
+     unsafe { libc::abort() }

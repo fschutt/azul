@@ -1,0 +1,116 @@
+fix(wasix): two programs may make the same file at the same moment
+
+A file that appeared between the look at its path and its creation ended an
+open with EPERM. Two go commands that share a cache failed with it, and
+'package os is not in std' was all they said. It is opened now, as on Linux,
+and with O_EXCL the answer is EEXIST.
+
+Fork branch ci-wip/azci-engine-19 at c307f599be3a.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after host-interfaces.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
+index 731dcf1..e58a228 100644
+--- a/lib/wasix/src/syscalls/wasix/path_open2.rs
++++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
+@@ -810,12 +810,28 @@ fn path_open_internal_with_symlink_depth(
+                 shared_config,
+             ) {
+                 Ok(handle) => Some(handle),
+-                Err(err) => {
+-                    if err == Errno::Exist {
+-                        return Ok(Err(Errno::Perm));
+-                    }
+-                    return Ok(Err(err));
++                // Another thread or process made the file since it was looked up. For
++                // O_EXCL that is an error; else it is opened as any file that is there.
++                Err(Errno::Exist)
++                    if !o_flags.contains(Oflags::EXCL) && symlink_depth < MAX_SYMLINKS =>
++                {
++                    drop(fd_map);
++                    return path_open_internal_with_symlink_depth(
++                        env,
++                        dirfd,
++                        dirflags,
++                        path,
++                        o_flags,
++                        fs_rights_base,
++                        fs_rights_inheriting,
++                        fs_flags,
++                        fd_flags,
++                        with_fd,
++                        create_mode,
++                        symlink_depth + 1,
++                    );
+                 }
++                Err(err) => return Ok(Err(err)),
+             };
+ 
+             state.record_creator(&new_file_host_path);
+diff --git a/lib/wasix/tests/wasm_tests/fs/create-at-once/main.c b/lib/wasix/tests/wasm_tests/fs/create-at-once/main.c
+new file mode 100644
+index 0000000..9bc42f0
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fs/create-at-once/main.c
+@@ -0,0 +1,62 @@
++//#MappedDirectory: $temp:/host
++//#ExpectedStdout: ok
++
++// Threads make the same file at the same moment. Without O_EXCL each of them
++// opens it, whoever was first; with O_EXCL one does and the others get EEXIST.
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define THREADS 6
++#define FILES 200
++
++static const char *folder;
++static int exclusive;
++static pthread_barrier_t start;
++static atomic_int made[FILES], bad;
++
++static void *run(void *unused) {
++  (void)unused;
++  for (int i = 0; i < FILES; i++) {
++    char path[64];
++    snprintf(path, sizeof path, "%s/%s%d", folder, exclusive ? "x" : "f", i);
++    pthread_barrier_wait(&start);
++    int fd = open(path, O_RDWR | O_CREAT | (exclusive ? O_EXCL : 0), 0644);
++    if (fd >= 0) {
++      made[i]++;
++      close(fd);
++    } else if (!exclusive || errno != EEXIST) {
++      printf("open %s: %s\n", path, strerror(errno));
++      bad++;
++    }
++  }
++  return NULL;
++}
++
++int main(void) {
++  const char *folders[] = {"/tmp", "/host"};
++  pthread_barrier_init(&start, NULL, THREADS);
++  for (int f = 0; f < 2; f++) {
++    folder = folders[f];
++    mkdir(folder, 0755);
++    for (exclusive = 0; exclusive < 2; exclusive++) {
++      pthread_t threads[THREADS];
++      memset(made, 0, sizeof made);
++      for (int t = 0; t < THREADS; t++) pthread_create(&threads[t], NULL, run, NULL);
++      for (int t = 0; t < THREADS; t++) pthread_join(threads[t], NULL);
++      for (int i = 0; i < FILES; i++)
++        if (made[i] != (exclusive ? 1 : THREADS)) {
++          printf("%s: file %d was opened %d times\n", folder, i, made[i]);
++          bad++;
++        }
++    }
++  }
++  if (bad) return 1;
++  printf("ok");
++  return 0;
++}

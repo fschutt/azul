@@ -1,0 +1,2026 @@
+feat(wasix): fd_statfs, path_statfs and a /proc/mounts view
+
+Guests could not learn the size or type of a file system: statvfs failed
+with ENOTSUP, and no mount table existed, so getmntent found nothing
+(.NET's DriveInfo, df, disk checks before writes).
+
+- virtual-fs: FsStats (Linux statfs fields and values) and
+  FileSystem::statfs, Unsupported by default. host_fs reports the host's
+  own numbers (statfs on Linux with f_type, statvfs+f_fstypename on macOS
+  and the BSDs, GetDiskFreeSpaceExW/GetVolumeInformationW on Windows).
+  mem_fs/tmp_fs report tmpfs: the bytes their files hold against the
+  limiter's capacity, else half the host's memory (Linux's tmpfs default).
+  Package volumes are read-only and full. Mount, overlay, arc, passthru
+  and trace file systems delegate.
+- wasix: fd_statfs(fd, *Fsstat) and path_statfs(fd, flags, path, *Fsstat)
+  in wasix_32v1/64v1. Fsstat is 11 u64s (88 bytes). Pipes, sockets and
+  event fds report pipefs, sockfs and anon_inodefs, as on Linux.
+- wasix: when the guest's root has no /proc, the engine serves
+  /proc/mounts and /proc/self/mounts, rendered on each open from the live
+  mount table in Linux's format; /proc is read-only and listed in /.
+
+Tests: FsStats arithmetic and type names, host statfs, the Fsstat layout,
+the mount table text, and the wasm tests path/statfs and
+path/proc-mounts.
+
+Fork branch ci-wip/azci-engine-19 at c9cd45314a8f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after signals-as-on-linux.patch.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 29298cc..119da24 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7095,6 +7095,7 @@ dependencies = [
+  "wasmer-package",
+  "web-time",
+  "webc",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/lib/virtual-fs/Cargo.toml b/lib/virtual-fs/Cargo.toml
+index 3aae863..444d202 100644
+--- a/lib/virtual-fs/Cargo.toml
++++ b/lib/virtual-fs/Cargo.toml
+@@ -40,6 +40,12 @@ serde = { workspace = true, default-features = false, features = [
+ getrandom.workspace = true
+ web-time = { workspace = true, optional = true }
+ 
++[target.'cfg(windows)'.dependencies]
++windows-sys = { workspace = true, features = [
++  "Win32_Foundation",
++  "Win32_Storage_FileSystem",
++] }
++
+ [dev-dependencies]
+ pretty_assertions.workspace = true
+ tempfile.workspace = true
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index 2c24e12..9344a53 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -115,6 +115,10 @@ impl VirtualFile for ArcBoxFile {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn fs_stats(&self) -> crate::Result<crate::FsStats> {
++        let inner = self.inner.lock().unwrap();
++        inner.fs_stats()
++    }
+     fn unlink(&mut self) -> crate::Result<()> {
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index 3833faf..f204d06 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -131,6 +131,10 @@ where
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn fs_stats(&self) -> crate::Result<crate::FsStats> {
++        let inner = self.inner.lock().unwrap();
++        inner.fs_stats()
++    }
+     fn unlink(&mut self) -> crate::Result<()> {
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index d31687d..e90a262 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -69,4 +69,8 @@ impl FileSystem for ArcFileSystem {
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         self.fs.new_open_options()
+     }
++
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        self.fs.statfs(path)
++    }
+ }
+diff --git a/lib/virtual-fs/src/fs_stats.rs b/lib/virtual-fs/src/fs_stats.rs
+new file mode 100644
+index 0000000..ee501db
+--- /dev/null
++++ b/lib/virtual-fs/src/fs_stats.rs
+@@ -0,0 +1,219 @@
++//! File-system statistics, as `statfs(2)` reports them.
++//!
++//! The field meanings and the constant values follow Linux, so a guest libc can
++//! copy [`FsStats`] into its `struct statfs` and `struct statvfs` unchanged.
++
++/// Statistics of the file system that holds a path.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FsStats {
++    /// The Linux magic number of the file system type (see [`fs_type`]).
++    pub fs_type: u64,
++    /// The preferred I/O block size.
++    pub bsize: u64,
++    /// The fragment size; `blocks`, `bfree` and `bavail` count in this unit.
++    pub frsize: u64,
++    pub blocks: u64,
++    pub bfree: u64,
++    /// Free blocks available to an unprivileged user.
++    pub bavail: u64,
++    /// Inodes in total; 0 when the file system does not count them.
++    pub files: u64,
++    pub ffree: u64,
++    /// An identifier of the file system, stable while it is mounted.
++    pub fsid: u64,
++    /// The longest file name.
++    pub namemax: u64,
++    /// Mount flags ([`flags`]).
++    pub flags: u64,
++}
++
++/// Linux file system magic numbers (`linux/magic.h`), plus the values for host
++/// file systems that Linux has no number for.
++pub mod fs_type {
++    pub const EXT4: u64 = 0xEF53;
++    pub const XFS: u64 = 0x5846_5342;
++    pub const BTRFS: u64 = 0x9123_683E;
++    pub const TMPFS: u64 = 0x0102_1994;
++    pub const OVERLAYFS: u64 = 0x794C_7630;
++    pub const NFS: u64 = 0x6969;
++    pub const NTFS: u64 = 0x5346_544E;
++    pub const MSDOS: u64 = 0x4D44;
++    pub const EXFAT: u64 = 0x2011_BAB0;
++    pub const ZFS: u64 = 0x2FC1_2FC1;
++    pub const F2FS: u64 = 0xF2F5_2010;
++    pub const SQUASHFS: u64 = 0x7371_7368;
++    pub const FUSE: u64 = 0x6573_5546;
++    pub const SMB2: u64 = 0xFE53_4D42;
++    pub const CIFS: u64 = 0xFF53_4D42;
++    pub const PROC: u64 = 0x9FA0;
++    pub const PIPEFS: u64 = 0x5049_5045;
++    pub const SOCKFS: u64 = 0x534F_434B;
++    pub const ANON_INODE: u64 = 0x0904_1934;
++    pub const DEVPTS: u64 = 0x1CD1;
++    /// Apple's APFS; Linux has no number for it ("APFS" in ASCII).
++    pub const APFS: u64 = 0x4150_4653;
++    /// Apple's HFS+, as Linux's hfsplus driver reports it.
++    pub const HFSPLUS: u64 = 0x482B;
++    /// A read-only package volume (a webc volume); WASIX's own number ("WEBC").
++    pub const WEBC: u64 = 0x5745_4243;
++    /// The type is not known.
++    pub const UNKNOWN: u64 = 0;
++
++    static ALL: &[u64] = &[
++        EXT4, XFS, BTRFS, TMPFS, OVERLAYFS, NFS, NTFS, MSDOS, EXFAT, ZFS, F2FS, SQUASHFS, FUSE,
++        SMB2, CIFS, PROC, PIPEFS, SOCKFS, ANON_INODE, DEVPTS, APFS, HFSPLUS, WEBC,
++    ];
++
++    /// The name a mount table shows for a type, as Linux's `/proc/mounts` does.
++    pub fn name(fs_type: u64) -> &'static str {
++        match fs_type {
++            EXT4 => "ext4",
++            XFS => "xfs",
++            BTRFS => "btrfs",
++            TMPFS => "tmpfs",
++            OVERLAYFS => "overlay",
++            NFS => "nfs",
++            NTFS => "ntfs",
++            MSDOS => "vfat",
++            EXFAT => "exfat",
++            ZFS => "zfs",
++            F2FS => "f2fs",
++            SQUASHFS => "squashfs",
++            FUSE => "fuse",
++            SMB2 => "smb3",
++            CIFS => "cifs",
++            PROC => "proc",
++            PIPEFS => "pipefs",
++            SOCKFS => "sockfs",
++            ANON_INODE => "anon_inodefs",
++            DEVPTS => "devpts",
++            APFS => "apfs",
++            HFSPLUS => "hfsplus",
++            WEBC => "webcfs",
++            _ => "unknown",
++        }
++    }
++
++    /// The type for a type name as macOS and the BSDs report it (`f_fstypename`)
++    /// and as Windows reports it (`GetVolumeInformationW`).
++    pub fn from_name(name: &str) -> u64 {
++        let name = name.to_ascii_lowercase();
++        if let Some(t) = ALL.iter().copied().find(|t| self::name(*t) == name) {
++            return t;
++        }
++        match name.as_str() {
++            "ext2" | "ext3" | "ext4" => EXT4,
++            "xfs" => XFS,
++            "btrfs" => BTRFS,
++            "tmpfs" => TMPFS,
++            "overlay" => OVERLAYFS,
++            "nfs" => NFS,
++            "ntfs" | "refs" => NTFS,
++            "msdos" | "fat" | "fat32" | "vfat" => MSDOS,
++            "exfat" => EXFAT,
++            "zfs" => ZFS,
++            "apfs" => APFS,
++            "hfs" => HFSPLUS,
++            "smbfs" => SMB2,
++            "osxfuse" | "macfuse" | "fusefs" => FUSE,
++            _ => UNKNOWN,
++        }
++    }
++}
++
++/// Mount flags (`ST_*` of `statvfs`, Linux values).
++pub mod flags {
++    pub const RDONLY: u64 = 1;
++    pub const NOSUID: u64 = 2;
++    pub const NODEV: u64 = 4;
++    pub const NOEXEC: u64 = 8;
++    pub const NOATIME: u64 = 1024;
++}
++
++/// The longest file name, when a file system does not say.
++pub const DEFAULT_NAMEMAX: u64 = 255;
++
++/// The block size the in-memory file systems report.
++pub const MEMORY_BLOCK_SIZE: u64 = 4096;
++
++/// The size an in-memory file system without a memory limit reports, so its
++/// numbers say nothing about the host's memory.
++pub const TMPFS_DEFAULT_SIZE: u64 = 2 << 30;
++
++impl FsStats {
++    /// Statistics of an in-memory file system: `used` bytes taken, `total` bytes
++    /// it may hold.
++    pub fn memory(fs_type: u64, used: u64, total: u64, fsid: u64) -> Self {
++        let total = total.max(used);
++        let blocks = total.div_ceil(MEMORY_BLOCK_SIZE);
++        let used_blocks = used.div_ceil(MEMORY_BLOCK_SIZE);
++        let free = blocks - used_blocks;
++        Self {
++            fs_type,
++            bsize: MEMORY_BLOCK_SIZE,
++            frsize: MEMORY_BLOCK_SIZE,
++            blocks,
++            bfree: free,
++            bavail: free,
++            files: 0,
++            ffree: 0,
++            fsid,
++            namemax: DEFAULT_NAMEMAX,
++            flags: 0,
++        }
++    }
++
++    /// The same statistics with the read-only flag set.
++    pub fn read_only(mut self) -> Self {
++        self.flags |= flags::RDONLY;
++        self
++    }
++
++    pub fn is_read_only(&self) -> bool {
++        self.flags & flags::RDONLY != 0
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn memory_stats_count_used_and_free_blocks() {
++        let s = FsStats::memory(fs_type::TMPFS, 4096 * 3 + 1, 4096 * 10, 7);
++        assert_eq!((s.bsize, s.frsize), (4096, 4096));
++        assert_eq!(s.blocks, 10);
++        assert_eq!(s.bfree, 6);
++        assert_eq!(s.bavail, 6);
++        assert_eq!(s.fsid, 7);
++        assert!(!s.is_read_only());
++        assert!(s.read_only().is_read_only());
++    }
++
++    #[test]
++    fn memory_stats_never_report_more_used_than_total() {
++        let s = FsStats::memory(fs_type::TMPFS, 8192, 0, 0);
++        assert_eq!(s.blocks, 2);
++        assert_eq!(s.bfree, 0);
++    }
++
++    #[test]
++    fn type_names_round_trip() {
++        for t in [
++            fs_type::EXT4,
++            fs_type::TMPFS,
++            fs_type::APFS,
++            fs_type::NTFS,
++            fs_type::WEBC,
++        ] {
++            assert_eq!(
++                fs_type::from_name(fs_type::name(t)),
++                t,
++                "{}",
++                fs_type::name(t)
++            );
++        }
++        assert_eq!(fs_type::from_name("APFS"), fs_type::APFS);
++        assert_eq!(fs_type::name(12345), "unknown");
++    }
++}
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 5c59493..7023be8 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -276,6 +276,12 @@ impl crate::FileSystem for FileSystem {
+             .and_then(TryInto::try_into)
+             .map_err(Into::into)
+     }
++
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        let path = self.prepare_path(path)?;
++
++        crate::host_statfs::host_statfs(&path).map_err(Into::into)
++    }
+ }
+ 
+ fn file_type_of(filetype: std::fs::FileType) -> FileType {
+@@ -538,6 +544,10 @@ impl VirtualFile for File {
+             .map_err(Into::into)
+     }
+ 
++    fn fs_stats(&self) -> crate::Result<crate::FsStats> {
++        crate::host_statfs::host_fstatfs(&self.inner_std).map_err(Into::into)
++    }
++
+     fn unlink(&mut self) -> Result<()> {
+         fs::remove_file(&self.host_path).map_err(Into::into)
+     }
+diff --git a/lib/virtual-fs/src/host_statfs.rs b/lib/virtual-fs/src/host_statfs.rs
+new file mode 100644
+index 0000000..44ca946
+--- /dev/null
++++ b/lib/virtual-fs/src/host_statfs.rs
+@@ -0,0 +1,320 @@
++//! `statfs` of a host path: the host's own numbers for the file system that holds it.
++
++use std::io;
++use std::path::Path;
++
++use crate::fs_stats::{DEFAULT_NAMEMAX, FsStats, flags};
++
++/// Statistics of the host file system that holds `path`.
++pub fn host_statfs(path: &Path) -> io::Result<FsStats> {
++    imp::statfs(path)
++}
++
++/// Statistics of the host file system that holds an open file, also after
++/// the file was unlinked (`fstatfs`). `Unsupported` where the host has no
++/// such call wired up here (only Linux has).
++pub fn host_fstatfs(file: &std::fs::File) -> io::Result<FsStats> {
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    {
++        imp::fstatfs(file)
++    }
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
++    {
++        let _ = file;
++        Err(io::Error::from(io::ErrorKind::Unsupported))
++    }
++}
++
++#[cfg(any(target_os = "linux", target_os = "android"))]
++mod imp {
++    use super::*;
++    use std::ffi::CString;
++    use std::os::fd::AsRawFd;
++    use std::os::unix::ffi::OsStrExt;
++    use std::os::unix::fs::MetadataExt;
++
++    pub fn statfs(path: &Path) -> io::Result<FsStats> {
++        let c = CString::new(path.as_os_str().as_bytes())
++            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
++        // SAFETY: c is a valid C string; s and v are written before they are read.
++        let (s, v) = unsafe {
++            let mut s: libc::statfs = std::mem::zeroed();
++            if libc::statfs(c.as_ptr(), &mut s) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            // statfs(2) has the mount flags too, but libc's struct statfs does not
++            // name that field on every target; statvfs(3) carries them as f_flag.
++            let mut v: libc::statvfs = std::mem::zeroed();
++            if libc::statvfs(c.as_ptr(), &mut v) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            (s, v)
++        };
++        Ok(build(&s, v.f_flag as u64, std::fs::metadata(path)?.dev()))
++    }
++
++    pub fn fstatfs(file: &std::fs::File) -> io::Result<FsStats> {
++        let fd = file.as_raw_fd();
++        // SAFETY: fd is open for the life of `file`; s and v are written before they are read.
++        let (s, v) = unsafe {
++            let mut s: libc::statfs = std::mem::zeroed();
++            if libc::fstatfs(fd, &mut s) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            let mut v: libc::statvfs = std::mem::zeroed();
++            if libc::fstatvfs(fd, &mut v) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            (s, v)
++        };
++        Ok(build(&s, v.f_flag as u64, file.metadata()?.dev()))
++    }
++
++    fn build(s: &libc::statfs, f: u64, fsid: u64) -> FsStats {
++        let mut st_flags = 0;
++        for (linux, ours) in [
++            (libc::ST_RDONLY, flags::RDONLY),
++            (libc::ST_NOSUID, flags::NOSUID),
++            (libc::ST_NODEV, flags::NODEV),
++            (libc::ST_NOEXEC, flags::NOEXEC),
++            (libc::ST_NOATIME, flags::NOATIME),
++        ] {
++            if f & linux as u64 != 0 {
++                st_flags |= ours;
++            }
++        }
++        FsStats {
++            fs_type: s.f_type as u64,
++            bsize: s.f_bsize as u64,
++            frsize: if s.f_frsize > 0 {
++                s.f_frsize as u64
++            } else {
++                s.f_bsize as u64
++            },
++            blocks: s.f_blocks as u64,
++            bfree: s.f_bfree as u64,
++            bavail: s.f_bavail as u64,
++            files: s.f_files as u64,
++            ffree: s.f_ffree as u64,
++            fsid,
++            namemax: if s.f_namelen > 0 {
++                s.f_namelen as u64
++            } else {
++                DEFAULT_NAMEMAX
++            },
++            flags: st_flags,
++        }
++    }
++}
++
++#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
++mod imp {
++    use super::*;
++    use crate::fs_stats::fs_type;
++    use std::ffi::{CStr, CString};
++    use std::os::unix::ffi::OsStrExt;
++    use std::os::unix::fs::MetadataExt;
++
++    pub fn statfs(path: &Path) -> io::Result<FsStats> {
++        let c = CString::new(path.as_os_str().as_bytes())
++            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
++        // SAFETY: c is a valid C string; v is written by statvfs before it is read.
++        let v = unsafe {
++            let mut v: libc::statvfs = std::mem::zeroed();
++            if libc::statvfs(c.as_ptr(), &mut v) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            v
++        };
++        let mut st_flags = 0;
++        let f = v.f_flag as u64;
++        if f & libc::ST_RDONLY as u64 != 0 {
++            st_flags |= flags::RDONLY;
++        }
++        if f & libc::ST_NOSUID as u64 != 0 {
++            st_flags |= flags::NOSUID;
++        }
++        Ok(FsStats {
++            fs_type: type_of(&c),
++            bsize: v.f_bsize as u64,
++            frsize: if v.f_frsize > 0 {
++                v.f_frsize as u64
++            } else {
++                v.f_bsize as u64
++            },
++            blocks: v.f_blocks as u64,
++            bfree: v.f_bfree as u64,
++            bavail: v.f_bavail as u64,
++            files: v.f_files as u64,
++            ffree: v.f_ffree as u64,
++            fsid: std::fs::metadata(path)?.dev() as u64,
++            namemax: if v.f_namemax > 0 {
++                v.f_namemax as u64
++            } else {
++                DEFAULT_NAMEMAX
++            },
++            flags: st_flags,
++        })
++    }
++
++    /// The type from `statfs`'s `f_fstypename` (macOS and the BSDs).
++    #[cfg(any(
++        target_os = "macos",
++        target_os = "ios",
++        target_os = "freebsd",
++        target_os = "openbsd",
++        target_os = "netbsd",
++        target_os = "dragonfly"
++    ))]
++    fn type_of(c: &CString) -> u64 {
++        // SAFETY: c is a valid C string; s is written by statfs before it is read,
++        // and f_fstypename is NUL-terminated.
++        unsafe {
++            let mut s: libc::statfs = std::mem::zeroed();
++            if libc::statfs(c.as_ptr(), &mut s) != 0 {
++                return fs_type::UNKNOWN;
++            }
++            let name = CStr::from_ptr(s.f_fstypename.as_ptr());
++            fs_type::from_name(&name.to_string_lossy())
++        }
++    }
++
++    #[cfg(not(any(
++        target_os = "macos",
++        target_os = "ios",
++        target_os = "freebsd",
++        target_os = "openbsd",
++        target_os = "netbsd",
++        target_os = "dragonfly"
++    )))]
++    fn type_of(_c: &CString) -> u64 {
++        fs_type::UNKNOWN
++    }
++}
++
++#[cfg(windows)]
++mod imp {
++    use super::*;
++    use crate::fs_stats::fs_type;
++    use std::os::windows::ffi::{OsStrExt, OsStringExt};
++    use windows_sys::Win32::Storage::FileSystem::{
++        GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetVolumeInformationW, GetVolumePathNameW,
++    };
++
++    /// winnt.h: the volume is read-only.
++    const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
++
++    fn wide(path: &Path) -> Vec<u16> {
++        path.as_os_str().encode_wide().chain(Some(0)).collect()
++    }
++
++    pub fn statfs(path: &Path) -> io::Result<FsStats> {
++        let p = wide(path);
++        // The volume root, e.g. C:\ , for the per-volume calls.
++        let mut root = vec![0u16; 1024];
++        // SAFETY: p is NUL-terminated; root has the length passed.
++        if unsafe { GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
++        // SAFETY: p is NUL-terminated; the out pointers are valid u64s.
++        if unsafe { GetDiskFreeSpaceExW(p.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        let (mut spc, mut bps, mut nfree, mut ntotal) = (0u32, 0u32, 0u32, 0u32);
++        // SAFETY: root is NUL-terminated; the out pointers are valid u32s.
++        let cluster = if unsafe {
++            GetDiskFreeSpaceW(root.as_ptr(), &mut spc, &mut bps, &mut nfree, &mut ntotal)
++        } != 0
++            && spc > 0
++            && bps > 0
++        {
++            spc as u64 * bps as u64
++        } else {
++            4096
++        };
++        let (mut serial, mut maxlen, mut fsflags) = (0u32, 0u32, 0u32);
++        let mut name = vec![0u16; 64];
++        // SAFETY: root is NUL-terminated; name has the length passed; the out
++        // pointers are valid u32s.
++        let have_info = unsafe {
++            GetVolumeInformationW(
++                root.as_ptr(),
++                std::ptr::null_mut(),
++                0,
++                &mut serial,
++                &mut maxlen,
++                &mut fsflags,
++                name.as_mut_ptr(),
++                name.len() as u32,
++            )
++        } != 0;
++        let fs_name = if have_info {
++            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
++            std::ffi::OsString::from_wide(&name[..end])
++                .to_string_lossy()
++                .into_owned()
++        } else {
++            String::new()
++        };
++        Ok(FsStats {
++            fs_type: fs_type::from_name(&fs_name),
++            bsize: cluster,
++            frsize: cluster,
++            blocks: total / cluster,
++            bfree: free / cluster,
++            bavail: avail / cluster,
++            files: 0,
++            ffree: 0,
++            fsid: serial as u64,
++            namemax: if maxlen > 0 {
++                maxlen as u64
++            } else {
++                DEFAULT_NAMEMAX
++            },
++            flags: if fsflags & FILE_READ_ONLY_VOLUME != 0 {
++                flags::RDONLY
++            } else {
++                0
++            },
++        })
++    }
++}
++
++#[cfg(not(any(unix, windows)))]
++mod imp {
++    use super::*;
++
++    pub fn statfs(_path: &Path) -> io::Result<FsStats> {
++        Err(io::Error::from(io::ErrorKind::Unsupported))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_host_directory_reports_real_blocks() {
++        let dir = std::env::temp_dir();
++        let s = host_statfs(&dir).unwrap();
++        assert!(s.blocks > 0, "{s:?}");
++        assert!(s.bavail <= s.blocks && s.bfree <= s.blocks, "{s:?}");
++        assert!(s.bsize > 0 && s.frsize > 0, "{s:?}");
++        assert!(s.namemax > 0, "{s:?}");
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn the_type_matches_the_host_statfs_magic() {
++        // /proc is procfs on every Linux host.
++        let s = host_statfs(Path::new("/proc")).unwrap();
++        assert_eq!(s.fs_type, crate::fs_stats::fs_type::PROC);
++    }
++
++    #[test]
++    fn a_missing_path_is_an_error() {
++        let p = std::env::temp_dir().join("wasmer-statfs-no-such-dir/x");
++        assert!(host_statfs(&p).is_err());
++    }
++}
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 2c0b35b..884c981 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -35,8 +35,11 @@ pub mod combine_file;
+ pub mod cow_file;
+ pub mod dual_write_file;
+ pub mod empty_fs;
++pub mod fs_stats;
+ #[cfg(feature = "host-fs")]
+ pub mod host_fs;
++#[cfg(feature = "host-fs")]
++pub mod host_statfs;
+ pub mod mem_fs;
+ pub mod mount_fs;
+ pub mod null_file;
+@@ -69,6 +72,7 @@ pub use cow_file::*;
+ pub use dual_write_file::*;
+ pub use empty_fs::*;
+ pub use filesystems::FileSystems;
++pub use fs_stats::FsStats;
+ pub use mount_fs::*;
+ pub use null_file::*;
+ pub use overlay_fs::OverlayFileSystem;
+@@ -133,6 +137,13 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+     fn remove_file(&self, path: &Path) -> Result<()>;
+ 
+     fn new_open_options(&self) -> OpenOptions<'_>;
++
++    /// Statistics of the file system that holds `path` (`statfs(2)`).
++    /// File systems that cannot report them return [`FsError::Unsupported`].
++    fn statfs(&self, path: &Path) -> Result<FsStats> {
++        let _ = path;
++        Err(FsError::Unsupported)
++    }
+ }
+ 
+ impl dyn FileSystem + 'static {
+@@ -199,6 +210,10 @@ where
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         (**self).new_open_options()
+     }
++
++    fn statfs(&self, path: &Path) -> Result<FsStats> {
++        (**self).statfs(path)
++    }
+ }
+ 
+ pub trait FileOpener {
+@@ -437,6 +452,13 @@ pub trait VirtualFile:
+         Err(FsError::Unsupported)
+     }
+ 
++    /// `fstatfs`: the statistics of the file system that holds this open
++    /// file, also after the file was unlinked. The default says the file
++    /// cannot tell; a caller then asks the file system by path.
++    fn fs_stats(&self) -> Result<FsStats> {
++        Err(FsError::Unsupported)
++    }
++
+     /// Remove the file from the filesystem namespace.
+     ///
+     /// Existing open handles may continue to operate after this call.
+diff --git a/lib/virtual-fs/src/limiter.rs b/lib/virtual-fs/src/limiter.rs
+index 2fc40d5..b5a0a29 100644
+--- a/lib/virtual-fs/src/limiter.rs
++++ b/lib/virtual-fs/src/limiter.rs
+@@ -8,6 +8,12 @@ pub use self::tracked_vec::TrackedVec;
+ pub trait FsMemoryLimiter: Send + Sync + std::fmt::Debug {
+     fn on_grow(&self, grown_bytes: usize) -> std::result::Result<(), FsError>;
+     fn on_shrink(&self, shrunk_bytes: usize);
++
++    /// The most bytes the file system may hold, if the limiter caps it.
++    /// `statfs` reports it as the size of the file system.
++    fn capacity(&self) -> Option<u64> {
++        None
++    }
+ }
+ 
+ pub type DynFsMemoryLimiter = Arc<dyn FsMemoryLimiter + Send + Sync>;
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index 94c6ffc..12cd5be 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -209,6 +209,11 @@ impl VirtualFile for FileHandle {
+         }
+     }
+ 
++    fn fs_stats(&self) -> Result<crate::FsStats> {
++        let fs = self.filesystem.inner.read().map_err(|_| FsError::Lock)?;
++        Ok(fs.stats())
++    }
++
+     fn set_len(&mut self, new_size: u64) -> Result<()> {
+         let mut fs = self.filesystem.inner.write().map_err(|_| FsError::Lock)?;
+ 
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index 6806c10..e03a56e 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -600,6 +600,18 @@ impl crate::FileSystem for FileSystem {
+         }
+     }
+ 
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        // Read lock.
++        let guard = self.inner.read().map_err(|_| FsError::Lock)?;
++        match guard.inode_of(path)? {
++            InodeResolution::Found(_) => Ok(guard.stats()),
++            InodeResolution::Redirect(fs, path) => {
++                drop(guard);
++                fs.statfs(path.as_path())
++            }
++        }
++    }
++
+     fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
+         // Read lock.
+         let guard = self.inner.read().map_err(|_| FsError::Lock)?;
+@@ -677,6 +689,9 @@ impl fmt::Debug for FileSystem {
+ /// The core of the file system. It contains a collection of `Node`s,
+ /// indexed by their respective `Inode` in a slab.
+ pub(super) struct FileSystemInner {
++    /// The file system id `statfs` reports: random per file system, so it
++    /// tells file systems apart without showing an address of the engine.
++    pub(super) fsid: u64,
+     pub(super) storage: Slab<Node>,
+     pub(super) backing_offload: Option<OffloadBackingStore>,
+     pub(super) limiter: Option<crate::limiter::DynFsMemoryLimiter>,
+@@ -796,6 +811,24 @@ impl FileSystemInner {
+     }
+ 
+     /// Get the inode associated to a path if it exists.
++    /// `statfs` of this file system, a tmpfs: the bytes its files hold, against the
++    /// limiter's capacity, or else [`TMPFS_DEFAULT_SIZE`](crate::fs_stats::TMPFS_DEFAULT_SIZE).
++    pub(super) fn stats(&self) -> crate::FsStats {
++        let used: u64 = self
++            .storage
++            .iter()
++            .map(|(_, node)| node.metadata())
++            .filter(|m| m.is_file())
++            .map(|m| m.len)
++            .sum();
++        let total = self
++            .limiter
++            .as_ref()
++            .and_then(|l| l.capacity())
++            .unwrap_or(crate::fs_stats::TMPFS_DEFAULT_SIZE);
++        crate::FsStats::memory(crate::fs_stats::fs_type::TMPFS, used, total, self.fsid)
++    }
++
+     pub(super) fn inode_of(&self, path: &Path) -> Result<InodeResolution> {
+         // SAFETY: The root node always exists, so it's safe to unwrap here.
+         let mut node = self.storage.get(ROOT_INODE).unwrap();
+@@ -1156,6 +1189,13 @@ impl fmt::Debug for FileSystemInner {
+     }
+ }
+ 
++/// A random file system id; 0 only when the host has no random source.
++fn random_fsid() -> u64 {
++    let mut bytes = [0u8; 8];
++    getrandom::fill(&mut bytes).ok();
++    u64::from_le_bytes(bytes)
++}
++
+ impl Default for FileSystemInner {
+     fn default() -> Self {
+         let time = time();
+@@ -1181,6 +1221,7 @@ impl Default for FileSystemInner {
+             storage: slab,
+             backing_offload: None,
+             limiter: None,
++            fsid: random_fsid(),
+         }
+     }
+ }
+@@ -1208,6 +1249,34 @@ mod test_filesystem {
+     use shared_buffer::OwnedBuffer;
+     use tokio::io::AsyncReadExt;
+ 
++    #[tokio::test]
++    async fn statfs_has_a_stable_fsid_a_fixed_size_and_answers_an_unlinked_file() {
++        use crate::{FileSystem as _, VirtualFile as _};
++        let fs = super::FileSystem::default();
++        let a = fs.statfs(Path::new("/")).unwrap();
++        assert_eq!(a.fsid, fs.statfs(Path::new("/")).unwrap().fsid);
++        assert_ne!(
++            a.fsid,
++            super::FileSystem::default()
++                .statfs(Path::new("/"))
++                .unwrap()
++                .fsid
++        );
++        assert_eq!(
++            a.blocks * crate::fs_stats::MEMORY_BLOCK_SIZE,
++            crate::fs_stats::TMPFS_DEFAULT_SIZE
++        );
++
++        let file = fs
++            .new_open_options()
++            .write(true)
++            .create_new(true)
++            .open(Path::new("/gone"))
++            .unwrap();
++        fs.remove_file(Path::new("/gone")).unwrap();
++        assert_eq!(file.fs_stats().unwrap().fsid, a.fsid);
++    }
++
+     use crate::{DirEntry, FileSystem as FS, FileType, FsError, mem_fs::*, ops};
+ 
+     macro_rules! path {
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index b82381c..33cc01c 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -822,6 +822,29 @@ impl FileSystem for MountFileSystem {
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         OpenOptions::new(self)
+     }
++
++    /// The statistics of the file system mounted at or above `path`. A directory
++    /// that exists only because mounts lie below it holds nothing: it reports an
++    /// empty, read-only file system. A mounted file system that has no
++    /// statistics says so (`Unsupported`) at its mount point as below it.
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        let path = self.prepare_path(path)?;
++
++        if let Some(node) = self.exact_node(&path) {
++            return if let Some(fs) = node.fs {
++                fs.statfs(&node.source_path)
++            } else if node.has_children() {
++                Ok(crate::FsStats::memory(crate::fs_stats::fs_type::TMPFS, 0, 0, 0).read_only())
++            } else {
++                Err(FsError::EntryNotFound)
++            };
++        }
++
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved.fs.statfs(&resolved.delegated_path),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -892,6 +915,18 @@ mod tests {
+     #[derive(Debug, Clone, Default)]
+     struct RootPermissionDeniedFileSystem;
+ 
++    #[test]
++    fn statfs_of_a_file_system_without_statistics_agrees_at_and_below_its_mount() {
++        let inner = MountlessFileSystem::default();
++        inner.inner.create_dir(Path::new("/sub")).unwrap();
++        let fs = MountFileSystem::new();
++        fs.mount(Path::new("/m"), Arc::new(inner)).unwrap();
++        assert_eq!(fs.statfs(Path::new("/m")), Err(FsError::Unsupported));
++        assert_eq!(fs.statfs(Path::new("/m/sub")), Err(FsError::Unsupported));
++        // A directory made up of mount points is an empty, read-only file system.
++        assert!(fs.statfs(Path::new("/")).is_ok());
++    }
++
+     impl FileSystemTrait for MountlessFileSystem {
+         fn readlink(&self, path: &Path) -> crate::Result<PathBuf> {
+             self.inner.readlink(path)
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index 6b941b4..c8dbfcc 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -612,6 +612,21 @@ where
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         OpenOptions::new(self)
+     }
++
++    /// An overlay reports its writable layer (the primary), as Linux's overlayfs
++    /// reports its upper directory, with the overlay type. `path` must exist in
++    /// the overlay; when it lives only in a lower layer, the primary's root
++    /// stands for it.
++    fn statfs(&self, path: &Path) -> crate::Result<crate::FsStats> {
++        self.metadata(path)?;
++        let mut stats = match self.primary.statfs(path) {
++            Ok(stats) => stats,
++            Err(e) if should_continue(e) => self.primary.statfs(Path::new("/"))?,
++            Err(e) => return Err(e),
++        };
++        stats.fs_type = crate::fs_stats::fs_type::OVERLAYFS;
++        Ok(stats)
++    }
+ }
+ 
+ impl<P, S> FileOpener for OverlayFileSystem<P, S>
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index fb0ae2e..bb62719 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -72,6 +72,10 @@ impl FileSystem for PassthruFileSystem {
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         self.fs.new_open_options()
+     }
++
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        self.fs.statfs(path)
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/lib/virtual-fs/src/tmp_fs.rs b/lib/virtual-fs/src/tmp_fs.rs
+index 54523b2..0fdc89c 100644
+--- a/lib/virtual-fs/src/tmp_fs.rs
++++ b/lib/virtual-fs/src/tmp_fs.rs
+@@ -84,4 +84,8 @@ impl FileSystem for TmpFileSystem {
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         self.fs.new_open_options()
+     }
++
++    fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
++        self.fs.statfs(path)
++    }
+ }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index a5c015c..1b4237a 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -92,6 +92,11 @@ where
+     fn new_open_options(&self) -> crate::OpenOptions<'_> {
+         crate::OpenOptions::new(self)
+     }
++
++    #[tracing::instrument(level = "trace", skip(self), err)]
++    fn statfs(&self, path: &std::path::Path) -> crate::Result<crate::FsStats> {
++        self.0.statfs(path)
++    }
+ }
+ 
+ impl<F> FileOpener for TraceFileSystem<F>
+@@ -153,6 +158,10 @@ impl VirtualFile for TraceFile {
+         self.file.set_mode(mode)
+     }
+ 
++    fn fs_stats(&self) -> crate::Result<crate::FsStats> {
++        self.file.fs_stats()
++    }
++
+     fn unlink(&mut self) -> crate::Result<()> {
+         self.file.unlink()
+     }
+diff --git a/lib/virtual-fs/src/webc_volume_fs.rs b/lib/virtual-fs/src/webc_volume_fs.rs
+index 748cb25..458d3cb 100644
+--- a/lib/virtual-fs/src/webc_volume_fs.rs
++++ b/lib/virtual-fs/src/webc_volume_fs.rs
+@@ -22,11 +22,37 @@ use crate::{
+ #[derive(Debug, Clone)]
+ pub struct WebcVolumeFileSystem {
+     volume: Volume,
++    /// The bytes of all files in the volume, counted on the first `statfs`.
++    size: std::sync::Arc<std::sync::OnceLock<u64>>,
+ }
+ 
+ impl WebcVolumeFileSystem {
+     pub fn new(volume: Volume) -> Self {
+-        WebcVolumeFileSystem { volume }
++        WebcVolumeFileSystem {
++            volume,
++            size: Default::default(),
++        }
++    }
++
++    /// The bytes of all files in the volume.
++    fn size(&self) -> u64 {
++        *self.size.get_or_init(|| {
++            let mut total = 0u64;
++            let Ok(root) = normalize(Path::new("/")) else {
++                return 0;
++            };
++            let mut dirs = vec![root];
++            while let Some(dir) = dirs.pop() {
++                for (name, _, meta) in self.volume.read_dir(&dir).into_iter().flatten() {
++                    match meta {
++                        WebcMetadata::Dir { .. } => dirs.push(dir.join(name)),
++                        WebcMetadata::File { length, .. } => total += length as u64,
++                        WebcMetadata::Symlink { .. } => {}
++                    }
++                }
++            }
++            total
++        })
+     }
+ 
+     pub fn volume(&self) -> &Volume {
+@@ -274,6 +300,14 @@ impl FileSystem for WebcVolumeFileSystem {
+     fn new_open_options(&self) -> crate::OpenOptions<'_> {
+         crate::OpenOptions::new(self)
+     }
++
++    /// A package volume is read-only and full: its size is its files' bytes.
++    fn statfs(&self, path: &Path) -> crate::Result<crate::FsStats> {
++        self.metadata(path)?;
++        let size = self.size();
++        let fsid = std::sync::Arc::as_ptr(&self.size) as usize as u64;
++        Ok(crate::FsStats::memory(crate::fs_stats::fs_type::WEBC, size, size, fsid).read_only())
++    }
+ }
+ 
+ impl FileOpener for WebcVolumeFileSystem {
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index 8058533..217149c 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -650,3 +650,59 @@ mod join_status_tests {
+         ));
+     }
+ }
++
++/// Statistics of a file system, as `fd_statfs` and `path_statfs` write them.
++///
++/// Eleven little-endian `u64`s (88 bytes, align 8). Field meanings and values
++/// follow Linux's `statfs(2)`, so a libc copies them into `struct statfs` and
++/// `struct statvfs` unchanged.
++#[repr(C)]
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++pub struct Fsstat {
++    /// The Linux magic number of the file system type (`f_type`).
++    pub fs_type: u64,
++    /// The preferred I/O block size (`f_bsize`).
++    pub bsize: u64,
++    /// The fragment size, the unit of the block counts (`f_frsize`).
++    pub frsize: u64,
++    pub blocks: u64,
++    pub bfree: u64,
++    /// Free blocks for an unprivileged user (`f_bavail`).
++    pub bavail: u64,
++    /// Inodes; 0 when the file system does not count them.
++    pub files: u64,
++    pub ffree: u64,
++    pub fsid: u64,
++    /// The longest file name (`f_namelen` / `f_namemax`).
++    pub namemax: u64,
++    /// `ST_*` mount flags, Linux values (`ST_RDONLY` = 1, ...).
++    pub flags: u64,
++}
++
++unsafe impl ValueType for Fsstat {
++    #[inline]
++    fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
++}
++
++#[cfg(test)]
++mod fsstat_layout_tests {
++    use super::Fsstat;
++    use std::mem::{align_of, offset_of, size_of};
++
++    #[test]
++    fn fsstat_is_eleven_u64s() {
++        assert_eq!(size_of::<Fsstat>(), 88);
++        assert_eq!(align_of::<Fsstat>(), 8);
++        assert_eq!(offset_of!(Fsstat, fs_type), 0);
++        assert_eq!(offset_of!(Fsstat, bsize), 8);
++        assert_eq!(offset_of!(Fsstat, frsize), 16);
++        assert_eq!(offset_of!(Fsstat, blocks), 24);
++        assert_eq!(offset_of!(Fsstat, bfree), 32);
++        assert_eq!(offset_of!(Fsstat, bavail), 40);
++        assert_eq!(offset_of!(Fsstat, files), 48);
++        assert_eq!(offset_of!(Fsstat, ffree), 56);
++        assert_eq!(offset_of!(Fsstat, fsid), 64);
++        assert_eq!(offset_of!(Fsstat, namemax), 72);
++        assert_eq!(offset_of!(Fsstat, flags), 80);
++    }
++}
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 255defd..d7ebb30 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -19,6 +19,7 @@ mod fd_list;
+ mod inode_guard;
+ mod notification;
+ mod path_posix;
++mod proc_mounts;
+ 
+ use std::{
+     borrow::Cow,
+@@ -47,7 +48,7 @@ use wasmer_config::package::PackageId;
+ use wasmer_wasix_types::{
+     types::{__WASI_STDERR_FILENO, __WASI_STDIN_FILENO, __WASI_STDOUT_FILENO},
+     wasi::{
+-        Errno, Fd as WasiFd, Fdflags, Fdflagsext, Fdstat, Filesize, Filestat, Filetype,
++        Errno, Fd as WasiFd, Fdflags, Fdflagsext, Fdstat, Filesize, Filestat, Filetype, Fsstat,
+         Preopentype, Prestat, PrestatEnum, Rights, Socktype,
+     },
+ };
+@@ -516,13 +517,87 @@ fn find_writable_root(fs: &(dyn FileSystem + Send + Sync)) -> Option<TmpFileSyst
+     None
+ }
+ 
++impl WasiFsRoot {
++    /// The normalised absolute path, when `path` lies in the engine's `/proc`
++    /// view: it is at or below `/proc` and the guest's root has no `/proc`.
++    fn proc_path(&self, path: &Path) -> Option<PathBuf> {
++        // Most paths do not name /proc at all: answer them without allocating.
++        if !path
++            .as_os_str()
++            .as_encoded_bytes()
++            .windows(4)
++            .any(|w| w == b"proc")
++        {
++            return None;
++        }
++        let mut abs = PathBuf::from("/");
++        for component in path.components() {
++            match component {
++                std::path::Component::Normal(part) => abs.push(part),
++                std::path::Component::ParentDir => {
++                    abs.pop();
++                }
++                _ => {}
++            }
++        }
++        if !proc_mounts::under_proc(&abs)
++            || self.root.metadata(Path::new(proc_mounts::PROC_DIR)).is_ok()
++        {
++            return None;
++        }
++        Some(abs)
++    }
++
++    fn proc_node(&self, path: &Path) -> Option<virtual_fs::Result<proc_mounts::ProcNode>> {
++        self.proc_path(path)
++            .map(|p| proc_mounts::proc_node(&p).ok_or(FsError::EntryNotFound))
++    }
++
++    fn proc_metadata(&self, path: &Path) -> Option<virtual_fs::Result<virtual_fs::Metadata>> {
++        self.proc_node(path)
++            .map(|node| node.map(|node| proc_mounts::proc_metadata(node, &self.root)))
++    }
++
++    /// Writes below `/proc` are refused: the view is read-only.
++    fn refuse_in_proc(&self, path: &Path) -> virtual_fs::Result<()> {
++        match self.proc_path(path) {
++            Some(_) => Err(FsError::PermissionDenied),
++            None => Ok(()),
++        }
++    }
++}
++
+ impl FileSystem for WasiFsRoot {
+     fn readlink(&self, path: &Path) -> virtual_fs::Result<PathBuf> {
++        if let Some(node) = self.proc_node(path) {
++            node?;
++            return Err(FsError::InvalidInput);
++        }
+         self.root.readlink(path)
+     }
+ 
+     fn read_dir(&self, path: &Path) -> virtual_fs::Result<virtual_fs::ReadDir> {
+-        self.root.read_dir(path)
++        if let Some(node) = self.proc_node(path) {
++            return match node? {
++                proc_mounts::ProcNode::Dir => Ok(virtual_fs::ReadDir::new(
++                    proc_mounts::proc_dir_entries(&self.proc_path(path).unwrap(), &self.root),
++                )),
++                proc_mounts::ProcNode::Mounts => Err(FsError::BaseNotDirectory),
++            };
++        }
++        let entries = self.root.read_dir(path)?;
++        let is_root = path.components().all(|c| {
++            matches!(
++                c,
++                std::path::Component::RootDir | std::path::Component::CurDir
++            )
++        });
++        if is_root && self.proc_path(Path::new(proc_mounts::PROC_DIR)).is_some() {
++            let mut all: Vec<_> = entries.filter_map(|e| e.ok()).collect();
++            all.push(proc_mounts::proc_root_entry(&self.root));
++            return Ok(virtual_fs::ReadDir::new(all));
++        }
++        Ok(entries)
+     }
+ 
+     fn list_dir(&self, path: &Path) -> virtual_fs::Result<Vec<virtual_fs::ListedEntry>> {
+@@ -530,42 +605,92 @@ impl FileSystem for WasiFsRoot {
+     }
+ 
+     fn create_dir(&self, path: &Path) -> virtual_fs::Result<()> {
++        self.refuse_in_proc(path)?;
+         self.root.create_dir(path)
+     }
+ 
+     fn create_symlink(&self, source: &Path, target: &Path) -> virtual_fs::Result<()> {
++        self.refuse_in_proc(target)?;
+         self.root.create_symlink(source, target)
+     }
+ 
+     fn hard_link(&self, source: &Path, target: &Path) -> virtual_fs::Result<()> {
++        self.refuse_in_proc(source)?;
++        self.refuse_in_proc(target)?;
+         self.root.hard_link(source, target)
+     }
+ 
+     fn remove_dir(&self, path: &Path) -> virtual_fs::Result<()> {
++        self.refuse_in_proc(path)?;
+         self.root.remove_dir(path)
+     }
+ 
+     fn rename<'a>(&'a self, from: &Path, to: &Path) -> BoxFuture<'a, virtual_fs::Result<()>> {
++        let refused = self
++            .refuse_in_proc(from)
++            .and_then(|_| self.refuse_in_proc(to));
+         let from = from.to_owned();
+         let to = to.to_owned();
+         let this = self.clone();
+-        Box::pin(async move { this.root.rename(&from, &to).await })
++        Box::pin(async move {
++            refused?;
++            this.root.rename(&from, &to).await
++        })
+     }
+ 
+     fn metadata(&self, path: &Path) -> virtual_fs::Result<virtual_fs::Metadata> {
++        if let Some(md) = self.proc_metadata(path) {
++            return md;
++        }
+         self.root.metadata(path)
+     }
+ 
+     fn symlink_metadata(&self, path: &Path) -> virtual_fs::Result<virtual_fs::Metadata> {
++        if let Some(md) = self.proc_metadata(path) {
++            return md;
++        }
+         self.root.symlink_metadata(path)
+     }
+ 
+     fn remove_file(&self, path: &Path) -> virtual_fs::Result<()> {
++        self.refuse_in_proc(path)?;
+         self.root.remove_file(path)
+     }
+ 
+     fn new_open_options(&self) -> OpenOptions<'_> {
+-        self.root.new_open_options()
++        OpenOptions::new(self)
++    }
++
++    fn statfs(&self, path: &Path) -> virtual_fs::Result<virtual_fs::FsStats> {
++        if let Some(node) = self.proc_node(path) {
++            node?;
++            return Ok(proc_mounts::proc_statfs());
++        }
++        self.root.statfs(path)
++    }
++}
++
++impl virtual_fs::FileOpener for WasiFsRoot {
++    fn open(
++        &self,
++        path: &Path,
++        conf: &virtual_fs::OpenOptionsConfig,
++    ) -> virtual_fs::Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
++        if let Some(node) = self.proc_node(path) {
++            if conf.write || conf.append || conf.truncate || conf.create || conf.create_new {
++                return Err(FsError::PermissionDenied);
++            }
++            return match node? {
++                proc_mounts::ProcNode::Mounts => Ok(Box::new(virtual_fs::StaticFile::new(
++                    proc_mounts::render_mounts(&self.root).into_bytes(),
++                ))),
++                proc_mounts::ProcNode::Dir => Err(FsError::NotAFile),
++            };
++        }
++        self.root
++            .new_open_options()
++            .options(conf.clone())
++            .open(path)
+     }
+ }
+ 
+@@ -2893,6 +3018,63 @@ impl WasiFs {
+         })
+     }
+ 
++    /// `statfs` of the file system that holds `path`. A path that is gone
++    /// (unlinked while open) is answered by its nearest existing parent,
++    /// which lies in the same file system unless a mount was removed too.
++    fn statfs_of_nearest(&self, path: &Path) -> Result<virtual_fs::FsStats, Errno> {
++        let mut at = path;
++        loop {
++            match self.root_fs.statfs(at) {
++                Err(FsError::EntryNotFound) => match at.parent() {
++                    Some(parent) => at = parent,
++                    None => return Err(Errno::Noent),
++                },
++                other => return other.map_err(fs_error_into_wasi_err),
++            }
++        }
++    }
++
++    /// `statfs` of the file system that holds an inode. Pipes, sockets and the
++    /// other kernel-object fds report Linux's pseudo file systems for them.
++    pub fn get_statfs_for_kind(&self, kind: &Kind) -> Result<Fsstat, Errno> {
++        use virtual_fs::fs_stats::fs_type;
++        let pseudo = |t: u64| virtual_fs::FsStats::memory(t, 0, 0, t);
++        let stats = match kind {
++            // An open file answers itself (fstatfs), so it still answers
++            // after it was unlinked.
++            Kind::File {
++                handle: Some(handle),
++                path,
++                ..
++            } => match handle.read().unwrap().fs_stats() {
++                Ok(stats) => stats,
++                Err(_) => self.statfs_of_nearest(path)?,
++            },
++            Kind::File { path, .. } | Kind::Dir { path, .. } => self.statfs_of_nearest(path)?,
++            Kind::Root { .. } => self
++                .root_fs
++                .statfs(Path::new("/"))
++                .map_err(fs_error_into_wasi_err)?,
++            Kind::Symlink {
++                path_to_symlink, ..
++            } => {
++                let symlink_path = PosixPath::new("/")
++                    .join(&PosixPath::from_path(path_to_symlink))
++                    .into_path_buf();
++                // The symlink itself lives in its parent directory's file system.
++                let dir = symlink_path.parent().unwrap_or(Path::new("/"));
++                self.root_fs.statfs(dir).map_err(fs_error_into_wasi_err)?
++            }
++            Kind::PipeTx { .. } | Kind::PipeRx { .. } | Kind::DuplexPipe { .. } => {
++                pseudo(fs_type::PIPEFS)
++            }
++            Kind::Socket { .. } => pseudo(fs_type::SOCKFS),
++            Kind::Epoll { .. } | Kind::EventNotifications { .. } => pseudo(fs_type::ANON_INODE),
++            Kind::Buffer { .. } => pseudo(fs_type::TMPFS),
++        };
++        Ok(fsstat_from(stats))
++    }
++
+     /// Closes an open FD under `fd_map.write()`, capturing a file handle for
+     /// post-close flush while the map lock is held.
+     ///
+@@ -3089,6 +3271,23 @@ pub fn fs_error_from_wasi_err(err: Errno) -> FsError {
+     }
+ }
+ 
++/// The ABI form of a file system's statistics.
++pub fn fsstat_from(s: virtual_fs::FsStats) -> Fsstat {
++    Fsstat {
++        fs_type: s.fs_type,
++        bsize: s.bsize,
++        frsize: s.frsize,
++        blocks: s.blocks,
++        bfree: s.bfree,
++        bavail: s.bavail,
++        files: s.files,
++        ffree: s.ffree,
++        fsid: s.fsid,
++        namemax: s.namemax,
++        flags: s.flags,
++    }
++}
++
+ pub fn fs_error_into_wasi_err(fs_error: FsError) -> Errno {
+     match fs_error {
+         FsError::AlreadyExists => Errno::Exist,
+diff --git a/lib/wasix/src/fs/proc_mounts.rs b/lib/wasix/src/fs/proc_mounts.rs
+new file mode 100644
+index 0000000..02df8fd
+--- /dev/null
++++ b/lib/wasix/src/fs/proc_mounts.rs
+@@ -0,0 +1,181 @@
++//! The engine's `/proc` view: `/proc/mounts` and `/proc/self/mounts`, rendered
++//! on each open from the live mount table, in Linux's format, so `getmntent`
++//! and `fopen("/proc/mounts")` see the guest's mounts.
++//!
++//! The view only exists when the guest's root has no `/proc` of its own.
++
++use std::path::{Path, PathBuf};
++
++use virtual_fs::{
++    DirEntry, FileType, FsStats, Metadata, MountFileSystem,
++    fs_stats::{flags, fs_type},
++};
++
++/// A node of the `/proc` view.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum ProcNode {
++    /// `/proc` and `/proc/self`.
++    Dir,
++    /// `/proc/mounts` and `/proc/self/mounts`.
++    Mounts,
++}
++
++pub(crate) const PROC_DIR: &str = "/proc";
++
++/// The `/proc` node at `path` (already normalised to an absolute path), if any.
++pub(crate) fn proc_node(path: &Path) -> Option<ProcNode> {
++    match path.to_str()? {
++        "/proc" | "/proc/self" => Some(ProcNode::Dir),
++        "/proc/mounts" | "/proc/self/mounts" => Some(ProcNode::Mounts),
++        _ => None,
++    }
++}
++
++/// Whether `path` is `/proc` or below it.
++pub(crate) fn under_proc(path: &Path) -> bool {
++    path.starts_with(PROC_DIR)
++}
++
++/// The entries of a `/proc` directory.
++pub(crate) fn proc_dir_entries(path: &Path, root: &MountFileSystem) -> Vec<DirEntry> {
++    let names: &[(&str, ProcNode)] = match path.to_str() {
++        Some("/proc") => &[("mounts", ProcNode::Mounts), ("self", ProcNode::Dir)],
++        Some("/proc/self") => &[("mounts", ProcNode::Mounts)],
++        _ => &[],
++    };
++    names
++        .iter()
++        .map(|(name, node)| DirEntry {
++            path: path.join(name),
++            metadata: Ok(proc_metadata(*node, root)),
++        })
++        .collect()
++}
++
++/// The metadata of a `/proc` node: read-only directories and files.
++pub(crate) fn proc_metadata(node: ProcNode, root: &MountFileSystem) -> Metadata {
++    match node {
++        ProcNode::Dir => Metadata {
++            ft: FileType::new_dir(),
++            ..Default::default()
++        },
++        ProcNode::Mounts => Metadata {
++            ft: FileType::new_file(),
++            len: render_mounts(root).len() as u64,
++            ..Default::default()
++        },
++    }
++}
++
++/// `statfs` of the `/proc` view.
++pub(crate) fn proc_statfs() -> FsStats {
++    FsStats::memory(fs_type::PROC, 0, 0, fs_type::PROC).read_only()
++}
++
++/// The entry for the `/proc` directory in a listing of `/`.
++pub(crate) fn proc_root_entry(root: &MountFileSystem) -> DirEntry {
++    DirEntry {
++        path: PathBuf::from(PROC_DIR),
++        metadata: Ok(proc_metadata(ProcNode::Dir, root)),
++    }
++}
++
++/// The mount table in `/proc/mounts` format:
++/// `<source> <mount point> <type> <options> 0 0`, one line per mount, parents
++/// before children. Mount points are guest paths.
++pub(crate) fn render_mounts(root: &MountFileSystem) -> String {
++    let mut entries = root.mount_entries();
++    entries.sort_by(|a, b| a.path.cmp(&b.path));
++    let mut out = String::new();
++    for entry in entries {
++        let stats = entry.fs.statfs(&entry.source_path).ok();
++        let fs_type = stats.map(|s| s.fs_type).unwrap_or(fs_type::UNKNOWN);
++        let read_only = stats.map(|s| s.flags & flags::RDONLY != 0).unwrap_or(false);
++        let mount_point = entry.path.to_string_lossy();
++        let source = if mount_point == "/" {
++            "rootfs".to_string()
++        } else {
++            fs_type::name(fs_type).to_string()
++        };
++        out.push_str(&format!(
++            "{} {} {} {} 0 0\n",
++            escape(&source),
++            escape(&mount_point),
++            fs_type::name(fs_type),
++            if read_only { "ro" } else { "rw" },
++        ));
++    }
++    out.push_str("proc /proc proc ro 0 0\n");
++    out
++}
++
++/// Linux's escaping of `/proc/mounts` fields: space, tab, newline and backslash
++/// as octal.
++fn escape(field: &str) -> String {
++    let mut out = String::with_capacity(field.len());
++    for c in field.chars() {
++        match c {
++            ' ' => out.push_str("\\040"),
++            '\t' => out.push_str("\\011"),
++            '\n' => out.push_str("\\012"),
++            '\\' => out.push_str("\\134"),
++            c => out.push(c),
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Arc;
++    use virtual_fs::{FileSystem, TmpFileSystem};
++
++    fn root_with_tmp() -> MountFileSystem {
++        let root = MountFileSystem::new();
++        root.mount(
++            Path::new("/"),
++            Arc::new(TmpFileSystem::new()) as Arc<dyn FileSystem + Send + Sync>,
++        )
++        .unwrap();
++        root.mount(
++            Path::new("/my dir"),
++            Arc::new(TmpFileSystem::new()) as Arc<dyn FileSystem + Send + Sync>,
++        )
++        .unwrap();
++        root
++    }
++
++    #[test]
++    fn the_mount_table_lists_every_mount_in_linux_format() {
++        let text = render_mounts(&root_with_tmp());
++        let lines: Vec<&str> = text.lines().collect();
++        assert_eq!(lines[0], "rootfs / tmpfs rw 0 0");
++        assert_eq!(lines[1], "tmpfs /my\\040dir tmpfs rw 0 0");
++        assert_eq!(lines[2], "proc /proc proc ro 0 0");
++        assert_eq!(lines.len(), 3);
++    }
++
++    #[test]
++    fn proc_nodes_are_the_mount_files_and_their_dirs() {
++        assert_eq!(proc_node(Path::new("/proc")), Some(ProcNode::Dir));
++        assert_eq!(proc_node(Path::new("/proc/self")), Some(ProcNode::Dir));
++        assert_eq!(proc_node(Path::new("/proc/mounts")), Some(ProcNode::Mounts));
++        assert_eq!(
++            proc_node(Path::new("/proc/self/mounts")),
++            Some(ProcNode::Mounts)
++        );
++        assert_eq!(proc_node(Path::new("/proc/cpuinfo")), None);
++        assert_eq!(proc_node(Path::new("/procx")), None);
++        assert!(under_proc(Path::new("/proc/cpuinfo")));
++        assert!(!under_proc(Path::new("/procx")));
++    }
++
++    #[test]
++    fn the_mounts_file_size_matches_its_text() {
++        let root = root_with_tmp();
++        let md = proc_metadata(ProcNode::Mounts, &root);
++        assert!(md.is_file());
++        assert_eq!(md.len, render_mounts(&root).len() as u64);
++    }
++}
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 5c962bf..e33394b 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -569,6 +569,8 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "path_link" => Function::new_typed_with_env(&mut store, env, path_link::<Memory32>),
+         "path_open" => Function::new_typed_with_env(&mut store, env, path_open::<Memory32>),
+         "path_open2" => Function::new_typed_with_env(&mut store, env, path_open2::<Memory32>),
++        "path_statfs" => Function::new_typed_with_env(&mut store, env, path_statfs::<Memory32>),
++        "fd_statfs" => Function::new_typed_with_env(&mut store, env, fd_statfs::<Memory32>),
+         "path_readlink" => Function::new_typed_with_env(&mut store, env, path_readlink::<Memory32>),
+         "path_remove_directory" => Function::new_typed_with_env(&mut store, env, path_remove_directory::<Memory32>),
+         "path_rename" => Function::new_typed_with_env(&mut store, env, path_rename::<Memory32>),
+@@ -721,6 +723,8 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "path_link" => Function::new_typed_with_env(&mut store, env, path_link::<Memory64>),
+         "path_open" => Function::new_typed_with_env(&mut store, env, path_open::<Memory64>),
+         "path_open2" => Function::new_typed_with_env(&mut store, env, path_open2::<Memory64>),
++        "path_statfs" => Function::new_typed_with_env(&mut store, env, path_statfs::<Memory64>),
++        "fd_statfs" => Function::new_typed_with_env(&mut store, env, fd_statfs::<Memory64>),
+         "path_readlink" => Function::new_typed_with_env(&mut store, env, path_readlink::<Memory64>),
+         "path_remove_directory" => Function::new_typed_with_env(&mut store, env, path_remove_directory::<Memory64>),
+         "path_rename" => Function::new_typed_with_env(&mut store, env, path_rename::<Memory64>),
+diff --git a/lib/wasix/src/syscalls/wasix/fd_statfs.rs b/lib/wasix/src/syscalls/wasix/fd_statfs.rs
+new file mode 100644
+index 0000000..ff80c3d
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/fd_statfs.rs
+@@ -0,0 +1,42 @@
++use wasmer_wasix_types::wasi::Fsstat;
++
++use super::*;
++use crate::syscalls::*;
++
++/// ### `fd_statfs()`
++/// Statistics of the file system that holds an open file descriptor
++/// (`fstatfs(2)`).
++///
++/// Inputs:
++/// - `Fd fd`
++///     Any open file descriptor; no rights are needed, as on Linux
++/// Output:
++/// - `Fsstat *buf`
++///     Where the statistics will be written
++#[instrument(level = "trace", skip_all, fields(%fd), ret)]
++pub fn fd_statfs<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    buf: WasmPtr<Fsstat, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let env = ctx.data();
++    let (memory, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
++    let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
++    let stat = if fd_entry.is_stdio {
++        // The standard streams are terminals or pipes of the host, not files of the guest.
++        crate::fs::fsstat_from(virtual_fs::FsStats::memory(
++            virtual_fs::fs_stats::fs_type::DEVPTS,
++            0,
++            0,
++            virtual_fs::fs_stats::fs_type::DEVPTS,
++        ))
++    } else {
++        let guard = fd_entry.inode.read();
++        wasi_try_ok!(state.fs.get_statfs_for_kind(guard.deref()))
++    };
++    wasi_try_mem_ok!(buf.deref(&memory).write(stat));
++
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index eb7c938..bcf7572 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -20,11 +20,13 @@ mod fd_dup2;
+ mod fd_fdflags_get;
+ mod fd_fdflags_set;
+ mod fd_pipe;
++mod fd_statfs;
+ mod futex_wait;
+ mod futex_wake;
+ mod futex_wake_all;
+ mod getcwd;
+ mod path_open2;
++mod path_statfs;
+ mod port_addr_add;
+ mod port_addr_clear;
+ mod port_addr_list;
+@@ -117,11 +119,13 @@ pub use fd_dup2::*;
+ pub use fd_fdflags_get::*;
+ pub use fd_fdflags_set::*;
+ pub use fd_pipe::*;
++pub use fd_statfs::*;
+ pub use futex_wait::*;
+ pub use futex_wake::*;
+ pub use futex_wake_all::*;
+ pub use getcwd::*;
+ pub use path_open2::*;
++pub use path_statfs::*;
+ pub use port_addr_add::*;
+ pub use port_addr_clear::*;
+ pub use port_addr_list::*;
+diff --git a/lib/wasix/src/syscalls/wasix/path_statfs.rs b/lib/wasix/src/syscalls/wasix/path_statfs.rs
+new file mode 100644
+index 0000000..c9dac90
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/path_statfs.rs
+@@ -0,0 +1,57 @@
++use wasmer_wasix_types::wasi::Fsstat;
++
++use super::*;
++use crate::syscalls::*;
++
++/// ### `path_statfs()`
++/// Statistics of the file system that holds a path (`statfs(2)`, `statvfs(3)`).
++///
++/// Inputs:
++/// - `Fd fd`
++///     The directory that `path` is relative to
++/// - `LookupFlags flags`
++///     `SYMLINK_FOLLOW` to report the file system of a symlink's target
++/// - `const char *path`
++///     The path
++/// - `u32 path_len`
++///     The length of `path`
++/// Output:
++/// - `Fsstat *buf`
++///     Where the statistics will be written
++#[instrument(level = "trace", skip_all, fields(%fd, path = field::Empty), ret)]
++pub fn path_statfs<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    flags: LookupFlags,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    buf: WasmPtr<Fsstat, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let env = ctx.data();
++    let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
++    let path_string = unsafe { get_input_str_ok!(&memory, path, path_len) };
++    Span::current().record("path", path_string.as_str());
++
++    let root_dir = wasi_try_ok!(state.fs.get_fd(fd));
++    let (inode, owner) = wasi_try_ok!(state.fs.get_owned_inode_at_path_from_inode(
++        inodes,
++        root_dir.inode.clone(),
++        &path_string,
++        flags & __WASI_LOOKUP_SYMLINK_FOLLOW != 0,
++    ));
++    // statfs needs no read right on the target, only the right to look it up.
++    wasi_try_ok!(
++        state
++            .fs
++            .check_path_right(&root_dir, &owner, Rights::PATH_FILESTAT_GET)
++    );
++    let stat = {
++        let guard = inode.read();
++        wasi_try_ok!(state.fs.get_statfs_for_kind(guard.deref()))
++    };
++    wasi_try_mem_ok!(buf.deref(&memory).write(stat));
++
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/tests/wasm_tests/path/proc-mounts/main.c b/lib/wasix/tests/wasm_tests/path/proc-mounts/main.c
+new file mode 100644
+index 0000000..f29c638
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/proc-mounts/main.c
+@@ -0,0 +1,108 @@
++//#MappedDirectory: $temp:/hostdir
++//#ExpectedStdout: proc mounts ok
++
++// The engine's /proc/mounts and /proc/self/mounts list the guest's mounts in
++// Linux's format ("fsname dir type opts freq passno" per line); /proc is listed in
++// / and refuses writes. The lines are parsed here, so the test needs no mntent.h.
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fails;
++#define CHECK(cond, ...)                                                                           \
++  do {                                                                                             \
++    if (!(cond)) {                                                                                 \
++      printf(__VA_ARGS__);                                                                         \
++      printf("\n");                                                                                \
++      fails++;                                                                                     \
++    }                                                                                              \
++  } while (0)
++
++static char *slurp(const char *path) {
++  FILE *f = fopen(path, "r");
++  if (!f) return NULL;
++  static char bufs[2][8192];
++  static int which;
++  char *buf = bufs[which++ & 1];
++  size_t n = fread(buf, 1, 8191, f);
++  buf[n] = 0;
++  fclose(f);
++  return buf;
++}
++
++// True if the comma-separated option list has the option `opt`.
++static int has_opt(const char *opts, const char *opt) {
++  size_t n = strlen(opt);
++  for (const char *p = opts; *p;) {
++    if (!strncmp(p, opt, n) && (p[n] == ',' || p[n] == 0)) return 1;
++    const char *comma = strchr(p, ',');
++    if (!comma) break;
++    p = comma + 1;
++  }
++  return 0;
++}
++
++int main(void) {
++  FILE *m = fopen("/proc/mounts", "r");
++  CHECK(m != NULL, "open /proc/mounts: %s", strerror(errno));
++  int saw_root = 0, saw_host = 0, saw_proc = 0;
++  if (m) {
++    char line[1024], fsname[256], dir[256], type[64], opts[256];
++    int freq, passno;
++    while (fgets(line, sizeof line, m)) {
++      int got = sscanf(line, "%255s %255s %63s %255s %d %d", fsname, dir, type, opts, &freq,
++                       &passno);
++      CHECK(got == 6, "a malformed mounts line: %s", line);
++      if (got != 6) continue;
++      if (!strcmp(dir, "/")) saw_root = 1;
++      if (!strcmp(dir, "/hostdir")) {
++        saw_host = 1;
++        CHECK(has_opt(opts, "rw"), "/hostdir is not rw: %s", opts);
++      }
++      if (!strcmp(dir, "/proc")) {
++        saw_proc = 1;
++        CHECK(!strcmp(type, "proc"), "/proc type %s", type);
++      }
++    }
++    fclose(m);
++  }
++  CHECK(saw_root && saw_host && saw_proc, "mounts: / %d, /hostdir %d, /proc %d", saw_root, saw_host,
++        saw_proc);
++
++  char *a = slurp("/proc/mounts");
++  char *b = slurp("/proc/self/mounts");
++  CHECK(a && b && !strcmp(a, b), "/proc/mounts and /proc/self/mounts differ");
++
++  DIR *d = opendir("/");
++  int listed = 0;
++  if (d) {
++    struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++      if (!strcmp(e->d_name, "proc")) listed = 1;
++    closedir(d);
++  }
++  CHECK(listed, "/ does not list proc");
++
++  d = opendir("/proc");
++  int saw_mounts = 0, saw_self = 0;
++  if (d) {
++    struct dirent *e;
++    while ((e = readdir(d)) != NULL) {
++      if (!strcmp(e->d_name, "mounts")) saw_mounts = 1;
++      if (!strcmp(e->d_name, "self")) saw_self = 1;
++    }
++    closedir(d);
++  }
++  CHECK(saw_mounts && saw_self, "/proc lists mounts %d self %d", saw_mounts, saw_self);
++
++  int fd = open("/proc/mounts", O_WRONLY);
++  CHECK(fd < 0, "/proc/mounts opened for writing");
++
++  if (fails) return 1;
++  printf("proc mounts ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/path/statfs/main.c b/lib/wasix/tests/wasm_tests/path/statfs/main.c
+new file mode 100644
+index 0000000..78cd590
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/statfs/main.c
+@@ -0,0 +1,115 @@
++//#MappedDirectory: $temp:/hostdir
++//#CurrentDirectory: /hostdir
++//#ExpectedStdout: statfs ok
++
++// fd_statfs and path_statfs report the file system that holds a path: the
++// host's real numbers for a mapped host directory, tmpfs for /tmp, proc for
++// /proc and pipefs for a pipe. The calls are made directly, so the test does
++// not depend on a libc that already wraps them.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++typedef struct {
++  uint64_t fs_type, bsize, frsize, blocks, bfree, bavail, files, ffree, fsid, namemax, flags;
++} fsstat_t;
++
++_Static_assert(sizeof(fsstat_t) == 88, "Fsstat is 88 bytes");
++
++__attribute__((import_module("wasix_32v1"), import_name("fd_statfs"))) int
++__wasix_fd_statfs(int fd, fsstat_t *buf);
++__attribute__((import_module("wasix_32v1"), import_name("path_statfs"))) int
++__wasix_path_statfs(int fd, int flags, const char *path, unsigned long path_len, fsstat_t *buf);
++
++#define TMPFS_MAGIC 0x01021994u
++#define PROC_MAGIC 0x9FA0u
++#define PIPEFS_MAGIC 0x50495045u
++#define ST_RDONLY 1u
++
++static int fails;
++#define CHECK(cond, ...)                                                                           \
++  do {                                                                                             \
++    if (!(cond)) {                                                                                 \
++      printf(__VA_ARGS__);                                                                         \
++      printf("\n");                                                                                \
++      fails++;                                                                                     \
++    }                                                                                              \
++  } while (0)
++
++static int fd_of(const char *dir) {
++  int fd = open(dir, O_RDONLY | O_DIRECTORY);
++  if (fd < 0) printf("open %s: %s\n", dir, strerror(errno));
++  return fd;
++}
++
++int main(void) {
++  fsstat_t a, b;
++
++  // A mapped host directory: real blocks, writable.
++  int host = fd_of("/hostdir");
++  if (host < 0) return 1;
++  int r = __wasix_fd_statfs(host, &a);
++  CHECK(r == 0, "fd_statfs(/hostdir) = %d", r);
++  CHECK(a.blocks > 0, "host blocks = 0");
++  CHECK(a.bfree <= a.blocks && a.bavail <= a.blocks, "host free > total");
++  CHECK(a.bsize > 0 && a.frsize > 0 && a.namemax > 0, "host sizes are 0");
++  CHECK(!(a.flags & ST_RDONLY), "host dir is read-only");
++
++  // The same file system by path, relative to the directory fd.
++  r = __wasix_path_statfs(host, 1, ".", 1, &b);
++  CHECK(r == 0, "path_statfs(.) = %d", r);
++  CHECK(b.fsid == a.fsid && b.fs_type == a.fs_type && b.blocks == a.blocks,
++        "path_statfs and fd_statfs differ");
++
++  // A missing path is ENOENT.
++  r = __wasix_path_statfs(host, 1, "no-such-entry", 13, &b);
++  CHECK(r == ENOENT, "path_statfs(missing) = %d, want ENOENT", r);
++
++  // /tmp is the engine's in-memory tmpfs.
++  int tmp = fd_of("/tmp");
++  if (tmp < 0) return 1;
++  r = __wasix_fd_statfs(tmp, &b);
++  CHECK(r == 0 && b.fs_type == TMPFS_MAGIC, "fd_statfs(/tmp) = %d type 0x%llx", r,
++        (unsigned long long)b.fs_type);
++  CHECK(b.blocks > 0 && b.bfree <= b.blocks, "tmpfs blocks %llu free %llu",
++        (unsigned long long)b.blocks, (unsigned long long)b.bfree);
++
++  // /proc is the engine's read-only proc view.
++  int proc = fd_of("/proc");
++  if (proc < 0) return 1;
++  r = __wasix_fd_statfs(proc, &b);
++  CHECK(r == 0 && b.fs_type == PROC_MAGIC && (b.flags & ST_RDONLY), "fd_statfs(/proc) = %d type 0x%llx",
++        r, (unsigned long long)b.fs_type);
++
++  // An open file answers after it is unlinked, on the host and in /tmp, and
++  // reports the same file system as its directory (and a stable tmpfs id).
++  const char *gone[] = {"/hostdir/statfs-gone", "/tmp/statfs-gone"};
++  int dirs[] = {host, tmp};
++  for (int i = 0; i < 2; i++) {
++    fsstat_t dir, file;
++    int fd = open(gone[i], O_RDWR | O_CREAT | O_TRUNC, 0600);
++    CHECK(fd >= 0, "open %s: %s", gone[i], strerror(errno));
++    if (fd < 0) continue;
++    CHECK(unlink(gone[i]) == 0, "unlink %s", gone[i]);
++    r = __wasix_fd_statfs(fd, &file);
++    CHECK(r == 0, "fd_statfs(%s after unlink) = %d", gone[i], r);
++    r = __wasix_fd_statfs(dirs[i], &dir);
++    CHECK(r == 0 && dir.fsid == file.fsid && dir.fs_type == file.fs_type,
++          "%s: the unlinked file and its directory differ", gone[i]);
++    close(fd);
++  }
++
++  // A pipe reports pipefs.
++  int p[2];
++  if (pipe(p) != 0) return 1;
++  r = __wasix_fd_statfs(p[0], &b);
++  CHECK(r == 0 && b.fs_type == PIPEFS_MAGIC, "fd_statfs(pipe) = %d type 0x%llx", r,
++        (unsigned long long)b.fs_type);
++
++  if (fails) return 1;
++  printf("statfs ok\n");
++  return 0;
++}

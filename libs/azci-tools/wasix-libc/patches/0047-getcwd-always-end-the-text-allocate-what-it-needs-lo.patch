@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 47/59] getcwd: always end the text, allocate what it needs;
+ long folder names
+
+The runtime writes no zero at the end when the path fills the buffer.
+getcwd(NULL, 0) allocated exactly that, so 23 of 64 calls gave old bytes
+of the heap behind the path (Dir.pwd of Ruby), and a buffer without room
+for the zero was no ERANGE. getcwd(NULL, size) failed with EINVAL.
+
+Relative paths used a buffer of 256 bytes for the current directory, so
+below a longer one no relative path was found. When the runtime refuses a
+chdir, the libc takes its directory over again.
+---
+ libc-bottom-half/sources/chdir.c  | 45 ++++++++++++++--------------
+ libc-bottom-half/sources/getcwd.c | 50 +++++++++++++++++++++++--------
+ 2 files changed, 61 insertions(+), 34 deletions(-)
+
+diff --git a/libc-bottom-half/sources/chdir.c b/libc-bottom-half/sources/chdir.c
+index dbd6a8b..37a5416 100644
+--- a/libc-bottom-half/sources/chdir.c
++++ b/libc-bottom-half/sources/chdir.c
+@@ -72,32 +72,31 @@ int chdir_legacy(const char *path)
+     return 0;
+ }
+ 
++// Takes over the current directory of the runtime, whatever its length.
++static int sync_cwd(void) {
++    char *new_cwd = getcwd(NULL, 0);
++    if (new_cwd == NULL)
++        return -1;
++
++    __wasilibc_cwd_lock();
++    char *prev_cwd = __wasilibc_cwd;
++    __wasilibc_cwd = new_cwd;
++
++    if (__wasilibc_cwd_mallocd)
++        free(prev_cwd);
++
++    __wasilibc_cwd_is_synced = 1; // we synced the cwd
++    __wasilibc_cwd_mallocd = 1; // we allocated so next time, prev_cwd must be freed.
++    __wasilibc_cwd_unlock();
++    return 0;
++}
++
+ // Absolute inputs are borrowed. Relative inputs use caller-owned temporary storage.
+ static const char *make_absolute(const char *path, char **allocated) {
+     *allocated = NULL;
+     // if the libc has not synced with the runtime yet, call into the runtime to get the cwd
+-    if (!__wasilibc_cwd_is_synced) {
+-        char cwd[256];
+-        if (getcwd(cwd, sizeof(cwd)) != NULL) {
+-            char *new_cwd = malloc(strlen(cwd) + 1);
+-            if (new_cwd != NULL) {
+-                strcpy(new_cwd, cwd);
+-            }
+-
+-            __wasilibc_cwd_lock();
+-            char *prev_cwd = __wasilibc_cwd;
+-            __wasilibc_cwd = new_cwd;
+-
+-            if (__wasilibc_cwd_mallocd)
+-                free(prev_cwd);
+-
+-            __wasilibc_cwd_is_synced = 1; // we synced the cwd
+-            __wasilibc_cwd_mallocd = 1; // we allocated so next time, prev_cwd must be freed.
+-            __wasilibc_cwd_unlock();
+-        } else {
+-            return NULL;
+-        }
+-    }
++    if (!__wasilibc_cwd_is_synced && sync_cwd() != 0)
++        return NULL;
+ 
+     // If this path is absolute, then we return it as-is.
+     if (path[0] == '/') {
+@@ -209,6 +208,8 @@ int chdir(const char *path)
+     // otherwise we let the operating system know we are changing the current path
+     __wasi_errno_t error = __wasi_chdir(path);
+     if (error != 0) {
++      // the directory did not change: forget what chdir_legacy noted
++      sync_cwd();
+       errno = error;
+       return -1;
+     }
+diff --git a/libc-bottom-half/sources/getcwd.c b/libc-bottom-half/sources/getcwd.c
+index 8a4a30f..154af09 100644
+--- a/libc-bottom-half/sources/getcwd.c
++++ b/libc-bottom-half/sources/getcwd.c
+@@ -15,23 +15,49 @@ void __wasilibc_cwd_unlock(void) { UNLOCK(lock); }
+ #define __wasilibc_cwd_unlock() (void)0
+ #endif
+ 
++// The runtime writes the path and ends it with a zero only when the buffer
++// has room for one, and it succeeds when there is none. So the buffer it
++// sees is one byte shorter than the real one, and that byte becomes the end.
+ char *getcwd(char *buf, size_t size)
+ {
+-    __wasi_pointersize_t bufsize = size;
+-    __wasi_errno_t error = __wasi_getcwd((uint8_t *)buf, &bufsize);
+-    if (error == ERANGE && buf == NULL) {
+-        buf = (char *)__libc_malloc(bufsize);
+-        if (buf == NULL) {
++    if (buf != NULL) {
++        if (size == 0) {
++            errno = EINVAL;
+             return NULL;
+         }
+-        error = __wasi_getcwd((uint8_t *)buf, &bufsize);
++        __wasi_pointersize_t len = size - 1;
++        // One byte holds no path; the runtime takes 0 for a missing buffer.
++        __wasi_errno_t error = len == 0 ? __WASI_ERRNO_RANGE
++                                        : __wasi_getcwd((uint8_t *)buf, &len);
++        if (error != 0) {
++            errno = error;
++            return NULL;
++        }
++        buf[len] = 0;
++        return buf;
+     }
+-    
+-    if (error != 0) {
+-      errno = error;
+-      return NULL;
++
++    // No buffer: allocate what the path needs, whatever size says (as musl).
++    // Another thread may change the directory between two calls.
++    size_t room = 256;
++    for (;;) {
++        char *own = malloc(room + 1);
++        if (own == NULL)
++            return NULL;
++        __wasi_pointersize_t len = room;
++        __wasi_errno_t error = __wasi_getcwd((uint8_t *)own, &len);
++        if (error == 0) {
++            own[len] = 0;
++            char *fit = realloc(own, len + 1);
++            return fit != NULL ? fit : own;
++        }
++        free(own);
++        if (error != __WASI_ERRNO_RANGE || len <= room) {
++            errno = error;
++            return NULL;
++        }
++        room = len;
+     }
+-    return buf;
+ }
+ 
+ char *getcwd_legacy(char *buf, size_t size)
+@@ -55,4 +81,4 @@ char *getcwd_legacy(char *buf, size_t size)
+     }
+     __wasilibc_cwd_unlock();
+     return buf;
+-}
+\ No newline at end of file
++}
+-- 
+2.39.5 (Apple Git-154)
+

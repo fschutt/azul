@@ -1,5 +1,5 @@
 id = "tool-cargo"
-title = "the smoke test of tools.json for cargo 0.99.0 still gives what it expects"
+title = "the smoke test of tools.json for cargo 1.100.1 still gives what it expects"
 guards = ["cargo"]
 kind = "tool"
 owner = "tools"
@@ -7,16 +7,15 @@ engine_patch = false
 
 [needs]
 tools = ["cargo"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run --stack-size 33554432 --env HOME=/tmp --volume \"$AZCI_TOOL_CARGO:/cargo\" \"$AZCI_TOOL_CARGO/bin/cargo.wasm\" -- --version"
+command = "\"{wasmer}\" run --stack-size 33554432 --env HOME=/tmp \"$AZCI_TOOL_CARGO\" -- --version"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["cargo 1."]
+stdout_has = ["cargo 1.100.1 (3acc79c0c 2026-11-05)"]
 
 [stock]
-result = "passes"
-seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"
+result = "unknown"

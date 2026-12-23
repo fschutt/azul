@@ -149,7 +149,6 @@ fn the_host_publishes_its_paragraphs_and_the_caret_in_them() {
         },
         DomId::ROOT_ID,
         NodeId::new(TWO),
-        0,
     ));
 
     lw.update_a11y_tree();

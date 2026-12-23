@@ -1,0 +1,1461 @@
+feat(wasix): interval timers run in nanoseconds and wake the process
+
+proc_raise_interval read the nanoseconds of the libc as milliseconds, so
+setitimer and alarm never fired, and a due timer woke nobody. A host task
+per timer raises the signal on time in the threads of the process that set
+it, ends when the timer is replaced or the process is gone, and skips the
+ticks that it missed. A signal that a handler took lets resolve, spawn and
+sendfile go on.
+
+Fork branch ci-wip/azci-engine-19 at 99acae31d13f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after sigkill-ends-at-once.patch.
+
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index a2c5cff..6e9a45d 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -306,6 +306,142 @@ mod tests {
+         assert_eq!(process.active_threads(), 0);
+     }
+ 
++    /// An interval timer that expires raises its signal in the process's own
++    /// threads while it is the timer that was set last; a one-shot timer ends
++    /// after one signal, and a timer of a process without threads ends.
++    #[test]
++    fn an_expired_interval_timer_signals_the_threads_of_its_process() {
++        use std::time::Duration;
++        use wasmer_wasix_types::types::Signal;
++
++        use crate::os::task::{process::raise_signal_interval, signal::WasiSignalInterval};
++
++        let p = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = p.new_process(ModuleHash::random()).unwrap();
++        let set = |generation: u64, repeat: bool| {
++            process.inner.0.lock().unwrap().signal_intervals.insert(
++                Signal::Sigalrm,
++                WasiSignalInterval {
++                    signal: Signal::Sigalrm,
++                    interval: Duration::from_millis(1),
++                    repeat,
++                    generation,
++                    stop: tokio::sync::oneshot::channel().0,
++                },
++            );
++        };
++
++        // no threads: the timer ends without a signal
++        set(1, true);
++        assert!(!raise_signal_interval(&process.inner, Signal::Sigalrm, 1));
++        assert!(process.inner.0.lock().unwrap().signal_intervals.is_empty());
++
++        let main = process
++            .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++            .unwrap();
++        set(2, true);
++        assert!(raise_signal_interval(&process.inner, Signal::Sigalrm, 2));
++        assert_eq!(main.as_thread().pop_signals(), vec![Signal::Sigalrm]);
++
++        // set again: the task of generation 2 ends without a signal
++        set(3, true);
++        assert!(!raise_signal_interval(&process.inner, Signal::Sigalrm, 2));
++        assert!(main.as_thread().pop_signals().is_empty());
++
++        // a one-shot timer raises once and is gone
++        set(4, false);
++        assert!(!raise_signal_interval(&process.inner, Signal::Sigalrm, 4));
++        assert_eq!(main.as_thread().pop_signals(), vec![Signal::Sigalrm]);
++        assert!(process.inner.0.lock().unwrap().signal_intervals.is_empty());
++    }
++
++    /// A timer that wakes late keeps its rate: the next tick is due one
++    /// interval after the last due time, and ticks it fell behind on by more
++    /// than one period are skipped, not fired in a burst.
++    #[test]
++    fn a_late_timer_keeps_its_rate_and_skips_missed_ticks() {
++        use crate::os::task::signal::next_signal_tick;
++
++        let (start, interval) = (1_000, 10);
++        // on time, or late by less than one period: the next tick
++        assert_eq!(next_signal_tick(start, interval, 1, 1_010), 2);
++        assert_eq!(next_signal_tick(start, interval, 1, 1_019), 2);
++        assert_eq!(next_signal_tick(start, interval, 7, 1_075), 8);
++        // tick 2 (due at 1_020) is already past: skip to tick 3
++        assert_eq!(next_signal_tick(start, interval, 1, 1_020), 3);
++        // 3.5 periods behind: ticks 2 to 4 are skipped, tick 5 is next
++        assert_eq!(next_signal_tick(start, interval, 1, 1_045), 5);
++        // the tick that comes back is always still ahead of `now`
++        for now in 1_010..1_200 {
++            let next = next_signal_tick(start, interval, 1, now);
++            assert!(start + next * interval > now);
++            assert!(next == 2 || start + (next - 1) * interval <= now);
++        }
++    }
++
++    /// Setting a timer again, stopping it, and the end of its process each
++    /// end the old host task at once, so a signal has at most one live task.
++    #[cfg(feature = "sys-thread")]
++    #[test]
++    fn a_timer_set_again_stopped_or_ended_leaves_no_old_task_asleep() {
++        use std::time::{Duration, Instant};
++        use wasmer_wasix_types::{
++            types::Signal,
++            wasi::{Errno, ExitCode},
++        };
++
++        use crate::{VirtualTaskManager, runtime::task_manager::tokio::TokioTaskManager};
++
++        let rt = tokio::runtime::Runtime::new().unwrap();
++        let tasks: Arc<dyn VirtualTaskManager> =
++            Arc::new(TokioTaskManager::new(rt.handle().clone()));
++        // Each live timer task holds one clone of `tasks`
++        let live_tasks_become = |expected: usize| {
++            let deadline = Instant::now() + Duration::from_secs(5);
++            loop {
++                let live = Arc::strong_count(&tasks) - 1;
++                if live == expected {
++                    return;
++                }
++                assert!(
++                    Instant::now() < deadline,
++                    "{live} timer tasks alive, expected {expected}"
++                );
++                std::thread::sleep(Duration::from_millis(5));
++            }
++        };
++
++        let p = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = p.new_process(ModuleHash::random()).unwrap();
++        let hour = Some(Duration::from_secs(3600));
++
++        process.signal_interval(Signal::Sigalrm, hour, true, &tasks);
++        live_tasks_become(1);
++        for _ in 0..10 {
++            process.signal_interval(Signal::Sigalrm, hour, true, &tasks);
++        }
++        live_tasks_become(1);
++
++        // another signal's timer has a task of its own
++        process.signal_interval(Signal::Sigvtalrm, hour, true, &tasks);
++        live_tasks_become(2);
++
++        process.signal_interval(Signal::Sigalrm, None, true, &tasks);
++        live_tasks_become(1);
++
++        process.terminate(ExitCode::from(Errno::Success));
++        live_tasks_become(0);
++        assert!(process.inner.0.lock().unwrap().signal_intervals.is_empty());
++    }
++
+     /// Simple test to ensure task limits are respected.
+     #[test]
+     fn test_control_plane_task_limits() {
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index f1f584b..9653760 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -25,7 +25,8 @@ use wasmer_wasix_types::{
+ };
+ 
+ use crate::{
+-    WasiThread, WasiThreadHandle, WasiThreadId, os::task::signal::WasiSignalInterval,
++    VirtualTaskManager, WasiThread, WasiThreadHandle, WasiThreadId,
++    os::task::signal::{MIN_SIGNAL_INTERVAL, WasiSignalInterval, next_signal_tick},
+     syscalls::platform_clock_time_get,
+ };
+ 
+@@ -163,6 +164,8 @@ pub struct WasiProcessInner {
+     pub thread_count: u32,
+     /// Signals that will be triggered at specific intervals
+     pub signal_intervals: HashMap<Signal, WasiSignalInterval>,
++    /// The generation of the last timer set in `signal_intervals`
++    pub signal_interval_generation: u64,
+     /// List of all the children spawned from this thread
+     pub children: Vec<WasiProcess>,
+     /// Represents a checkpoint which blocks all the threads
+@@ -436,6 +439,7 @@ impl WasiProcess {
+                 threads: Default::default(),
+                 thread_count: Default::default(),
+                 signal_intervals: Default::default(),
++                signal_interval_generation: 0,
+                 children: Default::default(),
+                 checkpoint: WasiProcessCheckpoint::Execute,
+                 wakers: Default::default(),
+@@ -797,28 +801,77 @@ impl WasiProcess {
+         })
+     }
+ 
+-    /// Signals one of the threads every interval
+-    pub fn signal_interval(&self, signal: Signal, interval: Option<Duration>, repeat: bool) {
++    /// Raises `signal` in this process after every `interval` (once unless
++    /// `repeat`); `None` stops the signal's timer. A host task on `tasks`
++    /// sleeps and raises the signal, so it arrives like any other signal: at
++    /// the next syscall of a running thread, and it wakes a thread that is
++    /// blocked in a syscall.
++    pub fn signal_interval(
++        &self,
++        signal: Signal,
++        interval: Option<Duration>,
++        repeat: bool,
++        tasks: &Arc<dyn VirtualTaskManager>,
++    ) {
+         let mut inner = self.inner.0.lock().unwrap();
+-
+-        let interval = match interval {
+-            None => {
+-                inner.signal_intervals.remove(&signal);
+-                return;
+-            }
+-            Some(a) => a,
++        let Some(interval) = interval else {
++            inner.signal_intervals.remove(&signal);
++            return;
+         };
+-
+-        let now = platform_clock_time_get(Snapshot0Clockid::Monotonic, 1_000_000).unwrap() as u128;
++        let interval = interval.max(MIN_SIGNAL_INTERVAL);
++        inner.signal_interval_generation += 1;
++        let generation = inner.signal_interval_generation;
++        let (stop, mut stopped) = tokio::sync::oneshot::channel();
++        // Replaces the signal's old timer, whose task ends when its `stop`
++        // is dropped here
+         inner.signal_intervals.insert(
+             signal,
+             WasiSignalInterval {
+                 signal,
+                 interval,
+-                last_signal: now,
+                 repeat,
++                generation,
++                stop,
+             },
+         );
++        drop(inner);
++
++        let process = Arc::downgrade(&self.inner);
++        let sleeper = tasks.clone();
++        let start = monotonic_nanos();
++        let interval_ns = interval.as_nanos();
++        let spawned = tasks.task_shared(Box::new(move || {
++            Box::pin(async move {
++                let mut tick: u128 = 1;
++                loop {
++                    // sleep until the tick is due, not for a whole interval,
++                    // so the wake latency does not add up
++                    let due = start + tick * interval_ns;
++                    let wait = due.saturating_sub(monotonic_nanos());
++                    let wait = Duration::from_nanos(u64::try_from(wait).unwrap_or(u64::MAX));
++                    tokio::select! {
++                        _ = sleeper.sleep_now(wait) => {}
++                        // set again, stopped, or the process ended
++                        _ = &mut stopped => return,
++                    }
++                    let Some(inner) = process.upgrade() else {
++                        return;
++                    };
++                    if !raise_signal_interval(&inner, signal, generation) {
++                        return;
++                    }
++                    tick = next_signal_tick(start, interval_ns, tick, monotonic_nanos());
++                }
++            })
++        }));
++        if let Err(err) = spawned {
++            tracing::warn!(
++                pid = %self.pid,
++                ?signal,
++                error = &err as &dyn std::error::Error,
++                "failed to start the interval timer"
++            );
++        }
+     }
+ 
+     /// Returns the number of active threads for this process
+@@ -902,10 +955,12 @@ impl WasiProcess {
+         tracing::trace!(%pid, %exit_code, "process-terminate");
+         // FIXME: this is wrong, threads might still be running!
+         // Need special logic for the main thread.
+-        let guard = self.inner.0.lock().unwrap();
++        let mut guard = self.inner.0.lock().unwrap();
+         for thread in guard.threads.values() {
+             thread.set_status_finished(Ok(exit_code))
+         }
++        // stops the host tasks of the interval timers
++        guard.signal_intervals.clear();
+     }
+ }
+ 
+@@ -966,6 +1021,46 @@ fn signal_threads_internal(process: &LockableWasiProcessInner, signal: Signal) {
+     }
+ }
+ 
++/// The monotonic clock in nanoseconds, which interval timers count on
++fn monotonic_nanos() -> u128 {
++    platform_clock_time_get(Snapshot0Clockid::Monotonic, 1)
++        .map_or(0, |now| u128::try_from(now).unwrap_or(0))
++}
++
++/// Raises the signal of an interval timer that expired, if the timer is still
++/// the one of `generation`. Returns whether the timer runs on.
++///
++/// The signal goes to the process's own threads. `signal_process` would
++/// forward it to the children while the process waits for them, but a timer
++/// belongs to the process that set it.
++pub(crate) fn raise_signal_interval(
++    process: &LockableWasiProcessInner,
++    signal: Signal,
++    generation: u64,
++) -> bool {
++    let mut guard = process.0.lock().unwrap();
++    let Some(timer) = guard.signal_intervals.get(&signal) else {
++        return false;
++    };
++    if timer.generation != generation {
++        return false;
++    }
++    if guard.threads.is_empty() {
++        // the process has ended
++        guard.signal_intervals.remove(&signal);
++        return false;
++    }
++    let repeat = timer.repeat;
++    if !repeat {
++        guard.signal_intervals.remove(&signal);
++    }
++    trace!(pid = %guard.pid, ?signal, "signal-interval");
++    for thread in guard.threads.values() {
++        thread.signal(signal);
++    }
++    repeat
++}
++
+ pub(super) fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
+     let Some(memory) = &process.memory else {
+         return;
+diff --git a/lib/wasix/src/os/task/signal.rs b/lib/wasix/src/os/task/signal.rs
+index e687d07..949ad92 100644
+--- a/lib/wasix/src/os/task/signal.rs
++++ b/lib/wasix/src/os/task/signal.rs
+@@ -140,6 +140,8 @@ pub fn default_action_terminates(sig: Signal) -> bool {
+     )
+ }
+ 
++/// An interval timer of a process (`proc_raise_interval`, which `setitimer`
++/// calls). A host task sleeps for `interval` and raises `signal`.
+ #[derive(Debug)]
+ pub struct WasiSignalInterval {
+     /// Signal that will be raised
+@@ -148,8 +150,29 @@ pub struct WasiSignalInterval {
+     pub interval: Duration,
+     /// Flag that indicates if the signal should repeat
+     pub repeat: bool,
+-    /// Last time that a signal was triggered
+-    pub last_signal: u128,
++    /// Which setting of the timer this is. A task that wakes for a timer
++    /// that was set again meanwhile does not raise the signal.
++    pub generation: u64,
++    /// The host task waits on the other end. Dropping this (the timer is set
++    /// again, stopped, or its process ends) ends the task at once.
++    pub stop: tokio::sync::oneshot::Sender<()>,
++}
++
++/// The shortest interval a timer runs at: a shorter one is raised to it, so
++/// that a guest cannot make the host raise signals in a busy loop.
++pub const MIN_SIGNAL_INTERVAL: Duration = Duration::from_micros(100);
++
++/// Tick `n` of a timer that started at `start` is due at `start + n *
++/// interval`, so the wake latency does not add up. Returns the tick after
++/// `fired`, or, if the timer fell behind by more than one period at `now`,
++/// the first tick still ahead: missed ticks are skipped, not fired in a
++/// burst. Times are in nanoseconds; `interval` is not 0.
++pub(crate) fn next_signal_tick(start: u128, interval: u128, fired: u128, now: u128) -> u128 {
++    let next = fired + 1;
++    if start + next * interval > now {
++        return next;
++    }
++    (now - start) / interval + 1
+ }
+ 
+ pub fn default_signal_handler() -> Arc<DynSignalHandlerAbi> {
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index ab61275..43d251e 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -689,6 +689,10 @@ impl Drop for WasiThreadHandleProtected {
+                 // held, a condition it would signal): end the whole process.
+                 end_process_after_host_panic(&inner, id);
+             }
++            if inner.threads.is_empty() {
++                // the process has ended: stop its interval timers
++                inner.signal_intervals.clear();
++            }
+         }
+     }
+ }
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 3c851ad..04cae52 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -16,7 +16,6 @@ use crate::{
+         },
+     },
+     state::PreparedInstanceGroupData,
+-    syscalls::platform_clock_time_get,
+ };
+ use futures::future::BoxFuture;
+ use rand::RngExt;
+@@ -42,7 +41,7 @@ use wasmer_config::package::PackageSource;
+ use wasmer_types::ModuleHash;
+ use wasmer_wasix_types::{
+     types::Signal,
+-    wasi::{Errno, ExitCode, Snapshot0Clockid},
++    wasi::{Errno, ExitCode},
+     wasix::ThreadStartType,
+ };
+ use webc::metadata::annotations::Wasi;
+@@ -863,7 +862,7 @@ impl WasiEnv {
+ 
+     pub(crate) fn process_signals_internal(
+         ctx: &mut FunctionEnvMut<'_, Self>,
+-        mut signals: Vec<Signal>,
++        signals: Vec<Signal>,
+     ) -> Result<HandlerRun, WasiError> {
+         let env = ctx.data();
+         // SIGKILL never reaches the guest callback, also when it was queued after the
+@@ -877,33 +876,8 @@ impl WasiEnv {
+             .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
+         let inner = env_inner.main_module_instance_handles();
+         if let Some(handler) = inner.signal.clone() {
+-            // We might also have signals that trigger on timers
+-            let mut now = 0;
+-            {
+-                let mut has_signal_interval = false;
+-                let mut inner = env.process.inner.0.lock().unwrap();
+-                if !inner.signal_intervals.is_empty() {
+-                    now = platform_clock_time_get(Snapshot0Clockid::Monotonic, 1_000_000).unwrap()
+-                        as u128;
+-                    for signal in inner.signal_intervals.values() {
+-                        let elapsed = now - signal.last_signal;
+-                        if elapsed >= signal.interval.as_nanos() {
+-                            has_signal_interval = true;
+-                            break;
+-                        }
+-                    }
+-                }
+-                if has_signal_interval {
+-                    for signal in inner.signal_intervals.values_mut() {
+-                        let elapsed = now - signal.last_signal;
+-                        if elapsed >= signal.interval.as_nanos() {
+-                            signal.last_signal = now;
+-                            signals.push(signal.signal);
+-                        }
+-                    }
+-                }
+-            }
+-
++            // Interval timers raise their signals from a host task
++            // (WasiProcess::signal_interval): they are in `signals` already.
+             let mut run = HandlerRun::None;
+             for signal in signals {
+                 // Skip over Sigwakeup, which is host-side-only
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 8ec5bd1..7b93a56 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -341,7 +341,11 @@ where
+         return Err(WasiError::Exit(exit_code));
+     }
+ 
+-    // This poller will process any signals when the main working function is idle
++    // This poller processes signals while the work is idle. A signal does not
++    // end the call (SA_RESTART-like, as AsyncifyPoller): a handler runs and
++    // the call keeps waiting, a signal without a handler gets its default
++    // action, which either ignores it or ends the process. The work is only
++    // dropped when the process ends.
+     struct SignalPoller<'a, 'b, Fut, T>
+     where
+         Fut: Future<Output = Result<T, Errno>>,
+@@ -355,15 +359,35 @@ where
+     {
+         type Output = Result<Fut::Output, WasiError>;
+         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++            // A few rounds catch the signals that arrive while a handler
++            // runs. Signals that stay queued (a pending rewind) wait for the
++            // next syscall; a new signal or the work wakes this poller.
++            const SIGNAL_ROUNDS: usize = 4;
++
+             if let Poll::Ready(res) = Pin::new(&mut self.pinned_work).poll(cx) {
+                 return Poll::Ready(Ok(res));
+             }
+-            if let Some(signals) = self.ctx.data().thread.pop_signals_or_subscribe(cx.waker()) {
+-                if let Err(err) = WasiEnv::process_signals_internal(self.ctx, signals) {
++            for _ in 0..SIGNAL_ROUNDS {
++                // Subscribes only when the queue is empty, so no signal is missed
++                if !self.ctx.data().thread.has_signals_or_subscribe(cx.waker()) {
++                    return Poll::Pending;
++                }
++                match WasiEnv::process_signals_and_exit(self.ctx) {
++                    Ok(Ok(_)) => {}
++                    Ok(Err(err)) => {
++                        return Poll::Ready(Err(WasiError::Exit(ExitCode::from(err))));
++                    }
++                    Err(err) => return Poll::Ready(Err(err)),
++                }
++                if let Some(exit_code) = self.ctx.data().should_exit() {
++                    return Poll::Ready(Err(WasiError::Exit(exit_code)));
++                }
++                // Sigwakeup asks for pending dynamic-linking operations
++                if let Err(err) = WasiEnv::do_pending_link_operations(self.ctx, false) {
+                     return Poll::Ready(Err(err));
+                 }
+-                return Poll::Ready(Ok(Err(Errno::Intr)));
+             }
++            self.ctx.data().thread.signals_subscribe(cx.waker());
+             Poll::Pending
+         }
+     }
+diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+index a6e31c9..8e863a3 100644
+--- a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
++++ b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+@@ -367,7 +367,8 @@ where
+     };
+ 
+     // If the time is infinite then we omit the time_to_sleep parameter
+-    let timeout = match time_to_sleep {
++    #[allow(unused_mut)]
++    let mut timeout = match time_to_sleep {
+         Duration::ZERO => {
+             Span::current().record("timeout_ns", "nonblocking");
+             Some(Duration::ZERO)
+@@ -415,13 +416,22 @@ where
+     if env.capabilities.threading.enable_blocking_sleep && subs_len == 1 {
+         // Here, `poll_oneoff` is merely in a sleeping state
+         // due to a single relative timer event. This particular scenario was
+-        // added following experimental findings indicating that std::thread::sleep
+-        // yields more consistent sleep durations, allowing wasmer to meet
+-        // real-time demands with greater precision.
+-        if let Some(timeout) = timeout {
+-            std::thread::sleep(timeout);
+-            process_events(&ctx, process_timeout(&ctx));
+-            return Ok(Errno::Success);
++        // added following experimental findings indicating that a sleep of the
++        // OS thread yields more consistent sleep durations, allowing wasmer to
++        // meet real-time demands with greater precision.
++        //
++        // The thread parks with a deadline, and a signal queued for it (also
++        // SIGKILL) unparks it. The time that is left then goes through the
++        // async wait below, which runs the handlers and ends with EINTR or
++        // the exit, as any other wait does.
++        if let Some(sleep) = timeout {
++            match park_until_signal(&env.thread, sleep) {
++                None => {
++                    process_events(&ctx, process_timeout(&ctx));
++                    return Ok(Errno::Success);
++                }
++                Some(left) => timeout = Some(left),
++            }
+         }
+     }
+ 
+@@ -498,3 +508,112 @@ where
+         AsyncifyAction::Unwind => Ok(Errno::Success),
+     }
+ }
++
++/// Parks this OS thread for `timeout`, or until a signal is queued for `thread`
++/// (signal delivery wakes the thread's signal wakers). Gives `None` when the
++/// time ran out, else the time that was left when the signal came.
++#[cfg(feature = "sys")]
++pub(crate) fn park_until_signal(
++    thread: &crate::os::task::thread::WasiThread,
++    timeout: Duration,
++) -> Option<Duration> {
++    struct Unpark(std::thread::Thread);
++    impl std::task::Wake for Unpark {
++        fn wake(self: std::sync::Arc<Self>) {
++            self.0.unpark();
++        }
++        fn wake_by_ref(self: &std::sync::Arc<Self>) {
++            self.0.unpark();
++        }
++    }
++    thread_local! {
++        // One waker per OS thread: the thread's signal subscribers keep a waker
++        // until the next signal, and they drop one that `will_wake` the same as a
++        // waker they hold, so repeated sleeps do not grow that list.
++        static UNPARK: std::task::Waker =
++            std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
++    }
++    let waker = UNPARK.with(|w| w.clone());
++    let start = std::time::Instant::now();
++    // A timeout too far ahead for an Instant waits without a deadline.
++    let deadline = start.checked_add(timeout);
++    loop {
++        if thread.has_signals_or_subscribe(&waker) {
++            let now = std::time::Instant::now();
++            return Some(match deadline {
++                Some(deadline) => deadline.saturating_duration_since(now),
++                None => timeout.saturating_sub(now - start),
++            });
++        }
++        match deadline {
++            Some(deadline) => {
++                let now = std::time::Instant::now();
++                if now >= deadline {
++                    return None;
++                }
++                // Wakes early on an unpark, also a spurious one: the loop checks again.
++                std::thread::park_timeout(deadline - now);
++            }
++            None => std::thread::park(),
++        }
++    }
++}
++
++#[cfg(all(test, feature = "sys"))]
++mod park_until_signal_tests {
++    use super::*;
++    use crate::os::task::{
++        control_plane::{ControlPlaneConfig, WasiControlPlane},
++        thread::WasiMemoryLayout,
++    };
++    use std::time::Instant;
++    use wasmer_types::ModuleHash;
++    use wasmer_wasix_types::{wasi::Signal, wasix::ThreadStartType};
++
++    fn main_thread() -> (WasiControlPlane, crate::os::task::thread::WasiThreadHandle) {
++        let plane = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = plane.new_process(ModuleHash::random()).unwrap();
++        let handle = process
++            .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++            .unwrap();
++        (plane, handle)
++    }
++
++    /// The blocking sleep of enable_blocking_sleep: a signal queued from another
++    /// thread ends a 1000 s park at once, with the time that was left.
++    #[test]
++    fn a_signal_ends_a_long_blocking_sleep_at_once() {
++        let (_plane, handle) = main_thread();
++        let thread = handle.as_thread();
++        let sender = thread.clone();
++        let start = Instant::now();
++        let kill = std::thread::spawn(move || {
++            std::thread::sleep(Duration::from_millis(50));
++            sender.signal(Signal::Sigkill);
++        });
++        let left = park_until_signal(&thread, Duration::from_secs(1000));
++        let took = start.elapsed();
++        kill.join().unwrap();
++        let left = left.expect("the park ran out instead of ending on the signal");
++        assert!(took < Duration::from_secs(1), "the park took {took:?}");
++        assert!(left > Duration::from_secs(990), "left {left:?}");
++    }
++
++    /// Without a signal the park runs to its deadline; one already queued ends it
++    /// before it starts.
++    #[test]
++    fn the_blocking_sleep_runs_out_without_a_signal() {
++        let (_plane, handle) = main_thread();
++        let thread = handle.as_thread();
++        let start = Instant::now();
++        assert_eq!(park_until_signal(&thread, Duration::from_millis(30)), None);
++        assert!(start.elapsed() >= Duration::from_millis(30));
++
++        thread.signal(Signal::Sigusr1);
++        assert!(park_until_signal(&thread, Duration::from_secs(1000)).is_some());
++    }
++}
+diff --git a/lib/wasix/src/syscalls/wasi/proc_raise.rs b/lib/wasix/src/syscalls/wasi/proc_raise.rs
+index c8510da..ee76655 100644
+--- a/lib/wasix/src/syscalls/wasi/proc_raise.rs
++++ b/lib/wasix/src/syscalls/wasi/proc_raise.rs
+@@ -17,12 +17,17 @@ pub fn proc_raise(mut ctx: FunctionEnvMut<'_, WasiEnv>, sig: Signal) -> Result<E
+     Ok(Errno::Success)
+ }
+ 
+-/// ### `proc_raise()`
+-/// Send a signal to the process of the calling thread.
+-/// Note: This is similar to `raise` in POSIX.
++/// ### `proc_raise_interval()`
++/// Raise a signal in the process of the calling thread after every interval.
++/// Note: wasix-libc's `setitimer` calls this.
+ /// Inputs:
+ /// - `Signal`
+ ///   Signal to be raised for this process
++/// - `Timestamp`
++///   The interval in nanoseconds, like every WASI timestamp; 0 stops the
++///   signal's timer
++/// - `Bool`
++///   Whether the signal is raised again after each interval
+ pub fn proc_raise_interval(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     sig: Signal,
+@@ -32,10 +37,10 @@ pub fn proc_raise_interval(
+     let env = ctx.data();
+     let interval = match interval {
+         0 => None,
+-        a => Some(Duration::from_millis(a)),
++        a => Some(Duration::from_nanos(a)),
+     };
+     let repeat = matches!(repeat, Bool::True);
+-    env.process.signal_interval(sig, interval, repeat);
++    env.process.signal_interval(sig, interval, repeat, env.tasks());
+ 
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn.rs b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+index 0b321a9..0a074a6 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+@@ -1,4 +1,5 @@
+ use virtual_fs::Pipe;
++use virtual_mio::block_on;
+ use wasmer_wasix_types::wasi::ProcessHandles;
+ 
+ use super::*;
+@@ -251,15 +252,12 @@ pub fn proc_spawn_internal(
+             if !err.is_not_found() {
+                 error!("builtin failed - {}", err);
+             }
+-            // Now we actually spawn the process
++            // Now we actually spawn the process. The spawn runs to its end,
++            // as in proc_spawn3: dropped halfway, it would leave a child that
++            // never starts. Signals wait for the next syscall.
+             let child_work = bin_factory.spawn(name, None, builder.take().unwrap());
+-
+-            match __asyncify(&mut ctx, None, async move { Ok(child_work.await) })?
+-                .map_err(|err| Errno::Unknown)
+-            {
+-                Ok(Ok(_)) => {}
+-                Ok(Err(err)) => return Ok(Err(conv_spawn_err_to_errno(&err))),
+-                Err(err) => return Ok(Err(err)),
++            if let Err(err) = block_on(child_work) {
++                return Ok(Err(conv_spawn_err_to_errno(&err)));
+             }
+         }
+     }
+diff --git a/lib/wasix/tests/wasm_tests/mod.rs b/lib/wasix/tests/wasm_tests/mod.rs
+index bf6a89f..367b9ef 100644
+--- a/lib/wasix/tests/wasm_tests/mod.rs
++++ b/lib/wasix/tests/wasm_tests/mod.rs
+@@ -55,6 +55,9 @@
+ //!
+ //! `IgnoreMacOS:{bool}` ignores the configuration on macOS hosts when true.
+ //!
++//! `BlockingSleep:{bool}` runs the program with the `enable_blocking_sleep`
++//! threading capability when true.
++//!
+ //! `MinimalLibc:{version}` ignores the configuration when the selected sysroot
+ //! version is older than the given minimal libc version.
+ //!
+@@ -265,6 +268,7 @@ struct Config {
+     skipped_engines: Vec<(Engine, String)>,
+     unix_only: bool,
+     ignore_macos: bool,
++    blocking_sleep: bool,
+     mapped_directories: Vec<MappedDirectory>,
+     current_directory: Option<String>,
+     prefilled_files: Vec<(PathBuf, String)>,
+@@ -310,6 +314,7 @@ impl Config {
+             skipped_engines: Vec::new(),
+             unix_only: false,
+             ignore_macos: false,
++            blocking_sleep: false,
+             mapped_directories: Vec::new(),
+             current_directory: None,
+             prefilled_files: Vec::new(),
+@@ -562,6 +567,7 @@ fn process_directive(
+         }
+         "UnixOnly" => config.unix_only = arg.parse::<bool>()?,
+         "IgnoreMacOS" => config.ignore_macos = arg.parse::<bool>()?,
++        "BlockingSleep" => config.blocking_sleep = arg.parse::<bool>()?,
+         "MinimalLibc" => {
+             ensure!(!arg.is_empty(), "MinimalLibc version must not be empty");
+             config.minimal_libc = Some(arg.to_owned());
+@@ -1239,6 +1245,9 @@ fn run_integration_test(config: Config) -> Result<libtest_mimic::Completion> {
+             if let Some(current_directory) = &config.current_directory {
+                 runner.with_current_dir(current_directory.clone());
+             }
++            if config.blocking_sleep {
++                runner.capabilities_mut().threading.enable_blocking_sleep = true;
++            }
+             Ok(())
+         },
+     )?;
+diff --git a/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/build.sh b/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/build.sh
+new file mode 100755
+index 0000000..b70842a
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/build.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##BlockingSleep: true
++##ExpectedStdout: blocking-sleep-signal ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/main.c b/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/main.c
+new file mode 100644
+index 0000000..ed27568
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/blocking-sleep-signal/main.c
+@@ -0,0 +1,145 @@
++// With the enable_blocking_sleep capability, a poll_oneoff with one clock subscription
++// sleeps on the OS thread. A signal must still end that sleep at once, as it ends the
++// async wait:
++// - SIGKILL ends a child that sleeps for 1000 s within about a second;
++// - a handler that only sets a flag ends the sleep with EINTR, also within about a second.
++// The children sleep through poll_oneoff directly: clock_nanosleep in wasix-libc up to
++// v2026-10-02.1 turns every poll_oneoff error into ENOTSUP.
++#include <errno.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++#include <wasi/api.h>
++
++extern char **environ;
++
++// nanosleep as the engine sees it: one relative clock subscription to poll_oneoff.
++static int clock_sleep(__wasi_timestamp_t ns) {
++  __wasi_subscription_t sub;
++  memset(&sub, 0, sizeof sub);
++  sub.u.tag = __WASI_EVENTTYPE_CLOCK;
++  sub.u.u.clock.id = __WASI_CLOCKID_MONOTONIC;
++  sub.u.u.clock.timeout = ns;
++  __wasi_event_t ev;
++  __wasi_size_t n = 0;
++  __wasi_errno_t e = __wasi_poll_oneoff(&sub, &ev, 1, &n);
++  if (e != 0) {
++    errno = e;
++    return -1;
++  }
++  return 0;
++}
++
++static long now_ms(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
++}
++
++static volatile sig_atomic_t flagged;
++static void set_flag(int sig) { flagged = sig; }
++
++#define LONG_SLEEP (1000ull * 1000 * 1000 * 1000)
++
++// "sleep": sleeps 1000 s and exits 3 if it ever wakes. "flag": the same with a SIGUSR1
++// handler; exits 0 when the sleep ended with EINTR after the handler ran.
++static int child(const char *mode) {
++  if (!strcmp(mode, "flag")) {
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = set_flag;
++    sigemptyset(&sa.sa_mask);
++    if (sigaction(SIGUSR1, &sa, NULL) != 0) return 2;
++  }
++  if (write(1, "r", 1) != 1) return 4;
++  for (;;) {
++    int r = clock_sleep(LONG_SLEEP);
++    if (strcmp(mode, "flag")) return 3;
++    if (r == -1 && errno == EINTR && flagged == SIGUSR1) return 0;
++    if (r != -1 || errno != EINTR) return 5;
++  }
++}
++
++static int spawn_ready(const char *mode, pid_t *pid) {
++  int fds[2];
++  if (pipe(fds) != 0) return -1;
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  char *argv[] = {"main.wasm", (char *)mode, NULL};
++  int rc = posix_spawn(pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ);
++  posix_spawn_file_actions_destroy(&fa);
++  close(fds[1]);
++  char ready;
++  if (rc != 0 || read(fds[0], &ready, 1) != 1) {
++    close(fds[0]);
++    return -1;
++  }
++  close(fds[0]);
++  // The child wrote before it slept: give it time to enter the sleep.
++  clock_sleep(100ull * 1000 * 1000);
++  return 0;
++}
++
++// Sends `sig` (again every 20 ms for a handled signal: one that lands before the sleep
++// starts is handled at its entry) until the child is reaped, for at most `limit_ms`.
++// Gives the time it took, or -1 when the child still ran.
++static long reap_within(pid_t pid, int sig, int repeat, long limit_ms, int *st) {
++  long start = now_ms();
++  kill(pid, sig);
++  for (;;) {
++    pid_t got = waitpid(pid, st, WNOHANG);
++    if (got == pid) return now_ms() - start;
++    if (got != 0) return -2;
++    if (now_ms() - start > limit_ms) return -1;
++    clock_sleep(20ull * 1000 * 1000);
++    if (repeat) kill(pid, sig);
++  }
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2) return child(argv[1]);
++
++  int fails = 0, st = 0;
++  pid_t pid;
++
++  if (spawn_ready("sleep", &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  long ms = reap_within(pid, SIGKILL, 0, 1500, &st);
++  if (ms < 0) {
++    printf("a sleeper killed with SIGKILL still ran after 1500 ms (%ld)\n", ms);
++    return 1;  // the child cannot be reaped
++  }
++  if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) {
++    printf("SIGKILL'd sleeper: want signaled(9), got status 0x%x\n", st);
++    fails++;
++  }
++
++  if (spawn_ready("flag", &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  ms = reap_within(pid, SIGUSR1, 1, 1500, &st);
++  if (ms < 0) {
++    printf("a flag handler did not end the blocking sleep within 1500 ms (%ld)\n", ms);
++    kill(pid, SIGKILL);
++    waitpid(pid, &st, 0);
++    return 1;
++  }
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++    printf("flag handler: want exited(0) after EINTR, got status 0x%x\n", st);
++    fails++;
++  }
++
++  if (fails) return 1;
++  printf("blocking-sleep-signal ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/setitimer-around-spawn/main.c b/lib/wasix/tests/wasm_tests/signal/setitimer-around-spawn/main.c
+new file mode 100644
+index 0000000..18347b5
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/setitimer-around-spawn/main.c
+@@ -0,0 +1,127 @@
++//#ExpectedStdout: spawn under itimer ok
++
++// A 1 ms interval timer with a SIGALRM handler stays armed while the process
++// spawns a child 20 times, waits for it, and resolves "localhost" 20 times.
++// Each tick is a signal in every thread. The calls that blocked through
++// __asyncify (resolve, which getaddrinfo uses, and the legacy proc_spawn)
++// ended with EINTR or an unknown error as soon as one was queued.
++// posix_spawn goes through proc_spawn3, and waitpid through proc_join: both
++// must keep working under the timer too. Every spawn must start and pass the
++// child's exit code back, and every lookup must succeed.
++
++#include <errno.h>
++#include <netdb.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define ROUNDS 20
++
++static volatile sig_atomic_t alarms;
++
++static void on_alarm(int sig) {
++  (void)sig;
++  alarms++;
++}
++
++static int spawn_and_wait(int round) {
++  char code[16];
++  snprintf(code, sizeof code, "%d", 10 + round);
++  char* argv[] = {"main", "child", code, NULL};
++
++  pid_t pid = 0;
++  int err = posix_spawn(&pid, "./main", NULL, NULL, argv, NULL);
++  if (err != 0) {
++    printf("round %d: posix_spawn: %s\n", round, strerror(err));
++    return 1;
++  }
++
++  int status = 0;
++  pid_t waited;
++  do {
++    waited = waitpid(pid, &status, 0);
++  } while (waited == -1 && errno == EINTR);
++  if (waited != pid) {
++    printf("round %d: waitpid: %s\n", round, strerror(errno));
++    return 1;
++  }
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 10 + round) {
++    printf("round %d: expected exit %d, got status %d\n", round, 10 + round,
++           status);
++    return 1;
++  }
++  return 0;
++}
++
++static int resolve_localhost(int round) {
++  struct addrinfo hints;
++  struct addrinfo* res = NULL;
++  memset(&hints, 0, sizeof hints);
++  hints.ai_family = AF_INET;
++  hints.ai_socktype = SOCK_DGRAM;
++
++  int err = getaddrinfo("localhost", "65535", &hints, &res);
++  if (err != 0) {
++    printf("round %d: getaddrinfo: %s (errno %s)\n", round, gai_strerror(err),
++           strerror(errno));
++    return 1;
++  }
++  if (res == NULL) {
++    printf("round %d: getaddrinfo returned no address\n", round);
++    return 1;
++  }
++  freeaddrinfo(res);
++  return 0;
++}
++
++int main(int argc, char** argv) {
++  if (argc == 3 && strcmp(argv[1], "child") == 0) {
++    return atoi(argv[2]);
++  }
++
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_alarm;
++  sa.sa_flags = SA_RESTART;
++  if (sigaction(SIGALRM, &sa, NULL) != 0) {
++    printf("sigaction: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++  struct itimerval every_ms = {{0, 1000}, {0, 1000}};
++  if (setitimer(ITIMER_REAL, &every_ms, NULL) != 0) {
++    printf("setitimer: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++
++  for (int round = 0; round < ROUNDS; round++) {
++    if (spawn_and_wait(round) != 0) {
++      return EXIT_FAILURE;
++    }
++  }
++  int while_spawning = alarms;
++
++  for (int round = 0; round < ROUNDS; round++) {
++    if (resolve_localhost(round) != 0) {
++      return EXIT_FAILURE;
++    }
++  }
++
++  struct itimerval off;
++  memset(&off, 0, sizeof off);
++  setitimer(ITIMER_REAL, &off, NULL);
++
++  fprintf(stderr, "%d alarms while spawning, %d in all\n", while_spawning,
++          (int)alarms);
++  if (while_spawning == 0) {
++    printf("no alarm while spawning: the timer did not run\n");
++    return EXIT_FAILURE;
++  }
++  printf("spawn under itimer ok\n");
++  return EXIT_SUCCESS;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/setitimer-delivers/main.c b/lib/wasix/tests/wasm_tests/signal/setitimer-delivers/main.c
+new file mode 100644
+index 0000000..939c676
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/setitimer-delivers/main.c
+@@ -0,0 +1,74 @@
++//#ExpectedStdout: itimer ok
++
++// A 1 ms interval timer raises SIGALRM while the process sleeps and while it
++// spins through syscalls. setitimer passes the interval in nanoseconds; the
++// runtime read it as milliseconds, so the timer fired after 16 minutes, and
++// it raised its signal only from a syscall, never into a blocked one.
++
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/time.h>
++#include <time.h>
++
++static volatile sig_atomic_t alarms;
++
++static void on_alarm(int sig) {
++  (void)sig;
++  alarms++;
++}
++
++static long long now_ns(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++
++int main(void) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_alarm;
++  if (sigaction(SIGALRM, &sa, NULL) != 0) {
++    printf("sigaction: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++  struct itimerval every_ms = {{0, 1000}, {0, 1000}};
++  if (setitimer(ITIMER_REAL, &every_ms, NULL) != 0) {
++    printf("setitimer: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++
++  // Sleeping: one nanosleep of 2 s. Linux would end it at the first alarm
++  // with EINTR. WASIX runs the handler and keeps sleeping, so nanosleep
++  // returns 0 after 2 s (measured: 2001 ms). Both pass: the test asks only
++  // that the handler ran while the process slept.
++  struct timespec two_s = {2, 0};
++  long long start = now_ns();
++  int slept = nanosleep(&two_s, NULL);
++  int sleep_errno = errno;
++  long long sleep_ms = (now_ns() - start) / 1000000;
++  int while_sleeping = alarms;
++
++  // Spinning: 200 ms of clock_gettime calls.
++  alarms = 0;
++  start = now_ns();
++  while (now_ns() - start < 200000000LL) {
++  }
++  int while_spinning = alarms;
++
++  struct itimerval off;
++  memset(&off, 0, sizeof off);
++  setitimer(ITIMER_REAL, &off, NULL);
++
++  fprintf(stderr, "sleeping: %d alarms, nanosleep %d (%s) after %lld ms; spinning: %d alarms\n",
++          while_sleeping, slept, slept ? strerror(sleep_errno) : "-", sleep_ms,
++          while_spinning);
++  if (while_sleeping == 0 || while_spinning == 0) {
++    printf("no alarm: sleeping %d, spinning %d\n", while_sleeping, while_spinning);
++    return EXIT_FAILURE;
++  }
++  printf("itimer ok\n");
++  return EXIT_SUCCESS;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigalrm-restart-matrix/main.c b/lib/wasix/tests/wasm_tests/signal/sigalrm-restart-matrix/main.c
+new file mode 100644
+index 0000000..e37ce5c
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigalrm-restart-matrix/main.c
+@@ -0,0 +1,278 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: restart matrix ok
++
++// Which calls a handled signal interrupts, as on Linux (signal(7)). A 20 ms
++// interval timer delivers SIGALRM to a handler while the process blocks.
++// Each case runs twice: with a handler installed without SA_RESTART, and with
++// SA_RESTART.
++//   G1 restart always: getaddrinfo (userspace in Linux), posix_spawn.
++//   G2 EINTR after a handler, even with SA_RESTART: nanosleep, poll.
++//   G3 EINTR without SA_RESTART, restarted with it: waitpid, read on a pipe,
++//      accept.
++// A call that must restart gets the event it waits for 200 ms later, from a
++// forked helper; a call that must fail with EINTR gets it only after 3 s, so
++// an engine that wrongly restarts still ends the case. Each case prints one
++// line on stderr (the harness compares stdout exactly); any wrong result ends
++// the program with exit 1.
++//
++// Expected to fail for now (L-WASIX-SARESTART): the plain half of G3. The
++// engine learns sa_flags from proc_sigaction (wasix-vm/abi/sigaction-abi.txt),
++// which only the engine-gated libc line calls; a signal the libc never
++// reported counts as HANDLER|RESTART. With a libc that does not report, the
++// G3 calls restart where they must return EINTR. Until the libc line that
++// calls proc_sigaction is in the harness, these three cases print XFAIL when
++// wrong and XPASS when right, and neither counts. Set XFAIL_G3_PLAIN to 0
++// then. (The engine fixture signal/sigaction-restart calls proc_sigaction
++// itself and tests both halves with any libc.)
++#define XFAIL_G3_PLAIN 1
++
++// Also expected to fail for now: G2 nanosleep. The libc's clock_nanosleep
++// turns every error of its poll_oneoff into ENOTSUP, so no sleep through the
++// libc returns EINTR. That is a libc bug; the engine half is tested by the G2
++// poll case, which reaches the same poll_oneoff clock wait. Set
++// XFAIL_NANOSLEEP to 0 when the libc in the harness returns EINTR. The helpers
++// below sleep with poll for the same reason.
++#define XFAIL_NANOSLEEP 1
++
++#include <arpa/inet.h>
++#include <errno.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t alarms;
++static int failures;
++
++static void on_alarm(int sig) {
++  (void)sig;
++  alarms++;
++}
++
++static void handler(int restart) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_alarm;
++  sa.sa_flags = restart ? SA_RESTART : 0;
++  sigaction(SIGALRM, &sa, NULL);
++}
++
++static void timer(int on) {
++  struct itimerval it;
++  memset(&it, 0, sizeof it);
++  if (on) {
++    it.it_interval.tv_usec = 20000;
++    it.it_value.tv_usec = 20000;
++  }
++  setitimer(ITIMER_REAL, &it, NULL);
++}
++
++static double now(void) {
++  struct timespec t;
++  clock_gettime(CLOCK_MONOTONIC, &t);
++  return t.tv_sec + t.tv_nsec / 1e9;
++}
++
++// Sleeps ms milliseconds whatever signals arrive, with poll: a nanosleep
++// that a signal interrupts fails with ENOTSUP in this libc and gives no
++// remaining time.
++static void sleep_ms(int ms) {
++  double end = now() + ms / 1000.0;
++  for (;;) {
++    int left = (int)((end - now()) * 1000.0 + 0.5);
++    if (left <= 0) {
++      return;
++    }
++    poll(NULL, 0, left);
++  }
++}
++
++static void report(const char *group, const char *name, int restart, int ok,
++                   const char *what) {
++  int xfail = (XFAIL_G3_PLAIN && !restart && strcmp(group, "G3") == 0) ||
++              (XFAIL_NANOSLEEP && strcmp(name, "nanosleep") == 0);
++  const char *verdict = xfail ? (ok ? "XPASS" : "XFAIL") : (ok ? "ok" : "WRONG");
++  fprintf(stderr, "%s %s %s: %s %s\n", group, name,
++          restart ? "SA_RESTART" : "plain", verdict, what);
++  if (!ok && !xfail) {
++    failures++;
++  }
++}
++
++// A forked helper that waits ms milliseconds, then runs fn(arg) and exits.
++static pid_t later(int ms, void (*fn)(int), int arg) {
++  pid_t p = fork();
++  if (p == 0) {
++    sleep_ms(ms);
++    if (fn) {
++      fn(arg);
++    }
++    _exit(7);
++  }
++  return p;
++}
++
++static void reap(pid_t p) {
++  int st;
++  timer(0);
++  while (waitpid(p, &st, 0) < 0 && errno == EINTR) {
++  }
++}
++
++static void write_byte(int fd) {
++  char c = 'x';
++  write(fd, &c, 1);
++}
++
++static void connect_to(int port) {
++  int s = socket(AF_INET, SOCK_STREAM, 0);
++  struct sockaddr_in a;
++  memset(&a, 0, sizeof a);
++  a.sin_family = AF_INET;
++  a.sin_port = htons(port);
++  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++  connect(s, (struct sockaddr *)&a, sizeof a);
++  sleep_ms(300);
++  close(s);
++}
++
++static void g1(int restart) {
++  handler(restart);
++  timer(1);
++  int ok = 1;
++  for (int i = 0; i < 5 && ok; i++) {
++    struct addrinfo hints, *res = NULL;
++    memset(&hints, 0, sizeof hints);
++    hints.ai_socktype = SOCK_STREAM;
++    int e = getaddrinfo("localhost", "80", &hints, &res);
++    ok = e == 0 && res;
++    if (res) {
++      freeaddrinfo(res);
++    }
++  }
++  report("G1", "getaddrinfo", restart, ok, "5 lookups under the timer");
++  ok = 1;
++  for (int i = 0; i < 5 && ok; i++) {
++    pid_t pid;
++    char *argv[] = {"main", "child", NULL};
++    int e = posix_spawn(&pid, "./main", NULL, NULL, argv, NULL);
++    int st = 0;
++    pid_t r;
++    if (e == 0) {
++      while ((r = waitpid(pid, &st, 0)) < 0 && errno == EINTR) {
++      }
++    }
++    ok = e == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 9;
++  }
++  report("G1", "posix_spawn", restart, ok, "5 spawns under the timer");
++  timer(0);
++}
++
++static void g2(int restart) {
++  handler(restart);
++  timer(1);
++  double t0 = now();
++  struct timespec d = {3, 0};
++  int r = nanosleep(&d, NULL);
++  int e = errno;
++  double dt = now() - t0;
++  char got[64];
++  snprintf(got, sizeof got, "%s after %.2f s",
++           r == 0 ? "returned 0" : strerror(e), dt);
++  report("G2", "nanosleep", restart, r == -1 && e == EINTR && dt < 2.0, got);
++  t0 = now();
++  r = poll(NULL, 0, 3000);
++  e = errno;
++  dt = now() - t0;
++  snprintf(got, sizeof got, "%s after %.2f s",
++           r == 0 ? "returned 0" : strerror(e), dt);
++  report("G2", "poll", restart, r == -1 && e == EINTR && dt < 2.0, got);
++  timer(0);
++}
++
++static void g3(int restart) {
++  handler(restart);
++  const char *want = restart ? "restarted" : "EINTR";
++
++  // waitpid: the child exits 200 ms later (restart) or after 3 s (plain)
++  pid_t c = later(restart ? 200 : 3000, NULL, 0);
++  timer(1);
++  int st = 0;
++  pid_t r = waitpid(c, &st, 0);
++  int e = errno;
++  timer(0);
++  int ok = restart ? (r == c && WIFEXITED(st) && WEXITSTATUS(st) == 7)
++                   : (r == -1 && e == EINTR);
++  report("G3", "waitpid", restart, ok, want);
++  if (r != c) {
++    kill(c, SIGKILL);
++    reap(c);
++  }
++
++  // read on a pipe: a byte arrives 200 ms later (restart) or after 3 s (plain)
++  int p[2];
++  pipe(p);
++  c = later(restart ? 200 : 3000, write_byte, p[1]);
++  timer(1);
++  char b;
++  ssize_t n = read(p[0], &b, 1);
++  e = errno;
++  timer(0);
++  ok = restart ? (n == 1) : (n == -1 && e == EINTR);
++  report("G3", "read pipe", restart, ok, want);
++  reap(c);
++  close(p[0]);
++  close(p[1]);
++
++  // accept: a client connects 200 ms later (restart) or after 3 s (plain)
++  int s = socket(AF_INET, SOCK_STREAM, 0);
++  struct sockaddr_in a;
++  socklen_t al = sizeof a;
++  memset(&a, 0, sizeof a);
++  a.sin_family = AF_INET;
++  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++  if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) != 0 ||
++      listen(s, 1) != 0 || getsockname(s, (struct sockaddr *)&a, &al) != 0) {
++    report("G3", "accept", restart, 0, "socket setup failed");
++    return;
++  }
++  c = later(restart ? 200 : 3000, connect_to, ntohs(a.sin_port));
++  timer(1);
++  int x = accept(s, NULL, NULL);
++  e = errno;
++  timer(0);
++  ok = restart ? (x >= 0) : (x == -1 && e == EINTR);
++  report("G3", "accept", restart, ok, want);
++  if (x >= 0) {
++    close(x);
++  }
++  reap(c);
++  close(s);
++}
++
++int main(int argc, char **argv) {
++  if (argc > 1 && strcmp(argv[1], "child") == 0) {
++    return 9;
++  }
++  for (int restart = 0; restart < 2; restart++) {
++    g1(restart);
++    g2(restart);
++    g3(restart);
++  }
++  fprintf(stderr, "alarms handled: %d\n", (int)alarms);
++  if (failures) {
++    printf("%d wrong\n", failures);
++    return 1;
++  }
++  printf("restart matrix ok\n");
++  return 0;
++}

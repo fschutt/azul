@@ -4440,9 +4440,6 @@ REWORDINGS: dict[str, list[str]] = {
     "0.2.0|callbacks|CallbackInfo|function|set_cut_content": [
         "Sets clipboard content to write when the queued cut operation completes.",
     ],
-    "0.2.0|callbacks|CallbackInfo|function|inspect_redo_operation": [
-        "Returns the pending `UndoableOperation` that would be re-applied by a redo on `node_id`.",
-    ],
     "0.2.0|callbacks|CallbackInfo|function|inspect_delete": [
         "Returns the range and text that pressing Delete would remove in `target`.",
     ],
@@ -5140,9 +5137,6 @@ REWORDINGS: dict[str, list[str]] = {
     ],
     "0.2.0|callbacks|CallbackInfo|function|set_clipboard_content": [
         "Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.",
-    ],
-    "0.2.0|callbacks|CallbackInfo|function|inspect_undo_operation": [
-        "Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|inspect_backspace": [
         "Returns the range and text that pressing Backspace would remove in `target`.",

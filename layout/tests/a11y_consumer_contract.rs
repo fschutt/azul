@@ -115,7 +115,6 @@ impl Harness {
             cursor,
             DomId::ROOT_ID,
             NodeId::new(LABEL_P),
-            0,
         );
         self.lw.text_edit_manager.blink.set_visibility(true);
     }

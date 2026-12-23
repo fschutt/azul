@@ -356,11 +356,6 @@ pub fn open_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
     if state.library.get(id).is_none() {
         return;
     }
-    // The host's content is replaced: drop the typing and the caret of the
-    // note that was there (the engine would paint them over the new one).
-    if let Some(host) = editor::host_node(info, editor::root_dom()) {
-        info.reset_editor_content(host, false);
-    }
     state.open = Some(id.to_string());
     azul_appkit::ui::set_value(&state.kit, info, LAST_PAGE, id);
     // The editor starts over on the note's document: its own history, its
@@ -659,9 +654,6 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     Some(mine) if mine.saved == note.saved && mine.key() == note.key() => {}
                     _ => {
                         if open {
-                            if let Some(host) = editor::host_node(info, editor::root_dom()) {
-                                info.reset_editor_content(host, false);
-                            }
                             state.editor = editor::state_for(&note.doc);
                             azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
                         }

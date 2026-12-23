@@ -75,7 +75,7 @@ fn caret_at(lw: &mut LayoutWindow, byte: u32) {
         affinity: CursorAffinity::Leading,
     };
     assert!(
-        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(P), 0),
+        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(P)),
         "premise: a session opens in the paragraph"
     );
 }

@@ -912,7 +912,6 @@ fn typing_into_a_replaced_text_input_keeps_its_text_across_a_rebuild() {
         },
         DomId::ROOT_ID,
         text_leaf,
-        0,
     );
     let _ = lw.record_text_input("X");
     let _ = lw.apply_text_changeset();

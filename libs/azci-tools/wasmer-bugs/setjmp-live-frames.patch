@@ -1,0 +1,826 @@
+fix(wasix): keep setjmp snapshots of live frames under asyncify
+
+stack_checkpoint stored its snapshots in a list of stack segments, and
+add_snapshot compared the stored bytes with the new stack from the
+stack pointer end, not aligned at the top of the stack. When no byte
+matched (or a checkpoint was shallower than the first segment), it
+took the stack for changed and dropped every snapshot, including the
+one of an outer setjmp whose frame was still live. A later longjmp to
+it ended the program with "the snapshot can not be found" (exit 79).
+bash hit it with FUNCNEST: its reader loop's sigsetjmp was dropped
+after the function calls had checkpointed and returned.
+
+The snapshots are now a flat map by hash with the depth at which each
+was taken. A new checkpoint drops only the snapshots that are deeper
+than it by more than the frames of setjmp itself (their functions
+have returned). A thread keeps at most 1024; past that the deepest,
+then the oldest go first. The memory stack is no longer stored with a
+snapshot: stack_restore never used it (longjmp keeps the memory).
+
+Tests: unit tests of ThreadStack in thread.rs, and the wasm_tests
+fixture longjmp/outer-jump-after-deeper-checkpoints, built with
+exceptions and with asyncify (WASIXCC_WASM_EXCEPTIONS=no).
+
+Fork branch ci-wip/azci-engine-19 at 4c0a8a964682.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after host-panic-fails-the-run.patch.
+
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 3f05693..ab61275 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -8,12 +8,12 @@ use crate::{
+     state::LinkError,
+     syscalls::HandleRewindType,
+ };
+-use bytes::{Bytes, BytesMut};
++use bytes::Bytes;
+ use serde::{Deserialize, Serialize};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{
+     collections::HashMap,
+-    ops::{Deref, DerefMut},
++    ops::DerefMut,
+     sync::{Arc, Condvar, Mutex, Weak},
+     task::Waker,
+ };
+@@ -76,20 +76,165 @@ impl std::fmt::Debug for WasiThreadId {
+     }
+ }
+ 
+-/// Represents a linked list of stack snapshots
++/// A stack snapshot that `stack_checkpoint` (setjmp) took
+ #[derive(Debug, Clone)]
+ struct ThreadSnapshot {
++    /// Bytes from the stack pointer to the top of the stack when the snapshot was taken
++    depth: usize,
++    /// When the snapshot was taken: a larger number is a newer snapshot
++    taken: u64,
+     call_stack: Bytes,
+     store_data: Bytes,
+ }
+ 
+-/// Represents a linked list of stack snapshots
++/// The stack snapshots of a thread, found by their hash
++///
++/// A snapshot stays valid while the function that took it is still on the stack.
++/// The stack grows down, so that function's frame lies above the stack pointer of
++/// every later checkpoint it calls. A snapshot taken deeper than a new checkpoint
++/// (by more than the frames of setjmp itself) therefore belongs to a function that
++/// has returned, and is dropped. A snapshot at the same depth or shallower is kept,
++/// whatever its bytes are: an outer `setjmp` stays usable after deeper calls have
++/// checkpointed and returned.
++///
++/// Stale snapshots at or above the depth of a live one are not dropped by that rule (a
++/// loop that calls `setjmp` at the same depth takes a new one each round, because the
++/// hash covers the memory stack). Past [`Self::MAX_SNAPSHOTS`] or [`Self::MAX_BYTES`]
++/// the snapshots that a newer one shadows go first, oldest first; see [`Self::shadowed`].
+ #[derive(Debug, Clone, Default)]
+ pub struct ThreadStack {
+-    memory_stack: Vec<u8>,
+-    memory_stack_corrected: Vec<u8>,
+     snapshots: HashMap<u128, ThreadSnapshot>,
+-    next: Option<Box<ThreadStack>>,
++    taken: u64,
++    /// The bytes of all call stacks and store data held
++    bytes: usize,
++}
++
++impl ThreadStack {
++    /// How much deeper than a new checkpoint a live snapshot can be: the frames between
++    /// the caller of setjmp and the syscall (setjmp, sigsetjmp) differ in size.
++    const SETJMP_FRAMES: usize = 4096;
++
++    /// The most snapshots a thread keeps
++    const MAX_SNAPSHOTS: usize = 1024;
++
++    /// The most bytes of snapshots a thread keeps; the guest's memory limit does not
++    /// count them
++    const MAX_BYTES: usize = 32 * 1024 * 1024;
++
++    /// Once over a limit, shadowed snapshots go until this share of both limits is left,
++    /// so that a loop does not sort the snapshots on every checkpoint
++    const LOW_WATER_PERCENT: usize = 75;
++
++    fn size(call_stack: &[u8], store_data: &[u8]) -> usize {
++        call_stack.len() + store_data.len()
++    }
++
++    fn over(&self, percent: usize) -> bool {
++        self.snapshots.len() * 100 > Self::MAX_SNAPSHOTS * percent
++            || self.bytes.saturating_mul(100) > Self::MAX_BYTES.saturating_mul(percent)
++    }
++
++    fn remove(&mut self, hash: u128) -> bool {
++        match self.snapshots.remove(&hash) {
++            Some(s) => {
++                self.bytes -= Self::size(&s.call_stack, &s.store_data);
++                true
++            }
++            None => false,
++        }
++    }
++
++    /// The snapshots for which a newer one exists at the same depth or shallower,
++    /// oldest first, never `keep`
++    ///
++    /// The stack pointer came back up to that newer checkpoint after the older one was
++    /// taken, so the function that took the older one has most likely returned. Live
++    /// snapshots form a chain that gets deeper the newer it is, so none of them is in
++    /// this list, except an older `setjmp` of the same function as a newer one; oldest
++    /// first puts those last.
++    fn shadowed(&self, keep: u128) -> Vec<u128> {
++        let mut by_age: Vec<(u64, usize, u128)> = self
++            .snapshots
++            .iter()
++            .map(|(h, s)| (s.taken, s.depth, *h))
++            .collect();
++        by_age.sort_unstable_by(|a, b| b.0.cmp(&a.0));
++        let mut shallowest_newer = usize::MAX;
++        let mut shadowed = Vec::new();
++        for (taken, depth, hash) in by_age {
++            if hash != keep && shallowest_newer <= depth {
++                shadowed.push((taken, hash));
++            }
++            shallowest_newer = shallowest_newer.min(depth);
++        }
++        shadowed.sort_unstable();
++        shadowed.into_iter().map(|(_, h)| h).collect()
++    }
++
++    /// Adds a snapshot and drops the ones of functions that have returned. Returns how
++    /// many were dropped.
++    fn add(&mut self, depth: usize, hash: u128, call_stack: &[u8], store_data: &[u8]) -> usize {
++        let before = self.snapshots.len();
++        let limit = depth.saturating_add(Self::SETJMP_FRAMES);
++        let mut freed = 0;
++        self.snapshots.retain(|_, s| {
++            let live = s.depth <= limit;
++            if !live {
++                freed += Self::size(&s.call_stack, &s.store_data);
++            }
++            live
++        });
++        self.bytes -= freed;
++        let mut dropped = before - self.snapshots.len();
++
++        self.taken += 1;
++        self.remove(hash);
++        self.bytes += Self::size(call_stack, store_data);
++        self.snapshots.insert(
++            hash,
++            ThreadSnapshot {
++                depth,
++                taken: self.taken,
++                call_stack: Bytes::copy_from_slice(call_stack),
++                store_data: Bytes::copy_from_slice(store_data),
++            },
++        );
++
++        if self.over(100) {
++            for victim in self.shadowed(hash) {
++                if !self.over(Self::LOW_WATER_PERCENT) {
++                    break;
++                }
++                self.remove(victim);
++                dropped += 1;
++            }
++        }
++        // Nothing shadowed is left: every snapshot may be live. Drop the deepest (and
++        // then the oldest) one; the new one never goes.
++        while self.over(100) {
++            let victim = self
++                .snapshots
++                .iter()
++                .filter(|(h, _)| **h != hash)
++                .max_by_key(|(_, s)| (s.depth, std::cmp::Reverse(s.taken)))
++                .map(|(h, _)| *h);
++            match victim {
++                Some(h) => {
++                    self.remove(h);
++                    dropped += 1;
++                }
++                None => break,
++            }
++        }
++        dropped
++    }
++
++    /// The call stack and the store data of a snapshot
++    fn get(&self, hash: u128) -> Option<(Bytes, Bytes)> {
++        self.snapshots
++            .get(&hash)
++            .map(|s| (s.call_stack.clone(), s.store_data.clone()))
++    }
+ }
+ 
+ /// Represents a running thread which allows a joiner to
+@@ -257,8 +402,6 @@ struct WasiThreadState {
+     _task_count_guard: TaskCountGuard,
+ }
+ 
+-static NO_MORE_BYTES: [u8; 0] = [0u8; 0];
+-
+ impl WasiThread {
+     pub fn new(
+         pid: WasiProcessId,
+@@ -451,121 +594,29 @@ impl WasiThread {
+         ret
+     }
+ 
+-    /// Adds a stack snapshot and removes dead ones
++    /// Adds a stack snapshot and removes the ones of functions that have returned
+     pub fn add_snapshot(
+         &self,
+-        mut memory_stack: &[u8],
+-        mut memory_stack_corrected: &[u8],
++        memory_stack: &[u8],
+         hash: u128,
+         rewind_stack: &[u8],
+         store_data: &[u8],
+     ) {
+-        // Lock the stack
+         let mut stack = self.state.stack.lock().unwrap();
+-        let mut pstack = stack.deref_mut();
+-        loop {
+-            // First we validate if the stack is no longer valid
+-            let memory_stack_before = pstack.memory_stack.len();
+-            let memory_stack_after = memory_stack.len();
+-            if memory_stack_before > memory_stack_after
+-                || (!pstack
+-                    .memory_stack
+-                    .iter()
+-                    .zip(memory_stack.iter())
+-                    .any(|(a, b)| *a == *b)
+-                    && !pstack
+-                        .memory_stack_corrected
+-                        .iter()
+-                        .zip(memory_stack.iter())
+-                        .any(|(a, b)| *a == *b))
+-            {
+-                // The stacks have changed so need to start again at this segment
+-                let mut new_stack = ThreadStack {
+-                    memory_stack: memory_stack.to_vec(),
+-                    memory_stack_corrected: memory_stack_corrected.to_vec(),
+-                    ..Default::default()
+-                };
+-                std::mem::swap(pstack, &mut new_stack);
+-                memory_stack = &NO_MORE_BYTES[..];
+-                memory_stack_corrected = &NO_MORE_BYTES[..];
+-
+-                // Output debug info for the dead stack
+-                let mut disown = Some(Box::new(new_stack));
+-                if let Some(disown) = disown.as_ref()
+-                    && !disown.snapshots.is_empty()
+-                {
+-                    tracing::trace!(
+-                        "wasi[{}]::stacks forgotten (memory_stack_before={}, memory_stack_after={})",
+-                        self.pid(),
+-                        memory_stack_before,
+-                        memory_stack_after
+-                    );
+-                }
+-                let mut total_forgotten = 0usize;
+-                while let Some(disowned) = disown {
+-                    for _hash in disowned.snapshots.keys() {
+-                        total_forgotten += 1;
+-                    }
+-                    disown = disowned.next;
+-                }
+-                if total_forgotten > 0 {
+-                    tracing::trace!(
+-                        "wasi[{}]::stack has been forgotten (cnt={})",
+-                        self.pid(),
+-                        total_forgotten
+-                    );
+-                }
+-            } else {
+-                memory_stack = &memory_stack[pstack.memory_stack.len()..];
+-                memory_stack_corrected =
+-                    &memory_stack_corrected[pstack.memory_stack_corrected.len()..];
+-            }
+-
+-            // If there is no more memory stack then we are done and can add the call stack
+-            if memory_stack.is_empty() {
+-                break;
+-            }
+-
+-            // Otherwise we need to add a next stack pointer and continue the iterations
+-            if pstack.next.is_none() {
+-                let new_stack = ThreadStack {
+-                    memory_stack: memory_stack.to_vec(),
+-                    memory_stack_corrected: memory_stack_corrected.to_vec(),
+-                    ..Default::default()
+-                };
+-                pstack.next.replace(Box::new(new_stack));
+-            }
+-            pstack = pstack.next.as_mut().unwrap();
++        let dropped = stack.add(memory_stack.len(), hash, rewind_stack, store_data);
++        if dropped > 0 {
++            tracing::trace!(
++                "wasi[{}]::stack snapshots of returned functions dropped (cnt={}, depth={})",
++                self.pid(),
++                dropped,
++                memory_stack.len()
++            );
+         }
+-
+-        // Add the call stack
+-        pstack.snapshots.insert(
+-            hash,
+-            ThreadSnapshot {
+-                call_stack: BytesMut::from(rewind_stack).freeze(),
+-                store_data: BytesMut::from(store_data).freeze(),
+-            },
+-        );
+     }
+ 
+-    /// Gets a snapshot that was previously addedf
+-    pub fn get_snapshot(&self, hash: u128) -> Option<(BytesMut, Bytes, Bytes)> {
+-        let mut memory_stack = BytesMut::new();
+-
+-        let stack = self.state.stack.lock().unwrap();
+-        let mut pstack = stack.deref();
+-        loop {
+-            memory_stack.extend(pstack.memory_stack_corrected.iter());
+-            if let Some(snapshot) = pstack.snapshots.get(&hash) {
+-                return Some((
+-                    memory_stack,
+-                    snapshot.call_stack.clone(),
+-                    snapshot.store_data.clone(),
+-                ));
+-            }
+-            let next = pstack.next.as_ref()?;
+-            pstack = next.deref();
+-        }
++    /// Gets the call stack and the store data of a snapshot that was previously added
++    pub fn get_snapshot(&self, hash: u128) -> Option<(Bytes, Bytes)> {
++        self.state.stack.lock().unwrap().get(hash)
+     }
+ 
+     // Copy the stacks from another thread
+@@ -715,3 +766,150 @@ impl From<WasiThreadError> for Errno {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod stack_snapshot_tests {
++    use super::ThreadStack;
++
++    fn add(stack: &mut ThreadStack, depth: usize, hash: u128) -> usize {
++        stack.add(depth, hash, &hash.to_le_bytes(), b"store")
++    }
++
++    #[test]
++    fn an_outer_snapshot_survives_deeper_checkpoints_that_returned() {
++        // bash: setjmp(top) in the reader loop, then function calls that each
++        // checkpoint deeper and return, then a checkpoint shallower than those,
++        // then longjmp(top) from a deep call chain.
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 1_000, 1);
++        add(&mut stack, 9_000, 2);
++        add(&mut stack, 17_000, 3);
++        add(&mut stack, 1_016, 4);
++        add(&mut stack, 30_000, 5);
++        let (call_stack, store_data) = stack.get(1).expect("the outer snapshot is still there");
++        assert_eq!(&call_stack[..], &1u128.to_le_bytes()[..]);
++        assert_eq!(&store_data[..], b"store");
++        assert!(stack.get(4).is_some());
++        assert!(stack.get(5).is_some());
++    }
++
++    #[test]
++    fn a_snapshot_far_below_a_new_checkpoint_is_dropped() {
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 1_000, 1);
++        add(&mut stack, 9_000, 2);
++        add(&mut stack, 4_000 + ThreadStack::SETJMP_FRAMES, 3);
++        let dropped = add(&mut stack, 4_000, 4);
++        assert_eq!(dropped, 1);
++        assert!(stack.get(2).is_none(), "its function has returned");
++        assert!(stack.get(3).is_some(), "within the frames of setjmp");
++        assert!(stack.get(1).is_some());
++        assert!(stack.get(4).is_some());
++    }
++
++    #[test]
++    fn a_shallower_checkpoint_keeps_the_ones_of_the_same_depth() {
++        // sigsetjmp and setjmp of one function differ in the frames below it
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 2_048, 1);
++        add(&mut stack, 2_000, 2);
++        add(&mut stack, 2_048, 3);
++        for hash in 1..=3 {
++            assert!(stack.get(hash).is_some(), "{hash}");
++        }
++    }
++
++    #[test]
++    fn the_same_snapshot_again_replaces_it() {
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 1_000, 7);
++        add(&mut stack, 1_000, 7);
++        assert_eq!(stack.snapshots.len(), 1);
++        assert_eq!(stack.bytes, 16 + b"store".len());
++    }
++
++    #[test]
++    fn past_the_cap_a_live_outer_setjmp_survives_a_loop_of_nested_ones() {
++        // for (i..) { if (setjmp(top) == 0) mid(i); }, where mid does setjmp(outer),
++        // calls leaf (setjmp(inner)) and then longjmp(outer). Every round takes three
++        // new snapshots at the same three depths.
++        let mut stack = ThreadStack::default();
++        let mut hash = 0u128;
++        for round in 0..5_000 {
++            let mut take = |stack: &mut ThreadStack, depth| {
++                hash += 1;
++                add(stack, depth, hash);
++                hash
++            };
++            let top = take(&mut stack, 1_000);
++            let outer = take(&mut stack, 1_100);
++            take(&mut stack, 1_200);
++            assert!(stack.get(outer).is_some(), "outer, round {round}");
++            assert!(stack.get(top).is_some(), "top, round {round}");
++            assert!(stack.snapshots.len() <= ThreadStack::MAX_SNAPSHOTS);
++        }
++    }
++
++    #[test]
++    fn past_the_cap_a_top_taken_once_and_three_live_levels_survive() {
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 1_000, 0);
++        let mut hash = 0u128;
++        for round in 0..5_000 {
++            let mut live = Vec::new();
++            for depth in [1_100, 1_200, 1_300] {
++                hash += 1;
++                add(&mut stack, depth, hash);
++                live.push(hash);
++            }
++            assert!(stack.get(0).is_some(), "top, round {round}");
++            for h in live {
++                assert!(stack.get(h).is_some(), "{h}, round {round}");
++            }
++        }
++    }
++
++    #[test]
++    fn past_the_cap_with_nothing_shadowed_the_deepest_goes_and_never_the_new_one() {
++        // A chain that gets deeper with every snapshot: each one may be live
++        let mut stack = ThreadStack::default();
++        for hash in 0..=ThreadStack::MAX_SNAPSHOTS as u128 {
++            add(&mut stack, 1_000 + hash as usize, hash);
++        }
++        assert_eq!(stack.snapshots.len(), ThreadStack::MAX_SNAPSHOTS);
++        let last = ThreadStack::MAX_SNAPSHOTS as u128;
++        assert!(
++            stack.get(last).is_some(),
++            "the new one is never the one to go"
++        );
++        assert!(stack.get(last - 1).is_none(), "the deepest other one went");
++        assert!(stack.get(0).is_some());
++    }
++
++    #[test]
++    fn the_bytes_of_the_snapshots_stay_under_the_budget() {
++        let big = vec![7u8; 256 * 1024];
++        let mut stack = ThreadStack::default();
++        stack.add(1_000, 0, &big, b"store");
++        for hash in 1..1_000u128 {
++            stack.add(1_100, hash, &big, b"store");
++            assert!(stack.bytes <= ThreadStack::MAX_BYTES, "{hash}");
++            assert!(stack.get(0).is_some(), "the outer one stays, {hash}");
++            assert!(stack.get(hash).is_some());
++        }
++        let held: usize = stack
++            .snapshots
++            .values()
++            .map(|s| s.call_stack.len() + s.store_data.len())
++            .sum();
++        assert_eq!(held, stack.bytes);
++    }
++
++    #[test]
++    fn a_copy_for_a_forked_thread_keeps_the_snapshots() {
++        let mut stack = ThreadStack::default();
++        add(&mut stack, 1_000, 1);
++        let copy = stack.clone();
++        assert!(copy.get(1).is_some());
++    }
++}
+diff --git a/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs b/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
+index 807e180..0a91275 100644
+--- a/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
++++ b/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
+@@ -105,13 +105,9 @@ pub fn stack_checkpoint<M: MemorySize>(
+         }
+ 
+         /// Add a snapshot to the stack
+-        ctx.data().thread.add_snapshot(
+-            &memory_stack[..],
+-            &memory_stack_corrected[..],
+-            hash,
+-            &rewind_stack[..],
+-            &store_data[..],
+-        );
++        ctx.data()
++            .thread
++            .add_snapshot(&memory_stack[..], hash, &rewind_stack[..], &store_data[..]);
+         trace!(hash = snapshot.hash(), user = snapshot.user);
+ 
+         // Save the stack snapshot
+diff --git a/lib/wasix/src/syscalls/wasix/stack_restore.rs b/lib/wasix/src/syscalls/wasix/stack_restore.rs
+index 6bd98f7..25f5de9 100644
+--- a/lib/wasix/src/syscalls/wasix/stack_restore.rs
++++ b/lib/wasix/src/syscalls/wasix/stack_restore.rs
+@@ -36,9 +36,7 @@ pub fn stack_restore<M: MemorySize>(
+     unwind::<M, _>(ctx, move |mut ctx, _, _| {
+         // Let the stack (or fail trying!)
+         let env = ctx.data();
+-        if let Some((mut memory_stack, rewind_stack, store_data)) =
+-            env.thread.get_snapshot(snapshot.hash())
+-        {
++        if let Some((rewind_stack, store_data)) = env.thread.get_snapshot(snapshot.hash()) {
+             let env = ctx.data();
+             let memory = unsafe { env.memory_view(&ctx) };
+ 
+diff --git a/lib/wasix/tests/wasm_tests/longjmp/inner-jump-past-the-snapshot-cap-asyncify/main.c b/lib/wasix/tests/wasm_tests/longjmp/inner-jump-past-the-snapshot-cap-asyncify/main.c
+new file mode 100644
+index 0000000..ef38fb3
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/longjmp/inner-jump-past-the-snapshot-cap-asyncify/main.c
+@@ -0,0 +1,82 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: nested 3000 top-once 3000
++// More checkpoints than a thread keeps snapshots for (1024), with jumps to a
++// snapshot that is not the outermost one:
++// 1. each round takes setjmp(top), then setjmp(outer) in mid and
++//    setjmp(inner) in leaf, and jumps to outer;
++// 2. setjmp(once) is taken once, then each round nests three live levels
++//    (a, b, c) and jumps from the innermost to b; at the end a deep call
++//    jumps to once.
++// Each jump must land; a lost snapshot ends the program with exit 79.
++#include <setjmp.h>
++#include <stdio.h>
++
++#define ROUNDS 3000
++#define NOINLINE __attribute__((noinline))
++
++static jmp_buf top, outer, inner, once, a, b;
++static volatile int nested, top_once;
++
++static NOINLINE void leaf(int i) {
++  volatile char p[64];
++  p[0] = (char)i;
++  (void)setjmp(inner);
++}
++
++static NOINLINE void mid(int i) {
++  volatile char p[64];
++  p[0] = (char)i;
++  if (setjmp(outer) == 0) {
++    leaf(i);
++    longjmp(outer, 1);
++  }
++  nested++;
++}
++
++static NOINLINE void l3(int i) {
++  volatile char p[64];
++  jmp_buf c;
++  p[0] = (char)i;
++  if (setjmp(c) == 0)
++    longjmp(b, 1);
++}
++
++static NOINLINE void l2(int i) {
++  volatile char p[64];
++  p[0] = (char)i;
++  if (setjmp(b) == 0)
++    l3(i);
++  else
++    top_once++;
++}
++
++static NOINLINE void l1(int i) {
++  volatile char p[64];
++  p[0] = (char)i;
++  if (setjmp(a) == 0) {
++    l2(i);
++    longjmp(a, 1);
++  }
++}
++
++static NOINLINE void jump_once(int depth) {
++  volatile char p[128];
++  p[0] = (char)depth;
++  if (depth > 0)
++    jump_once(depth - 1);
++  longjmp(once, 1);
++}
++
++int main(void) {
++  for (volatile int i = 0; i < ROUNDS; i++) {
++    if (setjmp(top) == 0)
++      mid(i);
++  }
++  if (setjmp(once) == 0) {
++    for (volatile int i = 0; i < ROUNDS; i++)
++      l1(i);
++    jump_once(8);
++  }
++  printf("nested %d top-once %d\n", nested, top_once);
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints-asyncify/main.c b/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints-asyncify/main.c
+new file mode 100644
+index 0000000..7e89f78
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints-asyncify/main.c
+@@ -0,0 +1,90 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: rounds 64 sum 2080
++// setjmp in an outer frame, then in each round: checkpoints in deeper calls
++// that return, a checkpoint shallower than those, and a longjmp to the outer
++// frame from a deeper call chain (the pattern of bash's reader loop and its
++// function calls). Every round must land in main again.
++#include <setjmp.h>
++#include <stdio.h>
++#include <string.h>
++
++#define ROUNDS 64
++#define NOINLINE __attribute__((noinline))
++
++static jmp_buf top;
++
++// A frame of `size` bytes filled with a pattern that checkpoints and returns
++#define CHECKPOINT_FN(name, size)                                              \
++  static NOINLINE int name(int round) {                                        \
++    volatile unsigned char pad[size];                                          \
++    jmp_buf here;                                                              \
++    memset((void *)pad, (round & 1) ? 0xff : 0x00, sizeof pad);                \
++    if (setjmp(here) != 0)                                                     \
++      return -1;                                                               \
++    return pad[size - 1] + pad[0];                                             \
++  }
++
++CHECKPOINT_FN(checkpoint16, 16)
++CHECKPOINT_FN(checkpoint200, 200)
++CHECKPOINT_FN(checkpoint1024, 1024)
++CHECKPOINT_FN(checkpoint4000, 4000)
++
++static NOINLINE int nest(int n, int round) {
++  volatile unsigned char pad[96];
++  memset((void *)pad, round * 7 + n, sizeof pad);
++  int r = n == 0 ? checkpoint200(round) : nest(n - 1, round);
++  return r + pad[n % 96];
++}
++
++static NOINLINE void jump_from(int n, int value) {
++  volatile unsigned char pad[64];
++  memset((void *)pad, n, sizeof pad);
++  if (n == 0)
++    longjmp(top, value);
++  jump_from(n - 1, value);
++  pad[0]++;
++}
++
++static NOINLINE void round_body(int round) {
++  volatile int sink = 0;
++  sink += nest(round % 9, round);
++  switch (round % 4) {
++  case 0:
++    sink += checkpoint16(round);
++    break;
++  case 1:
++    sink += checkpoint1024(round);
++    break;
++  case 2:
++    sink += checkpoint4000(round);
++    break;
++  default: {
++    jmp_buf here;
++    if (setjmp(here) != 0)
++      return;
++  } break;
++  }
++  sink += nest(round % 3, round + 1);
++  jump_from(5 + round % 7, round + 1);
++}
++
++int main(void) {
++  volatile int round = 0;
++  volatile int sum = 0;
++  int value = setjmp(top);
++  if (value != 0) {
++    if (value != round + 1) {
++      printf("wrong value %d in round %d\n", value, round);
++      return 1;
++    }
++    sum += value;
++    round++;
++  }
++  if (round < ROUNDS) {
++    round_body(round);
++    printf("round_body returned in round %d\n", round);
++    return 2;
++  }
++  printf("rounds %d sum %d\n", round, sum);
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints/main.c b/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints/main.c
+new file mode 100644
+index 0000000..83086dc
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/longjmp/outer-jump-after-deeper-checkpoints/main.c
+@@ -0,0 +1,89 @@
++//#ExpectedStdout: rounds 64 sum 2080
++// setjmp in an outer frame, then in each round: checkpoints in deeper calls
++// that return, a checkpoint shallower than those, and a longjmp to the outer
++// frame from a deeper call chain (the pattern of bash's reader loop and its
++// function calls). Every round must land in main again.
++#include <setjmp.h>
++#include <stdio.h>
++#include <string.h>
++
++#define ROUNDS 64
++#define NOINLINE __attribute__((noinline))
++
++static jmp_buf top;
++
++// A frame of `size` bytes filled with a pattern that checkpoints and returns
++#define CHECKPOINT_FN(name, size)                                              \
++  static NOINLINE int name(int round) {                                        \
++    volatile unsigned char pad[size];                                          \
++    jmp_buf here;                                                              \
++    memset((void *)pad, (round & 1) ? 0xff : 0x00, sizeof pad);                \
++    if (setjmp(here) != 0)                                                     \
++      return -1;                                                               \
++    return pad[size - 1] + pad[0];                                             \
++  }
++
++CHECKPOINT_FN(checkpoint16, 16)
++CHECKPOINT_FN(checkpoint200, 200)
++CHECKPOINT_FN(checkpoint1024, 1024)
++CHECKPOINT_FN(checkpoint4000, 4000)
++
++static NOINLINE int nest(int n, int round) {
++  volatile unsigned char pad[96];
++  memset((void *)pad, round * 7 + n, sizeof pad);
++  int r = n == 0 ? checkpoint200(round) : nest(n - 1, round);
++  return r + pad[n % 96];
++}
++
++static NOINLINE void jump_from(int n, int value) {
++  volatile unsigned char pad[64];
++  memset((void *)pad, n, sizeof pad);
++  if (n == 0)
++    longjmp(top, value);
++  jump_from(n - 1, value);
++  pad[0]++;
++}
++
++static NOINLINE void round_body(int round) {
++  volatile int sink = 0;
++  sink += nest(round % 9, round);
++  switch (round % 4) {
++  case 0:
++    sink += checkpoint16(round);
++    break;
++  case 1:
++    sink += checkpoint1024(round);
++    break;
++  case 2:
++    sink += checkpoint4000(round);
++    break;
++  default: {
++    jmp_buf here;
++    if (setjmp(here) != 0)
++      return;
++  } break;
++  }
++  sink += nest(round % 3, round + 1);
++  jump_from(5 + round % 7, round + 1);
++}
++
++int main(void) {
++  volatile int round = 0;
++  volatile int sum = 0;
++  int value = setjmp(top);
++  if (value != 0) {
++    if (value != round + 1) {
++      printf("wrong value %d in round %d\n", value, round);
++      return 1;
++    }
++    sum += value;
++    round++;
++  }
++  if (round < ROUNDS) {
++    round_body(round);
++    printf("round_body returned in round %d\n", round);
++    return 2;
++  }
++  printf("rounds %d sum %d\n", round, sum);
++  return 0;
++}

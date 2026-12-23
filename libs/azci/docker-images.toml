@@ -58,12 +58,12 @@ command = ["node"]
 [[image]]
 match = ["rust", "cimg/rust"]
 tools = ["cargo", "rustc"]
-version = "1.98"
+version = "1.100"
 command = ["bash"]
 
 [[image]]
 match = ["php", "cimg/php"]
-tools = ["wasix-php"]
+tools = ["php"]
 version = "8.3"
 folder = "/var/www/html"
 first = "php"
@@ -72,8 +72,8 @@ command = ["php", "-a"]
 [[image]]
 match = ["ruby", "cimg/ruby"]
 tools = ["ruby"]
-version = "4.0"
-command = ["ruby", "--version"]
+version = "3.4"
+command = ["irb"]
 
 [[image]]
 match = ["perl"]
@@ -103,7 +103,11 @@ refused = "the store has no build of it yet"
 
 [[image]]
 match = ["golang", "cimg/go"]
-refused = "the store has no Go that tells a failing test yet"
+tools = ["go"]
+version = "1.27"
+folder = "/go"
+command = ["bash"]
+env = { GOPATH = "/go", GOTOOLCHAIN = "local" }
 
 [[image]]
 match = ["eclipse-temurin", "openjdk", "amazoncorretto", "maven", "gradle", "sbtscala/*"]

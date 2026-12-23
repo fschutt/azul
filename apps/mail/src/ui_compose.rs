@@ -806,7 +806,6 @@ extern "C" fn on_caret_timer(mut data: RefAny, info: TimerCallbackInfo) -> Timer
     }
     let host = azul::dom::DomNodeId { dom, node };
     callback_info.set_focus(FocusTarget::Id(host));
-    callback_info.reset_editor_content(host, false);
     // A message to nobody yet starts in To, as every mail program has it: the entry is the first
     // thing in the field of an empty address line.
     let to_first = target_of(&mut data)
@@ -975,11 +974,13 @@ fn action_ref(app: &RefAny, id: u64, action: ComposeAction) -> RefAny {
     })
 }
 
-/// The tools of a message's text: what every mail program shows of it at the other side. No Paste: pressed for To or Subject, it would put
-/// the clipboard at the end of the message, until the editor tells such a press apart (chain EDIT).
-static TEXT_TOOLS: [Quick; 10] = [
+/// The tools of a message's text: what every mail program shows of it at the other side.
+static TEXT_TOOLS: [Quick; 13] = [
     Quick::Undo,
     Quick::Redo,
+    Quick::Paste,
+    Quick::Cut,
+    Quick::Copy,
     Quick::Bold,
     Quick::Italic,
     Quick::Underline,
@@ -1022,7 +1023,7 @@ fn compose_ribbon(c: &Compose, app: &RefAny) -> Dom {
     let tools = text_tools(c, app);
     let message = with_groups(
         RibbonTab::create(label("azmail-compose-tab-message")),
-        vec![tools.font(Vec::new(), Vec::new()), tools.paragraph(Vec::new()), tools.undo(Vec::new())],
+        vec![tools.clipboard(Vec::new()), tools.font(Vec::new(), Vec::new()), tools.paragraph(Vec::new()), tools.undo(Vec::new())],
     )
         .with_group(
             RibbonGroup::create(label("azmail-compose-group-include"))

@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 39/59] statvfs, statfs: the runtime's file system statistics
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/22. path_statfs and fd_statfs
+replace the pseudo file system of 0012; MOUNTED is /proc/self/mounts.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  4 +
+ expected/wasm32-wasi-eh/predefined-macros.txt |  2 +-
+ expected/wasm32-wasi-eh/undefined-symbols.txt |  2 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  4 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |  2 +-
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |  2 +
+ expected/wasm32-wasi/defined-symbols.txt      |  4 +
+ expected/wasm32-wasi/predefined-macros.txt    |  2 +-
+ expected/wasm32-wasi/undefined-symbols.txt    |  2 +
+ .../cloudlibc/src/libc/sys/stat/statvfs.c     | 75 ++++++++++++++-----
+ .../headers/public/wasi/api_wasix.h           | 47 ++++++++++++
+ libc-bottom-half/sources/__wasixlibc_real.c   | 29 +++++++
+ libc-bottom-half/sources/statfs.c             | 51 +++++++------
+ libc-top-half/musl/include/mntent.h           |  5 ++
+ libc-top-half/musl/include/paths.h            |  5 ++
+ test/wasix/c_statfs_statvfs/main.c            | 67 +++++++++++++----
+ 16 files changed, 243 insertions(+), 60 deletions(-)
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index b770412..76b3401 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -417,6 +417,7 @@ __wasi_fd_read
+ __wasi_fd_readdir
+ __wasi_fd_renumber
+ __wasi_fd_seek
++__wasi_fd_statfs
+ __wasi_fd_sync
+ __wasi_fd_tell
+ __wasi_fd_write
+@@ -439,6 +440,7 @@ __wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
++__wasi_path_statfs
+ __wasi_path_symlink
+ __wasi_path_unlink_file
+ __wasi_poll_oneoff
+@@ -592,6 +594,8 @@ __wasix_init_tls
+ __wasix_itimer_alarm
+ __wasix_setitimer
+ __wasix_signal_defaults_safe
++__wasix_statfs_fd
++__wasix_statfs_path
+ __wasm_call_dtors
+ __wasm_longjmp
+ __wasm_setjmp
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index eded19b..3cafde8 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -5151,7 +5151,7 @@
+ #define _PATH_MAILDIR "/var/mail"
+ #define _PATH_MAN "/usr/share/man"
+ #define _PATH_MNTTAB "/etc/fstab"
+-#define _PATH_MOUNTED "/etc/mtab"
++#define _PATH_MOUNTED "/proc/self/mounts"
+ #define _PATH_NOLOGIN "/etc/nologin"
+ #define _PATH_SENDMAIL "/usr/sbin/sendmail"
+ #define _PATH_SHADOW "/etc/shadow"
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index 3762c94..c2fa7ae 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -81,6 +81,7 @@ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
++__imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+@@ -90,6 +91,7 @@ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
+ __imported_wasix_32v1_path_open3
++__imported_wasix_32v1_path_statfs
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 536fb2f..16c88c0 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -420,6 +420,7 @@ __wasi_fd_read
+ __wasi_fd_readdir
+ __wasi_fd_renumber
+ __wasi_fd_seek
++__wasi_fd_statfs
+ __wasi_fd_sync
+ __wasi_fd_tell
+ __wasi_fd_write
+@@ -442,6 +443,7 @@ __wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
++__wasi_path_statfs
+ __wasi_path_symlink
+ __wasi_path_unlink_file
+ __wasi_poll_oneoff
+@@ -595,6 +597,8 @@ __wasix_init_tls
+ __wasix_itimer_alarm
+ __wasix_setitimer
+ __wasix_signal_defaults_safe
++__wasix_statfs_fd
++__wasix_statfs_path
+ __wasm_call_dtors
+ __wasm_longjmp
+ __wasm_setjmp
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 0dfb18f..e049e06 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -5159,7 +5159,7 @@
+ #define _PATH_MAILDIR "/var/mail"
+ #define _PATH_MAN "/usr/share/man"
+ #define _PATH_MNTTAB "/etc/fstab"
+-#define _PATH_MOUNTED "/etc/mtab"
++#define _PATH_MOUNTED "/proc/self/mounts"
+ #define _PATH_NOLOGIN "/etc/nologin"
+ #define _PATH_SENDMAIL "/usr/sbin/sendmail"
+ #define _PATH_SHADOW "/etc/shadow"
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 739d685..d7ae3c6 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -82,6 +82,7 @@ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
++__imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+@@ -91,6 +92,7 @@ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
+ __imported_wasix_32v1_path_open3
++__imported_wasix_32v1_path_statfs
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 7baff9a..313378b 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -418,6 +418,7 @@ __wasi_fd_read
+ __wasi_fd_readdir
+ __wasi_fd_renumber
+ __wasi_fd_seek
++__wasi_fd_statfs
+ __wasi_fd_sync
+ __wasi_fd_tell
+ __wasi_fd_write
+@@ -440,6 +441,7 @@ __wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
++__wasi_path_statfs
+ __wasi_path_symlink
+ __wasi_path_unlink_file
+ __wasi_poll_oneoff
+@@ -593,6 +595,8 @@ __wasix_init_tls
+ __wasix_itimer_alarm
+ __wasix_setitimer
+ __wasix_signal_defaults_safe
++__wasix_statfs_fd
++__wasix_statfs_path
+ __wasm_call_dtors
+ __wasm_sigaction
+ __wasm_signal
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 0fd7f7a..4e264fe 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -5159,7 +5159,7 @@
+ #define _PATH_MAILDIR "/var/mail"
+ #define _PATH_MAN "/usr/share/man"
+ #define _PATH_MNTTAB "/etc/fstab"
+-#define _PATH_MOUNTED "/etc/mtab"
++#define _PATH_MOUNTED "/proc/self/mounts"
+ #define _PATH_NOLOGIN "/etc/nologin"
+ #define _PATH_SENDMAIL "/usr/sbin/sendmail"
+ #define _PATH_SHADOW "/etc/shadow"
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index 3762c94..c2fa7ae 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -81,6 +81,7 @@ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
++__imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+@@ -90,6 +91,7 @@ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
+ __imported_wasix_32v1_path_open3
++__imported_wasix_32v1_path_statfs
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
+index 3b31b5a..54dc954 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
+@@ -1,36 +1,77 @@
+-// WASIX has no call that reports file system statistics. statvfs and
+-// fstatvfs check the path or descriptor as stat and fstat do, then report
+-// what Linux reports for a pseudo file system: 4096-byte blocks, 0 blocks
+-// and 0 inodes (no size is known, so none is claimed), names of up to
+-// NAME_MAX bytes, and the device of the file as the file system id.
++// statvfs and fstatvfs copy the runtime's file system statistics
++// (path_statfs, fd_statfs) into struct statvfs. statfs and fstatfs use the
++// same two calls through __wasix_statfs_path and __wasix_statfs_fd.
+ #include <errno.h>
+-#include <limits.h>
++#include <stdlib.h>
+ #include <string.h>
+-#include <sys/stat.h>
+ #include <sys/statvfs.h>
++#include <wasi/api.h>
++#include <wasi/libc-find-relpath.h>
+ 
+-static void fill(struct statvfs *buf, const struct stat *st)
++__attribute__((__visibility__("hidden")))
++int __wasix_statfs_path(const char *path, __wasi_fsstat_t *out)
++{
++    const char *abs;
++    char *relative = NULL;
++    size_t relative_len = 0;
++    int dirfd = __wasilibc_find_relpath_alloc(path, &abs, &relative, &relative_len, 1);
++    if (dirfd == -1) {
++        // No preopen holds the path: as stat does.
++        free(relative);
++        errno = ENOENT;
++        return -1;
++    }
++    __wasi_errno_t error =
++        __wasi_path_statfs(dirfd, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, relative, out);
++    free(relative);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    return 0;
++}
++
++__attribute__((__visibility__("hidden")))
++int __wasix_statfs_fd(int fd, __wasi_fsstat_t *out)
++{
++    __wasi_errno_t error = __wasi_fd_statfs(fd, out);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    return 0;
++}
++
++static void fill(struct statvfs *buf, const __wasi_fsstat_t *s)
+ {
+     memset(buf, 0, sizeof *buf);
+-    buf->f_bsize = buf->f_frsize = 4096;
+-    buf->f_fsid = st->st_dev;
+-    buf->f_namemax = NAME_MAX;
++    buf->f_bsize = s->bsize;
++    buf->f_frsize = s->frsize;
++    buf->f_blocks = s->blocks;
++    buf->f_bfree = s->bfree;
++    buf->f_bavail = s->bavail;
++    buf->f_files = s->files;
++    buf->f_ffree = s->ffree;
++    buf->f_favail = s->ffree;
++    buf->f_fsid = s->fsid;
++    buf->f_flag = s->flags;
++    buf->f_namemax = s->namemax;
+ }
+ 
+ int statvfs(const char *restrict path, struct statvfs *restrict buf)
+ {
+-    struct stat st;
+-    if (stat(path, &st) != 0)
++    __wasi_fsstat_t s;
++    if (__wasix_statfs_path(path, &s) != 0)
+         return -1;
+-    fill(buf, &st);
++    fill(buf, &s);
+     return 0;
+ }
+ 
+ int fstatvfs(int fd, struct statvfs *buf)
+ {
+-    struct stat st;
+-    if (fstat(fd, &st) != 0)
++    __wasi_fsstat_t s;
++    if (__wasix_statfs_fd(fd, &s) != 0)
+         return -1;
+-    fill(buf, &st);
++    fill(buf, &s);
+     return 0;
+ }
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index b031450..81ab45a 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4005,6 +4005,53 @@ __wasi_errno_t __wasi_path_filestat_get2(
+     __wasi_filestat_t *retptr0,
+     __wasi_filestat2_ext_t *retptr1
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Statistics of a file system, as fd_statfs and path_statfs write them.
++ * Field meanings and values follow Linux statfs(2).
++ */
++typedef struct __wasi_fsstat_t {
++    /** The Linux magic number of the file system type (f_type). */
++    uint64_t fs_type;
++    /** The preferred I/O block size (f_bsize). */
++    uint64_t bsize;
++    /** The fragment size, the unit of the block counts (f_frsize). */
++    uint64_t frsize;
++    uint64_t blocks;
++    uint64_t bfree;
++    /** Free blocks for an unprivileged user (f_bavail). */
++    uint64_t bavail;
++    /** Inodes; 0 when the file system does not count them. */
++    uint64_t files;
++    uint64_t ffree;
++    uint64_t fsid;
++    /** The longest file name (f_namelen, f_namemax). */
++    uint64_t namemax;
++    /** ST_* mount flags, Linux values. */
++    uint64_t flags;
++} __wasi_fsstat_t;
++
++_Static_assert(sizeof(__wasi_fsstat_t) == 88, "fsstat size");
++_Static_assert(_Alignof(__wasi_fsstat_t) == 8, "fsstat align");
++_Static_assert(offsetof(__wasi_fsstat_t, flags) == 80, "fsstat offset");
++
++/**
++ * Statistics of the file system that holds an open file descriptor
++ * (fstatfs). Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_fd_statfs(
++    __wasi_fd_t fd,
++    __wasi_fsstat_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * Statistics of the file system that holds a path (statfs, statvfs).
++ * Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_path_statfs(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    __wasi_fsstat_t *retptr0
++) __attribute__((__warn_unused_result__));
+ /**
+  * Creates a file handle for event notifications
+  * 
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 51e228b..e3342f6 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -114,6 +114,35 @@ __wasi_errno_t __wasi_path_filestat_get2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_fd_statfs(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_statfs")
++));
++
++__wasi_errno_t __wasi_fd_statfs(
++    __wasi_fd_t fd,
++    __wasi_fsstat_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_fd_statfs((int32_t) fd, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_path_statfs(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("path_statfs")
++));
++
++__wasi_errno_t __wasi_path_statfs(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    __wasi_fsstat_t *retptr0
++){
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_path_statfs((int32_t) fd, (int32_t) flags, (intptr_t) path, (int32_t) path_len, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_event(int64_t arg0, int32_t arg1, int32_t arg2) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_event")
+diff --git a/libc-bottom-half/sources/statfs.c b/libc-bottom-half/sources/statfs.c
+index 62f8ee7..cf4a463 100644
+--- a/libc-bottom-half/sources/statfs.c
++++ b/libc-bottom-half/sources/statfs.c
+@@ -1,41 +1,44 @@
+-// WASIX has no call that reports file system statistics. statfs and fstatfs
+-// take the values of statvfs and fstatvfs (a pseudo file system: no blocks
+-// and no inodes), with the file system type 0x57415358 ("WASX"); a bad path
+-// or descriptor is reported as such.
++// statfs and fstatfs copy the runtime's file system statistics (path_statfs,
++// fd_statfs, through statvfs.c's helpers) into struct statfs.
+ #include <string.h>
+ #include <sys/statfs.h>
+-#include <sys/statvfs.h>
++#include <wasi/api.h>
+ 
+-#define WASIX_FS_MAGIC 0x57415358
++__attribute__((__visibility__("hidden")))
++int __wasix_statfs_path(const char *path, __wasi_fsstat_t *out);
++__attribute__((__visibility__("hidden")))
++int __wasix_statfs_fd(int fd, __wasi_fsstat_t *out);
+ 
+-static void from_statvfs(struct statfs *buf, const struct statvfs *v)
++static void fill(struct statfs *buf, const __wasi_fsstat_t *s)
+ {
+     memset(buf, 0, sizeof *buf);
+-    buf->f_type = WASIX_FS_MAGIC;
+-    buf->f_bsize = v->f_bsize;
+-    buf->f_frsize = v->f_frsize;
+-    buf->f_blocks = v->f_blocks;
+-    buf->f_bfree = v->f_bfree;
+-    buf->f_bavail = v->f_bavail;
+-    buf->f_files = v->f_files;
+-    buf->f_ffree = v->f_ffree;
+-    buf->f_fsid.__val[0] = (int)v->f_fsid;
+-    buf->f_namelen = v->f_namemax;
+-    buf->f_flags = v->f_flag;
++    buf->f_type = s->fs_type;
++    buf->f_bsize = s->bsize;
++    buf->f_frsize = s->frsize;
++    buf->f_blocks = s->blocks;
++    buf->f_bfree = s->bfree;
++    buf->f_bavail = s->bavail;
++    buf->f_files = s->files;
++    buf->f_ffree = s->ffree;
++    // As Linux splits its 64-bit fsid: low word first.
++    buf->f_fsid.__val[0] = (int)(uint32_t)s->fsid;
++    buf->f_fsid.__val[1] = (int)(uint32_t)(s->fsid >> 32);
++    buf->f_namelen = s->namemax;
++    buf->f_flags = s->flags;
+ }
+ 
+ int statfs(const char *path, struct statfs *buf) {
+-    struct statvfs v;
+-    if (statvfs(path, &v) != 0)
++    __wasi_fsstat_t s;
++    if (__wasix_statfs_path(path, &s) != 0)
+         return -1;
+-    from_statvfs(buf, &v);
++    fill(buf, &s);
+     return 0;
+ }
+ 
+ int fstatfs(int fd, struct statfs *buf) {
+-    struct statvfs v;
+-    if (fstatvfs(fd, &v) != 0)
++    __wasi_fsstat_t s;
++    if (__wasix_statfs_fd(fd, &s) != 0)
+         return -1;
+-    from_statvfs(buf, &v);
++    fill(buf, &s);
+     return 0;
+ }
+diff --git a/libc-top-half/musl/include/mntent.h b/libc-top-half/musl/include/mntent.h
+index 3492a1d..285aadc 100644
+--- a/libc-top-half/musl/include/mntent.h
++++ b/libc-top-half/musl/include/mntent.h
+@@ -8,7 +8,12 @@ extern "C" {
+ #define __NEED_FILE
+ #include <bits/alltypes.h>
+ 
++#ifdef __wasilibc_unmodified_upstream
+ #define MOUNTED "/etc/mtab"
++#else
++/* The runtime serves the mount table here; there is no /etc/mtab. */
++#define MOUNTED "/proc/self/mounts"
++#endif
+ 
+ #define MNTTYPE_IGNORE	"ignore"
+ #define MNTTYPE_NFS	"nfs"
+diff --git a/libc-top-half/musl/include/paths.h b/libc-top-half/musl/include/paths.h
+index 67de6b3..9ac0557 100644
+--- a/libc-top-half/musl/include/paths.h
++++ b/libc-top-half/musl/include/paths.h
+@@ -12,7 +12,12 @@
+ #define	_PATH_MAILDIR	"/var/mail"
+ #define	_PATH_MAN	"/usr/share/man"
+ #define	_PATH_MNTTAB	"/etc/fstab"
++#ifdef __wasilibc_unmodified_upstream
+ #define	_PATH_MOUNTED	"/etc/mtab"
++#else
++/* The runtime serves the mount table here; there is no /etc/mtab. */
++#define	_PATH_MOUNTED	"/proc/self/mounts"
++#endif
+ #define	_PATH_NOLOGIN	"/etc/nologin"
+ #define	_PATH_SENDMAIL	"/usr/sbin/sendmail"
+ #define	_PATH_SHADOW	"/etc/shadow"
+diff --git a/test/wasix/c_statfs_statvfs/main.c b/test/wasix/c_statfs_statvfs/main.c
+index 2228ace..9f7f2fb 100644
+--- a/test/wasix/c_statfs_statvfs/main.c
++++ b/test/wasix/c_statfs_statvfs/main.c
+@@ -1,22 +1,29 @@
+-// statvfs, fstatvfs, statfs and fstatfs report a pseudo file system for a
+-// file that exists (4096-byte blocks, 0 blocks and 0 inodes, NAME_MAX, the
+-// type 0x57415358 for statfs) and report a bad path or descriptor as such.
++// ENGINE: needs fd_statfs and path_statfs (fschutt/wasmer feat/wasix-fs-statfs).
++// statvfs, fstatvfs, statfs and fstatfs report the runtime's file system
++// statistics: real block counts for a mapped host directory, tmpfs for /tmp,
++// ST_RDONLY for /proc. A bad path or descriptor is reported as such. The
++// mount table at _PATH_MOUNTED (/proc/self/mounts) lists "/" and "/tmp"
++// (type tmpfs).
+ #define _GNU_SOURCE
+ #include <errno.h>
+ #include <fcntl.h>
+-#include <limits.h>
++#include <paths.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+ #include <sys/statvfs.h>
+ #include <sys/vfs.h>
+ #include <unistd.h>
+ 
++#define TMPFS_MAGIC 0x01021994
++
++static int fails;
+ #define CHECK(cond)                                                     \
+     do {                                                                \
+         if (!(cond)) {                                                  \
+             printf("line %d: %s (errno %d)\n", __LINE__, #cond, errno); \
+-            return 1;                                                   \
++            fails++;                                                    \
+         }                                                               \
+     } while (0)
+ 
+@@ -24,25 +31,33 @@ int main(void)
+ {
+     struct statvfs v, fv;
+     struct statfs s, fs;
+-    struct stat st;
+     int fd = open("/work/f", O_RDWR | O_CREAT, 0644);
+     CHECK(fd >= 0);
+-    CHECK(fstat(fd, &st) == 0);
+ 
++    // A mapped host directory: the host's numbers.
+     CHECK(statvfs("/work", &v) == 0);
+-    CHECK(v.f_bsize == 4096 && v.f_frsize == 4096);
+-    CHECK(v.f_blocks == 0 && v.f_bfree == 0 && v.f_bavail == 0);
+-    CHECK(v.f_files == 0 && v.f_ffree == 0 && v.f_favail == 0);
+-    CHECK(v.f_namemax == NAME_MAX);
++    CHECK(v.f_blocks > 0 && v.f_bfree <= v.f_blocks && v.f_bavail <= v.f_blocks);
++    CHECK(v.f_bsize > 0 && v.f_frsize > 0 && v.f_namemax > 0);
++    CHECK(v.f_favail == v.f_ffree);
++    CHECK(!(v.f_flag & ST_RDONLY));
+     CHECK(fstatvfs(fd, &fv) == 0);
+-    CHECK(fv.f_bsize == 4096 && fv.f_fsid == (unsigned long)st.st_dev);
++    CHECK(fv.f_fsid == v.f_fsid && fv.f_blocks == v.f_blocks && fv.f_frsize == v.f_frsize);
+ 
+     CHECK(statfs("/work", &s) == 0);
+-    CHECK(s.f_type == 0x57415358);
+-    CHECK(s.f_bsize == 4096 && s.f_frsize == 4096 && s.f_namelen == NAME_MAX);
+-    CHECK(s.f_blocks == 0 && s.f_bfree == 0 && s.f_bavail == 0 && s.f_files == 0 && s.f_ffree == 0);
++    CHECK(s.f_type != 0 && s.f_blocks == v.f_blocks && s.f_bsize == v.f_bsize);
++    CHECK(s.f_frsize == v.f_frsize && (unsigned long)s.f_namelen == v.f_namemax);
++    CHECK((unsigned long)(unsigned)s.f_fsid.__val[0] == (v.f_fsid & 0xffffffffUL));
+     CHECK(fstatfs(fd, &fs) == 0);
+-    CHECK(fs.f_type == 0x57415358 && fs.f_fsid.__val[0] == (int)st.st_dev);
++    CHECK(fs.f_type == s.f_type && fs.f_blocks == s.f_blocks);
++    CHECK(memcmp(&fs.f_fsid, &s.f_fsid, sizeof s.f_fsid) == 0);
++
++    // A relative path goes through the current directory.
++    CHECK(chdir("/work") == 0);
++    CHECK(statvfs(".", &fv) == 0 && fv.f_fsid == v.f_fsid);
++
++    // /tmp is the runtime's tmpfs; /proc is read-only.
++    CHECK(statfs("/tmp", &s) == 0 && s.f_type == TMPFS_MAGIC);
++    CHECK(statvfs("/proc", &v) == 0 && (v.f_flag & ST_RDONLY));
+ 
+     errno = 0;
+     CHECK(statvfs("/work/missing", &v) == -1 && errno == ENOENT);
+@@ -53,7 +68,27 @@ int main(void)
+     errno = 0;
+     CHECK(fstatfs(-1, &s) == -1 && errno == EBADF);
+ 
++    // The mount table lists the root and /tmp.
++    FILE *m = fopen(_PATH_MOUNTED, "r");
++    CHECK(m != NULL);
++    int root = 0, tmp = 0;
++    char line[512], dev[128], dir[256], type[64];
++    while (m && fgets(line, sizeof line, m)) {
++        if (sscanf(line, "%127s %255s %63s", dev, dir, type) != 3)
++            continue;
++        if (strcmp(dir, "/") == 0)
++            root = 1;
++        if (strcmp(dir, "/tmp") == 0 && strcmp(type, "tmpfs") == 0)
++            tmp = 1;
++    }
++    if (m)
++        fclose(m);
++    CHECK(root);
++    CHECK(tmp);
++
+     close(fd);
++    if (fails)
++        return 1;
+     printf("ok\n");
+     return 0;
+ }
+-- 
+2.39.5 (Apple Git-154)
+

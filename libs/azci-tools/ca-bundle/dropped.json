@@ -1,0 +1,25 @@
+{
+  "about": "Authorities that must never be in ca-bundle.pem again, by the sha256 of the certificate (DER). check.py and make.py refuse a file that holds one of them. Add a line when Mozilla takes a root out for a reason of security, or when we take one out ourselves.",
+  "dropped": [
+    {
+      "sha256": "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+      "name": "emSign ECC Root CA - G3",
+      "why": "The private keys of eight intermediates of eMudhra can be computed by anyone (October 2026), and their chains end here. Taken out by Mozilla: https://bugzilla.mozilla.org/show_bug.cgi?id=2084101"
+    },
+    {
+      "sha256": "d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4",
+      "name": "AAA Certificate Services",
+      "why": "It has cross-signed six of the same eight intermediates (https://emudhra.we-have-a-problem.com/). Mozilla had taken it out before; older lists still hold it."
+    },
+    {
+      "sha256": "125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f",
+      "name": "emSign Root CA - C1",
+      "why": "Taken out by Mozilla at the request of eMudhra: https://bugzilla.mozilla.org/show_bug.cgi?id=2083709"
+    },
+    {
+      "sha256": "bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3",
+      "name": "emSign ECC Root CA - C3",
+      "why": "Taken out by Mozilla at the request of eMudhra: https://bugzilla.mozilla.org/show_bug.cgi?id=2083709"
+    }
+  ]
+}

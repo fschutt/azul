@@ -1,0 +1,206 @@
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -5565,6 +5565,18 @@ execute_disk_command (
+ 
+   stdpath = (cmdflags & CMD_STDPATH);	/* use command -p path */
+   nofork = (cmdflags & CMD_NO_FORK);	/* Don't fork, just exec, if no pipes */
++#if defined (__wasm__) && defined (PROCESS_SUBSTITUTION)
++  /* `bash -c 'cmd > >(tee log)'': the shell has to stay to wait for tee. */
++  if (nofork)
++    {
++      REDIRECT *r;
++
++      for (r = redirects; r; r = r->next)
++	if (r->instruction == r_output_direction || r->instruction == r_appending_to || r->instruction == r_output_force || r->instruction == r_err_and_out || r->instruction == r_append_err_and_out)
++	  if (r->redirectee.filename && r->redirectee.filename->word && strstr (r->redirectee.filename->word, ">("))
++	    nofork = 0;
++    }
++#endif
+   pathname = words->word->word;
+ 
+   p = 0;
+--- a/nojobs.c
++++ b/nojobs.c
+@@ -508,6 +508,51 @@ get_termsig (
+     return (0);
+ }
+ 
++/* The engine cannot do what the script asks for, and no other system fails
++   here, so no script looks at the error.  It ends, from a subshell too: one
++   that went on could pass without having done its work.  A subshell leaves a
++   mark and ends with a status of its own; a shell that sees this status of a
++   child and the mark ends as well, up to the first one.  (A signal to $$ is
++   lost when that shell waits for a child.) */
++#define EX_SCRIPT_ENDS 77
++static int script_ends = 0;
++
++static char *
++end_mark ()
++{
++  static char name[64];
++
++  sprintf (name, "/tmp/.bash-ends-%ld", (long)dollar_dollar_pid);
++  return (name);
++}
++
++void
++end_script ()
++{
++  int fd;
++
++  if (getpid () == dollar_dollar_pid)
++    {
++      unlink (end_mark ());
++      exit_shell (EX_USAGE);
++    }
++  if ((fd = open (end_mark (), O_WRONLY|O_CREAT, 0600)) >= 0)
++    close (fd);
++  else
++    kill (dollar_dollar_pid, SIGKILL);
++  fflush (stdout);
++  fflush (stderr);
++  _exit (EX_SCRIPT_ENDS);
++}
++
++/* After a child has ended: whether one below this shell was refused. */
++static void
++end_with_child ()
++{
++  if (script_ends)
++    end_script ();
++}
++
+ /* Give PID the status value STATUS in the PID_LIST array. */
+ static void
+ set_pid_status (
+@@ -529,6 +574,8 @@ set_pid_status (
+ #endif
+ 
+   pl_set_status (pid, process_exit_status (status));
++  if (WIFSIGNALED (status) == 0 && WEXITSTATUS (status) == EX_SCRIPT_ENDS && access (end_mark (), F_OK) == 0)
++    script_ends = 1;
+ 
+   slot = find_index_by_pid (pid);
+   if (slot == NO_PID)
+@@ -993,6 +1040,55 @@ wait_for_single_pid (
+   return (got_pid > 0 ? process_exit_status (status) : -1);
+ }
+ 
++/* The commands of >(...) that this shell started. */
++struct ps_reader {
++  pid_t pid, owner;
++  struct ps_reader *next;
++};
++static struct ps_reader *ps_readers = (struct ps_reader *)NULL;
++
++/* PID runs the command of <(...) or, if READS, of >(...). */
++void
++procsub_started (
++     pid_t pid,
++     int reads
++)
++{
++  struct ps_reader *r;
++
++  if (reads == 0)
++    return;
++  r = (struct ps_reader *)xmalloc (sizeof (struct ps_reader));
++  r->pid = pid;
++  r->owner = getpid ();
++  r->next = ps_readers;
++  ps_readers = r;
++}
++
++/* The machine of the guest ends with the script, and with it a command of
++   >(...) that has not written everything yet: `exec > >(tee log)' would lose
++   its last lines.  A shell that is about to end closes its descriptors, so
++   that these commands see the end of their input, and waits for them. */
++void
++wait_for_procsub_readers ()
++{
++  struct ps_reader *r;
++  int fd, status;
++
++  for (r = ps_readers; r && r->owner != getpid (); r = r->next)
++    ;
++  if (r == 0)
++    return;
++  fflush (stdout);
++  fflush (stderr);
++  for (fd = 0; fd < 256; fd++)
++    close (fd);
++  for (; r; r = r->next)
++    if (r->owner == getpid ())
++      while (waitpid (r->pid, &status, 0) < 0 && errno == EINTR)
++	;
++}
++
+ /* Wait for all of the shell's children to exit.  Called by the `wait'
+    builtin. */
+ void
+@@ -1183,6 +1279,7 @@ wait_for (
+ 
+   if (pl)
+     pl_wait (pl);
++  end_with_child ();
+ 
+ #if defined (HAVE_WAITPID)
+   if (got_pid >= 0)
+--- a/shell.c
++++ b/shell.c
+@@ -1034,6 +1034,14 @@ sh_exit (
+   /* mlocation_write_table (); */
+ #endif
+ 
++#if defined (__wasm__) && defined (PROCESS_SUBSTITUTION)
++  {
++    extern void wait_for_procsub_readers PARAMS((void));
++
++    wait_for_procsub_readers ();
++  }
++#endif
++
+   exit (s);
+ }
+ 
+--- a/subst.c
++++ b/subst.c
+@@ -6061,6 +6061,10 @@ process_substitute (
+ #if defined (JOB_CONTROL)
+   pid_t old_pipeline_pgrp;
+ #endif
++#if defined (__wasm__)
++  extern void end_script PARAMS((void));
++  extern void procsub_started PARAMS((pid_t, int));
++#endif
+ 
+   if (!string || !*string || wordexp_only)
+     return ((char *)NULL);
+@@ -6084,6 +6088,16 @@ process_substitute (
+   pathname = make_dev_fd_filename (parent_pipe_fd);
+ #endif /* HAVE_DEV_FD */
+ 
++#if defined (__wasm__)
++  /* An engine without /dev/fd: a command would not find its file, and a
++     script without set -e would go on and pass. */
++  if (pathname && access (pathname, F_OK) < 0)
++    {
++      report_error (_("the engine has no %s: use a pipeline or a file instead of process substitution"), pathname);
++      end_script ();
++    }
++#endif
++
+   if (pathname == 0)
+     {
+       sys_error ("%s", _("cannot make pipe for process substitution"));
+@@ -6184,6 +6198,10 @@ process_substitute (
+       close (child_pipe_fd);
+ #endif /* HAVE_DEV_FD */
+ 
++#if defined (__wasm__)
++      procsub_started (pid, open_for_read_in_child);
++#endif
++
+       return (pathname);
+     }
+ 

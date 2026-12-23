@@ -113,7 +113,7 @@ fn caret_in_two(lw: &mut LayoutWindow, byte: u32) {
         "premise: the layout numbers \"one\", the <br>, \"two\" as runs 0, 1, 2"
     );
     assert!(
-        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(P), 0),
+        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(P)),
         "premise: a session opens in the paragraph"
     );
 }
@@ -177,7 +177,7 @@ fn a_paragraph_that_is_only_a_line_break_takes_the_first_keystroke() {
         .text_target(block)
         .and_then(|t| t.first_caret())
         .expect("premise: the empty paragraph has a caret");
-    lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(P), 0);
+    lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(P));
 
     let _ = lw.record_text_input("x");
     let _ = lw.apply_text_changeset();
@@ -201,7 +201,7 @@ fn delete_in_a_paragraph_that_is_only_a_line_break_joins_the_next() {
         },
         affinity: CursorAffinity::Leading,
     };
-    lw.start_editing_at(blank, DomId::ROOT_ID, NodeId::new(P), 0);
+    lw.start_editing_at(blank, DomId::ROOT_ID, NodeId::new(P));
 
     let focused = Some(dnid(HOST));
     let editing = lw

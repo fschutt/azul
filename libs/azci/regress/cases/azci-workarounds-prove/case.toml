@@ -1,6 +1,6 @@
 id = "azci-workarounds-prove"
 title = "every entry of the workarounds has a proof that holds (path-from-store and cxx-link-line among them)"
-guards = ["path-from-store", "cxx-link-line", "apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "lto-refusal", "codegen-units-native-lane"]
+guards = ["path-from-store", "cxx-link-line", "apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "codegen-units-native-lane"]
 kind = "fact"
 owner = "app"
 

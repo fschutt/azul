@@ -1,5 +1,5 @@
 id = "tool-grep"
-title = "the smoke test of tools.json for grep 3.12.0 still gives what it expects"
+title = "the smoke test of tools.json for grep 3.12 still gives what it expects"
 guards = ["grep"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["grep"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_GREP\" --entrypoint grep -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["grep"]
+stdout_has = ["grep (GNU grep) 3.12"]
 
 [stock]
 result = "passes"

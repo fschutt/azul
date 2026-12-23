@@ -1,0 +1,891 @@
+feat(wasix): argv[0] is the program's guest path, and /proc/self/exe links to it
+
+Programs find their own files from argv[0] or /proc/self/exe: PostgreSQL's
+find_my_exec, .NET's host, Python's prefix. A WASIX program had neither: argv[0]
+was the host path of the module or the bare command name, and there was no
+/proc/self/exe.
+
+- WasiFs holds the guest path of the program each process runs. A fork copies
+  it; a spawn or exec sets the path it resolved (absolute, also for a relative
+  one). A spawn that fails puts the old path back, since on proc_exec4's
+  non-vfork path the caller shares this state and keeps running.
+- The /proc view gains /proc/self/exe. The view is shared by every process of
+  the file system, so it lists the node as a symlink without a target; each
+  WasiFs resolves it to its own program as a virtual symlink (not cached), and
+  readlink/lstat/stat/open work through it. Without a program path it does
+  not resolve (ENOENT), as on Linux for a process without a program file.
+- WasiEnvBuilder::set_exe_path and WasiRunner::with_exe_path set the path.
+  A package command runs as /bin/<command>: that is its argv[0], unless the
+  package names one (exec_name), and its /proc/self/exe.
+- wasmer run of a module inside a mapped directory passes the module's guest
+  path as argv[0] and as /proc/self/exe (runners::guest_path_of_host_file,
+  deepest mapping wins). A module outside every mapping keeps its host path
+  as argv[0].
+
+Tests: fs unit test proc_self_exe_links_to_each_process_program (no path,
+the link, its size, following it, a fork's own path, the /proc/self
+listing); runner unit tests for /bin/<command> and the host-to-guest
+mapping; wasm test process/proc-self-exe (relative and absolute spawns, an
+exec after a failed exec).
+
+Fork branch ci-wip/azci-engine-19 at 2970ce2575a6.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after unix-sockets.patch.
+
+diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs
+index 89129f3..7ab5b62 100644
+--- a/lib/cli/src/commands/run/mod.rs
++++ b/lib/cli/src/commands/run/mod.rs
+@@ -653,11 +653,25 @@ impl Run {
+         module_hash: ModuleHash,
+         runtime: Arc<dyn Runtime + Send + Sync>,
+     ) -> Result<(), Error> {
+-        let program_name = wasm_path.display().to_string();
+         let runtime = self.maybe_wrap_runtime_for_module(&module, runtime)?;
++        let is_wasix = wasmer_wasix::is_wasix_module(&module);
+ 
+-        let mut runner =
+-            self.build_wasi_runner(&runtime, wasmer_wasix::is_wasix_module(&module))?;
++        let mut runner = self.build_wasi_runner(&runtime, is_wasix)?;
++
++        // A module inside a mapped directory runs under its guest path: that
++        // is its argv[0] and the target of /proc/self/exe. Elsewhere it keeps
++        // the host path as argv[0] and has no /proc/self/exe.
++        let (_, mapped_directories) = self.wasi.build_mapped_directories(is_wasix)?;
++        let guest_path = wasm_path.canonicalize().ok().and_then(|host| {
++            wasmer_wasix::runners::guest_path_of_host_file(&mapped_directories, &host)
++        });
++        let program_name = match &guest_path {
++            Some(guest_path) => {
++                runner.with_exe_path(guest_path.clone());
++                guest_path.clone()
++            }
++            None => wasm_path.display().to_string(),
++        };
+         self.configure_wasi_runner_for_napi(&module, &mut runner);
+         runner.run_wasm(
+             RuntimeOrEngine::Runtime(runtime),
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 884c981..5d84095 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -110,15 +110,7 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+     /// folder does not cost a call per entry. The default reads the folder with
+     /// [`FileSystem::read_dir`].
+     fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
+-        self.read_dir(path)?
+-            .map(|entry| {
+-                let entry = entry?;
+-                Ok(ListedEntry {
+-                    name: entry.file_name(),
+-                    file_type: entry.file_type()?,
+-                })
+-            })
+-            .collect()
++        listed(self.read_dir(path)?)
+     }
+     fn create_dir(&self, path: &Path) -> Result<()>;
+     fn create_symlink(&self, _source: &Path, _target: &Path) -> Result<()> {
+@@ -745,6 +737,19 @@ pub struct ListedEntry {
+     pub file_type: FileType,
+ }
+ 
++/// The names and the types of the entries that [`FileSystem::read_dir`] gave.
++pub fn listed(entries: ReadDir) -> Result<Vec<ListedEntry>> {
++    entries
++        .map(|entry| {
++            let entry = entry?;
++            Ok(ListedEntry {
++                name: entry.file_name(),
++                file_type: entry.file_type()?,
++            })
++        })
++        .collect()
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct DirEntry {
+     pub path: PathBuf,
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 0010d06..8ef67f7 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -163,11 +163,15 @@ impl BinFactory {
+                             );
+                         }
+                         commit_script_args(&env, rewritten_args);
+-                        return spawn_exec_wasm(data, name.as_str(), env, &self.runtime).await;
++                        let exe = ExePathGuard::set(&env, &name);
++                        let spawned =
++                            spawn_exec_wasm(data, name.as_str(), env, &self.runtime).await;
++                        return exe.keep_if_ok(spawned);
+                     }
+                     Executable::Module(module) => {
+                         commit_script_args(&env, rewritten_args);
+-                        return spawn_exec_module(module, env, &self.runtime);
++                        let exe = ExePathGuard::set(&env, &name);
++                        return exe.keep_if_ok(spawn_exec_module(module, env, &self.runtime));
+                     }
+                     Executable::BinaryPackage(pkg) => {
+                         {
+@@ -178,7 +182,9 @@ impl BinFactory {
+                             env.prepare_spawn(cmd);
+                         }
+ 
+-                        return spawn_exec(pkg, name.as_str(), env, &self.runtime).await;
++                        let exe = ExePathGuard::set(&env, &name);
++                        let spawned = spawn_exec(pkg, name.as_str(), env, &self.runtime).await;
++                        return exe.keep_if_ok(spawned);
+                     }
+                     Executable::Script(script) => {
+                         let script_path = invoked_as.unwrap_or_else(|| name.clone());
+@@ -339,6 +345,31 @@ impl BinFactory {
+     }
+ }
+ 
++/// Points `/proc/self/exe` of a process being spawned at the program it
++/// loads. A spawn that fails puts the previous path back: on `proc_exec4`'s
++/// non-vfork path the caller shares this state and keeps running its own
++/// program.
++struct ExePathGuard {
++    state: Arc<crate::state::WasiState>,
++    previous: Option<String>,
++}
++
++impl ExePathGuard {
++    fn set(env: &WasiEnv, path: &str) -> Self {
++        let state = env.state.clone();
++        let previous = state.fs.exe_path();
++        state.fs.set_exe_path(path);
++        Self { state, previous }
++    }
++
++    fn keep_if_ok<T, E>(self, result: Result<T, E>) -> Result<T, E> {
++        if result.is_err() {
++            self.state.fs.replace_exe_path(self.previous);
++        }
++        result
++    }
++}
++
+ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
+     env.state
+         .envs
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index d7ebb30..a605f66 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -548,6 +548,17 @@ impl WasiFsRoot {
+         Some(abs)
+     }
+ 
++    /// Whether `path` is the folder `/` and the engine's `/proc` view is one of
++    /// its entries.
++    fn lists_proc(&self, path: &Path) -> bool {
++        path.components().all(|c| {
++            matches!(
++                c,
++                std::path::Component::RootDir | std::path::Component::CurDir
++            )
++        }) && self.proc_path(Path::new(proc_mounts::PROC_DIR)).is_some()
++    }
++
+     fn proc_node(&self, path: &Path) -> Option<virtual_fs::Result<proc_mounts::ProcNode>> {
+         self.proc_path(path)
+             .map(|p| proc_mounts::proc_node(&p).ok_or(FsError::EntryNotFound))
+@@ -558,6 +569,14 @@ impl WasiFsRoot {
+             .map(|node| node.map(|node| proc_mounts::proc_metadata(node, &self.root)))
+     }
+ 
++    /// Whether `path` is `/proc/self/exe` of the `/proc` view.
++    pub(crate) fn is_proc_self_exe(&self, path: &Path) -> bool {
++        matches!(
++            self.proc_node(path),
++            Some(Ok(proc_mounts::ProcNode::SelfExe))
++        )
++    }
++
+     /// Writes below `/proc` are refused: the view is read-only.
+     fn refuse_in_proc(&self, path: &Path) -> virtual_fs::Result<()> {
+         match self.proc_path(path) {
+@@ -570,8 +589,10 @@ impl WasiFsRoot {
+ impl FileSystem for WasiFsRoot {
+     fn readlink(&self, path: &Path) -> virtual_fs::Result<PathBuf> {
+         if let Some(node) = self.proc_node(path) {
+-            node?;
+-            return Err(FsError::InvalidInput);
++            return match node? {
++                proc_mounts::ProcNode::SelfExe => Err(FsError::EntryNotFound),
++                _ => Err(FsError::InvalidInput),
++            };
+         }
+         self.root.readlink(path)
+     }
+@@ -582,17 +603,13 @@ impl FileSystem for WasiFsRoot {
+                 proc_mounts::ProcNode::Dir => Ok(virtual_fs::ReadDir::new(
+                     proc_mounts::proc_dir_entries(&self.proc_path(path).unwrap(), &self.root),
+                 )),
+-                proc_mounts::ProcNode::Mounts => Err(FsError::BaseNotDirectory),
++                proc_mounts::ProcNode::Mounts | proc_mounts::ProcNode::SelfExe => {
++                    Err(FsError::BaseNotDirectory)
++                }
+             };
+         }
+         let entries = self.root.read_dir(path)?;
+-        let is_root = path.components().all(|c| {
+-            matches!(
+-                c,
+-                std::path::Component::RootDir | std::path::Component::CurDir
+-            )
+-        });
+-        if is_root && self.proc_path(Path::new(proc_mounts::PROC_DIR)).is_some() {
++        if self.lists_proc(path) {
+             let mut all: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+             all.push(proc_mounts::proc_root_entry(&self.root));
+             return Ok(virtual_fs::ReadDir::new(all));
+@@ -601,6 +618,9 @@ impl FileSystem for WasiFsRoot {
+     }
+ 
+     fn list_dir(&self, path: &Path) -> virtual_fs::Result<Vec<virtual_fs::ListedEntry>> {
++        if self.lists_proc(path) || self.proc_path(path).is_some() {
++            return virtual_fs::listed(self.read_dir(path)?);
++        }
+         self.root.list_dir(path)
+     }
+ 
+@@ -639,6 +659,10 @@ impl FileSystem for WasiFsRoot {
+     }
+ 
+     fn metadata(&self, path: &Path) -> virtual_fs::Result<virtual_fs::Metadata> {
++        if self.is_proc_self_exe(path) {
++            // Following the link: the shared view has no program to point at.
++            return Err(FsError::EntryNotFound);
++        }
+         if let Some(md) = self.proc_metadata(path) {
+             return md;
+         }
+@@ -685,6 +709,7 @@ impl virtual_fs::FileOpener for WasiFsRoot {
+                     proc_mounts::render_mounts(&self.root).into_bytes(),
+                 ))),
+                 proc_mounts::ProcNode::Dir => Err(FsError::NotAFile),
++                proc_mounts::ProcNode::SelfExe => Err(FsError::EntryNotFound),
+             };
+         }
+         self.root
+@@ -713,6 +738,10 @@ pub struct WasiFs {
+     pub root_inode: InodeGuard,
+     pub has_unioned: Mutex<HashSet<PackageId>>,
+     ephemeral_symlinks: Arc<RwLock<HashMap<PathBuf, EphemeralSymlinkEntry>>>,
++    /// The guest path of the program this process runs, the target of
++    /// `/proc/self/exe`. Each process has its own: a fork copies it, and a
++    /// spawn or exec sets the path of the program it loads.
++    exe_path: RwLock<Option<String>>,
+     /// Rights each preopen was configured with. Every path operation is capped
+     /// by the ceiling of the preopen that owns what it resolves to, however
+     /// the path got there. Keyed by inode identity: inode numbers derive from
+@@ -774,6 +803,47 @@ impl WasiFs {
+         );
+     }
+ 
++    /// The guest path of the program this process runs (`/proc/self/exe`).
++    pub fn exe_path(&self) -> Option<String> {
++        self.exe_path.read().unwrap().clone()
++    }
++
++    /// Sets the guest path of the program this process runs. It should be
++    /// absolute. `.` and `..` are taken out (a spawn of `./main.wasm` in `/home`
++    /// arrives as `/home/./main.wasm`), so `/proc/self/exe` holds `/home/main.wasm`
++    /// as on Linux.
++    pub fn set_exe_path(&self, path: impl Into<String>) {
++        let path = path.into();
++        let path = if path.starts_with('/') {
++            PosixPath::new(&path)
++                .normalize_virtual_symlink_key()
++                .as_str()
++                .to_string()
++        } else {
++            path
++        };
++        *self.exe_path.write().unwrap() = Some(path);
++    }
++
++    /// Replaces the program path, `None` included.
++    pub(crate) fn replace_exe_path(&self, path: Option<String>) {
++        *self.exe_path.write().unwrap() = path;
++    }
++
++    /// `/proc/self/exe` of this process as a virtual symlink, like an
++    /// ephemeral one: the link's key and its target. `None` when `full_path` is
++    /// not that node or the process has no program path.
++    fn proc_self_exe_at(&self, full_path: &Path) -> Option<(PathBuf, PathBuf)> {
++        if !self.root_fs.is_proc_self_exe(full_path) {
++            return None;
++        }
++        let exe = self.exe_path()?;
++        let key = PosixPath::from_path(full_path)
++            .normalize_virtual_symlink_key()
++            .into_path_buf();
++        Some((key, PathBuf::from(exe)))
++    }
++
+     pub(crate) fn ephemeral_symlink_at(&self, full_path: &Path) -> Option<(PathBuf, PathBuf)> {
+         let guard = self.ephemeral_symlinks.read().unwrap();
+         let key = PosixPath::from_path(full_path)
+@@ -852,6 +922,7 @@ impl WasiFs {
+             root_inode: self.root_inode.clone(),
+             has_unioned: Mutex::new(self.has_unioned.lock().unwrap().clone()),
+             ephemeral_symlinks: self.ephemeral_symlinks.clone(),
++            exe_path: RwLock::new(self.exe_path.read().unwrap().clone()),
+             preopen_ceilings: RwLock::new(self.preopen_ceilings.read().unwrap().clone()),
+             init_preopens: self.init_preopens.clone(),
+             init_vfs_preopens: self.init_vfs_preopens.clone(),
+@@ -1058,6 +1129,7 @@ impl WasiFs {
+             root_inode,
+             has_unioned: Mutex::new(HashSet::new()),
+             ephemeral_symlinks: Arc::new(RwLock::new(HashMap::new())),
++            exe_path: RwLock::new(None),
+             preopen_ceilings: RwLock::new(Vec::new()),
+             init_preopens: Default::default(),
+             init_vfs_preopens: Default::default(),
+@@ -1610,8 +1682,9 @@ impl WasiFs {
+                             // call from symlink resolution branch.
+                             let entry_path = entry_path_buf.to_string_lossy().to_string();
+ 
+-                            if let Some((path_to_symlink, relative_path)) =
+-                                self.ephemeral_symlink_at(&entry_path_buf)
++                            if let Some((path_to_symlink, relative_path)) = self
++                                .ephemeral_symlink_at(&entry_path_buf)
++                                .or_else(|| self.proc_self_exe_at(&entry_path_buf))
+                             {
+                                 // Ephemeral symlink are transient records; they
+                                 // are virtual, and they are not persisted in
+@@ -2992,6 +3065,16 @@ impl WasiFs {
+                     .join(&PosixPath::from_path(path_to_symlink))
+                     .into_path_buf();
+ 
++                // The shared /proc view knows no target, so its size is this
++                // process's.
++                if self.proc_self_exe_at(&symlink_path).is_some() {
++                    return Ok(Filestat {
++                        st_filetype: Filetype::SymbolicLink,
++                        st_size: relative_path.as_os_str().len() as u64,
++                        ..Filestat::default()
++                    });
++                }
++
+                 match self.root_fs.symlink_metadata(&symlink_path) {
+                     Ok(md) => md,
+                     Err(FsError::EntryNotFound)
+@@ -4256,6 +4339,82 @@ mod tests {
+         }
+     }
+ 
++    #[tokio::test]
++    async fn proc_self_exe_links_to_each_process_program() {
++        let inodes = WasiInodes::new();
++        let fs_backing =
++            WasiFsRoot::from_filesystem(Arc::new(RootFileSystemBuilder::default().build_tmp()));
++        let wasi_fs =
++            WasiFs::new_with_preopen(&inodes, &[], &["/".to_string()], fs_backing).unwrap();
++        let exe_link = |fs: &WasiFs, follow: bool| {
++            fs.get_inode_at_path(&inodes, crate::VIRTUAL_ROOT_FD, "/proc/self/exe", follow)
++        };
++        let target_of = |inode: &InodeGuard| match inode.read().deref() {
++            Kind::Symlink { relative_path, .. } => Some(relative_path.clone()),
++            _ => None,
++        };
++
++        // Without a program path the link does not resolve, as for a process
++        // that runs no program file.
++        assert!(matches!(exe_link(&wasi_fs, false), Err(Errno::Noent)));
++
++        wasi_fs.root_fs.create_dir(Path::new("/bin")).unwrap();
++        wasi_fs
++            .root_fs
++            .new_open_options()
++            .write(true)
++            .create_new(true)
++            .open(Path::new("/bin/sh"))
++            .unwrap();
++        wasi_fs.set_exe_path("/bin/sh");
++        let link = exe_link(&wasi_fs, false).unwrap();
++        assert_eq!(target_of(&link), Some(PathBuf::from("/bin/sh")));
++        let stat = *link.stat.read().unwrap();
++        assert_eq!(stat.st_filetype, Filetype::SymbolicLink);
++        assert_eq!(stat.st_size, "/bin/sh".len() as u64);
++        // Following it reaches the program file.
++        let program = exe_link(&wasi_fs, true).unwrap();
++        assert_eq!(
++            program.stat.read().unwrap().st_filetype,
++            Filetype::RegularFile
++        );
++
++        // A path with `.` and `..` in it is stored without them.
++        wasi_fs.set_exe_path("/bin/./x/../sh");
++        assert_eq!(wasi_fs.exe_path().as_deref(), Some("/bin/sh"));
++
++        // A fork keeps the path, and the program it loads next is its own.
++        let child = wasi_fs.fork();
++        assert_eq!(child.exe_path().as_deref(), Some("/bin/sh"));
++        child.set_exe_path("/usr/bin/python3");
++        assert_eq!(
++            target_of(&exe_link(&child, false).unwrap()),
++            Some(PathBuf::from("/usr/bin/python3"))
++        );
++        assert_eq!(
++            target_of(&exe_link(&wasi_fs, false).unwrap()),
++            Some(PathBuf::from("/bin/sh"))
++        );
++
++        // /proc/self lists it.
++        let names: Vec<_> = wasi_fs
++            .root_fs
++            .read_dir(Path::new("/proc/self"))
++            .unwrap()
++            .filter_map(|e| e.ok())
++            .map(|e| e.path)
++            .collect();
++        assert!(
++            names.contains(&PathBuf::from("/proc/self/exe")),
++            "{names:?}"
++        );
++        // fd_readdir takes the names alone.
++        for (folder, name) in [("/", "proc"), ("/proc", "mounts"), ("/proc/self", "exe")] {
++            let listed = wasi_fs.root_fs.list_dir(Path::new(folder)).unwrap();
++            assert!(listed.iter().any(|e| e.name == name), "{folder}: {listed:?}");
++        }
++    }
++
+     #[tokio::test]
+     async fn remove_symlink_file_drops_ephemeral_link_without_backing_file() {
+         // Ephemeral link, no host file: removal succeeds, unregisters, target untouched.
+diff --git a/lib/wasix/src/fs/proc_mounts.rs b/lib/wasix/src/fs/proc_mounts.rs
+index 02df8fd..156435e 100644
+--- a/lib/wasix/src/fs/proc_mounts.rs
++++ b/lib/wasix/src/fs/proc_mounts.rs
+@@ -1,6 +1,9 @@
+ //! The engine's `/proc` view: `/proc/mounts` and `/proc/self/mounts`, rendered
+ //! on each open from the live mount table, in Linux's format, so `getmntent`
+-//! and `fopen("/proc/mounts")` see the guest's mounts.
++//! and `fopen("/proc/mounts")` see the guest's mounts; and `/proc/self/exe`, a
++//! symlink to the running program. The view is shared by every process of
++//! the file system, so it holds no program: each process's
++//! [`WasiFs`](super::WasiFs) resolves `/proc/self/exe` to its own.
+ //!
+ //! The view only exists when the guest's root has no `/proc` of its own.
+ 
+@@ -18,6 +21,9 @@ pub(crate) enum ProcNode {
+     Dir,
+     /// `/proc/mounts` and `/proc/self/mounts`.
+     Mounts,
++    /// `/proc/self/exe`. Here it is a symlink without a target, as for a
++    /// process that runs no program file.
++    SelfExe,
+ }
+ 
+ pub(crate) const PROC_DIR: &str = "/proc";
+@@ -27,6 +33,7 @@ pub(crate) fn proc_node(path: &Path) -> Option<ProcNode> {
+     match path.to_str()? {
+         "/proc" | "/proc/self" => Some(ProcNode::Dir),
+         "/proc/mounts" | "/proc/self/mounts" => Some(ProcNode::Mounts),
++        "/proc/self/exe" => Some(ProcNode::SelfExe),
+         _ => None,
+     }
+ }
+@@ -40,7 +47,7 @@ pub(crate) fn under_proc(path: &Path) -> bool {
+ pub(crate) fn proc_dir_entries(path: &Path, root: &MountFileSystem) -> Vec<DirEntry> {
+     let names: &[(&str, ProcNode)] = match path.to_str() {
+         Some("/proc") => &[("mounts", ProcNode::Mounts), ("self", ProcNode::Dir)],
+-        Some("/proc/self") => &[("mounts", ProcNode::Mounts)],
++        Some("/proc/self") => &[("exe", ProcNode::SelfExe), ("mounts", ProcNode::Mounts)],
+         _ => &[],
+     };
+     names
+@@ -52,7 +59,7 @@ pub(crate) fn proc_dir_entries(path: &Path, root: &MountFileSystem) -> Vec<DirEn
+         .collect()
+ }
+ 
+-/// The metadata of a `/proc` node: read-only directories and files.
++/// The metadata of a `/proc` node: read-only directories, files and symlinks.
+ pub(crate) fn proc_metadata(node: ProcNode, root: &MountFileSystem) -> Metadata {
+     match node {
+         ProcNode::Dir => Metadata {
+@@ -64,6 +71,13 @@ pub(crate) fn proc_metadata(node: ProcNode, root: &MountFileSystem) -> Metadata
+             len: render_mounts(root).len() as u64,
+             ..Default::default()
+         },
++        ProcNode::SelfExe => Metadata {
++            ft: FileType {
++                symlink: true,
++                ..Default::default()
++            },
++            ..Default::default()
++        },
+     }
+ }
+ 
+@@ -165,6 +179,11 @@ mod tests {
+             proc_node(Path::new("/proc/self/mounts")),
+             Some(ProcNode::Mounts)
+         );
++        assert_eq!(
++            proc_node(Path::new("/proc/self/exe")),
++            Some(ProcNode::SelfExe)
++        );
++        assert_eq!(proc_node(Path::new("/proc/exe")), None);
+         assert_eq!(proc_node(Path::new("/proc/cpuinfo")), None);
+         assert_eq!(proc_node(Path::new("/procx")), None);
+         assert!(under_proc(Path::new("/proc/cpuinfo")));
+diff --git a/lib/wasix/src/runners/mod.rs b/lib/wasix/src/runners/mod.rs
+index 2292cf0..37b4e27 100644
+--- a/lib/wasix/src/runners/mod.rs
++++ b/lib/wasix/src/runners/mod.rs
+@@ -7,6 +7,6 @@ pub use self::{
+     runner::Runner,
+     wasi_common::{
+         ExistingMountConflictBehavior, MAPPED_CURRENT_DIR_DEFAULT_PATH, MappedCommand,
+-        MappedDirectory, MountedDirectory,
++        MappedDirectory, MountedDirectory, guest_path_of_host_file,
+     },
+ };
+diff --git a/lib/wasix/src/runners/wasi.rs b/lib/wasix/src/runners/wasi.rs
+index c582297..2ad1a61 100644
+--- a/lib/wasix/src/runners/wasi.rs
++++ b/lib/wasix/src/runners/wasi.rs
+@@ -25,6 +25,8 @@ use super::wasi_common::{
+ #[derive(Debug, Default, Clone)]
+ pub struct WasiRunner {
+     wasi: CommonWasiOptions,
++    /// The guest path of the program (`/proc/self/exe`).
++    exe_path: Option<String>,
+     stdin: Option<ArcBoxFile>,
+     stdout: Option<ArcBoxFile>,
+     stderr: Option<ArcBoxFile>,
+@@ -140,6 +142,14 @@ impl WasiRunner {
+         self
+     }
+ 
++    /// The guest path of the program, which `/proc/self/exe` links to. For a
++    /// package command, [`Runner::run_command`] uses `/bin/<command>` when
++    /// none is set; a module run with [`Self::run_wasm`] has none by default.
++    pub fn with_exe_path(&mut self, path: impl Into<String>) -> &mut Self {
++        self.exe_path = Some(path.into());
++        self
++    }
++
+     /// Add a package that should be available to the instance at runtime.
+     pub fn with_injected_package(&mut self, pkg: BinaryPackage) -> &mut Self {
+         self.wasi.injected_packages.push(pkg);
+@@ -297,6 +307,9 @@ impl WasiRunner {
+         root_fs: Option<crate::fs::WasiFsRoot>,
+     ) -> Result<WasiEnvBuilder, anyhow::Error> {
+         let mut builder = WasiEnvBuilder::new(program_name);
++        if let Some(exe_path) = &self.exe_path {
++            builder.set_exe_path(exe_path.clone());
++        }
+ 
+         match runtime_or_engine {
+             RuntimeOrEngine::Runtime(runtime) => {
+@@ -443,6 +456,16 @@ impl WasiRunner {
+         }
+     }
+ 
++    /// argv[0] and the `/proc/self/exe` target of a package command: its file
++    /// `/bin/<command>`, unless the package names an argv[0] (`exec_name`) or
++    /// the runner was given an exe path.
++    fn command_program_paths(&self, command_name: &str, wasi: &Wasi) -> (String, String) {
++        let bin_path = format!("/bin/{command_name}");
++        let argv0 = wasi.exec_name.clone().unwrap_or_else(|| bin_path.clone());
++        let exe_path = self.exe_path.clone().unwrap_or(bin_path);
++        (argv0, exe_path)
++    }
++
+     pub fn run_command(
+         &mut self,
+         command_name: &str,
+@@ -462,11 +485,8 @@ impl WasiRunner {
+             .annotation("wasi")?
+             .unwrap_or_else(|| Wasi::new(command_name));
+ 
+-        let exec_name = if let Some(exec_name) = wasi.exec_name.as_ref() {
+-            exec_name
+-        } else {
+-            command_name
+-        };
++        let (exec_name, exe_path) = self.command_program_paths(command_name, &wasi);
++        let exec_name = exec_name.as_str();
+ 
+         #[allow(unused_mut)]
+         let mut builder = self
+@@ -478,6 +498,7 @@ impl WasiRunner {
+                 None,
+             )
+             .context("Unable to prepare the WASI environment")?;
++        builder.set_exe_path(exe_path);
+ 
+         #[cfg(feature = "journal")]
+         {
+@@ -605,6 +626,30 @@ fn wasi_runtime_error_to_owned(err: &WasiRuntimeError) -> WasiRuntimeError {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_command_runs_as_its_file_in_bin() {
++        let mut runner = WasiRunner::new();
++        let plain = Wasi::new("python");
++        assert_eq!(
++            runner.command_program_paths("python", &plain),
++            ("/bin/python".to_string(), "/bin/python".to_string())
++        );
++
++        // A package that names its argv[0] keeps it; the link stays the file.
++        let mut named = Wasi::new("python");
++        named.exec_name = Some("python3".to_string());
++        assert_eq!(
++            runner.command_program_paths("python", &named),
++            ("python3".to_string(), "/bin/python".to_string())
++        );
++
++        runner.with_exe_path("/opt/python/bin/python3");
++        assert_eq!(
++            runner.command_program_paths("python", &plain).1,
++            "/opt/python/bin/python3"
++        );
++    }
++
+     #[test]
+     fn send_and_sync() {
+         fn assert_send<T: Send>() {}
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index cb3fbb7..538fa96 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -403,6 +403,28 @@ pub struct MappedDirectory {
+     pub guest: String,
+ }
+ 
++/// The guest path of `host_file` under the deepest of the `mapped`
++/// directories that holds it, or `None` when none does. Pass canonical host
++/// paths, as the mappings hold them.
++pub fn guest_path_of_host_file(mapped: &[MappedDirectory], host_file: &Path) -> Option<String> {
++    let (mapping, relative) = mapped
++        .iter()
++        .filter_map(|m| Some((m, host_file.strip_prefix(&m.host).ok()?)))
++        .max_by_key(|(m, _)| m.host.components().count())?;
++    let mut guest = String::from("/");
++    guest.push_str(mapping.guest.trim_matches('/'));
++    for component in relative.components() {
++        let std::path::Component::Normal(part) = component else {
++            return None;
++        };
++        if !guest.ends_with('/') {
++            guest.push('/');
++        }
++        guest.push_str(part.to_str()?);
++    }
++    Some(guest)
++}
++
+ impl From<MappedDirectory> for MountedDirectory {
+     fn from(value: MappedDirectory) -> Self {
+         cfg_select! {
+@@ -500,6 +522,33 @@ mod tests {
+         assert!(!host.path().join("other.txt").exists());
+     }
+ 
++    #[test]
++    fn a_host_file_gets_its_guest_path_from_the_deepest_mapping() {
++        let mapped = [
++            MappedDirectory {
++                host: "/srv".into(),
++                guest: "/data".into(),
++            },
++            MappedDirectory {
++                host: "/srv/pg/bin".into(),
++                guest: "/pg/bin/".into(),
++            },
++            MappedDirectory {
++                host: "/opt".into(),
++                guest: "/".into(),
++            },
++        ];
++        let guest = |host: &str| guest_path_of_host_file(&mapped, Path::new(host));
++        assert_eq!(
++            guest("/srv/pg/bin/postgres.wasm").as_deref(),
++            Some("/pg/bin/postgres.wasm")
++        );
++        assert_eq!(guest("/srv/x/a.wasm").as_deref(), Some("/data/x/a.wasm"));
++        assert_eq!(guest("/opt/a.wasm").as_deref(), Some("/a.wasm"));
++        assert_eq!(guest("/srvx/a.wasm"), None);
++        assert_eq!(guest("/home/a.wasm"), None);
++    }
++
+     /// See <https://github.com/wasmerio/wasmer/issues/6835>.
+     #[cfg(unix)]
+     #[test]
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index db9babf..0bd35ff 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -68,6 +68,8 @@ pub struct WasiEnvBuilder {
+     pub(super) stderr: Option<Box<dyn VirtualFile + Send + Sync + 'static>>,
+     pub(super) stdin: Option<Box<dyn VirtualFile + Send + Sync + 'static>>,
+     pub(super) fs: Option<WasiFsRoot>,
++    /// The guest path of the program, the target of `/proc/self/exe`.
++    pub(super) exe_path: Option<String>,
+     pub(super) engine: Option<Engine>,
+     pub(super) runtime: Option<Arc<dyn crate::Runtime + Send + Sync + 'static>>,
+     pub(super) tty: Option<Arc<dyn TtyBridge + Send + Sync + 'static>>,
+@@ -730,6 +732,19 @@ impl WasiEnvBuilder {
+         self
+     }
+ 
++    /// Sets the guest path of the program, which `/proc/self/exe` links to.
++    /// Without one, `/proc/self/exe` does not resolve (ENOENT), as for a
++    /// process that runs no program file.
++    pub fn set_exe_path(&mut self, path: impl Into<String>) {
++        self.exe_path = Some(path.into());
++    }
++
++    /// See [`Self::set_exe_path`].
++    pub fn exe_path(mut self, path: impl Into<String>) -> Self {
++        self.set_exe_path(path);
++        self
++    }
++
+     /// Overwrite the default WASI `stdout`, if you want to hold on to the
+     /// original `stdout` use [`WasiFs::swap_file`] after building.
+     pub fn stdout(mut self, new_file: Box<dyn VirtualFile + Send + Sync + 'static>) -> Self {
+@@ -978,6 +993,10 @@ impl WasiEnvBuilder {
+             )
+             .map_err(WasiStateCreationError::WasiFsCreationError)?;
+ 
++            if let Some(exe_path) = self.exe_path.take() {
++                wasi_fs.set_exe_path(exe_path);
++            }
++
+             // set up the file system, overriding base files and calling the setup function
+             wasi_fs
+                 .swap_file(__WASI_STDIN_FILENO, stdin)
+diff --git a/lib/wasix/tests/wasm_tests/process/proc-self-exe/build.sh b/lib/wasix/tests/wasm_tests/process/proc-self-exe/build.sh
+new file mode 100755
+index 0000000..e920599
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/proc-self-exe/build.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: proc-self-exe ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
++cp main main.wasm
++cp main other.wasm
++printf 'not a program\n' > bad.wasm
+diff --git a/lib/wasix/tests/wasm_tests/process/proc-self-exe/main.c b/lib/wasix/tests/wasm_tests/process/proc-self-exe/main.c
+new file mode 100644
+index 0000000..155050f
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/proc-self-exe/main.c
+@@ -0,0 +1,87 @@
++// /proc/self/exe links to the program each process runs: the absolute path
++// a spawn resolved (also for a relative one), the new program after an exec,
++// and still the old one after an exec that failed. It reads as a symlink and
++// opens the program file.
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++extern char **environ;
++
++static int fail(int code, const char *what) {
++  fprintf(stderr, "%s (errno %d)\n", what, errno);
++  return code;
++}
++
++// /proc/self/exe must link to `want` and lead to a wasm module.
++static int check_exe(const char *want) {
++  char buf[PATH_MAX];
++  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
++  if (n < 0) return fail(10, "readlink /proc/self/exe");
++  buf[n] = 0;
++  if (strcmp(buf, want) != 0) {
++    fprintf(stderr, "/proc/self/exe is %s, want %s\n", buf, want);
++    return 11;
++  }
++  struct stat st;
++  if (lstat("/proc/self/exe", &st) != 0 || !S_ISLNK(st.st_mode)) return fail(12, "lstat: no symlink");
++  if (st.st_size != (off_t)strlen(want)) return fail(13, "lstat: size is not the target's length");
++  if (stat("/proc/self/exe", &st) != 0 || !S_ISREG(st.st_mode)) return fail(14, "stat: no regular file");
++  int fd = open("/proc/self/exe", O_RDONLY);
++  if (fd < 0) return fail(15, "open /proc/self/exe");
++  char magic[4];
++  if (read(fd, magic, 4) != 4 || memcmp(magic, "\0asm", 4) != 0) return fail(16, "no wasm module");
++  close(fd);
++  return 0;
++}
++
++static int run(const char *path, char *const argv[]) {
++  pid_t pid;
++  int err = posix_spawn(&pid, path, NULL, NULL, argv, environ);
++  if (err != 0) {
++    errno = err;
++    return fail(20, path);
++  }
++  int status;
++  if (waitpid(pid, &status, 0) != pid) return fail(21, "waitpid");
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++    fprintf(stderr, "%s %s: status 0x%x\n", path, argv[1], status);
++    return 22;
++  }
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc == 3 && strcmp(argv[1], "check") == 0) return check_exe(argv[2]);
++  if (argc == 4 && strcmp(argv[1], "exec") == 0) {
++    // An exec that fails keeps this program's link.
++    char *bad[] = {"bad.wasm", NULL};
++    execv("./bad.wasm", bad);
++    int r = check_exe(argv[2]);
++    if (r != 0) return 30 + r;
++    // An exec points it at the new program.
++    char *next[] = {argv[3], "check", argv[3], NULL};
++    execv(argv[3], next);
++    return fail(31, "execv");
++  }
++
++  int r;
++  // A relative spawn: the link holds the absolute path.
++  char *relative[] = {"main.wasm", "check", "/home/main.wasm", NULL};
++  if ((r = run("./main.wasm", relative)) != 0) return r;
++  // Another program: the link is the child's own.
++  char *other[] = {"other.wasm", "check", "/home/other.wasm", NULL};
++  if ((r = run("/home/other.wasm", other)) != 0) return r;
++  // exec, after a failed exec.
++  char *exec[] = {"main.wasm", "exec", "/home/main.wasm", "/home/other.wasm", NULL};
++  if ((r = run("./main.wasm", exec)) != 0) return r;
++
++  printf("proc-self-exe ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/wasi_fyi/ported_wasi_sees_virtual_root.stdout b/lib/wasix/tests/wasm_tests/wasi_fyi/ported_wasi_sees_virtual_root.stdout
+index ffc4812..506a45d 100644
+--- a/lib/wasix/tests/wasm_tests/wasi_fyi/ported_wasi_sees_virtual_root.stdout
++++ b/lib/wasix/tests/wasm_tests/wasi_fyi/ported_wasi_sees_virtual_root.stdout
+@@ -5,6 +5,7 @@
+ "/etc"
+ "/fyi"
+ "/hamlet"
++"/proc"
+ "/tmp"
+ "/hamlet/act1/../README.md"
+ "/hamlet/act1/../act1"

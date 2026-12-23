@@ -74,7 +74,7 @@ fn start() -> TextCursor {
 
 fn open_session_in(lw: &mut LayoutWindow, n: usize) {
     assert!(
-        lw.start_editing_at(start(), DomId::ROOT_ID, NodeId::new(n), 0),
+        lw.start_editing_at(start(), DomId::ROOT_ID, NodeId::new(n)),
         "premise: a session opens in node {n}'s block"
     );
 }

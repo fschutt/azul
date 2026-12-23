@@ -100,7 +100,6 @@ fn type_at_the_caret(lw: &mut LayoutWindow) {
         },
         DomId::ROOT_ID,
         text,
-        0,
     );
     let _ = lw.record_text_input("X");
     let _ = lw.apply_text_changeset();

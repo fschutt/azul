@@ -9,7 +9,7 @@
 //! off, are here too: `quote` and `unquote`.
 
 /// Larger scripts are not read.
-const LARGEST_SCRIPT: usize = 1 << 20;
+pub const LARGEST_SCRIPT: usize = 1 << 20;
 /// More commands in one script are not listed.
 const MOST_COMMANDS: usize = 20_000;
 /// Command substitutions nested deeper are not read.

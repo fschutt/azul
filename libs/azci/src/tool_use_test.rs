@@ -44,10 +44,10 @@ fn a_file_is_kept_only_with_its_digest() {
 fn a_job_is_given_the_base_besides_what_it_names() {
     let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let besides = |list: &[&str]| base_besides(&names(list)).iter().map(|base| base.tool).collect::<Vec<_>>();
-    assert_eq!(besides(&[]), ["azci-bash", "coreutils"]);
-    assert_eq!(besides(&["grep"]), ["azci-bash", "coreutils"]);
-    assert_eq!(besides(&["coreutils", "grep"]), ["azci-bash"]);
-    assert_eq!(besides(&["azci-bash", "coreutils"]), Vec::<&str>::new());
+    assert_eq!(besides(&[]), ["azci-bash", "coreutils", "wasix-coreutils", "wasix-dash"]);
+    assert_eq!(besides(&["grep"]), ["azci-bash", "coreutils", "wasix-coreutils", "wasix-dash"]);
+    assert_eq!(besides(&["coreutils", "grep"]), ["azci-bash", "wasix-coreutils", "wasix-dash"]);
+    assert_eq!(besides(&["azci-bash", "coreutils", "wasix-coreutils", "wasix-dash"]), Vec::<&str>::new());
 }
 
 fn used(name: &str) -> Used {

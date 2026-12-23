@@ -1,0 +1,32 @@
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -7,16 +7,23 @@
+     Err(io::Error::new(io::ErrorKind::Other, "Wasm not implemented"))
+ }
+ 
+-pub fn from_last_modification_time(_meta: &fs::Metadata) -> FileTime {
+-    unimplemented!()
++// WASI and WASIX: std has the times.
++fn known(time: io::Result<std::time::SystemTime>) -> FileTime {
++    time.map_or(FileTime::zero(), FileTime::from_system_time)
+ }
+ 
+-pub fn from_last_access_time(_meta: &fs::Metadata) -> FileTime {
+-    unimplemented!()
++pub fn from_last_modification_time(meta: &fs::Metadata) -> FileTime {
++    known(meta.modified())
+ }
+ 
+-pub fn from_creation_time(_meta: &fs::Metadata) -> Option<FileTime> {
+-    unimplemented!()
++pub fn from_last_access_time(meta: &fs::Metadata) -> FileTime {
++    known(meta.accessed())
++}
++
++pub fn from_creation_time(meta: &fs::Metadata) -> Option<FileTime> {
++    meta.created()
++        .ok()
++        .map(FileTime::from_system_time)
+ }
+ 
+ pub fn open(path: &Path) -> io::Result<fs::File> {

@@ -3,6 +3,8 @@ use std::fs;
 use super::*;
 use crate::{azci_json::Rules, scratch::Scratch};
 
+static PEM: &str = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
+
 fn scratch(name: &str) -> Scratch {
     let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-guest-{name}-{}", std::process::id())));
     fs::create_dir_all(root.join("job/work")).unwrap();
@@ -13,23 +15,29 @@ fn scratch(name: &str) -> Scratch {
 fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
     let root = scratch("file");
     let work = root.join("job/work");
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback: Some(PathBuf::from("/run/user/1/azci-x/job")) };
+    let loopback = Some(PathBuf::from("/run/user/1/azci-x/job"));
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, authority: PEM.to_string() };
     note(&work, Some(&via)).unwrap();
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(root.join("job/door")).unwrap().permissions()) & 0o077, 0);
     assert!(take(&work) == Some(via) && take(&work).is_none());
-    for bad in ["", "{}", r#"{"address": "192.0.2.1:80", "word": "x"}"#, r#"{"address": "127.0.0.1", "word": "x"}"#, "{\"address\": \"127.0.0.1:1\", \"word\": \"a\\nb\"}"] {
-        fs::write(root.join("job/door"), bad).unwrap();
+    let file = |address: &str, word: &str, authority: &str| json!({"address": address, "word": word, "authority": authority}).to_string();
+    fs::write(root.join("job/door"), file("127.0.0.1:1", "x", PEM)).unwrap();
+    assert!(take(&work).is_some());
+    let no_authority = r#"{"address": "127.0.0.1:1", "word": "x"}"#.to_string();
+    for bad in [String::new(), "{}".to_string(), file("192.0.2.1:80", "x", PEM), file("127.0.0.1", "x", PEM), file("127.0.0.1:1", "a\nb", PEM), file("127.0.0.1:1", "x", ""), no_authority] {
+        fs::write(root.join("job/door"), &bad).unwrap();
         assert!(take(&work).is_none(), "{bad}");
     }
 }
 
 #[test]
 fn a_guest_is_led_to_the_door_and_told_nothing_of_the_word() {
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback: Some(PathBuf::from("/run/user/1/azci-x/job")) };
+    let loopback = Some(PathBuf::from("/run/user/1/azci-x/job"));
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, authority: PEM.to_string() };
     let mut args: Vec<String> = ["run", "--net=dns:allow=api.github.com:443", "node", "--", "x"].map(str::to_string).to_vec();
     lead(&mut args, &via);
-    assert_eq!(&args[..5], ["run", "--net-via=127.0.0.1:4711", "--net-loopback=/run/user/1/azci-x/job", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
+    assert_eq!(&args[..4], ["run", "--net-via=127.0.0.1:4711", "--net-loopback=/run/user/1/azci-x/job", "node"]);
     assert!(args.ends_with(&["node", "--", "x"].map(str::to_string)) && !args.iter().any(|arg| arg.starts_with("--net=") || arg.contains("abc")));
     assert_eq!(word(&via), ("WASMER_NET_VIA_AUTH", "Bearer abc"));
 }
@@ -53,11 +61,10 @@ fn a_job_has_a_token_for_the_door_and_the_values_that_azci_json_leaves_it() {
     let (keeper, job, names) = opened(&root, &secrets, json, true).unwrap();
     assert!(keeper.answers() && keeper.has_a_door() && keeper.is_strict("OTHER") && names == ["GITHUB_TOKEN", "GPG_KEY", "NPM_TOKEN", "OTHER"]);
     assert!(job["GITHUB_TOKEN"].starts_with("ghs_") && *job["NPM_TOKEN"] != "npm_0123456789abcdefghij" && *job["GPG_KEY"] == "gpg-0123456789" && *job["OTHER"] == "other-0123456789");
-    let work = root.join("job/work");
     let names = |list: &[&str]| list.iter().map(|name| (*name).to_string()).collect::<BTreeSet<_>>();
-    assert!(keeper.let_in(&work, 1, "signs", false, &names(&["GPG_KEY", "NPM_TOKEN"])).unwrap().is_none(), "a step with the key has no network");
-    let (via, pass) = keeper.let_in(&work, 2, "publishes", false, &names(&["NPM_TOKEN"])).unwrap().unwrap();
-    assert!(via.word.starts_with("Bearer ") && fs::read_to_string(work.join(CERTIFICATE)).unwrap().starts_with("-----BEGIN CERTIFICATE-----"));
+    assert!(keeper.let_in(1, "signs", false, &names(&["GPG_KEY", "NPM_TOKEN"])).unwrap().is_none(), "a step with the key has no network");
+    let (via, pass) = keeper.let_in(2, "publishes", false, &names(&["NPM_TOKEN"])).unwrap().unwrap();
+    assert!(via.word.starts_with("Bearer ") && via.authority.starts_with("-----BEGIN CERTIFICATE-----"));
     assert!(keeper.end(&pass).is_empty());
 }
 

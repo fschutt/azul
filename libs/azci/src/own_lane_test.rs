@@ -276,8 +276,11 @@ fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_ru
     let places = base.join(PLACES);
     assert!(make_room(&places, &own_dir, 3300, 0).is_empty(), "three times 1100 bytes fit");
     let until = Instant::now() + Duration::from_secs(20);
-    while make_room(&places, &own_dir, 3299, 0).is_empty() {
+    while target(&old_dir) {
         assert!(Instant::now() < until, "the place that nobody has stays");
+        // a program that another test starts has the open lock of `old` until its exec: then that of the job itself goes, and it is filled again
+        fill(&own, 999);
+        make_room(&places, &own_dir, 3299, 0);
     }
     // `busy` is older, and a job has it
     assert!(!target(&old_dir) && target(&busy_dir) && target(&own_dir));
@@ -607,4 +610,35 @@ fn the_list_of_the_files_is_the_one_of_azci_and_only_a_target_stays() {
     let again = take(&base, &repo, &sha).unwrap();
     assert_ne!(fs::read_to_string(again.dir.join("src/one")).unwrap(), "changed by the job");
     assert!(again.dir.join("target/CACHEDIR.TAG").is_file() && !again.dir.join(".cargo").exists());
+}
+
+#[test]
+fn only_what_the_default_branch_has_counts_as_the_default_branch() {
+    let base = folder("default");
+    let repo = repository(&base);
+    let first = head_of(&repo).unwrap();
+    assert!(!of_the_default(&repo, &first), "nothing was fetched yet");
+    in_git(&repo, &["update-ref", "refs/remotes/origin/master", &first]);
+    fs::write(repo.join("src/one"), "of a tag").unwrap();
+    let tagged = commit(&repo);
+    assert!(of_the_default(&repo, &first));
+    assert!(!of_the_default(&repo, &tagged));
+}
+
+#[test]
+fn the_submodules_that_are_there_are_found_also_below_each_other() {
+    let base = folder("submodules");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let lib = repo.join("third/lib");
+    fs::create_dir_all(lib.join("deep")).unwrap();
+    in_git(&lib, &["init", "-q", "-b", "master"]);
+    in_git(&lib, &["init", "-q", "-b", "master", "deep/inner"]);
+    in_git(&lib, &["update-index", "--add", "--cacheinfo", &format!("160000,{sha},deep/inner")]);
+    // the second is named by the commit and was never fetched
+    for name in ["third/lib", "third/absent"] {
+        in_git(&repo, &["update-index", "--add", "--cacheinfo", &format!("160000,{sha},{name}")]);
+    }
+    let found: Vec<(PathBuf, bool)> = [("third/absent", false), ("third/lib", true), ("third/lib/deep/inner", true)].map(|(name, there)| (PathBuf::from(name), there)).to_vec();
+    assert_eq!(submodules(&repo), found);
 }

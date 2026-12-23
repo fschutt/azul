@@ -321,7 +321,6 @@ mod preceding_sibling_remap_tests {
     };
 
     use super::{
-        changeset::{TextChangeset, TextOpInsertText, TextOperation},
         focus_cursor::FocusManager,
         gesture::GestureAndDragManager,
         gpu_state::GpuStateManager,
@@ -329,7 +328,6 @@ mod preceding_sibling_remap_tests {
         scroll_state::ScrollManager,
         text_edit::TextEditManager,
         text_input::{TextInputManager, TextInputSource},
-        undo_redo::{NodeStateSnapshot, UndoRedoManager},
         virtual_view::VirtualViewManager,
         NodeIdMap, NodeIdRemap,
     };
@@ -398,76 +396,6 @@ mod preceding_sibling_remap_tests {
             m.get_scroll_states_for_dom(ROOT).len(),
             2,
             "A's state must be GC'd"
-        );
-    }
-
-    // ------------------------------------------------------------- undo/redo
-
-    fn undo_op(
-        changeset_id: usize,
-        node: NodeId,
-        text: &str,
-    ) -> super::undo_redo::UndoableOperation {
-        super::undo_redo::UndoableOperation {
-            changeset: TextChangeset {
-                id: changeset_id,
-                target: dom_node(node),
-                operation: TextOperation::InsertText(TextOpInsertText {
-                    text: text.into(),
-                    position: azul_core::window::CursorPosition::Uninitialized,
-                    new_cursor: azul_core::window::CursorPosition::Uninitialized,
-                }),
-                timestamp: now(),
-            },
-            pre_state: NodeStateSnapshot {
-                node_id: node,
-                text_content: text.into(),
-                cursor_position: None.into(),
-                selection_range: None.into(),
-                timestamp: now(),
-            },
-            seat_id: 0,
-        }
-    }
-
-    #[test]
-    fn undo_history_stays_attached_to_the_same_element() {
-        let mut m = UndoRedoManager::new();
-        let a = undo_op(1, A, "typed-into-A");
-        let b = undo_op(2, B_OLD, "typed-into-B");
-        let c = undo_op(3, C_OLD, "typed-into-C");
-        m.record_operation(a.changeset.clone(), a.pre_state.clone());
-        m.record_operation(b.changeset.clone(), b.pre_state.clone());
-        m.record_operation(c.changeset.clone(), c.pre_state.clone());
-
-        m.remap_node_ids(ROOT, &delete_a());
-
-        // THE bug: undoing "on C" must revert C's edit, not B's.
-        let undo_on_c = m.peek_undo(C_NEW).expect("C must still have undo history");
-        assert_eq!(
-            undo_on_c.pre_state.text_content.as_str(),
-            "typed-into-C",
-            "undo on C must revert C's edit — an unremapped Vec re-attaches B's history here"
-        );
-        let undo_on_b = m.peek_undo(B_NEW).expect("B must still have undo history");
-        assert_eq!(undo_on_b.pre_state.text_content.as_str(), "typed-into-B");
-
-        // The embedded NodeIds must be rewritten too, or the *replay* targets the wrong node.
-        assert_eq!(
-            undo_on_c.changeset.target.node.into_crate_internal(),
-            Some(C_NEW)
-        );
-        assert_eq!(undo_on_c.pre_state.node_id, C_NEW);
-
-        // GC: A is gone, its history must be gone.
-        assert_eq!(
-            m.node_stacks.len(),
-            2,
-            "the deleted node's undo stack must be GC'd"
-        );
-        assert!(
-            !m.can_undo(NodeId::new(3)),
-            "no history at a NodeId that no longer exists"
         );
     }
 

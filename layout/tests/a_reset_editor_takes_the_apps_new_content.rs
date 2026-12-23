@@ -110,14 +110,14 @@ fn typing_after_the_reset_goes_into_the_new_content() {
 fn the_undo_history_of_the_old_content_is_gone() {
     let mut editor = typed_editor();
     assert!(
-        editor.lw.undo_redo_manager.can_undo(NodeId::new(HOST)),
+        editor.lw.undo_redo_manager.next_undo(NodeId::new(HOST)).is_some(),
         "premise: the typing is undoable on the host"
     );
 
     reset_and_render(&mut editor, true);
 
     assert!(
-        !editor.lw.undo_redo_manager.can_undo(NodeId::new(HOST)),
+        !editor.lw.undo_redo_manager.next_undo(NodeId::new(HOST)).is_some(),
         "Ctrl+Z after the reset has nothing of the old content to restore"
     );
 }

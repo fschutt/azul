@@ -76,7 +76,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, Update},
-    dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom},
+    dom::{Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom},
     events::WindowEventFilter,
     refany::{OptionRefAny, RefAny},
     window::{VirtualKeyCode, PRIMARY_POINTER_SEAT},
@@ -85,7 +85,7 @@ use azul_css::AzString;
 
 use super::{
     preview::{Preview, OptionPreview},
-    sidebar::{OptionSidebar, OptionSidebarOnEvent, Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEvent},
+    sidebar::{OptionSidebar, OptionSidebarOnEvent, Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEvent, SIDEBAR_CLASS},
     sidebar_layout::{pushes_main, sidebar_edge, Edge, FormFactor, SidebarState, BUILT_FOR},
 };
 use crate::callbacks::CallbackInfo;
@@ -310,18 +310,31 @@ extern "C" fn on_catcher_click(mut data: RefAny, info: CallbackInfo) -> Update {
     }
 }
 
-/// Whether a text field (a `contenteditable` node) has the keyboard: Escape is its own, it clears the field or drops the focus.
-fn a_text_field_has_the_focus(info: &CallbackInfo) -> bool {
-    info.get_focused_node_for_seat(PRIMARY_POINTER_SEAT)
-        .into_option()
-        .and_then(|node| info.get_node_attribute(node, "contenteditable"))
-        .is_some_and(|value| value.as_str() != "false")
+/// Whether Escape belongs to the text field that has the keyboard: a search with words in it is emptied, and a field beside the
+/// drawer (in a sheet over it) is none of the drawer's.
+fn escape_is_the_fields(info: &CallbackInfo) -> bool {
+    let Some(node) = info.get_focused_node_for_seat(PRIMARY_POINTER_SEAT).into_option() else {
+        return false;
+    };
+    if !info.get_node_attribute(node, "contenteditable").is_some_and(|value| value.as_str() != "false") {
+        return false;
+    }
+    let window = info.get_layout_window();
+    let is_search = info.get_node_attribute(node, "type").is_some_and(|kind| kind.as_str() == "search");
+    let has_words = window.text_of_element(node).is_some_and(|words| !words.is_empty());
+    let is_sidebar = |node: &DomNodeId| {
+        let nodes = window.layout_results.get(&node.dom).map(|result| result.styled_dom.node_data.as_container());
+        let data = nodes.and_then(|nodes| nodes.internal.get(node.node.into_crate_internal()?.index()));
+        data.is_some_and(|data| data.has_class(SIDEBAR_CLASS))
+    };
+    let is_in_the_drawer = core::iter::successors(Some(node), |node| info.get_parent(*node)).any(|node| is_sidebar(&node));
+    is_search && has_words || !is_in_the_drawer
 }
 
 /// Escape (what the engine's BACK runs after the popups and overlays) closes the open drawer as a tap on the catcher does.
 extern "C" fn on_drawer_key(data: RefAny, mut info: CallbackInfo) -> Update {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    if key != Some(VirtualKeyCode::Escape) || a_text_field_has_the_focus(&info) {
+    if key != Some(VirtualKeyCode::Escape) || escape_is_the_fields(&info) {
         return Update::DoNothing;
     }
     // the Escape was the drawer's: no default action (dropping the focus) on it

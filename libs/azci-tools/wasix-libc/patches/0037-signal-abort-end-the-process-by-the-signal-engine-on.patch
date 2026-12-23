@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 37/59] signal, abort: end the process by the signal
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/21. The default actions
+"terminate" and "core", and "stop", which WASIX cannot do, call
+proc_exit_signal: waitpid of the parent sees WIFSIGNALED with that
+signal. abort() ends by SIGABRT also when it is handled, ignored or
+blocked; it ended with exit code 127.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |   1 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |   1 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   1 +
+ expected/wasm32-wasi/defined-symbols.txt      |   1 +
+ expected/wasm32-wasi/undefined-symbols.txt    |   1 +
+ .../headers/public/wasi/api_wasix.h           |   9 ++
+ libc-bottom-half/sources/__wasixlibc_real.c   |  12 ++
+ libc-top-half/musl/src/exit/abort.c           |  18 ++-
+ libc-top-half/musl/src/signal/sigaction.c     |  24 ++--
+ test/wasix/c_signal_exit_status/main.c        | 118 +++++++++++++-----
+ 11 files changed, 139 insertions(+), 48 deletions(-)
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index c773a27..ae0ef42 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -463,6 +463,7 @@ __wasi_proc_exec3
+ __wasi_proc_exec4
+ __wasi_proc_exit
+ __wasi_proc_exit2
++__wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
+ __wasi_proc_id
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index 0d94c53..9ae05c2 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -110,6 +110,7 @@ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+ __imported_wasix_32v1_proc_exec4
+ __imported_wasix_32v1_proc_exit2
++__imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
+ __imported_wasix_32v1_proc_id
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 8ca3005..ddbefc7 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -466,6 +466,7 @@ __wasi_proc_exec3
+ __wasi_proc_exec4
+ __wasi_proc_exit
+ __wasi_proc_exit2
++__wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
+ __wasi_proc_id
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 5efd3b4..1a8a071 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -111,6 +111,7 @@ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+ __imported_wasix_32v1_proc_exec4
+ __imported_wasix_32v1_proc_exit2
++__imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
+ __imported_wasix_32v1_proc_id
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 1414074..3d24059 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -464,6 +464,7 @@ __wasi_proc_exec3
+ __wasi_proc_exec4
+ __wasi_proc_exit
+ __wasi_proc_exit2
++__wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
+ __wasi_proc_id
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index 0d94c53..9ae05c2 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -110,6 +110,7 @@ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+ __imported_wasix_32v1_proc_exec4
+ __imported_wasix_32v1_proc_exit2
++__imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
+ __imported_wasix_32v1_proc_id
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index fdef883..e2149c9 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4378,6 +4378,15 @@ void __wasi_proc_exit2(
+      */
+     __wasi_exitcode_t rval
+ );
++/**
++ * End the process as a signal does: the parent's waitpid sees WIFSIGNALED
++ * with `sig`. Does not return, except in a vfork child, where it ends the
++ * child and returns in the parent as proc_exit2 does, and with EINVAL when
++ * `sig` is not a signal. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_exit_signal(
++    __wasi_signal_t sig
++);
+ /**
+  * execv()  executes  the  program  referred to by pathname.  This causes the
+  * program that is currently being run by the calling process to  be  replaced
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 191a09e..59e3d4b 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -488,6 +488,18 @@ void __wasi_proc_exit2(
+     __imported_wasix_32v1_proc_exit2((int32_t) rval);
+ }
+ 
++int32_t __imported_wasix_32v1_proc_exit_signal(int32_t arg0) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_exit_signal")
++));
++
++__wasi_errno_t __wasi_proc_exit_signal(
++    __wasi_signal_t sig
++){
++    int32_t ret = __imported_wasix_32v1_proc_exit_signal((int32_t) sig);
++    return (uint16_t) ret;
++}
++
+ _Noreturn void __imported_wasix_32v1_proc_exec(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("proc_exec")
+diff --git a/libc-top-half/musl/src/exit/abort.c b/libc-top-half/musl/src/exit/abort.c
+index 18afe32..cf8768c 100644
+--- a/libc-top-half/musl/src/exit/abort.c
++++ b/libc-top-half/musl/src/exit/abort.c
+@@ -4,6 +4,7 @@
+ #include "syscall.h"
+ #else
+ #include <wasi/api.h>
++hidden int __libc_sigaction(int, const struct sigaction *, struct sigaction *);
+ #endif
+ #include "pthread_impl.h"
+ #include "atomic.h"
+@@ -28,9 +29,20 @@ _Noreturn void abort(void)
+ 	__syscall(SYS_rt_sigprocmask, SIG_UNBLOCK,
+ 		&(long[_NSIG/(8*sizeof(long))]){1UL<<(SIGABRT-1)}, 0, _NSIG/8);
+ #else
+-	int r;
+-	r = __wasi_thread_signal(__pthread_self()->tid, SIGABRT);
+-	_Exit(127);
++	/* SIGABRT was caught and the handler returned, or it is ignored or
++	 * blocked: its disposition goes back to SIG_DFL (no later delivery can
++	 * reach a handler) and the process ends by SIGABRT. */
++	__libc_sigaction(SIGABRT, &(struct sigaction){.sa_handler = SIG_DFL}, 0);
++	for (;;) {
++		if (__wasi_proc_exit_signal(__WASI_SIGNAL_ABRT) != 0)
++			break;
++#ifdef __wasm_exception_handling__
++		extern _Noreturn void __vfork_restore();
++		__vfork_restore();
++#endif
++		__builtin_unreachable();
++	}
++	__builtin_trap();
+ #endif
+ 
+ 	/* Beyond this point should be unreachable. */
+diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
+index f627acb..794b9ce 100644
+--- a/libc-top-half/musl/src/signal/sigaction.c
++++ b/libc-top-half/musl/src/signal/sigaction.c
+@@ -43,20 +43,20 @@ static void stop_handler(int sig) {
+ }
+ #else
+ /* The default action of a terminating signal: the process ends by `sig`, so
+- * the parent's waitpid sees WIFSIGNALED with WTERMSIG == sig. Only the
+- * runtime can end a process by a signal, and it applies a signal's default
+- * action itself only while no callback is registered. So the callback is
+- * withdrawn (an empty name) and the signal raised again. A runtime that
+- * keeps the callback after an empty name drops that signal; the process
+- * then exits with 128 + sig, the status a shell reports for it. */
++ * the parent's waitpid sees WIFSIGNALED with WTERMSIG == sig. In a vfork
++ * child proc_exit_signal ends the child and returns in the parent, as
++ * proc_exit2 does in _Exit. It fails only for a value that is no signal. */
+ _Noreturn
+ static void exit_by_signal(int sig) {
+-	a_store(&__eintr_callback_registered, 0);
+-	__wasi_callback_signal("");
+-	(void)__wasi_thread_signal(__pthread_self()->tid, (__wasi_signal_t)sig);
+-	/* Any call into the runtime applies pending signals. */
+-	(void)__wasi_sched_yield();
+-	_Exit(128 + sig);
++	for (;;) {
++		if (__wasi_proc_exit_signal((__wasi_signal_t)sig) != 0)
++			_Exit(128 + sig);
++#ifdef __wasm_exception_handling__
++		extern _Noreturn void __vfork_restore();
++		__vfork_restore();
++#endif
++		__builtin_unreachable();
++	}
+ }
+ 
+ _Noreturn
+diff --git a/test/wasix/c_signal_exit_status/main.c b/test/wasix/c_signal_exit_status/main.c
+index 82a96b1..d7a624a 100644
+--- a/test/wasix/c_signal_exit_status/main.c
++++ b/test/wasix/c_signal_exit_status/main.c
+@@ -1,64 +1,116 @@
+-// ENGINE: needs a runtime that reports a signal exit (ExitSignal) and lets
+-// libc withdraw its signal callback (callback_signal with an empty name).
+-// A child that installed a handler for another signal and gets SIGTERM ends
+-// by SIGTERM: the parent's waitpid sees WIFSIGNALED and WTERMSIG == SIGTERM,
+-// not SIGABRT from libc's old default action.
++// ENGINE: needs proc_exit_signal (fschutt/wasmer fix/wasix-exit-signal-status).
++// A child that a signal's default action ends reaches the parent's waitpid as
++// WIFSIGNALED with that signal:
++// - SIGTERM sent to a child that installed a handler for another signal;
++// - SIGQUIT raised (default action: core);
++// - abort() with SIGABRT at its default, with a SIGABRT handler that returns
++//   (the handler runs first), and with SIGABRT ignored.
+ #include <errno.h>
+ #include <signal.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+ 
+-static void on_usr1(int sig)
++static int ready[2];
++
++static void on_signal(int sig)
+ {
+-    (void)sig;
++    if (sig == SIGABRT)
++        (void)write(ready[1], "h", 1);
+ }
+ 
+-int main(void)
++static void handle(int sig, void (*handler)(int))
++{
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = handler;
++    sigaction(sig, &sa, NULL);
++}
++
++enum mode { TERM_SENT, QUIT_RAISED, ABORT_DEFAULT, ABORT_HANDLED, ABORT_IGNORED };
++
++static _Noreturn void child(enum mode m)
++{
++    switch (m) {
++    case TERM_SENT:
++        handle(SIGUSR1, on_signal);
++        (void)write(ready[1], "r", 1);
++        for (;;)
++            sleep(1);
++    case QUIT_RAISED:
++        raise(SIGQUIT);
++        break;
++    case ABORT_DEFAULT:
++        abort();
++    case ABORT_HANDLED:
++        handle(SIGABRT, on_signal);
++        abort();
++    case ABORT_IGNORED:
++        handle(SIGABRT, SIG_IGN);
++        abort();
++    }
++    _exit(99);
++}
++
++static int run(const char *what, enum mode m, int want_sig, char want_byte)
+ {
+-#ifdef __wasm_exception_handling__
+-    printf("ok (no fork with exception handling)\n");
+-    return 0;
+-#else
+-    int ready[2];
+     if (pipe(ready) != 0) {
+-        printf("pipe: %s\n", strerror(errno));
++        printf("%s: pipe: %s\n", what, strerror(errno));
+         return 1;
+     }
+     pid_t pid = fork();
+     if (pid < 0) {
+-        printf("fork: %s\n", strerror(errno));
++        printf("%s: fork: %s\n", what, strerror(errno));
+         return 1;
+     }
+     if (pid == 0) {
+-        struct sigaction sa;
+-        memset(&sa, 0, sizeof sa);
+-        sa.sa_handler = on_usr1;
+-        sigaction(SIGUSR1, &sa, NULL);
+-        (void)write(ready[1], "r", 1);
+-        for (;;)
+-            sleep(1);
++        close(ready[0]);
++        child(m);
+     }
+-    char c;
+-    if (read(ready[0], &c, 1) != 1) {
+-        printf("read: %s\n", strerror(errno));
+-        return 1;
++    close(ready[1]);
++    int bad = 0;
++    char c = 0;
++    if (want_byte) {
++        if (read(ready[0], &c, 1) != 1 || c != want_byte) {
++            printf("%s: want '%c' from the child, got '%c'\n", what, want_byte, c);
++            bad = 1;
++        }
+     }
+-    if (kill(pid, SIGTERM) != 0) {
+-        printf("kill: %s\n", strerror(errno));
++    if (m == TERM_SENT && kill(pid, SIGTERM) != 0) {
++        printf("%s: kill: %s\n", what, strerror(errno));
+         return 1;
+     }
+     int status = 0;
+     if (waitpid(pid, &status, 0) != pid) {
+-        printf("waitpid: %s\n", strerror(errno));
++        printf("%s: waitpid: %s\n", what, strerror(errno));
+         return 1;
+     }
+-    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM) {
+-        printf("status %#x: signaled %d, signal %d, want SIGTERM (%d)\n", status,
+-               WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : 0, SIGTERM);
+-        return 1;
++    close(ready[0]);
++    if (!WIFSIGNALED(status) || WTERMSIG(status) != want_sig) {
++        printf("%s: status %#x: signaled %d, signal %d, exit %d; want signal %d\n", what,
++               status, WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : 0,
++               WIFEXITED(status) ? WEXITSTATUS(status) : -1, want_sig);
++        bad = 1;
+     }
++    return bad;
++}
++
++int main(void)
++{
++#ifdef __wasm_exception_handling__
++    printf("ok (no fork with exception handling)\n");
++    return 0;
++#else
++    int bad = 0;
++    bad |= run("SIGTERM to a child with a SIGUSR1 handler", TERM_SENT, SIGTERM, 'r');
++    bad |= run("raise(SIGQUIT)", QUIT_RAISED, SIGQUIT, 0);
++    bad |= run("abort()", ABORT_DEFAULT, SIGABRT, 0);
++    bad |= run("abort() with a SIGABRT handler that returns", ABORT_HANDLED, SIGABRT, 'h');
++    bad |= run("abort() with SIGABRT ignored", ABORT_IGNORED, SIGABRT, 0);
++    if (bad)
++        return 1;
+     printf("ok\n");
+     return 0;
+ #endif
+-- 
+2.39.5 (Apple Git-154)
+

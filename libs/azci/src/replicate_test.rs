@@ -363,6 +363,33 @@ fn a_build_fits_a_machine_when_it_is_for_the_guest_or_for_the_machine_itself() {
 }
 
 #[test]
+fn a_guest_program_names_the_engine_it_needs() {
+    let linux = Some("x86_64-unknown-linux-gnu");
+    let taken = |target: &str, engine: u32| fits_engine(target, linux, engine);
+    assert!(taken("wasm32-wasix-e64", 64) && taken("wasm32-wasix-e64", 70) && !taken("wasm32-wasix-e64", 63));
+    assert!(taken("wasm32-wasix", 0) && taken("x86_64-unknown-linux-gnu", 0));
+    for other in ["wasm32-wasix-", "wasm32-wasix-e", "wasm32-wasix-e64x", "wasm32-wasix-64", "wasm32-wasix64", "wasm64-wasix-e64"] {
+        assert!(!taken(other, u32::MAX), "{other}");
+    }
+    // an engine that nobody has yet: the way on is a newer azci, and an older build in the store is taken without a word
+    let row = |version: &str, target: &str| Tool { name: "greet".to_string(), version: version.to_string(), target: target.to_string(), bytes: 0, provenance: tools::Provenance::Original, variables: Vec::new() };
+    let names = ["greet".to_string()];
+    let newest = format!("wasm32-wasix-e{}", u32::MAX);
+    let refused = pick(vec![row("2", &newest)], &names, "the tool store", linux).unwrap_err();
+    assert_eq!(refused, format!("greet of the tool store needs a newer engine (7.6.0-p{}) than the one of this AzCI: update AzCI", u32::MAX));
+    let kept = pick(vec![row("2", &newest), row("1", "wasm32-wasix")], &names, "the tool store", linux).unwrap();
+    assert_eq!(kept.iter().map(|tool| tool.version.as_str()).collect::<Vec<_>>(), ["1"]);
+}
+
+#[test]
+fn a_build_for_a_newer_engine_goes_before_a_higher_number() {
+    let row = |version: &str, target: &str| -> Row { serde_json::json!({"version": version, "target": target}).as_object().unwrap().clone() };
+    let of_the_registry = row("4.4.2", "wasm32-wasix");
+    assert!(newest(&row("4.4.1-r2", "wasm32-wasix-e64")) > newest(&of_the_registry));
+    assert!(newest(&row("4.4.3", "wasm32-wasix")) > newest(&of_the_registry) && newest(&row("1.35-r2", "wasm32-wasix")) > newest(&row("1.35.0", "wasm32-wasix")));
+}
+
+#[test]
 fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
     let folder = folder("fitting");
     let master = master_in(&folder);

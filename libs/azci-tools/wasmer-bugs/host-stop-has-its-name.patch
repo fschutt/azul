@@ -1,0 +1,71 @@
+fix(compiler): a stop by the host is told as one
+
+When the host interrupt hit an instruction that can trap itself (a load), the trap
+was named after that instruction: a program that timeout ended had an out of bounds
+memory access then, about one time in ten.
+
+Fork branch ci-wip/azci-engine-19 at ae60cd11f1b6.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after remove-older-folders.patch.
+
+diff --git a/lib/compiler/src/engine/trap/stack.rs b/lib/compiler/src/engine/trap/stack.rs
+index 0846942..898f917 100644
+--- a/lib/compiler/src/engine/trap/stack.rs
++++ b/lib/compiler/src/engine/trap/stack.rs
+@@ -31,11 +31,16 @@ pub fn get_trace_and_trapcode(trap: &Trap) -> (Vec<FrameInfo>, Option<TrapCode>)
+             signal_trap,
+             backtrace,
+         } => {
+-            let trap_code = info
+-                .lookup_trap_info(*pc)
+-                .map_or(signal_trap.unwrap_or(TrapCode::StackOverflow), |info| {
+-                    info.trap_code
+-                });
++            let trap_code = match signal_trap {
++                // The host stopped the code. It may have been at an instruction that
++                // can trap itself, and that is not what happened.
++                Some(TrapCode::HostInterrupt) => TrapCode::HostInterrupt,
++                _ => info
++                    .lookup_trap_info(*pc)
++                    .map_or(signal_trap.unwrap_or(TrapCode::StackOverflow), |info| {
++                        info.trap_code
++                    }),
++            };
+ 
+             (wasm_trace(&info, Some(*pc), backtrace), Some(trap_code))
+         }
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+index b8605cb..b34aeb5 100644
+--- a/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
++++ b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+@@ -12,6 +12,11 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
++// What a newer libc tells the engine in sigaction itself: this program has no handler. With
++// a libc that says nothing the engine cannot know it, and only SIGKILL stops such a program.
++__attribute__((import_module("wasix_32v1"), import_name("proc_sigaction"))) int
++wx_sigaction(int sig, unsigned flags);
++
+ static int bad;
+ 
+ static void turn(void) {
+@@ -39,12 +44,18 @@ static void ends_by(const char *what, pid_t child, int sig, int want) {
+ }
+ 
+ int main(int argc, char **argv) {
+-  if (argc > 1) return 1;
++  if (argc > 1 || wx_sigaction(SIGTERM, 0)) return 1;
+   pid_t child;
+   if (!(child = fork())) turn();
+   ends_by("SIGTERM", child, SIGTERM, SIGTERM);
+   if (!(child = fork())) turn();
+   ends_by("SIGKILL", child, SIGKILL, SIGKILL);
++  // a stop that hits an instruction which can trap itself is a stop all the same
++  pid_t many[24];
++  for (int i = 0; i < 24; i++)
++    if (!(many[i] = fork())) turn();
++  for (int i = 0; i < 24; i++) kill(many[i], SIGKILL);
++  for (int i = 0; i < 24; i++) ends_by("one of many", many[i], 0, SIGKILL);
+   if (!(child = fork())) {
+     alarm(1);
+     turn();

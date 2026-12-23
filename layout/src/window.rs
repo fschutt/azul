@@ -2120,7 +2120,6 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         work: _,
         switches: _,
         memory_report: _,
-        next_changeset_id: _,
         a11y_tree_updates: _,
         timers: _,
         threads: _,
@@ -2201,6 +2200,10 @@ pub struct ScrollbarDragState {
 /// Allows callbacks to query what changed during text input
 // Re-export PendingTextEdit from text_input manager
 pub use crate::managers::text_input::PendingTextEdit;
+use crate::{
+    managers::text_input::{QueuedTextEdit, TextInputSource},
+    text3::edit::TextEdit,
+};
 
 /// Cached text layout constraints for a node
 /// These are the layout parameters that were used to shape the text
@@ -2222,26 +2225,15 @@ enum StructuralAckKind {
     Redo,
 }
 
-/// Result of applying a text changeset
-#[derive(Debug)]
-pub struct TextChangesetResult {
-    /// Nodes that need dirty marking
-    pub dirty_nodes: Vec<DomNodeId>,
-    /// Whether the text size changed enough to require full re-layout
-    /// (e.g., for scroll container recomputation)
-    pub needs_relayout: bool,
-}
-
-/// What [`LayoutWindow::apply_pending_text_and_reveal`] did: the edits it
-/// landed and whether the caret reveal that follows a landed edit moved the
-/// view.
-#[derive(Debug)]
+/// What the queued text edits did ([`LayoutWindow::apply_text_changeset`]).
+#[derive(Debug, Default)]
 pub struct LandedTextEdit {
-    /// The queued edits, applied ([`LayoutWindow::apply_text_changeset`]).
-    pub changeset: TextChangesetResult,
-    /// The pending reveal moved the view. Only an input issues one (a landed
-    /// edit, a caret op earlier in the same pass), so a pass that typed and
-    /// moved nothing reveals nothing.
+    /// The elements to lay out again; empty when no edit landed.
+    pub dirty_nodes: Vec<DomNodeId>,
+    /// Whether the text changed its size enough to ask for a layout of what is around it.
+    pub needs_relayout: bool,
+    /// Whether showing the caret moved the view ([`LayoutWindow::apply_pending_text_and_reveal`]). Only an
+    /// input asks for that, so a pass that typed and moved nothing reveals nothing.
     pub revealed: bool,
 }
 
@@ -2273,7 +2265,7 @@ impl LandedTextEdit {
     /// Whether any edit landed.
     #[must_use]
     pub const fn landed(&self) -> bool {
-        !self.changeset.dirty_nodes.is_empty()
+        !self.dirty_nodes.is_empty()
     }
 
     /// The pass result the landing asks for: an incremental relayout when a
@@ -2284,7 +2276,7 @@ impl LandedTextEdit {
         use azul_core::events::ProcessEventResult;
         if !self.landed() {
             ProcessEventResult::DoNothing
-        } else if self.changeset.needs_relayout {
+        } else if self.needs_relayout {
             ProcessEventResult::ShouldIncrementalRelayout
         } else {
             ProcessEventResult::ShouldReRenderCurrentWindow
@@ -2335,28 +2327,6 @@ impl E2eMountOverride {
     pub const fn take_dirty(&mut self) -> bool {
         core::mem::replace(&mut self.dirty, false)
     }
-}
-
-/// A window-level layout manager that encapsulates all layout state and caching.
-///
-/// This struct owns the layout and text caches, and provides methods `dir_to`:
-/// - Perform initial layout
-/// - Incrementally update layout on DOM changes
-/// - Generate display lists for rendering
-/// - Handle window resizes efficiently
-/// - Manage multiple DOMs (for `VirtualViews`)
-// Independent lifecycle FLAGS (frame/tick/present bookkeeping), not an
-// encodable state machine — each is owned by a different subsystem.
-/// Whether a committed text edit still owes the user an `Input` event.
-/// `AlreadyDispatched` = the edit came through the text-input record pipeline,
-/// whose provider dispatched `Input` at determination time. `QueueInput` = the
-/// edit bypassed that pipeline (deletion, multi-cursor paste, Enter line
-/// break) and the host pass must dispatch the event from
-/// [`LayoutWindow::take_text_edit_notifications`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextEditNotify {
-    AlreadyDispatched,
-    QueueInput,
 }
 
 /// How many nodes a scan of an editable's subtree will visit - looking for
@@ -2454,6 +2424,16 @@ pub struct InlineTear {
     pub was_zone: Option<NodeId>,
 }
 
+/// A window-level layout manager that encapsulates all layout state and caching.
+///
+/// This struct owns the layout and text caches, and provides methods to:
+/// - Perform initial layout
+/// - Incrementally update layout on DOM changes
+/// - Generate display lists for rendering
+/// - Handle window resizes efficiently
+/// - Manage multiple DOMs (for `VirtualViews`)
+// Independent lifecycle FLAGS (frame/tick/present bookkeeping), not an
+// encodable state machine: each is owned by a different subsystem.
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct LayoutWindow {
@@ -3296,10 +3276,10 @@ pub struct LayoutWindow {
     /// [`Self::apply_preedit_to_text_cache`]). This marker is what lets the
     /// engine know shaped state has to be rebuilt when the composition ends,
     /// and re-composed when a relayout re-shapes the clean base underneath it.
-    preedit_shaped_node: Option<(DomId, NodeId)>,
+    pub(crate) preedit_shaped_node: Option<(DomId, NodeId)>,
     /// Which node each non-primary seat's composition is spliced into
     /// (9b-ii-a-i-d-ii-c); the primary's is `preedit_shaped_node`.
-    seat_preedit_shaped: BTreeMap<u64, (DomId, NodeId)>,
+    pub(crate) seat_preedit_shaped: BTreeMap<u64, (DomId, NodeId)>,
     /// How many DOM lint passes ran (`dom_lint`'s four developer lints over
     /// one DOM each) - observability for the "lint only what is new" rule.
     pub dom_lint_runs: u64,
@@ -3318,11 +3298,6 @@ pub struct LayoutWindow {
     /// What the `AZ_PROFILE=memory` report remembers from one of this window's passes to the
     /// next ([`MemoryReportState`]).
     memory_report: MemoryReportState,
-    /// The id of the next text edit this window records: one monotonic number for every
-    /// recorded text edit (typing, deletion, multi-cursor paste), which replaced the three
-    /// hand-picked per-site id bands that existed only so the sites could not collide. The
-    /// window's own, because the history that keeps the ids is ([`Self::undo_redo_manager`]).
-    next_changeset_id: usize,
     /// How many accessibility passes ran (`update_a11y_tree`, which every
     /// layout pass ends with) - so a shell can tell whether the tree is
     /// already current after a regeneration (A11YPATCH8).
@@ -5024,7 +4999,6 @@ impl LayoutWindow {
             work: WindowWork::default(),
             switches: WindowSwitches::default(),
             memory_report: MemoryReportState::default(),
-            next_changeset_id: 0,
             a11y_tree_updates: 0,
             input_interpreter: azul_core::events::InputInterpreterCallback::default(),
             post_filter: azul_core::events::PostFilterCallback::default(),
@@ -6508,7 +6482,7 @@ impl LayoutWindow {
     /// Whether `node` is - or edits inside - a password field: the node or
     /// the contenteditable host it sits in says `type=password` (the
     /// attribute the soft keyboard reads, `crate::form::input_purpose`).
-    fn is_password_field(&self, node: DomNodeId) -> bool {
+    pub(crate) fn is_password_field(&self, node: DomNodeId) -> bool {
         #[cfg(feature = "std")]
         {
             use crate::form::{input_purpose, InputPurpose};
@@ -6526,62 +6500,7 @@ impl LayoutWindow {
         }
     }
 
-    /// The ONE commit point for a text-mutating edit: stores the styled
-    /// pre/post content snapshots, records the operation in the undo history
-    /// under a single monotonic id (shared by typing, deletion and
-    /// multi-cursor paste — the three formerly hand-picked id bands), and,
-    /// unless the edit already produced its user-facing `Input` event through
-    /// the text-input record pipeline, queues an edit notification the host
-    /// pass turns into an `EventType::Input` dispatch.
-    pub fn record_text_edit_undo(
-        &mut self,
-        target: DomNodeId,
-        pre_state: crate::managers::undo_redo::NodeStateSnapshot,
-        pre_content: Vec<InlineContent>,
-        post_content: Vec<InlineContent>,
-        operation: crate::managers::changeset::TextOperation,
-        notify: TextEditNotify,
-        seat_id: u64,
-    ) -> usize {
-        use crate::managers::changeset::TextChangeset;
-        let changeset_id = self.next_changeset_id;
-        self.next_changeset_id += 1;
-        let timestamp = {
-            #[cfg(feature = "std")]
-            {
-                Instant::now()
-            }
-            #[cfg(not(feature = "std"))]
-            {
-                azul_core::task::Instant::Tick(azul_core::task::SystemTick { tick_counter: 0 })
-            }
-        };
-        let changeset = TextChangeset {
-            id: changeset_id,
-            target,
-            operation,
-            timestamp,
-        };
-        // A PASSWORD field keeps no history (GTK, Qt): its buffer holds the
-        // mask, so an undo would restore bullets its widget cannot map back
-        // onto the real value - screen and value would part ways - and a
-        // history of a secret is a leak waiting to happen. With nothing
-        // recorded, the undo shortcut finds nothing to undo there.
-        if !self.is_password_field(target) {
-            self.undo_redo_manager
-                .store_content_snapshot(changeset_id, pre_content, post_content);
-            self.undo_redo_manager
-                .record_operation_for_seat(changeset, pre_state, seat_id);
-        }
-        if matches!(notify, TextEditNotify::QueueInput) {
-            self.text_edit_manager
-                .pending_edit_notifications
-                .push(target);
-        }
-        changeset_id
-    }
-
-    /// Drain the edit notifications queued by [`Self::record_text_edit_undo`]
+    /// Drain the notifications of the edits that did not come through the queue of typed text
     /// (deduplicated, order-preserving). The host pass dispatches one
     /// `EventType::Input` per returned host.
     pub fn take_text_edit_notifications(&mut self) -> Vec<DomNodeId> {
@@ -7710,66 +7629,6 @@ impl LayoutWindow {
             join_block,
             join,
         )
-    }
-
-    /// Paste `text` with the formatting of `spans` at the primary's one
-    /// caret (over its range, in one block): the inline half of a rich paste
-    /// through the text pipeline, like typing - the overlay holds it, no app
-    /// model needed. Returns whether anything was inserted; the caller pastes
-    /// the plain text otherwise.
-    fn paste_inline_formatted(
-        &mut self,
-        text: &str,
-        spans: &[crate::text3::edit::FormatSpan],
-    ) -> bool {
-        use crate::{
-            block_content::BlockContent,
-            text3::edit::{delete_range, insert_formatted_text},
-        };
-
-        let Some((block, selections)) = self
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .filter(|mc| mc.selections.len() == 1)
-            .and_then(|mc| Some((mc.block()?, mc.selections.iter().map(|s| s.selection).collect::<Vec<_>>())))
-        else {
-            return false;
-        };
-        let dom_id = block.dom();
-        let target = self
-            .focus_manager
-            .focused_node
-            .filter(|f| f.dom == dom_id)
-            .unwrap_or_else(|| block.container_dom_node());
-        let Some(node_id) = self.edit_element(target, Some(block)) else {
-            return false;
-        };
-        let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
-        self.seed_empty_run(dom_id, node_id, &mut content, generated);
-        let selections = BlockContent::selections_past_generated(selections, generated);
-        let (base, caret) = match selections.first() {
-            Some(Selection::Cursor(c)) => (content.clone(), *c),
-            Some(Selection::Range(r)) => delete_range(&content, r),
-            None => return false,
-        };
-        let (mut new_content, cursor) = insert_formatted_text(&base, &caret, text, spans);
-        if new_content == content {
-            return false;
-        }
-        // Undo and the overlay hold the text only; the reshape re-adds the
-        // generated items.
-        let text_before = content.get(generated..).unwrap_or(&[]);
-        let text_after = new_content.split_off(generated.min(new_content.len()));
-        self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(block, &[Selection::Cursor(cursor)]);
-        }
-        // The paste brought its own formatting; a typing style is over.
-        self.text_edit_manager.typing_style = None;
-        self.update_text_cache_after_edit(dom_id, node_id, text_after);
-        self.text_edit_manager.mark_dirty();
-        true
     }
 
     /// The block that joins `head` - what block `first` keeps before a cut -
@@ -20193,12 +20052,13 @@ impl LayoutWindow {
             .filter(|(&(d, n), _)| d == dom_id && inside(n))
             .map(|(&(_, n), _)| n)
             .collect();
-        let stale_stacks: Vec<NodeId> = self
+        let stale_hosts: BTreeSet<DomNodeId> = self
             .undo_redo_manager
-            .node_stacks
+            .undo
             .iter()
-            .map(|stack| stack.node_id)
-            .filter(|&n| inside(n))
+            .chain(&self.undo_redo_manager.redo)
+            .map(|step| step.host)
+            .filter(|host| host.dom == dom_id && host.node.into_crate_internal().is_some_and(inside))
             .collect();
         let pending_inside = self.pending_document_edit.as_ref().is_some_and(|edit| {
             edit.target.dom == dom_id
@@ -20237,9 +20097,7 @@ impl LayoutWindow {
             index += 1;
             keep
         });
-        self.undo_redo_manager
-            .node_stacks
-            .retain(|stack| !stale_stacks.contains(&stack.node_id));
+        self.undo_redo_manager.forget(|host| stale_hosts.contains(&host));
         self.undo_redo_manager.structural_undo.clear();
         self.undo_redo_manager.structural_redo.clear();
         self.structural_history_suppression = None;
@@ -20392,7 +20250,7 @@ impl LayoutWindow {
     /// is one caret standing where the formats were toggled.
     ///
     /// [`TypingStyle`]: crate::managers::text_edit::TypingStyle
-    fn typing_formats_at(
+    pub(crate) fn typing_formats_at(
         &self,
         block: Option<TextBlock>,
         content: &[InlineContent],
@@ -29428,8 +29286,6 @@ impl LayoutWindow {
         action: AccessibilityAction,
         now: Instant,
     ) -> BTreeMap<DomNodeId, (Vec<EventFilter>, bool)> {
-        use crate::managers::text_input::TextInputSource;
-
         let mut affected_nodes = BTreeMap::new();
 
         // The adapter answers from the tree it last received, which can be a
@@ -29707,17 +29563,7 @@ impl LayoutWindow {
                         node: hierarchy_id,
                     };
 
-                    // Get old text for changeset
-                    let old_inline_content = self.get_text_before_textinput(dom_id, node_id);
-                    let old_text = self.extract_text_from_inline_content(&old_inline_content);
-
-                    // Record the text input
-                    self.text_input_manager.record_input(
-                        dom_node_id,
-                        new_value_str,
-                        old_text,
-                        TextInputSource::Accessibility,
-                    );
+                    self.record_text_from_outside(dom_node_id, &new_value_str, TextInputSource::Accessibility);
 
                     // Add TextInput event to affected nodes
                     affected_nodes.insert(
@@ -29809,34 +29655,18 @@ impl LayoutWindow {
             }
 
             // Text editing actions - use text3/edit.rs
-            AccessibilityAction::ReplaceSelectedText(ref text) => {
-                let nodes = self.edit_text_node(
-                    dom_id,
-                    node_id,
-                    &TextEditType::ReplaceSelection(text.as_str().to_string()),
-                );
-                for node in nodes {
+            AccessibilityAction::ReplaceSelectedText(_)
+            | AccessibilityAction::SetValue(_)
+            | AccessibilityAction::SetNumericValue(_) => {
+                let (text, is_whole_text) = match &action {
+                    AccessibilityAction::ReplaceSelectedText(text) => (text.as_str().to_string(), false),
+                    AccessibilityAction::SetValue(text) => (text.as_str().to_string(), true),
+                    AccessibilityAction::SetNumericValue(value) => (value.get().to_string(), true),
+                    _ => return affected_nodes,
+                };
+                let node = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
+                for node in self.write_for_assistive_technology(node, &text, is_whole_text) {
                     affected_nodes.insert(node, (Vec::new(), true)); // true = needs re-layout
-                }
-            }
-            AccessibilityAction::SetValue(ref text) => {
-                let nodes = self.edit_text_node(
-                    dom_id,
-                    node_id,
-                    &TextEditType::SetValue(text.as_str().to_string()),
-                );
-                for node in nodes {
-                    affected_nodes.insert(node, (Vec::new(), true));
-                }
-            }
-            AccessibilityAction::SetNumericValue(value) => {
-                let nodes = self.edit_text_node(
-                    dom_id,
-                    node_id,
-                    &TextEditType::SetNumericValue(f64::from(value.get())),
-                );
-                for node in nodes {
-                    affected_nodes.insert(node, (Vec::new(), true));
                 }
             }
             AccessibilityAction::SetTextSelection(selection) => {
@@ -29917,7 +29747,7 @@ impl LayoutWindow {
     /// ## Workflow
     /// 1. Check if focus manager has a focused contenteditable node
     /// 2. Get cursor/selection from managers
-    /// 3. Call `edit_text_node` to apply the edit and update cache
+    /// 3. Call [`Self::edit`] to apply the edit and update cache
     /// 4. Collect affected nodes that need dirty marking
     /// 5. Return map for re-layout triggering
     ///
@@ -29945,8 +29775,6 @@ impl LayoutWindow {
         text_input: &str,
     ) -> BTreeMap<DomNodeId, (Vec<EventFilter>, bool)> {
         use std::collections::BTreeMap;
-
-        use crate::managers::text_input::TextInputSource;
 
         let mut affected_nodes = BTreeMap::new();
 
@@ -30021,60 +29849,21 @@ impl LayoutWindow {
         }
     }
 
-    /// The keyboard of seat `seat_id` changed the text of `block`: its carets there are where the edit left them,
-    /// everybody else's move along.
-    fn follow_an_edit(
-        &mut self,
-        seat_id: u64,
-        block: TextBlock,
-        after: &[Selection],
-        changes: &azul_core::selection::RunTextDiff,
-    ) {
-        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
-        match self.text_edit_manager.carets_of_mut(seat_id) {
-            Some(carets) if is_first || carets.blocks().contains(&block) => carets.update_from_edit_result(block, after),
-            _ if is_first => {}
-            _ => {
-                let key = self.contenteditable_session_key(block.dom(), block.container());
-                if let Some(caret) = after.first() {
-                    self.text_edit_manager.open_seat(seat_id, block, *caret, key);
-                }
-            }
-        }
-        self.text_edit_manager.shift_across_diff(block, changes, Some(seat_id));
-    }
-
     /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
     ///
     /// Updates cursor positions and returns dirty nodes along with whether a full relayout is needed.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
-    pub fn apply_text_changeset(&mut self) -> TextChangesetResult {
-        let mut dirty_nodes: Vec<DomNodeId> = Vec::new();
-        let mut needs_relayout = false;
-
-        while let Some(queued) = self.text_input_manager.take_next_changeset() {
-            let seat_id = queued.seat_id;
-            let result = self.apply_one_text_changeset(queued.edit, seat_id);
+    pub fn apply_text_changeset(&mut self) -> LandedTextEdit {
+        let mut landed = LandedTextEdit::default();
+        while let Some(queued) = self.text_input_manager.pending_changesets.pop_front() {
             // An edit the LOCAL user's keyboard landed is an input that asks
             // for its caret to be shown. Another seat's edit shifts the
             // primary caret without asking (it is somebody else's typing).
-            if seat_id == azul_core::window::PRIMARY_POINTER_SEAT
-                && !result.dirty_nodes.is_empty()
-            {
+            if self.apply_one_text_changeset(queued, &mut landed) {
                 self.request_session_reveal();
             }
-            needs_relayout |= result.needs_relayout;
-            for node in result.dirty_nodes {
-                if !dirty_nodes.contains(&node) {
-                    dirty_nodes.push(node);
-                }
-            }
         }
-
-        TextChangesetResult {
-            dirty_nodes,
-            needs_relayout,
-        }
+        landed
     }
 
     /// Land every queued text edit and - ONLY when one landed - reveal the
@@ -30103,12 +29892,9 @@ impl LayoutWindow {
     /// follows, and the request is kept for it: the post-layout pass reveals
     /// once more against the geometry the relayout produced.
     pub fn apply_pending_text_and_reveal(&mut self) -> LandedTextEdit {
-        let changeset = self.apply_text_changeset();
-        let revealed = self.perform_pending_reveal(changeset.needs_relayout);
-        LandedTextEdit {
-            changeset,
-            revealed,
-        }
+        let landed = self.apply_text_changeset();
+        let revealed = self.perform_pending_reveal(landed.needs_relayout);
+        LandedTextEdit { revealed, ..landed }
     }
 
     /// The app's `InsertText` (`CallbackChange::InsertText`): `text` typed at the caret of the node,
@@ -30120,156 +29906,71 @@ impl LayoutWindow {
         node_id: NodeId,
         text: &str,
     ) -> LandedTextEdit {
-        use crate::managers::text_input::TextInputSource;
-
         let node = DomNodeId {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         };
-        let old_inline_content = self.get_text_before_textinput(dom_id, node_id);
-        let old_text = self.extract_text_from_inline_content(&old_inline_content);
-        self.text_input_manager
-            .record_input(node, text.to_string(), old_text, TextInputSource::Programmatic);
+        self.record_text_from_outside(node, text, TextInputSource::Programmatic);
         self.apply_pending_text_and_reveal()
     }
 
-    /// One queued edit. The entry is ALREADY popped, so every early-out here
-    /// simply skips it rather than clearing the queue behind the loop's back.
-    fn apply_one_text_changeset(
-        &mut self,
-        mut changeset: PendingTextEdit,
-        seat_id: u64,
-    ) -> TextChangesetResult {
+    /// One queued edit, at every caret of the keyboard that typed it; a keyboard without a caret there types at
+    /// the end, in the last block the node holds. What it did goes into `landed`. Whether it was the first
+    /// keyboard's, and landed.
+    fn apply_one_text_changeset(&mut self, queued: QueuedTextEdit, landed: &mut LandedTextEdit) -> bool {
+        let QueuedTextEdit { edit: PendingTextEdit { node, inserted_text, .. }, seat_id, .. } = queued;
         // Whatever recorded it (a keystroke, an input method, assistive technology, an app's
         // callback), the text lands holding its characters as the input rule has them, as
         // every text that comes in does.
-        if let Some(ruled) = azul_css::input_chars::normalized_az_string(&changeset.inserted_text)
-        {
-            changeset.inserted_text = ruled;
-        }
-
-        // A non-primary seat's edit (9b-ii-a-i-d-ii) is applied at THAT
-        // seat's caret - never at the primary's, which may sit in another
-        // node entirely; a seat without a caret in this node starts at the
-        // end of its text, where a fresh focus puts the primary's too.
-        let is_primary_seat = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
-
-        let empty = TextChangesetResult {
-            dirty_nodes: Vec::new(),
-            needs_relayout: false,
-        };
-
-        let Some(node_id) = changeset.node.node.into_crate_internal() else {
-            return empty;
-        };
-
-        let dom_id = changeset.node.dom;
-
-        // Check if node is contenteditable.
-        //
-        // INHERITED, exactly like the focus path
-        // (`handle_focus_change_for_cursor_blink`) and the click path: the
-        // attribute sits on the editable container, so a node focused INSIDE
-        // one is editable too. An own-node-only test here accepted the input
-        // in `record_text_input` and then silently dropped the changeset.
-        if !self.is_node_contenteditable_inherited_internal(dom_id, node_id) {
-            return empty;
+        let text = azul_css::input_chars::normalized_az_string(&inserted_text).unwrap_or(inserted_text);
+        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        // The attribute sits on the editable container, so a node focused inside one is editable too.
+        let is_editable = node
+            .node
+            .into_crate_internal()
+            .is_some_and(|id| self.is_node_contenteditable_inherited_internal(node.dom, id));
+        if !is_editable {
+            return false;
         }
 
         // Typing over a DOCUMENT selection replaces it, like a paste over it.
         // The insert below would land at the session's caret - the
         // selection's anchor - and leave the selection standing.
-        if is_primary_seat && self.text_edit_manager.get_cross_block_selection().is_some() {
-            if self.document_selection_belongs_to(changeset.node)
-                && self
-                    .replace_cross_block_selection(changeset.inserted_text.as_str())
-                    .is_some()
+        if is_first && self.text_edit_manager.get_cross_block_selection().is_some() {
+            if self.document_selection_belongs_to(node)
+                && self.replace_cross_block_selection(text.as_str()).is_some()
             {
-                return TextChangesetResult {
-                    dirty_nodes: vec![changeset.node],
-                    needs_relayout: true,
-                };
+                landed.dirty_nodes.push(node);
+                landed.needs_relayout = true;
+                return true;
             }
             // Another field's leftover, or one that could not be replaced:
             // it ends here, and the text goes in at the caret.
             self.text_edit_manager.clear_cross_block_selection();
         }
 
-        // The buffer this edit splices into.
-        //
-        // `text3::edit::insert_text` writes into `content[cursor.source_run]`,
-        // so an editable with NO text at all — a brand-new document, an empty
-        // `<p>`, a field the user just cleared — has no run 0 to write into:
-        // the splice found nothing, returned the content unchanged, and the
-        // FIRST character typed into it was silently dropped. It happened on
-        // every shape (a flat `div[contenteditable]` as much as the
-        // `container > p` the text widgets and AzWriter use), and it looked
-        // like a dead window — the caret blinked in a document that could not
-        // be started.
-        //
-        // Seed ONE empty run so there is something to splice into. The style
-        // must come from the node a FULL layout would shape this IFC's text
-        // at — the first Text descendant (`solver3::fc` resolves runs on the
-        // TEXT node) — and NOT from `node_id`: that is the contenteditable
-        // HOST, whose cascade can differ from the value's. The stock
-        // TextInput styles its value `<p>` at 11px while the container
-        // inherits 16px; seeding the container's style shaped the field at
-        // 16px forever (the overlay is sticky), and the incremental reshape
-        // then pasted 16px glyphs onto 11px cached pen positions — the
-        // oscillating "squashed garbage" TextInput (2026-08-29). Carrying the
-        // Text node as `source_node_id` also restores the per-run hit-test
-        // area and live color re-resolution, which skip `None` runs.
-        //
-        // Only the INSERT path needs it: `delete_selection` on an empty
-        // editable is correctly a no-op.
-        // THE RECORDER TARGETS THE FOCUSED NODE — the contenteditable HOST.
-        // But every other coordinate in the character path is PER-IFC: the
-        // caret's cluster ids index the runs of the IFC that shaped them
-        // (`process_mouse_click_for_selection` resolves against the clicked
-        // paragraph's layout), and a full layout shapes text per IFC root.
-        // Writing the overlay at the HOST stored ONE flattened blob of every
-        // paragraph — spliced at per-IFC cursor indices (the wrong run for
-        // any caret past block 0), painted as one run over paragraph 1 after
-        // a split, and handed to the app's text-sync API as an un-mappable
-        // whole-document string. Resolve the edit to the caret's inline-
-        // layout OWNER (its paragraph / list item / value node); a flat host
-        // (host IS the IFC root — TextInput's shape after its own walk) or a
-        // caret-less session keeps the recorded node. Host-level readback
-        // stays correct either way: `collect_text_from_children` composes
-        // children through the per-node overlay.
-        //
-        // Every caret of that keyboard gets the text, each in its own block. A keyboard with no caret here yet
-        // types at the end, in the last block the node holds.
-        let mut blocks: Vec<Option<TextBlock>> =
-            self.blocks_to_edit(seat_id, changeset.node).into_iter().map(Some).collect();
+        let mut blocks = self.blocks_to_edit(seat_id, node);
         if blocks.is_empty() {
-            let last = (!is_primary_seat).then(|| {
-                self.text_block_of(changeset.node)
-                    .or_else(|| self.text_blocks_within(changeset.node).last().copied())
-            });
-            blocks.push(last.flatten());
+            let last = || self.text_block_of(node).or_else(|| self.text_blocks_within(node).last().copied());
+            blocks.push(if is_first { None } else { last() });
         }
-        let mut landed = empty;
-        for block in blocks {
-            let result = self.insert_in_block(&changeset, seat_id, block);
-            landed.needs_relayout |= result.needs_relayout;
-            landed.dirty_nodes.extend(result.dirty_nodes);
+        let edited = self.edit(seat_id, node, &blocks, &[TextEdit::Insert(text.as_str().to_string())]);
+        if edited.is_empty() {
+            return false;
         }
-        landed
-    }
-
-    /// The blocks an edit for `node` goes to: those in it with a caret of the keyboard of seat `seat_id`. The
-    /// first keyboard edits at its caret also when `node` is another one.
-    fn blocks_to_edit(&self, seat_id: u64, node: DomNodeId) -> Vec<TextBlock> {
-        let Some(carets) = self.text_edit_manager.carets_of(seat_id) else {
-            return Vec::new();
-        };
-        let mut blocks = carets.blocks();
-        blocks.retain(|block| self.is_in_node(*block, node));
-        if blocks.is_empty() && seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            blocks.extend(carets.block());
+        if is_first {
+            // The caret glides over what was typed.
+            self.text_edit_manager.tween.reveal_pending |= !text.as_str().is_empty();
         }
-        blocks
+        landed.needs_relayout |= self.content_overlay.any_text_needs_ancestor_relayout();
+        for element in edited {
+            for dirty in self.determine_dirty_text_nodes(node.dom, element) {
+                if !landed.dirty_nodes.contains(&dirty) {
+                    landed.dirty_nodes.push(dirty);
+                }
+            }
+        }
+        is_first
     }
 
     /// Whether `block` lies in `node`, or its text is that of `node`.
@@ -30282,276 +29983,7 @@ impl LayoutWindow {
                 }))
     }
 
-    /// The text of `changeset` at every caret the keyboard of seat `seat_id` has in `caret_block`.
-    fn insert_in_block(
-        &mut self,
-        changeset: &PendingTextEdit,
-        seat_id: u64,
-        caret_block: Option<TextBlock>,
-    ) -> TextChangesetResult {
-        use crate::{
-            managers::changeset::{TextOpInsertText, TextOperation},
-            text3::edit::{edit_text, TextEdit},
-        };
-
-        let is_primary_seat = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
-        let dom_id = changeset.node.dom;
-        let empty = TextChangesetResult { dirty_nodes: Vec::new(), needs_relayout: false };
-        let Some(node_id) = self.edit_element(changeset.node, caret_block) else {
-            // A caret in an anonymous block: no element to key the edit to.
-            return empty;
-        };
-
-        // In the carets' numbering (behind a list item's marker). A block
-        // whose only item is a `<br>` - a rich-text editor's empty paragraph
-        // - has no text run either: the seed goes in front of the break,
-        // where the blank line's one caret (run 0 of the text) stands.
-        let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
-        self.seed_empty_run(dom_id, node_id, &mut content, generated);
-
-        let mut current_selection = self
-            .text_edit_manager
-            .carets_of(seat_id)
-            .zip(caret_block)
-            .map_or_default(|(carets, block)| carets.selections_in(block));
-        if current_selection.is_empty() {
-            // Nobody has put a caret here: the first keyboard types in front of the text, another one behind it.
-            current_selection.push(Selection::Cursor(if is_primary_seat {
-                TextCursor {
-                    cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
-                    affinity: CursorAffinity::Leading,
-                }
-            } else {
-                Self::end_of_content_cursor(&content)
-            }));
-        }
-        let current_selection = crate::block_content::BlockContent::selections_past_generated(
-            current_selection,
-            generated,
-        );
-
-        // Capture pre-state for undo/redo BEFORE mutation
-        let old_text = self.extract_text_from_inline_content(&content[generated..]);
-        let old_cursor = current_selection.first().and_then(|sel| {
-            if let Selection::Cursor(c) = sel {
-                Some(*c)
-            } else {
-                None
-            }
-        });
-        let old_selection_range = current_selection.first().and_then(|sel| {
-            if let Selection::Range(r) = sel {
-                Some(*r)
-            } else {
-                None
-            }
-        });
-
-        let pre_state = crate::managers::undo_redo::NodeStateSnapshot {
-            node_id: NodeId::new(node_id.index()),
-            text_content: old_text.into(),
-            cursor_position: old_cursor.into(),
-            selection_range: old_selection_range.into(),
-            #[cfg(feature = "std")]
-            timestamp: Instant::now(),
-            #[cfg(not(feature = "std"))]
-            timestamp: azul_core::task::Instant::Tick(azul_core::task::SystemTick {
-                tick_counter: 0,
-            }),
-        };
-
-        // Apply the edit using text3::edit - this is a pure function.
-        //
-        // THE TYPING STYLE: formats toggled at this very caret (Ctrl+B with
-        // no selection, `toggle_text_format`) format the text typed here, in
-        // a run of its own; the caret ends inside it, so the typing that
-        // follows continues it.
-        let typed_formats = if is_primary_seat {
-            self.typing_formats_at(caret_block, &content, generated, &current_selection)
-        } else {
-            None
-        };
-        let text_edit = TextEdit::Insert(changeset.inserted_text.as_str().to_string());
-        let outcome = match (typed_formats, current_selection.as_slice()) {
-            (Some(formats), [Selection::Cursor(caret)]) => {
-                let text = changeset.inserted_text.as_str();
-                let (formatted, cursor) = crate::text3::edit::insert_formatted_text(
-                    &content,
-                    caret,
-                    text,
-                    &[crate::text3::edit::FormatSpan {
-                        start: 0,
-                        end: text.len(),
-                        formats,
-                    }],
-                );
-                if formatted == content {
-                    crate::text3::edit::EditOutcome::NoOp(
-                        crate::text3::edit::EditNoOp::EverySelectionMissed,
-                    )
-                } else {
-                    crate::text3::edit::EditOutcome::Applied {
-                        content: formatted,
-                        selections: vec![Selection::Cursor(cursor)],
-                    }
-                }
-            }
-            _ => crate::text3::edit::edit_text_outcome(&content, &current_selection, &text_edit),
-        };
-        if typed_formats.is_some() {
-            // Taken: it lives in the run the caret now stands in.
-            self.text_edit_manager.typing_style = None;
-        }
-        let (new_content, new_selections) =
-            match outcome {
-                crate::text3::edit::EditOutcome::Applied {
-                    content,
-                    selections,
-                } => (content, selections),
-                crate::text3::edit::EditOutcome::NoOp(reason) => {
-                    // The seed above guarantees run 0 exists, so a missed
-                    // insert here is a broken invariant — fail loudly in
-                    // debug, and in release DON'T push the unchanged content
-                    // through the overlay/undo pipeline (that recorded a
-                    // pre==post undo entry and bumped the revision for
-                    // nothing).
-                    debug_assert!(
-                        false,
-                        "insert missed every selection ({reason:?}) despite the empty-run seed — \
-                         cursor points outside the content ({} runs)",
-                        content.len(),
-                    );
-                    return empty;
-                }
-            };
-
-        // Update cursors from edit result
-        let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-        let edited_block = caret_block.or_else(|| {
-            self.text_block_of(DomNodeId {
-                dom: dom_id,
-                node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
-            })
-        });
-        if let Some(block) = edited_block {
-            self.follow_an_edit(seat_id, block, &new_selections, &changes);
-        }
-
-        // MWA-C-undo_redo: styled pre/post snapshots so undo/redo restore
-        // the REAL styled content instead of rebuilding with
-        // StyleProperties::default() (which stripped all styling). They and
-        // the overlay hold the text only; the reshape re-adds the prefix.
-        let pre_content_snapshot = content.split_off(generated);
-        let new_content = {
-            let mut with_prefix = new_content;
-            with_prefix.split_off(generated)
-        };
-        let post_content_snapshot = new_content.clone();
-
-        // A committed edit supersedes any composition on the same node: the
-        // shaping below is rebuilt from the store, so nothing is left to undo.
-        if self.preedit_shaped_node == Some((dom_id, node_id)) {
-            self.preedit_shaped_node = None;
-        }
-        // A committed edit ends any seat's composition shaped into this node
-        // too (its `done` clears the preedit itself).
-        self.seat_preedit_shaped
-            .retain(|_, n| *n != (dom_id, node_id));
-
-        // MWA-C-text_edit: typing resets the blink phase so the caret is
-        // solid while the user types (W3C/native behavior) — previously the
-        // caret kept blinking mid-keystroke because reset ran only on
-        // click/focus/user-API. Before the list is made: it shows the phase.
-        // The blink is the primary caret's (9b-ii-a-i-d-ii).
-        if is_primary_seat {
-            self.text_edit_manager.blink.reset_blink_on_input(Instant::now());
-        }
-
-        // Update the text cache with the new inline content
-        self.update_text_cache_after_edit(dom_id, node_id, new_content);
-        // The caret glide this insertion causes reveals the typed glyphs.
-        if is_primary_seat && !changeset.inserted_text.as_str().is_empty() {
-            self.text_edit_manager.tween.reveal_pending = true;
-        }
-
-        // Record this operation to the undo/redo manager AFTER successful mutation
-
-        // Get the new cursor position after edit using the layout's cursor rect
-        // (the primary's caret rect; meaningless for another seat's edit)
-        let new_cursor = if is_primary_seat {
-            self.get_focused_cursor_rect()
-                .map_or(CursorPosition::Uninitialized, |r| {
-                    CursorPosition::InWindow(r.origin)
-                })
-        } else {
-            CursorPosition::Uninitialized
-        };
-
-        let old_cursor_pos = old_cursor.as_ref().filter(|_| is_primary_seat).map_or(
-            CursorPosition::Uninitialized,
-            |_| {
-                // The old cursor position was before the edit — the layout may
-                // have already updated so we use the same rect as new_cursor.
-                // This is acceptable for undo: the exact pre-edit position is
-                // approximated; what matters is restoring focus to the node.
-                self.get_focused_cursor_rect()
-                    .map_or(CursorPosition::Uninitialized, |r| {
-                        CursorPosition::InWindow(r.origin)
-                    })
-            },
-        );
-
-        // The record pipeline's provider already dispatched this edit's Input
-        // event at determination time — commit without a second notification.
-        self.record_text_edit_undo(
-            changeset.node,
-            pre_state,
-            pre_content_snapshot,
-            post_content_snapshot,
-            TextOperation::InsertText(TextOpInsertText {
-                text: changeset.inserted_text.clone(),
-                position: old_cursor_pos,
-                new_cursor,
-            }),
-            TextEditNotify::AlreadyDispatched,
-            seat_id,
-        );
-
-        // Check if any dirty text node needs ancestor relayout (text size changed)
-        let needs_relayout = self.content_overlay.any_text_needs_ancestor_relayout();
-
-        // Return nodes that need dirty marking
-        let dirty_nodes = self.determine_dirty_text_nodes(dom_id, node_id);
-        TextChangesetResult {
-            dirty_nodes,
-            needs_relayout,
-        }
-    }
-
-    /// Determine which nodes need to be marked dirty after a text edit
-    ///
-    /// Returns the edited node + its parent (if it exists)
-    /// A caret after the last byte of the last run of `content` - where a
-    /// seat without a caret in a node starts typing (9b-ii-a-i-d-ii).
-    #[allow(clippy::cast_possible_truncation)] // run text is bounded far below u32
-    fn end_of_content_cursor(content: &[InlineContent]) -> TextCursor {
-        let mut last_run: u32 = 0;
-        let mut last_len: u32 = 0;
-        for (i, item) in content.iter().enumerate() {
-            if let InlineContent::Text(run) = item {
-                last_run = i as u32;
-                last_len = run.text.len() as u32;
-            }
-        }
-        TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: last_run,
-                start_byte_in_run: last_len,
-            },
-            affinity: CursorAffinity::Leading,
-        }
-    }
-
+    /// The nodes to lay out again when the text of `node_id` changed: it and what it is in.
     fn determine_dirty_text_nodes(&self, dom_id: DomId, node_id: NodeId) -> Vec<DomNodeId> {
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return Vec::new();
@@ -30593,7 +30025,7 @@ impl LayoutWindow {
     }
 
     /// Get the last text changeset (what was changed in the last text input)
-    pub const fn get_last_text_changeset(&self) -> Option<&PendingTextEdit> {
+    pub fn get_last_text_changeset(&self) -> Option<&PendingTextEdit> {
         self.text_input_manager.get_pending_changeset()
     }
 
@@ -30860,7 +30292,7 @@ impl LayoutWindow {
     /// keystroke (or paste) was dropped. The seed goes in front of the
     /// break, where the blank line's one caret stands, in the style of the
     /// node a full layout would shape the text at ([`Self::seed_style_node`]).
-    fn seed_empty_run(
+    pub(crate) fn seed_empty_run(
         &self,
         dom_id: DomId,
         node_id: NodeId,
@@ -34434,61 +33866,47 @@ impl LayoutWindow {
         })
     }
 
-    /// Edit the text content of a node (used for text input actions)
-    ///
-    /// This function applies text edits to nodes that contain text content.
-    /// The DOM node itself is NOT modified - instead, the text cache is updated
-    /// with the new shaped text that reflects the edit, cursor, and selection.
-    ///
-    /// It handles:
-    /// - `ReplaceSelectedText`: Replaces the current selection with new text
-    /// - `SetValue`: Sets the entire text value
-    /// - `SetNumericValue`: Converts number to string and sets value
-    ///
-    /// # Returns
-    ///
-    /// Returns a Vec of `DomNodeIds` (node + parent) that need to be marked dirty
-    /// for re-layout. The caller MUST use this return value to trigger layout.
+    /// An assistive technology writes `text` in `node`: in place of what is selected, or as the whole text of a
+    /// field. Who writes in another text meanwhile goes on there. The nodes to lay out again.
     #[must_use = "Returned nodes must be marked dirty for re-layout"]
     #[cfg(feature = "a11y")]
-    #[allow(clippy::match_same_arms)] // enum/value mapping/dispatch table: one arm per input
-                                      // variant (or cross-type bindings that can't merge)
-    pub fn edit_text_node(
-        &mut self,
-        dom_id: DomId,
-        node_id: NodeId,
-        edit_type: &TextEditType,
-    ) -> Vec<DomNodeId> {
-        use crate::managers::text_input::TextInputSource;
-
-        // Convert TextEditType to string
-        let text_input = match edit_type {
-            TextEditType::ReplaceSelection(text) => text.clone(),
-            TextEditType::SetValue(text) => text.clone(),
-            TextEditType::SetNumericValue(value) => value.to_string(),
+    fn write_for_assistive_technology(&mut self, node: DomNodeId, text: &str, is_whole_text: bool) -> Vec<DomNodeId> {
+        let Some(host) = self.find_contenteditable_host(node).map(crate::text_block::EditHost::dom_node) else {
+            return Vec::new();
         };
+        if is_whole_text && self.text_of_element(node).as_deref() == Some(text) {
+            return Vec::new();
+        }
+        let carets = self.text_edit_manager.multi_cursor.clone();
+        let across_blocks = self.text_edit_manager.cross_block.clone();
+        let left = self.left_editing.clone();
+        let is_edited_here = self.text_edit_manager.get_editing_block().is_some_and(|block| self.is_in_node(block, node));
+        let blocks = self.text_block_of(node).map_or_else(|| self.text_blocks_within(node), |block| vec![block]);
+        if let ([block], true) = (blocks.as_slice(), is_whole_text) {
+            let ends = self.block_edge_caret(*block, false).zip(self.block_edge_caret(*block, true));
+            if let Some((start, end)) = ends {
+                self.open_session(*block, SelectionRange { start, end });
+            }
+        }
+        self.record_text_from_outside(node, text, TextInputSource::Accessibility);
+        let dirty = self.apply_text_changeset().dirty_nodes;
+        if dirty.is_empty() || !is_edited_here {
+            self.text_edit_manager.multi_cursor = carets;
+            self.text_edit_manager.cross_block = across_blocks;
+            self.left_editing = left;
+        }
+        if !dirty.is_empty() {
+            self.text_edit_manager.pending_edit_notifications.push(host);
+        }
+        dirty
+    }
 
-        // Get the OLD text before any changes
-        let old_inline_content = self.get_text_before_textinput(dom_id, node_id);
-        let old_text = self.extract_text_from_inline_content(&old_inline_content);
-
-        // Create DomNodeId
-        let hierarchy_id = NodeHierarchyItemId::from_crate_internal(Some(node_id));
-        let dom_node_id = DomNodeId {
-            dom: dom_id,
-            node: hierarchy_id,
-        };
-
-        // Record the changeset in TextInputManager
-        self.text_input_manager.record_input(
-            dom_node_id,
-            text_input,
-            old_text,
-            TextInputSource::Accessibility, // A11y source
-        );
-
-        // Immediately apply the changeset (A11y doesn't go through callbacks)
-        self.apply_text_changeset().dirty_nodes
+    /// `text` that no key typed waits to go into `node`, as letters do.
+    fn record_text_from_outside(&mut self, node: DomNodeId, text: &str, source: TextInputSource) {
+        let old_text = node.node.into_crate_internal().map_or_else(String::new, |id| {
+            self.extract_text_from_inline_content(&self.get_text_before_textinput(node.dom, id))
+        });
+        self.text_input_manager.record_input(node, text.to_string(), old_text, source);
     }
 
     #[cfg(not(feature = "a11y"))]
@@ -35537,91 +34955,6 @@ impl LayoutWindow {
         Some((target.block, cursor))
     }
 
-    /// Delete the currently selected text or one character at the cursor
-    ///
-    /// Handles Backspace/Delete key. If a range selection exists, the selected
-    /// text is deleted. If only a cursor exists (no range), one character is
-    /// deleted before (Backspace) or after (Delete) the cursor.
-    ///
-    /// ## Arguments
-    /// * `target` - The target node (focused contenteditable element)
-    /// * `forward` - true for Delete key (forward), false for Backspace (backward)
-    ///
-    /// ## Returns
-    /// * `Some(Vec<DomNodeId>)` - Affected nodes if deletion occurred
-    /// * `None` - If no cursor/selection exists or deletion failed
-    /// The undo record of a delete, shared by the primary's `delete_selection`
-    /// and a seat's delete op (9b-ii-a-i-d-ii-b).
-    fn record_delete_undo(
-        &mut self,
-        target: DomNodeId,
-        node_id: NodeId,
-        content: Vec<InlineContent>,
-        new_content: Vec<InlineContent>,
-        current_selections: &[Selection],
-        seat_id: u64,
-    ) {
-        use crate::managers::{
-            changeset::{TextOpDeleteText, TextOperation},
-            undo_redo::NodeStateSnapshot,
-        };
-
-        let pre_text = self.extract_text_from_inline_content(&content);
-        let old_cursor = current_selections.first().and_then(|sel| match sel {
-            Selection::Cursor(c) => Some(*c),
-            Selection::Range(_) => None,
-        });
-        let old_range = current_selections.first().and_then(|sel| match sel {
-            Selection::Range(r) => Some(*r),
-            Selection::Cursor(_) => None,
-        });
-        let record_range = old_range.unwrap_or_else(|| {
-            let anchor = old_cursor.unwrap_or(TextCursor {
-                cluster_id: GraphemeClusterId {
-                    source_run: 0,
-                    start_byte_in_run: 0,
-                },
-                affinity: CursorAffinity::Leading,
-            });
-            SelectionRange {
-                start: anchor,
-                end: anchor,
-            }
-        });
-        let timestamp = {
-            #[cfg(feature = "std")]
-            {
-                Instant::now()
-            }
-            #[cfg(not(feature = "std"))]
-            {
-                azul_core::task::Instant::Tick(azul_core::task::SystemTick { tick_counter: 0 })
-            }
-        };
-        let pre_state = NodeStateSnapshot {
-            node_id,
-            text_content: pre_text.into(),
-            cursor_position: old_cursor.into(),
-            selection_range: old_range.into(),
-            timestamp,
-        };
-        // Deletions never pass through the text-input record pipeline, so
-        // the commit queues the host's Input notification here.
-        self.record_text_edit_undo(
-            target,
-            pre_state,
-            content,
-            new_content,
-            TextOperation::DeleteText(TextOpDeleteText {
-                range: record_range,
-                deleted_text: "".into(),
-                new_cursor: CursorPosition::Uninitialized,
-            }),
-            TextEditNotify::QueueInput,
-            seat_id,
-        );
-    }
-
     /// The DEFAULT PASTE of `content` at the focus (`SystemChange::
     /// PasteFromClipboard` once the `Paste` callbacks let it through): the
     /// one implementation the shells call, so the headless tests paste what
@@ -35631,13 +34964,13 @@ impl LayoutWindow {
     /// ([`crate::paste_html::sanitize_html`]: b / i / u / s, links, line
     /// breaks, paragraphs, lists, quotes; never a script, a style sheet or a
     /// form): inline formatting through the text pipeline at one caret
-    /// ([`Self::paste_inline_formatted`]), blocks, links and a paste over a
+    /// ([`Self::paste_at_the_carets`]), blocks, links and a paste over a
     /// document selection as one structural edit for the app
     /// ([`Self::paste_fragment_structurally`]). A plain-text host (a text
     /// area, `white-space: pre*`), several carets, or HTML that does not
     /// parse take the plain text. Otherwise: over a document selection, one
-    /// atomic replace of it; with one line per caret, the smart paste
-    /// ([`Self::paste_one_line_per_caret`]); else the text at every caret,
+    /// atomic replace of it; with as many lines as carets, a line at each
+    /// ([`Self::paste_at_the_carets`]); else the text at every caret,
     /// recorded for the pass's changeset.
     pub fn paste_clipboard_content(
         &mut self,
@@ -35675,9 +35008,9 @@ impl LayoutWindow {
                 if self.paste_fragment_structurally(&fragment).is_some() {
                     return PasteOutcome::Structural;
                 }
-            } else {
+            } else if self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| mc.selections.len() == 1) {
                 let (text, spans) = fragment.text_and_spans();
-                if self.paste_inline_formatted(&text, &spans) {
+                if self.paste_at_the_carets(&[TextEdit::InsertFormatted(text, spans)]) {
                     return PasteOutcome::Text;
                 }
             }
@@ -35692,8 +35025,10 @@ impl LayoutWindow {
             return PasteOutcome::Structural;
         }
         self.clipboard_manager.set_paste_content(content.clone());
-        // Smart paste: N lines onto N carets, one line each.
-        if self.paste_one_line_per_caret(&text) {
+        // As many lines as there are carets: each caret gets one.
+        let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.selections.len());
+        let lines: Vec<TextEdit> = text.lines().map(|line| TextEdit::Insert(line.to_string())).collect();
+        if carets > 1 && lines.len() == carets && self.paste_at_the_carets(&lines) {
             return PasteOutcome::Text;
         }
         // Default: the text at every caret.
@@ -35704,115 +35039,20 @@ impl LayoutWindow {
         }
     }
 
-    /// The smart paste: `text` has exactly one line per LOCAL caret of the
-    /// session (a peer's caret gets none), and each caret receives its own
-    /// line (`text3::edit::edit_text_multi`). `false` - nothing done - when
-    /// the counts differ or there are fewer than two carets; the caller then
-    /// pastes the whole text at every caret.
-    ///
-    /// Keyed like every other commit: the undo stack on the focused HOST, the
-    /// content on the carets' text block. It is an EDIT and has to be
-    /// undoable: it bypasses both recording sites (`apply_text_changeset` for
-    /// typing, `delete_selection` for deletions), so Ctrl+Z after a
-    /// multi-cursor paste used to undo whatever came before it instead.
-    pub fn paste_one_line_per_caret(&mut self, text: &str) -> bool {
-        let caret_count = self
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map_or(0, |mc| mc.selections.len());
-        let lines: Vec<&str> = text.lines().collect();
-        if caret_count < 2 || lines.len() != caret_count {
+    /// `edits` at the first keyboard's carets, one for all or one for each. `false` when nothing was put in.
+    fn paste_at_the_carets(&mut self, edits: &[TextEdit]) -> bool {
+        let Some(block) = self.text_edit_manager.get_editing_block() else {
+            return false;
+        };
+        let seat = azul_core::window::PRIMARY_POINTER_SEAT;
+        let focus = self.focus_manager.focused_node.filter(|focus| focus.dom == block.dom());
+        let target = focus.unwrap_or_else(|| block.container_dom_node());
+        if self.edit(seat, target, &self.blocks_to_edit(seat, target), edits).is_empty() {
             return false;
         }
-        let blocks = self.text_edit_manager.multi_cursor.as_ref().map_or_default(MultiCursorState::blocks);
-        let mut rest = lines.as_slice();
-        for block in blocks {
-            let selections =
-                self.text_edit_manager.multi_cursor.as_ref().map_or_default(|mc| mc.selections_in(block));
-            let (here, after) = rest.split_at(selections.len().min(rest.len()));
-            rest = after;
-            let dom_id = block.dom();
-            let target = self
-                .focus_manager
-                .focused_node
-                .filter(|f| f.dom == dom_id)
-                .unwrap_or_else(|| block.container_dom_node());
-            let Some(node_id) = self.edit_element(target, Some(block)) else {
-                continue;
-            };
-            // In the carets' own numbering: in a list item the text is run 1,
-            // behind the `::marker`, and the DOM's text alone has no run 1 to
-            // paste into.
-            let (content, generated) = self.element_content(dom_id, node_id).into_parts();
-            let selections = crate::block_content::BlockContent::selections_past_generated(selections, generated);
-            let (mut new_content, new_selections) = crate::text3::edit::edit_text_multi(&content, &selections, here);
-            // Undo and the overlay hold the text only; the reshape re-adds the
-            // generated items.
-            let text_before = content.get(generated..).unwrap_or(&[]);
-            let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-            let text_after = new_content.split_off(generated.min(new_content.len()));
-            self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
-            self.follow_an_edit(azul_core::window::PRIMARY_POINTER_SEAT, block, &new_selections, &changes);
-            self.update_text_cache_after_edit(dom_id, node_id, text_after);
-        }
+        self.text_edit_manager.pending_edit_notifications.push(target);
         self.text_edit_manager.mark_dirty();
         true
-    }
-
-    /// The undo record of [`Self::paste_one_line_per_caret`].
-    fn record_paste_undo(
-        &mut self,
-        target: DomNodeId,
-        node_id: NodeId,
-        pre_content: &[InlineContent],
-        post_content: &[InlineContent],
-        pre_selections: &[Selection],
-    ) {
-        use crate::managers::{
-            changeset::{TextOpPaste, TextOperation},
-            selection::{ClipboardContent, StyledTextRunVec},
-            undo_redo::NodeStateSnapshot,
-        };
-
-        let pre_text = self.extract_text_from_inline_content(pre_content);
-        let old_cursor = pre_selections.first().and_then(|sel| match sel {
-            Selection::Cursor(c) => Some(*c),
-            Selection::Range(_) => None,
-        });
-        let old_range = pre_selections.first().and_then(|sel| match sel {
-            Selection::Range(r) => Some(*r),
-            Selection::Cursor(_) => None,
-        });
-        let pre_state = NodeStateSnapshot {
-            node_id,
-            text_content: pre_text.into(),
-            cursor_position: old_cursor.into(),
-            selection_range: old_range.into(),
-            timestamp: Instant::now(),
-        };
-        let pasted = self.extract_text_from_inline_content(post_content);
-        // A smart paste bypasses the text-input record pipeline, so the commit
-        // queues the host's Input notification.
-        let _ = self.record_text_edit_undo(
-            target,
-            pre_state,
-            pre_content.to_vec(),
-            post_content.to_vec(),
-            TextOperation::Paste(TextOpPaste {
-                content: ClipboardContent {
-                    plain_text: pasted.into(),
-                    styled_runs: StyledTextRunVec::from_const_slice(&[]),
-                    html: azul_css::OptionString::None,
-                    ..Default::default()
-                },
-                position: CursorPosition::Uninitialized,
-                new_cursor: CursorPosition::Uninitialized,
-            }),
-            TextEditNotify::QueueInput,
-            // The smart paste is the primary's (9b-ii-a-i-d-ii-d).
-            azul_core::window::PRIMARY_POINTER_SEAT,
-        );
     }
 
     /// What [`Self::delete_selection`] would delete for the key that went to
@@ -35865,6 +35105,8 @@ impl LayoutWindow {
         Some((range, text))
     }
 
+    /// Backspace, or Delete with `forward`, at the first keyboard's carets in `target`: what is selected goes,
+    /// or one character beside each caret. The nodes it changed; `None` when there was nothing to delete.
     pub fn delete_selection(&mut self, target: DomNodeId, forward: bool) -> Option<Vec<DomNodeId>> {
         self.delete_selection_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, target, forward)
     }
@@ -35902,86 +35144,14 @@ impl LayoutWindow {
             }
             self.text_edit_manager.clear_cross_block_selection();
         }
-        let mut deleted = false;
-        for block in self.blocks_to_edit(seat_id, target) {
-            deleted |= self.delete_in_block(seat_id, target, block, forward).is_some();
-        }
-        if !deleted {
+        let blocks = self.blocks_to_edit(seat_id, target);
+        let edit = if forward { TextEdit::DeleteForward } else { TextEdit::DeleteBackward };
+        if self.edit(seat_id, target, &blocks, &[edit]).is_empty() {
             return None;
         }
+        self.text_edit_manager.pending_edit_notifications.push(target);
         self.repaint_carets(dom_id);
         Some(vec![target])
-    }
-
-    /// Deletes at every caret the keyboard of seat `seat_id` has in `block`. `None` when nothing went.
-    fn delete_in_block(&mut self, seat_id: u64, target: DomNodeId, block: TextBlock, forward: bool) -> Option<()> {
-        let dom_id = target.dom;
-        // `target` is the focused HOST (the undo stack's key); the content
-        // is keyed to the caret's IFC owner, exactly like typing is. Keying
-        // deletions to the host spliced the host-flattened blob at per-IFC
-        // cursor offsets and handed the app an edit node it could not map
-        // to any block (the word count froze on Backspace).
-        let node_id = self.edit_element(target, Some(block))?;
-
-        // In the carets' numbering (behind a list item's marker).
-        let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
-        let current_selections = self.text_edit_manager.carets_of(seat_id)?.selections_in(block);
-        let current_selections = crate::block_content::BlockContent::selections_past_generated(
-            current_selections,
-            generated,
-        );
-
-        let edit = if forward {
-            crate::text3::edit::TextEdit::DeleteForward
-        } else {
-            crate::text3::edit::TextEdit::DeleteBackward
-        };
-        // Backspace at the very start of a document / Delete at its end is a
-        // legitimate no-op — but it must BE a no-op: the old tuple return
-        // pushed the unchanged content through undo (a pre==post entry that
-        // made Ctrl+Z eat a keypress), the overlay (revision bump) and a
-        // display-list rebuild.
-        let (new_content, new_selections) =
-            match crate::text3::edit::edit_text_outcome(&content, &current_selections, &edit) {
-                crate::text3::edit::EditOutcome::Applied {
-                    content,
-                    selections,
-                } => (content, selections),
-                crate::text3::edit::EditOutcome::NoOp(_) => return None,
-            };
-        // The marker is not text: Backspace before a list item's first
-        // character would remove it as "the item in front of the caret".
-        if new_content.get(..generated) != content.get(..generated) {
-            return None;
-        }
-        // What the delete did to the text, taken while `content` is still
-        // ours - it is moved into the undo record below (U3-a).
-        let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-
-        // Undo snapshots and the overlay hold the text only; the reshape
-        // re-adds the marker.
-        let content = content.split_off(generated);
-        let new_content = {
-            let mut with_prefix = new_content;
-            with_prefix.split_off(generated)
-        };
-
-        // MWA-C-undo_redo: deletions (Backspace / Delete / Cut all route
-        // here) were never recorded — only insertions were undoable. Record
-        // a DeleteText operation with styled pre/post snapshots; the actual
-        // undo/redo restore uses the snapshots (keyed by changeset id),
-        // deleted_text/range are informational for the C-API inspect fns.
-        self.record_delete_undo(
-            target,
-            node_id,
-            content,
-            new_content.clone(),
-            &current_selections,
-            seat_id,
-        );
-        self.follow_an_edit(seat_id, block, &new_selections, &changes);
-        self.update_text_cache_after_edit(dom_id, node_id, new_content);
-        Some(())
     }
 
     /// Seat `seat_id`'s selection as styled clipboard content
@@ -36687,14 +35857,6 @@ fn size_eq(a: LogicalSize, b: LogicalSize) -> bool {
     feq(a.width, b.width) && feq(a.height, b.height)
 }
 
-#[cfg(feature = "a11y")]
-#[derive(Debug, Clone)]
-pub enum TextEditType {
-    ReplaceSelection(String),
-    SetValue(String),
-    SetNumericValue(f64),
-}
-
 // ============================================================================
 // NodeId remapping after DOM reconciliation — the single driver
 // ============================================================================
@@ -37231,7 +36393,6 @@ impl LayoutWindow {
             work: _,
             switches: _,
             memory_report: _,
-            next_changeset_id: _,
             // A counter.
             a11y_tree_updates: _,
             input_interpreter: _,

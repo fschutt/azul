@@ -56,7 +56,7 @@ fn type_at_run(lw: &mut LayoutWindow, run: u32, letter: &str) {
         },
         affinity: CursorAffinity::Leading,
     };
-    lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(PARAGRAPH), 0);
+    lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(PARAGRAPH));
     let _ = lw.record_text_input(letter);
     let _ = lw.apply_text_changeset();
 }

@@ -1,6 +1,6 @@
 id = "rustc-lto-false"
 title = "with CARGO_PROFILE_<PROFILE>_LTO=false in the environment a profile that says lto = thin builds and runs"
-guards = ["lto-refusal", "learnings:18.1"]
+guards = ["rustc", "learnings:18.1"]
 kind = "tool"
 owner = "tools"
 engine_patch = false
@@ -8,7 +8,7 @@ engine_patch = false
 [needs]
 arch = ["x86_64"]
 tools = ["rustc", "cargo"]
-network = true
+network = false
 
 [run]
 command = 'python3 -I "{case}/run.py"'

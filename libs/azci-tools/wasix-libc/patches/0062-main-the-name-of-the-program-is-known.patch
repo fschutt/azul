@@ -1,0 +1,43 @@
+From d57776f81a3314177ccf3298f24cdee101406ef6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 07:05:25 +0100
+Subject: [PATCH 62/63] main: the name of the program is known
+
+program_invocation_name and __progname stayed null, so the messages of err() and
+warn() and of grep began with (null).
+---
+ libc-bottom-half/sources/__main_void.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/libc-bottom-half/sources/__main_void.c b/libc-bottom-half/sources/__main_void.c
+index fcf6f69..e8ef74e 100644
+--- a/libc-bottom-half/sources/__main_void.c
++++ b/libc-bottom-half/sources/__main_void.c
+@@ -2,6 +2,8 @@
+ #include <stdlib.h>
+ #include <sysexits.h>
+ 
++extern char *__progname, *__progname_full;
++
+ // The user's `main` function, expecting arguments.
+ int __main_argc_argv(int argc, char *argv[]);
+ 
+@@ -49,6 +51,15 @@ int __main_void(void) {
+         _Exit(EX_OSERR);
+     }
+ 
++    // The name that err(), warn() and the programs of GNU put in front of a
++    // message (program_invocation_short_name).
++    if (argc > 0) {
++        __progname = __progname_full = argv[0];
++        for (char *c = argv[0]; *c; c++)
++            if (*c == '/')
++                __progname = c + 1;
++    }
++
+     // Call `__main_argc_argv` with the arguments!
+     return __main_argc_argv(argc, argv);
+ }
+-- 
+2.39.5 (Apple Git-154)
+

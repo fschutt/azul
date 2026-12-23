@@ -107,7 +107,6 @@ fn edit_at_last_line(lw: &mut LayoutWindow) -> NodeId {
         },
         DomId::ROOT_ID,
         last_text,
-        0,
     );
     last_text
 }
@@ -160,7 +159,6 @@ fn typing_at_a_visible_caret_leaves_the_view_alone() {
         },
         DomId::ROOT_ID,
         first_text,
-        0,
     );
 
     let _ = lw.record_text_input("X");

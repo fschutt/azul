@@ -1,0 +1,14 @@
+--- a/vendor/jobserver-0.1.34/src/wasm.rs
++++ b/vendor/jobserver-0.1.34/src/wasm.rs
+@@ -101,6 +101,11 @@
+     pub fn join(self) {
+         // TODO: this is not correct if the thread is blocked in
+         // `client.acquire()`.
++        // On WASI it is: nothing can wake the helper there, so joining would
++        // hang the process at exit. Leave the thread to process exit.
++        if cfg!(target_os = "wasi") {
++            return;
++        }
+         drop(self.thread.join());
+     }
+ }

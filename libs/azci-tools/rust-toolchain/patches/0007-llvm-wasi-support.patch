@@ -1,0 +1,697 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] llvm-wasi-support: LLVM without signals, processes and
+ dynamic libraries
+
+---
+ .../llvm/lib/CAS/OnDiskCommon.cpp             |  2 +-
+ .../Interpreter/ExternalFunctions.cpp         |  9 +++-
+ .../llvm/lib/Support/CrashRecoveryContext.cpp | 25 +++++++++--
+ .../llvm/lib/Support/LockFileManager.cpp      |  4 +-
+ .../llvm/lib/Support/ProgramStack.cpp         |  4 +-
+ src/llvm-project/llvm/lib/Support/Signals.cpp | 21 +++++++++-
+ .../llvm/lib/Support/Unix/Jobserver.inc       |  5 +++
+ .../llvm/lib/Support/Unix/Path.inc            | 41 +++++++++++++++++--
+ .../llvm/lib/Support/Unix/Process.inc         | 32 ++++++++++++---
+ .../llvm/lib/Support/Unix/Program.inc         | 24 ++++++++++-
+ src/llvm-project/llvm/lib/Support/Unix/Unix.h |  2 +
+ .../llvm/lib/Support/Unix/Watchdog.inc        |  4 +-
+ .../llvm/lib/Support/raw_socket_stream.cpp    |  4 ++
+ 13 files changed, 155 insertions(+), 22 deletions(-)
+
+diff --git a/src/llvm-project/llvm/lib/CAS/OnDiskCommon.cpp b/src/llvm-project/llvm/lib/CAS/OnDiskCommon.cpp
+index 281f3ddf..dc685a93 100644
+--- a/src/llvm-project/llvm/lib/CAS/OnDiskCommon.cpp
++++ b/src/llvm-project/llvm/lib/CAS/OnDiskCommon.cpp
+@@ -17,7 +17,7 @@
+ 
+ #if __has_include(<sys/file.h>)
+ #include <sys/file.h>
+-#ifdef LOCK_SH
++#if defined(LOCK_SH) && !defined(__wasi__) // WASI declares flock and has none
+ #define HAVE_FLOCK 1
+ #else
+ #define HAVE_FLOCK 0
+diff --git a/src/llvm-project/llvm/lib/ExecutionEngine/Interpreter/ExternalFunctions.cpp b/src/llvm-project/llvm/lib/ExecutionEngine/Interpreter/ExternalFunctions.cpp
+index 9fe74898..fafb3037 100644
+--- a/src/llvm-project/llvm/lib/ExecutionEngine/Interpreter/ExternalFunctions.cpp
++++ b/src/llvm-project/llvm/lib/ExecutionEngine/Interpreter/ExternalFunctions.cpp
+@@ -34,7 +34,10 @@
+ #include "llvm/Support/raw_ostream.h"
+ #include <cassert>
+ #include <cmath>
++#if !defined(__wasi__)
+ #include <csignal>
++#endif
++#include <cstdlib>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
+@@ -339,7 +342,11 @@ static GenericValue lle_X_exit(FunctionType *FT, ArrayRef<GenericValue> Args) {
+ static GenericValue lle_X_abort(FunctionType *FT, ArrayRef<GenericValue> Args) {
+   //FIXME: should we report or raise here?
+   //report_fatal_error("Interpreted program raised SIGABRT");
+-  raise (SIGABRT);
++#if defined(__wasi__)
++  std::abort();
++#else
++  raise(SIGABRT);
++#endif
+   return GenericValue();
+ }
+ 
+diff --git a/src/llvm-project/llvm/lib/Support/CrashRecoveryContext.cpp b/src/llvm-project/llvm/lib/Support/CrashRecoveryContext.cpp
+index 493ba951..d74daf9c 100644
+--- a/src/llvm-project/llvm/lib/Support/CrashRecoveryContext.cpp
++++ b/src/llvm-project/llvm/lib/Support/CrashRecoveryContext.cpp
+@@ -14,7 +14,10 @@
+ #include "llvm/Support/thread.h"
+ #include <cassert>
+ #include <mutex>
++#include <cstdlib>
++#if !defined(__wasi__)
+ #include <setjmp.h>
++#endif
+ #ifdef __APPLE__
+ #include <sys/resource.h>
+ #endif
+@@ -34,7 +37,9 @@ struct CrashRecoveryContextImpl {
+   const CrashRecoveryContextImpl *Next;
+ 
+   CrashRecoveryContext *CRC;
++#if !defined(__wasi__)
+   ::jmp_buf JumpBuffer;
++#endif
+   volatile unsigned Failed : 1;
+   unsigned SwitchedThread : 1;
+   unsigned ValidJumpBuffer : 1;
+@@ -76,8 +81,10 @@ public:
+     CRC->RetCode = RetCode;
+ 
+     // Jump back to the RunSafely we were called under.
++#if !defined(__wasi__)
+     if (ValidJumpBuffer)
+       longjmp(JumpBuffer, 1);
++#endif
+ 
+     // Otherwise let the caller decide of the outcome of the crash. Currently
+     // this occurs when using SEH on Windows with MSVC or clang-cl.
+@@ -335,7 +342,13 @@ static void uninstallExceptionOrSignalHandlers() {
+   }
+ }
+ 
+-#else // !_WIN32
++#elif defined(__wasi__)
++
++// WASI has no recoverable process signals or setjmp support.
++static void installExceptionOrSignalHandlers() {}
++static void uninstallExceptionOrSignalHandlers() {}
++
++#else // !_WIN32 && !__wasi__
+ 
+ // Generic POSIX implementation.
+ //
+@@ -431,10 +444,12 @@ bool CrashRecoveryContext::RunSafely(function_ref<void()> Fn) {
+     CrashRecoveryContextImpl *CRCI = new CrashRecoveryContextImpl(this);
+     Impl = CRCI;
+ 
++#if !defined(__wasi__)
+     CRCI->ValidJumpBuffer = true;
+     if (setjmp(CRCI->JumpBuffer) != 0) {
+       return false;
+     }
++#endif
+   }
+ 
+   Fn();
+@@ -444,7 +459,9 @@ bool CrashRecoveryContext::RunSafely(function_ref<void()> Fn) {
+ #endif // !_MSC_VER
+ 
+ [[noreturn]] void CrashRecoveryContext::HandleExit(int RetCode) {
+-#if defined(_WIN32)
++#if defined(__wasi__)
++  std::exit(RetCode);
++#elif defined(_WIN32)
+   // Since the exception code is actually of NTSTATUS type, we use the
+   // Microsoft-recommended 0xE prefix, to signify that this is a user error.
+   // This value is a combination of the customer field (bit 29) and severity
+@@ -481,7 +498,9 @@ bool CrashRecoveryContext::isCrash(int RetCode) {
+ bool CrashRecoveryContext::throwIfCrash(int RetCode) {
+   if (!isCrash(RetCode))
+     return false;
+-#if defined(_WIN32)
++#if defined(__wasi__)
++  std::abort();
++#elif defined(_WIN32)
+   ::RaiseException(RetCode, 0, 0, NULL);
+ #else
+   llvm::sys::unregisterHandlers();
+diff --git a/src/llvm-project/llvm/lib/Support/LockFileManager.cpp b/src/llvm-project/llvm/lib/Support/LockFileManager.cpp
+index 564cfc5b..b1195088 100644
+--- a/src/llvm-project/llvm/lib/Support/LockFileManager.cpp
++++ b/src/llvm-project/llvm/lib/Support/LockFileManager.cpp
+@@ -96,7 +96,7 @@ static std::error_code getHostID(SmallVectorImpl<char> &HostID) {
+   StringRef UUIDRef(UUIDStr);
+   HostID.append(UUIDRef.begin(), UUIDRef.end());
+ 
+-#elif LLVM_ON_UNIX
++#elif LLVM_ON_UNIX && !defined(__wasi__)
+   char HostName[256];
+   HostName[255] = 0;
+   HostName[0] = 0;
+@@ -113,7 +113,7 @@ static std::error_code getHostID(SmallVectorImpl<char> &HostID) {
+ }
+ 
+ bool LockFileManager::processStillExecuting(StringRef HostID, int PID) {
+-#if LLVM_ON_UNIX && !defined(__ANDROID__)
++#if LLVM_ON_UNIX && !defined(__ANDROID__) && !defined(__wasi__)
+   SmallString<256> StoredHostID;
+   if (getHostID(StoredHostID))
+     return true; // Conservatively assume it's executing on error.
+diff --git a/src/llvm-project/llvm/lib/Support/ProgramStack.cpp b/src/llvm-project/llvm/lib/Support/ProgramStack.cpp
+index 1f234ab5..a3a3c0dd 100644
+--- a/src/llvm-project/llvm/lib/Support/ProgramStack.cpp
++++ b/src/llvm-project/llvm/lib/Support/ProgramStack.cpp
+@@ -10,7 +10,7 @@
+ #include "llvm/Config/config.h"
+ #include "llvm/Support/Compiler.h"
+ 
+-#ifdef LLVM_ON_UNIX
++#if defined(LLVM_ON_UNIX) && !defined(__wasi__)
+ # include <sys/resource.h> // for getrlimit
+ #endif
+ 
+@@ -42,7 +42,7 @@ uintptr_t llvm::getStackPointer() {
+ }
+ 
+ unsigned llvm::getDefaultStackSize() {
+-#ifdef LLVM_ON_UNIX
++#if defined(LLVM_ON_UNIX) && !defined(__wasi__)
+   rlimit RL;
+   getrlimit(RLIMIT_STACK, &RL);
+   return RL.rlim_cur;
+diff --git a/src/llvm-project/llvm/lib/Support/Signals.cpp b/src/llvm-project/llvm/lib/Support/Signals.cpp
+index 8b839c78..5256e27c 100644
+--- a/src/llvm-project/llvm/lib/Support/Signals.cpp
++++ b/src/llvm-project/llvm/lib/Support/Signals.cpp
+@@ -19,6 +19,7 @@
+ #include "llvm/Config/llvm-config.h"
+ #include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/ErrorOr.h"
++#include "llvm/Support/ExitCodes.h"
+ #include "llvm/Support/FileSystem.h"
+ #include "llvm/Support/FileUtilities.h"
+ #include "llvm/Support/Format.h"
+@@ -357,7 +358,25 @@ static bool printMarkupStackTrace(StringRef Argv0, void **StackTrace, int Depth,
+ }
+ 
+ // Include the platform-specific parts of this class.
+-#ifdef LLVM_ON_UNIX
++#if defined(__wasi__)
++// WASI has no process signals. These APIs keep their callers linkable.
++void llvm::sys::AddSignalHandler(sys::SignalHandlerCallback, void *, bool) {}
++void llvm::sys::RunInterruptHandlers() {}
++void llvm::sys::CleanupOnSignal(uintptr_t) {}
++void llvm::sys::unregisterHandlers() {}
++bool llvm::sys::RemoveFileOnSignal(StringRef, std::string *) { return false; }
++void llvm::sys::DontRemoveFileOnSignal(StringRef) {}
++void llvm::sys::DisableSystemDialogsOnCrash() {}
++void llvm::sys::SetInterruptFunction(void (*)()) {}
++void llvm::sys::SetInfoSignalFunction(void (*)()) {}
++void llvm::sys::SetOneShotPipeSignalFunction(void (*)()) {}
++void llvm::sys::DefaultOneShotPipeSignalHandler() { std::exit(EX_IOERR); }
++void llvm::sys::PrintStackTraceOnErrorSignal(StringRef, bool) {}
++void llvm::sys::PrintStackTrace(raw_ostream &, int) {}
++static bool findModulesAndOffsets(void **, int, const char **, intptr_t *,
++                                  const char *, StringSaver &) { return false; }
++static bool printMarkupContext(raw_ostream &, const char *) { return false; }
++#elif defined(LLVM_ON_UNIX)
+ #include "Unix/Signals.inc"
+ #endif
+ #ifdef _WIN32
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Jobserver.inc b/src/llvm-project/llvm/lib/Support/Unix/Jobserver.inc
+index 300fb5e5..9cfb9c2b 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Jobserver.inc
++++ b/src/llvm-project/llvm/lib/Support/Unix/Jobserver.inc
+@@ -35,6 +35,10 @@ bool areFdsValid(int ReadFD, int WriteFD) {
+ /// all available tokens from the jobserver to determine the total number of
+ /// available jobs (`NumJobs`), then immediately releases them back.
+ JobserverClientImpl::JobserverClientImpl(const JobserverConfig &Config) {
++#if defined(__wasi__)
++  (void)Config; // WASI has no dup or inherited POSIX jobserver pipes.
++  return;
++#else
+   switch (Config.TheMode) {
+   case JobserverConfig::PosixPipe: {
+     // Duplicate the read and write file descriptors.
+@@ -95,6 +99,7 @@ JobserverClientImpl::JobserverClientImpl(const JobserverConfig &Config) {
+   assert(NumJobs >= 1 && "Invalid number of jobs");
+   for (auto &S : Slots)
+     release(std::move(S));
++#endif
+ }
+ 
+ /// The destructor closes any open file descriptors.
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Path.inc b/src/llvm-project/llvm/lib/Support/Unix/Path.inc
+index d0196733..c9d74a2c 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Path.inc
++++ b/src/llvm-project/llvm/lib/Support/Unix/Path.inc
+@@ -31,7 +31,9 @@
+ #endif
+ 
+ #include <dirent.h>
++#if !defined(__wasi__)
+ #include <pwd.h>
++#endif
+ 
+ #ifdef __APPLE__
+ #include <copyfile.h>
+@@ -130,7 +132,7 @@ const file_t kInvalidFile = -1;
+     defined(__CYGWIN__) || defined(__DragonFly__) || defined(_AIX) ||          \
+     defined(__GNU__) ||                                                        \
+     (defined(__sun__) && defined(__svr4__) || defined(__HAIKU__)) ||           \
+-    defined(__managarm__)
++    defined(__managarm__) || defined(__wasi__)
+ static int test_dir(char ret[PATH_MAX], const char *dir, const char *bin) {
+   struct stat sb;
+   char fullpath[PATH_MAX];
+@@ -287,6 +289,8 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
+   // Fall back to the classical detection.
+   if (getprogpath(exe_path, argv0))
+     return exe_path;
++#elif defined(__wasi__)
++  return argv0 ? std::string(argv0) : std::string();
+ #elif defined(__OpenBSD__) || defined(__HAIKU__)
+   char exe_path[PATH_MAX];
+   // argv[0] only
+@@ -565,6 +569,8 @@ static bool is_local_impl(struct STATVFS &Vfs) {
+ 
+   // vmount entry not found; "remote" is the conservative answer.
+   return false;
++#elif defined(__wasi__)
++  return true; // WASI has no remote mounts.
+ #elif defined(__MVS__)
+   // The file system can have an arbitrary structure on z/OS; must go with the
+   // conservative answer.
+@@ -702,6 +708,10 @@ static void expandTildeExpr(SmallVectorImpl<char> &Path) {
+     return;
+   }
+ 
++#if defined(__wasi__)
++  (void)Remainder;
++  return; // WASI has no password database.
++#else
+   // This is a string of the form ~username/, look up this user's entry in the
+   // password database.
+   std::unique_ptr<char[]> Buf;
+@@ -723,6 +733,7 @@ static void expandTildeExpr(SmallVectorImpl<char> &Path) {
+   Path.clear();
+   Path.append(Entry->pw_dir, Entry->pw_dir + strlen(Entry->pw_dir));
+   llvm::sys::path::append(Path, Storage);
++#endif
+ }
+ 
+ void expand_tilde(const Twine &path, SmallVectorImpl<char> &dest) {
+@@ -803,11 +814,15 @@ std::error_code status(int FD, file_status &Result) {
+ }
+ 
+ unsigned getUmask() {
++#if defined(__wasi__)
++  return 0022;
++#else
+   // Chose arbitary new mask and reset the umask to the old mask.
+   // umask(2) never fails so ignore the return of the second call.
+   unsigned Mask = ::umask(0);
+   (void)::umask(Mask);
+   return Mask;
++#endif
+ }
+ 
+ std::error_code setPermissions(const Twine &Path, perms Permissions) {
+@@ -922,7 +937,7 @@ void mapped_file_region::dontNeedImpl() {
+   assert(Mode == mapped_file_region::readonly);
+   if (!Mapping)
+     return;
+-#if defined(__MVS__) || defined(_AIX)
++#if defined(__MVS__) || defined(_AIX) || defined(__wasi__)
+     // If we don't have madvise, or it isn't beneficial, treat this as a no-op.
+ #elif defined(POSIX_MADV_DONTNEED)
+   ::posix_madvise(Mapping, Size, POSIX_MADV_DONTNEED);
+@@ -935,7 +950,7 @@ void mapped_file_region::willNeedImpl() {
+   assert(Mode == mapped_file_region::readonly);
+   if (!Mapping)
+     return;
+-#if defined(__MVS__) || defined(_AIX)
++#if defined(__MVS__) || defined(_AIX) || defined(__wasi__)
+   // If we don't have madvise, or it isn't beneficial, treat this as a no-op.
+ #elif defined(POSIX_MADV_WILLNEED)
+   ::posix_madvise(Mapping, Size, POSIX_MADV_WILLNEED);
+@@ -948,7 +963,7 @@ void mapped_file_region::randomAccessImpl() {
+   assert(Mode == mapped_file_region::readonly);
+   if (!Mapping)
+     return;
+-#if defined(__MVS__) || defined(_AIX)
++#if defined(__MVS__) || defined(_AIX) || defined(__wasi__)
+   // If we don't have madvise, or it isn't beneficial, treat this as a no-op.
+ #elif defined(POSIX_MADV_RANDOM)
+   ::posix_madvise(Mapping, Size, POSIX_MADV_RANDOM);
+@@ -1318,6 +1333,9 @@ Expected<size_t> readNativeFileSlice(file_t FD, MutableArrayRef<char> Buf,
+ 
+ std::error_code tryLockFile(int FD, std::chrono::milliseconds Timeout,
+                             LockKind Kind) {
++#if defined(__wasi__)
++  return std::make_error_code(std::errc::function_not_supported);
++#else
+   auto Start = std::chrono::steady_clock::now();
+   auto End = Start + Timeout;
+   do {
+@@ -1344,9 +1362,13 @@ std::error_code tryLockFile(int FD, std::chrono::milliseconds Timeout,
+     usleep(1000);
+   } while (std::chrono::steady_clock::now() < End);
+   return make_error_code(errc::no_lock_available);
++#endif
+ }
+ 
+ std::error_code lockFile(int FD, LockKind Kind) {
++#if defined(__wasi__)
++  return std::make_error_code(std::errc::function_not_supported);
++#else
+   struct flock Lock;
+   memset(&Lock, 0, sizeof(Lock));
+   switch (Kind) {
+@@ -1363,9 +1385,13 @@ std::error_code lockFile(int FD, LockKind Kind) {
+   if (sys::RetryAfterSignal(-1, ::fcntl, FD, F_SETLKW, &Lock) != -1)
+     return std::error_code();
+   return errnoAsErrorCode();
++#endif
+ }
+ 
+ std::error_code unlockFile(int FD) {
++#if defined(__wasi__)
++  return std::make_error_code(std::errc::function_not_supported);
++#else
+   struct flock Lock;
+   Lock.l_type = F_UNLCK;
+   Lock.l_whence = SEEK_SET;
+@@ -1374,6 +1400,7 @@ std::error_code unlockFile(int FD) {
+   if (sys::RetryAfterSignal(-1, ::fcntl, FD, F_SETLK, &Lock) != -1)
+     return std::error_code();
+   return errnoAsErrorCode();
++#endif
+ }
+ 
+ std::error_code closeFile(file_t &F) {
+@@ -1479,11 +1506,15 @@ std::error_code readlink(const Twine &path, SmallVectorImpl<char> &dest) {
+ }
+ 
+ std::error_code changeFileOwnership(int FD, uint32_t Owner, uint32_t Group) {
++#if defined(__wasi__)
++  return std::make_error_code(std::errc::operation_not_supported);
++#else
+   auto FChown = [&]() { return ::fchown(FD, Owner, Group); };
+   // Retry if fchown call fails due to interruption.
+   if ((sys::RetryAfterSignal(-1, FChown)) < 0)
+     return errnoAsErrorCode();
+   return std::error_code();
++#endif
+ }
+ 
+ } // end namespace fs
+@@ -1493,6 +1524,7 @@ namespace path {
+ bool home_directory(SmallVectorImpl<char> &result) {
+   std::unique_ptr<char[]> Buf;
+   char *RequestedDir = getenv("HOME");
++#if !defined(__wasi__)
+   if (!RequestedDir) {
+     long BufSize = sysconf(_SC_GETPW_R_SIZE_MAX);
+     if (BufSize <= 0)
+@@ -1504,6 +1536,7 @@ bool home_directory(SmallVectorImpl<char> &result) {
+     if (pw && pw->pw_dir)
+       RequestedDir = pw->pw_dir;
+   }
++#endif
+   if (!RequestedDir)
+     return false;
+ 
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Process.inc b/src/llvm-project/llvm/lib/Support/Unix/Process.inc
+index 1c0a2978..afea9840 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Process.inc
++++ b/src/llvm-project/llvm/lib/Support/Unix/Process.inc
+@@ -19,9 +19,13 @@
+ #include <optional>
+ #include <fcntl.h>
+ #include <sys/time.h>
++#if !defined(__wasi__)
+ #include <sys/resource.h>
++#endif
+ #include <sys/stat.h>
++#if !defined(__wasi__)
+ #include <signal.h>
++#endif
+ #if defined(HAVE_MALLINFO) || defined(HAVE_MALLINFO2)
+ #include <malloc.h>
+ #endif
+@@ -53,7 +57,7 @@ getRUsageTimes() {
+   ::getrusage(RUSAGE_SELF, &RU);
+   return {toDuration(RU.ru_utime), toDuration(RU.ru_stime)};
+ #else
+-#ifndef __MVS__ // Exclude for MVS in case -pedantic is used
++#if !defined(__MVS__) && !defined(__wasi__) // Avoid #warning on WASI
+ #warning Cannot get usage times on this platform
+ #endif
+   return {std::chrono::microseconds::zero(), std::chrono::microseconds::zero()};
+@@ -63,7 +67,11 @@ getRUsageTimes() {
+ Process::Pid Process::getProcessId() {
+   static_assert(sizeof(Pid) >= sizeof(pid_t),
+                 "Process::Pid should be big enough to store pid_t");
++#if defined(__wasi__)
++  return Pid(1);
++#else
+   return Pid(::getpid());
++#endif
+ }
+ 
+ // On Cygwin, getpagesize() returns 64k(AllocationGranularity) and
+@@ -114,7 +122,7 @@ size_t Process::GetMallocUsage() {
+     return EndOfMemory - StartOfMemory;
+   return 0;
+ #else
+-#ifndef __MVS__ // Exclude for MVS in case -pedantic is used
++#if !defined(__MVS__) && !defined(__wasi__) // Avoid #warning on WASI
+ #warning Cannot get malloc info on this platform
+ #endif
+   return 0;
+@@ -136,6 +144,7 @@ void Process::GetTimeUsage(TimePoint<> &elapsed,
+ // their operation. To prevent the disk from filling up, this function does
+ // what's necessary to prevent their generation.
+ void Process::PreventCoreFiles() {
++#if !defined(__wasi__)
+   struct rlimit rlim;
+   getrlimit(RLIMIT_CORE, &rlim);
+ #ifdef __linux__
+@@ -187,6 +196,7 @@ void Process::PreventCoreFiles() {
+   signal(SIGBUS, _exit);
+ #endif
+ 
++#endif // !__wasi__
+   coreFilesPrevented = true;
+ }
+ 
+@@ -245,13 +255,24 @@ std::error_code Process::FixupStandardFileDescriptors() {
+ 
+     if (NullFD == StandardFD)
+       FDC.keepOpen();
+-    else if (dup2(NullFD, StandardFD) < 0)
+-      return errnoAsErrorCode();
++    else {
++#if defined(__wasi__)
++      return std::make_error_code(std::errc::bad_file_descriptor);
++#else
++      if (dup2(NullFD, StandardFD) < 0)
++        return errnoAsErrorCode();
++#endif
++    }
+   }
+   return std::error_code();
+ }
+ 
+ std::error_code Process::SafelyCloseFileDescriptor(int FD) {
++#if defined(__wasi__)
++  if (::close(FD) < 0)
++    return errnoAsErrorCode();
++  return std::error_code();
++#else
+   // Create a signal set filled with *all* signals.
+   sigset_t FullSet, SavedSet;
+   if (sigfillset(&FullSet) < 0 || sigfillset(&SavedSet) < 0)
+@@ -284,6 +305,7 @@ std::error_code Process::SafelyCloseFileDescriptor(int FD) {
+   if (ErrnoFromClose)
+     return std::error_code(ErrnoFromClose, std::generic_category());
+   return std::error_code(EC, std::generic_category());
++#endif
+ }
+ 
+ bool Process::StandardInIsUserInput() {
+@@ -320,7 +342,7 @@ static unsigned getColumns(int FileID) {
+   // instead if it isn't available.
+   unsigned Columns = 0;
+ 
+-#if defined(HAVE_SYS_IOCTL_H) && !defined(__sun__)
++#if defined(HAVE_SYS_IOCTL_H) && !defined(__sun__) && !defined(__wasi__)
+   struct winsize ws;
+   if (ioctl(FileID, TIOCGWINSZ, &ws) == 0)
+     Columns = ws.ws_col;
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Program.inc b/src/llvm-project/llvm/lib/Support/Unix/Program.inc
+index 489ca03b..21fc6546 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Program.inc
++++ b/src/llvm-project/llvm/lib/Support/Unix/Program.inc
+@@ -28,8 +28,12 @@
+ #include "llvm/Support/StringSaver.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include <fcntl.h>
++#if !defined(__wasi__)
+ #include <signal.h>
++#endif
++#if !defined(__wasi__)
+ #include <sys/resource.h>
++#endif
+ #include <sys/stat.h>
+ #if HAVE_UNISTD_H
+ #include <unistd.h>
+@@ -97,6 +101,7 @@ static bool RedirectIO(std::optional<StringRef> Path, int FD, std::string *ErrMs
+   else
+     File = std::string(*Path);
+ 
++#if !defined(__wasi__)
+   // Open the file
+   int InFD = open(File.c_str(), FD == 0 ? O_RDONLY : O_WRONLY | O_CREAT, 0666);
+   if (InFD == -1) {
+@@ -112,6 +117,7 @@ static bool RedirectIO(std::optional<StringRef> Path, int FD, std::string *ErrMs
+     return true;
+   }
+   close(InFD); // Close the original FD
++#endif
+   return false;
+ }
+ 
+@@ -137,6 +143,7 @@ static bool RedirectIO_PS(const std::string *Path, int FD, std::string *ErrMsg,
+ static void TimeOutHandler(int Sig) {}
+ 
+ static void SetMemoryLimits(unsigned size) {
++#if !defined(__wasi__)
+   struct rlimit r;
+   __typeof__(r.rlim_cur) limit = (__typeof__(r.rlim_cur))(size)*1048576;
+ 
+@@ -150,6 +157,7 @@ static void SetMemoryLimits(unsigned size) {
+   r.rlim_cur = limit;
+   setrlimit(RLIMIT_RSS, &r);
+ #endif
++#endif // !__wasi__
+ }
+ 
+ static std::vector<const char *>
+@@ -167,6 +175,11 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+                     ArrayRef<std::optional<StringRef>> Redirects,
+                     unsigned MemoryLimit, std::string *ErrMsg,
+                     BitVector *AffinityMask, bool DetachProcess) {
++#if defined(__wasi__)
++  if (ErrMsg)
++    *ErrMsg = "WASI does not support spawning subprocesses through LLVM";
++  return false;
++#else
+   assert(!AffinityMask && "Starting a process with an affinity mask is "
+                           "currently not supported on Unix!");
+ 
+@@ -329,6 +342,7 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   PI.Process = child;
+ 
+   return true;
++#endif
+ }
+ 
+ namespace llvm {
+@@ -336,7 +350,7 @@ namespace sys {
+ 
+ #if defined(_AIX)
+ static pid_t(wait4)(pid_t pid, int *status, int options, struct rusage *usage);
+-#elif !defined(__Fuchsia__)
++#elif !defined(__Fuchsia__) && !defined(__wasi__)
+ using ::wait4;
+ #endif
+ 
+@@ -382,6 +396,13 @@ ProcessInfo llvm::sys::Wait(const ProcessInfo &PI,
+                             std::string *ErrMsg,
+                             std::optional<ProcessStatistics> *ProcStat,
+                             bool Polling) {
++#if defined(__wasi__)
++  if (ErrMsg)
++    *ErrMsg = "WASI does not support waiting for LLVM subprocesses";
++  ProcessInfo Result;
++  Result.ReturnCode = -1;
++  return Result;
++#else
+   struct sigaction Act, Old;
+   assert(PI.Pid && "invalid pid to wait on, process not started?");
+ 
+@@ -499,6 +520,7 @@ ProcessInfo llvm::sys::Wait(const ProcessInfo &PI,
+     WaitResult.ReturnCode = -2;
+   }
+   return WaitResult;
++#endif
+ }
+ 
+ std::error_code llvm::sys::ChangeStdinMode(fs::OpenFlags Flags) {
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Unix.h b/src/llvm-project/llvm/lib/Support/Unix/Unix.h
+index f24d5249..e7e94658 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Unix.h
++++ b/src/llvm-project/llvm/lib/Support/Unix/Unix.h
+@@ -29,7 +29,9 @@
+ #include <cstring>
+ #include <string>
+ #include <sys/types.h>
++#if !defined(__wasi__)
+ #include <sys/wait.h>
++#endif
+ 
+ #ifdef HAVE_UNISTD_H
+ #include <unistd.h>
+diff --git a/src/llvm-project/llvm/lib/Support/Unix/Watchdog.inc b/src/llvm-project/llvm/lib/Support/Unix/Watchdog.inc
+index b33e52d8..b18f0a40 100644
+--- a/src/llvm-project/llvm/lib/Support/Unix/Watchdog.inc
++++ b/src/llvm-project/llvm/lib/Support/Unix/Watchdog.inc
+@@ -19,13 +19,13 @@
+ namespace llvm {
+ namespace sys {
+ Watchdog::Watchdog(unsigned int seconds) {
+-#ifdef HAVE_UNISTD_H
++#if defined(HAVE_UNISTD_H) && !defined(__wasi__)
+   alarm(seconds);
+ #endif
+ }
+ 
+ Watchdog::~Watchdog() {
+-#ifdef HAVE_UNISTD_H
++#if defined(HAVE_UNISTD_H) && !defined(__wasi__)
+   alarm(0);
+ #endif
+ }
+diff --git a/src/llvm-project/llvm/lib/Support/raw_socket_stream.cpp b/src/llvm-project/llvm/lib/Support/raw_socket_stream.cpp
+index 50fc680a..729c6ff1 100644
+--- a/src/llvm-project/llvm/lib/Support/raw_socket_stream.cpp
++++ b/src/llvm-project/llvm/lib/Support/raw_socket_stream.cpp
+@@ -41,6 +41,8 @@
+ 
+ using namespace llvm;
+ 
++#if !defined(__wasi__)
++
+ #ifdef _WIN32
+ WSABalancer::WSABalancer() {
+   WSADATA WsaData;
+@@ -382,3 +384,5 @@ ssize_t raw_socket_stream::read(char *Ptr, size_t Size,
+   }
+   return raw_fd_stream::read(Ptr, Size);
+ }
++
++#endif // !__wasi__

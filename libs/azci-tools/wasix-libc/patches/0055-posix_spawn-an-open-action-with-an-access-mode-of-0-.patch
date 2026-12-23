@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 55/59] posix_spawn: an open action with an access mode of 0
+ reads
+
+O_RDONLY is a bit here. As for open() (0001), 0 means read-only; the
+child got a descriptor that it could not read from.
+---
+ libc-top-half/musl/src/process/posix_spawn.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/libc-top-half/musl/src/process/posix_spawn.c b/libc-top-half/musl/src/process/posix_spawn.c
+index aa296bc..fe039b1 100644
+--- a/libc-top-half/musl/src/process/posix_spawn.c
++++ b/libc-top-half/musl/src/process/posix_spawn.c
+@@ -377,16 +377,20 @@ int __posix_spawn(pid_t *restrict res, const char *restrict path,
+ 				~(__WASI_RIGHTS_FD_DATASYNC | __WASI_RIGHTS_FD_READ |
+ 				  __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_ALLOCATE |
+ 				  __WASI_RIGHTS_FD_READDIR | __WASI_RIGHTS_FD_FILESTAT_SET_SIZE);
+-			switch (op->oflag & O_ACCMODE)
++			// An access mode of 0 is O_RDONLY, as in open().
++			int access_mode = op->oflag & O_ACCMODE;
++			if (access_mode == 0)
++				access_mode = O_RDONLY;
++			switch (access_mode)
+ 			{
+ 			case O_RDONLY:
+ 			case O_RDWR:
+ 			case O_WRONLY:
+-				if ((op->oflag & O_RDONLY) != 0)
++				if ((access_mode & O_RDONLY) != 0)
+ 				{
+ 					rights |= __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_READDIR;
+ 				}
+-				if ((op->oflag & O_WRONLY) != 0)
++				if ((access_mode & O_WRONLY) != 0)
+ 				{
+ 					rights |= __WASI_RIGHTS_FD_DATASYNC | __WASI_RIGHTS_FD_WRITE |
+ 							  __WASI_RIGHTS_FD_ALLOCATE |
+-- 
+2.39.5 (Apple Git-154)
+

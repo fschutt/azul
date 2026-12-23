@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 43/59] clock_nanosleep: report EINTR and the time left, not
+ ENOTSUP
+
+https://github.com/fschutt/wasix-libc/pull/36.
+---
+ .../cloudlibc/src/libc/time/clock_nanosleep.c |  26 +++-
+ .../cloudlibc/src/libc/unistd/sleep.c         |   5 +-
+ test/wasix/c_nanosleep_eintr/CMakeLists.txt   |   4 +
+ test/wasix/c_nanosleep_eintr/main.c           | 114 ++++++++++++++++++
+ test/wasix/c_nanosleep_eintr/test.sh          |  10 ++
+ 5 files changed, 156 insertions(+), 3 deletions(-)
+ create mode 100644 test/wasix/c_nanosleep_eintr/CMakeLists.txt
+ create mode 100644 test/wasix/c_nanosleep_eintr/main.c
+ create mode 100755 test/wasix/c_nanosleep_eintr/test.sh
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/time/clock_nanosleep.c b/libc-bottom-half/cloudlibc/src/libc/time/clock_nanosleep.c
+index 1e8dacf..7d1d627 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/time/clock_nanosleep.c
++++ b/libc-bottom-half/cloudlibc/src/libc/time/clock_nanosleep.c
+@@ -32,11 +32,35 @@ int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *rqtp,
+   if (sub.u.u.clock.timeout == 0)
+     sub.u.u.clock.timeout = 1;
+ 
++  // For a relative sleep, note when it ends, so that an interrupted sleep
++  // can report the time left in rmtp.
++  __wasi_timestamp_t deadline = 0;
++  int have_deadline = 0;
++  if ((flags & TIMER_ABSTIME) == 0 && rmtp != NULL) {
++    __wasi_timestamp_t now;
++    if (__wasi_clock_time_get(clock_id, 1, &now) == 0 &&
++        !__builtin_add_overflow(now, sub.u.u.clock.timeout, &deadline))
++      have_deadline = 1;
++  }
++
+   // Block until polling event is triggered.
+   __wasi_size_t nevents;
+   __wasi_event_t ev;
+   __wasi_errno_t error = __wasi_poll_oneoff(&sub, &ev, 1, &nevents);
+-  return error == 0 && ev.error == 0 ? 0 : ENOTSUP;
++  if (error == 0)
++    error = ev.error;
++  if (error == 0)
++    return 0;
++
++  // A signal handler ran (EINTR), or the clock cannot be slept on. As on
++  // Linux, a relative sleep that was interrupted reports the time left.
++  if (error == EINTR && (flags & TIMER_ABSTIME) == 0 && rmtp != NULL) {
++    __wasi_timestamp_t now, left = sub.u.u.clock.timeout;
++    if (have_deadline && __wasi_clock_time_get(clock_id, 1, &now) == 0)
++      left = now < deadline ? deadline - now : 0;
++    *rmtp = timestamp_to_timespec(left);
++  }
++  return error;
+ }
+ 
+ weak_alias(clock_nanosleep, __clock_nanosleep);
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/sleep.c b/libc-bottom-half/cloudlibc/src/libc/unistd/sleep.c
+index 970287b..3df7ac4 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/sleep.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/sleep.c
+@@ -7,7 +7,8 @@
+ 
+ unsigned int sleep(unsigned int seconds) {
+   struct timespec ts = {.tv_sec = seconds, .tv_nsec = 0};
+-  if (clock_nanosleep(CLOCK_REALTIME, 0, &ts, NULL) != 0)
+-    return seconds;
++  struct timespec left = ts;
++  if (clock_nanosleep(CLOCK_REALTIME, 0, &ts, &left) != 0)
++    return left.tv_sec; // the seconds left, as musl's sleep
+   return 0;
+ }
+diff --git a/test/wasix/c_nanosleep_eintr/CMakeLists.txt b/test/wasix/c_nanosleep_eintr/CMakeLists.txt
+new file mode 100644
+index 0000000..fa6d645
+--- /dev/null
++++ b/test/wasix/c_nanosleep_eintr/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_nanosleep_eintr)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_nanosleep_eintr/main.c b/test/wasix/c_nanosleep_eintr/main.c
+new file mode 100644
+index 0000000..b331766
+--- /dev/null
++++ b/test/wasix/c_nanosleep_eintr/main.c
+@@ -0,0 +1,114 @@
++// nanosleep, clock_nanosleep, sleep and usleep end with EINTR when a
++// signal handler runs, as on Linux: nanosleep fills rem with the time left
++// and sleep returns the seconds left. Other errors are reported as they
++// are, not as ENOTSUP. The EINTR part needs an engine that ends a sleep
++// after a handler (fschutt/wasmer #31).
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t handled;
++
++static void on_usr1(int sig)
++{
++    (void)sig;
++    handled++;
++}
++
++#ifndef __wasm_exception_handling__
++// With exception handling, unistd.h declares no fork.
++
++// A child that sends SIGUSR1 to the caller after 200 ms.
++static int poke_soon(void)
++{
++    pid_t parent = getpid();
++    pid_t pid = fork();
++    if (pid < 0)
++        return -1;
++    if (pid == 0) {
++        struct timespec ts = {.tv_sec = 0, .tv_nsec = 200000000};
++        nanosleep(&ts, NULL);
++        kill(parent, SIGUSR1);
++        _exit(0);
++    }
++    return 0;
++}
++
++static int interrupted(void)
++{
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = on_usr1;
++    sigemptyset(&sa.sa_mask);
++    if (sigaction(SIGUSR1, &sa, NULL) != 0)
++        return 1;
++
++    // nanosleep: -1 EINTR, rem holds the time left.
++    struct timespec req = {.tv_sec = 1000, .tv_nsec = 0}, rem = {0, 0};
++    if (poke_soon() != 0)
++        return 1;
++    errno = 0;
++    int r = nanosleep(&req, &rem);
++    if (r != -1 || errno != EINTR || handled != 1 || rem.tv_sec < 990 || rem.tv_sec > 1000) {
++        printf("nanosleep: r %d errno %d handled %d rem %lld.%09ld\n", r, errno, (int)handled,
++               (long long)rem.tv_sec, rem.tv_nsec);
++        return 1;
++    }
++
++    // clock_nanosleep returns the error itself.
++    if (poke_soon() != 0)
++        return 1;
++    r = clock_nanosleep(CLOCK_MONOTONIC, 0, &req, &rem);
++    if (r != EINTR || handled != 2 || rem.tv_sec < 990) {
++        printf("clock_nanosleep: r %d handled %d rem %lld\n", r, (int)handled, (long long)rem.tv_sec);
++        return 1;
++    }
++
++    // sleep returns the seconds left.
++    if (poke_soon() != 0)
++        return 1;
++    unsigned left = sleep(1000);
++    if (left < 990 || left > 1000 || handled != 3) {
++        printf("sleep: left %u handled %d\n", left, (int)handled);
++        return 1;
++    }
++
++    // usleep: -1 EINTR.
++    if (poke_soon() != 0)
++        return 1;
++    errno = 0;
++    r = usleep(30000000);
++    if (r != -1 || errno != EINTR || handled != 4) {
++        printf("usleep: r %d errno %d handled %d\n", r, errno, (int)handled);
++        return 1;
++    }
++    return 0;
++}
++#endif
++
++int main(void)
++{
++    struct timespec bad = {.tv_sec = 0, .tv_nsec = 1000000000}, zero = {0, 0};
++    errno = 0;
++    if (nanosleep(&bad, NULL) != -1 || errno != EINVAL) {
++        printf("nanosleep(tv_nsec 1e9): errno %d\n", errno);
++        return 1;
++    }
++    if (clock_nanosleep(CLOCK_MONOTONIC, 0x40, &zero, NULL) != EINVAL) {
++        printf("clock_nanosleep(bad flags) is not EINVAL\n");
++        return 1;
++    }
++    if (nanosleep(&zero, NULL) != 0 || sleep(0) != 0) {
++        printf("a sleep of 0: errno %d\n", errno);
++        return 1;
++    }
++#ifndef __wasm_exception_handling__
++    if (interrupted())
++        return 1;
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_nanosleep_eintr/test.sh b/test/wasix/c_nanosleep_eintr/test.sh
+new file mode 100755
+index 0000000..1db2ca3
+--- /dev/null
++++ b/test/wasix/c_nanosleep_eintr/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_nanosleep_eintr test passed"
+-- 
+2.39.5 (Apple Git-154)
+

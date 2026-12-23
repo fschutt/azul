@@ -29,7 +29,7 @@ use std::{
 
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::tool_use::Used;
+use crate::{guest_ca::Trust, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -278,9 +278,35 @@ pub struct Spec {
     /// A folder of the host that the guest sees at `/seed` (the seeded files of this run). It stays on this node: the text of a spec
     /// leaves it out.
     pub seed: Option<PathBuf>,
+    /// The folder of this node with what the guests of the steps of one job share besides the files of the job: `tmp` and `home`
+    /// ([`GUEST_HOME`]). The text of a spec leaves it out.
+    pub shared: Option<PathBuf>,
+    /// The certificate authorities of the guest ([`crate::guest_ca`]). A folder of this node, so the text of a spec leaves it out.
+    pub trust: Option<Trust>,
 }
 
+/// The home folder of the steps of a job, as on a runner of GitHub.
+pub static GUEST_HOME: &str = "/home/runner";
+/// The file of a job that names the folders of this node its guest gets: they are not part of the text of the spec, which goes to other nodes.
+static PLACES_FILE: &str = "places";
+
 impl Spec {
+    /// The folders of this node, for [`PLACES_FILE`]; empty without one.
+    fn places(&self) -> String {
+        let named = [("seed", &self.seed), ("shared", &self.shared)];
+        named.iter().filter_map(|(name, folder)| Some(format!("{name}={}\n", folder.as_ref()?.display()))).collect()
+    }
+
+    fn take_places(&mut self, text: &str) {
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("seed", folder)) => self.seed = Some(PathBuf::from(folder)),
+                Some(("shared", folder)) => self.shared = Some(PathBuf::from(folder)),
+                _ => {}
+            }
+        }
+    }
+
     pub fn to_text(&self) -> String {
         let mut head: String = self.packages.iter().map(|p| format!("use={p}\n")).collect();
         if self.trace {
@@ -433,6 +459,10 @@ impl Store {
         };
         fs::create_dir(job.work())?;
         crate::private::write(&job.dir.join("spec"), spec.to_text())?;
+        let places = spec.places();
+        if !places.is_empty() {
+            crate::private::write(&job.dir.join(PLACES_FILE), places)?;
+        }
         let made = crate::clock::now_ns();
         crate::private::write(&job.dir.join("queued"), (made / 1_000_000).to_string())?;
         crate::private::write(&job.dir.join("made"), made.to_string())?;
@@ -499,14 +529,24 @@ impl Job {
         self.dir.join("work")
     }
 
-    /// The size of the files of the work folder, in bytes. The folder of a finished job stays as it is, so the first answer is kept in
+    /// The folder for [`Spec::shared`], made with `tmp` and `home` in it. It is beside the work folder, where no step can put a link in its place.
+    pub fn make_shared(&self) -> io::Result<PathBuf> {
+        let shared = self.dir.join("shared");
+        crate::private::make_folder(&shared)?;
+        for name in ["tmp", "home"] {
+            fs::create_dir_all(shared.join(name))?;
+        }
+        Ok(shared)
+    }
+
+    /// The size of the files of the work folder and of the folders that the steps share, in bytes. The folder of a finished job stays as it is, so the first answer is kept in
     /// the file `work-bytes`; ask for a job that has ended.
     pub fn work_bytes(&self) -> u64 {
         let kept = self.dir.join("work-bytes");
         if let Some(bytes) = fs::read_to_string(&kept).ok().and_then(|t| t.trim().parse().ok()) {
             return bytes;
         }
-        let bytes = folder_bytes(&self.work());
+        let bytes = folder_bytes(&self.work()) + folder_bytes(&self.dir.join("shared"));
         let _ = crate::private::write(&kept, bytes.to_string());
         bytes
     }
@@ -515,6 +555,10 @@ impl Job {
     /// and `logs` still answer.
     pub fn remove_work(&self, why: &str) -> io::Result<()> {
         fs::remove_dir_all(self.work())?;
+        match fs::remove_dir_all(self.dir.join("shared")) {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+            _ => {}
+        }
         crate::private::write(&self.dir.join("work-removed"), format!("{why}\n"))
     }
 
@@ -578,7 +622,9 @@ impl Job {
     }
 
     pub fn spec(&self) -> Spec {
-        Spec::parse(&fs::read_to_string(self.dir.join("spec")).unwrap_or_default())
+        let mut spec = Spec::parse(&fs::read_to_string(self.dir.join("spec")).unwrap_or_default());
+        spec.take_places(&fs::read_to_string(self.dir.join(PLACES_FILE)).unwrap_or_default());
+        spec
     }
 
     /// Replaces a file in one step, so that a reader never sees half of it.

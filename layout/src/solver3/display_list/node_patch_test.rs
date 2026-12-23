@@ -84,7 +84,7 @@ fn place_the_caret(lw: &mut LayoutWindow, host: NodeId, block: NodeId) {
         cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 2 },
         affinity: CursorAffinity::Trailing,
     };
-    assert!(lw.start_editing_at(at, DomId::ROOT_ID, block, 0), "premise: a caret in the text");
+    assert!(lw.start_editing_at(at, DomId::ROOT_ID, block), "premise: a caret in the text");
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
 }
 

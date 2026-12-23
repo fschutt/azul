@@ -1,0 +1,601 @@
+fix(virtual-fs, wasix): set the times of folders and links, by "now"
+
+touch, tar and rsync set times on folders and links too. The call noted them
+in the inode only, the file system kept its own, and an error of the host was
+dropped. A file without an open descriptor was opened for it, which fails for
+one that nobody may read. "Now" took the monotonic clock: touch on an existing
+file dated it to 1970, and make built it again or not at all.
+
+FileSystem::set_times does it by path, without following a last link.
+
+Fork branch ci-wip/azci-engine-19 at 8951fe2bbd31.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after pipe-is-a-pipe.patch.
+
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index a2056f9..57e8016 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -34,6 +34,10 @@ impl FileSystem for ArcFileSystem {
+         self.fs.set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        self.fs.set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         self.fs.create_dir_mode(path, mode)
+     }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 45b7ec7..10d260f 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -3,6 +3,7 @@ use crate::{
+     Owner, ReadDir, Result, VirtualFile,
+ };
+ use bytes::{Buf, Bytes};
++use filetime::FileTime;
+ use futures::future::BoxFuture;
+ use std::collections::HashMap;
+ use std::convert::TryInto;
+@@ -193,6 +194,14 @@ fn host_lock_key(_metadata: &fs::Metadata) -> Option<FileKey> {
+     None
+ }
+ 
++/// A WASI timestamp, nanoseconds since the epoch, as the time of a host file.
++fn file_time(nanos: u64) -> FileTime {
++    FileTime::from_unix_time(
++        (nanos / 1_000_000_000) as i64,
++        (nanos % 1_000_000_000) as u32,
++    )
++}
++
+ impl crate::FileSystem for FileSystem {
+     fn readlink(&self, path: &Path) -> Result<PathBuf> {
+         let path = self.prepare_path(path)?;
+@@ -217,6 +226,17 @@ impl crate::FileSystem for FileSystem {
+         Ok(())
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        let path = self.prepare_path(path)?;
++        let old = fs::symlink_metadata(&path)?;
++        filetime::set_symlink_file_times(
++            &path,
++            atime.map_or_else(|| FileTime::from_last_access_time(&old), file_time),
++            mtime.map_or_else(|| FileTime::from_last_modification_time(&old), file_time),
++        )?;
++        Ok(())
++    }
++
+     #[cfg(unix)]
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+@@ -649,15 +669,8 @@ impl VirtualFile for File {
+     }
+ 
+     fn set_times(&mut self, atime: Option<u64>, mtime: Option<u64>) -> crate::Result<()> {
+-        // the times are WASI timestamps: nanoseconds since the epoch
+-        let to_file_time = |t: u64| {
+-            filetime::FileTime::from_unix_time((t / 1_000_000_000) as i64, (t % 1_000_000_000) as u32)
+-        };
+-        let atime = atime.map(to_file_time);
+-        let mtime = mtime.map(to_file_time);
+-
+-        filetime::set_file_handle_times(&self.inner_std, atime, mtime)
+-            .map_err(|_| crate::FsError::IOError)
++        filetime::set_file_handle_times(&self.inner_std, atime.map(file_time), mtime.map(file_time))
++            .map_err(Into::into)
+     }
+ 
+     fn size(&self) -> u64 {
+@@ -1235,6 +1248,29 @@ mod tests {
+     use crate::Owner;
+     use std::path::Path;
+ 
++    /// Times are set on a folder and on a link itself, and a time that is not given stays.
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn set_times_reaches_a_folder_and_a_link() {
++        const DAY: u64 = 86_400 * 1_000_000_000;
++        let temp = TempDir::new().unwrap();
++        std::fs::create_dir(temp.path().join("folder")).unwrap();
++        std::os::unix::fs::symlink("nowhere", temp.path().join("link")).unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).unwrap();
++        for path in ["/folder", "/link"] {
++            let path = Path::new(path);
++            fs.set_times(path, Some(DAY), Some(2 * DAY)).unwrap();
++            fs.set_times(path, None, Some(3 * DAY + 1)).unwrap();
++            let metadata = fs.symlink_metadata(path).unwrap();
++            assert_eq!(metadata.accessed, DAY, "{path:?}");
++            assert_eq!(metadata.modified, 3 * DAY + 1, "{path:?}");
++        }
++        assert_eq!(
++            fs.set_times(Path::new("/missing"), None, Some(DAY)),
++            Err(FsError::EntryNotFound)
++        );
++    }
++
+     /// `list_dir` gives the names and types that `read_dir` gives, and a link is a link.
+     #[tokio::test]
+     async fn list_dir_gives_the_names_and_types_of_read_dir() {
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index bb544fe..b0d46f6 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -121,6 +121,14 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+         let _ = (path, uid, gid);
+         Err(FsError::Unsupported)
+     }
++    /// Sets the access and the modification time (nanoseconds since the epoch)
++    /// of the file, directory or symbolic link at `path`; `None` leaves a time
++    /// as it is. A symbolic link at the end of the path is not followed. A file
++    /// system that keeps no times answers [`FsError::Unsupported`].
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        let _ = (path, atime, mtime);
++        Err(FsError::Unsupported)
++    }
+     /// Creates a directory with the permission bits `mode & 0o1777`, as
+     /// `mkdir(path, mode)` does: the directory never shows another mode. The
+     /// default creates it and then sets the mode, so a file system that keeps
+@@ -216,6 +224,10 @@ where
+         (**self).set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        (**self).set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         (**self).create_dir_mode(path, mode)
+     }
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index 7ea5584..0b82954 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -493,6 +493,23 @@ impl crate::FileSystem for FileSystem {
+         }
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        let mut guard = self.inner.write().map_err(|_| FsError::Lock)?;
++        match guard.inode_of(path)? {
++            InodeResolution::Found(inode) => {
++                let node = guard.storage.get_mut(inode).ok_or(FsError::UnknownError)?;
++                let metadata = node.metadata_mut();
++                metadata.accessed = atime.unwrap_or(metadata.accessed);
++                metadata.modified = mtime.unwrap_or(metadata.modified);
++                Ok(())
++            }
++            InodeResolution::Redirect(fs, path) => {
++                drop(guard);
++                fs.set_times(path.as_path(), atime, mtime)
++            }
++        }
++    }
++
+     fn create_symlink(&self, source: &Path, target: &Path) -> Result<()> {
+         self.create_symlink(source, target)
+     }
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index b201563..b0f3948 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -680,6 +680,22 @@ impl FileSystem for MountFileSystem {
+         }
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        let path = self.prepare_path(path)?;
++        if let Some(node) = self.exact_node(&path)
++            && node.fs.is_none()
++        {
++            // A directory the mount table made up: it has no times to change.
++            return Err(FsError::PermissionDenied);
++        }
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved
++                .fs
++                .set_times(&resolved.delegated_path, atime, mtime),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
++
+     fn create_symlink(&self, source: &Path, target: &Path) -> Result<()> {
+         let target = self.prepare_path(target)?;
+ 
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index 6e28234..c07b549 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -449,6 +449,23 @@ where
+         Err(FsError::EntryNotFound)
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> crate::Result<()> {
++        if ops::is_white_out(path).is_some() || ops::has_white_out(&self.primary, path) {
++            return Err(FsError::EntryNotFound);
++        }
++        match self.primary.set_times(path, atime, mtime) {
++            Err(e) if should_continue(e) => {}
++            other => return other,
++        }
++        // Only a read-only layer has it: changing it would need a copy up.
++        for fs in self.secondaries.filesystems() {
++            if fs.symlink_metadata(path).is_ok() {
++                return Err(FsError::PermissionDenied);
++            }
++        }
++        Err(FsError::EntryNotFound)
++    }
++
+     fn create_symlink(&self, source: &Path, target: &Path) -> Result<(), FsError> {
+         if ops::is_white_out(target).is_some() {
+             return Err(FsError::InvalidInput);
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index 8f56271..bba0df1 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -37,6 +37,10 @@ impl FileSystem for PassthruFileSystem {
+         self.fs.set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        self.fs.set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         self.fs.create_dir_mode(path, mode)
+     }
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 3590db2..4870e15 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -47,6 +47,10 @@ impl FileSystem for ReadOnlyFileSystem {
+         Err(FsError::PermissionDenied)
+     }
+ 
++    fn set_times(&self, _path: &Path, _atime: Option<u64>, _mtime: Option<u64>) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
+     fn statfs(&self, path: &Path) -> Result<FsStats> {
+         self.fs.statfs(path).map(FsStats::read_only)
+     }
+diff --git a/lib/virtual-fs/src/tmp_fs.rs b/lib/virtual-fs/src/tmp_fs.rs
+index 500365b..c7cf2bd 100644
+--- a/lib/virtual-fs/src/tmp_fs.rs
++++ b/lib/virtual-fs/src/tmp_fs.rs
+@@ -53,6 +53,10 @@ impl FileSystem for TmpFileSystem {
+         self.fs.set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
++        self.fs.set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         self.fs.create_dir_mode(path, mode)
+     }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index c3193a6..45b6c3f 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -53,6 +53,15 @@ where
+         self.0.set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(
++        &self,
++        path: &std::path::Path,
++        atime: Option<u64>,
++        mtime: Option<u64>,
++    ) -> crate::Result<()> {
++        self.0.set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &std::path::Path, mode: u32) -> crate::Result<()> {
+         self.0.create_dir_mode(path, mode)
+     }
+diff --git a/lib/virtual-fs/src/webc_volume_fs.rs b/lib/virtual-fs/src/webc_volume_fs.rs
+index 684ee18..fce2d5f 100644
+--- a/lib/virtual-fs/src/webc_volume_fs.rs
++++ b/lib/virtual-fs/src/webc_volume_fs.rs
+@@ -307,6 +307,15 @@ impl FileSystem for WebcVolumeFileSystem {
+     }
+ 
+     /// A package volume is read-only and full: its size is its files' bytes.
++    fn set_times(
++        &self,
++        _path: &Path,
++        _atime: Option<u64>,
++        _mtime: Option<u64>,
++    ) -> crate::Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
+     fn statfs(&self, path: &Path) -> crate::Result<crate::FsStats> {
+         self.metadata(path)?;
+         let size = self.size();
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 1452392..8a1607e 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -655,6 +655,15 @@ impl FileSystem for WasiFsRoot {
+         self.root.set_owner(path, uid, gid)
+     }
+ 
++    fn set_times(
++        &self,
++        path: &Path,
++        atime: Option<u64>,
++        mtime: Option<u64>,
++    ) -> virtual_fs::Result<()> {
++        self.root.set_times(path, atime, mtime)
++    }
++
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> virtual_fs::Result<()> {
+         self.root.create_dir_mode(path, mode)
+     }
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 13c1f06..0f15717 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -1162,8 +1162,9 @@ pub(crate) fn parse_delimited_env_list(s: &str) -> Result<Vec<(String, String)>,
+     parse_env_entries(envs)
+ }
+ 
++/// The time of day, as the times of a file have it.
+ pub(crate) fn get_current_time_in_nanos() -> Result<Timestamp, Errno> {
+-    let now = platform_clock_time_get(Snapshot0Clockid::Monotonic, 1_000_000).unwrap() as u128;
++    let now = platform_clock_time_get(Snapshot0Clockid::Realtime, 1_000_000)?;
+     Ok(now as Timestamp)
+ }
+ 
+diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_set_times.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_set_times.rs
+index 9810eb4..95aaa20 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_filestat_set_times.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_filestat_set_times.rs
+@@ -1,5 +1,3 @@
+-use std::borrow::BorrowMut;
+-
+ use super::*;
+ use crate::syscalls::*;
+ 
+@@ -59,46 +57,73 @@ pub(crate) fn fd_filestat_set_times_internal(
+         return Err(Errno::Access);
+     }
+ 
+-    if (fst_flags.contains(Fstflags::SET_ATIM) && fst_flags.contains(Fstflags::SET_ATIM_NOW))
+-        || (fst_flags.contains(Fstflags::SET_MTIM) && fst_flags.contains(Fstflags::SET_MTIM_NOW))
+-    {
+-        return Err(Errno::Inval);
+-    }
+-
+-    let inode = fd_entry.inode;
+-
+-    let mut atime = None;
+-    let mut mtime = None;
++    set_inode_times(state, &fd_entry.inode, st_atim, st_mtim, fst_flags)
++}
+ 
+-    if fst_flags.contains(Fstflags::SET_ATIM) || fst_flags.contains(Fstflags::SET_ATIM_NOW) {
+-        let time_to_set = if fst_flags.contains(Fstflags::SET_ATIM) {
+-            st_atim
+-        } else {
+-            get_current_time_in_nanos()?
+-        };
+-        inode.stat.write().unwrap().st_atim = time_to_set;
+-        atime = Some(time_to_set);
++/// Sets the times that `fst_flags` names on the file, folder or symbolic link
++/// behind `inode`. They are noted there only once the file has them.
++pub(crate) fn set_inode_times(
++    state: &WasiState,
++    inode: &InodeGuard,
++    st_atim: Timestamp,
++    st_mtim: Timestamp,
++    fst_flags: Fstflags,
++) -> Result<(), Errno> {
++    let atime = wanted_time(
++        fst_flags.contains(Fstflags::SET_ATIM),
++        fst_flags.contains(Fstflags::SET_ATIM_NOW),
++        st_atim,
++    )?;
++    let mtime = wanted_time(
++        fst_flags.contains(Fstflags::SET_MTIM),
++        fst_flags.contains(Fstflags::SET_MTIM_NOW),
++        st_mtim,
++    )?;
++    if atime.is_none() && mtime.is_none() {
++        return Ok(());
+     }
+ 
+-    if fst_flags.contains(Fstflags::SET_MTIM) || fst_flags.contains(Fstflags::SET_MTIM_NOW) {
+-        let time_to_set = if fst_flags.contains(Fstflags::SET_MTIM) {
+-            st_mtim
+-        } else {
+-            get_current_time_in_nanos()?
+-        };
+-        inode.stat.write().unwrap().st_mtim = time_to_set;
+-        mtime = Some(time_to_set);
++    let guard = inode.read();
++    match guard.deref() {
++        // An open handle first: it also reaches a file that was unlinked.
++        Kind::File {
++            handle: Some(handle),
++            ..
++        } => handle.write().unwrap().set_times(atime, mtime),
++        Kind::File { path, .. } | Kind::Dir { path, .. } => {
++            state.fs.root_fs.set_times(path, atime, mtime)
++        }
++        Kind::Symlink {
++            path_to_symlink, ..
++        } => {
++            let path = crate::fs::PosixPath::new("/")
++                .join(&crate::fs::PosixPath::from_path(path_to_symlink))
++                .into_path_buf();
++            match state.fs.root_fs.set_times(&path, atime, mtime) {
++                // a link that only this process has
++                Err(FsError::EntryNotFound) if state.fs.ephemeral_symlink_at(&path).is_some() => {
++                    Ok(())
++                }
++                other => other,
++            }
++        }
++        // no file behind it: the times noted below are all it has
++        _ => Ok(()),
+     }
++    .map_err(fs_error_into_wasi_err)?;
+ 
+-    if let Kind::File {
+-        handle: Some(handle),
+-        ..
+-    } = inode.kind.write().unwrap().deref()
+-    {
+-        let mut handle = handle.write().unwrap();
++    let mut stat = inode.stat.write().unwrap();
++    stat.st_atim = atime.unwrap_or(stat.st_atim);
++    stat.st_mtim = mtime.unwrap_or(stat.st_mtim);
++    Ok(())
++}
+ 
+-        handle.set_times(atime, mtime);
++/// The time that a pair of flags asks for: the given one, the present one or none.
++fn wanted_time(set: bool, set_now: bool, time: Timestamp) -> Result<Option<Timestamp>, Errno> {
++    match (set, set_now) {
++        (true, true) => Err(Errno::Inval),
++        (true, false) => Ok(Some(time)),
++        (false, true) => get_current_time_in_nanos().map(Some),
++        (false, false) => Ok(None),
+     }
+-
+-    Ok(())
+ }
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs b/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
+index 98d1869..c55388f 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
+@@ -80,11 +80,6 @@ pub(crate) fn path_filestat_set_times_internal(
+     let env = ctx.data();
+     let (memory, mut state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+     let fd_entry = state.fs.get_dir_fd(fd)?;
+-    if (fst_flags.contains(Fstflags::SET_ATIM) && fst_flags.contains(Fstflags::SET_ATIM_NOW))
+-        || (fst_flags.contains(Fstflags::SET_MTIM) && fst_flags.contains(Fstflags::SET_MTIM_NOW))
+-    {
+-        return Err(Errno::Inval);
+-    }
+ 
+     let (file_inode, owner) = state.fs.get_owned_inode_at_path(
+         inodes,
+@@ -95,48 +90,6 @@ pub(crate) fn path_filestat_set_times_internal(
+     state
+         .fs
+         .check_path_right(&fd_entry, &owner, Rights::PATH_FILESTAT_SET_TIMES)?;
+-    let stat = {
+-        let guard = file_inode.read();
+-        state.fs.get_stat_for_kind(guard.deref())?
+-    };
+-
+     // the times belong to the file at the path, not to the directory fd it is looked up from
+-    let mut atime = None;
+-    let mut mtime = None;
+-    if fst_flags.contains(Fstflags::SET_ATIM) || fst_flags.contains(Fstflags::SET_ATIM_NOW) {
+-        let time_to_set = if fst_flags.contains(Fstflags::SET_ATIM) {
+-            st_atim
+-        } else {
+-            get_current_time_in_nanos()?
+-        };
+-        file_inode.stat.write().unwrap().st_atim = time_to_set;
+-        atime = Some(time_to_set);
+-    }
+-    if fst_flags.contains(Fstflags::SET_MTIM) || fst_flags.contains(Fstflags::SET_MTIM_NOW) {
+-        let time_to_set = if fst_flags.contains(Fstflags::SET_MTIM) {
+-            st_mtim
+-        } else {
+-            get_current_time_in_nanos()?
+-        };
+-        file_inode.stat.write().unwrap().st_mtim = time_to_set;
+-        mtime = Some(time_to_set);
+-    }
+-
+-    // and they reach the file itself, as in fd_filestat_set_times: through its open handle, or a
+-    // handle opened for this call when no fd holds the file open
+-    let guard = file_inode.read();
+-    if let Kind::File { handle, path, .. } = guard.deref() {
+-        match handle {
+-            Some(handle) => {
+-                let _ = handle.write().unwrap().set_times(atime, mtime);
+-            }
+-            None => {
+-                if let Ok(mut file) = state.fs_new_open_options().read(true).open(path) {
+-                    let _ = file.set_times(atime, mtime);
+-                }
+-            }
+-        }
+-    }
+-
+-    Ok(())
++    set_inode_times(state, &file_inode, st_atim, st_mtim, fst_flags)
+ }
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index 30b3c89..4bf4033 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -315,6 +315,16 @@ impl Guest {
+     }
+ 
+     fn path_filestat_set_mtime(&mut self, fd: i32, path: &str, mtime_ns: u64) -> Errno {
++        self.path_filestat_set_times(fd, path, mtime_ns, Fstflags::SET_MTIM)
++    }
++
++    fn path_filestat_set_times(
++        &mut self,
++        fd: i32,
++        path: &str,
++        mtime_ns: u64,
++        fst_flags: Fstflags,
++    ) -> Errno {
+         let len = self.write(PATH_A, path.as_bytes());
+         self.call(
+             "path_filestat_set_times",
+@@ -325,7 +335,7 @@ impl Guest {
+                 Value::I32(len),
+                 Value::I64(0i64),
+                 Value::I64(mtime_ns as i64),
+-                Value::I32(Fstflags::SET_MTIM.bits() as i32),
++                Value::I32(fst_flags.bits() as i32),
+             ],
+         )
+     }
+@@ -897,3 +907,31 @@ fn path_filestat_set_times_reaches_the_host_file() {
+     let since = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+     assert_eq!(since.as_secs(), 86_400);
+ }
++
++/// A folder has times too, and "now" is the time of day.
++#[test]
++fn path_filestat_set_times_of_a_folder_and_of_now() {
++    let modified = |path: PathBuf| std::fs::metadata(path).unwrap().modified().unwrap();
++    let mut guest = Guest::new();
++    let output = guest.preopen("output");
++    std::fs::create_dir(guest.host("output/folder")).unwrap();
++    for name in ["folder", "mine.txt"] {
++        let path = guest.host(&format!("output/{name}"));
++        assert_eq!(
++            guest.path_filestat_set_mtime(output, name, 86_400 * 1_000_000_000),
++            Errno::Success
++        );
++        assert_eq!(
++            modified(path.clone()),
++            std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400),
++            "{name}"
++        );
++
++        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
++        assert_eq!(
++            guest.path_filestat_set_times(output, name, 0, Fstflags::SET_MTIM_NOW),
++            Errno::Success
++        );
++        assert!(modified(path) > before, "{name}");
++    }
++}

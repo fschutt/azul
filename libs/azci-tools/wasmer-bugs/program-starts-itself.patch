@@ -1,0 +1,133 @@
+fix(wasix): a program that starts itself gets no arguments of its package
+
+A package command may have arguments of its own, which stand before the ones of
+the user. Since /proc/self/exe leads to the command, clang found itself there
+and `clang -cc1 ...` got them once more in front: every link and every compile
+failed.
+
+A package may start a program under the name of another command (clang runs its
+driver as clang-16): /proc/self/exe leads to that command.
+
+Fork branch ci-wip/azci-engine-19 at 825403624c6d.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after pipe-numbers.patch.
+
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 8ef67f7..bb479ec 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -174,15 +174,17 @@ impl BinFactory {
+                         return exe.keep_if_ok(spawn_exec_module(module, env, &self.runtime));
+                     }
+                     Executable::BinaryPackage(pkg) => {
+-                        {
++                        let exe_path = {
+                             // Resolve the command first: a package without this
+                             // entrypoint is a failed spawn, not a rewrite.
+                             let cmd = package_command_by_name(&pkg, name.as_str())?;
+                             commit_script_args(&env, rewritten_args);
+-                            env.prepare_spawn(cmd);
+-                        }
++                            let itself = env.state.fs.exe_path().as_ref() == Some(&name);
++                            env.prepare_spawn(cmd, itself);
++                            self.name_for_itself(cmd, &name)
++                        };
+ 
+-                        let exe = ExePathGuard::set(&env, &name);
++                        let exe = ExePathGuard::set(&env, &exe_path);
+                         let spawned = spawn_exec(pkg, name.as_str(), env, &self.runtime).await;
+                         return exe.keep_if_ok(spawned);
+                     }
+@@ -206,6 +208,22 @@ impl BinFactory {
+         })
+     }
+ 
++    /// Where a program of the command at `path` finds itself (`/proc/self/exe`).
++    /// A package may start a program under the name of another command, its
++    /// `argv[0]`: `clang` runs a small driver as `clang-16`, and that is the
++    /// command with the compiler that the driver starts.
++    fn name_for_itself(&self, command: &BinaryPackageCommand, path: &str) -> String {
++        let exec_name = match command.metadata().wasi() {
++            Ok(Some(wasi)) => wasi.exec_name,
++            _ => None,
++        };
++        exec_name
++            .filter(|name| !name.contains('/'))
++            .and_then(|name| Path::new(path).with_file_name(name).to_str().map(String::from))
++            .filter(|other| matches!(self.local.read().unwrap().get(other), Some(Some(_))))
++            .unwrap_or_else(|| path.to_string())
++    }
++
+     pub fn try_built_in(
+         &self,
+         name: String,
+diff --git a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+index 901666b..a736154 100644
+--- a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
++++ b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+@@ -168,7 +168,7 @@ impl CmdWasmer {
+                                         binary.id
+                                     ),
+                                 })?;
+-                        env.prepare_spawn(cmd);
++                        env.prepare_spawn(cmd, false);
+                     }
+ 
+                     env.use_package_async(&binary).await.unwrap();
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index c7cb689..9b32459 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -1470,7 +1470,12 @@ impl WasiEnv {
+         }
+     }
+ 
+-    pub fn prepare_spawn(&self, cmd: &BinaryPackageCommand) {
++    /// Adds what the package says about `cmd` to the environment and to the
++    /// arguments of the program. A program that starts itself again
++    /// (`/proc/self/exe`: `clang -cc1`, `process.execPath` of node) is
++    /// `started_by_itself`: that path is the program and not the command, and its
++    /// arguments are complete.
++    pub fn prepare_spawn(&self, cmd: &BinaryPackageCommand, started_by_itself: bool) {
+         if let Ok(Some(Wasi {
+             main_args,
+             env: env_vars,
+@@ -1481,6 +1486,9 @@ impl WasiEnv {
+             if let Some(env_vars) = env_vars {
+                 add_command_env_defaults(&mut self.state.envs.lock().unwrap(), env_vars);
+             }
++            if started_by_itself {
++                return;
++            }
+ 
+             if let Some(main_args) = main_args {
+                 let mut args: std::sync::MutexGuard<'_, Vec<Vec<u8>>> =
+@@ -1578,16 +1586,19 @@ mod tests {
+                 );
+             }
+             // `prepare_spawn` mutates the env's args, so apply it only once.
+-            env.prepare_spawn(installed[0].get_entrypoint_command().unwrap());
+-            let args = env
+-                .state
+-                .args
+-                .lock()
+-                .unwrap()
+-                .iter()
+-                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+-                .collect::<Vec<_>>();
+-            assert_eq!(args, ["pi", "/opt/pi/cli.js", "--provider", "openai"]);
++            let args_after = |started_by_itself| {
++                let command = installed[0].get_entrypoint_command().unwrap();
++                env.prepare_spawn(command, started_by_itself);
++                let args = env.state.args.lock().unwrap();
++                args.iter()
++                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
++                    .collect::<Vec<_>>()
++            };
++            assert_eq!(args_after(true), ["pi", "--provider", "openai"]);
++            assert_eq!(
++                args_after(false),
++                ["pi", "/opt/pi/cli.js", "--provider", "openai"]
++            );
+         }
+     }
+ 

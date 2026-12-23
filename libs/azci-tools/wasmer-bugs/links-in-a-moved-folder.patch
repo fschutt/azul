@@ -1,0 +1,110 @@
+fix(wasix): links go along with a folder that is moved
+
+
+
+Fork branch ci-wip/azci-engine-19 at 75b17db493e7.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after devices-and-full-disks.patch.
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 8217517..d265a0b 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -983,6 +983,30 @@ impl WasiFs {
+         }
+     }
+ 
++    /// The links below a directory that has moved go along with it.
++    pub(crate) fn move_ephemeral_symlinks_below(&self, old_dir: &Path, new_dir: &Path) {
++        let key = |path: &Path| {
++            PosixPath::from_path(path)
++                .normalize_virtual_symlink_key()
++                .into_path_buf()
++        };
++        let (old_dir, new_dir) = (key(old_dir), key(new_dir));
++        let mut guard = self.ephemeral_symlinks.write().unwrap();
++        let below: Vec<PathBuf> = guard
++            .keys()
++            .filter(|link| link.starts_with(&old_dir))
++            .cloned()
++            .collect();
++        for link in below {
++            let Some(mut entry) = guard.remove(&link) else {
++                continue;
++            };
++            let link = crate::syscalls::adjust_path(&link, &old_dir, &new_dir);
++            entry.path_to_symlink = key(&self.rebase_symlink_location(&link));
++            guard.insert(link, entry);
++        }
++    }
++
+     pub(crate) fn move_ephemeral_symlink(
+         &self,
+         old_full_path: &Path,
+diff --git a/lib/wasix/src/syscalls/wasi/path_rename.rs b/lib/wasix/src/syscalls/wasi/path_rename.rs
+index 116a0d1..f0a143d 100644
+--- a/lib/wasix/src/syscalls/wasi/path_rename.rs
++++ b/lib/wasix/src/syscalls/wasi/path_rename.rs
+@@ -230,6 +230,9 @@ pub fn path_rename_internal(
+                     let source_dir_path = path.clone();
+                     drop(guard);
+                     rename_inode_tree(&source_entry, &source_dir_path, &target_guest_path);
++                    state
++                        .fs
++                        .move_ephemeral_symlinks_below(&source_dir_path, &target_guest_path);
+                 }
+             }
+             Kind::Symlink {
+@@ -318,6 +321,20 @@ fn rename_inode_tree(inode: &InodeGuard, source_dir_path: &Path, target_dir_path
+             *path = adjust_path(path, source_dir_path, target_dir_path);
+             children = entries.values().cloned().collect::<Vec<_>>();
+         }
++        Kind::Symlink {
++            path_to_symlink, ..
++        } => {
++            // A link keeps the place where it lies, without the root in front.
++            let place = adjust_path(
++                &Path::new("/").join(&*path_to_symlink),
++                source_dir_path,
++                target_dir_path,
++            );
++            *path_to_symlink = crate::fs::PosixPath::from_path(&place)
++                .strip_root_prefix()
++                .into_path_buf();
++            return;
++        }
+         _ => return,
+     }
+     drop(guard);
+@@ -327,7 +344,7 @@ fn rename_inode_tree(inode: &InodeGuard, source_dir_path: &Path, target_dir_path
+     }
+ }
+ 
+-fn adjust_path(path: &Path, source_dir_path: &Path, target_dir_path: &Path) -> PathBuf {
++pub(crate) fn adjust_path(path: &Path, source_dir_path: &Path, target_dir_path: &Path) -> PathBuf {
+     let path = crate::fs::PosixPath::from_path(path);
+     let source_dir_path = crate::fs::PosixPath::from_path(source_dir_path);
+     let Some(relative_path) = path.strip_prefix(&source_dir_path) else {
+diff --git a/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c b/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c
+index e78b819..70e3d0d 100644
+--- a/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c
++++ b/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c
+@@ -70,6 +70,19 @@ int main(void) {
+     if (unlink("g/f")) bad++, printf("unlink g/f: %s\n", strerror(errno));
+     close(fd);
+     if (rmdir("g")) bad++, printf("rmdir g: %s\n", strerror(errno));
++    // links go along with their folder
++    struct stat st;
++    mkdir("h", 0755);
++    mkdir("h/k", 0755);
++    put("h/t", "t");
++    if (symlink("t", "h/l") || symlink("../t", "h/k/m")) bad++, printf("symlink: %s\n", strerror(errno));
++    name_holds("h/k/m", "t");
++    rename("h", "i");
++    name_holds("i/l", "t");
++    name_holds("i/k/m", "t");
++    if (lstat("i/l", &st) || !S_ISLNK(st.st_mode)) bad++, printf("i/l is no link\n");
++    if (unlink("i/l") || unlink("i/k/m") || rmdir("i/k") || unlink("i/t") || rmdir("i"))
++      bad++, printf("clearing i: %s\n", strerror(errno));
+     // two threads and one name
+     int stop = 0;
+     pthread_t thread;

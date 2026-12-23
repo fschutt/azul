@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# wasix-libc/build.sh: the five sysroots of the azlin1 line. Each is the wasix-libc v2026-10-02.1 release sysroot with the libc files replaced by
-# ours: the tag plus patches/0001-0010, built for that variant with the clang of the wasixcc pin. libc++, libunwind and compiler-rt stay the
+# wasix-libc/build.sh: the five sysroots of a line (azlin1, azlin2, ...). Each is the wasix-libc v2026-10-02.1 release sysroot with the libc files replaced by
+# ours: the tag plus the patches that the row of the line names, built for that variant with the clang of the wasixcc pin. libc++, libunwind and compiler-rt stay the
 # release's, because the patches only add functions, headers and symbols. ingest.sh (build_sysroot) runs it after pin_wasixcc.sh and gives it:
 #   AZCI_SYSROOT_SOURCE   the tag archive, its sha256 checked
 #   AZCI_SYSROOT_PATCHES  the patch files, one per line, in order, their sha384 checked

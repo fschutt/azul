@@ -1,0 +1,837 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 42/59] flock, fcntl, lockf: file locks in the runtime
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/32. flock calls fd_flock (the
+open file description owns the lock), F_GETLK, F_SETLK and F_SETLKW call
+fd_lock_range (the process owns it), F_OFD_* give EINVAL, and lockf is
+built on the record locks.
+---
+ Makefile                                      |   1 +
+ Makefile-eh                                   |   1 +
+ expected/wasm32-wasi-eh/defined-symbols.txt   |   4 +
+ expected/wasm32-wasi-eh/predefined-macros.txt |  14 ++
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   2 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |   4 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |  14 ++
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   2 +
+ expected/wasm32-wasi/defined-symbols.txt      |   4 +
+ expected/wasm32-wasi/predefined-macros.txt    |  14 ++
+ expected/wasm32-wasi/undefined-symbols.txt    |   2 +
+ .../cloudlibc/src/libc/fcntl/fcntl.c          |  38 ++++
+ .../headers/public/__header_fcntl.h           |  12 ++
+ .../headers/public/wasi/api_wasix.h           |  67 ++++++
+ libc-bottom-half/sources/__wasixlibc_real.c   |  27 +++
+ libc-bottom-half/sources/flock.c              |  17 +-
+ libc-top-half/musl/include/fcntl.h            |   4 -
+ libc-top-half/musl/include/unistd.h           |   4 -
+ test/wasix/c_enosys_stubs/main.c              |  11 +-
+ test/wasix/c_file_locks/CMakeLists.txt        |   5 +
+ test/wasix/c_file_locks/main.c                | 195 ++++++++++++++++++
+ test/wasix/c_file_locks/test.sh               |  12 ++
+ 22 files changed, 430 insertions(+), 24 deletions(-)
+ create mode 100644 test/wasix/c_file_locks/CMakeLists.txt
+ create mode 100644 test/wasix/c_file_locks/main.c
+ create mode 100755 test/wasix/c_file_locks/test.sh
+
+diff --git a/Makefile b/Makefile
+index b4b5038..b4eac73 100644
+--- a/Makefile
++++ b/Makefile
+@@ -104,6 +104,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         misc/getopt_long.c \
+         misc/getsubopt.c \
+         misc/initgroups.c \
++        misc/lockf.c \
+         misc/getrlimit.c \
+         misc/setrlimit.c \
+         misc/getrusage.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index 11fd118..93b57c2 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -112,6 +112,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         misc/getopt_long.c \
+         misc/getsubopt.c \
+         misc/initgroups.c \
++        misc/lockf.c \
+         misc/getrlimit.c \
+         misc/setrlimit.c \
+         misc/getrusage.c \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index c011b81..aeb8d2f 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -408,6 +408,8 @@ __wasi_fd_filestat_get
+ __wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
++__wasi_fd_flock
++__wasi_fd_lock_range
+ __wasi_fd_pipe
+ __wasi_fd_pread
+ __wasi_fd_prestat_dir_name
+@@ -1223,6 +1225,8 @@ llroundl
+ localeconv
+ localtime
+ localtime_r
++lockf
++lockf64
+ log
+ log10
+ log10f
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index dadb089..2a34a26 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -1225,13 +1225,25 @@
+ #define F_DUPFD_CLOEXEC (6)
+ #define F_GETFD (1)
+ #define F_GETFL (3)
++#define F_GETLK (12)
++#define F_GETLK64 F_GETLK
+ #define F_LOCK 1
++#define F_OFD_GETLK (36)
++#define F_OFD_SETLK (37)
++#define F_OFD_SETLKW (38)
+ #define F_OK (0)
++#define F_RDLCK (0)
+ #define F_SETFD (2)
+ #define F_SETFL (4)
++#define F_SETLK (13)
++#define F_SETLK64 F_SETLK
++#define F_SETLKW (14)
++#define F_SETLKW64 F_SETLKW
+ #define F_TEST 3
+ #define F_TLOCK 2
+ #define F_ULOCK 0
++#define F_UNLCK (2)
++#define F_WRLCK (1)
+ #define GA 249
+ #define GETLONG NS_GET32
+ #define GETSHORT NS_GET16
+@@ -6751,6 +6763,7 @@
+ #define false 0
+ #define fdim(x,y) __tg_real_2(fdim, (x), (y))
+ #define fgetpos64 fgetpos
++#define flock64 flock
+ #define floor(x) __tg_real(floor, (x))
+ #define fma(x,y,z) __tg_real_fma((x), (y), (z))
+ #define fmax(x,y) __tg_real_2(fmax, (x), (y))
+@@ -6869,6 +6882,7 @@
+ #define lgamma(x) __tg_real(lgamma, (x))
+ #define llrint(x) __tg_real_nocast(llrint, (x))
+ #define llround(x) __tg_real_nocast(llround, (x))
++#define lockf64 lockf
+ #define loff_t off_t
+ #define log(x) __tg_real_complex(log, (x))
+ #define log10(x) __tg_real(log10, (x))
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index 55a3276..76bfdbb 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -80,6 +80,8 @@ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
++__imported_wasix_32v1_fd_flock
++__imported_wasix_32v1_fd_lock_range
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 93cb62c..2c06636 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -411,6 +411,8 @@ __wasi_fd_filestat_get
+ __wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
++__wasi_fd_flock
++__wasi_fd_lock_range
+ __wasi_fd_pipe
+ __wasi_fd_pread
+ __wasi_fd_prestat_dir_name
+@@ -1231,6 +1233,8 @@ llroundl
+ localeconv
+ localtime
+ localtime_r
++lockf
++lockf64
+ log
+ log10
+ log10f
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 5335016..5289dab 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -1225,13 +1225,25 @@
+ #define F_DUPFD_CLOEXEC (6)
+ #define F_GETFD (1)
+ #define F_GETFL (3)
++#define F_GETLK (12)
++#define F_GETLK64 F_GETLK
+ #define F_LOCK 1
++#define F_OFD_GETLK (36)
++#define F_OFD_SETLK (37)
++#define F_OFD_SETLKW (38)
+ #define F_OK (0)
++#define F_RDLCK (0)
+ #define F_SETFD (2)
+ #define F_SETFL (4)
++#define F_SETLK (13)
++#define F_SETLK64 F_SETLK
++#define F_SETLKW (14)
++#define F_SETLKW64 F_SETLKW
+ #define F_TEST 3
+ #define F_TLOCK 2
+ #define F_ULOCK 0
++#define F_UNLCK (2)
++#define F_WRLCK (1)
+ #define GA 249
+ #define GETLONG NS_GET32
+ #define GETSHORT NS_GET16
+@@ -6761,6 +6773,7 @@
+ #define false 0
+ #define fdim(x,y) __tg_real_2(fdim, (x), (y))
+ #define fgetpos64 fgetpos
++#define flock64 flock
+ #define floor(x) __tg_real(floor, (x))
+ #define fma(x,y,z) __tg_real_fma((x), (y), (z))
+ #define fmax(x,y) __tg_real_2(fmax, (x), (y))
+@@ -6879,6 +6892,7 @@
+ #define lgamma(x) __tg_real(lgamma, (x))
+ #define llrint(x) __tg_real_nocast(llrint, (x))
+ #define llround(x) __tg_real_nocast(llround, (x))
++#define lockf64 lockf
+ #define loff_t off_t
+ #define log(x) __tg_real_complex(log, (x))
+ #define log10(x) __tg_real(log10, (x))
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index dba61b5..59211e8 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -81,6 +81,8 @@ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
++__imported_wasix_32v1_fd_flock
++__imported_wasix_32v1_fd_lock_range
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index ea252bc..30ff1de 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -409,6 +409,8 @@ __wasi_fd_filestat_get
+ __wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
++__wasi_fd_flock
++__wasi_fd_lock_range
+ __wasi_fd_pipe
+ __wasi_fd_pread
+ __wasi_fd_prestat_dir_name
+@@ -1228,6 +1230,8 @@ llroundl
+ localeconv
+ localtime
+ localtime_r
++lockf
++lockf64
+ log
+ log10
+ log10f
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index b4e22f7..68ad026 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -1225,13 +1225,25 @@
+ #define F_DUPFD_CLOEXEC (6)
+ #define F_GETFD (1)
+ #define F_GETFL (3)
++#define F_GETLK (12)
++#define F_GETLK64 F_GETLK
+ #define F_LOCK 1
++#define F_OFD_GETLK (36)
++#define F_OFD_SETLK (37)
++#define F_OFD_SETLKW (38)
+ #define F_OK (0)
++#define F_RDLCK (0)
+ #define F_SETFD (2)
+ #define F_SETFL (4)
++#define F_SETLK (13)
++#define F_SETLK64 F_SETLK
++#define F_SETLKW (14)
++#define F_SETLKW64 F_SETLKW
+ #define F_TEST 3
+ #define F_TLOCK 2
+ #define F_ULOCK 0
++#define F_UNLCK (2)
++#define F_WRLCK (1)
+ #define GA 249
+ #define GETLONG NS_GET32
+ #define GETSHORT NS_GET16
+@@ -6757,6 +6769,7 @@
+ #define false 0
+ #define fdim(x,y) __tg_real_2(fdim, (x), (y))
+ #define fgetpos64 fgetpos
++#define flock64 flock
+ #define floor(x) __tg_real(floor, (x))
+ #define fma(x,y,z) __tg_real_fma((x), (y), (z))
+ #define fmax(x,y) __tg_real_2(fmax, (x), (y))
+@@ -6875,6 +6888,7 @@
+ #define lgamma(x) __tg_real(lgamma, (x))
+ #define llrint(x) __tg_real_nocast(llrint, (x))
+ #define llround(x) __tg_real_nocast(llround, (x))
++#define lockf64 lockf
+ #define loff_t off_t
+ #define log(x) __tg_real_complex(log, (x))
+ #define log10(x) __tg_real(log10, (x))
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index 55a3276..76bfdbb 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -80,6 +80,8 @@ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
+ __imported_wasix_32v1_fd_filestat_get2
++__imported_wasix_32v1_fd_flock
++__imported_wasix_32v1_fd_lock_range
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_fd_statfs
+ __imported_wasix_32v1_futex_wait
+diff --git a/libc-bottom-half/cloudlibc/src/libc/fcntl/fcntl.c b/libc-bottom-half/cloudlibc/src/libc/fcntl/fcntl.c
+index d1d232c..31edba2 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/fcntl/fcntl.c
++++ b/libc-bottom-half/cloudlibc/src/libc/fcntl/fcntl.c
+@@ -89,6 +89,44 @@ int fcntl(int fildes, int cmd, ...) {
+       }
+       return fd;
+     }
++    case F_GETLK:
++    case F_SETLK:
++    case F_SETLKW: {
++      // Record locks, held by the runtime (engine-only fd_lock_range).
++      va_list ap;
++      va_start(ap, cmd);
++      struct flock *fl = va_arg(ap, struct flock *);
++      va_end(ap);
++
++      __wasi_file_lock_t lock = {
++          .type = (uint16_t)fl->l_type,
++          .whence = (uint16_t)fl->l_whence,
++          .start = fl->l_start,
++          .len = fl->l_len,
++      };
++      uint32_t lock_cmd = cmd == F_GETLK    ? __WASI_LOCK_RANGE_GETLK
++                          : cmd == F_SETLK ? __WASI_LOCK_RANGE_SETLK
++                                           : __WASI_LOCK_RANGE_SETLKW;
++      __wasi_errno_t error = __wasi_fd_lock_range(fildes, lock_cmd, &lock);
++      if (error != 0) {
++        errno = error;
++        return -1;
++      }
++      if (cmd == F_GETLK) {
++        fl->l_type = lock.type;
++        if (lock.type != F_UNLCK) {
++          fl->l_whence = lock.whence;
++          fl->l_start = lock.start;
++          fl->l_len = lock.len;
++          fl->l_pid = lock.pid;
++        }
++      }
++      return 0;
++    }
++    // Locks owned by the open file description: not yet.
++    case F_OFD_GETLK:
++    case F_OFD_SETLK:
++    case F_OFD_SETLKW:
+     default:
+       errno = EINVAL;
+       return -1;
+diff --git a/libc-bottom-half/headers/public/__header_fcntl.h b/libc-bottom-half/headers/public/__header_fcntl.h
+index 40ba106..72303c3 100644
+--- a/libc-bottom-half/headers/public/__header_fcntl.h
++++ b/libc-bottom-half/headers/public/__header_fcntl.h
+@@ -48,6 +48,18 @@
+ #define F_DUPFD (5)
+ #define F_DUPFD_CLOEXEC (6)
+ 
++/* Record locks (engine-only fd_lock_range). The lock types are Linux's. */
++#define F_GETLK (12)
++#define F_SETLK (13)
++#define F_SETLKW (14)
++#define F_OFD_GETLK (36)
++#define F_OFD_SETLK (37)
++#define F_OFD_SETLKW (38)
++
++#define F_RDLCK (0)
++#define F_WRLCK (1)
++#define F_UNLCK (2)
++
+ #define FD_CLOEXEC (1)
+ 
+ #define AT_EACCESS          (0x0)
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index e712e32..ebe22da 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4343,6 +4343,73 @@ __wasi_errno_t __wasi_path_create_directory2(
+     const char *path,
+     uint32_t mode
+ ) __attribute__((__warn_unused_result__));
++/**
++ * A byte-range lock of `fd_lock_range`; the types are Linux's F_RDLCK,
++ * F_WRLCK and F_UNLCK, the whence values are `whence`. Engine-only.
++ */
++typedef struct __wasi_file_lock_t {
++    uint16_t type;
++
++    uint16_t whence;
++
++    /**
++     * Must be 0.
++     */
++    uint32_t reserved0;
++
++    int64_t start;
++
++    /**
++     * 0: to the end of the file and beyond; < 0: the bytes before start.
++     */
++    int64_t len;
++
++    /**
++     * Output of GETLK: the process that holds the lock.
++     */
++    __wasi_pid_t pid;
++
++    /**
++     * Must be 0.
++     */
++    uint32_t reserved1;
++
++} __wasi_file_lock_t;
++
++_Static_assert(sizeof(__wasi_file_lock_t) == 32, "witx calculated size");
++_Static_assert(_Alignof(__wasi_file_lock_t) == 8, "witx calculated align");
++_Static_assert(offsetof(__wasi_file_lock_t, type) == 0, "witx calculated offset");
++_Static_assert(offsetof(__wasi_file_lock_t, whence) == 2, "witx calculated offset");
++_Static_assert(offsetof(__wasi_file_lock_t, start) == 8, "witx calculated offset");
++_Static_assert(offsetof(__wasi_file_lock_t, len) == 16, "witx calculated offset");
++_Static_assert(offsetof(__wasi_file_lock_t, pid) == 24, "witx calculated offset");
++
++/**
++ * Commands of `fd_lock_range`.
++ */
++#define __WASI_LOCK_RANGE_GETLK (UINT32_C(0))
++#define __WASI_LOCK_RANGE_SETLK (UINT32_C(1))
++#define __WASI_LOCK_RANGE_SETLKW (UINT32_C(2))
++
++/**
++ * flock(2): `op` is LOCK_SH, LOCK_EX or LOCK_UN, with LOCK_NB (Linux's
++ * values). The open file description owns the lock; every process of the
++ * runtime instance sees it. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_fd_flock(
++    __wasi_fd_t fd,
++    uint32_t op
++) __attribute__((__warn_unused_result__));
++/**
++ * fcntl(2) record locks (GETLK, SETLK, SETLKW). The process owns the
++ * lock. GETLK writes the first conflicting lock back, or sets type to
++ * F_UNLCK. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_fd_lock_range(
++    __wasi_fd_t fd,
++    uint32_t cmd,
++    __wasi_file_lock_t *lock
++) __attribute__((__warn_unused_result__));
+ /**
+  * Get the FD flags of a file descriptor (fdflagsext).
+  * Note: This returns similar flags to `fsync(fd, F_GETFD)` in POSIX.
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 2b2493d..6caf610 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -499,6 +499,33 @@ __wasi_errno_t __wasi_path_create_directory2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_fd_flock(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_flock")
++));
++
++__wasi_errno_t __wasi_fd_flock(
++    __wasi_fd_t fd,
++    uint32_t op
++){
++    int32_t ret = __imported_wasix_32v1_fd_flock((int32_t) fd, (int32_t) op);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_fd_lock_range(int32_t arg0, int32_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_lock_range")
++));
++
++__wasi_errno_t __wasi_fd_lock_range(
++    __wasi_fd_t fd,
++    uint32_t cmd,
++    __wasi_file_lock_t *lock
++){
++    int32_t ret = __imported_wasix_32v1_fd_lock_range((int32_t) fd, (int32_t) cmd, (intptr_t) lock);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_fdflags_get(int32_t arg0, int32_t arg1) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_fdflags_get")
+diff --git a/libc-bottom-half/sources/flock.c b/libc-bottom-half/sources/flock.c
+index 56a78e6..8fd559e 100644
+--- a/libc-bottom-half/sources/flock.c
++++ b/libc-bottom-half/sources/flock.c
+@@ -1,9 +1,9 @@
+-// WASIX has no file locks yet: the runtime would have to hold them, so that
+-// other processes see them. flock checks its arguments and then fails with
+-// ENOSYS rather than pretending that a lock is held.
++// flock through the runtime (engine-only fd_flock): the open file
++// description holds the lock, and every process of the runtime instance
++// sees it.
+ #include <errno.h>
+ #include <sys/file.h>
+-#include <sys/stat.h>
++#include <wasi/api.h>
+ 
+ int flock(int fd, int op) {
+     int kind = op & ~LOCK_NB;
+@@ -11,9 +11,10 @@ int flock(int fd, int op) {
+         errno = EINVAL;
+         return -1;
+     }
+-    struct stat st;
+-    if (fstat(fd, &st) != 0)
++    __wasi_errno_t error = __wasi_fd_flock(fd, op);
++    if (error != 0) {
++        errno = error;
+         return -1;
+-    errno = ENOSYS;
+-    return -1;
++    }
++    return 0;
+ }
+diff --git a/libc-top-half/musl/include/fcntl.h b/libc-top-half/musl/include/fcntl.h
+index 15bef28..eb984d7 100644
+--- a/libc-top-half/musl/include/fcntl.h
++++ b/libc-top-half/musl/include/fcntl.h
+@@ -222,18 +222,14 @@ ssize_t tee(int, int, size_t, unsigned);
+ #endif
+ 
+ #if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no POSIX file locking */
+ #define F_GETLK64 F_GETLK
+ #define F_SETLK64 F_SETLK
+ #define F_SETLKW64 F_SETLKW
+ #define flock64 flock
+-#endif
+ #define open64 open
+ #define openat64 openat
+ #define creat64 creat
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no POSIX file locking */
+ #define lockf64 lockf
+-#endif
+ #define posix_fadvise64 posix_fadvise
+ #define posix_fallocate64 posix_fallocate
+ #define off64_t off_t
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 24cd4c3..56d7faa 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -193,9 +193,7 @@ size_t confstr(int, char *, size_t);
+ #define F_TEST  3
+ int setreuid(uid_t, uid_t);
+ int setregid(gid_t, gid_t);
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no POSIX file locking */
+ int lockf(int, int, off_t);
+-#endif
+ long gethostid(void);
+ int nice(int);
+ #ifdef __wasilibc_unmodified_upstream /* WASI has no sync */
+@@ -290,9 +288,7 @@ pid_t gettid(void);
+ #define truncate64 truncate
+ #endif
+ #define ftruncate64 ftruncate
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no POSIX file locking */
+ #define lockf64 lockf
+-#endif
+ #define off64_t off_t
+ #endif
+ 
+diff --git a/test/wasix/c_enosys_stubs/main.c b/test/wasix/c_enosys_stubs/main.c
+index 1c53390..a3cf31f 100644
+--- a/test/wasix/c_enosys_stubs/main.c
++++ b/test/wasix/c_enosys_stubs/main.c
+@@ -1,12 +1,11 @@
+-// flock, fchdir and sched_getcpu link, report bad arguments as such, and
+-// otherwise fail with ENOSYS. statfs and fstatfs report a bad path or
+-// descriptor as such (their values are tested in c_statfs_statvfs).
++// fchdir and sched_getcpu link, report bad arguments as such, and otherwise
++// fail with ENOSYS. statfs and fstatfs report a bad path or descriptor as
++// such (their values are tested in c_statfs_statvfs; flock: c_file_locks).
+ #define _GNU_SOURCE
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <sched.h>
+ #include <stdio.h>
+-#include <sys/file.h>
+ #include <sys/statfs.h>
+ #include <sys/vfs.h>
+ #include <unistd.h>
+@@ -29,10 +28,6 @@ int main(void)
+         printf("open failed: errno %d\n", errno);
+         return 1;
+     }
+-    EXPECT(flock(fd, LOCK_EX), ENOSYS);
+-    EXPECT(flock(fd, LOCK_SH | LOCK_NB), ENOSYS);
+-    EXPECT(flock(fd, 99), EINVAL);
+-    EXPECT(flock(-1, LOCK_EX), EBADF);
+     EXPECT(fchdir(dir), ENOSYS);
+     EXPECT(fchdir(fd), ENOTDIR);
+     EXPECT(fchdir(-1), EBADF);
+diff --git a/test/wasix/c_file_locks/CMakeLists.txt b/test/wasix/c_file_locks/CMakeLists.txt
+new file mode 100644
+index 0000000..0c3099d
+--- /dev/null
++++ b/test/wasix/c_file_locks/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_file_locks)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_file_locks/main.c b/test/wasix/c_file_locks/main.c
+new file mode 100644
+index 0000000..7063170
+--- /dev/null
++++ b/test/wasix/c_file_locks/main.c
+@@ -0,0 +1,195 @@
++// Engine-only (fd_flock, fd_lock_range): flock locks belong to the open
++// file description, fcntl record locks to the process, lockf maps to the
++// record locks. Two opens of one file conflict under flock even in one
++// process; record locks conflict only across processes.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <sys/file.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define PATH "/work/lockfile"
++
++#define CHECK(cond)                                                             \
++    do {                                                                        \
++        if (!(cond)) {                                                          \
++            printf("line %d: %s failed: errno %d\n", __LINE__, #cond, errno);   \
++            return 1;                                                           \
++        }                                                                       \
++    } while (0)
++
++#define EXPECT(call, err)                                                       \
++    do {                                                                        \
++        errno = 0;                                                              \
++        if ((call) != -1 || errno != (err)) {                                   \
++            printf("line %d: %s: errno %d, want %d\n", __LINE__, #call, errno, err); \
++            return 1;                                                           \
++        }                                                                       \
++    } while (0)
++
++static int lk(int fd, int cmd, short type, off_t start, off_t len)
++{
++    struct flock fl = {.l_type = type, .l_whence = SEEK_SET, .l_start = start, .l_len = len};
++    return fcntl(fd, cmd, &fl);
++}
++
++static int flock_cases(void)
++{
++    int a = open(PATH, O_RDWR | O_CREAT, 0644);
++    int b = open(PATH, O_RDWR);
++    int r = open(PATH, O_RDONLY);
++    int p[2];
++    CHECK(a >= 0 && b >= 0 && r >= 0 && pipe(p) == 0);
++
++    CHECK(flock(a, LOCK_EX) == 0);
++    EXPECT(flock(b, LOCK_EX | LOCK_NB), EWOULDBLOCK);
++    EXPECT(flock(b, LOCK_SH | LOCK_NB), EWOULDBLOCK);
++    // A dup shares the open file description, and so the lock.
++    int d = dup(a);
++    CHECK(d >= 0 && flock(d, LOCK_EX | LOCK_NB) == 0);
++    CHECK(close(d) == 0);
++    EXPECT(flock(b, LOCK_EX | LOCK_NB), EWOULDBLOCK);
++    CHECK(flock(a, LOCK_UN) == 0);
++
++    // Shared locks, also on a read-only fd.
++    CHECK(flock(b, LOCK_SH | LOCK_NB) == 0);
++    CHECK(flock(r, LOCK_SH | LOCK_NB) == 0);
++    EXPECT(flock(a, LOCK_EX | LOCK_NB), EWOULDBLOCK);
++    // The last close of a description drops its lock.
++    CHECK(close(b) == 0 && close(r) == 0);
++    CHECK(flock(a, LOCK_EX | LOCK_NB) == 0);
++    CHECK(flock(a, LOCK_UN) == 0);
++
++    EXPECT(flock(a, 99), EINVAL);
++    EXPECT(flock(a, LOCK_SH | LOCK_EX), EINVAL);
++    EXPECT(flock(-1, LOCK_EX), EBADF);
++    // A pipe has no file to lock.
++    EXPECT(flock(p[0], LOCK_EX), EINVAL);
++    CHECK(close(a) == 0 && close(p[0]) == 0 && close(p[1]) == 0);
++    return 0;
++}
++
++static int record_cases(void)
++{
++    int a = open(PATH, O_RDWR);
++    int b = open(PATH, O_RDWR);
++    int r = open(PATH, O_RDONLY);
++    int p[2];
++    CHECK(a >= 0 && b >= 0 && r >= 0 && pipe(p) == 0);
++
++    // The own locks never conflict, through any fd.
++    CHECK(lk(a, F_SETLK, F_WRLCK, 0, 10) == 0);
++    CHECK(lk(b, F_SETLK, F_WRLCK, 5, 10) == 0);
++    struct flock fl = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 100};
++    CHECK(fcntl(b, F_GETLK, &fl) == 0 && fl.l_type == F_UNLCK);
++    CHECK(lseek(a, 0, SEEK_SET) == 0 && lockf(a, F_TEST, 10) == 0);
++    CHECK(lockf(a, F_TLOCK, 10) == 0 && lockf(a, F_ULOCK, 10) == 0);
++
++    EXPECT(lk(r, F_SETLK, F_WRLCK, 0, 1), EBADF);
++    EXPECT(lk(a, F_SETLK, 7, 0, 1), EINVAL);
++    EXPECT(lk(a, F_SETLK, F_WRLCK, -5, 1), EINVAL);
++    EXPECT(lk(a, F_OFD_SETLK, F_WRLCK, 0, 1), EINVAL);
++    EXPECT(lk(a, F_OFD_GETLK, F_WRLCK, 0, 1), EINVAL);
++    EXPECT(lk(p[1], F_SETLK, F_WRLCK, 0, 1), EINVAL);
++    EXPECT(lk(-1, F_SETLK, F_WRLCK, 0, 1), EBADF);
++    EXPECT(lockf(a, 99, 1), EINVAL);
++    CHECK(lk(a, F_SETLK, F_UNLCK, 0, 0) == 0);
++    CHECK(close(a) == 0 && close(b) == 0 && close(r) == 0);
++    CHECK(close(p[0]) == 0 && close(p[1]) == 0);
++    return 0;
++}
++
++#ifndef __wasm_exception_handling__
++// With exception handling, unistd.h declares no fork.
++
++// The child's side: it sees the parent's locks, then waits in F_SETLKW.
++static int child(int b, int ready)
++{
++    int c = open(PATH, O_RDWR);
++    CHECK(c >= 0);
++    struct flock fl = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 5, .l_len = 1};
++    CHECK(fcntl(c, F_GETLK, &fl) == 0);
++    CHECK(fl.l_type == F_WRLCK && fl.l_whence == SEEK_SET && fl.l_start == 0 && fl.l_len == 10);
++    CHECK(fl.l_pid == getppid());
++    EXPECT(lk(c, F_SETLK, F_RDLCK, 5, 1), EAGAIN);
++    CHECK(lk(c, F_SETLK, F_RDLCK, 20, 5) == 0);
++    EXPECT(lk(c, F_SETLK, F_WRLCK, 25, 1), EAGAIN);
++    CHECK(lk(c, F_SETLK, F_WRLCK, 40, 10) == 0);
++    // The parent closed another fd of the file: its lock on 60 is gone.
++    CHECK(lk(c, F_SETLK, F_WRLCK, 60, 10) == 0);
++
++    CHECK(lseek(c, 0, SEEK_SET) == 0);
++    EXPECT(lockf(c, F_TEST, 10), EACCES);
++    EXPECT(lockf(c, F_TLOCK, 10), EAGAIN);
++    CHECK(lseek(c, 40, SEEK_SET) == 0 && lockf(c, F_TEST, 10) == 0);
++
++    // The inherited fd shares the parent's flock; a new open does not.
++    CHECK(flock(b, LOCK_EX | LOCK_NB) == 0);
++    EXPECT(flock(c, LOCK_EX | LOCK_NB), EWOULDBLOCK);
++
++    CHECK(write(ready, "r", 1) == 1);
++    CHECK(lk(c, F_SETLKW, F_WRLCK, 0, 10) == 0);
++    CHECK(write(ready, "g", 1) == 1);
++    return 0;
++}
++
++static int two_process_cases(void)
++{
++    int a = open(PATH, O_RDWR);
++    int b = open(PATH, O_RDWR);
++    int p[2];
++    CHECK(a >= 0 && b >= 0 && pipe(p) == 0);
++    CHECK(lk(a, F_SETLK, F_WRLCK, 0, 10) == 0);
++    CHECK(lk(a, F_SETLK, F_RDLCK, 20, 10) == 0);
++    CHECK(flock(b, LOCK_EX) == 0);
++    // Closing any fd of the file drops all of the process's record locks,
++    // so the lock on 60 goes again; take the others once more after it.
++    CHECK(lk(a, F_SETLK, F_WRLCK, 60, 10) == 0);
++    int t = open(PATH, O_RDONLY);
++    CHECK(t >= 0 && close(t) == 0);
++    CHECK(lk(a, F_SETLK, F_WRLCK, 0, 10) == 0);
++    CHECK(lk(a, F_SETLK, F_RDLCK, 20, 10) == 0);
++
++    pid_t pid = fork();
++    CHECK(pid >= 0);
++    if (pid == 0) {
++        close(p[0]);
++        _exit(child(b, p[1]));
++    }
++    CHECK(close(p[1]) == 0);
++    char ch = 0;
++    CHECK(read(p[0], &ch, 1) == 1 && ch == 'r');
++    // The child waits for the range 0..10 while the parent holds it.
++    struct pollfd pfd = {.fd = p[0], .events = POLLIN};
++    CHECK(poll(&pfd, 1, 300) == 0);
++    CHECK(lk(a, F_SETLK, F_UNLCK, 0, 10) == 0);
++    CHECK(read(p[0], &ch, 1) == 1 && ch == 'g');
++    int status = 0;
++    CHECK(waitpid(pid, &status, 0) == pid);
++    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++        printf("child: status %d\n", status);
++        return 1;
++    }
++    // The child's locks died with it.
++    struct flock fl = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0};
++    CHECK(fcntl(a, F_GETLK, &fl) == 0 && fl.l_type == F_UNLCK);
++    CHECK(flock(b, LOCK_UN) == 0);
++    CHECK(close(a) == 0 && close(b) == 0 && close(p[0]) == 0);
++    return 0;
++}
++#endif
++
++int main(void)
++{
++    if (flock_cases() || record_cases())
++        return 1;
++#ifndef __wasm_exception_handling__
++    if (two_process_cases())
++        return 1;
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_file_locks/test.sh b/test/wasix/c_file_locks/test.sh
+new file mode 100755
+index 0000000..672989b
+--- /dev/null
++++ b/test/wasix/c_file_locks/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_file_locks test passed"
+-- 
+2.39.5 (Apple Git-154)
+

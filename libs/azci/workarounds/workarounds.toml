@@ -93,32 +93,6 @@ not_matches = ["fmt:0"]
 applied = "no change: works with the store rustc for wasm32 targets; other targets wait for our own rustc build"
 
 [[workaround]]
-id = "lto-refusal"
-title = "the rustc of the store refuses LTO: the profile gets lto = false in the environment of the cargo call"
-keeps = "approximate"
-until_text = "a rustc whose LLVM matches its std is there (our own rebuild)"
-note = "The store's rustc (LLVM 21) cannot read the bitcode of its std (LLVM 22), so lto = thin or fat fails with exit 101. lto = false and off build and run. The step gets CARGO_PROFILE_<PROFILE>_LTO=false. The binary differs a little: for thin LTO about 0.13 percent of .text (comment in azul's Cargo.toml)."
-
-[workaround.when]
-programs = ["cargo"]
-args_any = ["build", "rustc", "test", "bench", "install"]
-tool = "rustc"
-tool_origin = "store"
-lto = "profile"
-
-[workaround.does]
-kind = "set_env"
-[workaround.does.env]
-"CARGO_PROFILE_{PROFILE}_LTO" = "false"
-
-[workaround.proof]
-fixture = "lto-refusal.yml"
-matches = ["prod:0"]
-not_matches = ["prod:1", "prod:2", "flag:0"]
-profile_lto = { prod-release = "thin" }
-applied = "set CARGO_PROFILE_PROD_RELEASE_LTO=false"
-
-[[workaround]]
 id = "codegen-units-native-lane"
 title = "azul-layout and azul-dll built in one codegen unit: 16 units, 24 to 50 percent less time"
 keeps = "approximate"

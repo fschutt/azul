@@ -209,3 +209,18 @@ fn a_script_that_is_open_for_writing_is_run_when_the_writer_is_done() {
     release.join().unwrap();
     assert!(matches!(ended, Ok(Ended::Code(7))), "{ended:?}");
 }
+
+/// A process that is killed takes its guest along. The thread that starts the program stands for the process here: Linux counts the thread.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_ends_with_the_one_that_started_it() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = std::thread::spawn(|| {
+        let mut command = std::process::Command::new("sh");
+        ends_with_us(command.args(["-c", "while :; do :; done"]));
+        command.spawn().unwrap()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+}

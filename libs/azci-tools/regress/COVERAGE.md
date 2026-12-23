@@ -5,7 +5,17 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 "Cannot be tested" always says why. A line that says "owner app" belongs to the case list of the app agent.
 `regress/gen_tool_cases.py --check` tells when a tool smoke case no longer matches `tools.json`.
 
-## 1. The 25 entries of patches.json
+## 0. What earlier runs prove
+
+Nothing, for the jobs that ran in a guest (the WASM lane): not with an engine before the one that tools.json names since 22 December 2026, and not
+with an azci before the commits "a step runs in the shell that GitHub gives it" and "/tmp and the home folder last from step to step". On that day the
+scripts of 476 steps were compared with Linux, and 21 kinds of failures passed for green: lines of a log were lost when two programs wrote to it, two
+files had one number (`diff` and `cmp` called them equal, `tar` stored one for the other), `mkdir` had two winners, a pipe closed early, the flags of
+`shell:` were dropped, `/tmp` was empty in the next step, `nice CMD` and `diff -y` gave 0, `grep -P` was not there, time limits did not fire. The cases
+are in `conformance/cases.json`, each with what Linux gives; `conformance/run.py` runs them with an engine, and a store entry of an engine or a tool
+needs that record. A job that ran natively is not concerned, but for `shell:`: its flags were dropped there as well.
+
+## 1. The 21 entries of patches.json
 
 | Entry | Case | Note |
 |---|---|---|
@@ -14,7 +24,6 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 | unstable-map-or-default | unstable-map-or-default | notes whether the build works without the workaround: that is the day it can go |
 | open-crate-on-wasi | open-crate-on-wasi | edits the crate of the registry in place, as the workaround does; open 5.4.5 needs a second edit in spawn_detached (patches.json) |
 | rust-fontconfig-rlib-only | rust-fontconfig-rlib-only | edits the Cargo.toml of the crate in place |
-| wasm-rustc-sysroot | rustc-mini-workspace | RUSTC_SYSROOT and RUST_MIN_STACK are in its environment; tool-rustc runs the module alone |
 | wasm-rustc-on-wasmtime | none | Cannot be tested: wasmtime is not a tool of the store, and the build it ran is Higan's, which stays out of the store and the repositories by rule. Wasmtime 47 and later also lack `-Sthreads` |
 | cogwasm-browser-imports | none | Cannot be tested: the CogWasm compiler is a third-party web release outside the store, and the wasm-merge and wild.wasm steps have no tool |
 | node-napi | node-hello | the engine flag; also every other node case |
@@ -28,9 +37,6 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 | wasmer-readdir-cache | readdir-large | 20000 files, limit 8 s |
 | wasmer-exec-cache | exec-cache | a 60 MB child spawned 40 times: median under 30 ms (stock 67 to 73 ms, patched 0.5 ms; runs 49002300953, 49003285939); a file changed under the same path in four ways runs the bytes on disk |
 | wasmer-host-fs-direct-io | none | No case in this suite: the effect is a time, not a behavior. The guard is the micro-benchmark wasmer-perf/progs/sys.c, cases read4k and write4k: a read of 4 KiB takes about 41 us on stock Wasmer 7.6.0 and 2.7 us with the patch (measured, run 49316001862) |
-| cargo-wasm-environment | rustc-mini-workspace | the environment of every call of the wasm cargo |
-| cargo-wasm-full-source-paths | rustc-mini-workspace | the build fails with a relative source path without it |
-| cargo-wasm-build-scripts-for-wasip1 | rustc-mini-workspace | the workspace has a build script and a proc macro |
 | cross-compile-macos | none | Cannot be tested: the link step runs on a Mac, and the compiler (oligamiq rust_wasm) is a third-party release outside the store. The case would need a macOS runner and that compiler |
 | path-from-store | path-from-store | make, timeout and which, with `--use wasmer/coreutils` and PATH |
 | cxx-link-line | cxx-link-line | links and runs, and notes what the link does without the words and with -lunwind |
@@ -53,7 +59,6 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 | rustc-wrapper-cache | app | fixture rustc-wrapper-cache.yml | azci itself is the wrapper; nothing of the tools |
 | rustc-readonly-check | app | fixture rustc-readonly-check.yml | `available = false`. The store rustc has the fix; rustc-mini-workspace writes and links its outputs, which fails without it |
 | proc-macro-process | app and tools | fixture proc-macro-process.yml (app), rustc-mini-workspace and proc-macros-registry (tools) | |
-| lto-refusal | app and tools | fixture lto-refusal.yml (app), rustc-lto-false and rustc-lto-thin (tools) | rustc-lto-thin passes the day a rustc accepts lto = thin: NEWS |
 | codegen-units-native-lane | app | none | Cannot be tested here: it is a measurement on a full build of azul-layout and azul-dll (4 cores, 25 minutes, 4 to 5 GB), not a behaviour that passes or fails. `status = "to confirm"` in the file |
 | path-from-store | app and tools | fixture path-from-store.yml (app), path-from-store (tools) | |
 | cxx-link-line | app and tools | fixture cxx-link-line.yml (app), cxx-link-line (tools) | |
@@ -82,7 +87,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | 17 loading a module again in one process adds 730 MB | Cannot be tested: it shows only in an embedder that keeps loading modules; the command line loads once |
 | 17 Cranelift on AArch64 crashes on rustc.wasm | cranelift-arm-rustc, arm64-far-call |
 | 17.1 Singlepass on AArch64 panics (Relocation to big) | singlepass-arm-rustc (known gap; no patch exists) |
-| 18.1 LTO is refused by the store rustc (LLVM 21 against 22) | rustc-lto-thin (known gap), rustc-lto-false (the workaround) |
+| 18.1 LTO was refused by rustc 1.98.1 (LLVM 21 against 22) | rustc-lto-thin, rustc-lto-false: 1.100.1 has one LLVM for itself and its std |
 | 18.2 to 18.5 wasm rustc is 3 times slower, 13 times more memory | the baseline of rustc-mini-workspace holds build_seconds and peak_rss_mb. The comparison with a native rustc stays an experiment (`rustc-speed.sh`, `rustc-phases.sh`): it needs both side by side and is a ratio, not a pass or fail |
 | 19 the plan model | owner app: no tool bug in it |
 | 20 `wasixcc` refuses -fPIC with -fno-exceptions | wasixcc-pic-needs-exceptions (known gap) |
@@ -116,12 +121,12 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | gpg-sign | tool-gpg-sign | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/gpg-sign for wasm32-wasip1 (the signing verbs of gpg with sequoia-openpgp, LGPL-2.0-or-later) |
 | createrepo-c | tool-createrepo-c | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/createrepo for wasm32-wasmer-wasi with the WASIX rustc of the pinned archive and wasixcc (the rpm repodata of `createrepo_c DIR`, rpmrepo_metadata 0.9.1) |
 | azci-bash | tool-azci-bash | generated from the smoke of tools.json; ingest.sh builds the shell from the source of wasix-org/bash at commit fc8096485478 with wasixcc (libs/azci-tools/bash-wasix/build.sh: the link stops on a function signature mismatch, AZCI_STRICT=1 lists every implicit declaration); the smoke sets pipefail and expects the status and PIPESTATUS of a pipeline whose first command fails. The other cases of the shell are in conformance/cases.json |
-| ruby | tool-ruby | generated from the smoke of tools.json; the archive of ruby.wasm 2026-12-17-a (sha256 6c24914c...) with our manifest: the commands ruby and gem, and the file azci-cwd.rb that RUBYOPT loads. Measured on stock wasmer 7.6.0 on 2026-12-17: the row runs ruby, gem build and the reads of Dir and File, and Dir.pwd follows Dir.chdir; gem install stops at `cannot load such file -- socket`, File.chmod raises ENOSYS and system() returns true with pid -1 and starts no command, so install steps and shell-outs run on the native lane |
+| ruby | tool-ruby | generated from the smoke of tools.json: Ruby 3.4.13 with sockets, OpenSSL, threads and child processes (ruby, gem, bundle, rake, irb, erb) |
 | perl | tool-perl | generated from the smoke of tools.json; ingest.sh builds perl 5.44.0 with perl-cross and wasixcc (libs/azci-tools/perl-wasix/build.sh), packs the installed tree (pack.py: man pages, pod files, tests and static libraries left out) and adds the script cpanm 1.7049; the commands perl and cpanm |
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
-| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
+| git, jq, tar, diffutils and the other builds | tool-git, tool-jq, tool-tar, tool-diffutils, ... | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-tar). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
 | wild | tool-wild | generated from the smoke of tools.json (`ld --version`). The module needs an engine with fd-chmod.patch: stock Wasmer 7.6.0 refuses it with unknown import wasix_32v1.fd_chmod, so the case is `fails` on stock. The row has `get = "fork"`, which has no build path in ingest.sh yet, so store-publish.sh does not list it and the case is SKIP until a file of the tool is given |
 | rustc-cross | none | The proof is a bash step of the ELF toolchain work (jobs/rc-fork-proof.sh of the TOOLS-ELF agent): rustc --version, --emit=obj, a link with the lld inside rustc, the same link line through wild.wasm twice, and the native run of both outputs. A case needs the sysroot (std of the musl target), which is the public sysroots unit until the fork builds it. The row has `get = "fork"` and no build path in ingest.sh yet, so store-publish.sh does not list it |
 | clang-x86-64 | none | The proof is libs/azci-tools/clang-x86-64/accept.sh (box tickets TOOLS-ELF-E3A and E3B): clang --version and the registered targets, a freestanding hello.c to an x86-64 object twice (equal), the link with lld.wasm twice (equal) and with wild.wasm twice (equal), the native run of both links, and a 308-line C file at -O2 with -march=x86-64 (run natively) and -march=x86-64-v3 (run natively only on a CPU with avx2). The row has `get = "fork"` and no build path in ingest.sh yet, so store-publish.sh does not list it |

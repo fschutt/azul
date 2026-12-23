@@ -64,11 +64,21 @@ function filled(text) {
   });
 }
 
-// the certificate of the door of this job: node and its libraries look for it when they first need it
-const trusted = Object.keys(process.env).filter((name) => process.env[name] === beside + '/run-ca.pem');
+// the certificate authorities of this job (guest_ca.rs): node and its libraries look for them when they first need them, and so do the programs that
+// the action starts. What the job sets itself stays, and NODE_OPTIONS is a list.
+const trusted = Object.entries(process.env).filter(([, value]) => value.includes('/etc/ssl/'));
 for (const name of Object.keys(process.env)) delete process.env[name];
-for (const name of trusted) process.env[name] = beside + '/run-ca.pem';
-for (const name of Object.keys(call.env)) process.env[name] = filled(call.env[name]);
+for (const [name, value] of trusted) process.env[name] = value;
+for (const name of Object.keys(call.env)) {
+  const before = name === 'NODE_OPTIONS' && process.env[name];
+  process.env[name] = filled(call.env[name]) + (before ? ' ' + before : '');
+}
+// the script that took node's own list away ran before the variables of the job were there
+const authorities = '/etc/ssl/azci/node.js';
+if (call.env.NODE_EXTRA_CA_CERTS && fs.existsSync(authorities)) {
+  delete require.cache[require.resolve(authorities)];
+  require(authorities);
+}
 
 // the programs of this lane are the ones of a Linux machine; the engine calls itself wasi
 Object.defineProperty(process, 'platform', { value: call.platform, enumerable: true, configurable: true });

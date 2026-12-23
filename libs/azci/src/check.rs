@@ -371,7 +371,7 @@ static ACTIONS: [(&str, Rule); 29] = [
     ("actions/setup-node", Rule::Tools(&["node"])),
     ("actions/setup-java", Rule::Missing("no Java for WASM")),
     ("actions/setup-dotnet", Rule::Missing("no .NET for WASM")),
-    ("actions/setup-go", Rule::Missing("no Go for WASM")),
+    ("actions/setup-go", Rule::Tools(&["go"])),
     ("ruby/setup-ruby", Rule::Tools(&["ruby"])),
     ("fwilhe2/setup-kotlin", Rule::Missing("no Kotlin for WASM")),
     ("haskell-actions/setup", Rule::Missing("no Haskell for WASM")),
@@ -505,24 +505,13 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let text = format!("{what} {note}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
-        Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK, GEM_INSTALL_MARK]) => Some(Reason::Kernel),
+        Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK]) => Some(Reason::Kernel),
         Verdict::Native if has(&GRAPHICS_WORDS) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
         Verdict::Missing if has(&OS_SDK_NOTES) => Some(Reason::OsSdk),
         Verdict::Missing if has(&KERNEL_NOTES) => Some(Reason::Kernel),
         _ => None,
     }
-}
-
-/// The words of the finding of `gem install` that say the step needs sockets, a feature of the kernel.
-static GEM_INSTALL_MARK: &str = "needs a ruby with sockets";
-/// The one line for a `gem install` step: the ruby of the tool store runs in WASM; fetching a gem takes a socket, so the step runs on a
-/// native node.
-pub static GEM_INSTALL_NOTE: &str = "gem install needs a ruby with sockets; this step runs on the native lane";
-
-/// Whether a command is `gem install ...`: the first argument that begins with a character other than a dash is `install`.
-fn is_gem_install(command: &Command) -> bool {
-    program_base(&command.program) == "gem" && command.args.iter().find(|word| !word.starts_with('-')).is_some_and(|word| word == "install")
 }
 
 /// Words of a native finding that say it needs a display or a browser.
@@ -551,7 +540,6 @@ pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
 pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
     match kvm::needs(command).into_iter().next() {
         Some(found) => Some((Reason::Kernel, found.note)),
-        None if is_gem_install(command) => Some((Reason::Kernel, GEM_INSTALL_NOTE.to_string())),
         None => reason_of_program(&command.program),
     }
 }
@@ -737,7 +725,7 @@ impl Checker<'_> {
             }
         }
         if with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
-            found.push((Verdict::Missing, "bundler-cache: true needs bundle; the tool ruby holds ruby and gem".to_string()));
+            found.push((Verdict::Missing, "bundler-cache: true runs bundle install, which azci leaves to a step of the job".to_string()));
         }
         found
     }
@@ -1058,10 +1046,6 @@ impl Checker<'_> {
                 if docker_run::is_docker(command) {
                     self.docker(site, command, depth, seen);
                     return;
-                }
-                if is_gem_install(command) {
-                    explained = true;
-                    self.add(site, Need::Program, name, Verdict::Native, GEM_INSTALL_NOTE.to_string());
                 }
                 if name == "cargo" {
                     self.cargo(site, command);
@@ -1930,13 +1914,13 @@ pub fn tools_of_cell(report: &Report, catalogue: &Catalogue, cell: &str) -> BTre
             Need::Script | Need::Runner => {}
         }
     }
-    // cargo starts rustc, and a guest has no other compiler
-    if let Some(step) = out.get("cargo").copied() {
-        out.entry("rustc".to_string()).or_insert(step);
-    }
-    // gh starts git to learn its branch: `gh pr create` ends without it
-    if let (Some(step), Some(git)) = (out.get("gh").copied(), catalogue.tool_of("git")) {
-        out.entry(git.name.clone()).or_insert(step);
+    let brought: Vec<(&str, usize)> = out.iter().flat_map(|(tool, step)| Catalogue::brings(tool).iter().map(|other| (*other, *step))).collect();
+    for (tool, step) in brought {
+        // a guest has no other compiler than the one of the store, whether its row is known here or not
+        if tool == "rustc" || catalogue.get(tool).is_some() {
+            let first = out.entry(tool.to_string()).or_insert(step);
+            *first = step.min(*first);
+        }
     }
     out
 }

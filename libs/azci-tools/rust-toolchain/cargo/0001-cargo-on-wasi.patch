@@ -1,0 +1,1421 @@
+diff --git a/src/tools/cargo/Cargo.lock b/src/tools/cargo/Cargo.lock
+index a8337c0..bd6d4bd 100644
+--- a/src/tools/cargo/Cargo.lock
++++ b/src/tools/cargo/Cargo.lock
+@@ -1241,8 +1241,6 @@ checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
+ [[package]]
+ name = "filetime"
+ version = "0.2.29"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+ dependencies = [
+  "cfg-if",
+  "libc",
+@@ -1442,8 +1440,6 @@ dependencies = [
+ [[package]]
+ name = "git2"
+ version = "0.21.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ddddbf932745a6be37109b6112d3ee09696106f848449069d3a57bba937ab82e"
+ dependencies = [
+  "bitflags 2.13.0",
+  "libc",
+@@ -2446,8 +2442,6 @@ dependencies = [
+ [[package]]
+ name = "home"
+ version = "0.5.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
+ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+@@ -2826,8 +2820,6 @@ dependencies = [
+ [[package]]
+ name = "jobserver"
+ version = "0.1.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33"
+ dependencies = [
+  "getrandom 0.3.4",
+  "libc",
+@@ -4494,8 +4486,6 @@ dependencies = [
+ [[package]]
+ name = "tar"
+ version = "0.4.46"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+ dependencies = [
+  "filetime",
+  "libc",
+diff --git a/src/tools/cargo/Cargo.toml b/src/tools/cargo/Cargo.toml
+index 6d80010..74f061c 100644
+--- a/src/tools/cargo/Cargo.toml
++++ b/src/tools/cargo/Cargo.toml
+@@ -51,7 +51,7 @@ filetime = "0.2.27"
+ flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
+ futures = { version = "0.3.32", default-features = false, features = ["std", "executor", "async-await"]}
+ futures-timer = "3.0.3"
+-git2 = { version = "0.21.0", features = ["https", "ssh"] }
++git2 = { version = "0.21.0", default-features = false }
+ git2-curl = "0.22.0"
+ # When updating this, also see if `gix-transport` further down needs updating or some auth-related tests will fail.
+ gix = { version = "0.85.0", default-features = false, features = ["sha1", "progress-tree", "parallel", "dirwalk", "status"] }
+@@ -168,19 +168,15 @@ cargo-credential.workspace = true
+ cargo-platform.workspace = true
+ cargo-util-schemas.workspace = true
+ cargo-util-terminal.workspace = true
++crates-io.workspace = true
+ cargo-util.workspace = true
+ clap = { workspace = true, features = ["wrap_help"] }
+ clap_complete.workspace = true
+ color-print.workspace = true
+-crates-io.workspace = true
+-curl = { workspace = true, features = ["http2"] }
+-curl-sys.workspace = true
+ filetime.workspace = true
+ flate2.workspace = true
+ futures.workspace = true
+ futures-timer.workspace = true
+-git2.workspace = true
+-git2-curl.workspace = true
+ gix.workspace = true
+ glob.workspace = true
+ heck.workspace = true
+@@ -233,6 +229,17 @@ url.workspace = true
+ walkdir.workspace = true
+ winnow.workspace = true
+ 
++# WASI has no libcurl or libssh2. Registry HTTP goes through the
++# proxy of the host (util/network/http_async.rs), and git has no network transport.
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++curl = { workspace = true, features = ["http2"] }
++curl-sys.workspace = true
++git2 = { workspace = true, features = ["https", "ssh"] }
++git2-curl.workspace = true
++
++[target.'cfg(target_os = "wasi")'.dependencies]
++git2 = { workspace = true, features = ["cred"] }
++
+ [target.'cfg(unix)'.dependencies]
+ libc.workspace = true
+ 
+@@ -296,3 +303,11 @@ http-transport-reqwest = ["gix/blocking-http-transport-reqwest"]
+ 
+ [lints]
+ workspace = true
++
++# git2 knows unix and windows paths; WASI paths are byte strings too.
++[patch.crates-io]
++git2 = { path = "wasi/git2" }
++home = { path = "wasi/home" }
++filetime = { path = "wasi/filetime" }
++tar = { path = "wasi/tar" }
++jobserver = { path = "wasi/jobserver" }
+diff --git a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs
+index ecea854..b571563 100644
+--- a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs
++++ b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs
+@@ -660,6 +660,19 @@ mod imp {
+     }
+ }
+ 
++#[cfg(target_os = "wasi")]
++mod imp {
++    use super::{Shell, TtyWidth};
++
++    pub fn stderr_width() -> TtyWidth {
++        TtyWidth::NoTty
++    }
++
++    pub fn err_erase_line(shell: &mut Shell) {
++        let _ = shell.output.stderr().write_all(b"\x1B[K");
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::{cmp, mem, ptr};
+diff --git a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/crates/cargo-util/src/paths.rs
+index a827420..36cbdd3 100644
+--- a/src/tools/cargo/crates/cargo-util/src/paths.rs
++++ b/src/tools/cargo/crates/cargo-util/src/paths.rs
+@@ -399,6 +399,10 @@ pub fn path2bytes(path: &Path) -> Result<&[u8]> {
+         use std::os::unix::prelude::*;
+         Ok(path.as_os_str().as_bytes())
+     }
++    #[cfg(target_os = "wasi")]
++    {
++        Ok(path.as_os_str().as_encoded_bytes())
++    }
+     #[cfg(windows)]
+     {
+         match path.as_os_str().to_str() {
+@@ -418,6 +422,14 @@ pub fn bytes2path(bytes: &[u8]) -> Result<PathBuf> {
+         use std::os::unix::prelude::*;
+         Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+     }
++    #[cfg(target_os = "wasi")]
++    {
++        // WASI paths are UTF-8.
++        match std::str::from_utf8(bytes) {
++            Ok(s) => Ok(PathBuf::from(s)),
++            Err(..) => Err(anyhow::format_err!("invalid non-UTF-8 path on WASI")),
++        }
++    }
+     #[cfg(windows)]
+     {
+         use std::str;
+@@ -627,6 +639,10 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+     let link_result = if src.is_dir() {
+         #[cfg(unix)]
+         use std::os::unix::fs::symlink;
++        // `std::os::wasi::fs::symlink_path` is unstable; this is the same call.
++        #[cfg(target_os = "wasi")]
++        #[allow(deprecated)]
++        use std::fs::soft_link as symlink;
+         #[cfg(windows)]
+         // FIXME: This should probably panic or have a copy fallback. Symlinks
+         // are not supported in all windows environments. Currently symlinking
+diff --git a/src/tools/cargo/crates/cargo-util/src/process_builder.rs b/src/tools/cargo/crates/cargo-util/src/process_builder.rs
+index b952f24..6e5800f 100644
+--- a/src/tools/cargo/crates/cargo-util/src/process_builder.rs
++++ b/src/tools/cargo/crates/cargo-util/src/process_builder.rs
+@@ -547,6 +547,8 @@ impl ProcessBuilder {
+                 }
+             }
+         }
++        // WASI has no cross-process jobserver to hand down.
++        #[cfg(not(target_os = "wasi"))]
+         if let Some(ref c) = self.jobserver {
+             c.configure(&mut command);
+         }
+@@ -671,6 +673,22 @@ mod imp {
+     }
+ }
+ 
++#[cfg(target_os = "wasi")]
++mod imp {
++    use super::ProcessBuilder;
++    use anyhow::Result;
++    use std::io;
++
++    // No exec on WASI: run the process and return when it ends.
++    pub fn exec_replace(process_builder: &ProcessBuilder) -> Result<()> {
++        process_builder.exec()
++    }
++
++    pub fn command_line_too_big(_err: &io::Error) -> bool {
++        false
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use super::{ProcessBuilder, ProcessError};
+diff --git a/src/tools/cargo/crates/cargo-util/src/process_error.rs b/src/tools/cargo/crates/cargo-util/src/process_error.rs
+index 9b4a38c..7916fe0 100644
+--- a/src/tools/cargo/crates/cargo-util/src/process_error.rs
++++ b/src/tools/cargo/crates/cargo-util/src/process_error.rs
+@@ -138,6 +138,11 @@ pub fn exit_status_to_string(status: ExitStatus) -> String {
+         }
+     }
+ 
++    #[cfg(target_os = "wasi")]
++    fn status_to_string(status: ExitStatus) -> String {
++        status.to_string()
++    }
++
+     #[cfg(windows)]
+     fn status_to_string(status: ExitStatus) -> String {
+         use windows_sys::Win32::Foundation::*;
+diff --git a/src/tools/cargo/crates/cargo-util/src/read2.rs b/src/tools/cargo/crates/cargo-util/src/read2.rs
+index 447c534..f289493 100644
+--- a/src/tools/cargo/crates/cargo-util/src/read2.rs
++++ b/src/tools/cargo/crates/cargo-util/src/read2.rs
+@@ -81,6 +81,56 @@ mod imp {
+     }
+ }
+ 
++#[cfg(target_os = "wasi")]
++mod imp {
++    use std::io::{self, Read};
++    use std::process::{ChildStderr, ChildStdout};
++    use std::sync::mpsc::{Sender, channel};
++    use std::thread;
++
++    /// A thread for each pipe: a child that fills one of them while nobody
++    /// reads it would stand still.
++    fn pump(
++        is_out: bool,
++        mut pipe: impl Read + Send + 'static,
++        chunks: Sender<(bool, io::Result<Vec<u8>>)>,
++    ) -> io::Result<()> {
++        thread::Builder::new().spawn(move || {
++            let mut buf = vec![0; 64 * 1024];
++            loop {
++                let chunk = match pipe.read(&mut buf) {
++                    Ok(n) => Ok(buf[..n].to_vec()),
++                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                    Err(e) => Err(e),
++                };
++                let last = !matches!(&chunk, Ok(chunk) if !chunk.is_empty());
++                if chunks.send((is_out, chunk)).is_err() || last {
++                    break;
++                }
++            }
++        })?;
++        Ok(())
++    }
++
++    pub fn read2(
++        out_pipe: ChildStdout,
++        err_pipe: ChildStderr,
++        data: &mut dyn FnMut(bool, &mut Vec<u8>, bool),
++    ) -> io::Result<()> {
++        let (sender, chunks) = channel();
++        pump(true, out_pipe, sender.clone())?;
++        pump(false, err_pipe, sender)?;
++        let (mut out, mut err) = (Vec::new(), Vec::new());
++        for (is_out, chunk) in chunks {
++            let chunk = chunk?;
++            let buf = if is_out { &mut out } else { &mut err };
++            buf.extend_from_slice(&chunk);
++            data(is_out, buf, chunk.is_empty());
++        }
++        Ok(())
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::io;
+diff --git a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools/cargo/credential/cargo-credential/src/stdio.rs
+index 8ca0e7d..f53553d 100644
+--- a/src/tools/cargo/credential/cargo-credential/src/stdio.rs
++++ b/src/tools/cargo/credential/cargo-credential/src/stdio.rs
+@@ -21,6 +21,24 @@ enum Stdio {
+     Stdout,
+ }
+ 
++// WASI has no dup/dup2: credential prompts keep the process's own stdio.
++#[cfg(target_os = "wasi")]
++mod imp {
++    use super::Stdio;
++    use std::{fs::File, io::Error};
++    pub const IN_DEVICE: &str = "/dev/tty";
++    pub const OUT_DEVICE: &str = "/dev/tty";
++    pub const NULL_DEVICE: &str = "/dev/null";
++
++    pub struct ReplacementGuard;
++
++    impl ReplacementGuard {
++        pub(super) fn new(_stdio: Stdio, _replacement: &mut File) -> Result<ReplacementGuard, Error> {
++            Ok(ReplacementGuard)
++        }
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use super::Stdio;
+diff --git a/src/tools/cargo/src/bin/cargo/cli.rs b/src/tools/cargo/src/bin/cargo/cli.rs
+index 3205bed..71f157a 100644
+--- a/src/tools/cargo/src/bin/cargo/cli.rs
++++ b/src/tools/cargo/src/bin/cargo/cli.rs
+@@ -215,6 +215,7 @@ pub fn get_version_string(is_verbose: bool) -> String {
+         }
+         writeln!(version_string, "host: {}", env!("RUST_HOST_TARGET")).unwrap();
+         add_libgit2(&mut version_string);
++        #[cfg(not(target_os = "wasi"))]
+         add_curl(&mut version_string);
+         add_ssl(&mut version_string);
+         writeln!(version_string, "os: {}", os_info::get()).unwrap();
+@@ -242,6 +243,7 @@ fn add_libgit2(version_string: &mut String) {
+     .unwrap();
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ fn add_curl(version_string: &mut String) {
+     let curl_v = curl::Version::get();
+     let vendored = if curl_v.vendored() {
+diff --git a/src/tools/cargo/src/bin/cargo/commands/doc.rs b/src/tools/cargo/src/bin/cargo/commands/doc.rs
+index 2edd279..8eb3665 100644
+--- a/src/tools/cargo/src/bin/cargo/commands/doc.rs
++++ b/src/tools/cargo/src/bin/cargo/commands/doc.rs
+@@ -52,6 +52,11 @@ pub fn cli() -> Command {
+ 
+ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
+     let ws = args.workspace(gctx)?;
++    // homescoop#1463.
++    #[cfg(target_os = "wasi")]
++    if cargo::util::rustdoc_unavailable(gctx) {
++        return Err(anyhow::format_err!("cargo doc needs rustdoc: {}", cargo::util::RUSTDOC_UNAVAILABLE).into());
++    }
+     let output_format = if let Some(output_format) = args._value_of("output-format") {
+         gctx.cli_unstable()
+             .fail_if_stable_opt("--output-format", 13283)?;
+diff --git a/src/tools/cargo/src/bin/cargo/commands/rustdoc.rs b/src/tools/cargo/src/bin/cargo/commands/rustdoc.rs
+index c56972d..bb0b742 100644
+--- a/src/tools/cargo/src/bin/cargo/commands/rustdoc.rs
++++ b/src/tools/cargo/src/bin/cargo/commands/rustdoc.rs
+@@ -53,6 +53,10 @@ pub fn cli() -> Command {
+ 
+ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
+     let ws = args.workspace(gctx)?;
++    #[cfg(target_os = "wasi")]
++    if cargo::util::rustdoc_unavailable(gctx) {
++        return Err(anyhow::format_err!("cargo rustdoc needs rustdoc: {}", cargo::util::RUSTDOC_UNAVAILABLE).into());
++    }
+     let output_format = if let Some(output_format) = args._value_of("output-format") {
+         gctx.cli_unstable()
+             .fail_if_stable_opt("--output-format", 12103)?;
+diff --git a/src/tools/cargo/src/bin/cargo/commands/test.rs b/src/tools/cargo/src/bin/cargo/commands/test.rs
+index 2798ada..67c615c 100644
+--- a/src/tools/cargo/src/bin/cargo/commands/test.rs
++++ b/src/tools/cargo/src/bin/cargo/commands/test.rs
+@@ -94,6 +94,14 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
+         if no_run {
+             return Err(anyhow::format_err!("can't skip running doc tests with --no-run").into());
+         }
++        #[cfg(target_os = "wasi")]
++        if cargo::util::rustdoc_unavailable(gctx) {
++            return Err(anyhow::format_err!(
++                "cargo test --doc needs rustdoc: {}",
++                cargo::util::RUSTDOC_UNAVAILABLE
++            )
++            .into());
++        }
+         compile_opts.build_config.intent = UserIntent::Doctest;
+         compile_opts.filter = ops::CompileFilter::lib_only();
+     } else if test_name.is_some() && !compile_opts.filter.is_specific() {
+diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
+index 77dd77c..76e191f 100644
+--- a/src/tools/cargo/src/bin/cargo/main.rs
++++ b/src/tools/cargo/src/bin/cargo/main.rs
+@@ -216,7 +216,11 @@ fn third_party_subcommands(gctx: &GlobalContext) -> BTreeMap<String, CommandInfo
+             };
+             let Some(name) = filename
+                 .strip_prefix(prefix)
+-                .and_then(|s| s.strip_suffix(suffix))
++                .and_then(|s| match s.strip_suffix(suffix) {
++                    // The programs of a WASIX host have plain names.
++                    None if cfg!(target_os = "wasi") => Some(s),
++                    name => name,
++                })
+             else {
+                 continue;
+             };
+@@ -247,10 +251,13 @@ fn user_defined_aliases(gctx: &GlobalContext) -> BTreeMap<String, CommandInfo> {
+ }
+ 
+ fn find_external_subcommand(gctx: &GlobalContext, cmd: &str) -> Option<PathBuf> {
+-    let command_exe = format!("cargo-{}{}", cmd, env::consts::EXE_SUFFIX);
++    let mut names = vec![format!("cargo-{}{}", cmd, env::consts::EXE_SUFFIX)];
++    if cfg!(target_os = "wasi") {
++        names.push(format!("cargo-{cmd}")); // as above
++    }
+     search_directories(gctx)
+         .iter()
+-        .map(|dir| dir.join(&command_exe))
++        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+         .find(|file| is_executable(file))
+ }
+ 
+@@ -336,7 +343,8 @@ fn is_executable<P: AsRef<Path>>(path: P) -> bool {
+         .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+         .unwrap_or(false)
+ }
+-#[cfg(windows)]
++// WASI has no execute permission bits.
++#[cfg(any(windows, target_os = "wasi"))]
+ fn is_executable<P: AsRef<Path>>(path: P) -> bool {
+     path.as_ref().is_file()
+ }
+diff --git a/src/tools/cargo/src/context/mod.rs b/src/tools/cargo/src/context/mod.rs
+index 146bf1d..ba36ff2 100644
+--- a/src/tools/cargo/src/context/mod.rs
++++ b/src/tools/cargo/src/context/mod.rs
+@@ -82,7 +82,9 @@ use crate::sources::CRATES_IO_REGISTRY;
+ use crate::util::OnceExt as _;
+ use crate::util::cache_lock::{CacheLock, CacheLockMode, CacheLocker};
+ use crate::util::errors::CargoResult;
+-use crate::util::network::http::{HandleConfiguration, configure_http_handle, http_handle};
++use crate::util::network::http::HandleConfiguration;
++#[cfg(not(target_os = "wasi"))]
++use crate::util::network::http::{configure_http_handle, http_handle};
+ use crate::util::network::http_async;
+ use crate::util::restricted_names::is_glob_pattern;
+ use crate::util::{CanonicalUrl, closest_msg, internal};
+@@ -96,6 +98,7 @@ use cargo_util::paths;
+ use cargo_util_schemas::manifest::RegistryName;
+ use cargo_util_terminal::report::Level;
+ use cargo_util_terminal::{Shell, Verbosity};
++#[cfg(not(target_os = "wasi"))]
+ use curl::easy::Easy;
+ use itertools::Itertools;
+ use serde::Deserialize;
+@@ -242,6 +245,7 @@ pub struct GlobalContext {
+     /// Cli flags of the form "-Z something"
+     unstable_flags_cli: Option<Vec<String>>,
+     /// A handle on curl easy mode for http calls
++    #[cfg(not(target_os = "wasi"))]
+     easy: OnceLock<Mutex<Easy>>,
+     /// Cache of the `SourceId` for crates.io
+     crates_io_source_id: OnceLock<SourceId>,
+@@ -385,6 +389,7 @@ impl GlobalContext {
+             jobserver,
+             unstable_flags: CliUnstable::default(),
+             unstable_flags_cli: None,
++            #[cfg(not(target_os = "wasi"))]
+             easy: Default::default(),
+             crates_io_source_id: Default::default(),
+             cache_rustc_info,
+@@ -1897,6 +1902,7 @@ impl GlobalContext {
+         self.jobserver
+     }
+ 
++    #[cfg(not(target_os = "wasi"))]
+     pub fn http(&self) -> CargoResult<&Mutex<Easy>> {
+         let http = self
+             .easy
+@@ -1920,8 +1926,11 @@ impl GlobalContext {
+     pub fn http_config(&self) -> CargoResult<&CargoHttpConfig> {
+         self.http_config.try_borrow_with(|| {
+             let mut http = self.get::<CargoHttpConfig>(["http"])?;
+-            let curl_v = curl::Version::get();
+-            disables_multiplexing_for_bad_curl(curl_v.version(), &mut http, self);
++            #[cfg(not(target_os = "wasi"))]
++            {
++                let curl_v = curl::Version::get();
++                disables_multiplexing_for_bad_curl(curl_v.version(), &mut http, self);
++            }
+             Ok(http)
+         })
+     }
+diff --git a/src/tools/cargo/src/ops/cargo_clean.rs b/src/tools/cargo/src/ops/cargo_clean.rs
+index fa33bb2..b294108 100644
+--- a/src/tools/cargo/src/ops/cargo_clean.rs
++++ b/src/tools/cargo/src/ops/cargo_clean.rs
+@@ -769,6 +769,12 @@ impl FileId {
+         Some((FileId((meta.dev(), meta.ino())), meta.nlink() as u64))
+     }
+ 
++    // The size of a file with several names is counted once for each of them.
++    #[cfg(target_os = "wasi")]
++    fn new_with_link_count(_meta: &fs::Metadata, _path: &Path) -> Option<(Self, u64)> {
++        None
++    }
++
+     #[cfg(windows)]
+     fn new_with_link_count(_meta: &fs::Metadata, path: &Path) -> Option<(Self, u64)> {
+         use std::os::windows::ffi::OsStrExt;
+diff --git a/src/tools/cargo/src/ops/cargo_test.rs b/src/tools/cargo/src/ops/cargo_test.rs
+index ec9f716..098993e 100644
+--- a/src/tools/cargo/src/ops/cargo_test.rs
++++ b/src/tools/cargo/src/ops/cargo_test.rs
+@@ -75,8 +75,19 @@ pub fn run_tests(ws: &Workspace<'_>, options: &TestOptions, test_args: &[&str])
+     }
+     let mut errors = run_unit_tests(ws, options, test_args, &compilation, TestKind::Test)?;
+ 
+-    let doctest_errors = run_doc_tests(ws, options, test_args, &compilation)?;
+-    errors.extend(doctest_errors);
++    // homescoop#1463: without rustdoc, doc tests are skipped with one line on
++    // stderr, and the exit status reflects the tests that ran.
++    #[cfg(target_os = "wasi")]
++    let skip_doc_tests = !compilation.to_doc_test.is_empty() && crate::util::rustdoc_unavailable(ws.gctx());
++    #[cfg(not(target_os = "wasi"))]
++    let skip_doc_tests = false;
++    if skip_doc_tests {
++        #[cfg(target_os = "wasi")]
++        ws.gctx().shell().warn(format!("doc tests skipped: {}", crate::util::RUSTDOC_UNAVAILABLE))?;
++    } else {
++        let doctest_errors = run_doc_tests(ws, options, test_args, &compilation)?;
++        errors.extend(doctest_errors);
++    }
+     no_fail_fast_err(ws, &options.compile_opts, &errors)
+ }
+ 
+diff --git a/src/tools/cargo/src/sources/git/oxide.rs b/src/tools/cargo/src/sources/git/oxide.rs
+index 2bc4abf..c4c12c1 100644
+--- a/src/tools/cargo/src/sources/git/oxide.rs
++++ b/src/tools/cargo/src/sources/git/oxide.rs
+@@ -16,6 +16,7 @@ use tracing::debug;
+ 
+ /// For the time being, `repo_path` makes it easy to instantiate a gitoxide repo just for fetching.
+ /// In future this may change to be the gitoxide repository itself.
++#[cfg(not(target_os = "wasi"))]
+ pub fn with_retry_and_progress(
+     repo_path: &std::path::Path,
+     gctx: &GlobalContext,
+@@ -63,6 +64,7 @@ pub fn with_retry_and_progress(
+     })
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ fn translate_progress_to_bar(
+     progress_bar: &mut Progress<'_>,
+     root: Weak<gix::progress::tree::Root>,
+@@ -179,6 +181,7 @@ fn translate_progress_to_bar(
+     Ok(())
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ fn amend_authentication_hints(
+     res: Result<(), crate::sources::git::fetch::Error>,
+     remote_url: &str,
+diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
+index 1594ac4..c37b149 100644
+--- a/src/tools/cargo/src/sources/git/utils.rs
++++ b/src/tools/cargo/src/sources/git/utils.rs
+@@ -9,6 +9,7 @@ use crate::sources::git::source::GitSource;
+ use crate::sources::source::Source as _;
+ use crate::util::HumanBytes;
+ use crate::util::errors::{CargoResult, GitCliError};
++#[cfg(not(target_os = "wasi"))]
+ use crate::util::network::http::http_handle;
+ use crate::util::network::http::needs_custom_http_transport;
+ use crate::util::{GlobalContext, IntoUrl, MetricsCounter, Progress, network};
+@@ -1020,6 +1021,13 @@ pub fn fetch(
+     gctx: &GlobalContext,
+     remote_kind: RemoteKind,
+ ) -> CargoResult<()> {
++    #[cfg(target_os = "wasi")]
++    anyhow::bail!(
++        "cannot fetch git repository `{remote_url}`: git dependencies are not \
++         supported on WASI (no git network transport); \
++         vendor the dependency or use a path dependency"
++    );
++    #[allow(unreachable_code)]
+     if let Some(offline_flag) = gctx.offline_flag() {
+         anyhow::bail!(
+             "attempting to update a git repository, but {offline_flag} \
+@@ -1122,6 +1130,7 @@ pub fn fetch(
+ /// files atomically.
+ /// Cargo has its own lock files and doesn't need that mechanism for race protection, so a stray lock means
+ /// a signal interrupted a previous shallow fetch and doesn't mean a race is happening.
++#[cfg(not(target_os = "wasi"))]
+ fn has_shallow_lock_file(err: &crate::sources::git::fetch::Error) -> bool {
+     matches!(
+         err,
+@@ -1377,6 +1386,19 @@ https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli",
+     Ok(())
+ }
+ 
++#[cfg(target_os = "wasi")]
++fn fetch_with_gitoxide(
++    _repo: &mut git2::Repository,
++    _remote_url: &str,
++    _refspecs: Vec<String>,
++    _tags: bool,
++    _shallow: gix::remote::fetch::Shallow,
++    _gctx: &GlobalContext,
++) -> CargoResult<()> {
++    unreachable!("git fetch is refused on WASI")
++}
++
++#[cfg(not(target_os = "wasi"))]
+ #[tracing::instrument(skip(repo, gctx))]
+ fn fetch_with_gitoxide(
+     repo: &mut git2::Repository,
+@@ -1566,6 +1588,10 @@ fn fetch_with_libgit2(
+     })
+ }
+ 
++/// No git HTTP transport on WASI (no libcurl).
++#[cfg(target_os = "wasi")]
++unsafe fn init_git_transports(_gctx: &GlobalContext) {}
++
+ /// Configure libgit2 to use libcurl if necessary.
+ ///
+ /// If the user has a non-default network configuration, then libgit2 will be
+@@ -1575,6 +1601,7 @@ fn fetch_with_libgit2(
+ /// # Safety
+ ///
+ /// See [git2_curl::register]
++#[cfg(not(target_os = "wasi"))]
+ #[tracing::instrument(skip_all)]
+ unsafe fn init_git_transports(gctx: &GlobalContext) {
+     match needs_custom_http_transport(gctx) {
+diff --git a/src/tools/cargo/src/sources/registry/git_remote.rs b/src/tools/cargo/src/sources/registry/git_remote.rs
+index b030ee5..747b437 100644
+--- a/src/tools/cargo/src/sources/registry/git_remote.rs
++++ b/src/tools/cargo/src/sources/registry/git_remote.rs
+@@ -242,6 +242,7 @@ impl<'gctx> GitRegistry<'gctx> {
+         //
+         // This way if there's a problem the error gets printed before we even
+         // hit the index, which may not actually read this configuration.
++        #[cfg(not(target_os = "wasi"))]
+         self.gctx.http()?;
+ 
+         self.prepare()?;
+diff --git a/src/tools/cargo/src/util/errors.rs b/src/tools/cargo/src/util/errors.rs
+index 3f15392..22f5e36 100644
+--- a/src/tools/cargo/src/util/errors.rs
++++ b/src/tools/cargo/src/util/errors.rs
+@@ -1,4 +1,5 @@
+ use anyhow::Error;
++#[cfg(not(target_os = "wasi"))]
+ use curl::easy::Easy;
+ use http::Response;
+ use std::fmt::{self, Write};
+@@ -40,6 +41,7 @@ pub struct HttpNotSuccessful {
+ }
+ 
+ impl HttpNotSuccessful {
++    #[cfg(not(target_os = "wasi"))]
+     pub fn new_from_handle(
+         handle: &mut Easy,
+         initial_url: &str,
+diff --git a/src/tools/cargo/src/util/flock.rs b/src/tools/cargo/src/util/flock.rs
+index 14a2fde..f139777 100644
+--- a/src/tools/cargo/src/util/flock.rs
++++ b/src/tools/cargo/src/util/flock.rs
+@@ -477,6 +477,11 @@ fn error_unsupported(err: &std::io::Error) -> bool {
+     }
+ }
+ 
++#[cfg(target_os = "wasi")]
++fn error_unsupported(err: &std::io::Error) -> bool {
++    err.kind() == std::io::ErrorKind::Unsupported
++}
++
+ #[cfg(windows)]
+ fn error_unsupported(err: &std::io::Error) -> bool {
+     use windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION;
+diff --git a/src/tools/cargo/src/util/job.rs b/src/tools/cargo/src/util/job.rs
+index a5054f0..57c5836 100644
+--- a/src/tools/cargo/src/util/job.rs
++++ b/src/tools/cargo/src/util/job.rs
+@@ -46,6 +46,15 @@ mod imp {
+     }
+ }
+ 
++#[cfg(target_os = "wasi")]
++mod imp {
++    pub type Setup = ();
++
++    pub unsafe fn setup() -> Option<()> {
++        Some(())
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::io;
+diff --git a/src/tools/cargo/src/util/mod.rs b/src/tools/cargo/src/util/mod.rs
+index fd990e4..bb2bcd3 100644
+--- a/src/tools/cargo/src/util/mod.rs
++++ b/src/tools/cargo/src/util/mod.rs
+@@ -212,3 +212,20 @@ mod test {
+         );
+     }
+ }
++
++/// Whether rustdoc can't be run here: the WASI build of Rust ships no
++/// rustdoc. The configured path, or `rustdoc` on PATH.
++#[cfg(target_os = "wasi")]
++pub fn rustdoc_unavailable(gctx: &crate::GlobalContext) -> bool {
++    let Ok(path) = gctx.rustdoc() else { return true };
++    if path.components().count() > 1 {
++        return !path.is_file();
++    }
++    let Some(paths) = std::env::var("PATH").ok() else { return true };
++    !paths.split(':').filter(|d| !d.is_empty()).any(|d| std::path::Path::new(d).join(path).is_file())
++}
++
++/// The reason, for `cargo doc`, `cargo rustdoc`, `cargo test --doc` and skipped doc tests.
++#[cfg(target_os = "wasi")]
++pub const RUSTDOC_UNAVAILABLE: &str = "rustdoc isn't available here";
++
+diff --git a/src/tools/cargo/src/util/network/http_async_wasi.rs b/src/tools/cargo/src/util/network/http_async_wasi.rs
+new file mode 100644
+index 0000000..1a20463
+--- /dev/null
++++ b/src/tools/cargo/src/util/network/http_async_wasi.rs
+@@ -0,0 +1,515 @@
++//! Cargo's HTTP client on WASI, where there is no libcurl.
++//!
++//! Every request goes as plain HTTP/1.1 to the proxy of the host, the one
++//! `https_proxy` / `http_proxy` name (or `http.proxy`), in absolute form:
++//! `GET https://index.crates.io/se/rd/serde HTTP/1.1`. The proxy fetches it
++//! and does the TLS itself, so Cargo needs no TLS stack. The proxy is
++//! reached over a WASIX socket (`sock_open` + `sock_connect`); only
++//! loopback addresses resolve.
++//!
++//! Requests run on a few worker threads (6 by default, or
++//! `CARGO_HTTP_MAX_CONNECTIONS`; one with `http.multiplexing = false`), each
++//! on a kept-alive connection: its fetches are slow one by one, and
++//! Cargo asks for many index files and crates at once. Bodies come back
++//! chunked or with a length; redirects are followed.
++
++use std::fs::File;
++use std::io::{self, BufRead, BufReader, Read, Write};
++use std::os::fd::FromRawFd;
++use std::str::FromStr;
++use std::sync::{Arc, Mutex, mpsc};
++
++use tracing::debug;
++
++use crate::util::network::http::HandleConfiguration;
++
++type Response = http::Response<Vec<u8>>;
++type Request = http::Request<Vec<u8>>;
++type HttpResult<T> = std::result::Result<T, Error>;
++
++const MAX_REDIRECTS: usize = 10;
++
++#[derive(Debug, Clone, thiserror::Error)]
++#[non_exhaustive]
++pub enum Error {
++    #[error(
++        "no HTTP proxy is set: on WASI, network access goes through \
++         the proxy of the host (https_proxy / http_proxy); without it, use --offline"
++    )]
++    NoProxy,
++    #[error("the HTTP proxy `{0}` must be an http:// URL on a loopback address")]
++    BadProxy(String),
++    #[error("cannot reach the HTTP proxy at {addr}: {message}")]
++    Connect { addr: String, message: String },
++    #[error("lost the connection to the HTTP proxy: {0}")]
++    Io(String),
++    #[error("malformed response from the HTTP proxy: {0}")]
++    Protocol(String),
++    #[error("too many redirects fetching `{0}`")]
++    TooManyRedirects(String),
++    #[error("failed to convert header value of `{name}` to string: {bytes:?}")]
++    BadHeader { name: String, bytes: Vec<u8> },
++}
++
++impl Error {
++    /// A dropped or refused connection is worth a retry.
++    pub fn is_spurious(&self) -> bool {
++        matches!(self, Error::Io(_) | Error::Connect { .. })
++    }
++}
++
++fn io_error(e: io::Error) -> Error {
++    Error::Io(e.to_string())
++}
++
++mod wasix {
++    #[link(wasm_import_module = "wasix_32v1")]
++    unsafe extern "C" {
++        pub fn sock_open(af: u32, socktype: u32, proto: u32, fd: *mut u32) -> u16;
++        pub fn sock_connect(fd: u32, addr: *const u8) -> u16;
++    }
++}
++
++/// A TCP connection to `127.x.y.z:port` of the host.
++fn connect(ip: [u8; 4], port: u16) -> io::Result<File> {
++    let mut fd = 0u32;
++    // AF_INET = 1, SOCK_STREAM = 1
++    let errno = unsafe { wasix::sock_open(1, 1, 0, &mut fd) };
++    if errno != 0 {
++        return Err(io::Error::from_raw_os_error(errno.into()));
++    }
++    // SAFETY: `sock_open` returned a new descriptor that we now own.
++    let file = unsafe { File::from_raw_fd(fd as i32) };
++    // __wasi_addr_port_t: family tag, then at 2 the port (little-endian)
++    // and at 4 the IPv4 address.
++    let mut addr = [0u8; 110];
++    addr[0] = 1;
++    addr[2..4].copy_from_slice(&port.to_le_bytes());
++    addr[4..8].copy_from_slice(&ip);
++    let errno = unsafe { wasix::sock_connect(fd, addr.as_ptr()) };
++    if errno != 0 {
++        return Err(io::Error::from_raw_os_error(errno.into()));
++    }
++    Ok(file)
++}
++
++/// The proxy's address from `http://host:port[/]`.
++fn proxy_addr(proxy: &str) -> HttpResult<([u8; 4], u16)> {
++    let bad = || Error::BadProxy(proxy.to_string());
++    let rest = proxy.strip_prefix("http://").unwrap_or(proxy);
++    let authority = rest.split('/').next().unwrap_or_default();
++    let authority = authority.rsplit('@').next().unwrap_or_default();
++    let (host, port) = match authority.rsplit_once(':') {
++        Some((host, port)) => (host, port.parse::<u16>().map_err(|_| bad())?),
++        None => (authority, 80),
++    };
++    let ip = if host == "localhost" {
++        [127, 0, 0, 1]
++    } else {
++        let parts: Vec<u8> = host.split('.').filter_map(|p| p.parse().ok()).collect();
++        <[u8; 4]>::try_from(parts).map_err(|_| bad())?
++    };
++    if ip[0] != 127 {
++        return Err(bad());
++    }
++    Ok((ip, port))
++}
++
++struct Connection {
++    stream: BufReader<File>,
++    /// Whether this connection already carried a request.
++    used: bool,
++}
++
++/// Connections to the proxy at once, unless `CARGO_HTTP_MAX_CONNECTIONS`
++/// says otherwise; `http.multiplexing = false` means one.
++const DEFAULT_CONNECTIONS: usize = 6;
++
++struct Job {
++    request: Request,
++    reply: futures::channel::oneshot::Sender<HttpResult<Response>>,
++}
++
++/// What every worker shares: the configuration and the idle kept-alive
++/// connections.
++struct Inner {
++    handle_config: HandleConfiguration,
++    idle: Mutex<Vec<Connection>>,
++}
++
++pub struct Client {
++    inner: Arc<Inner>,
++    /// Requests for the worker threads, each of which holds at most one
++    /// connection at a time; `None` when no worker could start.
++    jobs: Mutex<Option<mpsc::Sender<Job>>>,
++}
++
++impl std::fmt::Debug for Client {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("http_async::Client").finish()
++    }
++}
++
++impl Client {
++    pub fn new(handle_config: HandleConfiguration) -> Client {
++        let connections = if handle_config.multiplexing {
++            std::env::var("CARGO_HTTP_MAX_CONNECTIONS")
++                .ok()
++                .and_then(|n| n.parse::<usize>().ok())
++                .filter(|n| *n > 0)
++                .unwrap_or(DEFAULT_CONNECTIONS)
++        } else {
++            1
++        };
++        let inner = Arc::new(Inner {
++            handle_config,
++            idle: Mutex::new(Vec::new()),
++        });
++        let (sender, receiver) = mpsc::channel::<Job>();
++        let receiver = Arc::new(Mutex::new(receiver));
++        let mut started = 0;
++        for i in 0..connections {
++            let inner = Arc::clone(&inner);
++            let receiver = Arc::clone(&receiver);
++            let worker = std::thread::Builder::new()
++                .name(format!("cargo-http-{i}"))
++                .spawn(move || {
++                    loop {
++                        let job = receiver.lock().unwrap().recv();
++                        let Ok(job) = job else { break };
++                        let _ = job.reply.send(inner.send(job.request));
++                    }
++                });
++            if worker.is_ok() {
++                started += 1;
++            }
++        }
++        debug!(target: "network", "{started} HTTP connection workers");
++        Client {
++            inner,
++            jobs: Mutex::new((started > 0).then_some(sender)),
++        }
++    }
++
++    pub fn request_blocking(&self, request: Request) -> HttpResult<Response> {
++        self.inner.send(request)
++    }
++
++    pub async fn request(&self, request: Request) -> HttpResult<Response> {
++        let (reply, receiver) = futures::channel::oneshot::channel();
++        let job = Job { request, reply };
++        let queued = match self.jobs.lock().unwrap().as_ref() {
++            Some(jobs) => jobs.send(job).map_err(|e| e.0),
++            None => Err(job),
++        };
++        match queued {
++            Ok(()) => receiver
++                .await
++                .unwrap_or_else(|_| Err(Error::Io("the HTTP worker stopped".into()))),
++            // No workers: run it here, one at a time.
++            Err(job) => self.inner.send(job.request),
++        }
++    }
++
++    /// Bytes still to download; requests here complete before they return.
++    pub fn bytes_pending(&self) -> u64 {
++        0
++    }
++}
++
++impl Inner {
++    fn proxy(&self) -> HttpResult<String> {
++        if let Some(proxy) = &self.handle_config.proxy {
++            return Ok(proxy.clone());
++        }
++        for var in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"] {
++            if let Ok(value) = std::env::var(var) {
++                if !value.is_empty() {
++                    return Ok(value);
++                }
++            }
++        }
++        Err(Error::NoProxy)
++    }
++
++    fn send(&self, request: Request) -> HttpResult<Response> {
++        let (ip, port) = proxy_addr(&self.proxy()?)?;
++        let (parts, body) = request.into_parts();
++        let mut url = parts.uri.to_string();
++        let mut method = parts.method.clone();
++        let mut body = body;
++        for _ in 0..=MAX_REDIRECTS {
++            debug!(target: "network::fetch", url);
++            let head = self.request_head(&method, &url, &parts.headers, body.len())?;
++            let response = self.exchange(ip, port, &head, &body, method == http::Method::HEAD)?;
++            let (status, headers, payload) = response;
++            if status.is_redirection() {
++                if let Some(location) = headers.get(http::header::LOCATION) {
++                    let location = location.to_str().map_err(|_| {
++                        Error::Protocol("non-UTF-8 redirect location".into())
++                    })?;
++                    url = url::Url::parse(&url)
++                        .and_then(|base| base.join(location))
++                        .map_err(|e| Error::Protocol(format!("bad redirect location: {e}")))?
++                        .to_string();
++                    if status == http::StatusCode::SEE_OTHER {
++                        method = http::Method::GET;
++                        body = Vec::new();
++                    }
++                    continue;
++                }
++            }
++            let mut response = http::Response::builder().status(status);
++            *response.headers_mut().unwrap() = headers;
++            let mut response = response
++                .body(payload)
++                .map_err(|e| Error::Protocol(e.to_string()))?;
++            response.extensions_mut().insert(Extensions {
++                client_ip: None,
++                effective_url: Some(url),
++            });
++            return Ok(response);
++        }
++        Err(Error::TooManyRedirects(parts.uri.to_string()))
++    }
++
++    fn request_head(
++        &self,
++        method: &http::Method,
++        url: &str,
++        headers: &http::HeaderMap,
++        body_len: usize,
++    ) -> HttpResult<Vec<u8>> {
++        let uri = http::Uri::from_str(url).map_err(|e| Error::Protocol(e.to_string()))?;
++        let authority = uri
++            .authority()
++            .map(|a| a.as_str().to_string())
++            .ok_or_else(|| Error::Protocol(format!("no host in `{url}`")))?;
++        let mut head = format!(
++            "{method} {url} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {}\r\n\
++             Accept-Encoding: identity\r\nConnection: keep-alive\r\n",
++            self.handle_config.useragent
++        );
++        for (name, value) in headers {
++            if matches!(
++                name.as_str(),
++                "host" | "connection" | "user-agent" | "content-length" | "accept-encoding"
++            ) {
++                continue;
++            }
++            let value = value.to_str().map_err(|_| Error::BadHeader {
++                name: name.to_string(),
++                bytes: value.as_bytes().to_owned(),
++            })?;
++            head.push_str(&format!("{name}: {value}\r\n"));
++        }
++        if body_len > 0 || matches!(*method, http::Method::POST | http::Method::PUT) {
++            head.push_str(&format!("Content-Length: {body_len}\r\n"));
++        }
++        head.push_str("\r\n");
++        Ok(head.into_bytes())
++    }
++
++    /// Sends one request and reads its response, on the kept-alive
++    /// connection when there is one (reconnecting once if it went stale).
++    fn exchange(
++        &self,
++        ip: [u8; 4],
++        port: u16,
++        head: &[u8],
++        body: &[u8],
++        is_head: bool,
++    ) -> HttpResult<(http::StatusCode, http::HeaderMap, Vec<u8>)> {
++        // An idle kept-alive connection, else a new one.
++        let mut slot = self.idle.lock().unwrap().pop();
++        for attempt in 0..2 {
++            if slot.is_none() {
++                let stream = connect(ip, port).map_err(|e| Error::Connect {
++                    addr: format!("{}.{}.{}.{}:{port}", ip[0], ip[1], ip[2], ip[3]),
++                    message: e.to_string(),
++                })?;
++                slot = Some(Connection {
++                    stream: BufReader::new(stream),
++                    used: false,
++                });
++            }
++            let connection = slot.as_mut().unwrap();
++            let reused = connection.used;
++            connection.used = true;
++            let result = (|| {
++                let file = connection.stream.get_mut();
++                file.write_all(head)?;
++                file.write_all(body)?;
++                file.flush()?;
++                read_response(&mut connection.stream, is_head)
++            })();
++            match result {
++                Ok((status, headers, payload, keep_alive)) => {
++                    if keep_alive {
++                        self.idle.lock().unwrap().extend(slot.take());
++                    }
++                    return Ok((status, headers, payload));
++                }
++                // A kept-alive connection the proxy closed: once more, fresh.
++                Err(ReadError::Io(_)) if reused && attempt == 0 => slot = None,
++                Err(e) => return Err(e.into()),
++            }
++        }
++        unreachable!()
++    }
++}
++
++enum ReadError {
++    Io(io::Error),
++    Protocol(String),
++}
++
++impl From<io::Error> for ReadError {
++    fn from(e: io::Error) -> ReadError {
++        ReadError::Io(e)
++    }
++}
++
++impl From<ReadError> for Error {
++    fn from(e: ReadError) -> Error {
++        match e {
++            ReadError::Io(e) => io_error(e),
++            ReadError::Protocol(message) => Error::Protocol(message),
++        }
++    }
++}
++
++fn read_line(r: &mut impl BufRead) -> Result<String, ReadError> {
++    let mut line = Vec::new();
++    if r.read_until(b'\n', &mut line)? == 0 {
++        return Err(ReadError::Io(io::ErrorKind::UnexpectedEof.into()));
++    }
++    while matches!(line.last(), Some(b'\n' | b'\r')) {
++        line.pop();
++    }
++    String::from_utf8(line).map_err(|_| ReadError::Protocol("non-UTF-8 header line".into()))
++}
++
++/// Status, headers, body, and whether the connection stays open.
++fn read_response(
++    r: &mut BufReader<File>,
++    is_head: bool,
++) -> Result<(http::StatusCode, http::HeaderMap, Vec<u8>, bool), ReadError> {
++    loop {
++        let status_line = read_line(r)?;
++        let code = status_line
++            .split_whitespace()
++            .nth(1)
++            .and_then(|c| c.parse::<u16>().ok())
++            .ok_or_else(|| ReadError::Protocol(format!("bad status line `{status_line}`")))?;
++        let status = http::StatusCode::from_u16(code)
++            .map_err(|_| ReadError::Protocol(format!("bad status {code}")))?;
++        let mut headers = http::HeaderMap::new();
++        loop {
++            let line = read_line(r)?;
++            if line.is_empty() {
++                break;
++            }
++            let (name, value) = line
++                .split_once(':')
++                .ok_or_else(|| ReadError::Protocol(format!("bad header line `{line}`")))?;
++            let name = http::HeaderName::from_str(name.trim())
++                .map_err(|_| ReadError::Protocol(format!("bad header name `{name}`")))?;
++            let value = http::HeaderValue::from_str(value.trim())
++                .map_err(|_| ReadError::Protocol(format!("bad value for header `{name}`")))?;
++            headers.append(name, value);
++        }
++        // An interim response (100 Continue) precedes the real one.
++        if status.is_informational() {
++            continue;
++        }
++        let header = |name: http::header::HeaderName| {
++            headers
++                .get(name)
++                .and_then(|v| v.to_str().ok())
++                .map(|v| v.to_ascii_lowercase())
++        };
++        let keep_alive = header(http::header::CONNECTION).as_deref() != Some("close");
++        let no_body = is_head
++            || status == http::StatusCode::NO_CONTENT
++            || status == http::StatusCode::NOT_MODIFIED;
++        let body = if no_body {
++            Vec::new()
++        } else if header(http::header::TRANSFER_ENCODING).is_some_and(|te| te.contains("chunked")) {
++            read_chunked(r)?
++        } else if let Some(len) = header(http::header::CONTENT_LENGTH) {
++            let len: usize = len
++                .parse()
++                .map_err(|_| ReadError::Protocol(format!("bad content-length `{len}`")))?;
++            let mut body = vec![0u8; len];
++            r.read_exact(&mut body)?;
++            body
++        } else {
++            // Neither: the body runs to the end of the connection.
++            let mut body = Vec::new();
++            r.read_to_end(&mut body)?;
++            return Ok((status, headers, body, false));
++        };
++        return Ok((status, headers, body, keep_alive));
++    }
++}
++
++fn read_chunked(r: &mut BufReader<File>) -> Result<Vec<u8>, ReadError> {
++    let mut body = Vec::new();
++    loop {
++        let line = read_line(r)?;
++        let size = line.split(';').next().unwrap_or_default().trim();
++        let size = usize::from_str_radix(size, 16)
++            .map_err(|_| ReadError::Protocol(format!("bad chunk size `{line}`")))?;
++        if size == 0 {
++            // Trailers, up to the empty line.
++            while !read_line(r)?.is_empty() {}
++            return Ok(body);
++        }
++        let start = body.len();
++        body.resize(start + size, 0);
++        r.read_exact(&mut body[start..])?;
++        if !read_line(r)?.is_empty() {
++            return Err(ReadError::Protocol("chunk not followed by CRLF".into()));
++        }
++    }
++}
++
++#[derive(Clone)]
++struct Extensions {
++    client_ip: Option<String>,
++    effective_url: Option<String>,
++}
++
++pub trait ResponsePartsExtensions {
++    fn client_ip(&self) -> Option<&str>;
++    fn effective_url(&self) -> Option<&str>;
++}
++
++impl ResponsePartsExtensions for http::response::Parts {
++    fn client_ip(&self) -> Option<&str> {
++        self.extensions
++            .get::<Extensions>()
++            .and_then(|extensions| extensions.client_ip.as_deref())
++    }
++
++    fn effective_url(&self) -> Option<&str> {
++        self.extensions
++            .get::<Extensions>()
++            .and_then(|extensions| extensions.effective_url.as_deref())
++    }
++}
++
++impl ResponsePartsExtensions for Response {
++    fn client_ip(&self) -> Option<&str> {
++        self.extensions()
++            .get::<Extensions>()
++            .and_then(|extensions| extensions.client_ip.as_deref())
++    }
++
++    fn effective_url(&self) -> Option<&str> {
++        self.extensions()
++            .get::<Extensions>()
++            .and_then(|extensions| extensions.effective_url.as_deref())
++    }
++}
+diff --git a/src/tools/cargo/src/util/network/http_wasi.rs b/src/tools/cargo/src/util/network/http_wasi.rs
+new file mode 100644
+index 0000000..4887e10
+--- /dev/null
++++ b/src/tools/cargo/src/util/network/http_wasi.rs
+@@ -0,0 +1,77 @@
++//! HTTP configuration on WASI, where there is no libcurl.
++//!
++//! Requests go as plain HTTP/1.1 to the proxy of the host (see `http_async`),
++//! which does TLS itself, so the TLS settings of `[http]` do not apply.
++
++use std::time::Duration;
++
++use crate::context::GlobalContext;
++use crate::util::errors::CargoResult;
++use anyhow::bail;
++
++/// Whether git needs a custom HTTP transport. Git has no network transport
++/// on WASI, so never.
++pub fn needs_custom_http_transport(_gctx: &GlobalContext) -> CargoResult<bool> {
++    Ok(false)
++}
++
++pub struct HandleConfiguration {
++    /// `http.proxy` from Cargo or git configuration; otherwise the
++    /// environment's `https_proxy` / `http_proxy`.
++    pub proxy: Option<String>,
++    pub useragent: String,
++    pub timeout: HttpTimeout,
++    pub verbose: bool,
++    pub multiplexing: bool,
++}
++
++impl HandleConfiguration {
++    pub fn new(gctx: &GlobalContext) -> CargoResult<Self> {
++        if let Some(offline_flag) = gctx.offline_flag() {
++            bail!(
++                "attempting to make an HTTP request, but {offline_flag} was \
++                specified"
++            )
++        }
++
++        let http = gctx.http_config()?;
++        let useragent = if let Some(user_agent) = http.user_agent.clone() {
++            user_agent
++        } else {
++            format!("cargo/{}", crate::version())
++        };
++        Ok(HandleConfiguration {
++            proxy: super::proxy::http_proxy(http),
++            useragent,
++            timeout: HttpTimeout::new(gctx)?,
++            verbose: http.debug == Some(true),
++            multiplexing: http.multiplexing.unwrap_or(true),
++        })
++    }
++}
++
++#[must_use]
++#[derive(Clone)]
++pub struct HttpTimeout {
++    pub dur: Duration,
++    pub low_speed_limit: u32,
++}
++
++impl HttpTimeout {
++    pub fn new(gctx: &GlobalContext) -> CargoResult<HttpTimeout> {
++        let http_config = gctx.http_config()?;
++        let low_speed_limit = http_config.low_speed_limit.unwrap_or(10);
++        let seconds = http_config
++            .timeout
++            .or_else(|| {
++                gctx.get_env("HTTP_TIMEOUT")
++                    .ok()
++                    .and_then(|s| s.parse().ok())
++            })
++            .unwrap_or(30);
++        Ok(HttpTimeout {
++            dur: Duration::new(seconds, 0),
++            low_speed_limit,
++        })
++    }
++}
+diff --git a/src/tools/cargo/src/util/network/mod.rs b/src/tools/cargo/src/util/network/mod.rs
+index bb20ffa..9e1fb02 100644
+--- a/src/tools/cargo/src/util/network/mod.rs
++++ b/src/tools/cargo/src/util/network/mod.rs
+@@ -7,7 +7,9 @@ use std::net::SocketAddrV4;
+ use std::net::SocketAddrV6;
+ use std::task::Poll;
+ 
++#[cfg_attr(target_os = "wasi", path = "http_wasi.rs")]
+ pub mod http;
++#[cfg_attr(target_os = "wasi", path = "http_async_wasi.rs")]
+ pub mod http_async;
+ pub mod proxy;
+ pub mod retry;
+@@ -35,6 +37,7 @@ impl<T> PollExt<T> for Poll<T> {
+ /// When dynamically linked against libcurl, we want to ignore some failures
+ /// when using old versions that don't support certain features.
+ #[macro_export]
++#[cfg(not(target_os = "wasi"))]
+ macro_rules! try_old_curl {
+     ($e:expr, $msg:expr) => {
+         let result = $e;
+@@ -70,6 +73,7 @@ macro_rules! try_old_curl {
+ /// possible and multiplexing is possible. All in all this reduces the number
+ /// of connections down to a more manageable state.
+ #[macro_export]
++#[cfg(not(target_os = "wasi"))]
+ macro_rules! try_old_curl_http2_pipewait {
+     ($multiplexing:expr, $handle:expr) => {
+         if $multiplexing {
+diff --git a/src/tools/cargo/src/util/network/retry.rs b/src/tools/cargo/src/util/network/retry.rs
+index e44be70..ef44442 100644
+--- a/src/tools/cargo/src/util/network/retry.rs
++++ b/src/tools/cargo/src/util/network/retry.rs
+@@ -190,6 +190,13 @@ impl<'a> Retry<'a> {
+ }
+ 
+ fn maybe_spurious(err: &Error) -> bool {
++    #[cfg(target_os = "wasi")]
++    if let Some(async_http_error) = err.downcast_ref::<http_async::Error>() {
++        if async_http_error.is_spurious() {
++            return true;
++        }
++    }
++    #[cfg(not(target_os = "wasi"))]
+     fn maybe_spurious_curl(curl_err: &curl::Error) -> bool {
+         curl_err.is_couldnt_connect()
+             || curl_err.is_couldnt_resolve_proxy()
+@@ -202,6 +209,7 @@ fn maybe_spurious(err: &Error) -> bool {
+             || curl_err.is_ssl_connect_error()
+             || curl_err.is_partial_file()
+     }
++    #[cfg(not(target_os = "wasi"))]
+     if let Some(async_http_error) = err.downcast_ref::<http_async::Error>() {
+         match async_http_error {
+             http_async::Error::Easy(error) => return maybe_spurious_curl(error),
+@@ -219,6 +227,7 @@ fn maybe_spurious(err: &Error) -> bool {
+             _ => (),
+         }
+     }
++    #[cfg(not(target_os = "wasi"))]
+     if let Some(curl_err) = err.downcast_ref::<curl::Error>() {
+         if maybe_spurious_curl(curl_err) {
+             return true;
+@@ -230,8 +239,10 @@ fn maybe_spurious(err: &Error) -> bool {
+         }
+     }
+ 
++    #[cfg(not(target_os = "wasi"))]
+     use gix::protocol::transport::IsSpuriousError;
+ 
++    #[cfg(not(target_os = "wasi"))]
+     if let Some(err) = err.downcast_ref::<crate::sources::git::fetch::Error>() {
+         if err.is_spurious() {
+             return true;
+diff --git a/src/tools/cargo/src/workspace/profiles.rs b/src/tools/cargo/src/workspace/profiles.rs
+index b18d493..252473f 100644
+--- a/src/tools/cargo/src/workspace/profiles.rs
++++ b/src/tools/cargo/src/workspace/profiles.rs
+@@ -72,6 +72,8 @@ impl Profiles {
+     pub fn new(ws: &Workspace<'_>, requested_profile: InternedString) -> CargoResult<Profiles> {
+         let gctx = ws.gctx();
+         let incremental = match gctx.get_env_os("CARGO_INCREMENTAL") {
++            // rustc locks the folder of its session, and WASI has no file locks.
++            _ if cfg!(target_os = "wasi") => Some(false),
+             Some(v) => Some(v == "1"),
+             None => gctx
+                 .build_config()?

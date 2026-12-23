@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 51/59] epoll: hand back the 64 bits of data; epoll_pwait uses
+ its mask
+
+epoll_wait gave the descriptor in place of a data of 0 and left the upper
+half of data.u64 as it was in the caller's array. maxevents below 1 is
+EINVAL.
+---
+ libc-top-half/musl/src/linux/epoll.c | 60 +++++++++++++++++++---------
+ 1 file changed, 42 insertions(+), 18 deletions(-)
+
+diff --git a/libc-top-half/musl/src/linux/epoll.c b/libc-top-half/musl/src/linux/epoll.c
+index 5f4432f..95b1286 100644
+--- a/libc-top-half/musl/src/linux/epoll.c
++++ b/libc-top-half/musl/src/linux/epoll.c
+@@ -64,7 +64,6 @@ int epoll_ctl(int fd, int op, int fd2, struct epoll_event *ev)
+ 
+ int epoll_pwait(int fd, struct epoll_event *ev, int cnt, int to, const sigset_t *sigs)
+ {
+-    (void)sigs;
+     __wasi_size_t ret_val;
+     struct __wasi_epoll_event_t ev2[64];
+     __wasi_timestamp_t timeout;
+@@ -77,7 +76,45 @@ int epoll_pwait(int fd, struct epoll_event *ev, int cnt, int to, const sigset_t
+     {
+         cnt = 64;
+     }
+-    int error = __wasi_epoll_wait(fd, &ev2[0], cnt, timeout, &ret_val);
++    if (cnt <= 0)
++    {
++        errno = EINVAL;
++        return -1;
++    }
++    int error;
++    if (!sigs)
++    {
++        error = __wasi_epoll_wait(fd, &ev2[0], cnt, timeout, &ret_val);
++    }
++    else
++    {
++        // Wait in slices: a handler may run between the change of the mask
++        // and the start of the wait.
++        struct __sig_mask_wait wait;
++        __wasi_timestamp_t left = timeout;
++        __sig_mask_enter(&wait, sigs);
++        for (;;)
++        {
++            __wasi_timestamp_t slice = left < __SIG_WAIT_SLICE ? left : __SIG_WAIT_SLICE;
++            ret_val = 0;
++            error = __sig_mask_ran(&wait) ? __WASI_ERRNO_INTR
++                : __wasi_epoll_wait(fd, &ev2[0], cnt, slice, &ret_val);
++            if (error != 0 || ret_val != 0)
++                break;
++            if (__sig_mask_ran(&wait))
++            {
++                error = __WASI_ERRNO_INTR;
++                break;
++            }
++            if (timeout != 0xffffffffffffffff)
++            {
++                left -= slice;
++                if (left == 0)
++                    break;
++            }
++        }
++        __sig_mask_leave(&wait);
++    }
+     if (error == 0)
+     {
+         cnt = ret_val;
+@@ -100,22 +137,9 @@ int epoll_pwait(int fd, struct epoll_event *ev, int cnt, int to, const sigset_t
+                 ev[c].events |= EPOLLET;
+             if ((ev2[c].events & __WASI_EPOLL_TYPE_EPOLLONESHOT) != 0)
+                 ev[c].events |= EPOLLONESHOT;
+-            if (ev2[c].data.ptr)
+-            {
+-                ev[c].data.ptr = (void *)ev2[c].data.ptr;
+-            }
+-            else if (ev2[c].data.fd)
+-            {
+-                ev[c].data.fd = ev2[c].data.fd;
+-            }
+-            else if (ev2[c].data.data1)
+-            {
+-                ev[c].data.u32 = ev2[c].data.data1;
+-            }
+-            else
+-            {
+-                ev[c].data.u64 = ev2[c].data.data2;
+-            }
++            // data is one field of 64 bits; the runtime hands back what
++            // epoll_ctl was given, also a 0 and the upper half.
++            ev[c].data.u64 = ev2[c].data.data2;
+         }
+         return (int)ret_val;
+     }
+-- 
+2.39.5 (Apple Git-154)
+

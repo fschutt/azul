@@ -1,7 +1,8 @@
 //! A JavaScript action in a guest of its own.
 //!
 //! The action is started by `action_start.js` on the node of the tool store. node is the first program of the guest and not a child of a
-//! shell: the engine gives its interface to the first program only. The guest has the folder of the job and nothing else of this machine. It has no
+//! shell: the engine gives its interface to the first program only. The guest has the folder of the job and, read-only, the certificate
+//! authorities of a guest ([`guest_ca`]), and nothing else of this machine. It has no
 //! network; an action that was handed the token of the job reaches the API of the repository's server and no other host.
 //!
 //! The values of the action are in a file of the folder of the job, a secret by its name only. The text of a secret goes to the guest over the
@@ -18,7 +19,7 @@ use serde_json::json;
 
 use crate::{
     action_fetch::Kept,
-    action_files as files, ci_secrets,
+    action_files as files, ci_secrets, guest_ca,
     job::Spec,
     job_run::{end_text, reason_of_failure, Exec, Place, StepReport, StepState},
     runner::{self, Base},
@@ -253,6 +254,14 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
     for package in spec.packages.iter().filter(|package| Some(*package) != node) {
         args.extend(["--use".to_string(), package.clone()]);
     }
+    if let Some(trust) = &spec.trust {
+        // the environment of the action comes in CALL.json; the starter keeps these beside it
+        args.extend(guest_ca::volumes(trust, spec));
+        args.extend(guest_ca::variables(trust, spec).into_iter().flat_map(|(name, value)| ["--env".to_string(), format!("{name}={value}")]));
+    }
+    if let Some(shared) = &spec.shared {
+        args.extend(runner::shared_volumes(shared));
+    }
     if let Some(work) = work {
         args.extend(["--volume".to_string(), format!("{}:{GUEST_ROOT}", work.display()), "--cwd".to_string(), GUEST_ROOT.to_string()]);
     }
@@ -290,10 +299,6 @@ pub fn is_call(command: &str) -> bool {
     command.strip_prefix(secrets::READ_FROM_STDIN).map_or(command, str::trim_start).starts_with(WORD)
 }
 
-/// The path of a file in the folder of the job as a step of the guest sees it.
-pub fn in_guest(relative: &str) -> String {
-    format!("{GUEST_ROOT}/{relative}")
-}
 
 /// The host that serves the API of a repository, with its port, and the one that takes files.
 pub fn api_hosts(api_url: Option<&str>) -> Vec<String> {

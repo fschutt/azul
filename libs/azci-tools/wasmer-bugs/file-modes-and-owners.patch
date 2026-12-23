@@ -1,0 +1,3442 @@
+feat(wasix): files have modes and owners, programs have credentials
+
+* wasix: fd_filestat_get2 and path_filestat_get2 return the file mode
+
+WASI's filestat has no permission bits, so a guest's stat could only
+guess them from the file type, and fd_chmod's bits could not be read
+back.
+
+virtual-fs Metadata gains `mode` (st_mode & 0o7777, 0 = unknown). The
+host filesystem reports the real bits. The memory filesystem keeps the
+bits set through set_mode (fd_chmod), and a new file starts at 0. The
+other backends report 0.
+
+Two new WASIX calls return a filestat plus the mode:
+fd_filestat_get2(fd, buf, mode) and
+path_filestat_get2(fd, flags, path, path_len, buf, mode).
+
+This is for our engine line only: a libc that imports these calls makes
+binaries that do not instantiate on a runtime without them.
+
+* feat(wasix): an instance identity, owners in stat, and fd_chmod by ownership
+
+The guest runs as a user: 1000:1000 unless it is started as another one
+(root only when asked for). Programs that check ownership (PostgreSQL's
+data directory, ssh keys, git's safe.directory) need getuid() and
+stat().st_uid to agree.
+
+- WasiState holds the instance's credentials; fork, spawn and exec
+  inherit them. WasiEnvBuilder::identity, WasiRunner::with_identity and
+  `wasmer run --uid N --gid N` set them.
+- proc_credentials_get(*Credentials) -> errno: uid, gid, euid, egid
+  (4 x u32), for getuid/geteuid/getgid/getegid.
+- fd_filestat_get2 / path_filestat_get2 write a Filestat2Ext instead of a
+  bare mode: mode, uid, gid and a `valid` mask (MODE=1, UID=2, GID=4), 16
+  bytes. MODE is set when the file system keeps a mode, and then 0 is a
+  real 0o000; UID and GID are always set.
+- Owners map as in a Linux user namespace: a host file of the engine's own
+  user/group shows the instance's ids, a host file of anybody else shows
+  65534 (nobody), and files the engine made (memory, packages, pipes) are
+  the instance's.
+- virtual-fs: Metadata.mode becomes Option<u32> (None = no mode kept), and
+  Metadata gains uid/gid (host files have the host's). FileSystem::set_mode
+  changes the mode of a path: host_fs and mem_fs implement it, the
+  wrappers forward it, an overlay refuses a file only its read-only layers
+  hold.
+- fd_chmod needs no access right and works on directories, as on Linux it
+  only needs ownership: allowed when the file shows the process's euid as
+  owner, or euid is 0, else EPERM.
+
+Tests: Filestat2Ext and Credentials layouts; the owner mapping; the
+default identity, root on request and inheritance on fork; a memory
+directory keeping a chmod (0 included); host_fs set_mode on a directory
+and host owners; fd_chmod's ownership rule; wasm test path/identity-stat
+(credentials, a host file and a memory directory chmod'ed through
+read-only fds, root's /etc/passwd shown as 65534 and refused with EPERM).
+
+* feat(wasix): path_chmod changes a mode by path, as fchmodat
+
+A host file at mode 0 cannot be opened, so fd_chmod cannot reach it, though
+Linux lets its owner chmod it. path_chmod follows fd_chmod's ownership rule
+and needs only the lookup right on its directory fd. Without SYMLINK_FOLLOW a
+final symlink gives ENOTSUP, as on Linux. The identity-stat fixture takes a
+host file to 0 and back, and checks the symlink and EPERM cases.
+
+* feat(wasix): create modes, recorded owners and proc_credentials_set
+
+path_open3 and path_create_directory2 take the mode of a file or directory
+they create. The backend applies it at creation (host_fs: open mode, then an
+exact chmod past the host umask; mem_fs: in the new node), so a new file never
+shows another mode. An existing file keeps its mode. O_CREAT on an existing
+directory gives EISDIR, as on Linux.
+
+proc_credentials_set changes the real, effective and saved ids with Linux's
+setresuid/setresgid rules, per process. Credentials grow to 24 bytes with the
+saved ids. fork and spawn inherit them; exec makes the saved ids effective.
+
+A file or directory a process creates now belongs to its effective ids.
+virtual-fs gains FileSystem::set_owner and Metadata::owner (Host or Guest ids).
+mem_fs keeps the owner in the node; host_fs keeps a table by device and inode,
+because an engine without privileges cannot chown. The owner mapping of host
+files stays the identity the instance started as.
+
+Modes keep the sticky bit (0o1777). The wasm_tests harness gains
+with modes, drops to 1234:4321, and checks the owners and the EPERM cases.
+
+Fork branch ci-wip/azci-engine-19 at 62338b3abc09.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after waitpid-any-no-wait.patch.
+
+diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs
+index c5654c4..8de35c5 100644
+--- a/lib/cli/src/commands/run/mod.rs
++++ b/lib/cli/src/commands/run/mod.rs
+@@ -616,6 +616,12 @@ impl Run {
+             .with_home_mapped(is_home_mapped)
+             .with_forward_host_env(self.wasi.forward_host_env)
+             .with_capabilities(self.wasi.capabilities());
++        if self.wasi.uid.is_some() || self.wasi.gid.is_some() {
++            runner.with_identity(
++                self.wasi.uid.unwrap_or(wasmer_wasix::DEFAULT_UID),
++                self.wasi.gid.unwrap_or(wasmer_wasix::DEFAULT_GID),
++            );
++        }
+ 
+         if let Some(cwd) = self.wasi.cwd.as_ref() {
+             if !cwd.starts_with("/") {
+diff --git a/lib/cli/src/commands/run/wasi.rs b/lib/cli/src/commands/run/wasi.rs
+index 8c327f9..00bb5a4 100644
+--- a/lib/cli/src/commands/run/wasi.rs
++++ b/lib/cli/src/commands/run/wasi.rs
+@@ -117,6 +117,15 @@ pub struct Wasi {
+     #[clap(long, env)]
+     pub(crate) forward_host_env: bool,
+ 
++    /// The user id the guest runs as (getuid, and the owner its files show).
++    /// Default 1000; 0 runs it as root.
++    #[clap(long = "uid", name = "UID")]
++    pub(crate) uid: Option<u32>,
++
++    /// The group id the guest runs as. Default 1000.
++    #[clap(long = "gid", name = "GID")]
++    pub(crate) gid: Option<u32>,
++
+     /// List of other containers this module depends on
+     #[clap(long = "use", name = "USE")]
+     pub(crate) uses: Vec<String>,
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index e90a262..626c0f9 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -26,6 +26,18 @@ impl FileSystem for ArcFileSystem {
+         self.fs.readlink(path)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        self.fs.set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.create_dir_mode(path, mode)
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         self.fs.read_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/empty_fs.rs b/lib/virtual-fs/src/empty_fs.rs
+index a15fe73..96c899a 100644
+--- a/lib/virtual-fs/src/empty_fs.rs
++++ b/lib/virtual-fs/src/empty_fs.rs
+@@ -50,6 +50,8 @@ impl FileSystem for EmptyFileSystem {
+                 created: 0,
+                 modified: 0,
+                 len: 0,
++                mode: None,
++                owner: None,
+             })
+         } else {
+             Err(FsError::EntryNotFound)
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 7023be8..0aab71b 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1,15 +1,16 @@
+ use crate::{
+-    DirEntry, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig, ReadDir,
+-    Result, VirtualFile,
++    DirEntry, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig, Owner,
++    ReadDir, Result, VirtualFile,
+ };
+ use bytes::{Buf, Bytes};
+ use futures::future::BoxFuture;
++use std::collections::HashMap;
+ use std::convert::TryInto;
+ use std::fs;
+ use std::io::{self, Read, Seek, Write};
+ use std::path::{Component, Path, PathBuf};
+ use std::pin::Pin;
+-use std::sync::Arc;
++use std::sync::{Arc, RwLock};
+ use std::task::{Context, Poll};
+ use std::time::{SystemTime, UNIX_EPOCH};
+ use tokio::fs as tfs;
+@@ -20,6 +21,10 @@ use tokio::runtime::Handle;
+ pub struct FileSystem {
+     handle: Handle,
+     root: PathBuf,
++    /// Owners the guest recorded with `set_owner`, by host device and inode:
++    /// an engine without privileges cannot chown, and the key follows the file
++    /// through renames and hard links. Clones share the table.
++    owners: Arc<RwLock<HashMap<(u64, u64), (u32, u32)>>>,
+ }
+ 
+ #[allow(dead_code)]
+@@ -101,7 +106,11 @@ impl FileSystem {
+     pub fn new(handle: Handle, root: impl Into<PathBuf>) -> Result<Self> {
+         let root = canonicalize(&root.into())?;
+ 
+-        Ok(FileSystem { handle, root })
++        Ok(FileSystem {
++            handle,
++            root,
++            owners: Default::default(),
++        })
+     }
+ 
+     fn prepare_path(&self, path: &Path) -> Result<PathBuf> {
+@@ -121,6 +130,54 @@ impl FileSystem {
+         debug_assert!(path.starts_with(&self.root));
+         Ok(path)
+     }
++
++    /// `md` (made from `host`) with the owner the guest recorded, if any.
++    fn with_recorded_owner(&self, host: &fs::Metadata, mut md: Metadata) -> Metadata {
++        if let Some(key) = file_key(host)
++            && let Some(&(uid, gid)) = self.owners.read().unwrap().get(&key)
++        {
++            md.owner = Some(Owner::Guest { uid, gid });
++        }
++        md
++    }
++
++    fn host_metadata(&self, host: fs::Metadata) -> Result<Metadata> {
++        let md = host.clone().try_into()?;
++        Ok(self.with_recorded_owner(&host, md))
++    }
++
++    /// Forgets the owner recorded for `host` once its last link goes, so a
++    /// reused inode does not inherit it.
++    fn forget_owner_if_last_link(&self, host: &fs::Metadata) {
++        if link_count(host) <= 1
++            && let Some(key) = file_key(host)
++        {
++            self.owners.write().unwrap().remove(&key);
++        }
++    }
++}
++
++/// The host's (device, inode) of a file, where the host has them.
++#[cfg(unix)]
++fn file_key(meta: &fs::Metadata) -> Option<(u64, u64)> {
++    use std::os::unix::fs::MetadataExt;
++    Some((meta.dev(), meta.ino()))
++}
++
++#[cfg(not(unix))]
++fn file_key(_meta: &fs::Metadata) -> Option<(u64, u64)> {
++    None
++}
++
++#[cfg(unix)]
++fn link_count(meta: &fs::Metadata) -> u64 {
++    use std::os::unix::fs::MetadataExt;
++    meta.nlink()
++}
++
++#[cfg(not(unix))]
++fn link_count(_meta: &fs::Metadata) -> u64 {
++    1
+ }
+ 
+ impl crate::FileSystem for FileSystem {
+@@ -131,6 +188,36 @@ impl crate::FileSystem for FileSystem {
+         Ok(host_root_relative_target(&self.root, target))
+     }
+ 
++    #[cfg(unix)]
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        use std::os::unix::fs::PermissionsExt;
++        let path = self.prepare_path(path)?;
++        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o1777))?;
++        Ok(())
++    }
++
++    #[cfg(unix)]
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        let path = self.prepare_path(path)?;
++        let key = file_key(&fs::symlink_metadata(path)?).ok_or(FsError::Unsupported)?;
++        self.owners.write().unwrap().insert(key, (uid, gid));
++        Ok(())
++    }
++
++    #[cfg(unix)]
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
++        let path = self.prepare_path(path)?;
++        if path.parent().is_none() {
++            return Err(FsError::BaseNotDirectory);
++        }
++        // The host's umask can only take bits away, so the directory never
++        // shows more than `mode`; the chmod then gives it exactly `mode`.
++        fs::DirBuilder::new().mode(mode & 0o777).create(&path)?;
++        fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o1777))?;
++        Ok(())
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         let path = self.prepare_path(path)?;
+ 
+@@ -147,10 +234,11 @@ impl crate::FileSystem for FileSystem {
+                 let path = Path::new("/").join(path);
+ 
+                 let metadata = fs::symlink_metadata(entry.path())?;
++                let converted = metadata.clone().try_into()?;
+ 
+                 Ok(DirEntry {
+                     path,
+-                    metadata: Ok(metadata.try_into()?),
++                    metadata: Ok(self.with_recorded_owner(&metadata, converted)),
+                 })
+             })
+             .collect::<std::result::Result<Vec<DirEntry>, io::Error>>()
+@@ -202,7 +290,12 @@ impl crate::FileSystem for FileSystem {
+         {
+             return Err(FsError::DirectoryNotEmpty);
+         }
+-        fs::remove_dir(path).map_err(Into::into)
++        let host = fs::symlink_metadata(&path).ok();
++        fs::remove_dir(&path)?;
++        if let Some(host) = host {
++            self.forget_owner_if_last_link(&host);
++        }
++        Ok(())
+     }
+ 
+     fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, Result<()>> {
+@@ -254,7 +347,12 @@ impl crate::FileSystem for FileSystem {
+             return Err(FsError::BaseNotDirectory);
+         }
+ 
+-        fs::remove_file(path).map_err(Into::into)
++        let host = fs::symlink_metadata(&path).ok();
++        fs::remove_file(&path)?;
++        if let Some(host) = host {
++            self.forget_owner_if_last_link(&host);
++        }
++        Ok(())
+     }
+ 
+     fn new_open_options(&self) -> OpenOptions<'_> {
+@@ -264,17 +362,13 @@ impl crate::FileSystem for FileSystem {
+     fn metadata(&self, path: &Path) -> Result<Metadata> {
+         let path = self.prepare_path(path)?;
+ 
+-        fs::metadata(path)
+-            .and_then(TryInto::try_into)
+-            .map_err(Into::into)
++        self.host_metadata(fs::metadata(path)?)
+     }
+ 
+     fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
+         let path = self.prepare_path(path)?;
+ 
+-        fs::symlink_metadata(path)
+-            .and_then(TryInto::try_into)
+-            .map_err(Into::into)
++        self.host_metadata(fs::symlink_metadata(path)?)
+     }
+ 
+     fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
+@@ -313,6 +407,30 @@ fn file_type_of(filetype: std::fs::FileType) -> FileType {
+     }
+ }
+ 
++/// The permission bits of a host file, or 0 where the host has none.
++#[cfg(unix)]
++fn mode_of(meta: &std::fs::Metadata) -> Option<u32> {
++    use std::os::unix::fs::PermissionsExt;
++    Some(meta.permissions().mode() & 0o7777)
++}
++
++#[cfg(not(unix))]
++fn mode_of(_meta: &std::fs::Metadata) -> Option<u32> {
++    None
++}
++
++/// The owner (uid, gid) of a host file, where the host has one.
++#[cfg(unix)]
++fn owner_of(meta: &std::fs::Metadata) -> Option<(u32, u32)> {
++    use std::os::unix::fs::MetadataExt;
++    Some((meta.uid(), meta.gid()))
++}
++
++#[cfg(not(unix))]
++fn owner_of(_meta: &std::fs::Metadata) -> Option<(u32, u32)> {
++    None
++}
++
+ impl TryInto<Metadata> for std::fs::Metadata {
+     type Error = io::Error;
+ 
+@@ -332,6 +450,8 @@ impl TryInto<Metadata> for std::fs::Metadata {
+                 .and_then(|time| time.duration_since(UNIX_EPOCH).map_err(io::Error::other))
+                 .map_or(0, |time| time.as_nanos() as u64),
+             len: self.len(),
++            mode: mode_of(&self),
++            owner: owner_of(&self).map(|(uid, gid)| Owner::Host { uid, gid }),
+         })
+     }
+ }
+@@ -361,19 +481,33 @@ impl crate::FileOpener for FileSystem {
+             .create_new(conf.create_new())
+             .create(conf.create())
+             .append(append)
+-            .truncate(conf.truncate())
+-            .open(&path)
+-            .map_err(Into::into)
+-            .map(|file| {
+-                Box::new(File::new(
+-                    self.handle.clone(),
+-                    file,
+-                    path.to_owned(),
+-                    read,
+-                    write,
+-                    append,
+-                )) as Box<dyn VirtualFile + Send + Sync + 'static>
+-            })
++            .truncate(conf.truncate());
++        // A create mode applies only when this open surely creates the file
++        // (create_new); with plain create an existing file keeps its mode.
++        #[cfg(unix)]
++        let create_mode = conf.mode.filter(|_| conf.create_new());
++        #[cfg(unix)]
++        if let Some(mode) = create_mode {
++            use std::os::unix::fs::OpenOptionsExt;
++            oo.mode(mode & 0o777);
++        }
++        let file = oo.open(&path)?;
++        // The host's umask may have taken bits away; give it exactly `mode`.
++        #[cfg(unix)]
++        if let Some(mode) = create_mode {
++            use std::os::unix::fs::PermissionsExt;
++            file.set_permissions(fs::Permissions::from_mode(mode & 0o1777))?;
++        }
++        Ok(file).map(|file| {
++            Box::new(File::new(
++                self.handle.clone(),
++                file,
++                path.to_owned(),
++                read,
++                write,
++                append,
++            )) as Box<dyn VirtualFile + Send + Sync + 'static>
++        })
+     }
+ }
+ 
+@@ -540,7 +674,7 @@ impl VirtualFile for File {
+     fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
+         use std::os::unix::fs::PermissionsExt;
+         self.inner_std
+-            .set_permissions(fs::Permissions::from_mode(mode & 0o777))
++            .set_permissions(fs::Permissions::from_mode(mode & 0o1777))
+             .map_err(Into::into)
+     }
+ 
+@@ -1074,6 +1208,7 @@ mod tests {
+     use super::FileSystem;
+     use crate::FileSystem as FileSystemTrait;
+     use crate::FsError;
++    use crate::Owner;
+     use std::path::Path;
+ 
+     /// `list_dir` gives the names and types that `read_dir` gives, and a link is a link.
+@@ -1448,6 +1583,105 @@ mod tests {
+         );
+     }
+ 
++    /// The metadata of a host file carries its permission bits.
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn metadata_carries_the_host_permission_bits() {
++        use std::os::unix::fs::PermissionsExt;
++
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        let host = temp.path().join("tool");
++        std::fs::write(&host, b"#!/bin/sh\n").unwrap();
++        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o750)).unwrap();
++        assert_eq!(fs.metadata(Path::new("/tool")).unwrap().mode, Some(0o750));
++
++        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o640)).unwrap();
++        assert_eq!(fs.metadata(Path::new("/tool")).unwrap().mode, Some(0o640));
++
++        // A directory takes a chmod by path.
++        std::fs::create_dir(temp.path().join("dir")).unwrap();
++        fs.set_mode(Path::new("/dir"), 0o700).unwrap();
++        assert_eq!(fs.metadata(Path::new("/dir")).unwrap().mode, Some(0o700));
++
++        // And its owner: this process made it.
++        use std::os::unix::fs::MetadataExt;
++        let own = std::fs::metadata(&host).unwrap();
++        let md = fs.metadata(Path::new("/tool")).unwrap();
++        assert_eq!(
++            md.owner,
++            Some(Owner::Host {
++                uid: own.uid(),
++                gid: own.gid()
++            })
++        );
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn a_recorded_owner_follows_the_file_and_goes_with_its_last_link() {
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        std::fs::write(temp.path().join("made"), b"x").unwrap();
++
++        fs.set_owner(Path::new("/made"), 0, 0).unwrap();
++        let guest = Some(Owner::Guest { uid: 0, gid: 0 });
++        assert_eq!(fs.metadata(Path::new("/made")).unwrap().owner, guest);
++
++        // A rename and a hard link keep it; read_dir shows it too.
++        fs.rename(Path::new("/made"), Path::new("/moved"))
++            .await
++            .unwrap();
++        fs.hard_link(Path::new("/moved"), Path::new("/link"))
++            .unwrap();
++        assert_eq!(fs.metadata(Path::new("/link")).unwrap().owner, guest);
++        let listed = fs.read_dir(Path::new("/")).unwrap();
++        let owners: Vec<_> = listed.map(|e| e.unwrap().metadata.unwrap().owner).collect();
++        assert_eq!(owners, vec![guest, guest]);
++
++        // Removing one link keeps it for the other; removing the last forgets it.
++        fs.remove_file(Path::new("/moved")).unwrap();
++        assert_eq!(fs.metadata(Path::new("/link")).unwrap().owner, guest);
++        fs.remove_file(Path::new("/link")).unwrap();
++        assert!(fs.owners.read().unwrap().is_empty());
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn a_create_mode_is_exact_and_only_for_a_new_file() {
++        use std::os::unix::fs::PermissionsExt;
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        // 0o666 would lose bits to a 022 umask; the engine gives it exactly.
++        let mut conf = fs.new_open_options().get_config();
++        conf.write = true;
++        conf.create_new = true;
++        conf.mode = Some(0o666);
++        drop(crate::FileOpener::open(&fs, Path::new("/new"), &conf).unwrap());
++        assert_eq!(fs.metadata(Path::new("/new")).unwrap().mode, Some(0o666));
++
++        // An existing file keeps its mode under plain create.
++        std::fs::set_permissions(
++            temp.path().join("new"),
++            std::fs::Permissions::from_mode(0o600),
++        )
++        .unwrap();
++        conf.create_new = false;
++        conf.create = true;
++        conf.mode = Some(0o644);
++        drop(crate::FileOpener::open(&fs, Path::new("/new"), &conf).unwrap());
++        assert_eq!(fs.metadata(Path::new("/new")).unwrap().mode, Some(0o600));
++
++        // A directory, with the sticky bit.
++        fs.create_dir_mode(Path::new("/shared"), 0o1777).unwrap();
++        assert_eq!(
++            fs.metadata(Path::new("/shared")).unwrap().mode,
++            Some(0o1777)
++        );
++    }
++
+     #[tokio::test]
+     async fn test_metadata() {
+         use std::thread::sleep;
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 5d84095..2d7a4ce 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -102,6 +102,34 @@ pub use ops::{copy_reference, copy_reference_ext, create_dir_all, walk};
+ 
+ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+     fn readlink(&self, path: &Path) -> Result<PathBuf>;
++
++    /// Sets the permission bits (`mode & 0o1777`: rwx for owner, group and
++    /// other, and the sticky bit) of the file or directory at `path`, as
++    /// `chmod` does. A file system that keeps no modes answers
++    /// [`FsError::Unsupported`].
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        let _ = (path, mode);
++        Err(FsError::Unsupported)
++    }
++    /// Records `uid`:`gid` as the owner of the file or directory at `path`,
++    /// in the ids of the guest that made it. [`Metadata::owner`] reports it
++    /// from then on as [`Owner::Guest`]. A file system that keeps no owners
++    /// answers [`FsError::Unsupported`].
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        let _ = (path, uid, gid);
++        Err(FsError::Unsupported)
++    }
++    /// Creates a directory with the permission bits `mode & 0o1777`, as
++    /// `mkdir(path, mode)` does: the directory never shows another mode. The
++    /// default creates it and then sets the mode, so a file system that keeps
++    /// modes overrides it; one that keeps none just creates the directory.
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.create_dir(path)?;
++        match self.set_mode(path, mode) {
++            Err(FsError::Unsupported) => Ok(()),
++            other => other,
++        }
++    }
+     fn read_dir(&self, path: &Path) -> Result<ReadDir>;
+     /// Lists the names and the types of the entries of a folder, and nothing else.
+     ///
+@@ -167,6 +195,18 @@ where
+         (**self).readlink(path)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        (**self).set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        (**self).set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        (**self).create_dir_mode(path, mode)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         (**self).create_dir(path)
+     }
+@@ -224,6 +264,10 @@ pub struct OpenOptionsConfig {
+     pub create: bool,
+     pub append: bool,
+     pub truncate: bool,
++    /// The permission bits (`& 0o1777`) a file gets when this open creates
++    /// it; `None` leaves them to the file system. A file that already exists
++    /// keeps its mode.
++    pub mode: Option<u32>,
+ }
+ 
+ impl OpenOptionsConfig {
+@@ -236,6 +280,7 @@ impl OpenOptionsConfig {
+             create: parent_rights.create && self.create,
+             append: parent_rights.append && self.append,
+             truncate: parent_rights.truncate && self.truncate,
++            mode: self.mode,
+         }
+     }
+ 
+@@ -273,6 +318,7 @@ impl OpenOptionsConfig {
+             create,
+             append,
+             truncate,
++            mode: _,
+         } = *self;
+         append || write || create || create_new || truncate
+     }
+@@ -300,6 +346,7 @@ impl<'a> OpenOptions<'a> {
+                 create: false,
+                 append: false,
+                 truncate: false,
++                mode: None,
+             },
+         }
+     }
+@@ -314,6 +361,12 @@ impl<'a> OpenOptions<'a> {
+         self
+     }
+ 
++    /// Sets the permission bits a file gets if this open creates it.
++    pub fn create_mode(&mut self, mode: Option<u32>) -> &mut Self {
++        self.conf.mode = mode;
++        self
++    }
++
+     /// Sets the option for read access.
+     ///
+     /// This option, when true, will indicate that the file should be
+@@ -436,9 +489,9 @@ pub trait VirtualFile:
+     /// the extra bytes will be allocated and zeroed
+     fn set_len(&mut self, new_size: u64) -> Result<()>;
+ 
+-    /// Change the permission bits of the file (`fchmod`). Only the nine bits
+-    /// rwx for owner, group and other are applied; setuid, setgid and sticky
+-    /// are left out. The default says no: only a file of the host filesystem
++    /// Change the permission bits of the file (`fchmod`). The bits rwx for
++    /// owner, group and other and the sticky bit (0o1777) are applied; setuid
++    /// and setgid are left out. The default says no: only a file of the host filesystem
+     /// has permission bits to change.
+     fn set_mode(&mut self, _mode: u32) -> Result<()> {
+         Err(FsError::Unsupported)
+@@ -792,6 +845,25 @@ pub struct Metadata {
+     pub created: u64,
+     pub modified: u64,
+     pub len: u64,
++    /// Permission bits (`st_mode & 0o7777`) when the backend knows them.
++    /// `None` means unknown: the backend keeps no modes, and a caller falls
++    /// back to its own defaults. `Some(0)` is a real mode of 0o000.
++    pub mode: Option<u32>,
++    /// The owner, when the backend has one. `None` for files the engine made
++    /// itself without a recorded owner (memory, packages), which a caller
++    /// reads as its own user.
++    pub owner: Option<Owner>,
++}
++
++/// Who owns a file, in the id space the backend has it in.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Owner {
++    /// The host's user and group ids (a host file nobody recorded an owner
++    /// for).
++    Host { uid: u32, gid: u32 },
++    /// The ids of the guest that made the file, recorded with
++    /// [`FileSystem::set_owner`].
++    Guest { uid: u32, gid: u32 },
+ }
+ 
+ impl Metadata {
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index 12cd5be..850fa93 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -178,6 +178,20 @@ impl VirtualFile for FileHandle {
+         Err(crate::FsError::UnknownError)
+     }
+ 
++    /// The memory filesystem keeps the bits in the node's metadata, so a
++    /// later `metadata()` reports them. As on the host, rwx and the sticky bit
++    /// (0o1777) are kept, and nothing checks the bits on access.
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        let mut fs = self.filesystem.inner.write().map_err(|_| FsError::Lock)?;
++        match fs.storage.get_mut(self.inode) {
++            Some(node) => {
++                node.metadata_mut().mode = Some(mode & 0o1777);
++                Ok(())
++            }
++            None => Err(FsError::UnknownError),
++        }
++    }
++
+     fn size(&self) -> u64 {
+         let fs = match self.filesystem.inner.read() {
+             Ok(fs) => fs,
+@@ -342,6 +356,8 @@ impl VirtualFile for FileHandle {
+                         created: src.created_time(),
+                         modified: src.last_modified(),
+                         len: src.size(),
++                        mode: None,
++                        owner: None,
+                     };
+ 
+                     *inode = Node::CustomFile(CustomFileNode {
+@@ -375,6 +391,8 @@ impl VirtualFile for FileHandle {
+                         created: 1,
+                         modified: 1,
+                         len: src.len() as u64,
++                        mode: None,
++                        owner: None,
+                     };
+ 
+                     *inode = Node::ReadOnlyFile(ReadOnlyFileNode {
+@@ -664,6 +682,66 @@ mod test_virtual_file {
+         assert_eq!(file.size(), 7, "file has a new length");
+     }
+ 
++    /// A new file's mode is unknown (0); `set_mode` keeps the bits for later
++    /// `metadata()` calls.
++    #[tokio::test]
++    async fn set_mode_is_kept_in_the_metadata() {
++        let fs = FileSystem::default();
++
++        let mut file = fs
++            .new_open_options()
++            .write(true)
++            .create_new(true)
++            .open(path!("/tool"))
++            .expect("failed to create a new file");
++        assert_eq!(fs.metadata(path!("/tool")).unwrap().mode, None);
++
++        assert!(matches!(file.set_mode(0o755), Ok(())), "setting a mode");
++        assert_eq!(fs.metadata(path!("/tool")).unwrap().mode, Some(0o755));
++
++        assert!(matches!(file.set_mode(0o5640), Ok(())), "setting a mode");
++        assert_eq!(fs.metadata(path!("/tool")).unwrap().mode, Some(0o1640));
++    }
++
++    #[tokio::test]
++    async fn a_create_mode_an_owner_and_a_directory_mode_are_kept() {
++        let fs = FileSystem::default();
++
++        // A create mode applies to the file this open creates...
++        let _file = fs
++            .new_open_options()
++            .write(true)
++            .create(true)
++            .create_mode(Some(0o4600))
++            .open(path!("/made"))
++            .expect("failed to create a new file");
++        assert_eq!(fs.metadata(path!("/made")).unwrap().mode, Some(0o600));
++        // ...and not to one that exists.
++        let _again = fs
++            .new_open_options()
++            .write(true)
++            .create(true)
++            .create_mode(Some(0o644))
++            .open(path!("/made"))
++            .expect("failed to open the file");
++        assert_eq!(fs.metadata(path!("/made")).unwrap().mode, Some(0o600));
++
++        assert_eq!(fs.metadata(path!("/made")).unwrap().owner, None);
++        fs.set_owner(path!("/made"), 1234, 4321).unwrap();
++        assert_eq!(
++            fs.metadata(path!("/made")).unwrap().owner,
++            Some(crate::Owner::Guest {
++                uid: 1234,
++                gid: 4321
++            })
++        );
++
++        fs.create_dir_mode(path!("/shared"), 0o1777).unwrap();
++        assert_eq!(fs.metadata(path!("/shared")).unwrap().mode, Some(0o1777));
++        fs.create_dir(path!("/plain")).unwrap();
++        assert_eq!(fs.metadata(path!("/plain")).unwrap().mode, None);
++    }
++
+     #[tokio::test]
+     async fn test_unlink() {
+         let fs = FileSystem::default();
+diff --git a/lib/virtual-fs/src/mem_fs/file_opener.rs b/lib/virtual-fs/src/mem_fs/file_opener.rs
+index 5687140..c28002f 100644
+--- a/lib/virtual-fs/src/mem_fs/file_opener.rs
++++ b/lib/virtual-fs/src/mem_fs/file_opener.rs
+@@ -49,6 +49,8 @@ impl FileSystem {
+                             created: time,
+                             modified: time,
+                             len: file_len,
++                            mode: None,
++                            owner: None,
+                         }
+                     },
+                     lifecycle: Arc::default(),
+@@ -110,6 +112,8 @@ impl FileSystem {
+                             created: time,
+                             modified: time,
+                             len: 0,
++                            mode: None,
++                            owner: None,
+                         }
+                     }
+                 };
+@@ -196,6 +200,8 @@ impl FileSystem {
+                                 created: time,
+                                 modified: time,
+                                 len: 0,
++                                mode: None,
++                                owner: None,
+                             }
+                         },
+                     }));
+@@ -267,6 +273,8 @@ impl FileSystem {
+                     created: time,
+                     modified: time,
+                     len: 0,
++                    mode: None,
++                    owner: None,
+                 }
+             },
+             lifecycle: Arc::default(),
+@@ -515,6 +523,8 @@ impl crate::FileOpener for FileSystem {
+                         created: time,
+                         modified: time,
+                         len: 0,
++                        mode: conf.mode.map(|mode| mode & 0o1777),
++                        owner: None,
+                     }
+                 };
+                 let inode_of_file = fs.storage.vacant_entry().key();
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index e03a56e..0655e00 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -3,7 +3,7 @@
+ use self::offloaded_file::OffloadBackingStore;
+ 
+ use super::*;
+-use crate::{DirEntry, FileType, FsError, Metadata, OpenOptions, ReadDir, Result};
++use crate::{DirEntry, FileType, FsError, Metadata, OpenOptions, Owner, ReadDir, Result};
+ use futures::future::{BoxFuture, Either};
+ use slab::Slab;
+ use std::collections::VecDeque;
+@@ -23,6 +23,89 @@ pub struct FileSystem {
+ }
+ 
+ impl FileSystem {
++    /// Creates a directory with `mode` (already masked), or with no mode.
++    fn create_dir_with(&self, path: &Path, mode: Option<u32>) -> Result<()> {
++        if crate::FileSystem::read_dir(self, path).is_ok() {
++            return Err(FsError::AlreadyExists);
++        }
++
++        let (inode_of_parent, name_of_directory) = {
++            // Read lock.
++            let guard = self.inner.read().map_err(|_| FsError::Lock)?;
++
++            // Canonicalize the path without checking the path exists,
++            // because it's about to be created.
++            let path = guard.canonicalize_without_inode(path)?;
++
++            // Check the path has a parent.
++            let parent_of_path = path.parent().ok_or(FsError::BaseNotDirectory)?;
++
++            // Check the directory name.
++            let name_of_directory = path
++                .file_name()
++                .ok_or(FsError::InvalidInput)?
++                .to_os_string();
++
++            // Find the parent inode.
++            let inode_of_parent = match guard.inode_of_parent(parent_of_path)? {
++                InodeResolution::Found(a) => a,
++                InodeResolution::Redirect(fs, mut path) => {
++                    drop(guard);
++                    path.push(name_of_directory);
++                    return match mode {
++                        Some(mode) => fs.create_dir_mode(path.as_path(), mode),
++                        None => fs.create_dir(path.as_path()),
++                    };
++                }
++            };
++
++            (inode_of_parent, name_of_directory)
++        };
++
++        if crate::FileSystem::read_dir(self, path).is_ok() {
++            return Err(FsError::AlreadyExists);
++        }
++
++        {
++            // Write lock.
++            let mut fs = self.inner.write().map_err(|_| FsError::Lock)?;
++
++            // Creating the directory in the storage.
++            let inode_of_directory = fs.storage.vacant_entry().key();
++            let real_inode_of_directory = fs.storage.insert(Node::Directory(DirectoryNode {
++                inode: inode_of_directory,
++                name: name_of_directory,
++                children: Vec::new(),
++                metadata: {
++                    let time = time();
++
++                    Metadata {
++                        ft: FileType {
++                            dir: true,
++                            ..Default::default()
++                        },
++                        accessed: time,
++                        created: time,
++                        modified: time,
++                        len: 0,
++                        mode,
++                        owner: None,
++                    }
++                },
++            }));
++
++            assert_eq!(
++                inode_of_directory, real_inode_of_directory,
++                "new directory inode should have been correctly calculated",
++            );
++
++            // Adding the new directory to its parent.
++            fs.add_child_to_node(inode_of_parent, inode_of_directory)?;
++        }
++
++        Ok(())
++    }
++
+     pub fn set_memory_limiter(&self, limiter: crate::limiter::DynFsMemoryLimiter) {
+         self.inner.write().unwrap().limiter = Some(limiter);
+     }
+@@ -239,6 +322,8 @@ impl FileSystem {
+                         created: time,
+                         modified: time,
+                         len: 0,
++                        mode: None,
++                        owner: None,
+                     }
+                 },
+             }));
+@@ -300,6 +385,8 @@ impl FileSystem {
+                     created: time,
+                     modified: time,
+                     len: source.as_os_str().len() as u64,
++                    mode: None,
++                    owner: None,
+                 }
+             },
+         }));
+@@ -384,80 +471,26 @@ impl crate::FileSystem for FileSystem {
+     }
+ 
+     fn create_dir(&self, path: &Path) -> Result<()> {
+-        if self.read_dir(path).is_ok() {
+-            return Err(FsError::AlreadyExists);
+-        }
+-
+-        let (inode_of_parent, name_of_directory) = {
+-            // Read lock.
+-            let guard = self.inner.read().map_err(|_| FsError::Lock)?;
+-
+-            // Canonicalize the path without checking the path exists,
+-            // because it's about to be created.
+-            let path = guard.canonicalize_without_inode(path)?;
+-
+-            // Check the path has a parent.
+-            let parent_of_path = path.parent().ok_or(FsError::BaseNotDirectory)?;
+-
+-            // Check the directory name.
+-            let name_of_directory = path
+-                .file_name()
+-                .ok_or(FsError::InvalidInput)?
+-                .to_os_string();
+-
+-            // Find the parent inode.
+-            let inode_of_parent = match guard.inode_of_parent(parent_of_path)? {
+-                InodeResolution::Found(a) => a,
+-                InodeResolution::Redirect(fs, mut path) => {
+-                    drop(guard);
+-                    path.push(name_of_directory);
+-                    return fs.create_dir(path.as_path());
+-                }
+-            };
+-
+-            (inode_of_parent, name_of_directory)
+-        };
+-
+-        if self.read_dir(path).is_ok() {
+-            return Err(FsError::AlreadyExists);
+-        }
+-
+-        {
+-            // Write lock.
+-            let mut fs = self.inner.write().map_err(|_| FsError::Lock)?;
+-
+-            // Creating the directory in the storage.
+-            let inode_of_directory = fs.storage.vacant_entry().key();
+-            let real_inode_of_directory = fs.storage.insert(Node::Directory(DirectoryNode {
+-                inode: inode_of_directory,
+-                name: name_of_directory,
+-                children: Vec::new(),
+-                metadata: {
+-                    let time = time();
+-
+-                    Metadata {
+-                        ft: FileType {
+-                            dir: true,
+-                            ..Default::default()
+-                        },
+-                        accessed: time,
+-                        created: time,
+-                        modified: time,
+-                        len: 0,
+-                    }
+-                },
+-            }));
++        self.create_dir_with(path, None)
++    }
+ 
+-            assert_eq!(
+-                inode_of_directory, real_inode_of_directory,
+-                "new directory inode should have been correctly calculated",
+-            );
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.create_dir_with(path, Some(mode & 0o1777))
++    }
+ 
+-            // Adding the new directory to its parent.
+-            fs.add_child_to_node(inode_of_parent, inode_of_directory)?;
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        let mut guard = self.inner.write().map_err(|_| FsError::Lock)?;
++        match guard.inode_of(path)? {
++            InodeResolution::Found(inode) => {
++                let node = guard.storage.get_mut(inode).ok_or(FsError::UnknownError)?;
++                node.metadata_mut().owner = Some(Owner::Guest { uid, gid });
++                Ok(())
++            }
++            InodeResolution::Redirect(fs, path) => {
++                drop(guard);
++                fs.set_owner(path.as_path(), uid, gid)
++            }
+         }
+-
+-        Ok(())
+     }
+ 
+     fn create_symlink(&self, source: &Path, target: &Path) -> Result<()> {
+@@ -612,6 +645,21 @@ impl crate::FileSystem for FileSystem {
+         }
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        let mut guard = self.inner.write().map_err(|_| FsError::Lock)?;
++        match guard.inode_of(path)? {
++            InodeResolution::Found(inode) => {
++                let node = guard.storage.get_mut(inode).ok_or(FsError::UnknownError)?;
++                node.metadata_mut().mode = Some(mode & 0o1777);
++                Ok(())
++            }
++            InodeResolution::Redirect(fs, path) => {
++                drop(guard);
++                fs.set_mode(path.as_path(), mode)
++            }
++        }
++    }
++
+     fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
+         // Read lock.
+         let guard = self.inner.read().map_err(|_| FsError::Lock)?;
+@@ -1214,6 +1262,8 @@ impl Default for FileSystemInner {
+                 created: time,
+                 modified: time,
+                 len: 0,
++                mode: None,
++                owner: None,
+             },
+         }));
+ 
+@@ -1802,15 +1852,17 @@ mod test_filesystem {
+         let root_metadata = fs.metadata(path!("/"));
+ 
+         assert!(matches!(
+-            root_metadata,
+-            Ok(Metadata {
+-                ft: FileType { dir: true, .. },
+-                accessed,
+-                created,
+-                modified,
+-                len: 0
+-            }) if accessed == created && created == modified && modified > 0
+-        ));
++                    root_metadata,
++                    Ok(Metadata {
++                        ft: FileType { dir: true, .. },
++                        accessed,
++                        created,
++                        modified,
++                        len: 0,
++                        mode: None,
++        owner: None,
++                    }) if accessed == created && created == modified && modified > 0
++                ));
+ 
+         assert_eq!(fs.create_dir(path!("/foo")), Ok(()));
+ 
+@@ -1819,15 +1871,17 @@ mod test_filesystem {
+         let foo_metadata = foo_metadata.unwrap();
+ 
+         assert!(matches!(
+-            foo_metadata,
+-            Metadata {
+-                ft: FileType { dir: true, .. },
+-                accessed,
+-                created,
+-                modified,
+-                len: 0
+-            } if accessed == created && created == modified && modified > 0
+-        ));
++                    foo_metadata,
++                    Metadata {
++                        ft: FileType { dir: true, .. },
++                        accessed,
++                        created,
++                        modified,
++                        len: 0,
++                        mode: None,
++        owner: None,
++                    } if accessed == created && created == modified && modified > 0
++                ));
+ 
+         sleep(Duration::from_secs(3));
+ 
+@@ -1835,34 +1889,38 @@ mod test_filesystem {
+ 
+         assert!(
+             matches!(
+-                fs.metadata(path!("/bar")),
+-                Ok(Metadata {
+-                    ft: FileType { dir: true, .. },
+-                    accessed,
+-                    created,
+-                    modified,
+-                    len: 0
+-                }) if
+-                    accessed == foo_metadata.accessed &&
+-                    created == foo_metadata.created &&
+-                    modified > foo_metadata.modified
+-            ),
++                            fs.metadata(path!("/bar")),
++                            Ok(Metadata {
++                                ft: FileType { dir: true, .. },
++                                accessed,
++                                created,
++                                modified,
++                                len: 0,
++                                mode: None,
++            owner: None,
++                            }) if
++                                accessed == foo_metadata.accessed &&
++                                created == foo_metadata.created &&
++                                modified > foo_metadata.modified
++                        ),
+             "the modified time is updated when file is renamed",
+         );
+         assert!(
+             matches!(
+-                fs.metadata(path!("/")),
+-                Ok(Metadata {
+-                    ft: FileType { dir: true, .. },
+-                    accessed,
+-                    created,
+-                    modified,
+-                    len: 0
+-                }) if
+-                    accessed <= foo_metadata.accessed &&
+-                    created <= foo_metadata.created &&
+-                    modified > foo_metadata.modified
+-            ),
++                            fs.metadata(path!("/")),
++                            Ok(Metadata {
++                                ft: FileType { dir: true, .. },
++                                accessed,
++                                created,
++                                modified,
++                                len: 0,
++                                mode: None,
++            owner: None,
++                            }) if
++                                accessed <= foo_metadata.accessed &&
++                                created <= foo_metadata.created &&
++                                modified > foo_metadata.modified
++                        ),
+             "the modified time of the parent is updated when file is renamed \n{:?}\n{:?}",
+             fs.metadata(path!("/")),
+             foo_metadata,
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index 33cc01c..ee1aefe 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -159,6 +159,52 @@ impl MountFileSystem {
+         };
+     }
+ 
++    /// `create_dir`, or `create_dir_mode` when `mode` is given.
++    fn create_dir_with(&self, path: &Path, mode: Option<u32>) -> Result<()> {
++        let path = self.prepare_path(path)?;
++
++        if path.as_os_str().is_empty() {
++            return Ok(());
++        }
++
++        if let Some(node) = self.exact_node(&path) {
++            return if let Some(fs) = node.fs {
++                let result = match mode {
++                    Some(mode) => fs.create_dir_mode(Path::new("/"), mode),
++                    None => fs.create_dir(Path::new("/")),
++                };
++
++                match result {
++                    Ok(()) | Err(FsError::AlreadyExists) => Ok(()),
++                    Err(error) if Self::should_fallback_to_synthetic_dir(&error) => Ok(()),
++                    Err(error) => Err(error),
++                }
++            } else {
++                self.back_synthetic_dirs(&Self::path_components(&path));
++                Ok(())
++            };
++        }
++
++        self.back_synthetic_parents(&path);
++        match self.resolve_mount(path) {
++            Some(resolved) => {
++                let result = match mode {
++                    Some(mode) => resolved.fs.create_dir_mode(&resolved.delegated_path, mode),
++                    None => resolved.fs.create_dir(&resolved.delegated_path),
++                };
++
++                if let Err(error) = result
++                    && error == FsError::AlreadyExists
++                {
++                    return Ok(());
++                }
++
++                result
++            }
++            None => Err(FsError::EntryNotFound),
++        }
++    }
++
+     fn prepare_path(&self, path: &Path) -> Result<PathBuf> {
+         let mut normalized = PathBuf::new();
+ 
+@@ -212,6 +258,8 @@ impl MountFileSystem {
+             created: ts,
+             modified: ts,
+             len: 0,
++            mode: None,
++            owner: None,
+         }
+     }
+ 
+@@ -562,6 +610,20 @@ impl FileSystem for MountFileSystem {
+         }
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        let path = self.prepare_path(path)?;
++        if let Some(node) = self.exact_node(&path)
++            && node.fs.is_none()
++        {
++            // A directory the mount table made up: it has no mode to change.
++            return Err(FsError::PermissionDenied);
++        }
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved.fs.set_mode(&resolved.delegated_path, mode),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
++
+     fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
+         let path = self.prepare_path(path)?;
+ 
+@@ -597,40 +659,23 @@ impl FileSystem for MountFileSystem {
+     }
+ 
+     fn create_dir(&self, path: &Path) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-
+-        if path.as_os_str().is_empty() {
+-            return Ok(());
+-        }
++        self.create_dir_with(path, None)
++    }
+ 
+-        if let Some(node) = self.exact_node(&path) {
+-            return if let Some(fs) = node.fs {
+-                let result = fs.create_dir(Path::new("/"));
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.create_dir_with(path, Some(mode))
++    }
+ 
+-                match result {
+-                    Ok(()) | Err(FsError::AlreadyExists) => Ok(()),
+-                    Err(error) if Self::should_fallback_to_synthetic_dir(&error) => Ok(()),
+-                    Err(error) => Err(error),
+-                }
+-            } else {
+-                self.back_synthetic_dirs(&Self::path_components(&path));
+-                Ok(())
+-            };
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        let path = self.prepare_path(path)?;
++        if let Some(node) = self.exact_node(&path)
++            && node.fs.is_none()
++        {
++            // A directory the mount table made up: nobody made it.
++            return Err(FsError::PermissionDenied);
+         }
+-
+-        self.back_synthetic_parents(&path);
+         match self.resolve_mount(path) {
+-            Some(resolved) => {
+-                let result = resolved.fs.create_dir(&resolved.delegated_path);
+-
+-                if let Err(error) = result
+-                    && error == FsError::AlreadyExists
+-                {
+-                    return Ok(());
+-                }
+-
+-                result
+-            }
++            Some(resolved) => resolved.fs.set_owner(&resolved.delegated_path, uid, gid),
+             None => Err(FsError::EntryNotFound),
+         }
+     }
+@@ -1152,6 +1197,7 @@ mod tests {
+                 create: true,
+                 append: false,
+                 truncate: false,
++                mode: None,
+             },
+         )
+         .unwrap();
+@@ -1165,6 +1211,7 @@ mod tests {
+                 create: true,
+                 append: false,
+                 truncate: false,
++                mode: None,
+             },
+         )
+         .unwrap();
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index c8dbfcc..d599202 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -273,6 +273,46 @@ where
+     }
+ }
+ 
++impl<P, S> OverlayFileSystem<P, S>
++where
++    P: FileSystem + Send + 'static,
++    S: for<'a> FileSystems<'a> + Send + Sync + 'static,
++    for<'a> <<S as FileSystems<'a>>::Iter as IntoIterator>::IntoIter: Send,
++{
++    /// `create_dir`, or `create_dir_mode` when `mode` is given.
++    fn create_dir_with(&self, path: &Path, mode: Option<u32>) -> Result<(), FsError> {
++        // You can not create directories that use the whiteout prefix
++        if ops::is_white_out(path).is_some() {
++            return Err(FsError::InvalidInput);
++        }
++
++        // It could be the case that the directory was earlier hidden in the secondaries
++        // by a whiteout file, hence we need to make sure those are cleared out.
++        ops::remove_white_out(self.primary.as_ref(), path);
++
++        // Make sure the parent tree is in place on the primary, this is to cover the
++        // scenario where the secondaries has a parent structure that is not yet in the
++        // primary and the primary needs it to create a sub-directory
++        if let Some(parent) = path.parent()
++            && self.read_dir(parent).is_ok()
++        {
++            ops::create_dir_all(&self.primary, parent).ok();
++        }
++
++        // Create the directory in the primary
++        let created = match mode {
++            Some(mode) => self.primary.create_dir_mode(path, mode),
++            None => self.primary.create_dir(path),
++        };
++        match created {
++            Err(e) if should_continue(e) => {}
++            other => return other,
++        }
++
++        self.permission_error_or_not_found(path)
++    }
++}
++
+ impl<P, S> FileSystem for OverlayFileSystem<P, S>
+ where
+     P: FileSystem + Send + 'static,
+@@ -308,6 +348,23 @@ where
+         Err(FsError::EntryNotFound)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> crate::Result<()> {
++        if ops::is_white_out(path).is_some() || ops::has_white_out(&self.primary, path) {
++            return Err(FsError::EntryNotFound);
++        }
++        match self.primary.set_mode(path, mode) {
++            Err(e) if should_continue(e) => {}
++            other => return other,
++        }
++        // Only a read-only layer has it: changing it would need a copy up.
++        for fs in self.secondaries.filesystems() {
++            if fs.metadata(path).is_ok() {
++                return Err(FsError::PermissionDenied);
++            }
++        }
++        Err(FsError::EntryNotFound)
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir, FsError> {
+         let mut entries = Vec::new();
+         let mut had_at_least_one_success = false;
+@@ -364,31 +421,28 @@ where
+     }
+ 
+     fn create_dir(&self, path: &Path) -> Result<(), FsError> {
+-        // You can not create directories that use the whiteout prefix
+-        if ops::is_white_out(path).is_some() {
+-            return Err(FsError::InvalidInput);
+-        }
++        self.create_dir_with(path, None)
++    }
+ 
+-        // It could be the case that the directory was earlier hidden in the secondaries
+-        // by a whiteout file, hence we need to make sure those are cleared out.
+-        ops::remove_white_out(self.primary.as_ref(), path);
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<(), FsError> {
++        self.create_dir_with(path, Some(mode))
++    }
+ 
+-        // Make sure the parent tree is in place on the primary, this is to cover the
+-        // scenario where the secondaries has a parent structure that is not yet in the
+-        // primary and the primary needs it to create a sub-directory
+-        if let Some(parent) = path.parent()
+-            && self.read_dir(parent).is_ok()
+-        {
+-            ops::create_dir_all(&self.primary, parent).ok();
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> crate::Result<()> {
++        if ops::is_white_out(path).is_some() || ops::has_white_out(&self.primary, path) {
++            return Err(FsError::EntryNotFound);
+         }
+-
+-        // Create the directory in the primary
+-        match self.primary.create_dir(path) {
++        match self.primary.set_owner(path, uid, gid) {
+             Err(e) if should_continue(e) => {}
+             other => return other,
+         }
+-
+-        self.permission_error_or_not_found(path)
++        // Only a read-only layer has it: changing it would need a copy up.
++        for fs in self.secondaries.filesystems() {
++            if fs.metadata(path).is_ok() {
++                return Err(FsError::PermissionDenied);
++            }
++        }
++        Err(FsError::EntryNotFound)
+     }
+ 
+     fn create_symlink(&self, source: &Path, target: &Path) -> Result<(), FsError> {
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index bb62719..4742eca 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -29,6 +29,18 @@ impl FileSystem for PassthruFileSystem {
+         self.fs.readlink(path)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        self.fs.set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.create_dir_mode(path, mode)
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         self.fs.read_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/tmp_fs.rs b/lib/virtual-fs/src/tmp_fs.rs
+index 0fdc89c..6702fd6 100644
+--- a/lib/virtual-fs/src/tmp_fs.rs
++++ b/lib/virtual-fs/src/tmp_fs.rs
+@@ -45,6 +45,18 @@ impl FileSystem for TmpFileSystem {
+         self.fs.readlink(path)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
++        self.fs.set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
++        self.fs.create_dir_mode(path, mode)
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         self.fs.read_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 1b4237a..93f50ec 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -44,6 +44,19 @@ where
+         self.0.readlink(path)
+     }
+ 
++    #[tracing::instrument(level = "trace", skip(self), err)]
++    fn set_mode(&self, path: &std::path::Path, mode: u32) -> crate::Result<()> {
++        self.0.set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &std::path::Path, uid: u32, gid: u32) -> crate::Result<()> {
++        self.0.set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &std::path::Path, mode: u32) -> crate::Result<()> {
++        self.0.create_dir_mode(path, mode)
++    }
++
+     #[tracing::instrument(level = "trace", skip(self), err)]
+     fn read_dir(&self, path: &std::path::Path) -> crate::Result<crate::ReadDir> {
+         self.0.read_dir(path)
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index 217149c..7292ee3 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -684,6 +684,50 @@ unsafe impl ValueType for Fsstat {
+     fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
+ }
+ 
++/// What `fd_filestat_get2` and `path_filestat_get2` report beyond WASI's
++/// `filestat`. A field counts only when its bit is set in `valid`.
++#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
++#[repr(C)]
++pub struct Filestat2Ext {
++    /// Permission bits, `st_mode & 0o7777`. With [`Filestat2Ext::MODE`] set, 0 is a real 0o000.
++    pub mode: u32,
++    /// The owner's user id as the guest sees it.
++    pub uid: u32,
++    /// The owner's group id as the guest sees it.
++    pub gid: u32,
++    /// Which fields are set: [`Filestat2Ext::MODE`], [`Filestat2Ext::UID`], [`Filestat2Ext::GID`].
++    pub valid: u32,
++}
++
++impl Filestat2Ext {
++    pub const MODE: u32 = 1;
++    pub const UID: u32 = 2;
++    pub const GID: u32 = 4;
++}
++
++unsafe impl ValueType for Filestat2Ext {
++    #[inline]
++    fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
++}
++
++/// The user and group a process runs as: real, effective and saved ids, as
++/// `getresuid`/`getresgid` report them (`proc_credentials_get`).
++#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
++#[repr(C)]
++pub struct Credentials {
++    pub uid: u32,
++    pub gid: u32,
++    pub euid: u32,
++    pub egid: u32,
++    pub suid: u32,
++    pub sgid: u32,
++}
++
++unsafe impl ValueType for Credentials {
++    #[inline]
++    fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
++}
++
+ #[cfg(test)]
+ mod fsstat_layout_tests {
+     use super::Fsstat;
+@@ -706,3 +750,35 @@ mod fsstat_layout_tests {
+         assert_eq!(offset_of!(Fsstat, flags), 80);
+     }
+ }
++
++#[cfg(test)]
++mod identity_layout_tests {
++    use super::*;
++    use std::mem::{align_of, offset_of, size_of};
++
++    #[test]
++    fn filestat2_ext_is_four_u32s() {
++        assert_eq!(size_of::<Filestat2Ext>(), 16);
++        assert_eq!(align_of::<Filestat2Ext>(), 4);
++        assert_eq!(offset_of!(Filestat2Ext, mode), 0);
++        assert_eq!(offset_of!(Filestat2Ext, uid), 4);
++        assert_eq!(offset_of!(Filestat2Ext, gid), 8);
++        assert_eq!(offset_of!(Filestat2Ext, valid), 12);
++        assert_eq!(
++            (Filestat2Ext::MODE, Filestat2Ext::UID, Filestat2Ext::GID),
++            (1, 2, 4)
++        );
++    }
++
++    #[test]
++    fn credentials_are_six_u32s() {
++        assert_eq!(size_of::<Credentials>(), 24);
++        assert_eq!(align_of::<Credentials>(), 4);
++        assert_eq!(offset_of!(Credentials, uid), 0);
++        assert_eq!(offset_of!(Credentials, gid), 4);
++        assert_eq!(offset_of!(Credentials, euid), 8);
++        assert_eq!(offset_of!(Credentials, egid), 12);
++        assert_eq!(offset_of!(Credentials, suid), 16);
++        assert_eq!(offset_of!(Credentials, sgid), 20);
++    }
++}
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index a605f66..2713a49 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -586,6 +586,47 @@ impl WasiFsRoot {
+     }
+ }
+ 
++/// The guest id of a file owner: `owner` as the backend has it, `own` the
++/// engine process's own id on the host, `instance` the id the guest runs as.
++pub(crate) fn guest_owner_id(owner: Option<u32>, own: Option<u32>, instance: u32) -> u32 {
++    match owner {
++        None => instance,
++        Some(id) if Some(id) == own => instance,
++        Some(_) => crate::OVERFLOW_ID,
++    }
++}
++
++/// The guest (uid, gid) of a file: an owner the guest recorded as it is, a
++/// host owner mapped with [`guest_owner_id`], and no owner as the instance's
++/// own (`instance`, the ids the instance started as).
++pub(crate) fn guest_owner(
++    owner: Option<virtual_fs::Owner>,
++    own: (Option<u32>, Option<u32>),
++    instance: (u32, u32),
++) -> (u32, u32) {
++    match owner {
++        Some(virtual_fs::Owner::Guest { uid, gid }) => (uid, gid),
++        Some(virtual_fs::Owner::Host { uid, gid }) => (
++            guest_owner_id(Some(uid), own.0, instance.0),
++            guest_owner_id(Some(gid), own.1, instance.1),
++        ),
++        None => instance,
++    }
++}
++
++/// The engine process's effective user and group id on the host.
++fn host_ids() -> (Option<u32>, Option<u32>) {
++    #[cfg(unix)]
++    {
++        // SAFETY: geteuid and getegid have no preconditions and cannot fail.
++        unsafe { (Some(libc::geteuid()), Some(libc::getegid())) }
++    }
++    #[cfg(not(unix))]
++    {
++        (None, None)
++    }
++}
++
+ impl FileSystem for WasiFsRoot {
+     fn readlink(&self, path: &Path) -> virtual_fs::Result<PathBuf> {
+         if let Some(node) = self.proc_node(path) {
+@@ -597,6 +638,18 @@ impl FileSystem for WasiFsRoot {
+         self.root.readlink(path)
+     }
+ 
++    fn set_mode(&self, path: &Path, mode: u32) -> virtual_fs::Result<()> {
++        self.root.set_mode(path, mode)
++    }
++
++    fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> virtual_fs::Result<()> {
++        self.root.set_owner(path, uid, gid)
++    }
++
++    fn create_dir_mode(&self, path: &Path, mode: u32) -> virtual_fs::Result<()> {
++        self.root.create_dir_mode(path, mode)
++    }
++
+     fn read_dir(&self, path: &Path) -> virtual_fs::Result<virtual_fs::ReadDir> {
+         if let Some(node) = self.proc_node(path) {
+             return match node? {
+@@ -3158,6 +3211,45 @@ impl WasiFs {
+         Ok(fsstat_from(stats))
+     }
+ 
++    /// What `stat` reports beyond WASI's filestat for the file behind `kind`,
++    /// in an instance that started as `instance_ids`.
++    ///
++    /// - The mode, when the backend keeps one (host files; memory files after
++    ///   a chmod).
++    /// - The owner, mapped the way a Linux user namespace maps it: a host file
++    ///   owned by the engine's own user and group shows the instance's ids,
++    ///   one owned by anybody else shows [`OVERFLOW_ID`](crate::OVERFLOW_ID),
++    ///   files the engine made (memory, packages, pipes) are the instance's
++    ///   own, and a file a process made shows that process's ids at the
++    ///   time (recorded with `set_owner`).
++    pub fn filestat_ext_for_kind(
++        &self,
++        kind: &Kind,
++        instance_ids: (u32, u32),
++    ) -> wasmer_wasix_types::wasi::Filestat2Ext {
++        use wasmer_wasix_types::wasi::Filestat2Ext;
++        let md = match kind {
++            Kind::File { path, .. } | Kind::Dir { path, .. } => self.root_fs.metadata(path).ok(),
++            _ => None,
++        };
++        let (uid, gid) = guest_owner(
++            md.as_ref().and_then(|md| md.owner),
++            host_ids(),
++            instance_ids,
++        );
++        let mut ext = Filestat2Ext {
++            uid,
++            gid,
++            valid: Filestat2Ext::UID | Filestat2Ext::GID,
++            ..Filestat2Ext::default()
++        };
++        if let Some(mode) = md.and_then(|md| md.mode) {
++            ext.mode = mode;
++            ext.valid |= Filestat2Ext::MODE;
++        }
++        ext
++    }
++
+     /// Closes an open FD under `fd_map.write()`, capturing a file handle for
+     /// post-close flush while the map lock is held.
+     ///
+@@ -3413,6 +3505,104 @@ mod tests {
+     use wasmer_config::package::PackageId;
+ 
+     use crate::WasiEnvBuilder;
++
++    #[test]
++    fn a_file_owner_maps_like_a_user_namespace() {
++        // Files the engine made, and host files of the engine's own user.
++        assert_eq!(guest_owner_id(None, Some(501), 1000), 1000);
++        assert_eq!(guest_owner_id(Some(501), Some(501), 1000), 1000);
++        // Anybody else's host file is nobody's.
++        assert_eq!(guest_owner_id(Some(0), Some(501), 1000), crate::OVERFLOW_ID);
++        assert_eq!(guest_owner_id(Some(7), None, 1000), crate::OVERFLOW_ID);
++        // An engine run as root, with a root guest.
++        assert_eq!(guest_owner_id(Some(0), Some(0), 0), 0);
++    }
++
++    #[tokio::test]
++    async fn an_instance_runs_as_1000_unless_told_and_children_inherit() {
++        let env = WasiEnvBuilder::new("t")
++            .engine(Engine::default())
++            .build()
++            .unwrap();
++        assert_eq!(
++            env.state.credentials(),
++            crate::state::credentials_for(1000, 1000)
++        );
++        assert_eq!(env.state.instance_ids, (1000, 1000));
++
++        let root = WasiEnvBuilder::new("t")
++            .engine(Engine::default())
++            .identity(0, 0)
++            .build()
++            .unwrap();
++        assert_eq!(
++            root.state.credentials(),
++            crate::state::credentials_for(0, 0)
++        );
++
++        // A set before a fork is inherited; exec makes the saved ids effective.
++        root.state.credentials.lock().unwrap().euid = 1234;
++        let child = root.state.fork();
++        assert_eq!(child.credentials(), root.state.credentials());
++        assert_eq!(child.instance_ids, (0, 0));
++        child.exec_credentials();
++        assert_eq!(child.credentials().suid, 1234);
++        assert_eq!(root.state.credentials().suid, 0);
++    }
++
++    #[test]
++    fn a_recorded_owner_is_shown_as_it_is() {
++        use virtual_fs::Owner;
++        let own = (Some(501), Some(20));
++        // Recorded by a guest process: no mapping.
++        let guest = Some(Owner::Guest {
++            uid: 1234,
++            gid: 4321,
++        });
++        assert_eq!(guest_owner(guest, own, (0, 0)), (1234, 4321));
++        // Host owners map; nothing recorded is the instance's.
++        let mine = Some(Owner::Host { uid: 501, gid: 20 });
++        assert_eq!(guest_owner(mine, own, (0, 0)), (0, 0));
++        let roots = Some(Owner::Host { uid: 0, gid: 0 });
++        let nobody = (crate::OVERFLOW_ID, crate::OVERFLOW_ID);
++        assert_eq!(guest_owner(roots, own, (1000, 1000)), nobody);
++        assert_eq!(guest_owner(None, own, (1000, 1000)), (1000, 1000));
++    }
++
++    #[tokio::test]
++    async fn memory_files_belong_to_the_instance_and_keep_a_chmod() {
++        use wasmer_wasix_types::wasi::Filestat2Ext;
++
++        let inodes = WasiInodes::new();
++        let fs_backing =
++            WasiFsRoot::from_filesystem(Arc::new(RootFileSystemBuilder::default().build_tmp()));
++        let wasi_fs =
++            WasiFs::new_with_preopen(&inodes, &[], &["/".to_string()], fs_backing).unwrap();
++        wasi_fs.root_fs.create_dir(Path::new("/d")).unwrap();
++        let ext_of = |path: &str| {
++            let inode = wasi_fs
++                .get_inode_at_path(&inodes, crate::VIRTUAL_ROOT_FD, path, false)
++                .unwrap();
++            let guard = inode.read();
++            wasi_fs.filestat_ext_for_kind(guard.deref(), (1000, 1000))
++        };
++
++        // No mode yet: the libc uses its defaults.
++        let ext = ext_of("/d");
++        assert_eq!((ext.uid, ext.gid), (1000, 1000));
++        assert_eq!(ext.valid, Filestat2Ext::UID | Filestat2Ext::GID);
++
++        // A directory keeps a chmod, 0 included.
++        for mode in [0o700, 0] {
++            wasi_fs.root_fs.set_mode(Path::new("/d"), mode).unwrap();
++            let ext = ext_of("/d");
++            assert_eq!(
++                ext.valid,
++                Filestat2Ext::MODE | Filestat2Ext::UID | Filestat2Ext::GID
++            );
++            assert_eq!(ext.mode, mode);
++        }
++    }
+     use crate::bin_factory::{BinaryPackage, BinaryPackageMount, BinaryPackageMounts};
+ 
+     #[test]
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index aaa759d..6bcda1e 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -116,8 +116,8 @@ pub use crate::{
+     rewind::*,
+     runtime::{PluggableRuntime, Runtime, task_manager::VirtualTaskManager},
+     state::{
+-        ALL_RIGHTS, WasiEnv, WasiEnvBuilder, WasiEnvInit, WasiFunctionEnv,
+-        WasiModuleInstanceHandles, WasiModuleTreeHandles, WasiStateCreationError,
++        ALL_RIGHTS, DEFAULT_GID, DEFAULT_UID, OVERFLOW_ID, WasiEnv, WasiEnvBuilder, WasiEnvInit,
++        WasiFunctionEnv, WasiModuleInstanceHandles, WasiModuleTreeHandles, WasiStateCreationError,
+     },
+     syscalls::{journal::wait_for_snapshot, rewind, rewind_ext, types, unwind},
+     utils::is_wasix_module,
+@@ -554,6 +554,11 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_renumber" => Function::new_typed_with_env(&mut store, env, fd_renumber),
+         "fd_dup" => Function::new_typed_with_env(&mut store, env, fd_dup::<Memory32>),
+         "fd_chmod" => Function::new_typed_with_env(&mut store, env, fd_chmod),
++        "fd_filestat_get2" => Function::new_typed_with_env(&mut store, env, fd_filestat_get2::<Memory32>),
++        "path_chmod" => Function::new_typed_with_env(&mut store, env, path_chmod::<Memory32>),
++        "path_filestat_get2" => Function::new_typed_with_env(&mut store, env, path_filestat_get2::<Memory32>),
++        "proc_credentials_get" => Function::new_typed_with_env(&mut store, env, proc_credentials_get::<Memory32>),
++        "proc_credentials_set" => Function::new_typed_with_env(&mut store, env, proc_credentials_set),
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory32>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory32>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
+@@ -571,6 +576,8 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "path_open2" => Function::new_typed_with_env(&mut store, env, path_open2::<Memory32>),
+         "path_statfs" => Function::new_typed_with_env(&mut store, env, path_statfs::<Memory32>),
+         "fd_statfs" => Function::new_typed_with_env(&mut store, env, fd_statfs::<Memory32>),
++        "path_open3" => Function::new_typed_with_env(&mut store, env, path_open3::<Memory32>),
++        "path_create_directory2" => Function::new_typed_with_env(&mut store, env, path_create_directory2::<Memory32>),
+         "path_readlink" => Function::new_typed_with_env(&mut store, env, path_readlink::<Memory32>),
+         "path_remove_directory" => Function::new_typed_with_env(&mut store, env, path_remove_directory::<Memory32>),
+         "path_rename" => Function::new_typed_with_env(&mut store, env, path_rename::<Memory32>),
+@@ -712,6 +719,11 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_renumber" => Function::new_typed_with_env(&mut store, env, fd_renumber),
+         "fd_dup" => Function::new_typed_with_env(&mut store, env, fd_dup::<Memory64>),
+         "fd_chmod" => Function::new_typed_with_env(&mut store, env, fd_chmod),
++        "fd_filestat_get2" => Function::new_typed_with_env(&mut store, env, fd_filestat_get2::<Memory64>),
++        "path_chmod" => Function::new_typed_with_env(&mut store, env, path_chmod::<Memory64>),
++        "path_filestat_get2" => Function::new_typed_with_env(&mut store, env, path_filestat_get2::<Memory64>),
++        "proc_credentials_get" => Function::new_typed_with_env(&mut store, env, proc_credentials_get::<Memory64>),
++        "proc_credentials_set" => Function::new_typed_with_env(&mut store, env, proc_credentials_set),
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory64>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory64>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
+@@ -729,6 +741,8 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "path_open2" => Function::new_typed_with_env(&mut store, env, path_open2::<Memory64>),
+         "path_statfs" => Function::new_typed_with_env(&mut store, env, path_statfs::<Memory64>),
+         "fd_statfs" => Function::new_typed_with_env(&mut store, env, fd_statfs::<Memory64>),
++        "path_open3" => Function::new_typed_with_env(&mut store, env, path_open3::<Memory64>),
++        "path_create_directory2" => Function::new_typed_with_env(&mut store, env, path_create_directory2::<Memory64>),
+         "path_readlink" => Function::new_typed_with_env(&mut store, env, path_readlink::<Memory64>),
+         "path_remove_directory" => Function::new_typed_with_env(&mut store, env, path_remove_directory::<Memory64>),
+         "path_rename" => Function::new_typed_with_env(&mut store, env, path_rename::<Memory64>),
+diff --git a/lib/wasix/src/runners/wasi.rs b/lib/wasix/src/runners/wasi.rs
+index 2ad1a61..c11be72 100644
+--- a/lib/wasix/src/runners/wasi.rs
++++ b/lib/wasix/src/runners/wasi.rs
+@@ -27,6 +27,8 @@ pub struct WasiRunner {
+     wasi: CommonWasiOptions,
+     /// The guest path of the program (`/proc/self/exe`).
+     exe_path: Option<String>,
++    /// The user and group id the instance runs as.
++    identity: Option<(u32, u32)>,
+     stdin: Option<ArcBoxFile>,
+     stdout: Option<ArcBoxFile>,
+     stderr: Option<ArcBoxFile>,
+@@ -137,6 +139,13 @@ impl WasiRunner {
+     }
+ 
+     /// Override the directory the WASIX instance will start in.
++    /// Runs the instance as `uid`:`gid` (default 1000:1000); see
++    /// [`WasiEnvBuilder::set_identity`].
++    pub fn with_identity(&mut self, uid: u32, gid: u32) -> &mut Self {
++        self.identity = Some((uid, gid));
++        self
++    }
++
+     pub fn with_current_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
+         self.wasi.current_dir = Some(dir.into());
+         self
+@@ -310,6 +319,9 @@ impl WasiRunner {
+         if let Some(exe_path) = &self.exe_path {
+             builder.set_exe_path(exe_path.clone());
+         }
++        if let Some((uid, gid)) = self.identity {
++            builder.set_identity(uid, gid);
++        }
+ 
+         match runtime_or_engine {
+             RuntimeOrEngine::Runtime(runtime) => {
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index 8284309..b9e786c 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -1093,6 +1093,31 @@ mod tests {
+                         .and_then(unix_timestamp_nanos)
+                         .unwrap_or(0),
+                     len: contents.len() as u64,
++                    mode: {
++                        #[cfg(unix)]
++                        {
++                            use std::os::unix::fs::PermissionsExt;
++                            Some(metadata.permissions().mode() & 0o7777)
++                        }
++                        #[cfg(not(unix))]
++                        {
++                            None
++                        }
++                    },
++                    owner: {
++                        #[cfg(unix)]
++                        {
++                            use std::os::unix::fs::MetadataExt;
++                            Some(virtual_fs::Owner::Host {
++                                uid: metadata.uid(),
++                                gid: metadata.gid(),
++                            })
++                        }
++                        #[cfg(not(unix))]
++                        {
++                            None
++                        }
++                    },
+                 })
+             }]
+         );
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index 0bd35ff..a62a624 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -72,6 +72,8 @@ pub struct WasiEnvBuilder {
+     pub(super) exe_path: Option<String>,
+     pub(super) engine: Option<Engine>,
+     pub(super) runtime: Option<Arc<dyn crate::Runtime + Send + Sync + 'static>>,
++    /// The user and group id the instance runs as (`uid`, `gid`).
++    pub(super) identity: Option<(u32, u32)>,
+     pub(super) tty: Option<Arc<dyn TtyBridge + Send + Sync + 'static>>,
+     pub(super) current_dir: Option<PathBuf>,
+ 
+@@ -723,6 +725,20 @@ impl WasiEnvBuilder {
+         self.current_dir.clone()
+     }
+ 
++    /// Runs the instance as `uid`:`gid`: what `getuid` and friends answer, and
++    /// the owner its files show. The default is
++    /// [`DEFAULT_UID`](crate::state::DEFAULT_UID):[`DEFAULT_GID`](crate::state::DEFAULT_GID);
++    /// 0 (root) only when asked for.
++    pub fn set_identity(&mut self, uid: u32, gid: u32) {
++        self.identity = Some((uid, gid));
++    }
++
++    /// See [`Self::set_identity`].
++    pub fn identity(mut self, uid: u32, gid: u32) -> Self {
++        self.set_identity(uid, gid);
++        self
++    }
++
+     pub fn set_current_dir(&mut self, dir: impl Into<PathBuf>) {
+         self.current_dir = Some(dir.into());
+     }
+@@ -1034,6 +1050,9 @@ impl WasiEnvBuilder {
+             wasi_fs.has_unioned.lock().unwrap().insert(id.clone());
+         }
+ 
++        let instance_ids = self
++            .identity
++            .unwrap_or((crate::state::DEFAULT_UID, crate::state::DEFAULT_GID));
+         let state = WasiState {
+             fs: wasi_fs,
+             secret: rand::rng().random::<[u8; 32]>(),
+@@ -1046,6 +1065,11 @@ impl WasiEnvBuilder {
+             signals: std::sync::Mutex::new(self.signals.iter().map(|s| (s.sig, s.disp)).collect()),
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             sigactions: Default::default(),
++            credentials: std::sync::Mutex::new(crate::state::credentials_for(
++                instance_ids.0,
++                instance_ids.1,
++            )),
++            instance_ids,
+         };
+ 
+         let runtime = self.runtime.unwrap_or_else(|| {
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 04cae52..e78b26e 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -158,6 +158,8 @@ impl WasiEnvInit {
+                 signals: std::sync::Mutex::new(self.state.signals.lock().unwrap().deref().clone()),
+                 signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+                 sigactions: std::sync::Mutex::new(*self.state.sigactions.lock().unwrap()),
++                credentials: std::sync::Mutex::new(self.state.credentials()),
++                instance_ids: self.state.instance_ids,
+                 preopen: self.state.preopen.clone(),
+             },
+             runtime: self.runtime.clone(),
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index 863c104..10af0c6 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -118,6 +118,26 @@ pub(crate) struct WasiFutexState {
+     pub futexes: HashMap<u64, WasiFutex>,
+ }
+ 
++/// The user and group id an instance runs as unless it is given others.
++pub const DEFAULT_UID: u32 = 1000;
++/// See [`DEFAULT_UID`].
++pub const DEFAULT_GID: u32 = 1000;
++/// The id a file shows for an owner the instance does not map, as Linux's
++/// `overflowuid`/`overflowgid` ("nobody").
++pub const OVERFLOW_ID: u32 = 65534;
++
++/// The credentials of an instance that runs as `uid`:`gid`.
++pub fn credentials_for(uid: u32, gid: u32) -> wasmer_wasix_types::wasi::Credentials {
++    wasmer_wasix_types::wasi::Credentials {
++        uid,
++        gid,
++        euid: uid,
++        egid: gid,
++        suid: uid,
++        sgid: gid,
++    }
++}
++
+ /// Top level data type containing all* the state with which WASI can
+ /// interact.
+ ///
+@@ -149,6 +169,15 @@ pub(crate) struct WasiState {
+     /// Which signals the guest handles and which handlers have SA_RESTART, as its libc
+     /// reported them through `proc_sigaction`.
+     pub sigactions: Mutex<crate::os::task::signal::SigactionTable>,
++    /// The real, effective and saved user and group ids of the process.
++    /// Children inherit them; `proc_credentials_set` changes them. Read them
++    /// with [`Self::credentials`].
++    pub credentials: Mutex<wasmer_wasix_types::wasi::Credentials>,
++    /// The user and group the instance started as. A host file of the
++    /// engine's own user shows these ids, as a Linux user namespace maps one
++    /// outside id to one inside; a later `proc_credentials_set` does not move
++    /// the mapping.
++    pub instance_ids: (u32, u32),
+ 
+     // TODO: should not be here, since this requires active work to resolve.
+     // State should only hold active runtime state that can be reproducibly re-created.
+@@ -184,10 +213,38 @@ impl WasiState {
+     }
+ 
+     pub(crate) fn fs_create_dir<P: AsRef<Path>>(&self, path: P) -> Result<(), Errno> {
+-        self.fs
+-            .root_fs
+-            .create_dir(path.as_ref())
+-            .map_err(fs_error_into_wasi_err)
++        self.fs_create_dir_mode(path, None)
++    }
++
++    /// Creates a directory, with the permission bits `mode` when given, and
++    /// records the process's effective ids as its owner.
++    pub(crate) fn fs_create_dir_mode<P: AsRef<Path>>(
++        &self,
++        path: P,
++        mode: Option<u32>,
++    ) -> Result<(), Errno> {
++        let path = path.as_ref();
++        match mode {
++            Some(mode) => self.fs.root_fs.create_dir_mode(path, mode),
++            None => self.fs.root_fs.create_dir(path),
++        }
++        .map_err(fs_error_into_wasi_err)?;
++        self.record_creator(path);
++        Ok(())
++    }
++
++    /// Records the process's effective uid and gid as the owner of `path`,
++    /// which it has just created: what `stat` shows for it from then on, also
++    /// after a later `proc_credentials_set`. A file system that keeps no
++    /// owners shows the instance's ids instead.
++    pub(crate) fn record_creator(&self, path: &Path) {
++        let creds = self.credentials();
++        match self.fs.root_fs.set_owner(path, creds.euid, creds.egid) {
++            Ok(()) | Err(virtual_fs::FsError::Unsupported) => {}
++            Err(err) => {
++                tracing::debug!(path = %path.display(), %err, "the owner of a new file was not recorded")
++            }
++        }
+     }
+ 
+     pub(crate) fn fs_remove_dir<P: AsRef<Path>>(&self, path: P) -> Result<(), Errno> {
+@@ -249,6 +306,19 @@ impl WasiState {
+         Ok(ret)
+     }
+ 
++    /// The real, effective and saved ids the process runs with now.
++    pub fn credentials(&self) -> wasmer_wasix_types::wasi::Credentials {
++        *self.credentials.lock().unwrap()
++    }
++
++    /// What `execve` does to the ids: the saved ids become the effective
++    /// ones.
++    pub(crate) fn exec_credentials(&self) {
++        let mut creds = self.credentials.lock().unwrap();
++        creds.suid = creds.euid;
++        creds.sgid = creds.egid;
++    }
++
+     /// Forking the WasiState is used when either fork or vfork is called
+     pub fn fork(&self) -> Self {
+         WasiState {
+@@ -264,6 +334,8 @@ impl WasiState {
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             // A fork keeps its parent's handlers.
+             sigactions: Mutex::new(*self.sigactions.lock().unwrap()),
++            credentials: Mutex::new(self.credentials()),
++            instance_ids: self.instance_ids,
+             preopen: self.preopen.clone(),
+         }
+     }
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 7b93a56..1bce329 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -1780,6 +1780,9 @@ pub(crate) fn _prepare_wasi(
+         *wasi_env.state.args.lock().unwrap() = args;
+     }
+ 
++    // A new program image: the saved ids become the effective ones.
++    wasi_env.state.exec_credentials();
++
+     // The list is the whole environment of the program, as execve and posix_spawn
+     // define it: a variable that the caller unset stays unset. An empty list keeps
+     // the environment, because system() and execv() of the wasix-libc releases up
+diff --git a/lib/wasix/src/syscalls/wasi/path_create_directory.rs b/lib/wasix/src/syscalls/wasi/path_create_directory.rs
+index b956e0c..75045a9 100644
+--- a/lib/wasix/src/syscalls/wasi/path_create_directory.rs
++++ b/lib/wasix/src/syscalls/wasi/path_create_directory.rs
+@@ -52,6 +52,17 @@ pub(crate) fn path_create_directory_internal(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     fd: WasiFd,
+     path: &str,
++) -> Result<(), Errno> {
++    path_create_directory_internal_mode(ctx, fd, path, None)
++}
++
++/// [`path_create_directory_internal`], giving the new directory the
++/// permission bits `mode` when given (`path_create_directory2`).
++pub(crate) fn path_create_directory_internal_mode(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    path: &str,
++    mode: Option<u32>,
+ ) -> Result<(), Errno> {
+     let env = ctx.data();
+     let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+@@ -96,7 +107,7 @@ pub(crate) fn path_create_directory_internal(
+                 return Err(Errno::Exist);
+             }
+ 
+-            state.fs_create_dir(&new_dir_path)?;
++            state.fs_create_dir_mode(&new_dir_path, mode)?;
+ 
+             let kind = Kind::Dir {
+                 parent: parent_inode.downgrade(),
+diff --git a/lib/wasix/src/syscalls/wasix/fd_chmod.rs b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
+index ee52116..b0c8dcf 100644
+--- a/lib/wasix/src/syscalls/wasix/fd_chmod.rs
++++ b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
+@@ -2,12 +2,18 @@ use super::*;
+ use crate::syscalls::*;
+ 
+ /// ### `fd_chmod()`
+-/// Change the permission bits of an open file, as `fchmod` does. WASI has no
+-/// such call, so a program that creates an executable (a linker) could not
+-/// mark it as one.
++/// Change the permission bits of an open file or directory, as `fchmod`
++/// does. WASI has no such call, so a program that creates an executable (a
++/// linker) could not mark it as one, and the libc could not give a new file
++/// or directory the mode `open`/`mkdir` asked for.
++///
++/// As on Linux, no access right on `fd` is needed, only ownership: the call
++/// succeeds when the file's owner, as `fd_filestat_get2` shows it, is the
++/// process's effective user, or that user is root. Otherwise it is `EPERM`;
++/// a host file of another owner (shown as 65534) cannot be changed.
+ /// Inputs:
+ /// - `Fd fd`
+-///     File descriptor of a file opened for writing
++///     File descriptor of a file or directory
+ /// - `u32 mode`
+ ///     The new permission bits, for example 0o755; only rwx for owner, group
+ ///     and other (0o777) are applied
+@@ -22,23 +28,106 @@ pub fn fd_chmod(
+     let env = ctx.data();
+     let (_, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
+     let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
+-    if !fd_entry.inner.rights.contains(Rights::FD_WRITE) {
+-        return Ok(Errno::Access);
++    let guard = fd_entry.inode.read();
++    wasi_try_ok!(chmod_kind(state, guard.deref(), mode));
++    Ok(Errno::Success)
++}
++
++/// ### `path_chmod()`
++/// Change the permission bits of a file or directory by path, as `fchmodat`
++/// does. `fd_chmod` needs an open fd, and a file whose mode lets nobody read
++/// or write it (0o000) cannot be opened on the host, though Linux lets its
++/// owner chmod it.
++///
++/// The same ownership rule as `fd_chmod` decides. `fd` needs only the right
++/// to look up paths (`PATH_FILESTAT_GET`), as `fchmodat` needs only search
++/// permission on the directories it walks.
++/// Inputs:
++/// - `Fd fd`
++///     The directory that `path` is relative to
++/// - `LookupFlags flags`
++///     `SYMLINK_FOLLOW` changes the file a final symlink points to; without
++///     it a final symlink gives `ENOTSUP`, as Linux has no symlink modes
++/// - `const char *path`
++///     String containing the path
++/// - `u32 path_len`
++///     The length of the `path` string
++/// - `u32 mode`
++///     The new permission bits; only 0o777 is applied
++#[instrument(level = "trace", skip_all, fields(%fd, path = field::Empty, mode), ret)]
++pub fn path_chmod<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    flags: LookupFlags,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    mode: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let env = ctx.data();
++    let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
++    let path_string = unsafe { get_input_str_ok!(&memory, path, path_len) };
++    Span::current().record("path", path_string.as_str());
++
++    let dir = wasi_try_ok!(state.fs.get_fd(fd));
++    let (inode, owner) = wasi_try_ok!(state.fs.get_owned_inode_at_path_from_inode(
++        inodes,
++        dir.inode.clone(),
++        &path_string,
++        flags & __WASI_LOOKUP_SYMLINK_FOLLOW != 0,
++    ));
++    wasi_try_ok!(
++        state
++            .fs
++            .check_path_right(&dir, &owner, Rights::PATH_FILESTAT_GET)
++    );
++    let guard = inode.read();
++    if matches!(guard.deref(), Kind::Symlink { .. }) {
++        return Ok(Errno::Notsup);
+     }
++    wasi_try_ok!(chmod_kind(state, guard.deref(), mode));
++    Ok(Errno::Success)
++}
+ 
+-    let inode = fd_entry.inode;
+-    let mut guard = inode.write();
+-    match guard.deref_mut() {
++/// Applies `mode` to the file behind `kind`, if the instance may: its owner,
++/// as the filestat shows it, is the effective user, or that user is root.
++fn chmod_kind(state: &WasiState, kind: &Kind, mode: u32) -> Result<(), Errno> {
++    let owner = state.fs.filestat_ext_for_kind(kind, state.instance_ids).uid;
++    if !may_change_mode(owner, state.credentials().euid) {
++        return Err(Errno::Perm);
++    }
++    let result = match kind {
++        // An open handle first: it also reaches a file that was unlinked.
+         Kind::File {
+             handle: Some(handle),
+             ..
+-        } => {
+-            let mut handle = handle.write().unwrap();
+-            wasi_try_ok!(handle.set_mode(mode).map_err(fs_error_into_wasi_err));
+-            Ok(Errno::Success)
++        } => handle.write().unwrap().set_mode(mode),
++        Kind::File { path, .. } | Kind::Dir { path, .. } => {
++            state.fs.root_fs.set_mode(path.as_path(), mode)
+         }
+-        Kind::File { handle: None, .. } => Ok(Errno::Badf),
+-        Kind::Dir { .. } | Kind::Root { .. } => Ok(Errno::Isdir),
+-        _ => Ok(Errno::Badf),
++        Kind::Root { .. } => Err(FsError::PermissionDenied),
++        _ => return Err(Errno::Badf),
++    };
++    result.map_err(fs_error_into_wasi_err)
++}
++
++/// Whether a process with effective user `euid` may change the mode of a
++/// file whose owner shows as `owner`: its owner, or root.
++pub(crate) fn may_change_mode(owner: u32, euid: u32) -> bool {
++    euid == 0 || owner == euid
++}
++
++#[cfg(test)]
++mod tests {
++    use super::may_change_mode;
++
++    #[test]
++    fn only_the_owner_or_root_changes_a_mode() {
++        assert!(may_change_mode(1000, 1000));
++        assert!(may_change_mode(65534, 0));
++        assert!(may_change_mode(1000, 0));
++        assert!(!may_change_mode(65534, 1000));
++        assert!(!may_change_mode(0, 1000));
+     }
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/filestat_get2.rs b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+new file mode 100644
+index 0000000..b1ff6cb
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+@@ -0,0 +1,127 @@
++use wasmer_wasix_types::wasi::Filestat2Ext;
++
++use super::*;
++use crate::syscalls::*;
++
++/// ### `fd_filestat_get2()`
++/// `fd_filestat_get`, plus what WASI's filestat lacks: the permission bits
++/// and the owner of the file, as the instance sees them.
++///
++/// Input:
++/// - `Fd fd`
++///   The open file descriptor whose metadata will be read
++///
++/// Output:
++/// - `Filestat *buf`
++///   Where the metadata from `fd` will be written
++/// - `Filestat2Ext *ext`
++///   Where the mode, uid and gid will be written. A field counts only when
++///   its bit is set in `ext.valid`: MODE is clear when the file system keeps
++///   no modes; UID and GID are always set.
++#[instrument(level = "trace", skip_all, fields(%fd, ext = field::Empty), ret)]
++pub fn fd_filestat_get2<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    buf: WasmPtr<Filestat, M>,
++    ext: WasmPtr<Filestat2Ext, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let stat = wasi_try_ok!(fd_filestat_get_internal(&mut ctx, fd));
++
++    let env = ctx.data();
++    let (memory, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
++    let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
++    let extra = {
++        let guard = fd_entry.inode.read();
++        state
++            .fs
++            .filestat_ext_for_kind(guard.deref(), state.instance_ids)
++    };
++    Span::current().record("ext", field::debug(&extra));
++
++    wasi_try_mem_ok!(buf.deref(&memory).write(stat));
++    wasi_try_mem_ok!(ext.deref(&memory).write(extra));
++
++    Ok(Errno::Success)
++}
++
++/// ### `path_filestat_get2()`
++/// `path_filestat_get`, plus the permission bits and the owner of the file.
++///
++/// Inputs:
++/// - `Fd fd`
++///     The directory that `path` is relative to
++/// - `LookupFlags flags`
++///     Flags to control how `path` is understood
++/// - `const char *path`
++///     String containing the file path
++/// - `u32 path_len`
++///     The length of the `path` string
++/// Output:
++/// - `Filestat *buf`
++///     The location where the metadata will be stored
++/// - `Filestat2Ext *ext`
++///     Where the mode, uid and gid will be written; see `fd_filestat_get2`
++#[instrument(level = "trace", skip_all, fields(%fd, path = field::Empty, ext = field::Empty), ret)]
++pub fn path_filestat_get2<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    flags: LookupFlags,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    buf: WasmPtr<Filestat, M>,
++    ext: WasmPtr<Filestat2Ext, M>,
++) -> Errno {
++    let env = ctx.data();
++    let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
++
++    let path_string = unsafe { get_input_str!(&memory, path, path_len) };
++    Span::current().record("path", path_string.as_str());
++
++    let (stat, extra) = wasi_try!(path_filestat_get2_internal(
++        state,
++        inodes,
++        fd,
++        flags,
++        &path_string
++    ));
++    Span::current().record("ext", field::debug(&extra));
++
++    wasi_try_mem!(buf.deref(&memory).write(stat));
++    wasi_try_mem!(ext.deref(&memory).write(extra));
++
++    Errno::Success
++}
++
++fn path_filestat_get2_internal(
++    state: &WasiState,
++    inodes: &crate::WasiInodes,
++    fd: WasiFd,
++    flags: LookupFlags,
++    path_string: &str,
++) -> Result<(Filestat, Filestat2Ext), Errno> {
++    let root_dir = state.fs.get_fd(fd)?;
++    let (file_inode, owner) = state.fs.get_owned_inode_at_path_from_inode(
++        inodes,
++        root_dir.inode.clone(),
++        path_string,
++        flags & __WASI_LOOKUP_SYMLINK_FOLLOW != 0,
++    )?;
++    state
++        .fs
++        .check_path_right(&root_dir, &owner, Rights::PATH_FILESTAT_GET)?;
++
++    let st_ino = file_inode.ino().as_u64();
++    let guard = file_inode.read();
++    let mut stat = if file_inode.is_preopened {
++        *file_inode.stat.read().unwrap().deref()
++    } else {
++        state.fs.get_stat_for_kind(guard.deref())?
++    };
++    stat.st_ino = st_ino;
++    let extra = state
++        .fs
++        .filestat_ext_for_kind(guard.deref(), state.instance_ids);
++    Ok((stat, extra))
++}
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 0690ac8..4053fc8 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -21,12 +21,15 @@ mod fd_fdflags_get;
+ mod fd_fdflags_set;
+ mod fd_pipe;
+ mod fd_statfs;
++mod filestat_get2;
+ mod futex_wait;
+ mod futex_wake;
+ mod futex_wake_all;
+ mod getcwd;
++mod path_create_directory2;
+ mod path_open2;
+ mod path_statfs;
++mod path_open3;
+ mod port_addr_add;
+ mod port_addr_clear;
+ mod port_addr_list;
+@@ -40,6 +43,8 @@ mod port_route_clear;
+ mod port_route_list;
+ mod port_route_remove;
+ mod port_unbridge;
++mod proc_credentials_get;
++mod proc_credentials_set;
+ mod proc_exec;
+ mod proc_exec2;
+ mod proc_exec3;
+@@ -121,12 +126,15 @@ pub use fd_fdflags_get::*;
+ pub use fd_fdflags_set::*;
+ pub use fd_pipe::*;
+ pub use fd_statfs::*;
++pub use filestat_get2::*;
+ pub use futex_wait::*;
+ pub use futex_wake::*;
+ pub use futex_wake_all::*;
+ pub use getcwd::*;
++pub use path_create_directory2::*;
+ pub use path_open2::*;
+ pub use path_statfs::*;
++pub use path_open3::*;
+ pub use port_addr_add::*;
+ pub use port_addr_clear::*;
+ pub use port_addr_list::*;
+@@ -140,6 +148,8 @@ pub use port_route_clear::*;
+ pub use port_route_list::*;
+ pub use port_route_remove::*;
+ pub use port_unbridge::*;
++pub use proc_credentials_get::*;
++pub use proc_credentials_set::*;
+ pub use proc_exec::*;
+ pub use proc_exec2::*;
+ pub use proc_exec3::*;
+diff --git a/lib/wasix/src/syscalls/wasix/path_create_directory2.rs b/lib/wasix/src/syscalls/wasix/path_create_directory2.rs
+new file mode 100644
+index 0000000..cde4cb9
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/path_create_directory2.rs
+@@ -0,0 +1,52 @@
++use super::*;
++use crate::syscalls::*;
++
++/// ### `path_create_directory2()`
++/// `path_create_directory` with the permission bits of the new directory, as
++/// `mkdirat(fd, path, mode)` takes them: the directory has `mode & 0o1777`
++/// from the moment it exists. The caller applies its umask first. The new
++/// directory belongs to the process's effective uid and gid.
++/// Inputs:
++/// - `Fd fd`
++///     The directory that the path is relative to
++/// - `const char *path`
++///     String containing path data
++/// - `u32 path_len`
++///     The length of `path`
++/// - `u32 mode`
++///     The permission bits of the new directory
++/// Required Rights:
++/// - Rights::PATH_CREATE_DIRECTORY
++#[instrument(level = "trace", skip_all, fields(%fd, path = field::Empty, mode), ret)]
++pub fn path_create_directory2<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    mode: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let memory = unsafe { ctx.data().memory_view(&ctx) };
++    let path_string = unsafe { get_input_str_ok!(&memory, path, path_len) };
++    Span::current().record("path", path_string.as_str());
++
++    wasi_try_ok!(path_create_directory_internal_mode(
++        &mut ctx,
++        fd,
++        &path_string,
++        Some(mode)
++    ));
++
++    // The journal has no event with a mode: a replay makes the directory
++    // with the file system's default mode.
++    #[cfg(feature = "journal")]
++    if ctx.data().enable_journal {
++        JournalEffector::save_path_create_directory(&mut ctx, fd, path_string).map_err(|err| {
++            tracing::error!("failed to save create directory event - {}", err);
++            WasiError::Exit(ExitCode::from(Errno::Fault))
++        })?;
++    }
++
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
+index 26c1ed1..3493987 100644
+--- a/lib/wasix/src/syscalls/wasix/path_open2.rs
++++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
+@@ -29,6 +29,37 @@ use crate::syscalls::*;
+ /// - `Errno::Access`, `Errno::Badf`, `Errno::Fault`, `Errno::Fbig?`, `Errno::Inval`, `Errno::Io`, `Errno::Loop`, `Errno::Mfile`, `Errno::Nametoolong?`, `Errno::Nfile`, `Errno::Noent`, `Errno::Notdir`, `Errno::Rofs`, and `Errno::Notcapable`
+ #[instrument(level = "trace", skip_all, fields(%dirfd, path = field::Empty, follow_symlinks = field::Empty, ret_fd = field::Empty), ret)]
+ pub fn path_open2<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    dirfd: WasiFd,
++    dirflags: LookupFlags,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    o_flags: Oflags,
++    fs_rights_base: Rights,
++    fs_rights_inheriting: Rights,
++    fs_flags: Fdflags,
++    fd_flags: Fdflagsext,
++    fd: WasmPtr<WasiFd, M>,
++) -> Result<Errno, WasiError> {
++    path_open_syscall(
++        ctx,
++        dirfd,
++        dirflags,
++        path,
++        path_len,
++        o_flags,
++        fs_rights_base,
++        fs_rights_inheriting,
++        fs_flags,
++        fd_flags,
++        None,
++        fd,
++    )
++}
++
++/// `path_open2`, and `path_open3` with a `create_mode`.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn path_open_syscall<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     dirfd: WasiFd,
+     dirflags: LookupFlags,
+@@ -39,6 +70,7 @@ pub fn path_open2<M: MemorySize>(
+     fs_rights_inheriting: Rights,
+     fs_flags: Fdflags,
+     fd_flags: Fdflagsext,
++    create_mode: Option<u32>,
+     fd: WasmPtr<WasiFd, M>,
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+@@ -68,7 +100,7 @@ pub fn path_open2<M: MemorySize>(
+     let path_string = unsafe { get_input_str_ok!(&memory, path, path_len) };
+     Span::current().record("path", path_string.as_str());
+ 
+-    let out_fd = wasi_try_ok!(path_open_internal(
++    let out_fd = wasi_try_ok!(path_open_internal_mode(
+         ctx.data(),
+         dirfd,
+         dirflags,
+@@ -79,6 +111,7 @@ pub fn path_open2<M: MemorySize>(
+         fs_flags,
+         fd_flags,
+         None,
++        create_mode,
+     )?);
+     let env = ctx.data();
+ 
+@@ -166,6 +199,37 @@ pub(crate) fn path_open_internal(
+     fs_flags: Fdflags,
+     fd_flags: Fdflagsext,
+     with_fd: Option<WasiFd>,
++) -> Result<Result<WasiFd, Errno>, WasiError> {
++    path_open_internal_mode(
++        env,
++        dirfd,
++        dirflags,
++        path,
++        o_flags,
++        fs_rights_base,
++        fs_rights_inheriting,
++        fs_flags,
++        fd_flags,
++        with_fd,
++        None,
++    )
++}
++
++/// [`path_open_internal`], giving a file this call creates the permission
++/// bits `create_mode` (`path_open3`).
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn path_open_internal_mode(
++    env: &WasiEnv,
++    dirfd: WasiFd,
++    dirflags: LookupFlags,
++    path: &str,
++    o_flags: Oflags,
++    fs_rights_base: Rights,
++    fs_rights_inheriting: Rights,
++    fs_flags: Fdflags,
++    fd_flags: Fdflagsext,
++    with_fd: Option<WasiFd>,
++    create_mode: Option<u32>,
+ ) -> Result<Result<WasiFd, Errno>, WasiError> {
+     path_open_internal_with_symlink_depth(
+         env,
+@@ -178,6 +242,7 @@ pub(crate) fn path_open_internal(
+         fs_flags,
+         fd_flags,
+         with_fd,
++        create_mode,
+         0,
+     )
+ }
+@@ -194,6 +259,7 @@ fn path_open_internal_with_symlink_depth(
+     fs_flags: Fdflags,
+     fd_flags: Fdflagsext,
+     with_fd: Option<WasiFd>,
++    create_mode: Option<u32>,
+     symlink_depth: u32,
+ ) -> Result<Result<WasiFd, Errno>, WasiError> {
+     fn implied_fd_rights(has_read_access: bool, has_write_access: bool) -> Rights {
+@@ -313,6 +379,7 @@ fn path_open_internal_with_symlink_depth(
+                 create: create_permission,
+                 append: append_permission,
+                 truncate: truncate_permission,
++                mode: None,
+             }
+         }
+         Err(_) => virtual_fs::OpenOptionsConfig {
+@@ -322,6 +389,7 @@ fn path_open_internal_with_symlink_depth(
+             create_new: o_flags.contains(Oflags::CREATE) && o_flags.contains(Oflags::EXCL),
+             create: o_flags.contains(Oflags::CREATE),
+             truncate: o_flags.contains(Oflags::TRUNC),
++            mode: None,
+         },
+     };
+ 
+@@ -334,6 +402,7 @@ fn path_open_internal_with_symlink_depth(
+         create: true,
+         append: true,
+         truncate: true,
++        mode: None,
+     };
+ 
+     let minimum_rights = target_rights.minimum_rights(&parent_rights);
+@@ -409,6 +478,7 @@ fn path_open_internal_with_symlink_depth(
+                     fs_flags,
+                     fd_flags,
+                     with_fd,
++                    create_mode,
+                     next_symlink_depth,
+                 );
+             }
+@@ -539,7 +609,11 @@ fn path_open_internal_with_symlink_depth(
+                 ))
+             }
+             Kind::Dir { .. } => {
+-                if fs_rights_base.contains(Rights::FD_WRITE) {
++                // As on Linux: a directory cannot be opened for writing, nor
++                // with O_CREAT unless O_DIRECTORY says a directory is meant.
++                if fs_rights_base.contains(Rights::FD_WRITE)
++                    || (o_flags.contains(Oflags::CREATE) && !o_flags.contains(Oflags::DIRECTORY))
++                {
+                     return Ok(Err(Errno::Isdir));
+                 }
+                 drop(guard);
+@@ -646,6 +720,7 @@ fn path_open_internal_with_symlink_depth(
+                         fs_flags,
+                         fd_flags,
+                         with_fd,
++                        create_mode,
+                         next_symlink_depth,
+                     );
+                 }
+@@ -675,6 +750,7 @@ fn path_open_internal_with_symlink_depth(
+                 .append(minimum_rights.append)
+                 .write(minimum_rights.write)
+                 .create_new(true)
++                .create_mode(create_mode)
+                 .get_config();
+             let shared_config = virtual_fs::OpenOptionsConfig {
+                 read: true,
+@@ -709,6 +785,8 @@ fn path_open_internal_with_symlink_depth(
+                 }
+             };
+ 
++            state.record_creator(&new_file_host_path);
++
+             let new_inode = {
+                 let kind = Kind::File {
+                     handle: handle.map(|a| Arc::new(std::sync::RwLock::new(a))),
+diff --git a/lib/wasix/src/syscalls/wasix/path_open3.rs b/lib/wasix/src/syscalls/wasix/path_open3.rs
+new file mode 100644
+index 0000000..f424ede
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/path_open3.rs
+@@ -0,0 +1,50 @@
++use super::*;
++use crate::syscalls::*;
++
++/// ### `path_open3()`
++/// `path_open2` with the permission bits of a file this call creates, as
++/// `openat(fd, path, flags, mode)` takes them. The caller applies its umask
++/// first. The file has `mode & 0o1777` from the moment it exists, and belongs
++/// to the process's effective uid and gid. A file that already exists keeps
++/// its mode; without `O_CREAT` the mode is ignored.
++///
++/// As on Linux, `O_CREAT` on an existing directory gives `EISDIR` unless
++/// `O_DIRECTORY` is given too.
++/// Inputs: as `path_open2`, and
++/// - `u32 mode`
++///     The permission bits of a file this call creates
++/// Output:
++/// - `Fd* fd`
++///     The new file descriptor
++#[instrument(level = "trace", skip_all, fields(%dirfd, path = field::Empty, follow_symlinks = field::Empty, mode, ret_fd = field::Empty), ret)]
++pub fn path_open3<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    dirfd: WasiFd,
++    dirflags: LookupFlags,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    o_flags: Oflags,
++    fs_rights_base: Rights,
++    fs_rights_inheriting: Rights,
++    fs_flags: Fdflags,
++    fd_flags: Fdflagsext,
++    mode: u32,
++    fd: WasmPtr<WasiFd, M>,
++) -> Result<Errno, WasiError> {
++    // The journal records the open without the mode: a replay creates the
++    // file with the file system's default mode.
++    path_open_syscall(
++        ctx,
++        dirfd,
++        dirflags,
++        path,
++        path_len,
++        o_flags,
++        fs_rights_base,
++        fs_rights_inheriting,
++        fs_flags,
++        fd_flags,
++        Some(mode),
++        fd,
++    )
++}
+diff --git a/lib/wasix/src/syscalls/wasix/proc_credentials_get.rs b/lib/wasix/src/syscalls/wasix/proc_credentials_get.rs
+new file mode 100644
+index 0000000..27f59e2
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_credentials_get.rs
+@@ -0,0 +1,24 @@
++use wasmer_wasix_types::wasi::Credentials;
++
++use super::*;
++use crate::syscalls::*;
++
++/// ### `proc_credentials_get()`
++/// The user and group the process runs as: what `getresuid` and
++/// `getresgid` answer. An instance runs as 1000:1000 unless it was started
++/// as another user (0 only when asked for); children inherit the ids, and
++/// `proc_credentials_set` changes them.
++///
++/// Output:
++/// - `Credentials *ret`
++///   Where uid, gid, euid, egid, suid and sgid will be written
++#[instrument(level = "trace", skip_all, ret)]
++pub fn proc_credentials_get<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    ret: WasmPtr<Credentials, M>,
++) -> Errno {
++    let env = ctx.data();
++    let (memory, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
++    wasi_try_mem!(ret.deref(&memory).write(state.credentials()));
++    Errno::Success
++}
+diff --git a/lib/wasix/src/syscalls/wasix/proc_credentials_set.rs b/lib/wasix/src/syscalls/wasix/proc_credentials_set.rs
+new file mode 100644
+index 0000000..5f7e9cd
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_credentials_set.rs
+@@ -0,0 +1,114 @@
++use wasmer_wasix_types::wasi::Credentials;
++
++use super::*;
++use crate::syscalls::*;
++
++/// An id argument of `proc_credentials_set` that keeps the current id.
++pub const ID_UNCHANGED: u32 = u32::MAX;
++
++/// ### `proc_credentials_set()`
++/// Changes the real, effective and saved user and group ids of the process,
++/// as `setresgid` followed by `setresuid` do on Linux. `0xFFFFFFFF` keeps an
++/// id. A process whose effective uid is 0 may set any id; any other may only
++/// set each id to one of its current real, effective or saved ids. Both
++/// checks use the ids from before the call, so root drops to a user in one
++/// call, and nothing changes when a check fails (`EPERM`).
++///
++/// The ids are the process's own: children made after the call inherit
++/// them, and files the process creates afterwards belong to the new
++/// effective ids.
++#[instrument(
++    level = "trace",
++    skip_all,
++    fields(ruid, euid, suid, rgid, egid, sgid),
++    ret
++)]
++pub fn proc_credentials_set(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    ruid: u32,
++    euid: u32,
++    suid: u32,
++    rgid: u32,
++    egid: u32,
++    sgid: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let state = ctx.data().state();
++    let mut creds = state.credentials.lock().unwrap();
++    match credentials_after_set(*creds, [ruid, euid, suid], [rgid, egid, sgid]) {
++        Ok(new) => {
++            *creds = new;
++            Ok(Errno::Success)
++        }
++        Err(err) => Ok(err),
++    }
++}
++
++/// The credentials after `setresgid(gids)` and `setresuid(uids)` from
++/// `cur`, or `EPERM`.
++pub(crate) fn credentials_after_set(
++    cur: Credentials,
++    uids: [u32; 3],
++    gids: [u32; 3],
++) -> Result<Credentials, Errno> {
++    let privileged = cur.euid == 0;
++    let allowed =
++        |id: u32, current: [u32; 3]| id == ID_UNCHANGED || privileged || current.contains(&id);
++    let cur_uids = [cur.uid, cur.euid, cur.suid];
++    let cur_gids = [cur.gid, cur.egid, cur.sgid];
++    if !gids.iter().all(|&id| allowed(id, cur_gids))
++        || !uids.iter().all(|&id| allowed(id, cur_uids))
++    {
++        return Err(Errno::Perm);
++    }
++    let pick = |id: u32, old: u32| if id == ID_UNCHANGED { old } else { id };
++    Ok(Credentials {
++        uid: pick(uids[0], cur.uid),
++        euid: pick(uids[1], cur.euid),
++        suid: pick(uids[2], cur.suid),
++        gid: pick(gids[0], cur.gid),
++        egid: pick(gids[1], cur.egid),
++        sgid: pick(gids[2], cur.sgid),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{ID_UNCHANGED as KEEP, credentials_after_set};
++    use crate::state::credentials_for;
++    use wasmer_wasix_types::wasi::Errno;
++
++    #[test]
++    fn root_drops_to_a_user_in_one_call_and_cannot_come_back() {
++        let root = credentials_for(0, 0);
++        let user = credentials_after_set(root, [1234; 3], [4321; 3]).unwrap();
++        assert_eq!(user, credentials_for(1234, 4321));
++        assert_eq!(
++            credentials_after_set(user, [0, KEEP, KEEP], [KEEP; 3]),
++            Err(Errno::Perm)
++        );
++        assert_eq!(
++            credentials_after_set(user, [KEEP; 3], [0, KEEP, KEEP]),
++            Err(Errno::Perm)
++        );
++    }
++
++    #[test]
++    fn a_user_moves_between_its_own_ids_only() {
++        // seteuid(1000) after a root drop that kept the saved id 0.
++        let mut creds = credentials_for(1000, 1000);
++        creds.suid = 0;
++        let back = credentials_after_set(creds, [KEEP, 0, KEEP], [KEEP; 3]).unwrap();
++        assert_eq!((back.uid, back.euid, back.suid), (1000, 0, 0));
++
++        let user = credentials_for(1000, 1000);
++        assert_eq!(credentials_after_set(user, [KEEP; 3], [KEEP; 3]), Ok(user));
++        assert_eq!(credentials_after_set(user, [1000; 3], [1000; 3]), Ok(user));
++        // One refused id leaves every id as it was.
++        assert_eq!(
++            credentials_after_set(user, [1000, 1000, 7], [KEEP; 3]),
++            Err(Errno::Perm)
++        );
++    }
++}
+diff --git a/lib/wasix/tests/wasm_tests/mod.rs b/lib/wasix/tests/wasm_tests/mod.rs
+index 367b9ef..8111c7d 100644
+--- a/lib/wasix/tests/wasm_tests/mod.rs
++++ b/lib/wasix/tests/wasm_tests/mod.rs
+@@ -274,6 +274,8 @@ struct Config {
+     prefilled_files: Vec<(PathBuf, String)>,
+     expected_files: Vec<(PathBuf, String)>,
+     program_name: Option<String>,
++    /// `##Identity: uid:gid`, the user and group the program starts as.
++    identity: Option<(u32, u32)>,
+     default_mapped_directories: bool,
+     minimal_libc: Option<String>,
+     // Used for configuration display name purpose.
+@@ -320,6 +322,7 @@ impl Config {
+             prefilled_files: Vec::new(),
+             expected_files: Vec::new(),
+             program_name: None,
++            identity: None,
+             default_mapped_directories: true,
+             minimal_libc: None,
+             sysroot_version: None,
+@@ -615,6 +618,12 @@ fn process_directive(
+         "ProgramName" => {
+             config.program_name = Some(arg.to_owned());
+         }
++        "Identity" => {
++            let (uid, gid) = arg
++                .split_once(':')
++                .with_context(|| format!("Identity takes uid:gid, got {arg:?}"))?;
++            config.identity = Some((uid.trim().parse()?, gid.trim().parse()?));
++        }
+         "DefaultMappedDirectories" => {
+             config.default_mapped_directories = arg.parse::<bool>()?;
+         }
+@@ -1248,6 +1257,9 @@ fn run_integration_test(config: Config) -> Result<libtest_mimic::Completion> {
+             if config.blocking_sleep {
+                 runner.capabilities_mut().threading.enable_blocking_sleep = true;
+             }
++            if let Some((uid, gid)) = config.identity {
++                runner.with_identity(uid, gid);
++            }
+             Ok(())
+         },
+     )?;
+diff --git a/lib/wasix/tests/wasm_tests/path/identity-create/build.sh b/lib/wasix/tests/wasm_tests/path/identity-create/build.sh
+new file mode 100755
+index 0000000..622cfe9
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/identity-create/build.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##MappedDirectory:/etc:/hostetc
++##CurrentDirectory: /home
++##Identity: 0:0
++##UnixOnly: true
++##ExpectedStdout: identity-create ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/path/identity-create/main.c b/lib/wasix/tests/wasm_tests/path/identity-create/main.c
+new file mode 100644
+index 0000000..58cdaf4
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/identity-create/main.c
+@@ -0,0 +1,136 @@
++// Creating with a mode, and dropping from root to a user: an instance that
++// starts as 0:0 creates files with path_open3 and path_create_directory2
++// (exact modes, the host's umask does not apply, O_CREAT on a directory is
++// EISDIR), then drops to 1234:4321 with proc_credentials_set in one call.
++// Files made after the drop belong to 1234:4321, those made before stay
++// root's, and the drop cannot be undone. The calls are imported directly,
++// so the test does not depend on a libc that already uses them.
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#define IMPORT(name) __attribute__((import_module("wasix_32v1"), import_name(#name)))
++typedef struct { uint32_t mode, uid, gid, valid; } ext_t;
++typedef struct { uint32_t uid, gid, euid, egid, suid, sgid; } creds_t;
++IMPORT(proc_credentials_get) int wx_creds(creds_t *ret);
++IMPORT(proc_credentials_set)
++int wx_setcreds(uint32_t ruid, uint32_t euid, uint32_t suid, uint32_t rgid, uint32_t egid,
++                uint32_t sgid);
++IMPORT(path_filestat_get2)
++int wx_pstat(int fd, uint32_t flags, const char *path, size_t len, uint64_t *filestat, ext_t *ext);
++IMPORT(path_open3)
++int wx_open3(int fd, uint32_t dirflags, const char *path, size_t len, uint32_t oflags,
++             uint64_t rights, uint64_t inheriting, uint32_t fdflags, uint32_t fdflagsext,
++             uint32_t mode, int *ret_fd);
++IMPORT(path_create_directory2) int wx_mkdir2(int fd, const char *path, size_t len, uint32_t mode);
++IMPORT(fd_chmod) int wx_chmod(int fd, uint32_t mode);
++
++enum { MODE = 1, UID = 2, GID = 4, FOLLOW = 1 };
++enum { O3_CREAT = 1, O3_DIRECTORY = 2, O3_EXCL = 4 };
++enum { WASI_EEXIST = 20, WASI_EISDIR = 31, WASI_EPERM = 63 };
++#define KEEP 0xFFFFFFFFu
++
++static int open3(int dfd, const char *path, uint32_t oflags, uint32_t mode, int *fd) {
++  return wx_open3(dfd, FOLLOW, path, strlen(path), oflags, ~0ull, ~0ull, 0, 0, mode, fd);
++}
++
++// path under dfd has `mode` and belongs to uid:gid.
++static int check(int dfd, const char *path, long mode, uint32_t uid, uint32_t gid) {
++  uint64_t filestat[8];
++  ext_t ext;
++  if (wx_pstat(dfd, FOLLOW, path, strlen(path), filestat, &ext) != 0) {
++    fprintf(stderr, "%s: no stat\n", path);
++    return 1;
++  }
++  if (mode >= 0 && (!(ext.valid & MODE) || ext.mode != (uint32_t)mode)) {
++    fprintf(stderr, "%s: mode %o valid %u, want %lo\n", path, ext.mode, ext.valid, mode);
++    return 1;
++  }
++  if (ext.uid != uid || ext.gid != gid) {
++    fprintf(stderr, "%s: owner %u:%u, want %u:%u\n", path, ext.uid, ext.gid, uid, gid);
++    return 1;
++  }
++  return 0;
++}
++
++static int make(int dfd, const char *path, uint32_t mode) {
++  int fd = -1, err = open3(dfd, path, O3_CREAT | O3_EXCL, mode, &fd);
++  if (err != 0) {
++    fprintf(stderr, "%s: path_open3 errno %d\n", path, err);
++    return -1;
++  }
++  return fd;
++}
++
++int main(void) {
++  creds_t c;
++  if (wx_creds(&c) != 0) return 1;
++  if (c.uid || c.gid || c.euid || c.egid || c.suid || c.sgid) {
++    fprintf(stderr, "credentials %u %u %u %u %u %u\n", c.uid, c.gid, c.euid, c.egid, c.suid, c.sgid);
++    return 2;
++  }
++
++  int tmp = open("/tmp", O_RDONLY | O_DIRECTORY), home = open("/home", O_RDONLY | O_DIRECTORY);
++  if (tmp < 0 || home < 0) return 3;
++
++  // Created with a mode, in memory and on the host (0666 is not cut by a umask).
++  int fd = make(tmp, "a", 0640);
++  if (fd < 0) return 10;
++  close(fd);
++  if (check(tmp, "a", 0640, 0, 0)) return 11;
++  if ((fd = make(home, "made.txt", 0666)) < 0) return 12;
++  close(fd);
++  if (check(home, "made.txt", 0666, 0, 0)) return 13;
++
++  // An existing file keeps its mode; O_CREAT on a directory is EISDIR.
++  int err = open3(tmp, "a", O3_CREAT, 0600, &fd);
++  if (err != 0) return 14;
++  close(fd);
++  if (check(tmp, "a", 0640, 0, 0)) return 15;
++  if ((err = open3(home, ".", O3_CREAT, 0600, &fd)) != WASI_EISDIR) {
++    fprintf(stderr, "O_CREAT on a directory: errno %d, want EISDIR\n", err);
++    return 16;
++  }
++  if ((err = open3(tmp, "a", O3_CREAT | O3_EXCL, 0600, &fd)) != WASI_EEXIST) return 17;
++
++  // A directory with the sticky bit.
++  if (wx_mkdir2(tmp, "d", 1, 01750) != 0) return 20;
++  if (check(tmp, "d", 01750, 0, 0)) return 21;
++
++  // Root drops to 1234:4321 in one call, and cannot come back.
++  if (wx_setcreds(1234, 1234, 1234, 4321, 4321, 4321) != 0) return 30;
++  if (wx_creds(&c) != 0) return 31;
++  if (c.uid != 1234 || c.euid != 1234 || c.suid != 1234 || c.gid != 4321 || c.egid != 4321 ||
++      c.sgid != 4321)
++    return 32;
++  if ((err = wx_setcreds(KEEP, 0, KEEP, KEEP, KEEP, KEEP)) != WASI_EPERM) {
++    fprintf(stderr, "seteuid(0) after the drop: errno %d, want EPERM\n", err);
++    return 33;
++  }
++
++  // Made after the drop: the new ids. Made before: still root's.
++  if ((fd = make(tmp, "after", 0600)) < 0) return 40;
++  if (check(tmp, "after", 0600, 1234, 4321)) return 41;
++  if (wx_chmod(fd, 0640) != 0) return 42;
++  close(fd);
++  if ((fd = make(home, "after.txt", 0600)) < 0) return 43;
++  close(fd);
++  if (check(home, "after.txt", 0600, 1234, 4321)) return 44;
++  if (wx_mkdir2(tmp, "afterdir", 8, 0700) != 0) return 45;
++  if (check(tmp, "afterdir", 0700, 1234, 4321)) return 46;
++  if (check(tmp, "a", 0640, 0, 0)) return 47;
++  if ((fd = open("/tmp/a", O_RDONLY)) < 0) return 48;
++  if ((err = wx_chmod(fd, 0600)) != WASI_EPERM) {
++    fprintf(stderr, "chmod of root's file as 1234: errno %d, want EPERM\n", err);
++    return 49;
++  }
++  close(fd);
++  // A host file the instance made before the drop is the instance's (root's).
++  if (check(home, "made.txt", -1, 0, 0)) return 50;
++
++  if (unlink("/home/made.txt") != 0 || unlink("/home/after.txt") != 0) return 60;
++  printf("identity-create ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/path/identity-stat/build.sh b/lib/wasix/tests/wasm_tests/path/identity-stat/build.sh
+new file mode 100755
+index 0000000..33f2744
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/identity-stat/build.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##MappedDirectory:/etc:/hostetc
++##CurrentDirectory: /home
++##UnixOnly: true
++##ExpectedStdout: identity-stat ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/path/identity-stat/main.c b/lib/wasix/tests/wasm_tests/path/identity-stat/main.c
+new file mode 100644
+index 0000000..c3aead8
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/identity-stat/main.c
+@@ -0,0 +1,158 @@
++// The instance's identity and what stat shows of it: proc_credentials_get
++// answers 1000:1000; a host file of the engine's own user and a memory
++// directory belong to it and take fd_chmod through a read-only fd; a host
++// file of another owner (root's /etc/passwd) shows as 65534 and refuses
++// fd_chmod with EPERM. path_chmod reaches a host file at mode 0, which no
++// open can, and gives ENOTSUP for a symlink it does not follow. The calls are imported directly, so the test does
++// not depend on a libc that already uses them.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define IMPORT(name) __attribute__((import_module("wasix_32v1"), import_name(#name)))
++typedef struct { uint32_t mode, uid, gid, valid; } ext_t;
++typedef struct { uint32_t uid, gid, euid, egid, suid, sgid; } creds_t;
++IMPORT(proc_credentials_get) int wx_creds(creds_t *ret);
++IMPORT(fd_filestat_get2) int wx_fstat(int fd, uint64_t *filestat, ext_t *ext);
++IMPORT(fd_chmod) int wx_chmod(int fd, uint32_t mode);
++IMPORT(path_filestat_get2)
++int wx_pstat(int fd, uint32_t flags, const char *path, size_t len, uint64_t *filestat, ext_t *ext);
++IMPORT(path_chmod) int wx_pchmod(int fd, uint32_t flags, const char *path, size_t len, uint32_t mode);
++
++enum { MODE = 1, UID = 2, GID = 4, FOLLOW = 1, WASI_NOTSUP = 58, WASI_EPERM = 63 };
++
++static int ext_of(int fd, ext_t *ext) {
++  uint64_t filestat[8];
++  memset(ext, 0xff, sizeof *ext);
++  return wx_fstat(fd, filestat, ext);
++}
++
++static int pchmod(int dfd, uint32_t flags, const char *path, uint32_t mode) {
++  return wx_pchmod(dfd, flags, path, strlen(path), mode);
++}
++
++// The mode of `path` under `dfd`, or -1.
++static long pmode(int dfd, const char *path) {
++  uint64_t filestat[8];
++  ext_t ext;
++  if (wx_pstat(dfd, FOLLOW, path, strlen(path), filestat, &ext) != 0 || !(ext.valid & MODE))
++    return -1;
++  return ext.mode;
++}
++
++// fd is owned by the instance and takes chmod `mode`.
++static int owned_and_chmod(const char *what, int fd, uint32_t mode, int base) {
++  ext_t ext;
++  if (ext_of(fd, &ext) != 0) return base + 1;
++  if (!(ext.valid & UID) || !(ext.valid & GID) || ext.uid != 1000 || ext.gid != 1000) {
++    fprintf(stderr, "%s: owner %u:%u valid %u\n", what, ext.uid, ext.gid, ext.valid);
++    return base + 2;
++  }
++  int err = wx_chmod(fd, mode);
++  if (err != 0) {
++    fprintf(stderr, "%s: fd_chmod %o: errno %d\n", what, mode, err);
++    return base + 3;
++  }
++  if (ext_of(fd, &ext) != 0 || !(ext.valid & MODE) || ext.mode != mode) {
++    fprintf(stderr, "%s: mode %o valid %u, want %o\n", what, ext.mode, ext.valid, mode);
++    return base + 4;
++  }
++  return 0;
++}
++
++int main(void) {
++  creds_t c;
++  if (wx_creds(&c) != 0) return 1;
++  if (c.uid != 1000 || c.gid != 1000 || c.euid != 1000 || c.egid != 1000) {
++    fprintf(stderr, "credentials %u %u %u %u\n", c.uid, c.gid, c.euid, c.egid);
++    return 2;
++  }
++
++  // A host file of the engine's own user, through a read-only fd.
++  int fd = open("/home/owned.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++  if (fd < 0) return 10;
++  close(fd);
++  fd = open("/home/owned.txt", O_RDONLY);
++  if (fd < 0) return 11;
++  int r = owned_and_chmod("/home/owned.txt", fd, 0640, 20);
++  close(fd);
++  if (r) return r;
++
++  // A memory directory, through an O_RDONLY|O_DIRECTORY fd; 0 is a real mode.
++  if (mkdir("/tmp/owned", 0755) != 0) return 30;
++  int dfd = open("/tmp/owned", O_RDONLY | O_DIRECTORY);
++  if (dfd < 0) return 31;
++  if ((r = owned_and_chmod("/tmp/owned", dfd, 0700, 40))) return r;
++  if ((r = owned_and_chmod("/tmp/owned", dfd, 0, 50))) return r;
++  close(dfd);
++
++  // path_chmod: a host file goes to mode 0, where no open reaches it, and back.
++  int home = open("/home", O_RDONLY | O_DIRECTORY);
++  if (home < 0) return 70;
++  fd = open("/home/locked.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++  if (fd < 0) return 71;
++  close(fd);
++  if ((r = pchmod(home, FOLLOW, "locked.txt", 0)) != 0) {
++    fprintf(stderr, "path_chmod 0: errno %d\n", r);
++    return 72;
++  }
++  if (pmode(home, "locked.txt") != 0) return 73;
++  if ((r = pchmod(home, FOLLOW, "locked.txt", 0604)) != 0) {
++    fprintf(stderr, "path_chmod 0604 on a mode-0 file: errno %d\n", r);
++    return 74;
++  }
++  if (pmode(home, "locked.txt") != 0604) return 75;
++  if ((fd = open("/home/locked.txt", O_RDONLY)) < 0) return 76;
++  close(fd);
++  if (unlink("/home/locked.txt") != 0) return 77;
++  close(home);
++
++  // A symlink that path_chmod does not follow has no mode to change.
++  if (symlink("owned", "/tmp/link") != 0) return 78;
++  int tmp = open("/tmp", O_RDONLY | O_DIRECTORY);
++  if (tmp < 0) return 79;
++  if ((r = pchmod(tmp, 0, "link", 0700)) != WASI_NOTSUP) {
++    fprintf(stderr, "path_chmod on a symlink, no follow: errno %d, want ENOTSUP\n", r);
++    return 80;
++  }
++  if ((r = pchmod(tmp, FOLLOW, "link", 0750)) != 0 || pmode(tmp, "owned") != 0750) {
++    fprintf(stderr, "path_chmod through a symlink: errno %d\n", r);
++    return 81;
++  }
++  close(tmp);
++
++  // Root's file: nobody's to this instance, and no chmod.
++  fd = open("/hostetc/passwd", O_RDONLY);
++  if (fd < 0) return 60;
++  ext_t ext;
++  if (ext_of(fd, &ext) != 0 || !(ext.valid & MODE)) return 61;
++  if (ext.uid == c.euid) {
++    // The engine runs as root: the file is the instance's own. Keep its mode.
++    if (wx_chmod(fd, ext.mode) != 0) return 62;
++  } else {
++    if (ext.uid != 65534 || ext.gid != 65534) {
++      fprintf(stderr, "/etc/passwd: owner %u:%u\n", ext.uid, ext.gid);
++      return 63;
++    }
++    int err = wx_chmod(fd, ext.mode);
++    if (err != WASI_EPERM) {
++      fprintf(stderr, "/etc/passwd: fd_chmod errno %d, want EPERM\n", err);
++      return 64;
++    }
++    int etc = open("/hostetc", O_RDONLY | O_DIRECTORY);
++    if (etc < 0) return 65;
++    if ((err = pchmod(etc, FOLLOW, "passwd", ext.mode)) != WASI_EPERM) {
++      fprintf(stderr, "/etc/passwd: path_chmod errno %d, want EPERM\n", err);
++      return 66;
++    }
++    close(etc);
++  }
++  close(fd);
++
++  printf("identity-stat ok\n");
++  return 0;
++}

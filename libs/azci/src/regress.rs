@@ -1203,7 +1203,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// The folder of the cases: `--dir`, `$AZCI_REGRESS_DIR`, the folder `regress` next to the sources this was built from, `./regress`.
+/// The folder of the cases: `--dir`, `$AZCI_REGRESS_DIR`, `./regress`, or that of a checkout of azul (`./libs/azci/regress`).
 fn regress_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(d) = given {
         return Ok(d.clone());
@@ -1211,12 +1211,7 @@ fn regress_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(d) = std::env::var_os("AZCI_REGRESS_DIR").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(d));
     }
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("regress");
-    if built.join("cases").is_dir() {
-        return Ok(built);
-    }
-    let here = PathBuf::from("regress");
-    if here.join("cases").is_dir() {
+    if let Some(here) = ["regress", "libs/azci/regress"].map(PathBuf::from).into_iter().find(|folder| folder.join("cases").is_dir()) {
         return Ok(here);
     }
     Err("no folder of cases: --dir or AZCI_REGRESS_DIR names it".to_string())

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-no-permission-bits: nothing is read-only on WASI, and
+ setting permissions does nothing
+
+---
+ library/std/src/sys/fs/unix.rs | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/library/std/src/sys/fs/unix.rs b/library/std/src/sys/fs/unix.rs
+index 46d5d33d..0c983e22 100644
+--- a/library/std/src/sys/fs/unix.rs
++++ b/library/std/src/sys/fs/unix.rs
+@@ -713,6 +713,10 @@ impl AsInner<stat64> for FileAttr {
+ 
+ impl FilePermissions {
+     pub fn readonly(&self) -> bool {
++        // WASI has no permission bits: wasi-libc leaves them 0.
++        if cfg!(target_os = "wasi") {
++            return false;
++        }
+         // check if any class (owner, group, others) has write permission
+         self.mode & 0o222 == 0
+     }
+@@ -1550,8 +1554,17 @@ impl File {
+     }
+ 
+     pub fn set_permissions(&self, perm: FilePermissions) -> io::Result<()> {
+-        cvt_r(|| unsafe { libc::fchmod(self.as_raw_fd(), perm.mode) })?;
+-        Ok(())
++        // WASI has no permission bits; wasi-libc's fchmod is ENOSYS.
++        #[cfg(target_os = "wasi")]
++        {
++            let _ = perm;
++            return Ok(());
++        }
++        #[cfg(not(target_os = "wasi"))]
++        {
++            cvt_r(|| unsafe { libc::fchmod(self.as_raw_fd(), perm.mode) })?;
++            Ok(())
++        }
+     }
+ 
+     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
+@@ -1886,6 +1899,13 @@ pub fn rename(old: &CStr, new: &CStr) -> io::Result<()> {
+ }
+ 
+ pub fn set_perm(p: &CStr, perm: FilePermissions) -> io::Result<()> {
++    // WASI has no permission bits; wasi-libc's chmod is ENOSYS.
++    #[cfg(target_os = "wasi")]
++    {
++        let _ = (p, perm);
++        return Ok(());
++    }
++    #[cfg(not(target_os = "wasi"))]
+     cvt_r(|| unsafe { libc::chmod(p.as_ptr(), perm.mode) }).map(|_| ())
+ }
+ 

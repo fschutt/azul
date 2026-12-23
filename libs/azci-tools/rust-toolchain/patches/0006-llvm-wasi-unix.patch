@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] llvm-wasi-unix: bootstrap configures LLVM for WASI as a Unix
+
+---
+ src/bootstrap/src/core/build_steps/llvm.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/bootstrap/src/core/build_steps/llvm.rs b/src/bootstrap/src/core/build_steps/llvm.rs
+index 673ab4c7..3edb1c5f 100644
+--- a/src/bootstrap/src/core/build_steps/llvm.rs
++++ b/src/bootstrap/src/core/build_steps/llvm.rs
+@@ -703,6 +703,7 @@ impl CommandLineStep for Llvm {
+         if target.contains("wasi") {
+             let sysroot = env::var("WASI_SYSROOT").expect("WASI_SYSROOT not set");
+             cfg.define("WASI", "TRUE")
++                .define("UNIX", "1")
+                 .define("CMAKE_SYSTEM_PROCESSOR", "wasm32")
+                 .define("CMAKE_EXECUTABLE_SUFFIX", ".wasm")
+                 .define("CMAKE_FIND_ROOT_PATH_MODE_PROGRAM", "NEVER")
+@@ -960,6 +961,8 @@ fn configure_cmake(
+             cfg.define("CMAKE_SYSTEM_NAME", "visionOS");
+         } else if target.contains("watchos") {
+             cfg.define("CMAKE_SYSTEM_NAME", "watchOS");
++        } else if target.contains("wasi") {
++            cfg.define("CMAKE_SYSTEM_NAME", "WASI");
+         } else if target.contains("none") {
+             // "none" should be the last branch
+             cfg.define("CMAKE_SYSTEM_NAME", "Generic");

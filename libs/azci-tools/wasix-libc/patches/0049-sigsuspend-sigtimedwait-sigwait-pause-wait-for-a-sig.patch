@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 49/59] sigsuspend, sigtimedwait, sigwait, pause wait for a
+ signal
+
+sigsuspend returned 22 at once, as if a handler had run; sigtimedwait,
+sigwaitinfo and sigwait returned 22 as the number of a signal; pause was
+missing. The mask lives in the libc, so it changes the mask, runs what
+becomes deliverable and waits; since the runtime ends a sleep with EINTR
+when a handler ran, that works now. A signal can arrive between the last
+look and the start of the sleep, so a sleep lasts at most 50 ms.
+---
+ Makefile                                      |  1 +
+ Makefile-eh                                   |  1 +
+ libc-top-half/musl/include/unistd.h           |  2 -
+ libc-top-half/musl/src/include/signal.h       | 13 +++++
+ .../musl/src/internal/pthread_impl.h          |  2 +
+ libc-top-half/musl/src/signal/sig_mask_wait.c | 36 ++++++++++++++
+ libc-top-half/musl/src/signal/sigaction.c     |  1 +
+ libc-top-half/musl/src/signal/sigsuspend.c    | 10 +++-
+ libc-top-half/musl/src/signal/sigtimedwait.c  | 48 ++++++++++++++++++-
+ libc-top-half/musl/src/unistd/pause.c         | 10 ++++
+ 10 files changed, 118 insertions(+), 6 deletions(-)
+ create mode 100644 libc-top-half/musl/src/signal/sig_mask_wait.c
+
+diff --git a/Makefile b/Makefile
+index b4eac73..2607d6a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -204,6 +204,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/setsid.c \
+         unistd/gethostname.c \
+         unistd/alarm.c \
++        unistd/pause.c \
+         unistd/ualarm.c \
+         unistd/ttyname.c \
+         unistd/ttyname_r.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index 93b57c2..e7da37d 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -212,6 +212,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/setsid.c \
+         unistd/gethostname.c \
+         unistd/alarm.c \
++        unistd/pause.c \
+         unistd/ualarm.c \
+         unistd/ttyname.c \
+         unistd/ttyname_r.c \
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 56d7faa..e1bf0ce 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -128,9 +128,7 @@ char *getcwd(char *, size_t);
+ 
+ unsigned alarm(unsigned);
+ unsigned sleep(unsigned);
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no pause */
+ int pause(void);
+-#endif
+ 
+ #if defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__)
+ pid_t fork(void);
+diff --git a/libc-top-half/musl/src/include/signal.h b/libc-top-half/musl/src/include/signal.h
+index cd10491..677f751 100644
+--- a/libc-top-half/musl/src/include/signal.h
++++ b/libc-top-half/musl/src/include/signal.h
+@@ -16,6 +16,19 @@ hidden void __get_handler_set(sigset_t *);
+  * unblocks a signal has to flush it: nothing will interrupt us to do it. */
+ hidden void __sig_deliver_pending(void);
+ 
++/* Waiting with another signal mask (sigsuspend, pselect, ppoll,
++ * epoll_pwait). __sig_mask_enter installs `mask` and runs the handlers of
++ * the signals that it unblocks; __sig_mask_ran tells whether a handler ran
++ * since then; __sig_mask_leave puts the old mask back. A handler can run
++ * between the last look and the start of the wait, so a wait for a signal
++ * lasts at most __SIG_WAIT_SLICE nanoseconds before the next look. */
++struct __sig_mask_wait { sigset_t old; unsigned caught; };
++hidden void __sig_mask_enter(struct __sig_mask_wait *, const sigset_t *mask);
++hidden int __sig_mask_ran(const struct __sig_mask_wait *);
++hidden void __sig_mask_leave(const struct __sig_mask_wait *);
++hidden int __sig_sleep_slice(unsigned long long nanoseconds);
++#define __SIG_WAIT_SLICE 50000000ULL
++
+ /* (Re-)registers the guest signal callback with the host. Needed after fork:
+  * the host's registration is per instance and does not survive it. */
+ hidden void __sig_register_callback(void);
+diff --git a/libc-top-half/musl/src/internal/pthread_impl.h b/libc-top-half/musl/src/internal/pthread_impl.h
+index 769e9c4..6b7d042 100644
+--- a/libc-top-half/musl/src/internal/pthread_impl.h
++++ b/libc-top-half/musl/src/internal/pthread_impl.h
+@@ -79,6 +79,8 @@ struct pthread {
+ 	 * Only ever touched by the owning thread, so no lock is needed. */
+ 	sigset_t sigmask;
+ 	sigset_t sigpending;
++	/* How many handlers ran in this thread (__sig_mask_ran). */
++	unsigned sigcaught;
+ #endif
+ 
+ 	/* Part 3 -- the positions of these fields relative to
+diff --git a/libc-top-half/musl/src/signal/sig_mask_wait.c b/libc-top-half/musl/src/signal/sig_mask_wait.c
+new file mode 100644
+index 0000000..e6676b2
+--- /dev/null
++++ b/libc-top-half/musl/src/signal/sig_mask_wait.c
+@@ -0,0 +1,36 @@
++#include <signal.h>
++#include <wasi/api.h>
++#include "pthread_impl.h"
++
++/* The parts of a wait with another signal mask; see src/include/signal.h. */
++
++void __sig_mask_enter(struct __sig_mask_wait *w, const sigset_t *mask)
++{
++	pthread_t self = __pthread_self();
++	w->old = self->sigmask;
++	w->caught = self->sigcaught;
++	pthread_sigmask(SIG_SETMASK, mask, 0);
++}
++
++int __sig_mask_ran(const struct __sig_mask_wait *w)
++{
++	return __pthread_self()->sigcaught != w->caught;
++}
++
++void __sig_mask_leave(const struct __sig_mask_wait *w)
++{
++	pthread_sigmask(SIG_SETMASK, &w->old, 0);
++}
++
++/* Sleeps; signals that arrive are delivered. Returns the WASI errno. */
++int __sig_sleep_slice(unsigned long long nanoseconds)
++{
++	__wasi_subscription_t sub = {
++		.u.tag = __WASI_EVENTTYPE_CLOCK,
++		.u.u.clock.id = __WASI_CLOCKID_MONOTONIC,
++		.u.u.clock.timeout = nanoseconds ? nanoseconds : 1,
++	};
++	__wasi_event_t event;
++	__wasi_size_t count;
++	return __wasi_poll_oneoff(&sub, &event, 1, &count);
++}
+diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
+index 8966f22..d7b64ed 100644
+--- a/libc-top-half/musl/src/signal/sigaction.c
++++ b/libc-top-half/musl/src/signal/sigaction.c
+@@ -295,6 +295,7 @@ static int dispatch_signal(int sig) {
+ 		/* Ignored. SIG_IGN is the value 1, not a function: calling it
+ 		 * would be an indirect call through table slot 1. */
+ 	} else if (ksa.handler != SIG_DFL) {
++		self->sigcaught++;
+ 		__sigset_or(&self->sigmask, ksa.mask);
+ 		if (!(ksa.flags & SA_NODEFER)) {
+ 			__sigset_add(&self->sigmask, sig);
+diff --git a/libc-top-half/musl/src/signal/sigsuspend.c b/libc-top-half/musl/src/signal/sigsuspend.c
+index fd81cd7..7fe9c40 100644
+--- a/libc-top-half/musl/src/signal/sigsuspend.c
++++ b/libc-top-half/musl/src/signal/sigsuspend.c
+@@ -9,6 +9,12 @@ int sigsuspend(const sigset_t *mask)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall_cp(SYS_rt_sigsuspend, mask, _NSIG/8);
+ #else
+-	return EINVAL;
++	struct __sig_mask_wait wait;
++	__sig_mask_enter(&wait, mask);
++	while (!__sig_mask_ran(&wait))
++		(void)__sig_sleep_slice(__SIG_WAIT_SLICE);
++	__sig_mask_leave(&wait);
++	errno = EINTR;
++	return -1;
+ #endif
+-}
+\ No newline at end of file
++}
+diff --git a/libc-top-half/musl/src/signal/sigtimedwait.c b/libc-top-half/musl/src/signal/sigtimedwait.c
+index eb33b47..df1af5a 100644
+--- a/libc-top-half/musl/src/signal/sigtimedwait.c
++++ b/libc-top-half/musl/src/signal/sigtimedwait.c
+@@ -2,6 +2,11 @@
+ #include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
++#else
++#include <string.h>
++#include <wasi/api.h>
++#include "pthread_impl.h"
++#include "sigmask.h"
+ #endif
+ 
+ #define IS32BIT(x) !((x)+0x80000000ULL>>32)
+@@ -38,6 +43,45 @@ int sigtimedwait(const sigset_t *restrict mask, siginfo_t *restrict si, const st
+ #else
+ int sigtimedwait(const sigset_t *restrict mask, siginfo_t *restrict si, const struct timespec *restrict timeout)
+ {
+-	return EINVAL;
++	pthread_t self = __pthread_self();
++	__wasi_timestamp_t now, end = 0;
++
++	if (timeout) {
++		if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000L) {
++			errno = EINVAL;
++			return -1;
++		}
++		if (__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now)) now = 0;
++		if (__builtin_mul_overflow((unsigned long long)timeout->tv_sec, 1000000000ULL, &end) ||
++		    __builtin_add_overflow(end, now + timeout->tv_nsec, &end))
++			end = -1ULL;
++	}
++	/* The signals of `mask` are blocked, so the runtime's callback puts
++	 * them into the pending set. It runs at calls of the runtime, and a
++	 * blocked signal ends no wait: look, sleep a little, look again. */
++	for (;;) {
++		(void)__wasi_sched_yield();
++		for (int sig = 1; sig < _NSIG; sig++) {
++			if (sig-32U < 3 || !__sigset_test(mask, sig) || !__sigset_test(&self->sigpending, sig))
++				continue;
++			__sigset_del(&self->sigpending, sig);
++			if (si) {
++				memset(si, 0, sizeof *si);
++				si->si_signo = sig;
++				si->si_code = SI_USER;
++			}
++			return sig;
++		}
++		unsigned long long slice = 5000000;
++		if (timeout) {
++			if (__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now)) now = end;
++			if (now >= end) {
++				errno = EAGAIN;
++				return -1;
++			}
++			if (end - now < slice) slice = end - now;
++		}
++		(void)__sig_sleep_slice(slice);
++	}
+ }
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/libc-top-half/musl/src/unistd/pause.c b/libc-top-half/musl/src/unistd/pause.c
+index 90bbf4c..3ca1d31 100644
+--- a/libc-top-half/musl/src/unistd/pause.c
++++ b/libc-top-half/musl/src/unistd/pause.c
+@@ -1,11 +1,21 @@
+ #include <unistd.h>
++#ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
++#else
++#include <signal.h>
++#endif
+ 
+ int pause(void)
+ {
++#ifdef __wasilibc_unmodified_upstream
+ #ifdef SYS_pause
+ 	return syscall_cp(SYS_pause);
+ #else
+ 	return syscall_cp(SYS_ppoll, 0, 0, 0, 0);
+ #endif
++#else
++	sigset_t mask;
++	pthread_sigmask(SIG_SETMASK, 0, &mask);
++	return sigsuspend(&mask);
++#endif
+ }
+-- 
+2.39.5 (Apple Git-154)
+

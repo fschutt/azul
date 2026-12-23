@@ -199,7 +199,6 @@ fn ring_is_suppressed_while_a_text_editing_session_owns_focus() {
         },
         DomId::ROOT_ID,
         NodeId::new(2),
-        0,
     );
     rebuild(&mut lw);
     assert!(

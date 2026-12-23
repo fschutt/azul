@@ -47,11 +47,7 @@ LOCKS="$(python3 scripts/supply-chain/lockfile_guard.py --list-locks)"
 if [ ! -d "$VENDOR" ]; then
   step "cargo vendor (downloads sources; runs nothing)"
   created_vendor=1
-  sync=()
-  for lock in $LOCKS; do
-    [ "$lock" = "Cargo.lock" ] || sync+=(--sync "${lock%Cargo.lock}Cargo.toml")
-  done
-  cargo vendor --locked --versioned-dirs ${sync[@]+"${sync[@]}"} "$VENDOR" > /dev/null
+  python3 scripts/supply-chain/vendor.py "$VENDOR"
   echo "vendored $(find "$VENDOR" -maxdepth 1 -mindepth 1 -type d | wc -l | tr -d ' ') crates"
 else
   echo "reusing existing $VENDOR"

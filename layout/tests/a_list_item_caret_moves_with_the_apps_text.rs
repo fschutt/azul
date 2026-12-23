@@ -102,7 +102,7 @@ fn a_list_item_caret_moves_with_text_the_app_inserts_before_it() {
         at.cluster_id.source_run, 1,
         "premise: the marker is run 0 of the item's layout, so its text is run 1"
     );
-    assert!(lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(ITEM), 0));
+    assert!(lw.start_editing_at(at, DomId::ROOT_ID, NodeId::new(ITEM)));
 
     // The engine sees the item's text as it is ...
     re_render(&mut lw, "alpha");

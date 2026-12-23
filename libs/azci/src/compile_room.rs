@@ -60,7 +60,7 @@ fn sources(args: &[String]) -> u64 {
 /// What the compile will take, in MB: what it took the last time and a tenth, else a guess.
 fn wanted(noted: Option<&Path>, bytes: u64) -> u64 {
     let known = noted.and_then(|file| fs::read_to_string(file).ok()).and_then(|text| text.trim().parse::<u64>().ok());
-    known.map_or_else(|| bytes.saturating_mul(FOR_EACH_BYTE) >> 20, |megabytes| megabytes + megabytes / 10).max(LEAST_MB)
+    known.map_or_else(|| bytes.saturating_mul(FOR_EACH_BYTE) >> 20, |megabytes| megabytes.saturating_add(megabytes / 10)).max(LEAST_MB)
 }
 
 /// Waits for the turn of a compile in a box. `bytes`: the size of everything it reads, when that is known. `None` outside of a box, and when the

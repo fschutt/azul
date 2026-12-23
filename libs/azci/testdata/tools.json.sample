@@ -158,25 +158,27 @@
     },
     {
       "name": "rustc",
-      "version": "1.98.1",
+      "version": "1.100.1",
       "needed_by": "Rust builds inside Wasm",
       "get": "build",
-      "archive": {
-        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-rustc/-/wasi-rustc-1.98.1-10.tgz",
-        "sha512": "04e0ef221202f7f9c87fa3651c5128eda3aa3baa850a9b116b2394ed5129ed45490f22f876fa7d08df25ac3daad0e206eecd5fe2407ca7ed6cabb8f34d591a74"
+      "source": {
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
+        "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
       },
       "manifest": [
         "[package]",
         "name = \"azci/rustc\"",
-        "version = \"1.98.1\"",
-        "description = \"rustc as WebAssembly, from the npm package @ai-ecoverse/wasi-rustc\"",
+        "version = \"1.100.1\"",
+        "description = \"rustc, clippy and rustfmt of Rust 1.100.1 as WebAssembly, with the standard libraries of wasm32-wasip1 and wasm32-unknown-unknown, built from the source release of rust-lang.org\"",
         "",
         "[fs]",
-        "\"/rust\" = \"package\"",
+        "\"/rust/bin\" = \"rust/bin\"",
+        "\"/rust/lib\" = \"rust/lib\"",
+        "\"/rust/share\" = \"rust/share\"",
         "",
         "[[module]]",
         "name = \"rustc\"",
-        "source = \"package/bin/rustc.wasm\"",
+        "source = \"rust/bin/rustc.wasm\"",
         "",
         "[[command]]",
         "name = \"rustc\"",
@@ -184,45 +186,104 @@
         "runner = \"wasi\"",
         "",
         "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"clippy-driver\"",
+        "source = \"rust/programs/clippy-driver.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"clippy-driver\"",
+        "module = \"clippy-driver\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"rustfmt\"",
+        "source = \"rust/programs/rustfmt.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"rustfmt\"",
+        "module = \"rustfmt\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"cargo-clippy\"",
+        "source = \"rust/programs/cargo-clippy.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"cargo-clippy\"",
+        "module = \"cargo-clippy\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"cargo-fmt\"",
+        "source = \"rust/programs/cargo-fmt.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"cargo-fmt\"",
+        "module = \"cargo-fmt\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
         "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]"
+      ],
+      "commands": [
+        "rustc",
+        "clippy-driver",
+        "rustfmt",
+        "cargo-clippy",
+        "cargo-fmt"
       ],
       "smoke": {
         "flags": [
           "--stack-size",
           "33554432"
         ],
+        "entrypoint": "rustc",
         "args": [
           "--version"
         ],
-        "expect": "rustc 1.9"
+        "expect": "rustc 1.100.1 (20ddd0171 2026-11-25)"
       }
     },
     {
       "name": "cargo",
-      "version": "0.99.0",
+      "version": "1.100.1",
       "env": [
         "CARGO_REGISTRY_TOKEN"
       ],
       "needed_by": "Rust builds inside Wasm",
       "get": "build",
-      "archive": {
-        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-cargo/-/wasi-cargo-0.99.0-6.tgz",
-        "sha512": "c32335f130f1648f16b159083d4b17b9094c4fca8acc11d3d4bea6786e9e5cebe392d91327c042115751ff71908ccefd69d181d1d7d5bb69d6cb4d1423c20fed"
+      "source": {
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
+        "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
       },
       "manifest": [
         "[package]",
         "name = \"azci/cargo\"",
-        "version = \"0.99.0\"",
-        "description = \"cargo as WebAssembly, from the npm package @ai-ecoverse/wasi-cargo\"",
+        "version = \"1.100.1\"",
+        "description = \"the cargo of Rust 1.100.1 as WebAssembly, built from the source release of rust-lang.org\"",
         "",
         "[[module]]",
         "name = \"cargo\"",
-        "source = \"package/bin/cargo.wasm\"",
+        "source = \"cargo.wasm\"",
         "",
         "[[command]]",
         "name = \"cargo\"",
         "module = \"cargo\"",
         "runner = \"wasi\""
+      ],
+      "commands": [
+        "cargo"
       ],
       "smoke": {
         "flags": [
@@ -234,7 +295,7 @@
         "args": [
           "--version"
         ],
-        "expect": "cargo 1."
+        "expect": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
       }
     },
     {

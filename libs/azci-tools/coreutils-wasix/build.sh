@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # coreutils-wasix/build.sh: GNU coreutils as WASIX programs, run in the unpacked coreutils release (row kind "tree").
 # Installs coreutils/bin/<command> (one wasm module per command, no multicall binary), COPYING and NOT-BUILT.txt into $AZCI_STAGE.
+# This package is in the base of every job, so it also has two things of a runner that no program brings: the time zones (zoneinfo/, which the
+# libc reads at /usr/share/zoneinfo: without them TZ=Europe/Berlin was UTC in every program) and etc/passwd and etc/group with the user runner.
 # The row mounts the tree at /coreutils and puts /coreutils/bin on PATH; it never mounts /bin, so bash's /bin/sh stays.
 # Every command of build-aux/gen-lists-of-programs.sh is tried (make -k); a command that does not build is listed in NOT-BUILT.txt
 # with the first compiler or linker error that names it (or "not selected by configure"), not patched.
@@ -47,6 +49,14 @@ for p in $(sh build-aux/gen-lists-of-programs.sh --list-progs); do
   fi
 done
 cp COPYING "$AZCI_STAGE/COPYING"
+# the time zones: the zic of the same release, built for this machine, makes them from the data; -b slim: no copies of the rule in years
+Z=$(cd ../file && pwd); mkdir -p ../tz && (cd ../tz && tar -xzf "$Z"/tzcode*.tar.gz && tar -xzf "$Z"/tzdata*.tar.gz && make zic CC=cc > ../zic.log 2>&1) || { tail -n 20 ../zic.log >&2; echo "coreutils-wasix: zic does not build" >&2; exit 5; }
+(cd ../tz && ./zic -b slim -d "$AZCI_STAGE/zoneinfo" africa antarctica asia australasia europe northamerica southamerica etcetera factory backward)
+cp ../tz/tzdata.zi ../tz/zone.tab ../tz/zone1970.tab ../tz/iso3166.tab ../tz/leap-seconds.list "$AZCI_STAGE/zoneinfo/" 2>/dev/null || true
+for f in Europe/Berlin America/New_York Asia/Tokyo UTC; do [ -s "$AZCI_STAGE/zoneinfo/$f" ] || { echo "coreutils-wasix: no time zone $f" >&2; exit 5; }; done
+mkdir -p "$AZCI_STAGE/etc"
+printf 'root:x:0:0:root:/root:/bin/bash\nrunner:x:1000:1000::/home/runner:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n' > "$AZCI_STAGE/etc/passwd"
+printf 'root:x:0:\nrunner:x:1000:\nnogroup:x:65534:\n' > "$AZCI_STAGE/etc/group"
 LC_ALL=C sort not-built.txt > "$AZCI_STAGE/NOT-BUILT.txt"
 [ -n "$(ls "$AZCI_STAGE/bin")" ] || { echo "coreutils-wasix: no command built; $libwhy" >&2; exit 4; }
-echo "coreutils-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | wc -l) commands in $AZCI_STAGE/bin, $(wc -l < "$AZCI_STAGE/NOT-BUILT.txt") not built"
+echo "coreutils-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | wc -l) commands in $AZCI_STAGE/bin, $(find "$AZCI_STAGE/zoneinfo" -type f | wc -l) files of time zones, $(wc -l < "$AZCI_STAGE/NOT-BUILT.txt") not built"

@@ -77,7 +77,6 @@ fn build(animations: SystemAnimations) -> LayoutWindow {
         },
         DomId::ROOT_ID,
         NodeId::new(3),
-        0,
     );
     lw
 }

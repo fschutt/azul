@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-current-exe: a program finds its own file by its name
+
+---
+ library/std/src/sys/paths/mod.rs  |  5 ++---
+ library/std/src/sys/paths/wasi.rs | 19 +++++++++++++++++++
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/library/std/src/sys/paths/mod.rs b/library/std/src/sys/paths/mod.rs
+index 519894e6..86d7f44c 100644
+--- a/library/std/src/sys/paths/mod.rs
++++ b/library/std/src/sys/paths/mod.rs
+@@ -46,10 +46,9 @@ cfg_select! {
+         #[expect(dead_code)]
+         mod unsupported;
+         mod imp {
+-            pub use super::unsupported::current_exe;
+             pub use super::wasi::{
+-                JoinPathsError, SplitPaths, chdir, getcwd, home_dir, join_paths, split_paths,
+-                temp_dir,
++                JoinPathsError, SplitPaths, chdir, current_exe, getcwd, home_dir, join_paths,
++                split_paths, temp_dir,
+             };
+         }
+     }
+diff --git a/library/std/src/sys/paths/wasi.rs b/library/std/src/sys/paths/wasi.rs
+index 86c0b160..fdc41502 100644
+--- a/library/std/src/sys/paths/wasi.rs
++++ b/library/std/src/sys/paths/wasi.rs
+@@ -118,6 +118,25 @@ impl fmt::Display for JoinPathsError {
+ 
+ impl crate::error::Error for JoinPathsError {}
+ 
++/// The program under the name it was started with, as a shell finds it: WASI
++/// does not say where a program comes from.
++pub fn current_exe() -> io::Result<PathBuf> {
++    let missing = || io::const_error!(io::ErrorKind::NotFound, "the program has no path");
++    let name = PathBuf::from(crate::env::args_os().next().ok_or_else(missing)?);
++    if name.as_os_str().is_empty() {
++        return Err(missing());
++    }
++    if name.as_os_str().as_bytes().contains(&b'/') {
++        return Ok(getcwd()?.join(name));
++    }
++    let path = crate::env::var_os("PATH").ok_or_else(missing)?;
++    split_paths(&path)
++        .filter(|dir| dir.is_absolute())
++        .map(|dir| dir.join(&name))
++        .find(|file| file.is_file())
++        .ok_or_else(missing)
++}
++
+ pub fn temp_dir() -> PathBuf {
+     crate::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+ }

@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] llvm-only-targets: rustc links the WebAssembly code generator
+ alone
+
+---
+ compiler/rustc_llvm/build.rs             | 17 ++++++++++++++++
+ compiler/rustc_llvm/llvm-wrapper/LLD.cpp | 26 +++++++++++++++++++++++-
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
+index 2e103593..c2566d95 100644
+--- a/compiler/rustc_llvm/build.rs
++++ b/compiler/rustc_llvm/build.rs
+@@ -228,6 +228,20 @@ fn main() {
+     let components = output(Command::new(&llvm_config).arg("--components"));
+     let mut components = components.split_whitespace().collect::<Vec<_>>();
+     components.retain(|c| OPTIONAL_COMPONENTS.contains(c) || REQUIRED_COMPONENTS.contains(c));
++    // Yukibana builds two compilers from one LLVM: rustc-cross.wasm with
++    // every target LLVM was built with, and rustc.wasm with WebAssembly
++    // alone (RUSTC_LLVM_ONLY_TARGETS=webassembly), whose other code
++    // generators are then neither initialised nor linked.
++    // Read for the WASI host only, so that changing it never rebuilds the
++    // native compiler that builds this one.
++    let only = if target.contains("wasi") {
++        tracked_env_var_os("RUSTC_LLVM_ONLY_TARGETS").map(|v| v.into_string().unwrap())
++    } else {
++        None
++    };
++    if let Some(only) = &only {
++        components.retain(|c| REQUIRED_COMPONENTS.contains(c) || only.split(',').any(|t| t == *c));
++    }
+ 
+     for component in REQUIRED_COMPONENTS {
+         if !components.contains(component) {
+@@ -319,6 +333,9 @@ fn main() {
+         cfg.flag("-D_WASI_EMULATED_MMAN");
+         cfg.flag("--target=wasm32-wasip1-threads");
+         cfg.file("llvm-wrapper/LLD.cpp");
++        if !components.iter().any(|c| ["x86", "aarch64", "riscv"].contains(c)) {
++            cfg.define("RUST_LLD_WASM_ONLY", None);
++        }
+     }
+ 
+     rerun_if_changed_anything_in_dir(Path::new("llvm-wrapper"));
+diff --git a/compiler/rustc_llvm/llvm-wrapper/LLD.cpp b/compiler/rustc_llvm/llvm-wrapper/LLD.cpp
+index 0bc35d79..eba57ec8 100644
+--- a/compiler/rustc_llvm/llvm-wrapper/LLD.cpp
++++ b/compiler/rustc_llvm/llvm-wrapper/LLD.cpp
+@@ -1,11 +1,35 @@
+ #include "lld/Common/Driver.h"
+ 
++// rustc-cross.wasm links ELF programs (the Linux targets) and WebAssembly
++// ones with the lld it carries; rustc.wasm WebAssembly ones only.
++#ifndef RUST_LLD_WASM_ONLY
+ LLD_HAS_DRIVER(elf)
++#endif
+ LLD_HAS_DRIVER(wasm)
+ 
++#ifdef RUST_LLD_WASM_ONLY
++// lld's drivers initialise every target LLVM was built with, for LTO
++// (llvm/Config/Targets.def is LLVM's, not this compiler's). rustc.wasm
++// links only the WebAssembly code generator, so the others are nothing:
++// rustc never asks LLVM for them, it refuses a target it has no backend for.
++#define YK_NO_TARGET(T)                                                        \
++  extern "C" void LLVMInitialize##T##TargetInfo() {}                          \
++  extern "C" void LLVMInitialize##T##Target() {}                              \
++  extern "C" void LLVMInitialize##T##TargetMC() {}                            \
++  extern "C" void LLVMInitialize##T##AsmPrinter() {}                          \
++  extern "C" void LLVMInitialize##T##AsmParser() {}
++YK_NO_TARGET(X86)
++YK_NO_TARGET(AArch64)
++YK_NO_TARGET(RISCV)
++#endif
++
+ extern "C" int RustRunLld(int argc, const char **argv) {
+     llvm::ArrayRef<const char *> args(argv, argv + argc);
+     auto result = lld::lldMain(args, llvm::outs(), llvm::errs(),
+-                               {{lld::Gnu, &lld::elf::link}, {lld::Wasm, &lld::wasm::link}});
++                               {
++#ifndef RUST_LLD_WASM_ONLY
++                                   {lld::Gnu, &lld::elf::link},
++#endif
++                                   {lld::Wasm, &lld::wasm::link}});
+     return result.retCode;
+ }

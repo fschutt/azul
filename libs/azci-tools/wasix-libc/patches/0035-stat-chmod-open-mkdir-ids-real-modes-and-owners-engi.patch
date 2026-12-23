@@ -1,0 +1,2029 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 35/59] stat, chmod, open, mkdir, ids: real modes and owners
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/14, squashed, with two changes.
+stat takes mode, uid and gid from fd_filestat_get2/path_filestat_get2,
+open and mkdir hand mode & ~umask to path_open3/path_create_directory2,
+chmod, fchmod and fchmodat call fd_chmod/path_chmod, get*id and set*id
+call proc_credentials_get/set. Before, every file was 0644 and owned by
+uid 0, and chmod, umask and setuid did nothing.
+
+New here: a pipe is S_IFIFO (the runtime reports the type in the mode, WASI
+has no file type for one). A regular file without a mode comes from a package and shows 0755, as access(X_OK)
+lets it pass. chmod on a file system that keeps no modes fails with
+ENOTSUP; it succeeded and changed nothing.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  19 ++
+ expected/wasm32-wasi-eh/predefined-macros.txt |   3 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   8 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  19 ++
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |   3 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   8 +
+ expected/wasm32-wasi/defined-symbols.txt      |  19 ++
+ expected/wasm32-wasi/predefined-macros.txt    |   3 +
+ expected/wasm32-wasi/undefined-symbols.txt    |   8 +
+ .../cloudlibc/src/libc/fcntl/openat.c         |  15 +-
+ .../cloudlibc/src/libc/sys/stat/fstat.c       |   5 +-
+ .../cloudlibc/src/libc/sys/stat/fstatat.c     |   7 +-
+ .../cloudlibc/src/libc/sys/stat/mkdirat.c     |  10 +-
+ .../cloudlibc/src/libc/sys/stat/stat_impl.h   |  27 +++
+ .../cloudlibc/src/libc/unistd/getegid.c       |   6 +-
+ .../cloudlibc/src/libc/unistd/geteuid.c       |   6 +-
+ .../cloudlibc/src/libc/unistd/getgid.c        |   6 +-
+ .../cloudlibc/src/libc/unistd/getuid.c        |   6 +-
+ .../cloudlibc/src/libc/unistd/setegid.c       |   9 +-
+ .../cloudlibc/src/libc/unistd/seteuid.c       |   9 +-
+ .../cloudlibc/src/libc/unistd/setgid.c        |  13 +-
+ .../cloudlibc/src/libc/unistd/setuid.c        |  13 +-
+ .../headers/private/common/create_mode.h      |  21 +++
+ .../headers/private/common/credentials.h      |  20 ++
+ .../headers/public/wasi/api_wasix.h           | 176 ++++++++++++++++++
+ libc-bottom-half/headers/public/wasi/libc.h   |   3 +-
+ libc-bottom-half/sources/__wasixlibc_real.c   | 126 +++++++++++++
+ libc-bottom-half/sources/at_fdcwd.c           |  17 +-
+ libc-bottom-half/sources/credentials.c        | 104 +++++++++++
+ libc-bottom-half/sources/posix.c              |  84 ++++++---
+ libc-bottom-half/sources/umask.c              |  14 ++
+ libc-top-half/musl/include/unistd.h           |   4 -
+ libc-top-half/musl/src/stdio/fopen.c          |   3 +-
+ libc-top-half/musl/src/stdio/tmpfile.c        |   2 +-
+ test/wasix/c_create_mode/CMakeLists.txt       |   4 +
+ test/wasix/c_create_mode/main.c               | 126 +++++++++++++
+ test/wasix/c_create_mode/test.sh              |  12 ++
+ test/wasix/c_credentials/CMakeLists.txt       |   4 +
+ test/wasix/c_credentials/main.c               | 130 +++++++++++++
+ test/wasix/c_credentials/test.sh              |  14 ++
+ test/wasix/c_stat_real_mode/CMakeLists.txt    |   4 +
+ test/wasix/c_stat_real_mode/main.c            | 107 +++++++++++
+ test/wasix/c_stat_real_mode/test.sh           |  12 ++
+ 43 files changed, 1135 insertions(+), 74 deletions(-)
+ create mode 100644 libc-bottom-half/headers/private/common/create_mode.h
+ create mode 100644 libc-bottom-half/headers/private/common/credentials.h
+ create mode 100644 libc-bottom-half/sources/credentials.c
+ create mode 100644 libc-bottom-half/sources/umask.c
+ create mode 100644 test/wasix/c_create_mode/CMakeLists.txt
+ create mode 100644 test/wasix/c_create_mode/main.c
+ create mode 100755 test/wasix/c_create_mode/test.sh
+ create mode 100644 test/wasix/c_credentials/CMakeLists.txt
+ create mode 100644 test/wasix/c_credentials/main.c
+ create mode 100755 test/wasix/c_credentials/test.sh
+ create mode 100644 test/wasix/c_stat_real_mode/CMakeLists.txt
+ create mode 100644 test/wasix/c_stat_real_mode/main.c
+ create mode 100755 test/wasix/c_stat_real_mode/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index ecbd130..ecff36c 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -393,6 +393,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+ __wasi_fd_dup
+@@ -404,6 +405,7 @@ __wasi_fd_fdstat_get
+ __wasi_fd_fdstat_set_flags
+ __wasi_fd_fdstat_set_rights
+ __wasi_fd_filestat_get
++__wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
+ __wasi_fd_pipe
+@@ -424,12 +426,16 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_path_chmod
+ __wasi_path_create_directory
++__wasi_path_create_directory2
+ __wasi_path_filestat_get
++__wasi_path_filestat_get2
+ __wasi_path_filestat_set_times
+ __wasi_path_link
+ __wasi_path_open
+ __wasi_path_open2
++__wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
+@@ -449,6 +455,8 @@ __wasi_port_route_clear
+ __wasi_port_route_list
+ __wasi_port_route_remove
+ __wasi_port_unbridge
++__wasi_proc_credentials_get
++__wasi_proc_credentials_set
+ __wasi_proc_exec
+ __wasi_proc_exec2
+ __wasi_proc_exec3
+@@ -514,6 +522,9 @@ __wasi_tty_get
+ __wasi_tty_set
+ __wasilibc_access
+ __wasilibc_count_strings
++__wasilibc_create_mode
++__wasilibc_credentials
++__wasilibc_credentials_set
+ __wasilibc_cwd
+ __wasilibc_cwd_lock
+ __wasilibc_cwd_unlock
+@@ -546,7 +557,9 @@ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+ __wasilibc_nocwd_fstatat
+ __wasilibc_nocwd_linkat
++__wasilibc_nocwd_mkdirat_mode
+ __wasilibc_nocwd_mkdirat_nomode
++__wasilibc_nocwd_openat_mode
+ __wasilibc_nocwd_openat_nomode
+ __wasilibc_nocwd_opendirat
+ __wasilibc_nocwd_readlinkat
+@@ -1031,6 +1044,8 @@ getpwnam_r
+ getpwuid
+ getpwuid_r
+ getrandom
++getresgid
++getresuid
+ getrlimit
+ getrlimit64
+ getrusage
+@@ -1567,6 +1582,10 @@ setpgrp
+ setpriority
+ setprotoent
+ setpwent
++setregid
++setresgid
++setresuid
++setreuid
+ setrlimit
+ setrlimit64
+ setsid
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index b5d0c96..3679f73 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -6119,6 +6119,9 @@
+ #define __WASI_FDFLAGS_NONBLOCK ((__wasi_fdflags_t)+(1 << 2))
+ #define __WASI_FDFLAGS_RSYNC ((__wasi_fdflags_t)+(1 << 3))
+ #define __WASI_FDFLAGS_SYNC ((__wasi_fdflags_t)+(1 << 4))
++#define __WASI_FILESTAT2_VALID_GID ((__wasi_filestat2_valid_t)(1 << 2))
++#define __WASI_FILESTAT2_VALID_MODE ((__wasi_filestat2_valid_t)(1 << 0))
++#define __WASI_FILESTAT2_VALID_UID ((__wasi_filestat2_valid_t)(1 << 1))
+ #define __WASI_FILETYPE_BLOCK_DEVICE (UINT8_C(1))
+ #define __WASI_FILETYPE_CHARACTER_DEVICE (UINT8_C(2))
+ #define __WASI_FILETYPE_DIRECTORY (UINT8_C(3))
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index b66aa73..0d94c53 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -73,17 +73,23 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
++__imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_path_chmod
++__imported_wasix_32v1_path_create_directory2
++__imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
++__imported_wasix_32v1_path_open3
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+@@ -97,6 +103,8 @@ __imported_wasix_32v1_port_route_clear
+ __imported_wasix_32v1_port_route_list
+ __imported_wasix_32v1_port_route_remove
+ __imported_wasix_32v1_port_unbridge
++__imported_wasix_32v1_proc_credentials_get
++__imported_wasix_32v1_proc_credentials_set
+ __imported_wasix_32v1_proc_exec
+ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 5565d45..cb96479 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -396,6 +396,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+ __wasi_fd_dup
+@@ -407,6 +408,7 @@ __wasi_fd_fdstat_get
+ __wasi_fd_fdstat_set_flags
+ __wasi_fd_fdstat_set_rights
+ __wasi_fd_filestat_get
++__wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
+ __wasi_fd_pipe
+@@ -427,12 +429,16 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_path_chmod
+ __wasi_path_create_directory
++__wasi_path_create_directory2
+ __wasi_path_filestat_get
++__wasi_path_filestat_get2
+ __wasi_path_filestat_set_times
+ __wasi_path_link
+ __wasi_path_open
+ __wasi_path_open2
++__wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
+@@ -452,6 +458,8 @@ __wasi_port_route_clear
+ __wasi_port_route_list
+ __wasi_port_route_remove
+ __wasi_port_unbridge
++__wasi_proc_credentials_get
++__wasi_proc_credentials_set
+ __wasi_proc_exec
+ __wasi_proc_exec2
+ __wasi_proc_exec3
+@@ -517,6 +525,9 @@ __wasi_tty_get
+ __wasi_tty_set
+ __wasilibc_access
+ __wasilibc_count_strings
++__wasilibc_create_mode
++__wasilibc_credentials
++__wasilibc_credentials_set
+ __wasilibc_cwd
+ __wasilibc_cwd_lock
+ __wasilibc_cwd_unlock
+@@ -549,7 +560,9 @@ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+ __wasilibc_nocwd_fstatat
+ __wasilibc_nocwd_linkat
++__wasilibc_nocwd_mkdirat_mode
+ __wasilibc_nocwd_mkdirat_nomode
++__wasilibc_nocwd_openat_mode
+ __wasilibc_nocwd_openat_nomode
+ __wasilibc_nocwd_opendirat
+ __wasilibc_nocwd_readlinkat
+@@ -1039,6 +1052,8 @@ getpwnam_r
+ getpwuid
+ getpwuid_r
+ getrandom
++getresgid
++getresuid
+ getrlimit
+ getrlimit64
+ getrusage
+@@ -1575,6 +1590,10 @@ setpgrp
+ setpriority
+ setprotoent
+ setpwent
++setregid
++setresgid
++setresuid
++setreuid
+ setrlimit
+ setrlimit64
+ setsid
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 4fc82c2..ae83057 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -6128,6 +6128,9 @@
+ #define __WASI_FDFLAGS_NONBLOCK ((__wasi_fdflags_t)+(1 << 2))
+ #define __WASI_FDFLAGS_RSYNC ((__wasi_fdflags_t)+(1 << 3))
+ #define __WASI_FDFLAGS_SYNC ((__wasi_fdflags_t)+(1 << 4))
++#define __WASI_FILESTAT2_VALID_GID ((__wasi_filestat2_valid_t)(1 << 2))
++#define __WASI_FILESTAT2_VALID_MODE ((__wasi_filestat2_valid_t)(1 << 0))
++#define __WASI_FILESTAT2_VALID_UID ((__wasi_filestat2_valid_t)(1 << 1))
+ #define __WASI_FILETYPE_BLOCK_DEVICE (UINT8_C(1))
+ #define __WASI_FILETYPE_CHARACTER_DEVICE (UINT8_C(2))
+ #define __WASI_FILETYPE_DIRECTORY (UINT8_C(3))
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 1508797..5efd3b4 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -74,17 +74,23 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
++__imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_path_chmod
++__imported_wasix_32v1_path_create_directory2
++__imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
++__imported_wasix_32v1_path_open3
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+@@ -98,6 +104,8 @@ __imported_wasix_32v1_port_route_clear
+ __imported_wasix_32v1_port_route_list
+ __imported_wasix_32v1_port_route_remove
+ __imported_wasix_32v1_port_unbridge
++__imported_wasix_32v1_proc_credentials_get
++__imported_wasix_32v1_proc_credentials_set
+ __imported_wasix_32v1_proc_exec
+ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 9c24494..bbf570a 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -394,6 +394,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+ __wasi_fd_dup
+@@ -405,6 +406,7 @@ __wasi_fd_fdstat_get
+ __wasi_fd_fdstat_set_flags
+ __wasi_fd_fdstat_set_rights
+ __wasi_fd_filestat_get
++__wasi_fd_filestat_get2
+ __wasi_fd_filestat_set_size
+ __wasi_fd_filestat_set_times
+ __wasi_fd_pipe
+@@ -425,12 +427,16 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_path_chmod
+ __wasi_path_create_directory
++__wasi_path_create_directory2
+ __wasi_path_filestat_get
++__wasi_path_filestat_get2
+ __wasi_path_filestat_set_times
+ __wasi_path_link
+ __wasi_path_open
+ __wasi_path_open2
++__wasi_path_open3
+ __wasi_path_readlink
+ __wasi_path_remove_directory
+ __wasi_path_rename
+@@ -450,6 +456,8 @@ __wasi_port_route_clear
+ __wasi_port_route_list
+ __wasi_port_route_remove
+ __wasi_port_unbridge
++__wasi_proc_credentials_get
++__wasi_proc_credentials_set
+ __wasi_proc_exec
+ __wasi_proc_exec2
+ __wasi_proc_exec3
+@@ -515,6 +523,9 @@ __wasi_tty_get
+ __wasi_tty_set
+ __wasilibc_access
+ __wasilibc_count_strings
++__wasilibc_create_mode
++__wasilibc_credentials
++__wasilibc_credentials_set
+ __wasilibc_cwd
+ __wasilibc_cwd_lock
+ __wasilibc_cwd_unlock
+@@ -547,7 +558,9 @@ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+ __wasilibc_nocwd_fstatat
+ __wasilibc_nocwd_linkat
++__wasilibc_nocwd_mkdirat_mode
+ __wasilibc_nocwd_mkdirat_nomode
++__wasilibc_nocwd_openat_mode
+ __wasilibc_nocwd_openat_nomode
+ __wasilibc_nocwd_opendirat
+ __wasilibc_nocwd_readlinkat
+@@ -1036,6 +1049,8 @@ getpwnam_r
+ getpwuid
+ getpwuid_r
+ getrandom
++getresgid
++getresuid
+ getrlimit
+ getrlimit64
+ getrusage
+@@ -1574,6 +1589,10 @@ setpgrp
+ setpriority
+ setprotoent
+ setpwent
++setregid
++setresgid
++setresuid
++setreuid
+ setrlimit
+ setrlimit64
+ setsid
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index ef642d6..06733ec 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -6127,6 +6127,9 @@
+ #define __WASI_FDFLAGS_NONBLOCK ((__wasi_fdflags_t)+(1 << 2))
+ #define __WASI_FDFLAGS_RSYNC ((__wasi_fdflags_t)+(1 << 3))
+ #define __WASI_FDFLAGS_SYNC ((__wasi_fdflags_t)+(1 << 4))
++#define __WASI_FILESTAT2_VALID_GID ((__wasi_filestat2_valid_t)(1 << 2))
++#define __WASI_FILESTAT2_VALID_MODE ((__wasi_filestat2_valid_t)(1 << 0))
++#define __WASI_FILESTAT2_VALID_UID ((__wasi_filestat2_valid_t)(1 << 1))
+ #define __WASI_FILETYPE_BLOCK_DEVICE (UINT8_C(1))
+ #define __WASI_FILETYPE_CHARACTER_DEVICE (UINT8_C(2))
+ #define __WASI_FILETYPE_DIRECTORY (UINT8_C(3))
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index b66aa73..0d94c53 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -73,17 +73,23 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+ __imported_wasix_32v1_fd_event
+ __imported_wasix_32v1_fd_fdflags_get
+ __imported_wasix_32v1_fd_fdflags_set
++__imported_wasix_32v1_fd_filestat_get2
+ __imported_wasix_32v1_fd_pipe
+ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_path_chmod
++__imported_wasix_32v1_path_create_directory2
++__imported_wasix_32v1_path_filestat_get2
+ __imported_wasix_32v1_path_open2
++__imported_wasix_32v1_path_open3
+ __imported_wasix_32v1_port_addr_add
+ __imported_wasix_32v1_port_addr_clear
+ __imported_wasix_32v1_port_addr_list
+@@ -97,6 +103,8 @@ __imported_wasix_32v1_port_route_clear
+ __imported_wasix_32v1_port_route_list
+ __imported_wasix_32v1_port_route_remove
+ __imported_wasix_32v1_port_unbridge
++__imported_wasix_32v1_proc_credentials_get
++__imported_wasix_32v1_proc_credentials_set
+ __imported_wasix_32v1_proc_exec
+ __imported_wasix_32v1_proc_exec2
+ __imported_wasix_32v1_proc_exec3
+diff --git a/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c b/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
+index 73a5e78..1d3cff4 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ 
+ #include <assert.h>
++#include <common/create_mode.h>
+ #include <wasi/api.h>
+ #include <wasi/libc.h>
+ #include <errno.h>
+@@ -22,7 +23,14 @@ static_assert(O_TRUNC >> 12 == __WASI_OFLAGS_TRUNC, "Value mismatch");
+ 
+ static_assert(O_CLOEXEC >> 30 == __WASI_FDFLAGSEXT_CLOEXEC, "Value mismatch");
+ 
++// A file that O_CREAT creates without a given mode gets 0666 less the
++// umask, as fopen gives it.
+ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
++  return __wasilibc_nocwd_openat_mode(fd, path, oflag, 0666);
++}
++
++int __wasilibc_nocwd_openat_mode(int fd, const char *path, int oflag,
++                                 mode_t mode) {
+   // In POSIX ABIs O_RDONLY is 0, so programs (and other languages' runtimes
+   // that hard-code the Linux value) pass an access mode of 0 to mean
+   // read-only. Here O_RDONLY is a bit of its own and 0 names no access mode
+@@ -78,10 +86,13 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
+   __wasi_rights_t fs_rights_base = max & fsb_cur.fs_rights_inheriting;
+   __wasi_rights_t fs_rights_inheriting = fsb_cur.fs_rights_inheriting;
+   __wasi_fd_t newfd;
+-  error = __wasi_path_open2(fd, lookup_flags, path,
++  // The runtime gives a file it creates this mode (engine-only path_open3).
++  uint32_t create_mode =
++      (oflag & O_CREAT) ? __wasilibc_create_mode(mode) : 0;
++  error = __wasi_path_open3(fd, lookup_flags, path,
+                                  (oflag >> 12) & 0xfff,
+                                  fs_rights_base, fs_rights_inheriting, fs_flags,
+-                                 fd_flags, &newfd);
++                                 fd_flags, create_mode, &newfd);
+   if (error != 0) {
+     errno = error;
+     return -1;
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstat.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstat.c
+index b8ffdb5..d67912e 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstat.c
+@@ -11,11 +11,12 @@
+ 
+ int fstat(int fildes, struct stat *buf) {
+   __wasi_filestat_t internal_stat;
+-  __wasi_errno_t error = __wasi_fd_filestat_get(fildes, &internal_stat);
++  __wasi_filestat2_ext_t ext = {0};
++  __wasi_errno_t error = __wasi_fd_filestat_get2(fildes, &internal_stat, &ext);
+   if (error != 0) {
+     errno = error;
+     return -1;
+   }
+-  to_public_stat(&internal_stat, buf);
++  to_public_stat_ext(&internal_stat, &ext, buf);
+   return 0;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstatat.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstatat.c
+index 25b29ac..1856995 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstatat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/fstatat.c
+@@ -20,12 +20,13 @@ int __wasilibc_nocwd_fstatat(int fd, const char *restrict path, struct stat *res
+ 
+   // Perform system call.
+   __wasi_filestat_t internal_stat;
+-  __wasi_errno_t error =
+-      __wasi_path_filestat_get(fd, lookup_flags, path, &internal_stat);
++  __wasi_filestat2_ext_t ext = {0};
++  __wasi_errno_t error = __wasi_path_filestat_get2(fd, lookup_flags, path,
++                                                   &internal_stat, &ext);
+   if (error != 0) {
+     errno = error;
+     return -1;
+   }
+-  to_public_stat(&internal_stat, buf);
++  to_public_stat_ext(&internal_stat, &ext, buf);
+   return 0;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/mkdirat.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/mkdirat.c
+index fd27d5e..d24f7f3 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/mkdirat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/mkdirat.c
+@@ -2,6 +2,7 @@
+ //
+ // SPDX-License-Identifier: BSD-2-Clause
+ 
++#include <common/create_mode.h>
+ #include <sys/stat.h>
+ 
+ #include <wasi/api.h>
+@@ -9,7 +10,14 @@
+ #include <string.h>
+ 
+ int __wasilibc_nocwd_mkdirat_nomode(int fd, const char *path) {
+-  __wasi_errno_t error = __wasi_path_create_directory(fd, path);
++  return __wasilibc_nocwd_mkdirat_mode(fd, path, 0777);
++}
++
++// The runtime gives the new directory this mode (engine-only
++// path_create_directory2).
++int __wasilibc_nocwd_mkdirat_mode(int fd, const char *path, mode_t mode) {
++  __wasi_errno_t error = __wasi_path_create_directory2(
++      fd, path, __wasilibc_create_mode(mode) & 01777);
+   if (error != 0) {
+     errno = error;
+     return -1;
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+index 4f05b5b..289f404 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+@@ -113,4 +113,31 @@ static inline bool utimens_get_timestamps(const struct timespec *times,
+   return true;
+ }
+ 
++// Like to_public_stat, plus what the runtime reported through
++// fd_filestat_get2/path_filestat_get2: the permission bits, the owner and
++// the group. A field whose valid bit is clear keeps the default of
++// to_public_stat.
++static inline void to_public_stat_ext(const __wasi_filestat_t *in,
++                                      const __wasi_filestat2_ext_t *ext,
++                                      struct stat *out) {
++  to_public_stat(in, out);
++  // WASI has no file type for a pipe, so the runtime puts the type into the
++  // mode, with Linux's value 0010000. S_IFIFO is another number here.
++  if (ext->valid & __WASI_FILESTAT2_VALID_MODE) {
++    if ((ext->mode & 0170000) == 0010000)
++      out->st_mode = S_IFIFO;
++    out->st_mode = (out->st_mode & S_IFMT) | (ext->mode & 07777);
++  }
++  // A file without a mode comes from a package, and packages keep none, not
++  // even for their programs. It counts as executable, as Linux shows every
++  // file of a FAT disk: stat and access(X_OK) agree, and a shell or a
++  // configure script finds the programs.
++  else if (S_ISREG(out->st_mode))
++    out->st_mode = S_IFREG | 0755;
++  if (ext->valid & __WASI_FILESTAT2_VALID_UID)
++    out->st_uid = ext->uid;
++  if (ext->valid & __WASI_FILESTAT2_VALID_GID)
++    out->st_gid = ext->gid;
++}
++
+ #endif
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/getegid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/getegid.c
+index 8732a9e..7ede7a2 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/getegid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/getegid.c
+@@ -1,8 +1,6 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
+-#include <errno.h>
++#include <common/credentials.h>
+ #include <unistd.h>
+ 
+ gid_t getegid(void) {
+-    return 0;
++    return __wasilibc_credentials()->egid;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/geteuid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/geteuid.c
+index 6821147..30158d5 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/geteuid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/geteuid.c
+@@ -1,8 +1,6 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
+-#include <errno.h>
++#include <common/credentials.h>
+ #include <unistd.h>
+ 
+ uid_t geteuid(void) {
+-    return 0;
++    return __wasilibc_credentials()->euid;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/getgid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/getgid.c
+index e59eea3..640c2bd 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/getgid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/getgid.c
+@@ -1,8 +1,6 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
+-#include <errno.h>
++#include <common/credentials.h>
+ #include <unistd.h>
+ 
+ gid_t getgid(void) {
+-    return 0;
++    return __wasilibc_credentials()->gid;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/getuid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/getuid.c
+index 9ef6d17..712b43a 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/getuid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/getuid.c
+@@ -1,8 +1,6 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
+-#include <errno.h>
++#include <common/credentials.h>
+ #include <unistd.h>
+ 
+ uid_t getuid(void) {
+-    return 0;
++    return __wasilibc_credentials()->uid;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/setegid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/setegid.c
+index 85de677..a9cb321 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/setegid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/setegid.c
+@@ -1,8 +1,11 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
++#include <common/credentials.h>
+ #include <errno.h>
+ #include <unistd.h>
+ 
+ int setegid(gid_t gid) {
+-    return 0;
++    if (gid == (gid_t)-1) {
++        errno = EINVAL;
++        return -1;
++    }
++    return __wasilibc_credentials_set(-1, -1, -1, -1, gid, -1);
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/seteuid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/seteuid.c
+index fdc6824..9008eac 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/seteuid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/seteuid.c
+@@ -1,8 +1,11 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
++#include <common/credentials.h>
+ #include <errno.h>
+ #include <unistd.h>
+ 
+ int seteuid(uid_t uid) {
+-    return 0;
++    if (uid == (uid_t)-1) {
++        errno = EINVAL;
++        return -1;
++    }
++    return __wasilibc_credentials_set(-1, uid, -1, -1, -1, -1);
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/setgid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/setgid.c
+index ed2a2ff..2b99ca9 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/setgid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/setgid.c
+@@ -1,8 +1,15 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
++#include <common/credentials.h>
+ #include <errno.h>
+ #include <unistd.h>
+ 
+ int setgid(gid_t gid) {
+-    return 0;
++    // As on Linux: uid 0 sets the real, effective and saved id; anyone
++    // else only the effective one, to its real or saved id.
++    if (gid == (gid_t)-1) {
++        errno = EINVAL;
++        return -1;
++    }
++    if (__wasilibc_credentials()->euid == 0)
++        return __wasilibc_credentials_set(-1, -1, -1, gid, gid, gid);
++    return __wasilibc_credentials_set(-1, -1, -1, -1, gid, -1);
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/setuid.c b/libc-bottom-half/cloudlibc/src/libc/unistd/setuid.c
+index c720220..6fc14e2 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/setuid.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/setuid.c
+@@ -1,8 +1,15 @@
+-#include <wasi/api.h>
+-#include <wasi/libc.h>
++#include <common/credentials.h>
+ #include <errno.h>
+ #include <unistd.h>
+ 
+ int setuid(uid_t uid) {
+-    return 0;
++    // As on Linux: uid 0 sets the real, effective and saved id; anyone
++    // else only the effective one, to its real or saved id.
++    if (uid == (uid_t)-1) {
++        errno = EINVAL;
++        return -1;
++    }
++    if (__wasilibc_credentials()->euid == 0)
++        return __wasilibc_credentials_set(uid, uid, uid, -1, -1, -1);
++    return __wasilibc_credentials_set(-1, uid, -1, -1, -1, -1);
+ }
+diff --git a/libc-bottom-half/headers/private/common/create_mode.h b/libc-bottom-half/headers/private/common/create_mode.h
+new file mode 100644
+index 0000000..424e870
+--- /dev/null
++++ b/libc-bottom-half/headers/private/common/create_mode.h
+@@ -0,0 +1,21 @@
++#ifndef COMMON_CREATE_MODE_H
++#define COMMON_CREATE_MODE_H
++
++#include <sys/types.h>
++
++// `mode` less the umask: the permission bits a call that creates a file
++// or directory hands to the runtime (path_open3, path_create_directory2;
++// engine-only), which applies them only when it creates.
++__attribute__((__visibility__("hidden"))) mode_t
++__wasilibc_create_mode(mode_t mode);
++
++// Like __wasilibc_nocwd_openat_nomode, with the mode of a file that
++// O_CREAT creates.
++__attribute__((__visibility__("hidden"))) int
++__wasilibc_nocwd_openat_mode(int fd, const char *path, int oflag, mode_t mode);
++
++// Like __wasilibc_nocwd_mkdirat_nomode, with the mode of the directory.
++__attribute__((__visibility__("hidden"))) int
++__wasilibc_nocwd_mkdirat_mode(int fd, const char *path, mode_t mode);
++
++#endif
+diff --git a/libc-bottom-half/headers/private/common/credentials.h b/libc-bottom-half/headers/private/common/credentials.h
+new file mode 100644
+index 0000000..4d8e65c
+--- /dev/null
++++ b/libc-bottom-half/headers/private/common/credentials.h
+@@ -0,0 +1,20 @@
++#ifndef COMMON_CREDENTIALS_H
++#define COMMON_CREDENTIALS_H
++
++#include <sys/types.h>
++#include <wasi/api.h>
++
++// The user and group ids of the process (real, effective, saved), as the
++// runtime reports them through proc_credentials_get (engine-only). Read
++// on first use and again after each change.
++__attribute__((__visibility__("hidden"))) const __wasi_credentials_t *
++__wasilibc_credentials(void);
++
++// Changes the ids through proc_credentials_set; (uid_t)-1 and (gid_t)-1
++// leave an id as it is. The runtime applies Linux's setresgid and
++// setresuid rules. Returns 0, or -1 with errno set.
++__attribute__((__visibility__("hidden"))) int
++__wasilibc_credentials_set(uid_t ruid, uid_t euid, uid_t suid, gid_t rgid,
++                           gid_t egid, gid_t sgid);
++
++#endif
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index e43aa20..fdef883 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -3881,6 +3881,130 @@ __wasi_errno_t __wasi_fd_dup2(
+     __wasi_bool_t cloexec,
+     __wasi_fd_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Which fields of `filestat2_ext` hold a value. Engine-only.
++ */
++typedef uint32_t __wasi_filestat2_valid_t;
++
++/**
++ * `mode` holds the permission bits. Clear when the file system keeps no
++ * mode for the file.
++ */
++#define __WASI_FILESTAT2_VALID_MODE ((__wasi_filestat2_valid_t)(1 << 0))
++
++/**
++ * `uid` holds the owner.
++ */
++#define __WASI_FILESTAT2_VALID_UID ((__wasi_filestat2_valid_t)(1 << 1))
++
++/**
++ * `gid` holds the group.
++ */
++#define __WASI_FILESTAT2_VALID_GID ((__wasi_filestat2_valid_t)(1 << 2))
++
++/**
++ * What `fd_filestat_get2` and `path_filestat_get2` report beyond
++ * `filestat`. Engine-only.
++ */
++typedef struct __wasi_filestat2_ext_t {
++    /**
++     * Permission bits (st_mode & 07777).
++     */
++    uint32_t mode;
++
++    /**
++     * Owner, as the instance sees it.
++     */
++    uint32_t uid;
++
++    /**
++     * Group, as the instance sees it.
++     */
++    uint32_t gid;
++
++    /**
++     * Which of the fields above hold a value.
++     */
++    __wasi_filestat2_valid_t valid;
++
++} __wasi_filestat2_ext_t;
++
++_Static_assert(sizeof(__wasi_filestat2_ext_t) == 16, "witx calculated size");
++_Static_assert(_Alignof(__wasi_filestat2_ext_t) == 4, "witx calculated align");
++_Static_assert(offsetof(__wasi_filestat2_ext_t, mode) == 0, "witx calculated offset");
++_Static_assert(offsetof(__wasi_filestat2_ext_t, uid) == 4, "witx calculated offset");
++_Static_assert(offsetof(__wasi_filestat2_ext_t, gid) == 8, "witx calculated offset");
++_Static_assert(offsetof(__wasi_filestat2_ext_t, valid) == 12, "witx calculated offset");
++
++/**
++ * The user and group ids of the process: real, effective and saved.
++ * Engine-only.
++ */
++typedef struct __wasi_credentials_t {
++    uint32_t uid;
++
++    uint32_t gid;
++
++    uint32_t euid;
++
++    uint32_t egid;
++
++    uint32_t suid;
++
++    uint32_t sgid;
++
++} __wasi_credentials_t;
++
++_Static_assert(sizeof(__wasi_credentials_t) == 24, "witx calculated size");
++_Static_assert(_Alignof(__wasi_credentials_t) == 4, "witx calculated align");
++_Static_assert(offsetof(__wasi_credentials_t, uid) == 0, "witx calculated offset");
++_Static_assert(offsetof(__wasi_credentials_t, gid) == 4, "witx calculated offset");
++_Static_assert(offsetof(__wasi_credentials_t, euid) == 8, "witx calculated offset");
++_Static_assert(offsetof(__wasi_credentials_t, egid) == 12, "witx calculated offset");
++_Static_assert(offsetof(__wasi_credentials_t, suid) == 16, "witx calculated offset");
++_Static_assert(offsetof(__wasi_credentials_t, sgid) == 20, "witx calculated offset");
++/**
++ * Change the permission bits (st_mode & 07777) of an open file or
++ * directory. No rights are needed; the caller must own the file (its
++ * shown uid equals the effective uid) or run as uid 0, else EPERM.
++ * Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_fd_chmod(
++    __wasi_fd_t fd,
++    uint32_t mode
++) __attribute__((__warn_unused_result__));
++/**
++ * Change the permission bits (st_mode & 07777) of a file by path. The
++ * same ownership rule as fd_chmod; no open of the file is needed. Without
++ * `lookupflags::symlink_follow`, a symbolic link is ENOTSUP. Engine-only:
++ * not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_path_chmod(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    uint32_t mode
++) __attribute__((__warn_unused_result__));
++/**
++ * fd_filestat_get, plus the permission bits, owner and group of the file.
++ * Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_fd_filestat_get2(
++    __wasi_fd_t fd,
++    __wasi_filestat_t *retptr0,
++    __wasi_filestat2_ext_t *retptr1
++) __attribute__((__warn_unused_result__));
++/**
++ * path_filestat_get, plus the permission bits, owner and group of the
++ * file. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_path_filestat_get2(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    __wasi_filestat_t *retptr0,
++    __wasi_filestat2_ext_t *retptr1
++) __attribute__((__warn_unused_result__));
+ /**
+  * Creates a file handle for event notifications
+  * 
+@@ -4142,6 +4266,36 @@ __wasi_errno_t __wasi_path_open2(
+     __wasi_fdflagsext_t fdflagsext,
+     __wasi_fd_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * path_open2, plus the mode of a file this call creates. Without
++ * `oflags::creat`, or when the file exists, the mode is not used.
++ * Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_path_open3(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t dirflags,
++    const char *path,
++    __wasi_oflags_t oflags,
++    __wasi_rights_t fs_rights_base,
++    __wasi_rights_t fs_rights_inheriting,
++    __wasi_fdflags_t fdflags,
++    __wasi_fdflagsext_t fdflagsext,
++    /**
++     * The permission bits of the new file; the caller has applied its
++     * umask.
++     */
++    uint32_t mode,
++    __wasi_fd_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * path_create_directory, plus the mode of the new directory (the caller
++ * has applied its umask). Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_path_create_directory2(
++    __wasi_fd_t fd,
++    const char *path,
++    uint32_t mode
++) __attribute__((__warn_unused_result__));
+ /**
+  * Get the FD flags of a file descriptor (fdflagsext).
+  * Note: This returns similar flags to `fsync(fd, F_GETFD)` in POSIX.
+@@ -4487,6 +4641,28 @@ __wasi_errno_t __wasi_proc_spawn3(
+     const char *path,
+     __wasi_pid_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Returns the user and group ids of the process. Engine-only: not in
++ * stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_credentials_get(
++    __wasi_credentials_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * Sets the user and group ids of the process, with the rules of Linux's
++ * setresgid and setresuid: uid 0 may set any id, anyone else only one of
++ * its current real, effective or saved ids. -1 leaves an id unchanged.
++ * The group ids are set first. Files created afterwards belong to the new
++ * effective ids. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_credentials_set(
++    uint32_t ruid,
++    uint32_t euid,
++    uint32_t suid,
++    uint32_t rgid,
++    uint32_t egid,
++    uint32_t sgid
++) __attribute__((__warn_unused_result__));
+ /**
+  * Returns the handle of the current process
+  */
+diff --git a/libc-bottom-half/headers/public/wasi/libc.h b/libc-bottom-half/headers/public/wasi/libc.h
+index 3c4a3fb..eab4526 100644
+--- a/libc-bottom-half/headers/public/wasi/libc.h
++++ b/libc-bottom-half/headers/public/wasi/libc.h
+@@ -30,7 +30,8 @@ int __wasilibc_unlinkat(int fd, const char *path)
+ int __wasilibc_rmdirat(int fd, const char *path)
+     __attribute__((__warn_unused_result__));
+ 
+-/// Like `open`, but without the varargs in the signature.
++/// Like `open`, but without the varargs in the signature. A file it
++/// creates gets 0666 less the umask.
+ int __wasilibc_open_nomode(const char *path, int oflag);
+ 
+ /// Like `openat`, but without the varargs in the signature.
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index e16d1b8..191a09e 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -54,6 +54,66 @@ __wasi_errno_t __wasi_fd_dup2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_fd_chmod(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_chmod")
++));
++
++__wasi_errno_t __wasi_fd_chmod(
++    __wasi_fd_t fd,
++    uint32_t mode
++){
++    int32_t ret = __imported_wasix_32v1_fd_chmod((int32_t) fd, (int32_t) mode);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_path_chmod(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("path_chmod")
++));
++
++__wasi_errno_t __wasi_path_chmod(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    uint32_t mode
++){
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_path_chmod((int32_t) fd, (int32_t) flags, (intptr_t) path, (int32_t) path_len, (int32_t) mode);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_fd_filestat_get2(int32_t arg0, int32_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_filestat_get2")
++));
++
++__wasi_errno_t __wasi_fd_filestat_get2(
++    __wasi_fd_t fd,
++    __wasi_filestat_t *retptr0,
++    __wasi_filestat2_ext_t *retptr1
++){
++    int32_t ret = __imported_wasix_32v1_fd_filestat_get2((int32_t) fd, (intptr_t) retptr0, (intptr_t) retptr1);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_path_filestat_get2(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int32_t arg5) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("path_filestat_get2")
++));
++
++__wasi_errno_t __wasi_path_filestat_get2(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t flags,
++    const char *path,
++    __wasi_filestat_t *retptr0,
++    __wasi_filestat2_ext_t *retptr1
++){
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_path_filestat_get2((int32_t) fd, (int32_t) flags, (intptr_t) path, (int32_t) path_len, (intptr_t) retptr0, (intptr_t) retptr1);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_event(int64_t arg0, int32_t arg1, int32_t arg2) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_event")
+@@ -315,6 +375,43 @@ __wasi_errno_t __wasi_path_open2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_path_open3(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int64_t arg5, int64_t arg6, int32_t arg7, int32_t arg8, int32_t arg9, int32_t arg10) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("path_open3")
++));
++
++__wasi_errno_t __wasi_path_open3(
++    __wasi_fd_t fd,
++    __wasi_lookupflags_t dirflags,
++    const char *path,
++    __wasi_oflags_t oflags,
++    __wasi_rights_t fs_rights_base,
++    __wasi_rights_t fs_rights_inheriting,
++    __wasi_fdflags_t fdflags,
++    __wasi_fdflagsext_t fdflagsext,
++    uint32_t mode,
++    __wasi_fd_t *retptr0
++){
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_path_open3((int32_t) fd, dirflags, (intptr_t) path, (intptr_t) path_len, oflags, fs_rights_base, fs_rights_inheriting, fdflags, fdflagsext, (int32_t) mode, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_path_create_directory2(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("path_create_directory2")
++));
++
++__wasi_errno_t __wasi_path_create_directory2(
++    __wasi_fd_t fd,
++    const char *path,
++    uint32_t mode
++){
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_path_create_directory2((int32_t) fd, (intptr_t) path, (intptr_t) path_len, (int32_t) mode);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_fdflags_get(int32_t arg0, int32_t arg1) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_fdflags_get")
+@@ -535,6 +632,35 @@ __wasi_errno_t __wasi_proc_spawn3(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_proc_credentials_get(int32_t arg0) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_credentials_get")
++));
++
++__wasi_errno_t __wasi_proc_credentials_get(
++    __wasi_credentials_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_proc_credentials_get((intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_proc_credentials_set(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int32_t arg5) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_credentials_set")
++));
++
++__wasi_errno_t __wasi_proc_credentials_set(
++    uint32_t ruid,
++    uint32_t euid,
++    uint32_t suid,
++    uint32_t rgid,
++    uint32_t egid,
++    uint32_t sgid
++){
++    int32_t ret = __imported_wasix_32v1_proc_credentials_set((int32_t) ruid, (int32_t) euid, (int32_t) suid, (int32_t) rgid, (int32_t) egid, (int32_t) sgid);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_proc_id(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("proc_id")
+diff --git a/libc-bottom-half/sources/at_fdcwd.c b/libc-bottom-half/sources/at_fdcwd.c
+index c83797d..e8bd738 100644
+--- a/libc-bottom-half/sources/at_fdcwd.c
++++ b/libc-bottom-half/sources/at_fdcwd.c
+@@ -6,7 +6,9 @@
+ // path before translating it into the corresponding `__wasilibc_nocwd_*at`
+ // function, which then calls the appropriate WASI function.
+ 
++#include <common/create_mode.h>
+ #include <fcntl.h>
++#include <stdarg.h>
+ #include <stdio.h>
+ #include <unistd.h>
+ #include <dirent.h>
+@@ -21,11 +23,20 @@
+ #endif
+ 
+ int openat(int dirfd, const char *pathname, int flags, ...) {
++    // The mode argument is only there with O_CREAT.
++    mode_t mode = 0;
++    if (flags & O_CREAT) {
++        va_list ap;
++        va_start(ap, flags);
++        mode = va_arg(ap, mode_t);
++        va_end(ap);
++    }
++
+     if (dirfd == AT_FDCWD || pathname[0] == '/') {
+-        return open(pathname, flags);
++        return open(pathname, flags, mode);
+     }
+ 
+-    return __wasilibc_nocwd_openat_nomode(dirfd, pathname, flags);
++    return __wasilibc_nocwd_openat_mode(dirfd, pathname, flags, mode);
+ }
+ 
+ int symlinkat(const char *target, int dirfd, const char *linkpath) {
+@@ -49,7 +60,7 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
+         return mkdir(pathname, mode);
+     }
+ 
+-    return __wasilibc_nocwd_mkdirat_nomode(dirfd, pathname);
++    return __wasilibc_nocwd_mkdirat_mode(dirfd, pathname, mode);
+ }
+ 
+ DIR *opendirat(int dirfd, const char *path) {
+diff --git a/libc-bottom-half/sources/credentials.c b/libc-bottom-half/sources/credentials.c
+new file mode 100644
+index 0000000..5eb12ce
+--- /dev/null
++++ b/libc-bottom-half/sources/credentials.c
+@@ -0,0 +1,104 @@
++// The user and group ids of the process. The runtime keeps them and
++// checks file ownership against them; the libc keeps a copy so that
++// getuid and friends cost no call, and re-reads it after each change.
++
++#include <common/credentials.h>
++#include <errno.h>
++#include <unistd.h>
++#include <wasi/api.h>
++
++static __wasi_credentials_t ids;
++
++// 0: not read yet, 1: being read, 2: read.
++static int ids_state;
++
++static void read_ids(void) {
++  __wasi_credentials_t c;
++  // Without an answer the ids stay 0, as before the runtime had the call.
++  if (__wasi_proc_credentials_get(&c) != 0)
++    c = (__wasi_credentials_t){0};
++  ids = c;
++}
++
++const __wasi_credentials_t *__wasilibc_credentials(void) {
++  if (__atomic_load_n(&ids_state, __ATOMIC_ACQUIRE) == 2)
++    return &ids;
++  int expected = 0;
++  if (__atomic_compare_exchange_n(&ids_state, &expected, 1, 0,
++                                  __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
++    read_ids();
++    __atomic_store_n(&ids_state, 2, __ATOMIC_RELEASE);
++    return &ids;
++  }
++  // Another thread is reading them; that takes one call.
++  while (__atomic_load_n(&ids_state, __ATOMIC_ACQUIRE) != 2)
++    ;
++  return &ids;
++}
++
++int __wasilibc_credentials_set(uid_t ruid, uid_t euid, uid_t suid, gid_t rgid,
++                               gid_t egid, gid_t sgid) {
++  __wasilibc_credentials();
++  __wasi_errno_t error =
++      __wasi_proc_credentials_set(ruid, euid, suid, rgid, egid, sgid);
++  if (error != 0) {
++    errno = error;
++    return -1;
++  }
++  read_ids();
++  return 0;
++}
++
++int setresuid(uid_t ruid, uid_t euid, uid_t suid) {
++  return __wasilibc_credentials_set(ruid, euid, suid, -1, -1, -1);
++}
++
++int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
++  return __wasilibc_credentials_set(-1, -1, -1, rgid, egid, sgid);
++}
++
++int getresuid(uid_t *ruid, uid_t *euid, uid_t *suid) {
++  const __wasi_credentials_t *c = __wasilibc_credentials();
++  *ruid = c->uid;
++  *euid = c->euid;
++  *suid = c->suid;
++  return 0;
++}
++
++int getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid) {
++  const __wasi_credentials_t *c = __wasilibc_credentials();
++  *rgid = c->gid;
++  *egid = c->egid;
++  *sgid = c->sgid;
++  return 0;
++}
++
++// As on Linux: without privilege the real id may only become the real or
++// the effective one. If the real id is set, or the effective one changes
++// to something other than the real id, the saved id follows the new
++// effective id.
++int setreuid(uid_t ruid, uid_t euid) {
++  const __wasi_credentials_t *c = __wasilibc_credentials();
++  if (c->euid != 0 && ruid != (uid_t)-1 && ruid != c->uid &&
++      ruid != c->euid) {
++    errno = EPERM;
++    return -1;
++  }
++  uid_t suid = -1;
++  if (ruid != (uid_t)-1 || (euid != (uid_t)-1 && euid != c->uid))
++    suid = euid != (uid_t)-1 ? euid : c->euid;
++  return __wasilibc_credentials_set(ruid, euid, suid, -1, -1, -1);
++}
++
++int setregid(gid_t rgid, gid_t egid) {
++  const __wasi_credentials_t *c = __wasilibc_credentials();
++  if (c->euid != 0 && rgid != (gid_t)-1 && rgid != c->gid &&
++      rgid != c->egid) {
++    errno = EPERM;
++    return -1;
++  }
++  gid_t sgid = -1;
++  if (rgid != (gid_t)-1 || (egid != (gid_t)-1 && egid != c->gid))
++    sgid = egid != (gid_t)-1 ? egid : c->egid;
++  return __wasilibc_credentials_set(-1, -1, -1, rgid, egid, sgid);
++}
+diff --git a/libc-bottom-half/sources/posix.c b/libc-bottom-half/sources/posix.c
+index 5ff1b5b..578c476 100644
+--- a/libc-bottom-half/sources/posix.c
++++ b/libc-bottom-half/sources/posix.c
+@@ -1,13 +1,16 @@
+ //! POSIX-like functions supporting absolute path arguments, implemented in
+ //! terms of `__wasilibc_find_relpath` and `*at`-style functions.
+ 
++#include <common/create_mode.h>
+ #include <errno.h>
+ #include <dirent.h>
++#include <stdarg.h>
+ #include <fcntl.h>
+ #include <stdlib.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <utime.h>
++#include <wasi/api.h>
+ #include <wasi/libc.h>
+ #include <wasi/libc-find-relpath.h>
+ #include <wasi/libc-nocwd.h>
+@@ -45,9 +48,24 @@ static int find_relpath_alt(const char *path, char **relative) {
+ }
+ 
+ int open(const char *path, int oflag, ...) {
+-    // WASI libc's `openat` ignores the mode argument, so call a special
+-    // entrypoint which avoids the varargs calling convention.
+-    return __wasilibc_open_nomode(path, oflag);
++    // The mode argument is only there with O_CREAT.
++    if ((oflag & O_CREAT) == 0)
++        return __wasilibc_open_nomode(path, oflag);
++    va_list ap;
++    va_start(ap, oflag);
++    mode_t mode = va_arg(ap, mode_t);
++    va_end(ap);
++
++    char *relative_path;
++    int dirfd = find_relpath(path, &relative_path);
++
++    // If we can't find a preopen for it, fail as if we can't find the path.
++    if (dirfd == -1) {
++        errno = ENOENT;
++        return -1;
++    }
++
++    return __wasilibc_nocwd_openat_mode(dirfd, relative_path, oflag, mode);
+ }
+ 
+ // See the documentation in libc.h
+@@ -224,45 +242,57 @@ int mkdir(const char *path, mode_t mode) {
+         return -1;
+     }
+ 
+-    return __wasilibc_nocwd_mkdirat_nomode(dirfd, relative_path);
++    return __wasilibc_nocwd_mkdirat_mode(dirfd, relative_path, mode);
+ }
+ 
+-mode_t umask(mode_t mode) {
+-    // WASI does not have the concept of umask
+-    return mode;
++// The runtime's fd_chmod and path_chmod (engine-only) set the permission
++// bits of a file or directory. As on Linux, the caller must own the file
++// or run as uid 0, else EPERM. A file system that keeps no modes (a package)
++// answers ENOTSUP, and so does chmod: a mode that is not kept is an error.
++int fchmod(int fd, mode_t mode) {
++    __wasi_errno_t error = __wasi_fd_chmod(fd, mode & 07777);
++    if (error == 0)
++        return 0;
++    errno = error;
++    return -1;
+ }
+ 
+-// WASI has no call that sets permission bits, so the mode is ignored. The
+-// target is still checked, so a missing path, a bad descriptor or an
+-// invalid flag fails as it would on any POSIX system instead of looking
+-// like success.
+-int chmod(const char *path, mode_t mode) {
+-    (void)mode;
+-    struct stat st;
+-    return stat(path, &st);
++static int chmod_at(int dirfd, const char *path, mode_t mode, int flag) {
++    __wasi_lookupflags_t lookup_flags = 0;
++    if ((flag & AT_SYMLINK_NOFOLLOW) == 0)
++        lookup_flags |= __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
++    __wasi_errno_t error =
++        __wasi_path_chmod(dirfd, lookup_flags, path, mode & 07777);
++    // ENOTSUP (EOPNOTSUPP is the same value): the mode of a symbolic link
++    // itself cannot be changed, as on Linux.
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    return 0;
+ }
+ 
+-int fchmod(int fd, mode_t mode) {
+-    (void)mode;
+-    struct stat st;
+-    return fstat(fd, &st);
++int chmod(const char *path, mode_t mode) {
++    return fchmodat(AT_FDCWD, path, mode, 0);
+ }
+ 
+ int fchmodat(int fd, const char *path, mode_t mode, int flag) {
+-    (void)mode;
+     if (flag & ~AT_SYMLINK_NOFOLLOW) {
+         errno = EINVAL;
+         return -1;
+     }
+-    struct stat st;
+-    if (fstatat(fd, path, &st, flag) != 0)
+-        return -1;
+-    // As on Linux: the mode of a symbolic link itself cannot be changed.
+-    if ((flag & AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) {
+-        errno = EOPNOTSUPP;
++    if (fd != AT_FDCWD && path[0] != '/')
++        return chmod_at(fd, path, mode, flag);
++
++    char *relative_path;
++    int dirfd = find_relpath(path, &relative_path);
++
++    // If we can't find a preopen for it, fail as if we can't find the path.
++    if (dirfd == -1) {
++        errno = ENOENT;
+         return -1;
+     }
+-    return 0;
++    return chmod_at(dirfd, relative_path, mode, flag);
+ }
+ 
+ DIR *opendir(const char *dirname) {
+diff --git a/libc-bottom-half/sources/umask.c b/libc-bottom-half/sources/umask.c
+new file mode 100644
+index 0000000..90258e7
+--- /dev/null
++++ b/libc-bottom-half/sources/umask.c
+@@ -0,0 +1,14 @@
++#include <common/create_mode.h>
++#include <sys/stat.h>
++
++// The runtime takes the mode of a new file from the call that creates it;
++// the umask is the process's own, as on Linux.
++static mode_t mask = 022;
++
++mode_t umask(mode_t mode) {
++  return __atomic_exchange_n(&mask, mode & 0777, __ATOMIC_RELAXED);
++}
++
++mode_t __wasilibc_create_mode(mode_t mode) {
++  return mode & 07777 & ~__atomic_load_n(&mask, __ATOMIC_RELAXED);
++}
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 7ab850b..66fa4a5 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -193,10 +193,8 @@ size_t confstr(int, char *, size_t);
+ #define F_LOCK  1
+ #define F_TLOCK 2
+ #define F_TEST  3
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no setreuid */
+ int setreuid(uid_t, uid_t);
+ int setregid(gid_t, gid_t);
+-#endif
+ #ifdef __wasilibc_unmodified_upstream /* WASI has no POSIX file locking */
+ int lockf(int, int, off_t);
+ #endif
+@@ -268,12 +266,10 @@ int getpagesize(void);
+ 
+ #ifdef _GNU_SOURCE
+ extern char **environ;
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no get/setresuid */
+ int setresuid(uid_t, uid_t, uid_t);
+ int setresgid(gid_t, gid_t, gid_t);
+ int getresuid(uid_t *, uid_t *, uid_t *);
+ int getresgid(gid_t *, gid_t *, gid_t *);
+-#endif
+ #ifdef __wasilibc_unmodified_upstream /* WASI has no cwd */
+ char *get_current_dir_name(void);
+ #endif
+diff --git a/libc-top-half/musl/src/stdio/fopen.c b/libc-top-half/musl/src/stdio/fopen.c
+index 670f438..419ee29 100644
+--- a/libc-top-half/musl/src/stdio/fopen.c
++++ b/libc-top-half/musl/src/stdio/fopen.c
+@@ -26,8 +26,7 @@ FILE *fopen(const char *restrict filename, const char *restrict mode)
+ #ifdef __wasilibc_unmodified_upstream // WASI has no sys_open
+ 	fd = sys_open(filename, flags, 0666);
+ #else
+-	// WASI libc ignores the mode parameter anyway, so skip the varargs.
+-	fd = __wasilibc_open_nomode(filename, flags);
++	fd = open(filename, flags, 0666);
+ #endif
+ 	if (fd < 0) return 0;
+ #ifdef __wasilibc_unmodified_upstream // WASI has no syscall
+diff --git a/libc-top-half/musl/src/stdio/tmpfile.c b/libc-top-half/musl/src/stdio/tmpfile.c
+index 2723953..5ed5e09 100644
+--- a/libc-top-half/musl/src/stdio/tmpfile.c
++++ b/libc-top-half/musl/src/stdio/tmpfile.c
+@@ -32,7 +32,7 @@ FILE *tmpfile(void)
+ 		}
+ #else
+ 		// just create a new one
+-		fd = __wasilibc_open_nomode(s, O_RDWR|O_CREAT|O_EXCL);
++		fd = open(s, O_RDWR|O_CREAT|O_EXCL, 0600);
+ 		if(fd >= 0) {
+ 			f = __fdopen(fd, "w+");
+ 			if (!f) close(fd);
+diff --git a/test/wasix/c_create_mode/CMakeLists.txt b/test/wasix/c_create_mode/CMakeLists.txt
+new file mode 100644
+index 0000000..ea7acbb
+--- /dev/null
++++ b/test/wasix/c_create_mode/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_create_mode)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_create_mode/main.c b/test/wasix/c_create_mode/main.c
+new file mode 100644
+index 0000000..9b75adb
+--- /dev/null
++++ b/test/wasix/c_create_mode/main.c
+@@ -0,0 +1,126 @@
++// Engine-only (path_open3, path_create_directory2, *_filestat_get2): a file or directory a call
++// creates gets the mode it asked for, less the umask; an existing file
++// keeps its mode. Run with a host directory mounted at /work; /tmp is the
++// instance's own file system.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int perm_is(const char *what, const char *path, mode_t type, mode_t perm)
++{
++    struct stat st;
++    if (stat(path, &st) != 0) {
++        printf("%s: stat %s: %s\n", what, path, strerror(errno));
++        return 1;
++    }
++    if ((st.st_mode & S_IFMT) != type || (st.st_mode & 07777) != perm) {
++        printf("%s: %s st_mode %o, want %o\n", what, path, (unsigned)st.st_mode,
++               (unsigned)(type | perm));
++        return 1;
++    }
++    return 0;
++}
++
++static int run(const char *dir)
++{
++    char f[64], d[64], g[64], t[64];
++    snprintf(f, sizeof f, "%s/f", dir);
++    snprintf(d, sizeof d, "%s/d", dir);
++    snprintf(g, sizeof g, "%s/g", dir);
++    snprintf(t, sizeof t, "%s/tmpXXXXXX", dir);
++
++    umask(027);
++    int fd = open(f, O_WRONLY | O_CREAT, 0666);
++    if (fd < 0) {
++        printf("open %s: %s\n", f, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (perm_is("open O_CREAT", f, S_IFREG, 0640))
++        return 1;
++
++    // An existing file keeps its mode, with or without O_TRUNC.
++    fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++    if (fd < 0) {
++        printf("reopen %s: %s\n", f, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (perm_is("open O_CREAT on an existing file", f, S_IFREG, 0640))
++        return 1;
++
++    errno = 0;
++    if (open(f, O_WRONLY | O_CREAT | O_EXCL, 0600) != -1 || errno != EEXIST) {
++        printf("O_EXCL on %s: errno %d, want EEXIST\n", f, errno);
++        return 1;
++    }
++
++    if (mkdir(d, 0777) != 0) {
++        printf("mkdir %s: %s\n", d, strerror(errno));
++        return 1;
++    }
++    if (perm_is("mkdir", d, S_IFDIR, 0750))
++        return 1;
++
++    errno = 0;
++    if (open(d, O_RDONLY | O_CREAT, 0600) != -1 || errno != EISDIR) {
++        printf("O_CREAT on directory %s: errno %d, want EISDIR\n", d, errno);
++        return 1;
++    }
++
++    // openat with a directory descriptor and a relative path.
++    int dfd = open(d, O_RDONLY | O_DIRECTORY);
++    if (dfd < 0 || (fd = openat(dfd, "x", O_RDWR | O_CREAT | O_EXCL, 0604)) < 0) {
++        printf("openat in %s: %s\n", d, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (mkdirat(dfd, "y", 0700) != 0) {
++        printf("mkdirat in %s: %s\n", d, strerror(errno));
++        return 1;
++    }
++    close(dfd);
++    char x[80], y[80];
++    snprintf(x, sizeof x, "%s/x", d);
++    snprintf(y, sizeof y, "%s/y", d);
++    if (perm_is("openat", x, S_IFREG, 0604) || perm_is("mkdirat", y, S_IFDIR, 0700))
++        return 1;
++
++    umask(022);
++    FILE *fp = fopen(g, "w");
++    if (!fp) {
++        printf("fopen %s: %s\n", g, strerror(errno));
++        return 1;
++    }
++    fclose(fp);
++    if (perm_is("fopen", g, S_IFREG, 0644))
++        return 1;
++
++    fd = mkstemp(t);
++    if (fd < 0) {
++        printf("mkstemp in %s: %s\n", dir, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (perm_is("mkstemp", t, S_IFREG, 0600))
++        return 1;
++    return 0;
++}
++
++int main(void)
++{
++    // The umask starts at 022, as on Linux.
++    mode_t old = umask(0);
++    if (old != 022 || umask(old) != 0) {
++        printf("umask: started at %o, want 22\n", (unsigned)old);
++        return 1;
++    }
++    if (run("/work") || run("/tmp"))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_create_mode/test.sh b/test/wasix/c_create_mode/test.sh
+new file mode 100755
+index 0000000..cb71565
+--- /dev/null
++++ b/test/wasix/c_create_mode/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_create_mode test passed"
+diff --git a/test/wasix/c_credentials/CMakeLists.txt b/test/wasix/c_credentials/CMakeLists.txt
+new file mode 100644
+index 0000000..f5e89a7
+--- /dev/null
++++ b/test/wasix/c_credentials/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_credentials)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_credentials/main.c b/test/wasix/c_credentials/main.c
+new file mode 100644
+index 0000000..27e17ed
+--- /dev/null
++++ b/test/wasix/c_credentials/main.c
+@@ -0,0 +1,130 @@
++// Engine-only (proc_credentials_get, proc_credentials_set): getuid and
++// friends report the runtime's ids, the set*id calls change them in the
++// runtime with Linux's rules, and a file belongs to the effective ids of
++// the process that created it. test.sh runs it as the default user and
++// as root.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int fails(const char *what, int r, int want_errno)
++{
++    if (want_errno == 0 && r != 0) {
++        printf("%s: %s\n", what, strerror(errno));
++        return 1;
++    }
++    if (want_errno != 0 && (r != -1 || errno != want_errno)) {
++        printf("%s: r %d errno %d, want -1 errno %d\n", what, r, errno, want_errno);
++        return 1;
++    }
++    return 0;
++}
++
++static int ids_are(const char *what, uid_t r, uid_t e, uid_t s, gid_t rg, gid_t eg, gid_t sg)
++{
++    uid_t a, b, c;
++    gid_t x, y, z;
++    getresuid(&a, &b, &c);
++    getresgid(&x, &y, &z);
++    if (a != r || b != e || c != s || x != rg || y != eg || z != sg ||
++        getuid() != r || geteuid() != e || getgid() != rg || getegid() != eg) {
++        printf("%s: ids %u %u %u / %u %u %u, want %u %u %u / %u %u %u\n", what,
++               (unsigned)a, (unsigned)b, (unsigned)c, (unsigned)x, (unsigned)y, (unsigned)z,
++               (unsigned)r, (unsigned)e, (unsigned)s, (unsigned)rg, (unsigned)eg, (unsigned)sg);
++        return 1;
++    }
++    return 0;
++}
++
++// A new file in the instance's own file system belongs to the effective ids.
++static int new_file_owner_is(const char *path, uid_t uid, gid_t gid)
++{
++    struct stat st;
++    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
++    if (fd < 0 || fstat(fd, &st) != 0) {
++        printf("create %s: %s\n", path, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (st.st_uid != uid || st.st_gid != gid) {
++        printf("%s owner %u:%u, want %u:%u\n", path, (unsigned)st.st_uid,
++               (unsigned)st.st_gid, (unsigned)uid, (unsigned)gid);
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    uid_t uid = getuid();
++    gid_t gid = getgid();
++    printf("ids %u:%u\n", (unsigned)uid, (unsigned)gid);
++    if (ids_are("start", uid, uid, uid, gid, gid, gid) ||
++        new_file_owner_is("/tmp/c_credentials_0", uid, gid))
++        return 1;
++
++    errno = 0;
++    if (fails("setuid(-1)", setuid((uid_t)-1), EINVAL) ||
++        fails("seteuid(-1)", seteuid((uid_t)-1), EINVAL) ||
++        fails("setgid(-1)", setgid((gid_t)-1), EINVAL) ||
++        fails("setegid(-1)", setegid((gid_t)-1), EINVAL))
++        return 1;
++
++    // Setting the ids one already has always works.
++    if (fails("setuid(own)", setuid(uid), 0) || fails("seteuid(own)", seteuid(uid), 0) ||
++        fails("setgid(own)", setgid(gid), 0) || fails("setegid(own)", setegid(gid), 0) ||
++        fails("setresuid(-1 x3)", setresuid(-1, -1, -1), 0) ||
++        fails("setreuid(-1, own)", setreuid(-1, uid), 0) ||
++        ids_are("after own ids", uid, uid, uid, gid, gid, gid))
++        return 1;
++
++    if (uid != 0) {
++        // Anyone else's ids are refused, and nothing changes.
++        if (fails("setuid(other)", setuid(uid + 1), EPERM) ||
++            fails("seteuid(other)", seteuid(uid + 1), EPERM) ||
++            fails("setgid(other)", setgid(gid + 1), EPERM) ||
++            fails("setegid(other)", setegid(gid + 1), EPERM) ||
++            fails("setresuid(other)", setresuid(-1, -1, uid + 1), EPERM) ||
++            fails("setreuid(other)", setreuid(uid + 1, -1), EPERM) ||
++            ids_are("after refused calls", uid, uid, uid, gid, gid, gid))
++            return 1;
++        printf("ok\n");
++        return 0;
++    }
++
++    // A directory anyone may create in, for the files made after a drop
++    // (the runtime may check the directory's permission bits).
++    umask(0);
++    if (mkdir("/tmp/c_credentials_d", 0777) != 0) {
++        printf("mkdir: %s\n", strerror(errno));
++        return 1;
++    }
++
++    // Root: the effective ids change alone, the saved ones keep the way back.
++    if (fails("setegid(4321)", setegid(4321), 0) ||
++        fails("seteuid(1234)", seteuid(1234), 0) ||
++        ids_are("after seteuid", 0, 1234, 0, 0, 4321, 0) ||
++        new_file_owner_is("/tmp/c_credentials_d/1", 1234, 4321))
++        return 1;
++    // Not root now: another id is refused, the saved one is not.
++    if (fails("seteuid(999) as 1234", seteuid(999), EPERM) ||
++        fails("seteuid(0) back", seteuid(0), 0) ||
++        fails("setegid(0) back", setegid(0), 0) ||
++        ids_are("back to root", 0, 0, 0, 0, 0, 0))
++        return 1;
++    // The drop of a server: groups first, then the user; no way back.
++    if (fails("setgid(4321)", setgid(4321), 0) ||
++        fails("setuid(1234)", setuid(1234), 0) ||
++        ids_are("after the drop", 1234, 1234, 1234, 4321, 4321, 4321) ||
++        fails("setuid(0) after the drop", setuid(0), EPERM) ||
++        fails("seteuid(0) after the drop", seteuid(0), EPERM) ||
++        fails("setgid(0) after the drop", setgid(0), EPERM) ||
++        new_file_owner_is("/tmp/c_credentials_d/2", 1234, 4321))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_credentials/test.sh b/test/wasix/c_credentials/test.sh
+new file mode 100755
+index 0000000..06ce002
+--- /dev/null
++++ b/test/wasix/c_credentials/test.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++
++# Once as the default user, once as root (the drop of privileges).
++for ids in "" "--uid 0 --gid 0"; do
++    # shellcheck disable=SC2086
++    wasmer run $ids ./main
++    RESULT=$?
++    if [ "$RESULT" != "0" ]; then
++        echo "Test failed ($ids): different exit code ($RESULT vs. 0)" > /dev/stderr
++        exit 1
++    fi
++done
++
++echo "c_credentials test passed"
+diff --git a/test/wasix/c_stat_real_mode/CMakeLists.txt b/test/wasix/c_stat_real_mode/CMakeLists.txt
+new file mode 100644
+index 0000000..922c829
+--- /dev/null
++++ b/test/wasix/c_stat_real_mode/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_stat_real_mode)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_stat_real_mode/main.c b/test/wasix/c_stat_real_mode/main.c
+new file mode 100644
+index 0000000..41716cb
+--- /dev/null
++++ b/test/wasix/c_stat_real_mode/main.c
+@@ -0,0 +1,107 @@
++// Engine-only (fd_chmod, fd_filestat_get2, path_filestat_get2,
++// proc_credentials_get): stat reports the permission bits, owner and group
++// the host file system keeps, and chmod, fchmod and fchmodat change the
++// bits. Run with a host directory mounted at /work.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int perm_is(const char *what, int r, const struct stat *st, mode_t type, mode_t perm)
++{
++    if (r != 0) {
++        printf("%s: %s\n", what, strerror(errno));
++        return 1;
++    }
++    if ((st->st_mode & S_IFMT) != type || (st->st_mode & 07777) != perm) {
++        printf("%s: st_mode %o, want %o\n", what, (unsigned)st->st_mode, (unsigned)(type | perm));
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    struct stat st;
++    int fd = open("/work/t", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd < 0) {
++        printf("open: %s\n", strerror(errno));
++        return 1;
++    }
++    if (fchmod(fd, 0750) != 0) {
++        printf("fchmod: %s\n", strerror(errno));
++        return 1;
++    }
++    if (perm_is("fstat after fchmod", fstat(fd, &st), &st, S_IFREG, 0750))
++        return 1;
++    close(fd);
++    if (perm_is("stat after fchmod", stat("/work/t", &st), &st, S_IFREG, 0750))
++        return 1;
++    // A file this process created is its own: the runtime shows a host file
++    // owned by the engine's user as the instance's user.
++    if (st.st_uid != geteuid() || st.st_gid != getegid()) {
++        printf("stat owner %u:%u, want %u:%u\n", (unsigned)st.st_uid,
++               (unsigned)st.st_gid, (unsigned)geteuid(), (unsigned)getegid());
++        return 1;
++    }
++
++    if (chmod("/work/t", 0640) != 0) {
++        printf("chmod: %s\n", strerror(errno));
++        return 1;
++    }
++    if (perm_is("stat after chmod", stat("/work/t", &st), &st, S_IFREG, 0640))
++        return 1;
++
++    int dir = open("/work", O_RDONLY | O_DIRECTORY);
++    if (dir < 0) {
++        printf("open dir: %s\n", strerror(errno));
++        return 1;
++    }
++    if (fchmodat(dir, "t", 0604, 0) != 0) {
++        printf("fchmodat: %s\n", strerror(errno));
++        return 1;
++    }
++    if (perm_is("fstatat after fchmodat", fstatat(dir, "t", &st, 0), &st, S_IFREG, 0604))
++        return 1;
++
++    // fd_chmod needs no rights: a read-only descriptor will do.
++    fd = open("/work/t", O_RDONLY);
++    if (fd < 0 || fchmod(fd, 0600) != 0) {
++        printf("fchmod read-only fd: %s\n", strerror(errno));
++        return 1;
++    }
++    close(fd);
++    if (perm_is("stat after read-only fchmod", stat("/work/t", &st), &st, S_IFREG, 0600))
++        return 1;
++
++    // A file the owner may neither read nor write still changes, and its
++    // mode 0 is reported as 0.
++    if (chmod("/work/t", 0) != 0) {
++        printf("chmod 0: %s\n", strerror(errno));
++        return 1;
++    }
++    if (perm_is("stat after chmod 0", stat("/work/t", &st), &st, S_IFREG, 0))
++        return 1;
++    if (chmod("/work/t", 0644) != 0) {
++        printf("chmod back from 0: %s\n", strerror(errno));
++        return 1;
++    }
++
++    errno = 0;
++    if (chmod("/work/missing", 0600) != -1 || errno != ENOENT) {
++        printf("chmod(missing): r != -1 or errno %d, want ENOENT\n", errno);
++        return 1;
++    }
++
++    // Directories change too.
++    if (mkdir("/work/d", 0755) != 0 || chmod("/work/d", 0700) != 0) {
++        printf("mkdir/chmod dir: %s\n", strerror(errno));
++        return 1;
++    }
++    if (perm_is("stat after chmod dir", stat("/work/d", &st), &st, S_IFDIR, 0700))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_stat_real_mode/test.sh b/test/wasix/c_stat_real_mode/test.sh
+new file mode 100755
+index 0000000..119a975
+--- /dev/null
++++ b/test/wasix/c_stat_real_mode/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_stat_real_mode test passed"
+-- 
+2.39.5 (Apple Git-154)
+

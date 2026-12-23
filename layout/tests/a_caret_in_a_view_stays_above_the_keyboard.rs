@@ -145,7 +145,7 @@ fn offset_after_the_reveal(keyboard_px: Option<f32>) -> f32 {
         .expect("the editor establishes an inline layout")
         .get_last_cluster_cursor()
         .expect("the editor has clusters");
-    lw.start_editing_at(cursor, nested, NodeId::new(NESTED_TEXT), 0);
+    lw.start_editing_at(cursor, nested, NodeId::new(NESTED_TEXT));
     assert!(
         lw.scroll_selection_into_view(SelectionScrollType::Cursor, ScrollMode::Instant),
         "the caret is far below the nested scroller: a reveal happens"

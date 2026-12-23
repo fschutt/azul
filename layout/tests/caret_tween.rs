@@ -78,7 +78,7 @@ fn build_editor_window(animations: SystemAnimations) -> LayoutWindow {
     )
     .unwrap();
 
-    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(TEXT), 0);
+    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(TEXT));
     lw.text_edit_manager.blink.set_visibility(true);
     // A real focused field has BOTH an editing session AND focus. The caret is
     // only painted when the edited node lives inside the focused subtree
@@ -647,7 +647,6 @@ fn a_caret_after_trailing_spaces_stands_after_them() {
             cursor(text.len() as u32),
             DomId::ROOT_ID,
             NodeId::new(TEXT),
-            0,
         );
         lw.text_edit_manager.blink.set_visibility(true);
         lw.focus_manager.set_focused_node(Some(text_dom_node_id()));

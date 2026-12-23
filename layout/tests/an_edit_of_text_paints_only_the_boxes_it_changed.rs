@@ -124,7 +124,7 @@ fn start_editing(lw: &mut LayoutWindow, ifc_root: usize, at: u32) {
         node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(ifc_root))),
     }));
     assert!(
-        lw.start_editing_at(cursor(at), DomId::ROOT_ID, NodeId::new(ifc_root), 0),
+        lw.start_editing_at(cursor(at), DomId::ROOT_ID, NodeId::new(ifc_root)),
         "premise: an editing session opens in the field"
     );
     // The list a shell makes when the focus moves.

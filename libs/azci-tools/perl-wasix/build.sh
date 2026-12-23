@@ -40,6 +40,11 @@ cat >> ext/re/re_top.h <<'H'
 #define Perl_get_ANYOFM_contents                  my_get_ANYOFM_contents
 #define Perl_get_ANYOFHbbm_contents               my_get_ANYOFHbbm_contents
 H
+# the four-argument select gives bits, the libc wants a list of numbers (azci-wasi.h)
+chmod u+w pp_sys.c
+sed -i.orig -e 's/^    nfound = PerlSock_select($/    nfound = azci_select_bits(/' \
+  -e '1i #ifndef AZCI_WASI_H /* miniperl of the host */\n#define azci_select_bits PerlSock_select\n#endif' pp_sys.c
+[ "$(grep -c '^    nfound = azci_select_bits($' pp_sys.c)" = 2 ] || { echo "build.sh: pp_sys.c of this perl calls select in another way" >&2; exit 2; }
 # errno-patch begin
 # ext/Errno/Errno_pm.PL runs under miniperl of the host, so its $^O is linux and it reads /usr/include/errno.h of the host. The values of the
 # errno names of perl are the ones of the target: the script reads the errno.h of the sysroot of the compiler (AZCI_ERRNO_H names another file),

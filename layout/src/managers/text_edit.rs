@@ -482,7 +482,7 @@ pub struct TextEditManager {
     /// pipeline this pass (deletions, multi-cursor paste, the Enter line
     /// break). The host pass drains this and dispatches an `Input` event per
     /// host, so widget mirrors observe every committed edit, not only
-    /// insertions. Filled by `LayoutWindow::record_text_edit_undo`.
+    /// insertions.
     pub pending_edit_notifications: Vec<DomNodeId>,
     /// Text nodes whose committed content changed this pass - one entry per
     /// `LayoutWindow::update_text_cache_after_edit` (the single overlay
@@ -790,6 +790,16 @@ impl TextEditManager {
     pub fn open_seat(&mut self, seat_id: u64, block: TextBlock, selection: Selection, contenteditable_key: u64) {
         let state = MultiCursorState::new(SelectionOwner::seat(seat_id), block, selection, contenteditable_key);
         self.seats.insert(seat_id, state);
+        self.mark_dirty();
+    }
+
+    /// The keyboard of seat `seat_id` has these carets now (an undo brings them back).
+    pub fn put_carets(&mut self, seat_id: u64, carets: MultiCursorState) {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.multi_cursor = Some(carets);
+        } else {
+            self.seats.insert(seat_id, carets);
+        }
         self.mark_dirty();
     }
 

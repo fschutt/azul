@@ -1,0 +1,433 @@
+fix(virtual-fs, wasix): stat tells how many names a file has
+
+It was 1 for every file, so cp -a and rsync -H did not see that two names are one
+file, and find -links found nothing.
+
+Fork branch ci-wip/azci-engine-19 at ce9bedd06552.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after umask.patch.
+
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index 9dfadee..9dd9f3f 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -115,6 +115,10 @@ impl VirtualFile for ArcBoxFile {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn links(&self) -> Option<u64> {
++        let inner = self.inner.lock().unwrap();
++        inner.links()
++    }
+     fn set_append(&mut self, on: bool) -> bool {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_append(on)
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index 32dfa44..0d07db9 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -131,6 +131,10 @@ where
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn links(&self) -> Option<u64> {
++        let inner = self.inner.lock().unwrap();
++        inner.links()
++    }
+     fn set_append(&mut self, on: bool) -> bool {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_append(on)
+diff --git a/lib/virtual-fs/src/empty_fs.rs b/lib/virtual-fs/src/empty_fs.rs
+index 5c0e910..221800b 100644
+--- a/lib/virtual-fs/src/empty_fs.rs
++++ b/lib/virtual-fs/src/empty_fs.rs
+@@ -53,6 +53,7 @@ impl FileSystem for EmptyFileSystem {
+                 mode: None,
+                 owner: None,
+                 file_id: None,
++                links: None,
+             })
+         } else {
+             Err(FsError::EntryNotFound)
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index a3b497f..605806b 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -477,6 +477,10 @@ impl TryInto<Metadata> for std::fs::Metadata {
+             mode: mode_of(&self),
+             owner: owner_of(&self).map(|(uid, gid)| Owner::Host { uid, gid }),
+             file_id: host_lock_key(&self).map(|key| key.number()),
++            #[cfg(unix)]
++            links: Some(link_count(&self)),
++            #[cfg(not(unix))]
++            links: None,
+         })
+     }
+ }
+@@ -716,6 +720,11 @@ impl VirtualFile for File {
+         writes_pages_back(&self.inner_std) && self.inner_std.sync_all().is_ok()
+     }
+ 
++    #[cfg(unix)]
++    fn links(&self) -> Option<u64> {
++        self.inner_std.metadata().ok().map(|meta| link_count(&meta))
++    }
++
+     fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
+         fs::File::set_len(&self.inner_std, new_size).map_err(Into::into)
+     }
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 0d1ae5a..14bac60 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -541,6 +541,11 @@ pub trait VirtualFile:
+         false
+     }
+ 
++    /// How many names the file has now, as [`Metadata::links`].
++    fn links(&self) -> Option<u64> {
++        None
++    }
++
+     /// Change the size of the file, if the `new_size` is greater than the current size
+     /// the extra bytes will be allocated and zeroed
+     fn set_len(&mut self, new_size: u64) -> Result<()>;
+@@ -931,6 +936,8 @@ pub struct Metadata {
+     /// with one number for one file (`cp`, `mv`, `diff`). `None`: the backend has none, and
+     /// no file of it is ever moved (packages).
+     pub file_id: Option<u64>,
++    /// How many names the file has, when the backend counts them.
++    pub links: Option<u64>,
+ }
+ 
+ /// Who owns a file, in the id space the backend has it in.
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index febd082..4a5327e 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -385,6 +385,7 @@ impl VirtualFile for FileHandle {
+                         mode: None,
+                         owner: None,
+                         file_id: None,
++                        links: None,
+                     };
+ 
+                     *inode = Node::CustomFile(CustomFileNode {
+@@ -421,6 +422,7 @@ impl VirtualFile for FileHandle {
+                         mode: None,
+                         owner: None,
+                         file_id: None,
++                        links: None,
+                     };
+ 
+                     *inode = Node::ReadOnlyFile(ReadOnlyFileNode {
+diff --git a/lib/virtual-fs/src/mem_fs/file_opener.rs b/lib/virtual-fs/src/mem_fs/file_opener.rs
+index 4625e70..519d1cd 100644
+--- a/lib/virtual-fs/src/mem_fs/file_opener.rs
++++ b/lib/virtual-fs/src/mem_fs/file_opener.rs
+@@ -52,6 +52,7 @@ impl FileSystem {
+                             mode: None,
+                             owner: None,
+                             file_id: None,
++                            links: None,
+                         }
+                     },
+                     lifecycle: Arc::default(),
+@@ -116,6 +117,7 @@ impl FileSystem {
+                             mode: None,
+                             owner: None,
+                             file_id: None,
++                            links: None,
+                         }
+                     }
+                 };
+@@ -205,6 +207,7 @@ impl FileSystem {
+                                 mode: None,
+                                 owner: None,
+                                 file_id: None,
++                                links: None,
+                             }
+                         },
+                     }));
+@@ -290,6 +293,7 @@ impl FileSystem {
+                     mode,
+                     owner: None,
+                     file_id: None,
++                    links: None,
+                 }
+             },
+             lifecycle: Arc::default(),
+@@ -541,6 +545,7 @@ impl crate::FileOpener for FileSystem {
+                         mode: conf.mode.map(|mode| mode & 0o1777),
+                         owner: None,
+                         file_id: None,
++                        links: None,
+                     }
+                 };
+                 let inode_of_file = fs.storage.vacant_entry().key();
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index 8527439..759c6c0 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -99,6 +99,7 @@ impl FileSystem {
+                         mode,
+                         owner: None,
+                         file_id: None,
++                        links: None,
+                     }
+                 },
+             }));
+@@ -334,6 +335,7 @@ impl FileSystem {
+                         mode: None,
+                         owner: None,
+                         file_id: None,
++                        links: None,
+                     }
+                 },
+             }));
+@@ -398,6 +400,7 @@ impl FileSystem {
+                     mode: None,
+                     owner: None,
+                     file_id: None,
++                    links: None,
+                 }
+             },
+         }));
+@@ -1302,6 +1305,7 @@ impl Default for FileSystemInner {
+                 mode: None,
+                 owner: None,
+                 file_id: None,
++                links: None,
+             },
+         }));
+ 
+@@ -1898,7 +1902,7 @@ mod test_filesystem {
+                         modified,
+                         len: 0,
+                         mode: None,
+-        owner: None, file_id: Some(_),
++        owner: None, file_id: Some(_), links: None,
+                     }) if accessed == created && created == modified && modified > 0
+                 ));
+ 
+@@ -1917,7 +1921,7 @@ mod test_filesystem {
+                         modified,
+                         len: 0,
+                         mode: None,
+-        owner: None, file_id: Some(_),
++        owner: None, file_id: Some(_), links: None,
+                     } if accessed == created && created == modified && modified > 0
+                 ));
+ 
+@@ -1935,7 +1939,7 @@ mod test_filesystem {
+                                 modified,
+                                 len: 0,
+                                 mode: None,
+-            owner: None, file_id: Some(_),
++            owner: None, file_id: Some(_), links: None,
+                             }) if
+                                 accessed == foo_metadata.accessed &&
+                                 created == foo_metadata.created &&
+@@ -1953,7 +1957,7 @@ mod test_filesystem {
+                                 modified,
+                                 len: 0,
+                                 mode: None,
+-            owner: None, file_id: Some(_),
++            owner: None, file_id: Some(_), links: None,
+                             }) if
+                                 accessed <= foo_metadata.accessed &&
+                                 created <= foo_metadata.created &&
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index f3ec6e1..fb2d143 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -251,6 +251,7 @@ impl MountFileSystem {
+             mode: None,
+             owner: None,
+             file_id: None,
++            links: None,
+         }
+     }
+ 
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 6a2769e..06dbaa3 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -184,6 +184,10 @@ impl VirtualFile for TraceFile {
+         self.file.size()
+     }
+ 
++    fn links(&self) -> Option<u64> {
++        self.file.links()
++    }
++
+     #[tracing::instrument(level = "trace", skip(self), fields(path=%self.path.display()))]
+     fn set_append(&mut self, on: bool) -> bool {
+         self.file.set_append(on)
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index d265a0b..236f370 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -3348,11 +3348,29 @@ impl WasiFs {
+     }
+ 
+     pub fn get_stat_for_kind(&self, kind: &Kind) -> Result<Filestat, Errno> {
++        self.stat_and_links(kind).map(|(stat, _)| stat)
++    }
++
++    /// The stat of an inode for a program that asks. Its link count is the one of the
++    /// file system; where that counts none, it is the count of the names in memory.
++    /// (The count in `InodeVal::stat` is of those only: `unlink` deletes at 0.)
++    pub(crate) fn stat_to_tell(&self, inode: &InodeGuard, kind: &Kind) -> Result<Filestat, Errno> {
++        let (mut stat, links) = self.stat_and_links(kind)?;
++        let noted = *inode.stat.read().unwrap();
++        stat.st_nlink = links.unwrap_or(noted.st_nlink);
++        // an open file knows its size, and not that it is a device
++        if matches!(kind, Kind::File { .. }) && noted.st_filetype == Filetype::CharacterDevice {
++            stat.st_filetype = noted.st_filetype;
++        }
++        Ok(stat)
++    }
++
++    fn stat_and_links(&self, kind: &Kind) -> Result<(Filestat, Option<u64>), Errno> {
+         let md = match kind {
+             Kind::File { handle, path, .. } => match handle {
+                 Some(wf) => {
+                     let wf = wf.read().unwrap();
+-                    return Ok(Filestat {
++                    let stat = Filestat {
+                         st_filetype: Filetype::RegularFile,
+                         // as `Metadata::file_id`: a file of a package has no number
+                         st_ino: wf
+@@ -3365,7 +3383,8 @@ impl WasiFs {
+                         st_ctim: wf.created_time(),
+ 
+                         ..Filestat::default()
+-                    });
++                    };
++                    return Ok((stat, wf.links()));
+                 }
+                 None => self
+                     .root_fs
+@@ -3388,11 +3407,12 @@ impl WasiFs {
+                 // The shared /proc view knows no target, so its size is this
+                 // process's.
+                 if self.proc_self_exe_at(&symlink_path).is_some() {
+-                    return Ok(Filestat {
++                    let stat = Filestat {
+                         st_filetype: Filetype::SymbolicLink,
+                         st_size: relative_path.as_os_str().len() as u64,
+                         ..Filestat::default()
+-                    });
++                    };
++                    return Ok((stat, None));
+                 }
+ 
+                 match self.root_fs.symlink_metadata(&symlink_path) {
+@@ -3400,18 +3420,19 @@ impl WasiFs {
+                     Err(FsError::EntryNotFound)
+                         if self.ephemeral_symlink_at(&symlink_path).is_some() =>
+                     {
+-                        return Ok(Filestat {
++                        let stat = Filestat {
+                             st_filetype: Filetype::SymbolicLink,
+                             st_size: relative_path.as_os_str().len() as u64,
+                             ..Filestat::default()
+-                        });
++                        };
++                        return Ok((stat, None));
+                     }
+                     Err(err) => return Err(fs_error_into_wasi_err(err)),
+                 }
+             }
+             _ => return Err(Errno::Io),
+         };
+-        Ok(Filestat {
++        let stat = Filestat {
+             st_filetype: virtual_file_type_to_wasi_file_type(md.file_type()),
+             st_size: md.len(),
+             st_atim: md.accessed(),
+@@ -3419,7 +3440,8 @@ impl WasiFs {
+             st_ctim: md.created(),
+             st_ino: md.file_id.unwrap_or(0),
+             ..Filestat::default()
+-        })
++        };
++        Ok((stat, md.links))
+     }
+ 
+     /// `statfs` of the file system that holds `path`. A path that is gone
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index 95e68ca..bdaf0c5 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -1100,6 +1100,7 @@ mod tests {
+                         .unwrap_or(0),
+                     len: contents.len() as u64,
+                     file_id: directory_contents[0].metadata.as_ref().unwrap().file_id,
++                    links: directory_contents[0].metadata.as_ref().unwrap().links,
+                     mode: {
+                         #[cfg(unix)]
+                         {
+diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+index 0b07774..e55a96d 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+@@ -87,8 +87,9 @@ pub(crate) fn stat_of_fd(state: &WasiState, fd: WasiFd) -> Result<Filestat, Errn
+                 ..
+             }
+         )
+-        && let Ok(now) = state.fs.get_stat_for_kind(kind.deref())
++        && let Ok(now) = state.fs.stat_to_tell(&fd_entry.inode, kind.deref())
+     {
++        stat.st_nlink = now.st_nlink;
+         stat.st_size = now.st_size;
+         stat.st_atim = now.st_atim;
+         stat.st_mtim = now.st_mtim;
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+index 804c132..cd78d1c 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+@@ -95,7 +95,7 @@ pub(crate) fn path_filestat_get_internal(
+         *file_inode.stat.read().unwrap().deref()
+     } else {
+         let guard = file_inode.read();
+-        state.fs.get_stat_for_kind(guard.deref())?
++        state.fs.stat_to_tell(&file_inode, guard.deref())?
+     };
+     stat.st_ino = st_ino;
+     Ok(stat)
+diff --git a/lib/wasix/src/syscalls/wasix/filestat_get2.rs b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+index 8ff3afd..78e1b6d 100644
+--- a/lib/wasix/src/syscalls/wasix/filestat_get2.rs
++++ b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+@@ -123,7 +123,7 @@ fn path_filestat_get2_internal(
+     let mut stat = if matches!(guard.deref(), Kind::Root { .. }) {
+         *file_inode.stat.read().unwrap().deref()
+     } else {
+-        state.fs.get_stat_for_kind(guard.deref())?
++        state.fs.stat_to_tell(&file_inode, guard.deref())?
+     };
+     stat.st_ino = st_ino;
+     let extra = state
+diff --git a/lib/wasix/tests/wasm_tests/fs/inode-numbers/main.c b/lib/wasix/tests/wasm_tests/fs/inode-numbers/main.c
+index c8cd49d..c2e9446 100644
+--- a/lib/wasix/tests/wasm_tests/fs/inode-numbers/main.c
++++ b/lib/wasix/tests/wasm_tests/fs/inode-numbers/main.c
+@@ -45,9 +45,15 @@ int main(void) {
+     CHECK(number("b") == a);
+     CHECK(number("a") != a);
+     CHECK(listed("a") == number("a") && listed("b") == number("b"));
+-    if (link("b", "c") == 0) CHECK(number("c") == number("b"));
+-    int fd = open("d", O_RDWR | O_CREAT, 0644);
+     struct stat st;
++    if (link("b", "c") == 0) {
++      CHECK(number("c") == number("b"));
++      CHECK(!stat("b", &st) && st.st_nlink == 2);
++      CHECK(!stat("c", &st) && st.st_nlink == 2);
++      unlink("c");
++    }
++    CHECK(!stat("b", &st) && st.st_nlink == 1);
++    int fd = open("d", O_RDWR | O_CREAT, 0644);
+     fstat(fd, &st);
+     CHECK(st.st_ino == number("d"));
+     close(fd);

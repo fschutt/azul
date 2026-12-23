@@ -1,0 +1,13 @@
+--- a/vendor/tar-0.4.46/src/entry.rs
++++ b/vendor/tar-0.4.46/src/entry.rs
+@@ -854,6 +854,10 @@
+             mask: u32,
+             _preserve: bool,
+         ) -> io::Result<()> {
++            // WASI has no permission bits: nothing to set.
++            if cfg!(target_os = "wasi") {
++                return Ok(());
++            }
+             Err(io::Error::new(io::ErrorKind::Other, "Not implemented"))
+         }
+ 

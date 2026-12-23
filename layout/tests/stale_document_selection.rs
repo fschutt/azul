@@ -126,7 +126,7 @@ fn text_of(lw: &LayoutWindow, n: usize) -> String {
 /// focus on the editing host.
 fn drag_selected_p1_to_p3(lw: &mut LayoutWindow) {
     lw.focus_manager.set_focused_node(Some(dnid(HOST)));
-    lw.start_editing_at(cursor(6), DomId::ROOT_ID, NodeId::new(P1), 0);
+    lw.start_editing_at(cursor(6), DomId::ROOT_ID, NodeId::new(P1));
     let (p1, p3) = (block_of(lw, P1), block_of(lw, P3));
     assert!(
         lw.set_cross_block_selection(p1, cursor(6), p3, cursor(6)),
@@ -298,7 +298,7 @@ fn delete_only_deletes_a_selection_inside_its_own_host() {
     let mut lw = two_editors();
     // The caret is in the second field...
     lw.focus_manager.set_focused_node(Some(dnid(OTHER_HOST)));
-    lw.start_editing_at(cursor(3), DomId::ROOT_ID, NodeId::new(OTHER_P), 0);
+    lw.start_editing_at(cursor(3), DomId::ROOT_ID, NodeId::new(OTHER_P));
     // ...and a document selection exists in the first one.
     let (p1, p3) = (block_of(&lw, P1), block_of(&lw, P3));
     assert!(lw.set_cross_block_selection(p1, cursor(6), p3, cursor(6)));

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 48/59] fchdir: through the runtime (engine-only)
+
+fd_chdir makes the folder behind a descriptor the current one; fchdir was
+ENOSYS. df, find, tar and rm go back to their first folder this way.
+---
+ .../headers/public/wasi/api_wasix.h            |  8 ++++++++
+ libc-bottom-half/sources/__wasixlibc_real.c    | 12 ++++++++++++
+ libc-bottom-half/sources/chdir.c               | 12 ++++++++++++
+ libc-bottom-half/sources/fchdir.c              | 18 ------------------
+ 4 files changed, 32 insertions(+), 18 deletions(-)
+ delete mode 100644 libc-bottom-half/sources/fchdir.c
+
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index ebe22da..e4b874b 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4313,6 +4313,14 @@ __wasi_errno_t __wasi_path_open2(
+     __wasi_fdflagsext_t fdflagsext,
+     __wasi_fd_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Makes the directory behind an open descriptor the current one (fchdir).
++ * NOTDIR for a descriptor that is no directory. Engine-only: not in stock
++ * Wasmer.
++ */
++__wasi_errno_t __wasi_fd_chdir(
++    __wasi_fd_t fd
++) __attribute__((__warn_unused_result__));
+ /**
+  * path_open2, plus the mode of a file this call creates. Without
+  * `oflags::creat`, or when the file exists, the mode is not used.
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 6caf610..969c023 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -462,6 +462,18 @@ __wasi_errno_t __wasi_path_open2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_fd_chdir(int32_t arg0) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("fd_chdir")
++));
++
++__wasi_errno_t __wasi_fd_chdir(
++    __wasi_fd_t fd
++){
++    int32_t ret = __imported_wasix_32v1_fd_chdir((int32_t) fd);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_path_open3(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int64_t arg5, int64_t arg6, int32_t arg7, int32_t arg8, int32_t arg9, int32_t arg10) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("path_open3")
+diff --git a/libc-bottom-half/sources/chdir.c b/libc-bottom-half/sources/chdir.c
+index 37a5416..f2d1974 100644
+--- a/libc-bottom-half/sources/chdir.c
++++ b/libc-bottom-half/sources/chdir.c
+@@ -215,3 +215,15 @@ int chdir(const char *path)
+     }
+     return 0;
+ }
++
++// The runtime knows the directory behind the descriptor (fd_chdir,
++// engine-only); its path becomes the current directory here as well.
++int fchdir(int fd)
++{
++    __wasi_errno_t error = __wasi_fd_chdir(fd);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    return sync_cwd();
++}
+diff --git a/libc-bottom-half/sources/fchdir.c b/libc-bottom-half/sources/fchdir.c
+deleted file mode 100644
+index c739691..0000000
+--- a/libc-bottom-half/sources/fchdir.c
++++ /dev/null
+@@ -1,18 +0,0 @@
+-// WASIX changes the working directory by path only, and a descriptor does
+-// not tell its path. fchdir checks the descriptor and then fails with
+-// ENOSYS until the runtime can change directory by descriptor.
+-#include <errno.h>
+-#include <sys/stat.h>
+-#include <unistd.h>
+-
+-int fchdir(int fd) {
+-    struct stat st;
+-    if (fstat(fd, &st) != 0)
+-        return -1;
+-    if (!S_ISDIR(st.st_mode)) {
+-        errno = ENOTDIR;
+-        return -1;
+-    }
+-    errno = ENOSYS;
+-    return -1;
+-}
+-- 
+2.39.5 (Apple Git-154)
+

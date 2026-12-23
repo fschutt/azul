@@ -1,0 +1,182 @@
+From baca6f32d053c53dfc6351eae7ca51801488c1e1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 07:05:25 +0100
+Subject: [PATCH 61/63] umask: it belongs to the process (engine-only)
+
+It was a variable of each program: after umask(077) in a shell, mkdir made a
+folder with 755. The runtime holds it now; a program asks for it once.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  1 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |  1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  1 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |  1 +
+ expected/wasm32-wasi/defined-symbols.txt      |  1 +
+ expected/wasm32-wasi/undefined-symbols.txt    |  1 +
+ .../headers/public/wasi/api_wasix.h           | 13 ++++++++++
+ libc-bottom-half/sources/__wasixlibc_real.c   | 13 ++++++++++
+ libc-bottom-half/sources/umask.c              | 26 +++++++++++++++----
+ 9 files changed, 53 insertions(+), 5 deletions(-)
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index f884043..971cef7 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -494,6 +494,7 @@ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
+ __wasi_proc_spawn4
++__wasi_proc_umask
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index bad2b2e..da9a6f7 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -135,6 +135,7 @@ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
+ __imported_wasix_32v1_proc_spawn4
++__imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index b5cba46..5726c86 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -497,6 +497,7 @@ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
+ __wasi_proc_spawn4
++__wasi_proc_umask
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 33c75f5..6bc8769 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -136,6 +136,7 @@ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
+ __imported_wasix_32v1_proc_spawn4
++__imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index b031d7f..b267f7c 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -495,6 +495,7 @@ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
+ __wasi_proc_spawn4
++__wasi_proc_umask
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index bad2b2e..da9a6f7 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -135,6 +135,7 @@ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
+ __imported_wasix_32v1_proc_spawn4
++__imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index e4b874b..668e0b0 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4519,6 +4519,19 @@ __wasi_errno_t __wasi_proc_sigaction(
+     __wasi_signal_t sig,
+     uint32_t flags
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Sets the file mode creation mask of the process and gives the one before;
++ * a mask above 0777 only asks. A fork copies it, and a program that is
++ * started keeps it. The runtime holds it for the libc, which takes it from
++ * the modes that it asks for. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_umask(
++    uint32_t mask,
++    /**
++     * The mask before.
++     */
++    uint32_t *old
++) __attribute__((__warn_unused_result__));
+ /**
+  * End the process as a signal does: the parent's waitpid sees WIFSIGNALED
+  * with `sig`. Does not return, except in a vfork child, where it ends the
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 969c023..8f45afa 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -627,6 +627,19 @@ __wasi_errno_t __wasi_proc_sigaction(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_proc_umask(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_umask")
++));
++
++__wasi_errno_t __wasi_proc_umask(
++    uint32_t mask,
++    uint32_t *old
++){
++    int32_t ret = __imported_wasix_32v1_proc_umask((int32_t) mask, (intptr_t) old);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_proc_exit_signal(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("proc_exit_signal")
+diff --git a/libc-bottom-half/sources/umask.c b/libc-bottom-half/sources/umask.c
+index 90258e7..3ed5b07 100644
+--- a/libc-bottom-half/sources/umask.c
++++ b/libc-bottom-half/sources/umask.c
+@@ -1,14 +1,30 @@
+ #include <common/create_mode.h>
+ #include <sys/stat.h>
++#include <wasi/api.h>
+ 
+-// The runtime takes the mode of a new file from the call that creates it;
+-// the umask is the process's own, as on Linux.
+-static mode_t mask = 022;
++// The runtime takes the mode of a new file from the call that creates it.
++// The umask belongs to the process, which the runtime holds: a program that
++// is started has the one of the program before. It is asked for once.
++#define UNKNOWN (~(mode_t)0)
++static mode_t mask = UNKNOWN;
+ 
+ mode_t umask(mode_t mode) {
+-  return __atomic_exchange_n(&mask, mode & 0777, __ATOMIC_RELAXED);
++  uint32_t old = 022;
++  if (__wasi_proc_umask(mode & 0777, &old) != __WASI_ERRNO_SUCCESS)
++    old = 022;
++  __atomic_store_n(&mask, mode & 0777, __ATOMIC_RELAXED);
++  return old;
+ }
+ 
+ mode_t __wasilibc_create_mode(mode_t mode) {
+-  return mode & 07777 & ~__atomic_load_n(&mask, __ATOMIC_RELAXED);
++  mode_t now = __atomic_load_n(&mask, __ATOMIC_RELAXED);
++  if (now == UNKNOWN) {
++    uint32_t old = 022;
++    // a number above 0777 only asks
++    if (__wasi_proc_umask(UNKNOWN, &old) != __WASI_ERRNO_SUCCESS)
++      old = 022;
++    now = old;
++    __atomic_store_n(&mask, now, __ATOMIC_RELAXED);
++  }
++  return mode & 07777 & ~now;
+ }
+-- 
+2.39.5 (Apple Git-154)
+

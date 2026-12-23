@@ -1,5 +1,5 @@
 id = "tool-unzip"
-title = "the smoke test of tools.json for unzip 6.0.0 still gives what it expects"
+title = "the smoke test of tools.json for unzip 6.0 still gives what it expects"
 guards = ["unzip"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["unzip"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_UNZIP\" --entrypoint unzip -- -v"

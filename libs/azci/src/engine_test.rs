@@ -37,8 +37,27 @@ fn a_feature_is_in_the_help_of_the_engine() {
     let plain = fake("no-napi", r#"case "$1" in run) echo '  --cranelift';; esac"#);
     let without = WasmerChild::new(plain.to_path_buf());
     assert_eq!(without.has("napi"), Ok(false));
+    // mounts that the guest only reads: a flag of our patches
+    assert_eq!(with.has("volume-ro"), Ok(false));
+    let ours = fake("volume-ro", r#"case "$1" in run) echo '      --volume-ro <[HOST_DIR:]GUEST_DIR_RO>';; esac"#);
+    assert_eq!(WasmerChild::new(ours.to_path_buf()).has("volume-ro"), Ok(true));
     assert!(without.has("quantum").unwrap_err().contains("unknown engine feature"));
     assert!(WasmerChild::new("/there/is/no/wasmer").has("napi").is_err());
+}
+
+#[test]
+fn a_job_with_node_gets_the_engine_of_the_store_unless_somebody_chose() {
+    let tools = |names: &[&str]| -> Vec<Used> { names.iter().map(|name| Used { name: name.to_string(), digest: String::new(), package: true }).collect() };
+    let (node, none) = (tools(&["git", "node", "node-tools"]), tools(&["git", "node-quickjs"]));
+    for nobody in [None, Some(""), Some(" ")] {
+        assert_eq!(choice_for(nobody, Choice::Embedded, &node), Ok(Choice::Binary));
+        assert_eq!(choice_for(nobody, Choice::Embedded, &none), Ok(Choice::Embedded));
+        assert_eq!(choice_for(nobody, Choice::Binary, &none), Ok(Choice::Binary));
+    }
+    // who names one gets it, and the job says why node does not run on it
+    assert_eq!(choice_for(Some("embedded"), Choice::Embedded, &node), Ok(Choice::Embedded));
+    assert_eq!(choice_for(Some("binary"), Choice::Embedded, &none), Ok(Choice::Binary));
+    assert!(choice_for(Some("other"), Choice::Embedded, &node).is_err());
 }
 
 #[test]

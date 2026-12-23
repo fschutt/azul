@@ -1,0 +1,48 @@
+fix(wasix): a SIGKILL queued after the entry check never reaches the guest callback
+
+process_signals_and_exit checks for SIGKILL first, but a SIGKILL that lands
+between that check and pop_signals went to process_signals_internal, which
+called the libc's signal callback with it. The v2026-05-12.1 libc traps there,
+and the runtime error ended the child with exit code 27 (EINTR) instead of
+signaled(9): kill-exit-signal's spinning child, seen once in ITIMER3.
+process_signals_internal now ends the process by SIGKILL when the popped
+signals hold it, and a callback that fails while a SIGKILL is queued ends it
+the same way.
+
+Fork branch ci-wip/azci-engine-19 at f89d4b7ea5a9.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after setjmp-live-frames.patch.
+
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 195ed0d..3c851ad 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -866,6 +866,12 @@ impl WasiEnv {
+         mut signals: Vec<Signal>,
+     ) -> Result<HandlerRun, WasiError> {
+         let env = ctx.data();
++        // SIGKILL never reaches the guest callback, also when it was queued after the
++        // check at the entry of process_signals_and_exit: the process ends by the signal.
++        if signals.contains(&Signal::Sigkill) {
++            let exit_code = env.thread.set_or_get_exit_code_for_signal(Signal::Sigkill);
++            return Err(WasiError::Exit(exit_code));
++        }
+         let env_inner = env
+             .try_inner()
+             .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
+@@ -938,6 +944,16 @@ impl WasiEnv {
+                                 return Err(wasi_err);
+                             }
+                             Err(runtime_err) => {
++                                // A SIGKILL that came while the callback ran (its memory
++                                // has atomics disabled, so the guest can trap): the
++                                // process ends by the signal, not with EINTR.
++                                if ctx.data().thread.has_signal(&[Signal::Sigkill]) {
++                                    let exit_code = ctx
++                                        .data()
++                                        .thread
++                                        .set_or_get_exit_code_for_signal(Signal::Sigkill);
++                                    return Err(WasiError::Exit(exit_code));
++                                }
+                                 // anything other than a kill command should report
+                                 // the error, killed things may not gracefully close properly
+                                 if signal != Signal::Sigkill {

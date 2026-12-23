@@ -1,0 +1,48 @@
+feat(wasix): the extended stat of a pipe names it as a pipe
+
+WASI has no file type for a pipe, so its mode carries S_IFIFO.
+
+Fork branch ci-wip/azci-engine-19 at 4a47f8492f99.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after open-file-size.patch.
+
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index c005b40..0144fde 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -690,6 +690,7 @@ unsafe impl ValueType for Fsstat {
+ #[repr(C)]
+ pub struct Filestat2Ext {
+     /// Permission bits, `st_mode & 0o7777`. With [`Filestat2Ext::MODE`] set, 0 is a real 0o000.
++    /// A pipe has its type here as well (`S_IFIFO`): WASI's file types have none for it.
+     pub mode: u32,
+     /// The owner's user id as the guest sees it.
+     pub uid: u32,
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index f7c7361..1452392 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -73,6 +73,8 @@ use crate::{
+ // `RLIMIT_NOFILE` on Linux). Other OSes commonly override the default, so
+ // use a Linux-like 64k ceiling until WASIX models per-process fd limits.
+ pub(crate) const MAX_FD: WasiFd = (64 * 1024) - 1;
++/// The file type of a pipe in a Linux `st_mode`.
++const S_IFIFO: u32 = 0o010000;
+ /// Where a program starts to look for its folders (WASI preview1).
+ const FIRST_FOLDER_FD: WasiFd = 3;
+ 
+@@ -3362,7 +3364,14 @@ impl WasiFs {
+             valid: Filestat2Ext::UID | Filestat2Ext::GID,
+             ..Filestat2Ext::default()
+         };
+-        if let Some(mode) = md.and_then(|md| md.mode) {
++        let mode = match kind {
++            // WASI has no file type for a pipe, so its mode carries the type as well
++            Kind::PipeRx { .. } | Kind::PipeTx { .. } | Kind::DuplexPipe { .. } => {
++                Some(S_IFIFO | 0o600)
++            }
++            _ => md.and_then(|md| md.mode),
++        };
++        if let Some(mode) = mode {
+             ext.mode = mode;
+             ext.valid |= Filestat2Ext::MODE;
+         }

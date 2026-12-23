@@ -42,9 +42,11 @@ pub(crate) const HOME_TAB: usize = 1;
 /// The place of the last tab (View).
 const LAST_TAB: usize = 3;
 
-/// The tools of a page's text: Markdown keeps every one of them, and no alignment, sizes or colours. No Paste: pressed from the search bar, it
-/// would put the clipboard at the end of the page, until the editor tells such a press apart (chain EDIT).
-static TEXT_TOOLS: [Quick; 16] = [
+/// The tools of a page's text: Markdown keeps every one of them, and no alignment, sizes or colours.
+static TEXT_TOOLS: [Quick; 19] = [
+    Quick::Paste,
+    Quick::Cut,
+    Quick::Copy,
     Quick::Bold,
     Quick::Italic,
     Quick::Underline,
@@ -116,7 +118,14 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     if !strip.phone {
         home = with_groups(
             home,
-            vec![Some(page_group), tools.font(Vec::new(), Vec::new()), tools.paragraph(Vec::new()), tools.styles(), tools.undo(Vec::new())],
+            vec![
+                Some(page_group),
+                tools.clipboard(Vec::new()),
+                tools.font(Vec::new(), Vec::new()),
+                tools.paragraph(Vec::new()),
+                tools.styles(),
+                tools.undo(Vec::new()),
+            ],
         );
     }
 

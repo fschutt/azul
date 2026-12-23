@@ -346,6 +346,18 @@ r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_outp
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
 
+# 7a. an engine for another platform: the suite ran on it, or its pin says why nobody could
+arm = {**row, "target": "aarch64-unknown-linux-gnu", "sha256": hashlib.sha256(engine).hexdigest()}
+(eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
+(eng / "ingest.json").write_text(json.dumps({"tools": [arm]}))
+arm_pin = WORK / "tools-pin-arm.json"
+for untried, stops in ((None, True), ("there is no machine with this processor", False)):
+    entry = {**ENGINE_PIN, "patch_set": PATCH_SET, **({"untried": untried} if untried else {})}
+    arm_pin.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": PATCHES, "engines": {"aarch64-unknown-linux-gnu": entry}}]}))
+    code, said = result("--dry-run", str(eng), env={"AZCI_TOOLS_JSON": str(arm_pin), "AZCI_POLICY": str(identity)})
+    check((code != 0) == stops and ("does not say why" if stops else "NOT TRIED: wasmer") in said,
+          f"an engine for ARM that the suite did not run on is {'refused' if stops else 'listed with the reason of its pin'}")
+
 # 7b. a pin of another patch set (a patch file was added after the engine was built) stops the upload of bytes that match its sha384
 (eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
 (eng / "ingest.json").write_text(json.dumps({"tools": [row]}))
@@ -432,9 +444,9 @@ check(code != 0 and "an overlay the same three" in said, "an overlay without ref
 code, said = base_run({"repo": "x", "ref": "y", "commit": None, "mirror": "z"})
 check(code != 0 and "needs repo, ref and commit" in said, "another key in the base is still refused")
 
-# added: files of this repository that ingest.sh put into a package (ruby)
-own = "libs/azci-tools/ruby/azci-cwd.rb"
-good_added = {"file": own, "sha384": hashlib.sha384((HERE.parent.parent / own).read_bytes()).hexdigest(), "to": "usr/local/lib/azci-cwd.rb", "why": "one line"}
+# added: files of this repository that ingest.sh put into a package (go)
+own = "libs/azci-tools/go-wasip1/go.env"
+good_added = {"file": own, "sha384": hashlib.sha384((HERE.parent.parent / own).read_bytes()).hexdigest(), "to": "go.env", "why": "one line"}
 def added_run(entries):
     t = {**tool, "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": [], "added": entries}}
     (pub_dir / "ingest.json").write_text(json.dumps({"tools": [t]}))
@@ -447,6 +459,23 @@ code, said = added_run([{**good_added, "file": "/etc/hosts", "sha384": hashlib.s
 check(code != 0 and "is not in this repository" in said, "an added file outside the repository is refused")
 code, said = added_run([])
 check(code != 0 and "non-empty list" in said, "an empty list of added files is refused")
+
+# a tool that is built again from the same source has a revision in its version
+(WORK / "tools-revision.json").write_text(json.dumps({"tools": [{"name": "make", "version": tool["version"], "get": "build", "revision": 3}]}))
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+check(f"make {tool['version']}-r3" in run("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity), "AZCI_TOOLS_JSON": str(WORK / "tools-revision.json")}), "a second build of a version is stored as a revision")
+
+# a tool that needs an engine: its target says so, and it is proven with the pinned one
+def with_engine(pin):
+    (WORK / "tools-engine.json").write_text(json.dumps({"tools": [
+        {"name": "make", "version": tool["version"], "get": "build", "revision": 2, "needs_engine": "7.6.0-p64"},
+        {"name": "wasmer", "version": "7.6.0", "patches": [], "engines": {"x86_64-unknown-linux-gnu": {"sha384": pin}}}]}))
+    (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+    return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity), "AZCI_TOOLS_JSON": str(WORK / "tools-engine.json")})
+code, said = with_engine("aa")
+check(code == 0 and "4.4.2-r2" in said and "wasm32-wasix-e64" in said, "a tool that needs an engine is stored for that engine")
+code, said = with_engine("bb")
+check(code != 0 and "another engine than the pinned one" in said, "a tool that was proven with another engine is refused")
 
 # the conformance record: without it, for other bytes, for a tool without a case and after a false pass nothing is listed or sent
 (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))

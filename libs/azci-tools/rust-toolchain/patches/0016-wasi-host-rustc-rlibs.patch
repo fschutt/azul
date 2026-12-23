@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-host-rustc-rlibs: the crates of the compiler stay for
+ clippy and rustfmt
+
+---
+ src/bootstrap/src/core/build_steps/compile.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/bootstrap/src/core/build_steps/compile.rs b/src/bootstrap/src/core/build_steps/compile.rs
+index 28a50c24..9b40b483 100644
+--- a/src/bootstrap/src/core/build_steps/compile.rs
++++ b/src/bootstrap/src/core/build_steps/compile.rs
+@@ -1157,7 +1157,14 @@ impl CommandLineStep for Rustc {
+             vec![],
+             &stamp,
+             vec![],
+-            ArtifactKeepMode::Custom(Box::new(|filename| {
++            ArtifactKeepMode::Custom(Box::new(move |filename| {
++                // A WASI host has no dylibs: there is no librustc_driver.so
++                // for a tool (Miri) to link against, so it links against the
++                // crates themselves, which must be in the sysroot whole.
++                if target.contains("wasi") {
++                    return filename.ends_with(".rlib") || filename.ends_with(".rmeta");
++                }
++
+                 if filename.contains("jemalloc_sys")
+                     || filename.contains("rustc_public_bridge")
+                     || filename.contains("rustc_public")

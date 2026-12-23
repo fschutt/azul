@@ -1,0 +1,37 @@
+fix(wasix): a trap in the default action ends by the signal, old libcs too
+
+
+
+Fork branch ci-wip/azci-engine-19 at 8c06e075be1d.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after program-starts-itself.patch.
+
+diff --git a/lib/wasix/src/os/task/signal.rs b/lib/wasix/src/os/task/signal.rs
+index 949ad92..fef84f4 100644
+--- a/lib/wasix/src/os/task/signal.rs
++++ b/lib/wasix/src/os/task/signal.rs
+@@ -55,6 +55,12 @@ impl SigactionTable {
+         !self.reported || self.handler & Self::bit(sig) != 0
+     }
+ 
++    /// Whether the libc said that a function handles `sig`. One that says nothing
++    /// may take the default action itself.
++    pub fn is_known_to_handle(&self, sig: Signal) -> bool {
++        self.reported && self.has_handler(sig)
++    }
++
+     /// Whether the handler of `sig` has SA_RESTART.
+     pub fn restarts(&self, sig: Signal) -> bool {
+         !self.reported || self.restart & Self::bit(sig) != 0
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 9b32459..5d9ac46 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -966,7 +966,7 @@ impl WasiEnv {
+                                 }
+                                 // The libcs up to v2026-10-02.1 trap in the default action
+                                 // of a signal that ends the process: it ended by the signal.
+-                                if !action.has_handler(signal)
++                                if !action.is_known_to_handle(signal)
+                                     && crate::os::task::signal::default_action_terminates(signal)
+                                 {
+                                     let exit_code = ctx

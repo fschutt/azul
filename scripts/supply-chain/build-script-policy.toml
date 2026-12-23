@@ -3203,28 +3203,28 @@ reviewed = ["0.2.130:6ad7e16e46cbb21c4a509582da0c3870fd8704b07a17a5c309561a82c15
 allow = true
 risk = "high"
 review = "audited"
-reason = "fork fschutt/wasmer, commit 2d3763aa956d, build.rs identical to the published 7.6.0: main() is empty unless the feature v8 is on; with v8 it downloads a prebuilt V8 archive from github.com/wasmerio/wee8-custom-builds (release 11.9.7) with ureq and checks no checksum or signature, keeps it in wee8-artifacts in the target folder, unpacks it, runs bindgen and objcopy on it and links it; none of our workspaces turns v8 on (resolved with all our features), so in our build it fetches and runs nothing; read in full"
+reason = "fork fschutt/wasmer, commits 2d3763aa956d and ae60cd11f1b6, build.rs identical to the published 7.6.0: main() is empty unless the feature v8 is on; with v8 it downloads a prebuilt V8 archive from github.com/wasmerio/wee8-custom-builds (release 11.9.7) with ureq and checks no checksum or signature, keeps it in wee8-artifacts in the target folder, unpacks it, runs bindgen and objcopy on it and links it; none of our workspaces turns v8 on (resolved with all our features), so in our build it fetches and runs nothing; read in full"
 reviewed = ["7.6.0:e452de6aea7894c214ae1470819bd01ae92c385ff150fe1221b58bbcaba1fe88"]
 
 [crate."wasmer-cli"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "fork fschutt/wasmer, commit 2d3763aa956d: build.rs puts the current date into WASMER_BUILD_DATE, or UNKNOWN when WASMER_REPRODUCIBLE_BUILD is 1 or true; it reads nothing else and runs nothing"
+reason = "fork fschutt/wasmer, commits 2d3763aa956d and ae60cd11f1b6: build.rs puts the current date into WASMER_BUILD_DATE, or UNKNOWN when WASMER_REPRODUCIBLE_BUILD is 1 or true; it reads nothing else and runs nothing"
 reviewed = ["7.6.0:c68f368a8080871055601eb168a918f37990426f4d1acd16d9183d7a36c4920e"]
 
 [crate."wasmer-compiler"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "fork fschutt/wasmer, commit 2d3763aa956d: build.rs compiles one ten-line C file of its own (libunwind.c, which tests for a weak symbol) with cc on unix targets; nothing else"
+reason = "fork fschutt/wasmer, commits 2d3763aa956d and ae60cd11f1b6: build.rs compiles one ten-line C file of its own (libunwind.c, which tests for a weak symbol) with cc on unix targets; nothing else"
 reviewed = ["7.6.0:66c173fd11eb9d83ada8456dbe1505e531c4a289d1c908b693cbfe80b7b8d765"]
 
 [crate."wasmer-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "fork fschutt/wasmer, commit 2d3763aa956d, sources identical to the published 7.6.0: derives ValueType with syn and quote; read in full: no file, process, network or environment access"
+reason = "fork fschutt/wasmer, commits 2d3763aa956d and ae60cd11f1b6, sources identical to the published 7.6.0: derives ValueType with syn and quote; read in full: no file, process, network or environment access"
 reviewed = ["7.6.0:8d98ca288af38a9144e81ecd180b4f31ff13f80df642230dceaa9bb0515cc39f"]
 
 [crate."wasmtime-internal-core"]  # build-script

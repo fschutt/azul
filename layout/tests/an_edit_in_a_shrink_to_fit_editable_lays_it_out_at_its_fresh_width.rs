@@ -83,7 +83,7 @@ fn type_in_front(lw: &mut LayoutWindow, text: &str) {
         },
         affinity: CursorAffinity::Leading,
     };
-    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(EDITABLE), 0);
+    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(EDITABLE));
     let _ = lw.record_text_input(text);
     let _ = lw.apply_text_changeset();
 }

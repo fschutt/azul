@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 36/59] getgroups: declared and built, no supplementary groups
+
+https://github.com/fschutt/wasix-libc/pull/33. The runtime keeps no
+supplementary groups, so the answer is 0 and a negative count is EINVAL.
+---
+ Makefile                                      |  1 +
+ Makefile-eh                                   |  1 +
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  1 +
+ expected/wasm32-wasi/defined-symbols.txt      |  1 +
+ libc-top-half/musl/include/unistd.h           |  2 --
+ libc-top-half/musl/src/unistd/getgroups.c     | 13 ++++++++++++
+ test/wasix/c_getgroups/CMakeLists.txt         |  4 ++++
+ test/wasix/c_getgroups/main.c                 | 21 +++++++++++++++++++
+ test/wasix/c_getgroups/test.sh                | 10 +++++++++
+ 10 files changed, 53 insertions(+), 2 deletions(-)
+ create mode 100644 test/wasix/c_getgroups/CMakeLists.txt
+ create mode 100644 test/wasix/c_getgroups/main.c
+ create mode 100755 test/wasix/c_getgroups/test.sh
+
+diff --git a/Makefile b/Makefile
+index 94afd6a..b4b5038 100644
+--- a/Makefile
++++ b/Makefile
+@@ -218,6 +218,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         linux/epoll.c \
+         linux/eventfd.c \
+         linux/setgroups.c \
++        unistd/getgroups.c \
+         ldso/dlclose.c \
+         ldso/dlerror.c \
+         ldso/dlinfo.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index a3049e5..11fd118 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -226,6 +226,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         linux/epoll.c \
+         linux/eventfd.c \
+         linux/setgroups.c \
++        unistd/getgroups.c \
+         stat/futimesat.c \
+         legacy/getpagesize.c \
+         legacy/getloadavg.c \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index ecff36c..c773a27 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -1009,6 +1009,7 @@ getgrgid_r
+ getgrnam
+ getgrnam_r
+ getgrouplist
++getgroups
+ gethostbyaddr
+ gethostbyaddr_r
+ gethostbyname
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index cb96479..8ca3005 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -1017,6 +1017,7 @@ getgrgid_r
+ getgrnam
+ getgrnam_r
+ getgrouplist
++getgroups
+ gethostbyaddr
+ gethostbyaddr_r
+ gethostbyname
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index bbf570a..1414074 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -1014,6 +1014,7 @@ getgrgid_r
+ getgrnam
+ getgrnam_r
+ getgrouplist
++getgroups
+ gethostbyaddr
+ gethostbyaddr_r
+ gethostbyname
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 66fa4a5..24cd4c3 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -161,9 +161,7 @@ int isatty(int);
+ pid_t tcgetpgrp(int);
+ int tcsetpgrp(int, pid_t);
+ 
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no getuid etc. */
+ int getgroups(int, gid_t []);
+-#endif
+ 
+ uid_t getuid(void);
+ uid_t geteuid(void);
+diff --git a/libc-top-half/musl/src/unistd/getgroups.c b/libc-top-half/musl/src/unistd/getgroups.c
+index 0e6e63a..77f4111 100644
+--- a/libc-top-half/musl/src/unistd/getgroups.c
++++ b/libc-top-half/musl/src/unistd/getgroups.c
+@@ -1,7 +1,20 @@
+ #include <unistd.h>
++#ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
++#else
++#include <errno.h>
++#endif
+ 
+ int getgroups(int count, gid_t list[])
+ {
++#ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_getgroups, count, list);
++#else
++	// WASIX has no supplementary groups.
++	if (count < 0) {
++		errno = EINVAL;
++		return -1;
++	}
++	return 0;
++#endif
+ }
+diff --git a/test/wasix/c_getgroups/CMakeLists.txt b/test/wasix/c_getgroups/CMakeLists.txt
+new file mode 100644
+index 0000000..a3f7988
+--- /dev/null
++++ b/test/wasix/c_getgroups/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_getgroups)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_getgroups/main.c b/test/wasix/c_getgroups/main.c
+new file mode 100644
+index 0000000..a7c90a1
+--- /dev/null
++++ b/test/wasix/c_getgroups/main.c
+@@ -0,0 +1,21 @@
++// getgroups links and reports no supplementary groups; a negative count
++// is EINVAL.
++#include <errno.h>
++#include <stdio.h>
++#include <unistd.h>
++
++int main(void)
++{
++    gid_t g[4];
++    if (getgroups(0, NULL) != 0 || getgroups(4, g) != 0) {
++        printf("getgroups: errno %d\n", errno);
++        return 1;
++    }
++    errno = 0;
++    if (getgroups(-1, g) != -1 || errno != EINVAL) {
++        printf("getgroups(-1): errno %d\n", errno);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_getgroups/test.sh b/test/wasix/c_getgroups/test.sh
+new file mode 100755
+index 0000000..e9bd2e4
+--- /dev/null
++++ b/test/wasix/c_getgroups/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_getgroups test passed"
+-- 
+2.39.5 (Apple Git-154)
+

@@ -72,7 +72,7 @@ fn build(animations: SystemAnimations) -> LayoutWindow {
     let mut dbg = Some(Vec::new());
     lw.layout_and_generate_display_list(styled_dom, &ws, &rr, &sc, &mut dbg)
         .unwrap();
-    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(TEXT_NODE), 0);
+    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(TEXT_NODE));
     lw.text_edit_manager.blink.set_visibility(true);
     lw.focus_manager.set_focused_node(Some(text_dom_node_id()));
     lw

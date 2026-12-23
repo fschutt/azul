@@ -155,14 +155,14 @@ mac install --ssh --json 2>&1 | jchk "install without target" 'd["ok"] is False'
 mac install --ssh nobody@127.0.0.1 --key "$SM/no-such-key" --json 2>/dev/null | jchk "install without key" 'd["ok"] is False and "key" in d["error"]'
 mac install --json 2>&1 | head -1 | sed 's/^/MESHPROOF install without --ssh (the old install): /' | cut -c1-160
 mac run --server vm -- true 2>&1 | head -1 | sed 's/^/MESHPROOF --server is read as --node: /' | cut -c1-160
-# a signed release: the founder signs the real file as 0.1.1 (it says 0.1.0 itself); a member sees that it is behind, takes the file
+# a signed release: the founder signs the real file as 0.2.1 (it says 0.2.0 itself); a member sees that it is behind, takes the file
 # over the mesh, and the check after the transfer (the file must say the version of the record) refuses the swap. The swap that
 # succeeds is proven by the unit tests with scripts that say the right version.
 note "smoke: --version says: $("$W/azci" --version 2>&1)"
-box update --publish "$W/azci" --version 0.1.1 --json 2>&1 | jchk "update publish" 'd["v"]==1 and d["ok"] is True and d["published"]["version"]=="0.1.1" and d["published"]["size"]>1000000'
+box update --publish "$W/azci" --version 0.2.1 --json 2>&1 | jchk "update publish" 'd["v"]==1 and d["ok"] is True and d["published"]["version"]=="0.2.1" and d["published"]["size"]>1000000'
 box update --publish "$W/azci" --version 0.0.9 --json 2>&1 | jchk "update publish older" 'd["ok"] is False and "older" in d["error"]'
 mac update --publish "$W/azci" --version 0.1.2 --json 2>&1 | jchk "update publish by a member" 'd["ok"] is False and "founder" in d["error"]'
-mac update --json 2>&1 | jchk "update state" 'd["v"]==1 and [m for m in d["machines"] if m["name"]=="mac"][0]["state"]=="behind" and [m for m in d["machines"] if m["name"]=="mac"][0]["latest"]=="0.1.1"'
+mac update --json 2>&1 | jchk "update state" 'd["v"]==1 and [m for m in d["machines"] if m["name"]=="mac"][0]["state"]=="behind" and [m for m in d["machines"] if m["name"]=="mac"][0]["latest"]=="0.2.1"'
 note "smoke: update says: $(mac update 2>&1 | cut -c1-110 | tr '\n' '|')"
 mac update --apply --json 2>&1 | jchk "update apply refused after the transfer" 'd["ok"] is False and "nothing was changed" in d["error"]'
 note "smoke: after the refused update: $("$W/azci" --version 2>&1); files beside it: $(ls "$W" | grep -c -e 'azci.new' -e 'azci.prev')"

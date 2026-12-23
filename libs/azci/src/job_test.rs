@@ -37,10 +37,24 @@ fn spec_keeps_a_command_of_several_lines() {
             package: true,
         }],
         seed: None,
+        shared: None,
+        trust: None,
     };
     assert_eq!(Spec::parse(&spec.to_text()), spec);
     let plain = Spec { command: "use=x".to_string(), ..Spec::default() };
     assert_eq!(Spec::parse(&plain.to_text()), plain);
+}
+
+#[test]
+fn the_folders_of_this_node_reach_the_supervisor_and_no_other_node() {
+    let store = store("places");
+    let job = store.create(&Spec::default()).unwrap();
+    let shared = job.make_shared().unwrap();
+    assert!(shared.join("tmp").is_dir() && shared.join("home").is_dir());
+    let spec = Spec { command: "true".to_string(), seed: Some(PathBuf::from("/store/seed=1")), shared: Some(shared), ..Spec::default() };
+    // the supervisor is another process: it reads the spec of the job from its folder
+    assert_eq!(store.create(&spec).unwrap().spec(), spec);
+    assert_eq!(Spec::parse(&spec.to_text()), Spec { command: "true".to_string(), ..Spec::default() });
 }
 
 #[test]

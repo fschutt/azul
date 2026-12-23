@@ -279,7 +279,6 @@ fn the_ime_caret_rect_is_corrected_by_the_nested_doms_own_scroll() {
         },
         nested,
         NodeId::new(NESTED_TEXT),
-        0,
     );
 
     let absolute = lw
@@ -315,7 +314,6 @@ fn a_caret_reveal_inside_a_virtual_view_moves_the_nested_container() {
         last_cluster_cursor_in(&lw, nested, NESTED_EDITOR),
         nested,
         NodeId::new(NESTED_TEXT),
-        0,
     );
 
     let caret = lw
@@ -519,7 +517,7 @@ fn an_assistive_technology_focus_reveals_a_bottom_clipped_caret() {
 
     // Where the a11y Focus action will put the caret: the end of the text.
     let at_end = last_cluster_cursor(&lw, EDITOR);
-    lw.start_editing_at(at_end, DomId::ROOT_ID, NodeId::new(EDITOR), 0);
+    lw.start_editing_at(at_end, DomId::ROOT_ID, NodeId::new(EDITOR));
     let caret = lw
         .get_focused_cursor_rect()
         .expect("the caret resolves before the reveal");
@@ -582,7 +580,7 @@ fn a_small_caret_reveal_follows_immediately_instead_of_gliding() {
 
     let mut lw = clipped_editor();
     let at_end = last_cluster_cursor(&lw, EDITOR);
-    lw.start_editing_at(at_end, DomId::ROOT_ID, NodeId::new(EDITOR), 0);
+    lw.start_editing_at(at_end, DomId::ROOT_ID, NodeId::new(EDITOR));
     let caret = lw
         .get_focused_cursor_rect()
         .expect("the caret resolves before the reveal");

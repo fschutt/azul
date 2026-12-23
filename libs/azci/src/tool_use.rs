@@ -15,6 +15,7 @@ use crate::{
     bundled::Bundled,
     catalogue::Catalogue,
     engine::Runtime,
+    guest_ca,
     job::Store,
     mesh::settings,
     node::Node,
@@ -70,7 +71,7 @@ impl Used {
     }
 }
 
-fn folder(store: &Store) -> PathBuf {
+pub(crate) fn folder(store: &Store) -> PathBuf {
     store.root.join("tools")
 }
 
@@ -84,27 +85,49 @@ pub struct BasePackage {
     /// The name of the tool in the store.
     pub tool: &'static str,
     /// The name Wasmer asks for it by, and its version: where the file stands in the folder that is given to Wasmer. The
-    /// published file does not carry them.
-    pub package: &'static str,
+    /// published file does not carry them. `None`: nothing asks for it, and Wasmer gets the file with `--use`, whose programs stand in
+    /// front of those of the shell.
+    pub package: Option<&'static str>,
     pub version: &'static str,
+    /// The target of its row in the store, with the engine that it needs.
+    pub target: &'static str,
     /// `sha384:<hex>` of the file that `tools.json` pins by its SHA-256.
     pub digest: &'static str,
 }
 
-/// Wasmer's bash, and the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`).
-pub static BASE: [BasePackage; 2] = [
+/// What every runner of GitHub has: bash, the coreutils that its package depends on (`use: wasmer/coreutils@^1.0.19`), in front of them the GNU
+/// coreutils (the first ones are uutils with an old libc: no chmod, a file they copy loses its mode, and `nice` always ends with 0), and dash as
+/// `sh`. With them come the time zones and /etc/passwd.
+pub static BASE: [BasePackage; 4] = [
     BasePackage {
         // its own name in the store: an azci from before takes the highest version of `bash` and refuses one that is not its pin
         tool: "azci-bash",
-        package: "wasmer/bash",
+        package: Some("wasmer/bash"),
         version: "1.0.26",
-        digest: "sha384:1737e12ab4c1b7b9fa070b61528337cb2ac9b9d18e4c95c467bb03455ff400c7516e991c9ad1ddf45ea53f746cd39bb5",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:fc098b6168c99a7ace2b93089f4db195ac746faa6a9f09dd3aeabac62d82f95923b8795af75ae3dcc900f4a723bdad10",
     },
     BasePackage {
         tool: "coreutils",
-        package: "wasmer/coreutils",
+        package: Some("wasmer/coreutils"),
         version: "1.0.27",
+        target: "wasm32-wasix",
         digest: "sha384:3a0eec50c20787e33d0c0da964c11302eab54a4904222f4b422647efe858805d97739e350efb6b9546d9cd15a620c622",
+    },
+    BasePackage {
+        tool: "wasix-coreutils",
+        package: None,
+        version: "9.12-r3",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:fb81bf266e87a121312f7034770dcb4682f52e31babf514de67c9972433071eaba4aeb509f99c2cc8a729cac1c3dcf91",
+    },
+    BasePackage {
+        // sh is dash, as on a runner of GitHub; it stands in front of the sh of bash
+        tool: "wasix-dash",
+        package: None,
+        version: "0.5.13.6-r3",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:ba635390eea512444a082ddd4ff32304fedd87c536276830fb4ccb49c2ba957a9e07ef94b6d2a230973743e48209ae9a",
     },
 ];
 
@@ -115,6 +138,11 @@ pub fn base_of(used: &Used) -> Option<&'static BasePackage> {
 
 pub fn is_base(used: &Used) -> bool {
     base_of(used).is_some()
+}
+
+/// Whether Wasmer finds the package in the folder of the base, and is not given it with `--use`.
+pub fn in_registry(used: &Used) -> bool {
+    base_of(used).is_some_and(|base| base.package.is_some())
 }
 
 /// The base that the names do not have.
@@ -128,14 +156,19 @@ pub const BASE_REGISTRY: &str = "AZCI_BASE_REGISTRY";
 /// [`fetch`] for the tools a job names, and after them the base the job runs from (what the job names of it is not
 /// fetched twice). A base that the store lacks, or that differs from the pinned file, ends the job with a named blocker,
 /// whether the store is the user's own or the master. `AZCI_BASE_REGISTRY=1` is the one way on: Wasmer asks its registry.
-/// The base is fetched by its exact version: a newer build in the store is for a newer azci.
+/// The base is fetched by its exact version: a newer build in the store is for a newer azci. The certificate authorities come last: the
+/// newest list there is ([`guest_ca::bring`]).
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
     // the shell of a job is the one of the base: `--tool bash` names what is there
-    let names: Vec<String> = names.iter().filter(|name| *name != "bash").cloned().collect();
+    let names: Vec<String> = names.iter().filter(|name| *name != "bash" && *name != guest_ca::NAME).cloned().collect();
     let mut tools = fetch(store, &names, wanted)?;
     let setup = Setup::from_env()?;
     let brought = base_besides(&names).into_iter().map(|base| bring_base(store, &setup, base)).collect::<Result<Vec<Used>, String>>();
     settle_base(brought, setup.own.is_some(), registry_allowed(), &mut tools)?;
+    let say = &mut |line: String| eprintln!("tools: {line}");
+    replicate::refresh_list(&setup, say);
+    let guard = replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)));
+    tools.push(guest_ca::bring(store, &setup, &Bundled, &guard, say)?);
     Ok(tools)
 }
 
@@ -152,7 +185,7 @@ pub fn received_command(command: &str) -> String {
 
 /// One package of the base from the store: the build that the pin names, with the digest that the pin names.
 fn bring_base(store: &Store, setup: &Setup, base: &BasePackage) -> Result<Used, String> {
-    let build = (base.tool, base.version, "wasm32-wasix");
+    let build = (base.tool, base.version, base.target);
     let found = replicate::bring_build(setup, &Bundled, build, &folder(store), &mut |line| eprintln!("tools: {line}"))?
         .ok_or_else(|| format!("the tool store has no {} {}", base.tool, base.version))?;
     let used = Used { package: found.file.ends_with(".webc"), name: found.tool.name, digest: found.digest };
@@ -203,7 +236,8 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
     let key: Vec<String> = files.iter().map(|(_, used)| used.digest.trim_start_matches("sha384:").chars().take(16).collect()).collect();
     let root = folder(store).join("registry").join(key.join("-"));
     for (base, used) in files {
-        let file = root.join(base.package).join(format!("{}.webc", base.version));
+        let Some(package) = base.package else { continue };
+        let file = root.join(package).join(format!("{}.webc", base.version));
         if file.is_file() {
             continue;
         }
@@ -363,9 +397,14 @@ fn say_old_list(setup: &Setup) {
 }
 
 /// The tools of a job that another machine sends, judged by the signed list of this machine before the job starts: the pinned base stands
-/// on its pins, every other file has to be on the list.
+/// on its pins, and so does the list of authorities that this azci carries, unless the signed list has withdrawn it; every other file has
+/// to be on the list.
 pub fn judge_handed(store: &Store, tools: &[Used]) -> Result<(), String> {
-    let handed: Vec<&Used> = tools.iter().filter(|used| !is_base(used)).collect();
+    if tools.iter().any(guest_ca::is_own) {
+        // the kept list answers, no network is asked
+        guest_ca::still_good(&replicate::guard_by(&Setup::from_env()?, tools_list::Rules::of(&settings::load(store))))?;
+    }
+    let handed: Vec<&Used> = tools.iter().filter(|used| !is_base(used) && !guest_ca::is_own(used)).collect();
     if handed.is_empty() {
         return Ok(());
     }

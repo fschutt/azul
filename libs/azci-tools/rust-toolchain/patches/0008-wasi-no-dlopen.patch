@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-no-dlopen: no dynamic libraries on a WASI host
+
+---
+ .../rustc_codegen_llvm/src/llvm/enzyme_ffi.rs | 16 ++++++++++++++++
+ .../src/llvm/offload_ffi.rs                   | 13 +++++++++++++
+ compiler/rustc_metadata/src/host_dylib.rs     | 19 +++++++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/compiler/rustc_codegen_llvm/src/llvm/enzyme_ffi.rs b/compiler/rustc_codegen_llvm/src/llvm/enzyme_ffi.rs
+index c5741f54..12138b75 100644
+--- a/compiler/rustc_codegen_llvm/src/llvm/enzyme_ffi.rs
++++ b/compiler/rustc_codegen_llvm/src/llvm/enzyme_ffi.rs
+@@ -144,12 +144,14 @@ pub(crate) mod Enzyme_AD {
+         EnzymeSetCLBool: EnzymeSetCLBoolFn,
+         EnzymeSetCLString: EnzymeSetCLStringFn,
+         pub registerEnzymeAndPassPipeline: *const c_void,
++        #[cfg(not(target_os = "wasi"))]
+         lib: libloading::Library,
+     }
+ 
+     unsafe impl Sync for EnzymeWrapper {}
+     unsafe impl Send for EnzymeWrapper {}
+ 
++    #[cfg(not(target_os = "wasi"))]
+     fn load_ptr_by_symbol_mut_void(
+         lib: &libloading::Library,
+         bytes: &[u8],
+@@ -167,6 +169,7 @@ pub(crate) mod Enzyme_AD {
+     // =>
+     // let ABC = load_ptr_mut_void(&lib, b"ABC")?;
+     // let XYZ = load_ptr_mut_void(&lib, b"XYZ")?;
++    #[cfg(not(target_os = "wasi"))]
+     macro_rules! load_ptrs_by_symbols_mut_void {
+         ($lib:expr, $($name:ident),* $(,)?) => {
+             $(
+@@ -181,6 +184,7 @@ pub(crate) mod Enzyme_AD {
+     // =>
+     // let ABC: libloading::Symbol<'_, ABCFn> = unsafe { lib.get(b"ABC")? };
+     // let XYZ: libloading::Symbol<'_, XYZFn> = unsafe { lib.get(b"XYZ")? };
++    #[cfg(not(target_os = "wasi"))]
+     macro_rules! load_ptrs_by_symbols_fn {
+         ($lib:expr, $($name:ident : $ty:ty),* $(,)?) => {
+             $(
+@@ -198,6 +202,7 @@ pub(crate) mod Enzyme_AD {
+         LoadFailed { err: String },
+     }
+ 
++    #[cfg(not(target_os = "wasi"))]
+     impl From<libloading::Error> for EnzymeLibraryError {
+         fn from(err: libloading::Error) -> Self {
+             Self::LoadFailed { err: format!("{err:?}") }
+@@ -365,6 +370,17 @@ pub(crate) mod Enzyme_AD {
+             }
+         }
+ 
++        // WASI has no dlopen, so libEnzyme cannot be loaded.
++        #[cfg(target_os = "wasi")]
++        fn call_dynamic(
++            _sysroot: &rustc_session::config::Sysroot,
++        ) -> Result<Self, EnzymeLibraryError> {
++            Err(EnzymeLibraryError::LoadFailed {
++                err: "dynamic libraries are not supported on WASI".to_string(),
++            })
++        }
++
++        #[cfg(not(target_os = "wasi"))]
+         #[allow(non_snake_case)]
+         fn call_dynamic(
+             sysroot: &rustc_session::config::Sysroot,
+diff --git a/compiler/rustc_codegen_llvm/src/llvm/offload_ffi.rs b/compiler/rustc_codegen_llvm/src/llvm/offload_ffi.rs
+index da3da6bd..79aad294 100644
+--- a/compiler/rustc_codegen_llvm/src/llvm/offload_ffi.rs
++++ b/compiler/rustc_codegen_llvm/src/llvm/offload_ffi.rs
+@@ -21,6 +21,7 @@ pub(crate) struct RustOffloadWrapper {
+     LLVMRustOffloadWrapImages: LLVMRustOffloadWrapImagesFn,
+     lld_path: Option<PathBuf>,
+     // Keep the dynamic library loaded while the function pointers are used.
++    #[cfg(not(target_os = "wasi"))]
+     _lib: libloading::Library,
+ }
+ 
+@@ -30,6 +31,7 @@ pub(crate) enum RustOffloadLibraryError {
+     LoadFailed { err: String },
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ impl From<libloading::Error> for RustOffloadLibraryError {
+     fn from(err: libloading::Error) -> Self {
+         Self::LoadFailed { err: format!("{err:?}") }
+@@ -78,6 +80,17 @@ impl RustOffloadWrapper {
+         }
+     }
+ 
++    // WASI has no dlopen, so libRustOffload cannot be loaded.
++    #[cfg(target_os = "wasi")]
++    fn call_dynamic(
++        _sysroot: &rustc_session::config::Sysroot,
++    ) -> Result<Self, RustOffloadLibraryError> {
++        Err(RustOffloadLibraryError::LoadFailed {
++            err: "dynamic libraries are not supported on WASI".to_string(),
++        })
++    }
++
++    #[cfg(not(target_os = "wasi"))]
+     fn call_dynamic(
+         sysroot: &rustc_session::config::Sysroot,
+     ) -> Result<Self, RustOffloadLibraryError> {
+diff --git a/compiler/rustc_metadata/src/host_dylib.rs b/compiler/rustc_metadata/src/host_dylib.rs
+index 8f446d26..3280ffd0 100644
+--- a/compiler/rustc_metadata/src/host_dylib.rs
++++ b/compiler/rustc_metadata/src/host_dylib.rs
+@@ -1,7 +1,10 @@
++#[cfg(not(target_os = "wasi"))]
+ use std::error::Error;
+ use std::path::Path;
++#[cfg(not(target_os = "wasi"))]
+ use std::time::Duration;
+ 
++#[cfg(not(target_os = "wasi"))]
+ use rustc_fs_util::try_canonicalize;
+ use rustc_proc_macro::bridge::client::Client as ProcMacroClient;
+ use rustc_session::StableCrateId;
+@@ -9,10 +12,12 @@ use tracing::debug;
+ 
+ use crate::locator::CrateError;
+ 
++#[cfg(not(target_os = "wasi"))]
+ fn format_dlopen_err(e: &(dyn std::error::Error + 'static)) -> String {
+     e.sources().map(|e| format!(": {e}")).collect()
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Error> {
+     #[cfg(target_os = "aix")]
+     if let Some(ext) = path.extension()
+@@ -40,6 +45,7 @@ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Er
+ // proc-macro DLL with `Error::LoadLibraryExW`. It is suspected that something in the
+ // system still holds a lock on the file, so we retry a few times before calling it
+ // an error.
++#[cfg(not(target_os = "wasi"))]
+ fn load_dylib(path: &Path, max_attempts: usize) -> Result<libloading::Library, String> {
+     assert!(max_attempts > 0);
+ 
+@@ -103,6 +109,19 @@ impl From<DylibError> for CrateError {
+     }
+ }
+ 
++// WASI has no dlopen, so proc-macro and codegen-backend dylibs cannot load.
++#[cfg(target_os = "wasi")]
++pub unsafe fn load_symbol_from_dylib<T: Copy>(
++    path: &Path,
++    _sym_name: &str,
++) -> Result<T, DylibError> {
++    Err(DylibError::DlOpen(
++        path.display().to_string(),
++        ": dynamic libraries are not supported on WASI".to_string(),
++    ))
++}
++
++#[cfg(not(target_os = "wasi"))]
+ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     path: &Path,
+     sym_name: &str,

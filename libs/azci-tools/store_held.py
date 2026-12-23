@@ -40,14 +40,18 @@ def add(held, listed, ingest_bytes, job, host, commit):
         raise ValueError("a job and a host are letters, digits, - and _")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"{commit!r} is not a commit of 40 hex digits")
-    built = {(t["name"], t["version"]): t for t in json.loads(ingest_bytes)["tools"] if t["ok"]}
+    built = [t for t in json.loads(ingest_bytes)["tools"] if t["ok"]]
     ingest = hashlib.sha256(ingest_bytes).hexdigest()
     new = []
     for o in listed["objects"]:
         if o["key"][0] == "tools":
-            name, version = o["key"][1:3]
-            # the engine says 7.6.0 of itself and has a version for its patches in the store (7.6.0-p23)
-            tool = built.get((name, version)) or (built.get((name, version.split("-p")[0])) if name == "wasmer" else None)
+            name, version, target = o["key"][1:4]
+            # the engine says 7.6.0 of itself and has a version for its patches in the store (7.6.0-p23); a tool that is built again from the same
+            # source has its revision there (9.12-r3)
+            own = {version, re.sub(r"-p[0-9]+$" if name == "wasmer" else r"-r[0-9]+$", "", version)}
+            named = [t for t in built if t["name"] == name and t["version"] in own]
+            # one ingest.json can have the engine for several kinds of machine
+            tool = next((t for t in named if t.get("target") == target), None) or (named[0] if len(named) == 1 else None)
             if tool is None:
                 raise ValueError(f"{o['key'][1]} {o['key'][2]}: ingest.json does not say that it was built and passed its smoke test")
             if tool["size"] != o["size"]:

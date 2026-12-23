@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 57/59] expected: the symbols and macros of the engine line
+
+What the patches since 0045 add; the diff of the imports is the list of
+calls that only our engine has.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt      | 11 ++++++++++-
+ expected/wasm32-wasi-eh/predefined-macros.txt    |  9 ++++++---
+ expected/wasm32-wasi-eh/undefined-symbols.txt    |  3 ++-
+ expected/wasm32-wasi-ehpic/defined-symbols.txt   | 11 ++++++++++-
+ expected/wasm32-wasi-ehpic/predefined-macros.txt |  9 ++++++---
+ expected/wasm32-wasi-ehpic/undefined-symbols.txt |  3 ++-
+ expected/wasm32-wasi/defined-symbols.txt         | 11 ++++++++++-
+ expected/wasm32-wasi/predefined-macros.txt       |  9 ++++++---
+ expected/wasm32-wasi/undefined-symbols.txt       |  3 ++-
+ 9 files changed, 54 insertions(+), 15 deletions(-)
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index aeb8d2f..f884043 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -26,6 +26,7 @@ __c_dot_utf8_locale
+ __c_locale
+ __c_longjmp
+ __cancel
++__chown_check
+ __clock
+ __clock_gettime
+ __clock_nanosleep
+@@ -279,7 +280,11 @@ __shgetc
+ __shlim
+ __shm_mapname
+ __sig_deliver_pending
++__sig_mask_enter
++__sig_mask_leave
++__sig_mask_ran
+ __sig_register_callback
++__sig_sleep_slice
+ __sigaction
+ __sigaction_external_default
+ __signgam
+@@ -393,6 +398,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chdir
+ __wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+@@ -477,9 +483,9 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+-__wasi_proc_sigaction
+ __wasi_proc_setpgid
+ __wasi_proc_setsid
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -584,6 +590,7 @@ __wasilibc_nocwd_symlinkat
+ __wasilibc_nocwd_utimensat
+ __wasilibc_open_nomode
+ __wasilibc_pgrp
++__wasilibc_poll_wait
+ __wasilibc_populate_preopens_init
+ __wasilibc_pthread_self
+ __wasilibc_register_preopened_fd
+@@ -1338,6 +1345,7 @@ optind
+ optopt
+ optreset
+ pathconf
++pause
+ pclose
+ perror
+ pipe
+@@ -1378,6 +1386,7 @@ pow10f
+ pow10l
+ powf
+ powl
++ppoll
+ pread
+ preadv
+ printf
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 2a34a26..8bb122b 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -57,7 +57,7 @@
+ #define AT_BASE_PLATFORM 24
+ #define AT_CLKTCK 17
+ #define AT_DCACHEBSIZE 19
+-#define AT_EACCESS (0x0)
++#define AT_EACCESS (0x8)
+ #define AT_EGID 14
+ #define AT_ENTRY 9
+ #define AT_EUID 12
+@@ -2087,7 +2087,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
+-#define MOUNTED "/etc/mtab"
++#define MOUNTED "/proc/self/mounts"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2492,7 +2492,7 @@
+ #define POLLIN POLLRDNORM
+ #define POLLNVAL 0x4000
+ #define POLLOUT POLLWRNORM
+-#define POLLPRI POLLIN
++#define POLLPRI 0x4
+ #define POLLRDNORM 0x1
+ #define POLLWRNORM 0x2
+ #define POSIX_CLOSE_RESTART 0
+@@ -6154,6 +6154,9 @@
+ #define __WASI_JOIN_STATUS_TYPE_EXIT_SIGNAL (UINT8_C(2))
+ #define __WASI_JOIN_STATUS_TYPE_NOTHING (UINT8_C(0))
+ #define __WASI_JOIN_STATUS_TYPE_STOPPED (UINT8_C(3))
++#define __WASI_LOCK_RANGE_GETLK (UINT32_C(0))
++#define __WASI_LOCK_RANGE_SETLK (UINT32_C(1))
++#define __WASI_LOCK_RANGE_SETLKW (UINT32_C(2))
+ #define __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW ((__wasi_lookupflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_CREAT ((__wasi_oflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_DIRECTORY ((__wasi_oflags_t)+(1 << 1))
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index 76bfdbb..bad2b2e 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -73,6 +73,7 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chdir
+ __imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+@@ -123,9 +124,9 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+-__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_setpgid
+ __imported_wasix_32v1_proc_setsid
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 2c06636..b5cba46 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -25,6 +25,7 @@ __c_dot_utf8
+ __c_dot_utf8_locale
+ __c_locale
+ __cancel
++__chown_check
+ __clock
+ __clock_gettime
+ __clock_nanosleep
+@@ -282,7 +283,11 @@ __shgetc
+ __shlim
+ __shm_mapname
+ __sig_deliver_pending
++__sig_mask_enter
++__sig_mask_leave
++__sig_mask_ran
+ __sig_register_callback
++__sig_sleep_slice
+ __sigaction
+ __sigaction_external_default
+ __signgam
+@@ -396,6 +401,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chdir
+ __wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+@@ -480,9 +486,9 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+-__wasi_proc_sigaction
+ __wasi_proc_setpgid
+ __wasi_proc_setsid
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -587,6 +593,7 @@ __wasilibc_nocwd_symlinkat
+ __wasilibc_nocwd_utimensat
+ __wasilibc_open_nomode
+ __wasilibc_pgrp
++__wasilibc_poll_wait
+ __wasilibc_populate_preopens_init
+ __wasilibc_pthread_self
+ __wasilibc_register_preopened_fd
+@@ -1346,6 +1353,7 @@ optind
+ optopt
+ optreset
+ pathconf
++pause
+ pclose
+ perror
+ pipe
+@@ -1386,6 +1394,7 @@ pow10f
+ pow10l
+ powf
+ powl
++ppoll
+ pread
+ preadv
+ printf
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 5289dab..59c4098 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -57,7 +57,7 @@
+ #define AT_BASE_PLATFORM 24
+ #define AT_CLKTCK 17
+ #define AT_DCACHEBSIZE 19
+-#define AT_EACCESS (0x0)
++#define AT_EACCESS (0x8)
+ #define AT_EGID 14
+ #define AT_ENTRY 9
+ #define AT_EUID 12
+@@ -2087,7 +2087,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
+-#define MOUNTED "/etc/mtab"
++#define MOUNTED "/proc/self/mounts"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2492,7 +2492,7 @@
+ #define POLLIN POLLRDNORM
+ #define POLLNVAL 0x4000
+ #define POLLOUT POLLWRNORM
+-#define POLLPRI POLLIN
++#define POLLPRI 0x4
+ #define POLLRDNORM 0x1
+ #define POLLWRNORM 0x2
+ #define POSIX_CLOSE_RESTART 0
+@@ -6163,6 +6163,9 @@
+ #define __WASI_JOIN_STATUS_TYPE_EXIT_SIGNAL (UINT8_C(2))
+ #define __WASI_JOIN_STATUS_TYPE_NOTHING (UINT8_C(0))
+ #define __WASI_JOIN_STATUS_TYPE_STOPPED (UINT8_C(3))
++#define __WASI_LOCK_RANGE_GETLK (UINT32_C(0))
++#define __WASI_LOCK_RANGE_SETLK (UINT32_C(1))
++#define __WASI_LOCK_RANGE_SETLKW (UINT32_C(2))
+ #define __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW ((__wasi_lookupflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_CREAT ((__wasi_oflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_DIRECTORY ((__wasi_oflags_t)+(1 << 1))
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 59211e8..33c75f5 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -74,6 +74,7 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chdir
+ __imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+@@ -124,9 +125,9 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+-__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_setpgid
+ __imported_wasix_32v1_proc_setsid
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 30ff1de..b031d7f 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -27,6 +27,7 @@ __c_dot_utf8
+ __c_dot_utf8_locale
+ __c_locale
+ __cancel
++__chown_check
+ __clock
+ __clock_gettime
+ __clock_nanosleep
+@@ -284,7 +285,11 @@ __shgetc
+ __shlim
+ __shm_mapname
+ __sig_deliver_pending
++__sig_mask_enter
++__sig_mask_leave
++__sig_mask_ran
+ __sig_register_callback
++__sig_sleep_slice
+ __sigaction
+ __sigaction_external_default
+ __signgam
+@@ -394,6 +399,7 @@ __wasi_epoll_ctl
+ __wasi_epoll_wait
+ __wasi_fd_advise
+ __wasi_fd_allocate
++__wasi_fd_chdir
+ __wasi_fd_chmod
+ __wasi_fd_close
+ __wasi_fd_datasync
+@@ -478,9 +484,9 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+-__wasi_proc_sigaction
+ __wasi_proc_setpgid
+ __wasi_proc_setsid
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -585,6 +591,7 @@ __wasilibc_nocwd_symlinkat
+ __wasilibc_nocwd_utimensat
+ __wasilibc_open_nomode
+ __wasilibc_pgrp
++__wasilibc_poll_wait
+ __wasilibc_populate_preopens_init
+ __wasilibc_pthread_self
+ __wasilibc_register_preopened_fd
+@@ -1344,6 +1351,7 @@ optind
+ optopt
+ optreset
+ pathconf
++pause
+ pclose
+ perror
+ pipe
+@@ -1384,6 +1392,7 @@ pow10f
+ pow10l
+ powf
+ powl
++ppoll
+ pread
+ preadv
+ printf
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 68ad026..6c1c3ab 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -57,7 +57,7 @@
+ #define AT_BASE_PLATFORM 24
+ #define AT_CLKTCK 17
+ #define AT_DCACHEBSIZE 19
+-#define AT_EACCESS (0x0)
++#define AT_EACCESS (0x8)
+ #define AT_EGID 14
+ #define AT_ENTRY 9
+ #define AT_EUID 12
+@@ -2087,7 +2087,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
+-#define MOUNTED "/etc/mtab"
++#define MOUNTED "/proc/self/mounts"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2492,7 +2492,7 @@
+ #define POLLIN POLLRDNORM
+ #define POLLNVAL 0x4000
+ #define POLLOUT POLLWRNORM
+-#define POLLPRI POLLIN
++#define POLLPRI 0x4
+ #define POLLRDNORM 0x1
+ #define POLLWRNORM 0x2
+ #define POSIX_CLOSE_RESTART 0
+@@ -6162,6 +6162,9 @@
+ #define __WASI_JOIN_STATUS_TYPE_EXIT_SIGNAL (UINT8_C(2))
+ #define __WASI_JOIN_STATUS_TYPE_NOTHING (UINT8_C(0))
+ #define __WASI_JOIN_STATUS_TYPE_STOPPED (UINT8_C(3))
++#define __WASI_LOCK_RANGE_GETLK (UINT32_C(0))
++#define __WASI_LOCK_RANGE_SETLK (UINT32_C(1))
++#define __WASI_LOCK_RANGE_SETLKW (UINT32_C(2))
+ #define __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW ((__wasi_lookupflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_CREAT ((__wasi_oflags_t)+(1 << 0))
+ #define __WASI_OFLAGS_DIRECTORY ((__wasi_oflags_t)+(1 << 1))
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index 76bfdbb..bad2b2e 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -73,6 +73,7 @@ __imported_wasix_32v1_dlsym
+ __imported_wasix_32v1_epoll_create
+ __imported_wasix_32v1_epoll_ctl
+ __imported_wasix_32v1_epoll_wait
++__imported_wasix_32v1_fd_chdir
+ __imported_wasix_32v1_fd_chmod
+ __imported_wasix_32v1_fd_dup
+ __imported_wasix_32v1_fd_dup2
+@@ -123,9 +124,9 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+-__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_setpgid
+ __imported_wasix_32v1_proc_setsid
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+-- 
+2.39.5 (Apple Git-154)
+

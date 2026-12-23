@@ -1,0 +1,3526 @@
+feat(wasix): advisory file locks (flock, fcntl ranges)
+
+* feat(virtual-fs): FileKey, the identity of a file for advisory locks
+
+VirtualFile::lock_key (default None) gives the key of an open file:
+(st_dev, st_ino) by fstat of the open host fd, or (filesystem
+instance, inode) for mem_fs and tmp_fs. FileSystem::lock_key_at gives
+the key of a path, for directories. Wrappers (arc, overlay, mount,
+passthru, trace, dual-write) delegate. The key is the one the planned
+inode registry for shared mappings uses.
+
+* feat(wasix): advisory file locks (flock, fcntl ranges) per instance
+
+fd_flock and fd_lock_range in wasix_32v1 and wasix_64v1. A lock
+table in the WasiControlPlane holds flock locks (owner: the open file
+description, a token that dup, dup2, F_DUPFD and fork share) and fcntl
+record locks (owner: the pid, merged and split per POSIX). Closing any
+fd of a file releases the process's record locks on it; the last close
+of a description releases its flock lock; process termination releases
+all record locks. Waits sleep until a lock on the file changes, end
+with EINTR on a signal, and SETLKW detects wait-for cycles (EDEADLK).
+Caps: 65536 records per instance, 4096 fcntl records per process.
+
+* feat(virtual-fs): lock keys for read-only volume files
+
+Files of a webc volume had no FileKey, so flock and fcntl locks on
+package files (perl's flock on its own binary, flock(DATA)) gave
+EINVAL. FileKey::Volume names such a file by the identity of its
+WebcVolumeFileSystem and the resolved, normalized path in the volume.
+Clones of the filesystem share the identity. lock_key_at gives
+directories and files of the volume the same key as an open handle.
+
+Both copy-on-write wrappers keep the lower file's key until the copy
+is done. The cow_file buffer has no key, so it keeps the lower key
+after copy-up; the overlay copy uses its own key when it has one.
+
+Fork branch ci-wip/azci-engine-19 at f4265442197d.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after process-groups.patch.
+
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index 9344a53..3de338c 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -123,6 +123,10 @@ impl VirtualFile for ArcBoxFile {
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+     }
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
++        inner.lock_key()
++    }
+     fn is_open(&self) -> bool {
+         let inner = self.inner.lock().unwrap();
+         inner.is_open()
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index f204d06..fa05b62 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -139,6 +139,10 @@ where
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+     }
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
++        inner.lock_key()
++    }
+     fn is_open(&self) -> bool {
+         let inner = self.inner.lock().unwrap();
+         inner.is_open()
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index 626c0f9..a2056f9 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -85,4 +85,8 @@ impl FileSystem for ArcFileSystem {
+     fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
+         self.fs.statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        self.fs.lock_key_at(path)
++    }
+ }
+diff --git a/lib/virtual-fs/src/cow_file.rs b/lib/virtual-fs/src/cow_file.rs
+index b3f31b8..f252fea 100644
+--- a/lib/virtual-fs/src/cow_file.rs
++++ b/lib/virtual-fs/src/cow_file.rs
+@@ -12,7 +12,7 @@ use std::{
+ 
+ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite};
+ 
+-use crate::{BufferFile, VirtualFile};
++use crate::{BufferFile, FileKey, VirtualFile};
+ 
+ #[derive(Debug)]
+ enum CowState {
+@@ -42,6 +42,9 @@ pub struct CopyOnWriteFile {
+     last_accessed: u64,
+     last_modified: u64,
+     created_time: u64,
++    /// Lock key of the file this copy was made from. The private copy
++    /// (a BufferFile) has no identity of its own, so the key stays.
++    lower_key: Option<FileKey>,
+     state: CowState,
+ }
+ 
+@@ -51,6 +54,7 @@ impl CopyOnWriteFile {
+             last_accessed: inner.last_accessed(),
+             last_modified: inner.last_modified(),
+             created_time: inner.created_time(),
++            lower_key: inner.lock_key(),
+             state: CowState::ReadOnly(inner),
+         }
+     }
+@@ -266,6 +270,12 @@ impl VirtualFile for CopyOnWriteFile {
+         Ok(())
+     }
+ 
++    fn lock_key(&self) -> Option<FileKey> {
++        // Before copy-up this is the lower file's key. After copy-up the
++        // buffer has no key, so locks keep using the lower file's key.
++        self.lower_key.clone()
++    }
++
+     fn unlink(&mut self) -> crate::Result<()> {
+         // TODO: one can imagine interrupting an in-progress copy here
+         self.set_len(0)
+@@ -343,3 +353,7 @@ mod tests {
+         assert!(matches!(file.state, CowState::Copied { .. }));
+     }
+ }
++
++#[cfg(test)]
++#[path = "cow_file_test.rs"]
++mod key_tests;
+diff --git a/lib/virtual-fs/src/cow_file_test.rs b/lib/virtual-fs/src/cow_file_test.rs
+new file mode 100644
+index 0000000..fb7f76c
+--- /dev/null
++++ b/lib/virtual-fs/src/cow_file_test.rs
+@@ -0,0 +1,41 @@
++use std::path::Path;
++
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++use super::{CopyOnWriteFile, CowState};
++use crate::{BufferFile, FileSystem, VirtualFile, mem_fs};
++
++#[tokio::test]
++async fn a_copy_on_write_file_keeps_the_lower_key_after_the_copy() {
++    let fs = mem_fs::FileSystem::default();
++    let path = Path::new("/lower.txt");
++    let mut lower = fs
++        .new_open_options()
++        .create(true)
++        .write(true)
++        .read(true)
++        .open(path)
++        .unwrap();
++    lower.write_all(b"lower data").await.unwrap();
++    let lower_key = lower.lock_key();
++    assert!(lower_key.is_some());
++
++    let lower = fs.new_open_options().read(true).open(path).unwrap();
++    let mut file = CopyOnWriteFile::new(lower);
++    assert_eq!(file.lock_key(), lower_key);
++
++    file.start_copy();
++    let mut buf = [0u8; 5];
++    file.read_exact(&mut buf).await.unwrap();
++    assert_eq!(&buf, b"lower");
++    assert!(matches!(file.state, CowState::Copied(_)));
++
++    assert_eq!(file.lock_key(), lower_key);
++}
++
++#[test]
++fn a_copy_on_write_file_over_a_keyless_file_has_no_key() {
++    let file = CopyOnWriteFile::new(Box::new(BufferFile::default()));
++
++    assert_eq!(file.lock_key(), None);
++}
+diff --git a/lib/virtual-fs/src/dual_write_file.rs b/lib/virtual-fs/src/dual_write_file.rs
+index b6f590a..ac1a617 100644
+--- a/lib/virtual-fs/src/dual_write_file.rs
++++ b/lib/virtual-fs/src/dual_write_file.rs
+@@ -54,6 +54,10 @@ impl VirtualFile for DualWriteFile {
+         self.inner.unlink()
+     }
+ 
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        self.inner.lock_key()
++    }
++
+     fn poll_read_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+         Pin::new(self.inner.as_mut()).poll_read_ready(cx)
+     }
+diff --git a/lib/virtual-fs/src/file_key.rs b/lib/virtual-fs/src/file_key.rs
+new file mode 100644
+index 0000000..e58bacf
+--- /dev/null
++++ b/lib/virtual-fs/src/file_key.rs
+@@ -0,0 +1,58 @@
++//! The identity of a file, the same for every open of it.
++
++use std::sync::Arc;
++
++/// The identity of one file: every open of the file, in any process of one
++/// runtime instance, gives the same key.
++///
++/// WASIX keys its advisory lock table (flock and fcntl record locks) on it.
++/// It is also the key of the planned inode registry for shared file
++/// mappings, so the registry can take over these keys when it lands.
++///
++/// - Host files give [`FileKey::Host`]: `st_dev` and `st_ino` of the open
++///   host file. A renamed or unlinked file that is still open keeps its key.
++/// - Files of an in-process filesystem (mem_fs, tmp_fs, ...) give
++///   [`FileKey::Virtual`]: the address of the filesystem instance and the
++///   inode number inside that filesystem. An open file keeps its filesystem
++///   alive, so the address is not reused while a lock on the file exists.
++/// - Files of a read-only volume (a webc package) give [`FileKey::Volume`]:
++///   the identity of the volume and the normalized path inside it. Such a
++///   volume has no renames and no hard links, so the path names one file.
++///
++/// Files without a stable identity (pipes, sockets, stdio) give no key.
++#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub enum FileKey {
++    /// A host file: `(st_dev, st_ino)`.
++    Host { dev: u64, ino: u64 },
++    /// A file of an in-process filesystem: (address of the filesystem
++    /// instance, inode number in that filesystem).
++    Virtual { fs: usize, ino: u64 },
++    /// A file of a read-only volume: (address of the volume's identity,
++    /// the exact normalized path in the volume).
++    Volume { fs: usize, path: Arc<str> },
++}
++
++impl FileKey {
++    /// The key of a host file from its device and inode numbers.
++    pub fn host(dev: u64, ino: u64) -> Self {
++        Self::Host { dev, ino }
++    }
++
++    /// The key of inode `ino` of the filesystem instance behind `fs`.
++    pub fn virtual_file<T: ?Sized>(fs: &Arc<T>, ino: u64) -> Self {
++        Self::Virtual {
++            fs: Arc::as_ptr(fs) as *const () as usize,
++            ino,
++        }
++    }
++
++    /// The key of the entry at the normalized `path` of the read-only
++    /// volume whose identity is `volume`. Whoever holds the key's file open
++    /// keeps `volume` alive, so its address is not reused meanwhile.
++    pub fn volume_file<T: ?Sized>(volume: &Arc<T>, path: impl Into<Arc<str>>) -> Self {
++        Self::Volume {
++            fs: Arc::as_ptr(volume) as *const () as usize,
++            path: path.into(),
++        }
++    }
++}
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 0aab71b..45b7ec7 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1,6 +1,6 @@
+ use crate::{
+-    DirEntry, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig, Owner,
+-    ReadDir, Result, VirtualFile,
++    DirEntry, FileKey, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig,
++    Owner, ReadDir, Result, VirtualFile,
+ };
+ use bytes::{Buf, Bytes};
+ use futures::future::BoxFuture;
+@@ -180,6 +180,19 @@ fn link_count(_meta: &fs::Metadata) -> u64 {
+     1
+ }
+ 
++/// `(st_dev, st_ino)` of a host file. Other hosts have no stable pair in
++/// the standard library, so their files give no key.
++#[cfg(unix)]
++fn host_lock_key(metadata: &fs::Metadata) -> Option<FileKey> {
++    use std::os::unix::fs::MetadataExt;
++    Some(FileKey::host(metadata.dev(), metadata.ino()))
++}
++
++#[cfg(not(unix))]
++fn host_lock_key(_metadata: &fs::Metadata) -> Option<FileKey> {
++    None
++}
++
+ impl crate::FileSystem for FileSystem {
+     fn readlink(&self, path: &Path) -> Result<PathBuf> {
+         let path = self.prepare_path(path)?;
+@@ -359,6 +372,11 @@ impl crate::FileSystem for FileSystem {
+         OpenOptions::new(self)
+     }
+ 
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        let path = self.prepare_path(path).ok()?;
++        host_lock_key(&fs::metadata(path).ok()?)
++    }
++
+     fn metadata(&self, path: &Path) -> Result<Metadata> {
+         let path = self.prepare_path(path)?;
+ 
+@@ -690,6 +708,12 @@ impl VirtualFile for File {
+         None
+     }
+ 
++    /// fstat of the open file, never of the path: a renamed or unlinked
++    /// file that is still open keeps its key.
++    fn lock_key(&self) -> Option<FileKey> {
++        host_lock_key(&self.inner_std.metadata().ok()?)
++    }
++
+     fn poll_read_ready(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+         let cursor = match self.inner_std.stream_position() {
+             Ok(a) => a,
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 2d7a4ce..bb544fe 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -36,6 +36,7 @@ pub mod cow_file;
+ pub mod dual_write_file;
+ pub mod empty_fs;
+ pub mod fs_stats;
++mod file_key;
+ #[cfg(feature = "host-fs")]
+ pub mod host_fs;
+ #[cfg(feature = "host-fs")]
+@@ -71,6 +72,7 @@ pub use combine_file::*;
+ pub use cow_file::*;
+ pub use dual_write_file::*;
+ pub use empty_fs::*;
++pub use file_key::FileKey;
+ pub use filesystems::FileSystems;
+ pub use fs_stats::FsStats;
+ pub use mount_fs::*;
+@@ -164,6 +166,17 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+         let _ = path;
+         Err(FsError::Unsupported)
+     }
++
++    /// The [`FileKey`] of the file or directory at `path`, if this
++    /// filesystem gives its entries a stable identity.
++    ///
++    /// WASIX uses it for directories, which have no open [`VirtualFile`].
++    /// Files use [`VirtualFile::lock_key`], which follows the open file
++    /// rather than the path.
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        let _ = path;
++        None
++    }
+ }
+ 
+ impl dyn FileSystem + 'static {
+@@ -246,6 +259,10 @@ where
+     fn statfs(&self, path: &Path) -> Result<FsStats> {
+         (**self).statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        (**self).lock_key_at(path)
++    }
+ }
+ 
+ pub trait FileOpener {
+@@ -524,6 +541,13 @@ pub trait VirtualFile:
+         None
+     }
+ 
++    /// The identity of the file behind this handle, the same for every open
++    /// of the file. Advisory locks are keyed on it. `None` (the default)
++    /// means the file has no stable identity, and WASIX refuses to lock it.
++    fn lock_key(&self) -> Option<FileKey> {
++        None
++    }
++
+     /// Writes to this file using an mmap offset and reference
+     /// (this method only works for mmap optimized file systems)
+     fn write_from_mmap(&mut self, _offset: u64, _len: u64) -> std::io::Result<()> {
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index 850fa93..e4ca74e 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -304,6 +304,15 @@ impl VirtualFile for FileHandle {
+         Ok(())
+     }
+ 
++    /// The filesystem instance and this file's slot in it. The slot stays
++    /// taken while the file is open, also after an unlink.
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        Some(crate::FileKey::virtual_file(
++            &self.filesystem.inner,
++            self.inode as u64,
++        ))
++    }
++
+     fn get_special_fd(&self) -> Option<u32> {
+         let fs = match self.filesystem.inner.read() {
+             Ok(a) => a,
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index 0655e00..7ea5584 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -724,6 +724,19 @@ impl crate::FileSystem for FileSystem {
+     fn new_open_options(&self) -> OpenOptions<'_> {
+         OpenOptions::new(self)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<crate::FileKey> {
++        let guard = self.inner.read().ok()?;
++        match guard.inode_of(path).ok()? {
++            InodeResolution::Found(inode) => {
++                Some(crate::FileKey::virtual_file(&self.inner, inode as u64))
++            }
++            InodeResolution::Redirect(fs, path) => {
++                drop(guard);
++                fs.lock_key_at(path.as_path())
++            }
++        }
++    }
+ }
+ 
+ impl fmt::Debug for FileSystem {
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index ee1aefe..b201563 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -890,6 +890,17 @@ impl FileSystem for MountFileSystem {
+             None => Err(FsError::EntryNotFound),
+         }
+     }
++
++    /// The key from the mounted filesystem that `metadata` asks. Synthetic
++    /// directories (a mount point's parents) have no key.
++    fn lock_key_at(&self, path: &Path) -> Option<crate::FileKey> {
++        let path = self.prepare_path(path).ok()?;
++        if let Some(node) = self.exact_node(&path) {
++            return node.fs.and_then(|fs| fs.lock_key_at(&node.source_path));
++        }
++        let resolved = self.resolve_mount(path)?;
++        resolved.fs.lock_key_at(&resolved.delegated_path)
++    }
+ }
+ 
+ #[derive(Debug)]
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index d599202..6e28234 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -77,6 +77,10 @@ where
+         self.inner.size()
+     }
+ 
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        self.inner.lock_key()
++    }
++
+     fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
+         self.inner.set_len(new_size)
+     }
+@@ -681,6 +685,29 @@ where
+         stats.fs_type = crate::fs_stats::fs_type::OVERLAYFS;
+         Ok(stats)
+     }
++
++    /// The key from the layer that `metadata` reads the entry from.
++    fn lock_key_at(&self, path: &Path) -> Option<crate::FileKey> {
++        if ops::is_white_out(path).is_some() {
++            return None;
++        }
++        match self.primary.metadata(path) {
++            Ok(_) => return self.primary.lock_key_at(path),
++            Err(e) if should_continue(e) => {}
++            Err(_) => return None,
++        }
++        if ops::has_white_out(&self.primary, path) {
++            return None;
++        }
++        for fs in self.secondaries.filesystems() {
++            match fs.metadata(path) {
++                Ok(_) => return fs.lock_key_at(path),
++                Err(e) if should_continue(e) => continue,
++                Err(_) => return None,
++            }
++        }
++        None
++    }
+ }
+ 
+ impl<P, S> FileOpener for OverlayFileSystem<P, S>
+@@ -823,6 +850,8 @@ where
+     struct CopyOnWriteFile<P> {
+         path: PathBuf,
+         primary: Arc<P>,
++        // Lock key of the lower (secondary) file, taken at open.
++        lower_key: Option<crate::FileKey>,
+         state: CowState,
+         readable: bool,
+         append: bool,
+@@ -1138,6 +1167,17 @@ where
+             self.state.as_ref().size()
+         }
+ 
++        /// The key of the file it reads or writes now: the lower file until
++        /// the first write copies it up, then the copy in the upper layer.
++        fn lock_key(&self) -> Option<crate::FileKey> {
++            // The lower file's key until the copy is done. After that the
++            // copy's key, and the lower key again if the copy has none.
++            match &self.state {
++                CowState::Copied(copy) => copy.lock_key().or_else(|| self.lower_key.clone()),
++                _ => self.lower_key.clone(),
++            }
++        }
++
+         fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
+             self.new_size = Some(new_size);
+             replace_with_or_abort(&mut self.state, |state| match state {
+@@ -1366,6 +1406,7 @@ where
+     Ok(Box::new(CopyOnWriteFile::<P> {
+         path: path.to_path_buf(),
+         primary: primary.clone(),
++        lower_key: file.lock_key(),
+         state: CowState::ReadOnly(file),
+         readable: conf.read,
+         append: conf.append,
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index 4742eca..8f56271 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -88,6 +88,10 @@ impl FileSystem for PassthruFileSystem {
+     fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
+         self.fs.statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        self.fs.lock_key_at(path)
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/lib/virtual-fs/src/tmp_fs.rs b/lib/virtual-fs/src/tmp_fs.rs
+index 6702fd6..500365b 100644
+--- a/lib/virtual-fs/src/tmp_fs.rs
++++ b/lib/virtual-fs/src/tmp_fs.rs
+@@ -100,4 +100,8 @@ impl FileSystem for TmpFileSystem {
+     fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
+         self.fs.statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<crate::FileKey> {
++        self.fs.lock_key_at(path)
++    }
+ }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 93f50ec..c3193a6 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -110,6 +110,10 @@ where
+     fn statfs(&self, path: &std::path::Path) -> crate::Result<crate::FsStats> {
+         self.0.statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &std::path::Path) -> Option<crate::FileKey> {
++        self.0.lock_key_at(path)
++    }
+ }
+ 
+ impl<F> FileOpener for TraceFileSystem<F>
+@@ -179,6 +183,10 @@ impl VirtualFile for TraceFile {
+         self.file.unlink()
+     }
+ 
++    fn lock_key(&self) -> Option<crate::FileKey> {
++        self.file.lock_key()
++    }
++
+     #[tracing::instrument(level = "trace", skip_all, fields(path=%self.path.display()))]
+     fn poll_read_ready(
+         mut self: Pin<&mut Self>,
+diff --git a/lib/virtual-fs/src/webc_volume_fs.rs b/lib/virtual-fs/src/webc_volume_fs.rs
+index 458d3cb..684ee18 100644
+--- a/lib/virtual-fs/src/webc_volume_fs.rs
++++ b/lib/virtual-fs/src/webc_volume_fs.rs
+@@ -4,6 +4,7 @@ use std::{
+     path::{Path, PathBuf},
+     pin::Pin,
+     result::Result,
++    sync::Arc,
+     task::Poll,
+ };
+ 
+@@ -15,7 +16,7 @@ use webc::{
+ };
+ 
+ use crate::{
+-    DirEntry, EmptyFileSystem, FileOpener, FileSystem, FileType, FsError, Metadata,
++    DirEntry, EmptyFileSystem, FileKey, FileOpener, FileSystem, FileType, FsError, Metadata,
+     OpenOptionsConfig, OverlayFileSystem, ReadDir, VirtualFile,
+ };
+ 
+@@ -24,6 +25,9 @@ pub struct WebcVolumeFileSystem {
+     volume: Volume,
+     /// The bytes of all files in the volume, counted on the first `statfs`.
+     size: std::sync::Arc<std::sync::OnceLock<u64>>,
++    /// Identity of this filesystem for lock keys. Clones share it, and so
++    /// does every file opened from it.
++    identity: Arc<()>,
+ }
+ 
+ impl WebcVolumeFileSystem {
+@@ -31,6 +35,7 @@ impl WebcVolumeFileSystem {
+         WebcVolumeFileSystem {
+             volume,
+             size: Default::default(),
++            identity: Arc::new(()),
+         }
+     }
+ 
+@@ -308,6 +313,17 @@ impl FileSystem for WebcVolumeFileSystem {
+         let fsid = std::sync::Arc::as_ptr(&self.size) as usize as u64;
+         Ok(crate::FsStats::memory(crate::fs_stats::fs_type::WEBC, size, size, fsid).read_only())
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        // Follow symlinks like open() does, so a file gets the same key
++        // from its path as from an open handle.
++        let (resolved, meta) = self.resolve_symlinks(path, true).ok()?;
++        meta?;
++        Some(FileKey::volume_file(
++            &self.identity,
++            resolved.to_string_lossy().as_ref(),
++        ))
++    }
+ }
+ 
+ impl FileOpener for WebcVolumeFileSystem {
+@@ -341,6 +357,8 @@ impl FileOpener for WebcVolumeFileSystem {
+             Some((bytes, _)) => Ok(Box::new(File {
+                 timestamps,
+                 content: Cursor::new(bytes),
++                identity: self.identity.clone(),
++                path: Arc::from(path.to_string_lossy().as_ref()),
+             })),
+             None => {
+                 // The metadata() call should guarantee this, so something
+@@ -355,6 +373,10 @@ impl FileOpener for WebcVolumeFileSystem {
+ struct File {
+     timestamps: Option<webc::Timestamps>,
+     content: Cursor<SharedBytes>,
++    /// Identity of the filesystem this file was opened from.
++    identity: Arc<()>,
++    /// The resolved, normalized path of the file in the volume.
++    path: Arc<str>,
+ }
+ 
+ impl VirtualFile for File {
+@@ -406,6 +428,10 @@ impl VirtualFile for File {
+     fn as_owned_buffer(&self) -> Option<SharedBytes> {
+         Some(self.content.get_ref().clone())
+     }
++
++    fn lock_key(&self) -> Option<FileKey> {
++        Some(FileKey::volume_file(&self.identity, self.path.clone()))
++    }
+ }
+ 
+ impl AsyncRead for File {
+@@ -1062,3 +1088,7 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++#[path = "webc_volume_fs_test.rs"]
++mod lock_key_tests;
+diff --git a/lib/virtual-fs/src/webc_volume_fs_test.rs b/lib/virtual-fs/src/webc_volume_fs_test.rs
+new file mode 100644
+index 0000000..a839525
+--- /dev/null
++++ b/lib/virtual-fs/src/webc_volume_fs_test.rs
+@@ -0,0 +1,132 @@
++use std::collections::BTreeMap;
++use std::path::Path;
++
++use wasmer_package::utils::from_bytes;
++use webc::PathSegment;
++use webc::v3::write::{DirEntry, Directory, FileEntry, SymlinkEntry};
++
++use super::WebcVolumeFileSystem;
++use crate::{FileKey, FileSystem};
++
++/// A volume with a directory, two files and two symlinks:
++///
++/// ```text
++/// /bin/perl      "perl"
++/// /bin/other     "other"
++/// /perl -> bin/perl
++/// /bindir -> bin
++/// ```
++fn lock_fs() -> WebcVolumeFileSystem {
++    let ts = webc::v3::Timestamps::default();
++    let file = |bytes: &'static [u8]| DirEntry::File(FileEntry::borrowed(bytes, ts));
++    let link = |target: &'static str| DirEntry::Symlink(SymlinkEntry::borrowed(target, ts));
++    let seg = |s: &str| PathSegment::parse(s).unwrap();
++
++    let bin = Directory::new(
++        BTreeMap::from_iter([(seg("perl"), file(b"perl")), (seg("other"), file(b"other"))]),
++        ts,
++    );
++    let root = Directory::new(
++        BTreeMap::from_iter([
++            (seg("bin"), DirEntry::Dir(bin)),
++            (seg("perl"), link("bin/perl")),
++            (seg("bindir"), link("bin")),
++        ]),
++        ts,
++    );
++
++    let manifest = webc::metadata::Manifest::default();
++    let mut writer = webc::v3::write::Writer::new(webc::v3::ChecksumAlgorithm::Sha256)
++        .write_manifest(&manifest)
++        .unwrap()
++        .write_atoms(BTreeMap::new())
++        .unwrap();
++    writer.write_volume("atom", root).unwrap();
++    let webc = writer.finish(webc::v3::SignatureAlgorithm::None).unwrap();
++    let container = from_bytes(webc).unwrap();
++    let volume = container.volumes()["atom"].clone();
++
++    WebcVolumeFileSystem::new(volume)
++}
++
++fn open_key(fs: &WebcVolumeFileSystem, path: &str) -> Option<FileKey> {
++    fs.new_open_options()
++        .read(true)
++        .open(path)
++        .unwrap()
++        .lock_key()
++}
++
++#[test]
++fn two_opens_of_one_file_give_the_same_volume_key() {
++    let fs = lock_fs();
++
++    let first = open_key(&fs, "/bin/perl").unwrap();
++    let second = open_key(&fs, "/bin/perl").unwrap();
++
++    assert_eq!(first, second);
++    assert!(matches!(first, FileKey::Volume { ref path, .. } if &**path == "/bin/perl"));
++}
++
++#[test]
++fn different_files_of_one_volume_give_different_keys() {
++    let fs = lock_fs();
++
++    assert_ne!(open_key(&fs, "/bin/perl"), open_key(&fs, "/bin/other"));
++}
++
++#[test]
++fn a_file_opened_through_a_symlink_has_the_key_of_its_target() {
++    let fs = lock_fs();
++
++    assert_eq!(open_key(&fs, "/perl"), open_key(&fs, "/bin/perl"));
++    assert_eq!(open_key(&fs, "/bindir/perl"), open_key(&fs, "/bin/perl"));
++    assert_eq!(
++        open_key(&fs, "/bin/../bin/./perl"),
++        open_key(&fs, "/bin/perl")
++    );
++}
++
++#[test]
++fn a_clone_of_the_filesystem_gives_the_same_keys() {
++    let fs = lock_fs();
++    let clone = fs.clone();
++
++    assert_eq!(open_key(&fs, "/bin/perl"), open_key(&clone, "/bin/perl"));
++}
++
++#[test]
++fn a_second_filesystem_on_the_same_volume_gives_other_keys() {
++    let fs = lock_fs();
++    let second = WebcVolumeFileSystem::new(fs.volume().clone());
++
++    assert_ne!(open_key(&fs, "/bin/perl"), open_key(&second, "/bin/perl"));
++}
++
++#[test]
++fn the_key_at_a_path_matches_the_key_of_an_open_file() {
++    let fs = lock_fs();
++
++    assert_eq!(
++        fs.lock_key_at(Path::new("/perl")),
++        open_key(&fs, "/bin/perl")
++    );
++}
++
++#[test]
++fn directories_have_a_key_at_their_path() {
++    let fs = lock_fs();
++
++    let bin = fs.lock_key_at(Path::new("/bin")).unwrap();
++
++    assert_eq!(fs.lock_key_at(Path::new("/bindir")), Some(bin.clone()));
++    assert_ne!(fs.lock_key_at(Path::new("/")), Some(bin));
++    assert!(fs.lock_key_at(Path::new("/")).is_some());
++}
++
++#[test]
++fn a_missing_path_has_no_key() {
++    let fs = lock_fs();
++
++    assert_eq!(fs.lock_key_at(Path::new("/bin/missing")), None);
++}
+diff --git a/lib/wasi-types/src/types.rs b/lib/wasi-types/src/types.rs
+index f84e078..9c6114f 100644
+--- a/lib/wasi-types/src/types.rs
++++ b/lib/wasi-types/src/types.rs
+@@ -19,6 +19,7 @@ pub use subscription::*;
+ 
+ pub mod file {
+     use crate::wasi::{Fd, Rights};
++    use wasmer_derive::ValueType;
+ 
+     pub use crate::wasi::{EventFdFlags, FileDelta, LookupFlags, Oflags};
+ 
+@@ -29,6 +30,28 @@ pub mod file {
+     pub const EVENT_FD_FLAGS_SEMAPHORE: EventFdFlags = 1;
+     pub const EVENT_FD_FLAGS_NONBLOCK: EventFdFlags = 1 << 2;
+ 
++    /// The record lock that `fd_lock_range` reads and writes: 32 bytes,
++    /// align 8, little endian.
++    #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueType)]
++    #[repr(C)]
++    pub struct FileLock {
++        /// RDLCK = 0, WRLCK = 1, UNLCK = 2 (Linux's F_RDLCK, F_WRLCK, F_UNLCK).
++        pub l_type: u16,
++        /// SET = 0, CUR = 1, END = 2: what `start` counts from.
++        pub whence: u16,
++        /// 0 on input and on output.
++        pub reserved0: u32,
++        /// First byte, relative to `whence`.
++        pub start: i64,
++        /// Bytes: 0 means to the end of the file and beyond, < 0 means the
++        /// `-len` bytes before `start`.
++        pub len: i64,
++        /// GETLK output: the WASIX pid of the holder. Ignored on input.
++        pub pid: u32,
++        /// 0 on input and on output.
++        pub reserved1: u32,
++    }
++
+     pub const __WASI_LOOKUP_SYMLINK_FOLLOW: LookupFlags = 1;
+ 
+     /// function for debugging rights issues
+diff --git a/lib/wasix/src/fs/fd.rs b/lib/wasix/src/fs/fd.rs
+index ae04aa2..749f821 100644
+--- a/lib/wasix/src/fs/fd.rs
++++ b/lib/wasix/src/fs/fd.rs
+@@ -2,14 +2,15 @@ use std::{
+     borrow::Cow,
+     collections::HashMap,
+     path::PathBuf,
+-    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU64},
++    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak, atomic::AtomicU64},
+ };
+ 
+-use virtual_fs::{Pipe, PipeRx, PipeTx, VirtualFile};
++use virtual_fs::{FileKey, Pipe, PipeRx, PipeTx, VirtualFile};
+ use wasmer_wasix_types::wasi::{Fdflags, Fdflagsext, Filestat, Rights};
+ 
+ use crate::net::socket::InodeSocket;
+ use crate::os::epoll::EpollState;
++use crate::os::task::file_locks::FileLockTable;
+ 
+ use super::{DirListing, InodeGuard, InodeWeakGuard, NotificationInner};
+ 
+@@ -40,7 +41,84 @@ pub struct FdInner {
+     /// to the open file description like the offset: a duplicate and a forked process share it, and it
+     /// goes away with the last descriptor that holds it.
+     pub readdir: Arc<Mutex<Option<DirListing>>>,
+-    pub fd_flags: Fdflagsext, // This is the actual FD flags that belongs here
++    pub fd_flags: Fdflagsext,   // This is the actual FD flags that belongs here
++    /// The open file description this fd refers to. dup, dup2, F_DUPFD and
++    /// fork clone the Arc; open() makes a new one.
++    pub ofd: Arc<OpenFileDescription>,
++}
++
++/// One open file description: what open() creates, and what dup, dup2,
++/// F_DUPFD and fork share. It owns the flock lock of its fds. The lock goes
++/// away when the last fd that shares the description closes, in whichever
++/// process that happens.
++#[derive(Debug, Default)]
++pub struct OpenFileDescription {
++    flock: Mutex<Option<OfdFlock>>,
++}
++
++/// Where this description's flock lock lives: the table, the file, and the
++/// owner id the table knows the description by.
++#[derive(Debug)]
++struct OfdFlock {
++    table: Weak<FileLockTable>,
++    key: FileKey,
++    id: u64,
++}
++
++impl OfdFlock {
++    fn release(&self) {
++        if let Some(table) = self.table.upgrade() {
++            table.flock_unlock(&self.key, self.id);
++        }
++    }
++}
++
++impl OpenFileDescription {
++    /// The owner id of this description for flock locks on `key` in
++    /// `table`, made on first use. The id lives as long as the description,
++    /// so the table never sees a stale owner.
++    pub(crate) fn flock_owner(&self, table: &Arc<FileLockTable>, key: &FileKey) -> u64 {
++        let mut binding = self.flock.lock().unwrap_or_else(|p| p.into_inner());
++        if let Some(current) = binding.as_ref()
++            && current.key == *key
++            && std::ptr::eq(current.table.as_ptr(), Arc::as_ptr(table))
++        {
++            return current.id;
++        }
++        // The description now names another file (or table): its old lock
++        // cannot stay behind.
++        if let Some(old) = binding.take() {
++            old.release();
++        }
++        let id = table.new_ofd_id();
++        *binding = Some(OfdFlock {
++            table: Arc::downgrade(table),
++            key: key.clone(),
++            id,
++        });
++        id
++    }
++
++    /// LOCK_UN: removes the flock lock of this description, if it has one.
++    pub(crate) fn flock_unlock(&self) {
++        let binding = self.flock.lock().unwrap_or_else(|p| p.into_inner());
++        if let Some(current) = binding.as_ref() {
++            current.release();
++        }
++    }
++}
++
++impl Drop for OpenFileDescription {
++    fn drop(&mut self) {
++        let binding = self
++            .flock
++            .get_mut()
++            .unwrap_or_else(|p| p.into_inner())
++            .take();
++        if let Some(binding) = binding {
++            binding.release();
++        }
++    }
+ }
+ 
+ impl Fd {
+diff --git a/lib/wasix/src/fs/fd_list.rs b/lib/wasix/src/fs/fd_list.rs
+index 5d3efd0..59de818 100644
+--- a/lib/wasix/src/fs/fd_list.rs
++++ b/lib/wasix/src/fs/fd_list.rs
+@@ -332,6 +332,7 @@ mod tests {
+                 rights_inheriting: Rights::empty(),
+                 flags: Fdflags::from_bits_preserve(n),
+                 fd_flags: Fdflagsext::empty(),
++                ofd: Arc::new(crate::fs::OpenFileDescription::default()),
+             },
+         }
+     }
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 2713a49..46bec9e 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -41,7 +41,7 @@ use crate::{
+ use futures::{Future, future::BoxFuture};
+ use tracing::{debug, trace, warn};
+ use virtual_fs::{
+-    ArcFileSystem, FileSystem, FsError, MountFileSystem, OpenOptions, OverlayFileSystem,
++    ArcFileSystem, FileKey, FileSystem, FsError, MountFileSystem, OpenOptions, OverlayFileSystem,
+     SubtreeFileSystem, TmpFileSystem, VirtualFile, limiter::DynFsMemoryLimiter,
+ };
+ use wasmer_config::package::PackageId;
+@@ -54,7 +54,7 @@ use wasmer_wasix_types::{
+ };
+ 
+ pub(crate) use self::fd::VirtualFileLock;
+-pub use self::fd::{Fd, FdInner, InodeVal, Kind, SymlinkKind};
++pub use self::fd::{Fd, FdInner, InodeVal, Kind, OpenFileDescription, SymlinkKind};
+ pub(crate) use self::fd_list::FdList;
+ pub(crate) use self::inode_guard::{
+     InodeValFilePollGuard, InodeValFilePollGuardJoin, InodeValFilePollGuardMode,
+@@ -62,7 +62,12 @@ pub(crate) use self::inode_guard::{
+ };
+ pub use self::notification::NotificationInner;
+ pub(crate) use self::path_posix::{PosixPath, PosixPathBuf, PosixPathComponent};
+-use crate::{ALL_RIGHTS, bin_factory::BinaryPackage, state::PreopenedDir};
++use crate::{
++    ALL_RIGHTS,
++    bin_factory::BinaryPackage,
++    os::task::file_locks::{FcntlLockOwner, FileLockTable},
++    state::PreopenedDir,
++};
+ 
+ // POSIX bounds descriptor numbers by the process fd limit (`OPEN_MAX`,
+ // `RLIMIT_NOFILE` on Linux). Other OSes commonly override the default, so
+@@ -745,6 +750,10 @@ impl FileSystem for WasiFsRoot {
+         }
+         self.root.statfs(path)
+     }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        self.root.lock_key_at(path)
++    }
+ }
+ 
+ impl virtual_fs::FileOpener for WasiFsRoot {
+@@ -811,6 +820,11 @@ pub struct WasiFs {
+     pub(crate) init_preopens: Vec<PreopenedDir>,
+     // The virtual file system preopens when this was initialized
+     pub(crate) init_vfs_preopens: Vec<String>,
++
++    /// The process whose fcntl record locks a close in this fd table
++    /// releases. Set by the process's first fd_lock_range; a forked table
++    /// starts without one, as the child is another process.
++    fcntl_lock_owner: Mutex<Option<FcntlLockOwner>>,
+ }
+ 
+ impl WasiFs {
+@@ -979,6 +993,7 @@ impl WasiFs {
+             preopen_ceilings: RwLock::new(self.preopen_ceilings.read().unwrap().clone()),
+             init_preopens: self.init_preopens.clone(),
+             init_vfs_preopens: self.init_vfs_preopens.clone(),
++            fcntl_lock_owner: Mutex::new(None),
+         }
+     }
+ 
+@@ -1002,7 +1017,7 @@ impl WasiFs {
+                 .collect();
+             let mut flush_targets = Vec::new();
+             for fd in to_close {
+-                let outcome = Self::close_fd_locked(&mut fd_map, fd);
++                let outcome = self.close_fd_locked(&mut fd_map, fd);
+                 if let Some(target) = outcome.flush_target {
+                     flush_targets.push(target);
+                 }
+@@ -1025,7 +1040,7 @@ impl WasiFs {
+ 
+             let mut flush_targets = Vec::new();
+             for fd in fds {
+-                let outcome = Self::close_fd_locked(&mut fd_map, fd);
++                let outcome = self.close_fd_locked(&mut fd_map, fd);
+                 if let Some(target) = outcome.flush_target {
+                     flush_targets.push(target);
+                 }
+@@ -1186,6 +1201,7 @@ impl WasiFs {
+             preopen_ceilings: RwLock::new(Vec::new()),
+             init_preopens: Default::default(),
+             init_vfs_preopens: Default::default(),
++            fcntl_lock_owner: Mutex::new(None),
+         };
+         wasi_fs.create_stdin(inodes);
+         wasi_fs.create_stdout(inodes);
+@@ -2455,6 +2471,7 @@ impl WasiFs {
+                 offset: Arc::new(AtomicU64::new(0)),
+                 readdir: Arc::default(),
+                 fd_flags,
++                ofd: Arc::new(OpenFileDescription::default()),
+             },
+             open_flags,
+             inode,
+@@ -2524,6 +2541,7 @@ impl WasiFs {
+                     flags: fd.inner.flags,
+                     offset: fd.inner.offset.clone(),
+                     readdir: fd.inner.readdir.clone(),
++                    ofd: fd.inner.ofd.clone(),
+                     fd_flags: match cloexec {
+                         None => fd.inner.fd_flags,
+                         Some(cloexec) => {
+@@ -2563,6 +2581,7 @@ impl WasiFs {
+                 offset: Arc::new(AtomicU64::new(0)),
+                 readdir: Arc::default(),
+                 fd_flags: Fdflagsext::empty(),
++                ofd: Arc::new(OpenFileDescription::default()),
+             },
+             open_flags: 0,
+             inode: root_inode,
+@@ -2642,6 +2661,7 @@ impl WasiFs {
+                 inner: FdInner {
+                     offset: fd_entry.inner.offset.clone(),
+                     readdir: fd_entry.inner.readdir.clone(),
++                    ofd: fd_entry.inner.ofd.clone(),
+                     // dup2 aliases an existing descriptor; it does not open a
+                     // child beneath it. Preserve the descriptor's active
+                     // rights just like clone_fd does. In particular, stdio's
+@@ -2662,7 +2682,10 @@ impl WasiFs {
+                 .get(dst)
+                 .and_then(|fd| Self::file_flush_target(&fd.inode));
+ 
+-            fd_map.remove(dst);
++            // dup2 over an open fd closes it: fcntl locks follow the close.
++            if let Some(replaced) = fd_map.remove(dst) {
++                self.release_fcntl_locks_on_close(&replaced, flush_target.as_ref());
++            }
+ 
+             if !fd_map.insert(true, dst, new_fd_entry) {
+                 panic!("Internal error: expected FD {dst} to be free after remove in dup2_at");
+@@ -3075,6 +3098,7 @@ impl WasiFs {
+                     offset: Arc::new(AtomicU64::new(0)),
+                     readdir: Arc::default(),
+                     fd_flags: Fdflagsext::empty(),
++                    ofd: Arc::new(OpenFileDescription::default()),
+                 },
+                 // since we're not calling open on this, we don't need open flags
+                 open_flags: 0,
+@@ -3256,11 +3280,14 @@ impl WasiFs {
+     /// Lock order: `fd_map` write, then inode read (never the reverse).
+     pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
+         let mut fd_map = self.fd_map.write().unwrap();
+-        Self::close_fd_locked(&mut fd_map, fd)
++        self.close_fd_locked(&mut fd_map, fd)
+     }
+ 
+     /// Closes an open FD in an already write-locked fd map.
+-    fn close_fd_locked(fd_map: &mut FdList, fd: WasiFd) -> CloseFdOutcome {
++    ///
++    /// The fd's open file description drops its flock lock when this was
++    /// its last fd; the process drops its fcntl record locks on the file.
++    fn close_fd_locked(&self, fd_map: &mut FdList, fd: WasiFd) -> CloseFdOutcome {
+         let Some(fd_ref) = fd_map.get(fd) else {
+             trace!(%fd, "closing file descriptor failed - {}", Errno::Badf);
+             return CloseFdOutcome::not_found();
+@@ -3285,6 +3312,7 @@ impl WasiFs {
+                 } else {
+                     trace!(%fd, %inode, %ref_cnt, "weakening file descriptor");
+                 }
++                self.release_fcntl_locks_on_close(&fd_ref, flush_target.as_ref());
+             }
+             None => {
+                 trace!(%fd, "closing file descriptor failed - {}", Errno::Badf);
+@@ -3327,6 +3355,96 @@ impl WasiFs {
+         let _ = self.close_fd_and_capture_flush(fd);
+         Ok(())
+     }
++
++    /// Makes `pid` the owner whose fcntl record locks the closes of this fd
++    /// table release.
++    pub(crate) fn bind_fcntl_lock_owner(&self, table: &Arc<FileLockTable>, pid: u32) {
++        let mut owner = self
++            .fcntl_lock_owner
++            .lock()
++            .unwrap_or_else(|p| p.into_inner());
++        let bound = matches!(
++            owner.as_ref(),
++            Some(current) if current.pid == pid && Arc::ptr_eq(&current.table, table)
++        );
++        if !bound {
++            *owner = Some(FcntlLockOwner {
++                table: table.clone(),
++                pid,
++            });
++        }
++    }
++
++    /// POSIX: a process that closes any fd of a file loses all its record
++    /// locks on that file. `file` is the closed fd's open file, captured
++    /// before the close. The key is read only if the file is not busy, so a
++    /// close never waits under the fd map lock; the table also finds the key
++    /// through the fd's inode.
++    fn release_fcntl_locks_on_close(&self, closed: &Fd, file: Option<&VirtualFileLock>) {
++        let owner = {
++            let owner = self
++                .fcntl_lock_owner
++                .lock()
++                .unwrap_or_else(|p| p.into_inner());
++            match owner.as_ref() {
++                Some(owner) => owner.clone(),
++                None => return,
++            }
++        };
++        if !owner.table.holds_range_locks(owner.pid) {
++            return;
++        }
++        let key = match file {
++            Some(file) => file.try_read().ok().and_then(|file| file.lock_key()),
++            None => {
++                let path = match closed.inode.read().deref() {
++                    Kind::Dir { path, .. } => Some(path.clone()),
++                    _ => None,
++                };
++                path.and_then(|path| self.root_fs.lock_key_at(&path))
++            }
++        };
++        owner
++            .table
++            .release_ranges_on_close(owner.pid, key, closed.inode.ino().as_u64());
++    }
++
++    /// The lock key of the file behind `fd` and the file's size (for
++    /// whence END). EBADF for a closed handle, EINVAL for an fd with no key:
++    /// pipes, sockets, stdio and files of a filesystem without identities.
++    pub(crate) fn lock_target(&self, fd: &Fd) -> Result<(FileKey, u64), Errno> {
++        enum Target {
++            File(VirtualFileLock),
++            Dir(PathBuf),
++        }
++        let target = {
++            let guard = fd.inode.read();
++            match guard.deref() {
++                // Special files (stdio) have one shared handle that a
++                // blocked read may hold; they have no key anyway.
++                Kind::File { fd: Some(_), .. } => return Err(Errno::Inval),
++                Kind::File {
++                    handle: Some(handle),
++                    ..
++                } => Target::File(handle.clone()),
++                Kind::File { handle: None, .. } => return Err(Errno::Badf),
++                Kind::Dir { path, .. } => Target::Dir(path.clone()),
++                _ => return Err(Errno::Inval),
++            }
++        };
++        match target {
++            Target::File(handle) => {
++                let file = handle.read().unwrap_or_else(|p| p.into_inner());
++                let key = file.lock_key().ok_or(Errno::Inval)?;
++                Ok((key, file.size()))
++            }
++            Target::Dir(path) => {
++                let key = self.root_fs.lock_key_at(&path).ok_or(Errno::Inval)?;
++                let size = self.root_fs.metadata(&path).map(|m| m.len).unwrap_or(0);
++                Ok((key, size))
++            }
++        }
++    }
+ }
+ 
+ impl std::fmt::Debug for WasiFs {
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 81cd252..42c62e1 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -562,6 +562,8 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory32>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory32>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
++        "fd_flock" => Function::new_typed_with_env(&mut store, env, fd_flock),
++        "fd_lock_range" => Function::new_typed_with_env(&mut store, env, fd_lock_range::<Memory32>),
+         "fd_event" => Function::new_typed_with_env(&mut store, env, fd_event::<Memory32>),
+         "fd_seek" => Function::new_typed_with_env(&mut store, env, fd_seek::<Memory32>),
+         "fd_sync" => Function::new_typed_with_env(&mut store, env, fd_sync),
+@@ -732,6 +734,8 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory64>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory64>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
++        "fd_flock" => Function::new_typed_with_env(&mut store, env, fd_flock),
++        "fd_lock_range" => Function::new_typed_with_env(&mut store, env, fd_lock_range::<Memory64>),
+         "fd_event" => Function::new_typed_with_env(&mut store, env, fd_event::<Memory64>),
+         "fd_seek" => Function::new_typed_with_env(&mut store, env, fd_seek::<Memory64>),
+         "fd_sync" => Function::new_typed_with_env(&mut store, env, fd_sync),
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 12610bf..2a06f91 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -7,6 +7,7 @@ use std::{
+     time::Duration,
+ };
+ 
++use super::file_locks::FileLockTable;
+ use crate::{WasiProcess, WasiProcessId};
+ use wasmer_types::ModuleHash;
+ 
+@@ -75,6 +76,9 @@ struct State {
+ 
+     /// The listening AF_UNIX sockets of every process of this engine, by name.
+     unix_sockets: Arc<virtual_net::unix::UnixSocketRegistry>,
++    /// Advisory file locks (flock, fcntl record locks) of every process of
++    /// this instance.
++    file_locks: Arc<FileLockTable>,
+ 
+     /// Mutable state.
+     mutable: RwLock<MutableState>,
+@@ -96,6 +100,7 @@ impl WasiControlPlane {
+                 config,
+                 task_count: Arc::new(AtomicUsize::new(0)),
+                 unix_sockets: virtual_net::unix::UnixSocketRegistry::new(),
++                file_locks: Arc::new(FileLockTable::new()),
+                 mutable: RwLock::new(MutableState {
+                     process_seed: 0,
+                     processes: Default::default(),
+@@ -113,6 +118,11 @@ impl WasiControlPlane {
+         self.state.task_count.load(Ordering::SeqCst)
+     }
+ 
++    /// The advisory file lock table that all processes of this instance share.
++    pub(crate) fn file_locks(&self) -> &Arc<FileLockTable> {
++        &self.state.file_locks
++    }
++
+     /// Returns the configuration for this control plane
+     pub(crate) fn config(&self) -> &ControlPlaneConfig {
+         &self.state.config
+diff --git a/lib/wasix/src/os/task/file_locks.rs b/lib/wasix/src/os/task/file_locks.rs
+new file mode 100644
+index 0000000..f6e3993
+--- /dev/null
++++ b/lib/wasix/src/os/task/file_locks.rs
+@@ -0,0 +1,822 @@
++//! Advisory file locks of one runtime instance.
++//!
++//! Two kinds of lock live here, and they do not see each other (as on Linux
++//! since 2.0):
++//! - flock locks. Their owner is an open file description (OFD): what one
++//!   open() creates, and what dup, dup2, F_DUPFD and fork share.
++//! - fcntl record locks. Their owner is a process, and each covers a byte
++//!   range.
++//!
++//! The table is held by the [`WasiControlPlane`](super::control_plane::WasiControlPlane),
++//! so every process of the instance sees the same locks. Files are keyed on
++//! [`FileKey`]. A waiter sleeps on its waker; it is woken when a lock on its
++//! file changes, and then tries again.
++
++use std::{
++    collections::HashMap,
++    fmt,
++    future::Future,
++    pin::Pin,
++    sync::{Arc, Mutex, MutexGuard},
++    task::{Context, Poll, Waker},
++};
++
++use virtual_fs::FileKey;
++use wasmer_wasix_types::wasi::Errno;
++
++/// Lock records (flock and fcntl together) one instance may hold.
++pub const MAX_LOCK_RECORDS: usize = 65536;
++/// fcntl records one process may hold.
++pub const MAX_FCNTL_RECORDS_PER_PROCESS: usize = 4096;
++/// Steps of the wait-for chain the deadlock check follows (Linux's
++/// MAX_DEADLK_ITERATIONS).
++pub const MAX_DEADLOCK_CHAIN: usize = 10;
++
++/// The raw WASIX pid that owns fcntl record locks.
++pub type LockPid = u32;
++
++/// The mode of a flock lock.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum FlockKind {
++    Shared,
++    Exclusive,
++}
++
++impl FlockKind {
++    fn conflicts_with(self, other: FlockKind) -> bool {
++        self == FlockKind::Exclusive || other == FlockKind::Exclusive
++    }
++}
++
++/// The mode of an fcntl record lock.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum RangeKind {
++    Read,
++    Write,
++}
++
++impl RangeKind {
++    fn conflicts_with(self, other: RangeKind) -> bool {
++        self == RangeKind::Write || other == RangeKind::Write
++    }
++}
++
++/// A byte range of a record lock. Both ends are inclusive and lie in
++/// `0..=i64::MAX`; `end == i64::MAX` means "to the end of the file and
++/// beyond".
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct LockRange {
++    pub start: i64,
++    pub end: i64,
++}
++
++impl LockRange {
++    /// The range up to the end of the file and beyond.
++    pub const TO_END: i64 = i64::MAX;
++
++    /// Resolves fcntl's `start` and `len` against `base` (0, the fd offset
++    /// or the file size). Any input that would start below 0 or overflow
++    /// gives EINVAL; nothing here can panic.
++    pub fn resolve(base: i64, start: i64, len: i64) -> Result<Self, Errno> {
++        let start = base.checked_add(start).ok_or(Errno::Inval)?;
++        if start < 0 {
++            return Err(Errno::Inval);
++        }
++        if len > 0 {
++            // len - 1 cannot overflow because len > 0.
++            let end = start.checked_add(len - 1).ok_or(Errno::Inval)?;
++            Ok(Self { start, end })
++        } else if len == 0 {
++            Ok(Self {
++                start,
++                end: Self::TO_END,
++            })
++        } else {
++            // The -len bytes before start. start >= 0, so start - 1 is fine.
++            let end = start - 1;
++            let start = start.checked_add(len).ok_or(Errno::Inval)?;
++            if start < 0 {
++                return Err(Errno::Inval);
++            }
++            Ok(Self { start, end })
++        }
++    }
++
++    /// `start` and `len` as fcntl reports them: `len` 0 for "to the end".
++    pub fn start_and_len(&self) -> (i64, i64) {
++        if self.end == Self::TO_END {
++            (self.start, 0)
++        } else {
++            // end < i64::MAX and start >= 0, so this cannot overflow.
++            (self.start, self.end - self.start + 1)
++        }
++    }
++
++    fn overlaps(&self, other: &LockRange) -> bool {
++        self.start <= other.end && other.start <= self.end
++    }
++}
++
++/// One fcntl record lock.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct RangeLock {
++    pub pid: LockPid,
++    pub kind: RangeKind,
++    pub range: LockRange,
++}
++
++#[derive(Debug, Clone, Copy)]
++struct FlockRecord {
++    ofd: u64,
++    kind: FlockKind,
++}
++
++#[derive(Debug, Default)]
++struct FileLocks {
++    flocks: Vec<FlockRecord>,
++    /// The locks of one pid are kept sorted by start.
++    ranges: Vec<RangeLock>,
++}
++
++impl FileLocks {
++    fn is_empty(&self) -> bool {
++        self.flocks.is_empty() && self.ranges.is_empty()
++    }
++}
++
++#[derive(Debug)]
++struct Waiter {
++    key: FileKey,
++    /// The waiting process, for fcntl waits (the deadlock check follows it).
++    pid: Option<LockPid>,
++    /// The process that holds the lock this waiter waits for.
++    blocked_on: Option<LockPid>,
++    waker: Waker,
++}
++
++/// Why an attempt did not take the lock.
++enum Refusal {
++    /// Another owner holds a conflicting lock; waiting may help.
++    Conflict { holder: Option<LockPid> },
++    /// Waiting does not help.
++    Error(Errno),
++}
++
++#[derive(Debug, Clone, Copy)]
++struct Limits {
++    max_records: usize,
++    max_fcntl_records_per_process: usize,
++}
++
++#[derive(Debug, Default)]
++struct TableState {
++    files: HashMap<FileKey, FileLocks>,
++    /// All records, flock and fcntl.
++    records: usize,
++    /// fcntl records per process.
++    fcntl_records: HashMap<LockPid, usize>,
++    /// Per process: the WASIX inode numbers it set fcntl locks through,
++    /// with the key of the file. A close finds the key here without taking
++    /// the file's lock.
++    inode_keys: HashMap<LockPid, HashMap<u64, FileKey>>,
++    waiters: HashMap<u64, Waiter>,
++    next_ofd: u64,
++    next_waiter: u64,
++}
++
++/// The advisory lock table of one runtime instance.
++pub struct FileLockTable {
++    state: Mutex<TableState>,
++    limits: Limits,
++}
++
++impl fmt::Debug for FileLockTable {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let mut s = f.debug_struct("FileLockTable");
++        match self.state.try_lock() {
++            Ok(state) => s
++                .field("files", &state.files.len())
++                .field("records", &state.records)
++                .field("waiters", &state.waiters.len()),
++            Err(_) => s.field("state", &"(locked)"),
++        };
++        s.finish()
++    }
++}
++
++impl Default for FileLockTable {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl FileLockTable {
++    pub fn new() -> Self {
++        Self::with_limits(MAX_LOCK_RECORDS, MAX_FCNTL_RECORDS_PER_PROCESS)
++    }
++
++    /// A table with other caps (the tests use small ones).
++    pub fn with_limits(max_records: usize, max_fcntl_records_per_process: usize) -> Self {
++        Self {
++            state: Mutex::new(TableState::default()),
++            limits: Limits {
++                max_records,
++                max_fcntl_records_per_process,
++            },
++        }
++    }
++
++    fn lock_state(&self) -> MutexGuard<'_, TableState> {
++        self.state.lock().unwrap_or_else(|p| p.into_inner())
++    }
++
++    /// A new owner id for an open file description.
++    pub fn new_ofd_id(&self) -> u64 {
++        let mut state = self.lock_state();
++        state.next_ofd = state.next_ofd.wrapping_add(1);
++        state.next_ofd
++    }
++
++    /// One flock attempt without waiting: EAGAIN on a conflict, ENOLCK when
++    /// the table is full. A conversion drops the old lock first (Linux), so a
++    /// failed conversion leaves the description with no lock.
++    pub fn flock_try(&self, key: &FileKey, ofd: u64, kind: FlockKind) -> Result<(), Errno> {
++        let mut wakers = Vec::new();
++        let result = {
++            let mut state = self.lock_state();
++            let result = state.flock(key, ofd, kind, self.limits, &mut wakers);
++            state.prune(key);
++            result
++        };
++        wake_all(wakers);
++        match result {
++            Ok(()) => Ok(()),
++            Err(Refusal::Conflict { .. }) => Err(Errno::Again),
++            Err(Refusal::Error(errno)) => Err(errno),
++        }
++    }
++
++    /// A flock request that waits until it is granted.
++    pub fn flock_wait(self: &Arc<Self>, key: &FileKey, ofd: u64, kind: FlockKind) -> LockWait {
++        LockWait {
++            table: self.clone(),
++            key: key.clone(),
++            request: Request::Flock { ofd, kind },
++            waiter: None,
++        }
++    }
++
++    /// Removes the flock lock of description `ofd` on `key` (LOCK_UN, and
++    /// the last close of the description).
++    pub fn flock_unlock(&self, key: &FileKey, ofd: u64) {
++        let mut wakers = Vec::new();
++        {
++            let mut state = self.lock_state();
++            state.flock_unlock(key, ofd, &mut wakers);
++            state.prune(key);
++        }
++        wake_all(wakers);
++    }
++
++    /// SETLK: sets (`Some(kind)`) or removes (`None`) the record locks of
++    /// `pid` on `range` without waiting. EAGAIN on a conflict, ENOLCK at a
++    /// cap. `inode` is the WASIX inode the lock was set through.
++    pub fn range_try(
++        &self,
++        key: &FileKey,
++        pid: LockPid,
++        kind: Option<RangeKind>,
++        range: LockRange,
++        inode: Option<u64>,
++    ) -> Result<(), Errno> {
++        let mut wakers = Vec::new();
++        let result = {
++            let mut state = self.lock_state();
++            let result = state.set_range(
++                key,
++                pid,
++                kind,
++                range,
++                inode,
++                false,
++                self.limits,
++                &mut wakers,
++            );
++            state.prune(key);
++            result
++        };
++        wake_all(wakers);
++        match result {
++            Ok(()) => Ok(()),
++            Err(Refusal::Conflict { .. }) => Err(Errno::Again),
++            Err(Refusal::Error(errno)) => Err(errno),
++        }
++    }
++
++    /// SETLKW: a record lock request that waits until it is granted, and
++    /// fails with EDEADLK when waiting would close a cycle of processes.
++    pub fn range_wait(
++        self: &Arc<Self>,
++        key: &FileKey,
++        pid: LockPid,
++        kind: RangeKind,
++        range: LockRange,
++        inode: Option<u64>,
++    ) -> LockWait {
++        LockWait {
++            table: self.clone(),
++            key: key.clone(),
++            request: Request::Range {
++                pid,
++                kind,
++                range,
++                inode,
++            },
++            waiter: None,
++        }
++    }
++
++    /// GETLK: the first lock of another process that conflicts with `kind`
++    /// on `range`.
++    pub fn range_conflict(
++        &self,
++        key: &FileKey,
++        pid: LockPid,
++        kind: RangeKind,
++        range: LockRange,
++    ) -> Option<RangeLock> {
++        self.lock_state().range_conflict(key, pid, kind, range)
++    }
++
++    /// The record locks `pid` holds on `key`, sorted by start.
++    pub fn ranges_of(&self, key: &FileKey, pid: LockPid) -> Vec<RangeLock> {
++        let state = self.lock_state();
++        state
++            .files
++            .get(key)
++            .map(|file| {
++                file.ranges
++                    .iter()
++                    .filter(|lock| lock.pid == pid)
++                    .copied()
++                    .collect()
++            })
++            .unwrap_or_default()
++    }
++
++    /// Whether `pid` holds any record lock.
++    pub fn holds_range_locks(&self, pid: LockPid) -> bool {
++        self.lock_state().fcntl_records.contains_key(&pid)
++    }
++
++    /// All records of the instance, flock and fcntl.
++    pub fn record_count(&self) -> usize {
++        self.lock_state().records
++    }
++
++    /// `pid` closed an fd of a file: it loses all its record locks on that
++    /// file (POSIX). `key` is the file's key if the caller could read it;
++    /// `inode` is the WASIX inode of the closed fd, which finds the key the
++    /// process locked through it.
++    pub fn release_ranges_on_close(&self, pid: LockPid, key: Option<FileKey>, inode: u64) {
++        let mut wakers = Vec::new();
++        {
++            let mut state = self.lock_state();
++            if !state.fcntl_records.contains_key(&pid) {
++                return;
++            }
++            let alias = state
++                .inode_keys
++                .get(&pid)
++                .and_then(|keys| keys.get(&inode))
++                .cloned();
++            if let Some(key) = &key {
++                state.release_ranges(pid, key, &mut wakers);
++            }
++            if let Some(alias) = alias
++                && Some(&alias) != key.as_ref()
++            {
++                state.release_ranges(pid, &alias, &mut wakers);
++            }
++        }
++        wake_all(wakers);
++    }
++
++    /// `pid` exited or was killed: all its record locks go away.
++    pub fn release_process(&self, pid: LockPid) {
++        let mut wakers = Vec::new();
++        {
++            let mut state = self.lock_state();
++            let keys: Vec<FileKey> = state
++                .files
++                .iter()
++                .filter(|(_, file)| file.ranges.iter().any(|lock| lock.pid == pid))
++                .map(|(key, _)| key.clone())
++                .collect();
++            for key in &keys {
++                state.release_ranges(pid, key, &mut wakers);
++            }
++            state.fcntl_records.remove(&pid);
++            state.inode_keys.remove(&pid);
++        }
++        wake_all(wakers);
++    }
++}
++
++impl TableState {
++    fn flock(
++        &mut self,
++        key: &FileKey,
++        ofd: u64,
++        kind: FlockKind,
++        limits: Limits,
++        wakers: &mut Vec<Waker>,
++    ) -> Result<(), Refusal> {
++        let file = self.files.entry(key.clone()).or_default();
++        if let Some(pos) = file.flocks.iter().position(|r| r.ofd == ofd) {
++            if file.flocks[pos].kind == kind {
++                return Ok(());
++            }
++            // Conversion: the old lock goes first, as on Linux.
++            file.flocks.swap_remove(pos);
++            self.records = self.records.saturating_sub(1);
++            wake_key(&self.waiters, key, wakers);
++        }
++        if file
++            .flocks
++            .iter()
++            .any(|r| r.ofd != ofd && r.kind.conflicts_with(kind))
++        {
++            return Err(Refusal::Conflict { holder: None });
++        }
++        if self.records >= limits.max_records {
++            return Err(Refusal::Error(Errno::Nolck));
++        }
++        file.flocks.push(FlockRecord { ofd, kind });
++        self.records += 1;
++        Ok(())
++    }
++
++    fn flock_unlock(&mut self, key: &FileKey, ofd: u64, wakers: &mut Vec<Waker>) {
++        if let Some(file) = self.files.get_mut(key)
++            && let Some(pos) = file.flocks.iter().position(|r| r.ofd == ofd)
++        {
++            file.flocks.swap_remove(pos);
++            self.records = self.records.saturating_sub(1);
++            wake_key(&self.waiters, key, wakers);
++        }
++    }
++
++    fn range_conflict(
++        &self,
++        key: &FileKey,
++        pid: LockPid,
++        kind: RangeKind,
++        range: LockRange,
++    ) -> Option<RangeLock> {
++        self.files.get(key)?.ranges.iter().copied().find(|lock| {
++            lock.pid != pid && lock.range.overlaps(&range) && lock.kind.conflicts_with(kind)
++        })
++    }
++
++    /// Follows "`holder` waits for the process that holds its lock, which
++    /// waits for ..." and says whether the chain comes back to `pid`.
++    fn would_deadlock(&self, pid: LockPid, holder: LockPid) -> bool {
++        let mut owner = holder;
++        for _ in 0..MAX_DEADLOCK_CHAIN {
++            let next = self.waiters.values().find_map(|waiter| {
++                if waiter.pid == Some(owner) {
++                    waiter.blocked_on
++                } else {
++                    None
++                }
++            });
++            match next {
++                Some(next) if next == pid => return true,
++                Some(next) => owner = next,
++                None => return false,
++            }
++        }
++        false
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn set_range(
++        &mut self,
++        key: &FileKey,
++        pid: LockPid,
++        kind: Option<RangeKind>,
++        range: LockRange,
++        inode: Option<u64>,
++        detect_deadlock: bool,
++        limits: Limits,
++        wakers: &mut Vec<Waker>,
++    ) -> Result<(), Refusal> {
++        if let Some(kind) = kind
++            && let Some(conflict) = self.range_conflict(key, pid, kind, range)
++        {
++            if detect_deadlock && self.would_deadlock(pid, conflict.pid) {
++                return Err(Refusal::Error(Errno::Deadlk));
++            }
++            return Err(Refusal::Conflict {
++                holder: Some(conflict.pid),
++            });
++        }
++
++        let held = self.fcntl_records.get(&pid).copied().unwrap_or(0);
++        let file = self.files.entry(key.clone()).or_default();
++        let (own, others): (Vec<RangeLock>, Vec<RangeLock>) = file
++            .ranges
++            .iter()
++            .copied()
++            .partition(|lock| lock.pid == pid);
++        let new_own = apply_range(&own, pid, kind, range);
++        let old_count = own.len();
++        let new_count = new_own.len();
++        if new_count > old_count {
++            let grow = new_count - old_count;
++            if self.records.saturating_add(grow) > limits.max_records
++                || held.saturating_add(grow) > limits.max_fcntl_records_per_process
++            {
++                return Err(Refusal::Error(Errno::Nolck));
++            }
++        }
++        let changed = new_own != own;
++        file.ranges = others;
++        file.ranges.extend(new_own);
++
++        self.records = self.records.saturating_sub(old_count) + new_count;
++        let held = held.saturating_sub(old_count) + new_count;
++        if held == 0 {
++            self.fcntl_records.remove(&pid);
++            self.inode_keys.remove(&pid);
++        } else {
++            self.fcntl_records.insert(pid, held);
++            if new_count > 0 {
++                if let Some(inode) = inode {
++                    self.inode_keys
++                        .entry(pid)
++                        .or_default()
++                        .insert(inode, key.clone());
++                }
++            } else {
++                forget_key(&mut self.inode_keys, pid, key);
++            }
++        }
++        if changed {
++            wake_key(&self.waiters, key, wakers);
++        }
++        Ok(())
++    }
++
++    fn release_ranges(&mut self, pid: LockPid, key: &FileKey, wakers: &mut Vec<Waker>) {
++        let mut removed = 0;
++        if let Some(file) = self.files.get_mut(key) {
++            let before = file.ranges.len();
++            file.ranges.retain(|lock| lock.pid != pid);
++            removed = before - file.ranges.len();
++        }
++        if removed > 0 {
++            self.records = self.records.saturating_sub(removed);
++            let held = self
++                .fcntl_records
++                .get(&pid)
++                .copied()
++                .unwrap_or(0)
++                .saturating_sub(removed);
++            if held == 0 {
++                self.fcntl_records.remove(&pid);
++            } else {
++                self.fcntl_records.insert(pid, held);
++            }
++            wake_key(&self.waiters, key, wakers);
++        }
++        forget_key(&mut self.inode_keys, pid, key);
++        if !self.fcntl_records.contains_key(&pid) {
++            self.inode_keys.remove(&pid);
++        }
++        self.prune(key);
++    }
++
++    /// Drops the entry of a file that has no locks left.
++    fn prune(&mut self, key: &FileKey) {
++        if self.files.get(key).is_some_and(FileLocks::is_empty) {
++            self.files.remove(key);
++        }
++    }
++
++    fn register_waiter(
++        &mut self,
++        waiter: &mut Option<u64>,
++        key: &FileKey,
++        pid: Option<LockPid>,
++        blocked_on: Option<LockPid>,
++        waker: &Waker,
++    ) {
++        if let Some(id) = *waiter
++            && let Some(entry) = self.waiters.get_mut(&id)
++        {
++            entry.blocked_on = blocked_on;
++            if !entry.waker.will_wake(waker) {
++                entry.waker = waker.clone();
++            }
++            return;
++        }
++        self.next_waiter = self.next_waiter.wrapping_add(1);
++        let id = self.next_waiter;
++        self.waiters.insert(
++            id,
++            Waiter {
++                key: key.clone(),
++                pid,
++                blocked_on,
++                waker: waker.clone(),
++            },
++        );
++        *waiter = Some(id);
++    }
++}
++
++/// The process's own locks after setting (`Some`) or removing (`None`) a
++/// lock on `range`: a lock over part of an own lock replaces that part, and
++/// adjacent or overlapping own locks of one kind merge. The result is
++/// sorted by start.
++fn apply_range(
++    own: &[RangeLock],
++    pid: LockPid,
++    kind: Option<RangeKind>,
++    range: LockRange,
++) -> Vec<RangeLock> {
++    let mut pieces = Vec::with_capacity(own.len() + 2);
++    for lock in own {
++        if !lock.range.overlaps(&range) {
++            pieces.push(*lock);
++            continue;
++        }
++        // range.start > lock.range.start >= 0, so range.start - 1 >= 0.
++        if lock.range.start < range.start {
++            pieces.push(RangeLock {
++                range: LockRange {
++                    start: lock.range.start,
++                    end: range.start - 1,
++                },
++                ..*lock
++            });
++        }
++        // range.end < lock.range.end <= i64::MAX, so range.end + 1 fits.
++        if lock.range.end > range.end {
++            pieces.push(RangeLock {
++                range: LockRange {
++                    start: range.end + 1,
++                    end: lock.range.end,
++                },
++                ..*lock
++            });
++        }
++    }
++    if let Some(kind) = kind {
++        pieces.push(RangeLock { pid, kind, range });
++    }
++    pieces.sort_by_key(|lock| lock.range.start);
++
++    let mut merged: Vec<RangeLock> = Vec::with_capacity(pieces.len());
++    for lock in pieces {
++        if let Some(last) = merged.last_mut()
++            && last.kind == lock.kind
++            // lock.range.start >= 0, so this cannot overflow.
++            && lock.range.start - 1 <= last.range.end
++        {
++            last.range.end = last.range.end.max(lock.range.end);
++            continue;
++        }
++        merged.push(lock);
++    }
++    merged
++}
++
++fn wake_key(waiters: &HashMap<u64, Waiter>, key: &FileKey, wakers: &mut Vec<Waker>) {
++    for waiter in waiters.values() {
++        if waiter.key == *key {
++            wakers.push(waiter.waker.clone());
++        }
++    }
++}
++
++fn forget_key(
++    inode_keys: &mut HashMap<LockPid, HashMap<u64, FileKey>>,
++    pid: LockPid,
++    key: &FileKey,
++) {
++    if let Some(keys) = inode_keys.get_mut(&pid) {
++        keys.retain(|_, k| k != key);
++        if keys.is_empty() {
++            inode_keys.remove(&pid);
++        }
++    }
++}
++
++fn wake_all(wakers: Vec<Waker>) {
++    for waker in wakers {
++        waker.wake();
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Request {
++    Flock {
++        ofd: u64,
++        kind: FlockKind,
++    },
++    Range {
++        pid: LockPid,
++        kind: RangeKind,
++        range: LockRange,
++        inode: Option<u64>,
++    },
++}
++
++/// A lock request that waits. Each poll tries to take the lock; while it
++/// cannot, the future sleeps until a lock on the same file changes. Dropping
++/// it (a signal, the process exiting) takes the waiter out of the table and
++/// out of the wait-for graph.
++#[must_use = "a lock request does nothing unless it is polled"]
++#[derive(Debug)]
++pub struct LockWait {
++    table: Arc<FileLockTable>,
++    key: FileKey,
++    request: Request,
++    waiter: Option<u64>,
++}
++
++impl Future for LockWait {
++    type Output = Result<(), Errno>;
++
++    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++        let this = &mut *self;
++        let mut wakers = Vec::new();
++        let poll = {
++            let mut state = this.table.lock_state();
++            let limits = this.table.limits;
++            let (attempt, pid) = match this.request {
++                Request::Flock { ofd, kind } => {
++                    (state.flock(&this.key, ofd, kind, limits, &mut wakers), None)
++                }
++                Request::Range {
++                    pid,
++                    kind,
++                    range,
++                    inode,
++                } => (
++                    state.set_range(
++                        &this.key,
++                        pid,
++                        Some(kind),
++                        range,
++                        inode,
++                        true,
++                        limits,
++                        &mut wakers,
++                    ),
++                    Some(pid),
++                ),
++            };
++            let poll = match attempt {
++                Ok(()) => Poll::Ready(Ok(())),
++                Err(Refusal::Error(errno)) => Poll::Ready(Err(errno)),
++                Err(Refusal::Conflict { holder }) => {
++                    state.register_waiter(&mut this.waiter, &this.key, pid, holder, cx.waker());
++                    Poll::Pending
++                }
++            };
++            if poll.is_ready()
++                && let Some(id) = this.waiter.take()
++            {
++                state.waiters.remove(&id);
++            }
++            state.prune(&this.key);
++            poll
++        };
++        wake_all(wakers);
++        poll
++    }
++}
++
++impl Drop for LockWait {
++    fn drop(&mut self) {
++        if let Some(id) = self.waiter.take() {
++            self.table.lock_state().waiters.remove(&id);
++        }
++    }
++}
++
++/// The process whose fcntl record locks are released when its fd table
++/// closes an fd. Set by the first fd_lock_range call of a process.
++#[derive(Debug, Clone)]
++pub struct FcntlLockOwner {
++    pub table: Arc<FileLockTable>,
++    pub pid: LockPid,
++}
++
++#[cfg(test)]
++#[path = "file_locks_test.rs"]
++mod tests;
+diff --git a/lib/wasix/src/os/task/file_locks_test.rs b/lib/wasix/src/os/task/file_locks_test.rs
+new file mode 100644
+index 0000000..24f2f12
+--- /dev/null
++++ b/lib/wasix/src/os/task/file_locks_test.rs
+@@ -0,0 +1,578 @@
++use std::{
++    future::Future,
++    pin::Pin,
++    sync::{
++        Arc,
++        atomic::{AtomicUsize, Ordering},
++    },
++    task::{Context, Poll},
++};
++
++use futures::task::{ArcWake, waker};
++use virtual_fs::FileKey;
++use wasmer_wasix_types::wasi::Errno;
++
++use super::*;
++use crate::fs::OpenFileDescription;
++
++const FILE: FileKey = FileKey::Host { dev: 1, ino: 1 };
++const OTHER_FILE: FileKey = FileKey::Host { dev: 1, ino: 2 };
++
++#[derive(Default)]
++struct CountingWaker(AtomicUsize);
++
++impl ArcWake for CountingWaker {
++    fn wake_by_ref(arc_self: &Arc<Self>) {
++        arc_self.0.fetch_add(1, Ordering::SeqCst);
++    }
++}
++
++impl CountingWaker {
++    fn wakes(&self) -> usize {
++        self.0.load(Ordering::SeqCst)
++    }
++}
++
++fn poll_once(wait: &mut LockWait, counter: &Arc<CountingWaker>) -> Poll<Result<(), Errno>> {
++    let waker = waker(counter.clone());
++    let mut cx = Context::from_waker(&waker);
++    Pin::new(wait).poll(&mut cx)
++}
++
++fn range(start: i64, end: i64) -> LockRange {
++    LockRange { start, end }
++}
++
++fn lock(pid: LockPid, kind: RangeKind, start: i64, end: i64) -> RangeLock {
++    RangeLock {
++        pid,
++        kind,
++        range: range(start, end),
++    }
++}
++
++fn waiter_count(table: &FileLockTable) -> usize {
++    table.lock_state().waiters.len()
++}
++
++// flock
++
++#[test]
++fn two_shared_flocks_of_different_descriptions_coexist() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Shared), Ok(()));
++    assert_eq!(table.flock_try(&FILE, 2, FlockKind::Shared), Ok(()));
++    assert_eq!(table.record_count(), 2);
++}
++
++#[test]
++fn a_second_open_of_the_same_file_conflicts_with_an_exclusive_flock() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++    assert_eq!(
++        table.flock_try(&FILE, 2, FlockKind::Shared),
++        Err(Errno::Again)
++    );
++    assert_eq!(
++        table.flock_try(&FILE, 2, FlockKind::Exclusive),
++        Err(Errno::Again)
++    );
++    // Another file is not affected.
++    assert_eq!(
++        table.flock_try(&OTHER_FILE, 2, FlockKind::Exclusive),
++        Ok(())
++    );
++}
++
++#[test]
++fn a_shared_flock_blocks_an_exclusive_one() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Shared), Ok(()));
++    assert_eq!(
++        table.flock_try(&FILE, 2, FlockKind::Exclusive),
++        Err(Errno::Again)
++    );
++}
++
++#[test]
++fn taking_the_same_flock_again_changes_nothing() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++    assert_eq!(table.record_count(), 1);
++}
++
++#[test]
++fn a_failed_nonblocking_conversion_leaves_the_description_without_a_lock() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Shared), Ok(()));
++    assert_eq!(table.flock_try(&FILE, 2, FlockKind::Shared), Ok(()));
++    // 1 converts to EX: its SH goes first, then 2's SH refuses the EX.
++    assert_eq!(
++        table.flock_try(&FILE, 1, FlockKind::Exclusive),
++        Err(Errno::Again)
++    );
++    assert_eq!(table.record_count(), 1);
++    // So 2 can now convert to EX.
++    assert_eq!(table.flock_try(&FILE, 2, FlockKind::Exclusive), Ok(()));
++}
++
++#[test]
++fn a_flock_is_released_only_by_the_last_close_of_its_description() {
++    let table = Arc::new(FileLockTable::new());
++    let ofd = Arc::new(OpenFileDescription::default());
++    let dup = ofd.clone();
++    let id = ofd.flock_owner(&table, &FILE);
++    assert_eq!(table.flock_try(&FILE, id, FlockKind::Exclusive), Ok(()));
++
++    drop(ofd);
++    assert_eq!(
++        table.flock_try(&FILE, 99, FlockKind::Shared),
++        Err(Errno::Again)
++    );
++
++    drop(dup);
++    assert_eq!(table.flock_try(&FILE, 99, FlockKind::Shared), Ok(()));
++}
++
++#[test]
++fn lock_un_releases_the_flock_of_the_description() {
++    let table = Arc::new(FileLockTable::new());
++    let ofd = OpenFileDescription::default();
++    let id = ofd.flock_owner(&table, &FILE);
++    assert_eq!(table.flock_try(&FILE, id, FlockKind::Exclusive), Ok(()));
++    ofd.flock_unlock();
++    assert_eq!(table.record_count(), 0);
++    assert_eq!(table.flock_try(&FILE, 99, FlockKind::Exclusive), Ok(()));
++}
++
++#[test]
++fn a_waiting_flock_is_granted_when_the_holder_unlocks() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++
++    let counter = Arc::new(CountingWaker::default());
++    let mut wait = table.flock_wait(&FILE, 2, FlockKind::Shared);
++    assert_eq!(poll_once(&mut wait, &counter), Poll::Pending);
++    assert_eq!(waiter_count(&table), 1);
++
++    table.flock_unlock(&FILE, 1);
++    assert!(counter.wakes() >= 1);
++    assert_eq!(poll_once(&mut wait, &counter), Poll::Ready(Ok(())));
++    assert_eq!(waiter_count(&table), 0);
++    assert_eq!(
++        table.flock_try(&FILE, 3, FlockKind::Exclusive),
++        Err(Errno::Again)
++    );
++}
++
++#[test]
++fn dropping_a_waiting_request_removes_its_waiter() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++    let counter = Arc::new(CountingWaker::default());
++    let mut wait = table.flock_wait(&FILE, 2, FlockKind::Exclusive);
++    assert_eq!(poll_once(&mut wait, &counter), Poll::Pending);
++    drop(wait);
++    assert_eq!(waiter_count(&table), 0);
++    // Nothing was granted to the dropped request.
++    table.flock_unlock(&FILE, 1);
++    assert_eq!(table.record_count(), 0);
++}
++
++#[test]
++fn flock_and_fcntl_locks_do_not_see_each_other() {
++    let table = FileLockTable::new();
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Exclusive), Ok(()));
++    assert_eq!(
++        table.range_try(
++            &FILE,
++            7,
++            Some(RangeKind::Write),
++            range(0, LockRange::TO_END),
++            None
++        ),
++        Ok(())
++    );
++}
++
++// fcntl record locks
++
++#[test]
++fn a_lock_over_part_of_an_own_lock_of_the_other_kind_splits_it() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 99), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(10, 19), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![
++            lock(1, RangeKind::Read, 0, 9),
++            lock(1, RangeKind::Write, 10, 19),
++            lock(1, RangeKind::Read, 20, 99),
++        ]
++    );
++    assert_eq!(table.record_count(), 3);
++}
++
++#[test]
++fn adjacent_and_overlapping_own_locks_of_one_kind_merge() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 9), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(10, 19), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(15, 30), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Read, 0, 30)]
++    );
++    assert_eq!(table.record_count(), 1);
++}
++
++#[test]
++fn unlocking_the_middle_of_a_lock_splits_it() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 99), None),
++        Ok(())
++    );
++    assert_eq!(table.range_try(&FILE, 1, None, range(10, 19), None), Ok(()));
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![
++            lock(1, RangeKind::Write, 0, 9),
++            lock(1, RangeKind::Write, 20, 99)
++        ]
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, None, range(0, LockRange::TO_END), None),
++        Ok(())
++    );
++    assert!(table.ranges_of(&FILE, 1).is_empty());
++    assert_eq!(table.record_count(), 0);
++    assert!(!table.holds_range_locks(1));
++}
++
++#[test]
++fn own_record_locks_never_conflict() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 9), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(5, 15), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 20), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Write, 0, 20)]
++    );
++}
++
++#[test]
++fn read_locks_of_two_processes_coexist_and_a_write_lock_conflicts() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 9), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Read), range(5, 15), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Write), range(9, 9), None),
++        Err(Errno::Again)
++    );
++    // No overlap, no conflict.
++    assert_eq!(
++        table.range_try(&FILE, 3, Some(RangeKind::Write), range(16, 20), None),
++        Ok(())
++    );
++    // Unlocking never conflicts.
++    assert_eq!(table.range_try(&FILE, 2, None, range(0, 9), None), Ok(()));
++}
++
++#[test]
++fn getlk_reports_the_first_conflicting_lock_of_another_process() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(
++            &FILE,
++            1,
++            Some(RangeKind::Write),
++            range(5, LockRange::TO_END),
++            None
++        ),
++        Ok(())
++    );
++    let conflict = table
++        .range_conflict(&FILE, 2, RangeKind::Read, range(0, 9))
++        .expect("pid 1's write lock conflicts");
++    assert_eq!(conflict, lock(1, RangeKind::Write, 5, LockRange::TO_END));
++    assert_eq!(conflict.range.start_and_len(), (5, 0));
++    // The holder itself sees no conflict, nor does a range before the lock.
++    assert_eq!(
++        table.range_conflict(&FILE, 1, RangeKind::Write, range(0, 9)),
++        None
++    );
++    assert_eq!(
++        table.range_conflict(&FILE, 2, RangeKind::Write, range(0, 4)),
++        None
++    );
++}
++
++#[test]
++fn closing_any_fd_of_the_file_releases_the_process_locks_on_it() {
++    let table = FileLockTable::new();
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 9), Some(7)),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&OTHER_FILE, 1, Some(RangeKind::Write), range(0, 9), Some(8)),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Read), range(20, 29), Some(7)),
++        Ok(())
++    );
++
++    // The close found no key (the file was busy); the inode finds it.
++    table.release_ranges_on_close(1, None, 7);
++    assert!(table.ranges_of(&FILE, 1).is_empty());
++    assert_eq!(table.ranges_of(&OTHER_FILE, 1).len(), 1);
++    assert_eq!(table.ranges_of(&FILE, 2).len(), 1);
++
++    // A close through another fd of the file (another inode) gives the key.
++    table.release_ranges_on_close(1, Some(OTHER_FILE), 1234);
++    assert!(table.ranges_of(&OTHER_FILE, 1).is_empty());
++    assert!(!table.holds_range_locks(1));
++    assert_eq!(table.record_count(), 1);
++}
++
++#[test]
++fn process_exit_releases_all_its_record_locks_and_wakes_waiters() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 9), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&OTHER_FILE, 1, Some(RangeKind::Read), range(0, 9), None),
++        Ok(())
++    );
++    let counter = Arc::new(CountingWaker::default());
++    let mut wait = table.range_wait(&FILE, 2, RangeKind::Write, range(0, 0), None);
++    assert_eq!(poll_once(&mut wait, &counter), Poll::Pending);
++
++    table.release_process(1);
++    assert!(counter.wakes() >= 1);
++    assert!(table.ranges_of(&OTHER_FILE, 1).is_empty());
++    assert_eq!(poll_once(&mut wait, &counter), Poll::Ready(Ok(())));
++    assert_eq!(table.record_count(), 1);
++}
++
++#[test]
++fn a_cycle_of_two_waiting_processes_gives_edeadlk() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Write), range(1, 1), None),
++        Ok(())
++    );
++
++    let counter = Arc::new(CountingWaker::default());
++    let mut first = table.range_wait(&FILE, 1, RangeKind::Write, range(1, 1), None);
++    assert_eq!(poll_once(&mut first, &counter), Poll::Pending);
++
++    let mut second = table.range_wait(&FILE, 2, RangeKind::Write, range(0, 0), None);
++    assert_eq!(
++        poll_once(&mut second, &counter),
++        Poll::Ready(Err(Errno::Deadlk))
++    );
++    drop(second);
++
++    // The second process gives up its lock; the first one gets it.
++    assert_eq!(table.range_try(&FILE, 2, None, range(1, 1), None), Ok(()));
++    assert!(counter.wakes() >= 1);
++    assert_eq!(poll_once(&mut first, &counter), Poll::Ready(Ok(())));
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Write, 0, 1)]
++    );
++}
++
++#[test]
++fn a_waiter_leaves_the_wait_for_graph_when_it_stops_waiting() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Write), range(1, 1), None),
++        Ok(())
++    );
++
++    let counter = Arc::new(CountingWaker::default());
++    let mut first = table.range_wait(&FILE, 1, RangeKind::Write, range(1, 1), None);
++    assert_eq!(poll_once(&mut first, &counter), Poll::Pending);
++    // A signal ends the wait.
++    drop(first);
++
++    let mut second = table.range_wait(&FILE, 2, RangeKind::Write, range(0, 0), None);
++    assert_eq!(poll_once(&mut second, &counter), Poll::Pending);
++}
++
++#[test]
++fn a_nonblocking_request_never_reports_edeadlk() {
++    let table = Arc::new(FileLockTable::new());
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Write), range(1, 1), None),
++        Ok(())
++    );
++    let counter = Arc::new(CountingWaker::default());
++    let mut first = table.range_wait(&FILE, 1, RangeKind::Write, range(1, 1), None);
++    assert_eq!(poll_once(&mut first, &counter), Poll::Pending);
++    assert_eq!(
++        table.range_try(&FILE, 2, Some(RangeKind::Write), range(0, 0), None),
++        Err(Errno::Again)
++    );
++}
++
++#[test]
++fn the_instance_record_cap_gives_enolck() {
++    let table = FileLockTable::with_limits(2, 10);
++    assert_eq!(table.flock_try(&FILE, 1, FlockKind::Shared), Ok(()));
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.flock_try(&FILE, 2, FlockKind::Shared),
++        Err(Errno::Nolck)
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(5, 5), None),
++        Err(Errno::Nolck)
++    );
++    // A request that does not add a record still works.
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 3), None),
++        Ok(())
++    );
++    assert_eq!(table.record_count(), 2);
++}
++
++#[test]
++fn the_per_process_record_cap_gives_enolck() {
++    let table = FileLockTable::with_limits(100, 2);
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(2, 2), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&OTHER_FILE, 1, Some(RangeKind::Read), range(4, 4), None),
++        Err(Errno::Nolck)
++    );
++    // Another process has its own budget.
++    assert_eq!(
++        table.range_try(&OTHER_FILE, 2, Some(RangeKind::Read), range(4, 4), None),
++        Ok(())
++    );
++    // Filling the gap merges three locks into one.
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Read), range(1, 1), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Read, 0, 2)]
++    );
++}
++
++#[test]
++fn ranges_that_overflow_or_start_below_zero_give_einval() {
++    assert_eq!(LockRange::resolve(i64::MAX, 1, 0), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(i64::MIN, i64::MIN, 0), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(0, -1, 0), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(0, i64::MAX, 2), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(1, i64::MAX, i64::MAX), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(0, 0, i64::MIN), Err(Errno::Inval));
++    assert_eq!(LockRange::resolve(0, 3, -4), Err(Errno::Inval));
++}
++
++#[test]
++fn ranges_resolve_as_fcntl_defines_them() {
++    assert_eq!(LockRange::resolve(0, 0, 0), Ok(range(0, LockRange::TO_END)));
++    assert_eq!(LockRange::resolve(0, 10, 5), Ok(range(10, 14)));
++    assert_eq!(LockRange::resolve(100, -10, 5), Ok(range(90, 94)));
++    assert_eq!(LockRange::resolve(0, 10, -3), Ok(range(7, 9)));
++    assert_eq!(LockRange::resolve(5, 0, -5), Ok(range(0, 4)));
++    assert_eq!(
++        LockRange::resolve(0, 0, i64::MAX),
++        Ok(range(0, i64::MAX - 1))
++    );
++    assert_eq!(range(10, 14).start_and_len(), (10, 5));
++}
++
++#[test]
++fn locks_at_the_end_of_the_offset_space_split_and_merge_without_overflow() {
++    let table = FileLockTable::new();
++    let max = LockRange::TO_END;
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, max), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, None, range(max, max), None),
++        Ok(())
++    );
++    assert_eq!(table.range_try(&FILE, 1, None, range(0, 0), None), Ok(()));
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Write, 1, max - 1)]
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(max, max), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.range_try(&FILE, 1, Some(RangeKind::Write), range(0, 0), None),
++        Ok(())
++    );
++    assert_eq!(
++        table.ranges_of(&FILE, 1),
++        vec![lock(1, RangeKind::Write, 0, max)]
++    );
++}
+diff --git a/lib/wasix/src/os/task/mod.rs b/lib/wasix/src/os/task/mod.rs
+index 679f3c0..bf97d77 100644
+--- a/lib/wasix/src/os/task/mod.rs
++++ b/lib/wasix/src/os/task/mod.rs
+@@ -2,6 +2,7 @@
+ 
+ pub mod backoff;
+ pub mod control_plane;
++pub mod file_locks;
+ pub mod process;
+ pub mod process_group;
+ pub mod signal;
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index f99a76c..ba309b8 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -1025,6 +1025,16 @@ impl WasiProcess {
+         tracing::trace!(%pid, %exit_code, "process-terminate");
+         // FIXME: this is wrong, threads might still be running!
+         // Need special logic for the main thread.
++
++        // Exit and kill end the process's fcntl record locks. Every exit
++        // path (exit, a fatal signal, the vfork child, a failed exec) ends
++        // here. Release them before the exit status is visible, so a parent
++        // that waited for the exit finds the locks gone. The flock locks go
++        // with the process's fds.
++        if let Some(plane) = self.compute.upgrade() {
++            plane.file_locks().release_process(pid.raw());
++        }
++
+         let mut guard = self.inner.0.lock().unwrap();
+         for thread in guard.threads.values() {
+             thread.set_status_finished(Ok(exit_code))
+diff --git a/lib/wasix/src/syscalls/wasix/fd_flock.rs b/lib/wasix/src/syscalls/wasix/fd_flock.rs
+new file mode 100644
+index 0000000..f622ffc
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/fd_flock.rs
+@@ -0,0 +1,77 @@
++use super::*;
++use crate::os::task::file_locks::FlockKind;
++use crate::syscalls::*;
++
++/// `op` bits of [`fd_flock`] (the Linux values).
++const LOCK_SH: u32 = 1;
++const LOCK_EX: u32 = 2;
++const LOCK_NB: u32 = 4;
++const LOCK_UN: u32 = 8;
++
++/// ### `fd_flock()`
++/// Applies or removes an advisory lock on the whole file (BSD flock).
++///
++/// The owner is the open file description: dup, dup2, F_DUPFD and fork
++/// share it, while a second open() of the file makes a new one that
++/// conflicts with the first. The lock is released by LOCK_UN and when the
++/// last fd of the description closes, in whichever process that is.
++/// Every process of the runtime instance sees the lock.
++///
++/// Inputs:
++/// - `Fd fd`
++///   The file to lock.
++/// - `u32 op`
++///   Exactly one of LOCK_SH (1), LOCK_EX (2) or LOCK_UN (8), optionally
++///   with LOCK_NB (4).
++///
++/// Errors: EBADF (fd not open), EINVAL (op, or a file with no identity:
++/// pipes, sockets, stdio), EAGAIN (LOCK_NB and a conflict), EINTR (a signal
++/// while waiting), ENOLCK (the lock table is full).
++#[instrument(level = "trace", skip_all, fields(%fd, op), ret)]
++pub fn fd_flock(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    op: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let nonblocking = op & LOCK_NB != 0;
++    let kind = match op & !LOCK_NB {
++        LOCK_SH => Some(FlockKind::Shared),
++        LOCK_EX => Some(FlockKind::Exclusive),
++        LOCK_UN => None,
++        _ => return Ok(Errno::Inval),
++    };
++
++    let (table, fd_entry, key) = {
++        let env = ctx.data();
++        let table = env.control_plane.file_locks().clone();
++        let fd_entry = wasi_try_ok!(env.state.fs.get_fd(fd));
++        let (key, _size) = wasi_try_ok!(env.state.fs.lock_target(&fd_entry));
++        (table, fd_entry, key)
++    };
++    // Holding `fd_entry` keeps the description alive while this call runs,
++    // so a lock granted after a concurrent close is still released.
++    let ofd = fd_entry.inner.ofd.clone();
++
++    let Some(kind) = kind else {
++        ofd.flock_unlock();
++        return Ok(Errno::Success);
++    };
++    let owner = ofd.flock_owner(&table, &key);
++
++    match table.flock_try(&key, owner, kind) {
++        Ok(()) => return Ok(Errno::Success),
++        Err(Errno::Again) if !nonblocking => {}
++        Err(errno) => return Ok(errno),
++    }
++
++    // Wait until the conflicting locks go away. A signal ends the wait with
++    // EINTR and drops the request, which takes it out of the table.
++    let res = __asyncify(&mut ctx, None, table.flock_wait(&key, owner, kind))?;
++    drop(fd_entry);
++    Ok(match res {
++        Ok(()) => Errno::Success,
++        Err(errno) => errno,
++    })
++}
+diff --git a/lib/wasix/src/syscalls/wasix/fd_lock_range.rs b/lib/wasix/src/syscalls/wasix/fd_lock_range.rs
+new file mode 100644
+index 0000000..191fa22
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/fd_lock_range.rs
+@@ -0,0 +1,165 @@
++use super::*;
++use crate::os::task::file_locks::{LockRange, RangeKind};
++use crate::syscalls::*;
++
++/// `cmd` values of [`fd_lock_range`].
++const GETLK: u32 = 0;
++const SETLK: u32 = 1;
++const SETLKW: u32 = 2;
++
++/// `FileLock::l_type` values (Linux's F_RDLCK, F_WRLCK, F_UNLCK).
++const RDLCK: u16 = 0;
++const WRLCK: u16 = 1;
++const UNLCK: u16 = 2;
++
++/// `FileLock::whence` values (WASI's Whence, Linux's SEEK_*).
++const WHENCE_SET: u16 = 0;
++const WHENCE_CUR: u16 = 1;
++const WHENCE_END: u16 = 2;
++
++/// ### `fd_lock_range()`
++/// Tests, applies or removes an advisory record lock on a byte range
++/// (POSIX fcntl F_GETLK, F_SETLK, F_SETLKW).
++///
++/// The owner is the process. Its own locks on a file merge and split; only
++/// locks of other processes conflict. A process loses its locks on a file
++/// when it closes any fd of that file, and all of them when it exits. Every
++/// process of the runtime instance sees the locks; fork does not pass them
++/// to the child.
++///
++/// Inputs:
++/// - `Fd fd`
++///   The file to lock.
++/// - `u32 cmd`
++///   GETLK (0), SETLK (1) or SETLKW (2).
++/// - `FileLock *lock`
++///   The lock (32 bytes). GETLK writes the first conflicting lock back, or
++///   sets only its type to UNLCK when there is none.
++///
++/// Errors: EBADF (fd not open, or RDLCK on an fd not open for reading,
++/// WRLCK on one not open for writing), EINVAL (cmd, type, whence, reserved
++/// fields, a range below 0 or past i64, a file with no identity), EAGAIN
++/// (SETLK and a conflict), EDEADLK (SETLKW would close a cycle of waiting
++/// processes), EINTR (a signal while waiting), ENOLCK (a lock cap).
++#[instrument(level = "trace", skip_all, fields(%fd, cmd), ret)]
++pub fn fd_lock_range<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    cmd: u32,
++    lock: WasmPtr<FileLock, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    if !matches!(cmd, GETLK | SETLK | SETLKW) {
++        return Ok(Errno::Inval);
++    }
++
++    let (table, fd_entry, key, pid, kind, range) = {
++        let env = ctx.data();
++        let memory = unsafe { env.memory_view(&ctx) };
++        let request = wasi_try_mem_ok!(lock.read(&memory));
++        if request.reserved0 != 0 || request.reserved1 != 0 {
++            return Ok(Errno::Inval);
++        }
++        let kind = match request.l_type {
++            RDLCK => Some(RangeKind::Read),
++            WRLCK => Some(RangeKind::Write),
++            UNLCK => None,
++            _ => return Ok(Errno::Inval),
++        };
++
++        let fd_entry = wasi_try_ok!(env.state.fs.get_fd(fd));
++        let (key, size) = wasi_try_ok!(env.state.fs.lock_target(&fd_entry));
++        let base = match request.whence {
++            WHENCE_SET => 0,
++            WHENCE_CUR => wasi_try_ok!(
++                i64::try_from(fd_entry.inner.offset.load(Ordering::Acquire))
++                    .map_err(|_| Errno::Inval)
++            ),
++            WHENCE_END => wasi_try_ok!(i64::try_from(size).map_err(|_| Errno::Inval)),
++            _ => return Ok(Errno::Inval),
++        };
++        let range = wasi_try_ok!(LockRange::resolve(base, request.start, request.len));
++
++        if cmd == GETLK {
++            // GETLK asks about a lock that could be set: UNLCK makes no sense.
++            let Some(kind) = kind else {
++                return Ok(Errno::Inval);
++            };
++            let pid = env.pid().raw();
++            let answer = match env
++                .control_plane
++                .file_locks()
++                .range_conflict(&key, pid, kind, range)
++            {
++                Some(holder) => {
++                    let (start, len) = holder.range.start_and_len();
++                    FileLock {
++                        l_type: match holder.kind {
++                            RangeKind::Read => RDLCK,
++                            RangeKind::Write => WRLCK,
++                        },
++                        whence: WHENCE_SET,
++                        reserved0: 0,
++                        start,
++                        len,
++                        pid: holder.pid,
++                        reserved1: 0,
++                    }
++                }
++                None => FileLock {
++                    l_type: UNLCK,
++                    ..request
++                },
++            };
++            wasi_try_mem_ok!(lock.write(&memory, answer));
++            return Ok(Errno::Success);
++        }
++
++        // A read lock needs an fd open for reading, a write lock one open
++        // for writing (Linux gives EBADF).
++        let rights = fd_entry.inner.rights;
++        match kind {
++            Some(RangeKind::Read) if !rights.contains(Rights::FD_READ) => {
++                return Ok(Errno::Badf);
++            }
++            Some(RangeKind::Write) if !rights.contains(Rights::FD_WRITE) => {
++                return Ok(Errno::Badf);
++            }
++            _ => {}
++        }
++
++        let table = env.control_plane.file_locks().clone();
++        let pid = env.pid().raw();
++        // From now on a close of any fd of this file in this process
++        // releases the process's locks on it.
++        env.state.fs.bind_fcntl_lock_owner(&table, pid);
++        (table, fd_entry, key, pid, kind, range)
++    };
++
++    let inode = Some(fd_entry.inode.ino().as_u64());
++    match table.range_try(&key, pid, kind, range, inode) {
++        Ok(()) => return Ok(Errno::Success),
++        Err(Errno::Again) if cmd == SETLKW => {}
++        Err(errno) => return Ok(errno),
++    }
++    // Unlocking never conflicts, so only a lock request gets here.
++    let Some(kind) = kind else {
++        return Ok(Errno::Success);
++    };
++
++    // Wait until the conflicting locks go away. The wait fails with EDEADLK
++    // when the holder (or a process it waits for) waits for this process. A
++    // signal ends it with EINTR and drops the request, which takes it out of
++    // the wait-for graph.
++    let res = __asyncify(
++        &mut ctx,
++        None,
++        table.range_wait(&key, pid, kind, range, inode),
++    )?;
++    drop(fd_entry);
++    Ok(match res {
++        Ok(()) => Errno::Success,
++        Err(errno) => errno,
++    })
++}
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 868c364..407e835 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -19,6 +19,8 @@ mod fd_chmod;
+ mod fd_dup2;
+ mod fd_fdflags_get;
+ mod fd_fdflags_set;
++mod fd_flock;
++mod fd_lock_range;
+ mod fd_pipe;
+ mod fd_statfs;
+ mod filestat_get2;
+@@ -126,6 +128,8 @@ pub use fd_chmod::*;
+ pub use fd_dup2::*;
+ pub use fd_fdflags_get::*;
+ pub use fd_fdflags_set::*;
++pub use fd_flock::*;
++pub use fd_lock_range::*;
+ pub use fd_pipe::*;
+ pub use fd_statfs::*;
+ pub use filestat_get2::*;
+diff --git a/lib/wasix/tests/wasm_tests/fs/fcntl-two-processes/main.c b/lib/wasix/tests/wasm_tests/fs/fcntl-two-processes/main.c
+new file mode 100644
+index 0000000..bd68114
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fs/fcntl-two-processes/main.c
+@@ -0,0 +1,262 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#FileSystems: host,inmemory,tmp
++//#MappedDirectory: $temp:/locks
++//#ExpectedStdout: fcntl ok
++
++// fd_lock_range: POSIX record locks, owned by the process. Read locks of
++// two processes share a range; a write lock conflicts (EAGAIN); GETLK
++// reports the holder's pid and range. Closing any fd of the file, also a
++// dup or a second open, releases the process's locks. A SETLKW cycle of two
++// processes gives EDEADLK in one of them, and the other gets its lock once
++// the first gives up.
++// The libc does not expose these locks yet, so the fixture imports the
++// engine call itself.
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++struct wasix_file_lock {
++  uint16_t type;
++  uint16_t whence;
++  uint32_t reserved0;
++  int64_t start;
++  int64_t len;
++  uint32_t pid;
++  uint32_t reserved1;
++};
++_Static_assert(sizeof(struct wasix_file_lock) == 32, "FileLock is 32 bytes");
++
++__attribute__((import_module("wasix_32v1"), import_name("fd_lock_range")))
++uint16_t wasix_fd_lock_range(int fd, uint32_t cmd, struct wasix_file_lock* lock);
++
++#define CMD_GETLK 0
++#define CMD_SETLK 1
++#define CMD_SETLKW 2
++
++#define T_RDLCK 0
++#define T_WRLCK 1
++#define T_UNLCK 2
++
++#define WASI_ESUCCESS 0
++#define WASI_EAGAIN 6
++#define WASI_EBADF 8
++#define WASI_EDEADLK 16
++#define WASI_EINVAL 28
++
++#define PATH "/locks/fcntl.lock"
++
++static void fail(const char* what, long got) {
++  printf("FAIL %s: got %ld (errno %d)\n", what, got, errno);
++  fflush(stdout);
++  exit(1);
++}
++
++static void expect(const char* what, long got, long want) {
++  if (got != want) {
++    fail(what, got);
++  }
++}
++
++static int lock_range(int fd, uint32_t cmd, uint16_t type, int64_t start, int64_t len) {
++  struct wasix_file_lock l;
++  memset(&l, 0, sizeof l);
++  l.type = type;
++  l.whence = 0;
++  l.start = start;
++  l.len = len;
++  return wasix_fd_lock_range(fd, cmd, &l);
++}
++
++static int open_file(int flags) {
++  int fd = open(PATH, flags, 0644);
++  if (fd < 0) {
++    fail("open", fd);
++  }
++  return fd;
++}
++
++static void write_byte(int fd, char c) {
++  expect("write to pipe", write(fd, &c, 1), 1);
++}
++
++static char read_byte(int fd) {
++  char c = 0;
++  expect("read from pipe", read(fd, &c, 1), 1);
++  return c;
++}
++
++static void wait_ok(pid_t pid) {
++  int status = 0;
++  expect("waitpid", waitpid(pid, &status, 0), pid);
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++    fail("child status", status);
++  }
++}
++
++static void bad_arguments(void) {
++  int ro = open_file(O_RDONLY);
++  expect("WRLCK on a read-only fd", lock_range(ro, CMD_SETLK, T_WRLCK, 0, 1), WASI_EBADF);
++  expect("cmd 3", lock_range(ro, 3, T_RDLCK, 0, 1), WASI_EINVAL);
++  expect("type 3", lock_range(ro, CMD_SETLK, 3, 0, 1), WASI_EINVAL);
++  expect("start below 0", lock_range(ro, CMD_SETLK, T_RDLCK, -1, 1), WASI_EINVAL);
++  expect("range past i64", lock_range(ro, CMD_SETLK, T_RDLCK, INT64_MAX, 2), WASI_EINVAL);
++  expect("GETLK of UNLCK", lock_range(ro, CMD_GETLK, T_UNLCK, 0, 1), WASI_EINVAL);
++
++  struct wasix_file_lock l;
++  memset(&l, 0, sizeof l);
++  l.type = T_RDLCK;
++  l.len = 1;
++  l.reserved0 = 1;
++  expect("reserved field set", wasix_fd_lock_range(ro, CMD_SETLK, &l), WASI_EINVAL);
++  memset(&l, 0, sizeof l);
++  l.type = T_RDLCK;
++  l.whence = 3;
++  expect("whence 3", wasix_fd_lock_range(ro, CMD_SETLK, &l), WASI_EINVAL);
++
++  int pipefd[2];
++  expect("pipe", pipe(pipefd), 0);
++  expect("lock on a pipe", lock_range(pipefd[1], CMD_SETLK, T_WRLCK, 0, 0), WASI_EINVAL);
++  close(pipefd[0]);
++  close(pipefd[1]);
++  close(ro);
++}
++
++// The child checks the parent's read lock on [0, 10).
++static void shared_and_conflicting_locks(int fd, pid_t parent) {
++  expect("parent RDLCK", lock_range(fd, CMD_SETLK, T_RDLCK, 0, 10), WASI_ESUCCESS);
++
++  pid_t pid = fork();
++  if (pid < 0) {
++    fail("fork", pid);
++  }
++  if (pid == 0) {
++    int own = open_file(O_RDWR);
++    expect("child RDLCK beside RDLCK", lock_range(own, CMD_SETLK, T_RDLCK, 0, 10),
++           WASI_ESUCCESS);
++    expect("child WRLCK", lock_range(own, CMD_SETLK, T_WRLCK, 5, 10), WASI_EAGAIN);
++
++    struct wasix_file_lock l;
++    memset(&l, 0, sizeof l);
++    l.type = T_WRLCK;
++    l.start = 0;
++    l.len = 20;
++    expect("GETLK", wasix_fd_lock_range(own, CMD_GETLK, &l), WASI_ESUCCESS);
++    expect("GETLK type", l.type, T_RDLCK);
++    expect("GETLK whence", l.whence, 0);
++    expect("GETLK start", l.start, 0);
++    expect("GETLK len", l.len, 10);
++    expect("GETLK pid", l.pid, parent);
++
++    memset(&l, 0, sizeof l);
++    l.type = T_WRLCK;
++    l.start = 50;
++    l.len = 10;
++    expect("GETLK, no conflict", wasix_fd_lock_range(own, CMD_GETLK, &l), WASI_ESUCCESS);
++    expect("GETLK, no conflict type", l.type, T_UNLCK);
++    exit(0);
++  }
++  wait_ok(pid);
++}
++
++// After the parent closed an fd of the file, a child can lock all of it.
++static void child_can_lock_everything(const char* what) {
++  pid_t pid = fork();
++  if (pid < 0) {
++    fail("fork", pid);
++  }
++  if (pid == 0) {
++    int own = open_file(O_RDWR);
++    struct wasix_file_lock l;
++    memset(&l, 0, sizeof l);
++    l.type = T_WRLCK;
++    expect(what, wasix_fd_lock_range(own, CMD_GETLK, &l), WASI_ESUCCESS);
++    expect(what, l.type, T_UNLCK);
++    expect(what, lock_range(own, CMD_SETLK, T_WRLCK, 0, 0), WASI_ESUCCESS);
++    exit(0);
++  }
++  wait_ok(pid);
++}
++
++static void closing_any_fd_releases(int fd) {
++  expect("WRLCK", lock_range(fd, CMD_SETLK, T_WRLCK, 20, 10), WASI_ESUCCESS);
++  int dup_fd = dup(fd);
++  close(dup_fd);
++  child_can_lock_everything("after closing a dup");
++
++  expect("WRLCK again", lock_range(fd, CMD_SETLK, T_WRLCK, 0, 0), WASI_ESUCCESS);
++  int other = open_file(O_RDONLY);
++  close(other);
++  child_can_lock_everything("after closing a second open");
++}
++
++static void a_cycle_gives_edeadlk_in_one_process(int fd) {
++  expect("parent holds byte 0", lock_range(fd, CMD_SETLK, T_WRLCK, 0, 1), WASI_ESUCCESS);
++
++  int to_parent[2];
++  expect("pipe", pipe(to_parent), 0);
++
++  pid_t pid = fork();
++  if (pid < 0) {
++    fail("fork", pid);
++  }
++  if (pid == 0) {
++    close(to_parent[0]);
++    int own = open_file(O_RDWR);
++    expect("child holds byte 1", lock_range(own, CMD_SETLK, T_WRLCK, 1, 1), WASI_ESUCCESS);
++    write_byte(to_parent[1], 'r');
++    // Give the parent time to block on byte 1.
++    usleep(200 * 1000);
++    int r = lock_range(own, CMD_SETLKW, T_WRLCK, 0, 1);
++    if (r == WASI_EDEADLK) {
++      // Give up byte 1, so the parent gets it.
++      expect("child UNLCK", lock_range(own, CMD_SETLK, T_UNLCK, 1, 1), WASI_ESUCCESS);
++      write_byte(to_parent[1], 'D');
++    } else if (r == WASI_ESUCCESS) {
++      write_byte(to_parent[1], 'L');
++    } else {
++      fail("child SETLKW", r);
++    }
++    exit(0);
++  }
++
++  close(to_parent[1]);
++  expect("child holds its byte", read_byte(to_parent[0]), 'r');
++  int r = lock_range(fd, CMD_SETLKW, T_WRLCK, 1, 1);
++  if (r == WASI_EDEADLK) {
++    // Give up byte 0, so the child gets it.
++    expect("parent UNLCK", lock_range(fd, CMD_SETLK, T_UNLCK, 0, 1), WASI_ESUCCESS);
++  } else if (r != WASI_ESUCCESS) {
++    fail("parent SETLKW", r);
++  }
++  char child = read_byte(to_parent[0]);
++  wait_ok(pid);
++  if (!((r == WASI_ESUCCESS && child == 'D') || (r == WASI_EDEADLK && child == 'L'))) {
++    printf("FAIL cycle: parent %d, child %c\n", r, child);
++    exit(1);
++  }
++  close(to_parent[0]);
++  expect("parent UNLCK all", lock_range(fd, CMD_SETLK, T_UNLCK, 0, 0), WASI_ESUCCESS);
++}
++
++int main(void) {
++  int fd = open_file(O_CREAT | O_RDWR);
++  char data[100];
++  memset(data, 'x', sizeof data);
++  expect("write", write(fd, data, sizeof data), (long)sizeof data);
++
++  bad_arguments();
++  // bad_arguments closed a read-only fd of the file: no locks were held.
++  pid_t parent = getpid();
++  shared_and_conflicting_locks(fd, parent);
++  closing_any_fd_releases(fd);
++  a_cycle_gives_edeadlk_in_one_process(fd);
++  close(fd);
++  printf("fcntl ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/fs/flock-two-processes/main.c b/lib/wasix/tests/wasm_tests/fs/flock-two-processes/main.c
+new file mode 100644
+index 0000000..534f1b1
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fs/flock-two-processes/main.c
+@@ -0,0 +1,224 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#FileSystems: host,inmemory,tmp
++//#MappedDirectory: $temp:/locks
++//#ExpectedStdout: flock ok
++
++// fd_flock: advisory whole-file locks, owned by the open file description.
++// A second open() of the file conflicts with the first, also in one
++// process; a dup shares the lock. A forked child's LOCK_EX|LOCK_NB gets
++// EAGAIN while the parent holds LOCK_EX, and its blocking LOCK_EX returns
++// only after the parent unlocks. The lock dies with the description's last
++// fd, also when that fd is closed in another process.
++// The libc has no flock yet, so the fixture imports the engine call itself.
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("fd_flock")))
++uint16_t wasix_fd_flock(int fd, uint32_t op);
++
++#define W_LOCK_SH 1
++#define W_LOCK_EX 2
++#define W_LOCK_NB 4
++#define W_LOCK_UN 8
++
++#define WASI_ESUCCESS 0
++#define WASI_EAGAIN 6
++#define WASI_EINVAL 28
++
++#define PATH "/locks/flock.lock"
++
++static void fail(const char* what, long got) {
++  printf("FAIL %s: got %ld (errno %d)\n", what, got, errno);
++  fflush(stdout);
++  exit(1);
++}
++
++static void expect(const char* what, long got, long want) {
++  if (got != want) {
++    fail(what, got);
++  }
++}
++
++static int open_lock_file(void) {
++  int fd = open(PATH, O_CREAT | O_RDWR, 0644);
++  if (fd < 0) {
++    fail("open", fd);
++  }
++  return fd;
++}
++
++static void write_byte(int fd, char c) {
++  expect("write to pipe", write(fd, &c, 1), 1);
++}
++
++static char read_byte(int fd) {
++  char c = 0;
++  expect("read from pipe", read(fd, &c, 1), 1);
++  return c;
++}
++
++// Whether a byte is waiting in the pipe right now (no wait).
++static int byte_is_waiting(int fd) {
++  struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
++  int ready = poll(&pfd, 1, 0);
++  return ready == 1 && (pfd.revents & POLLIN);
++}
++
++static void bad_arguments(void) {
++  int fd = open_lock_file();
++  expect("op 0", wasix_fd_flock(fd, 0), WASI_EINVAL);
++  expect("SH|EX", wasix_fd_flock(fd, W_LOCK_SH | W_LOCK_EX), WASI_EINVAL);
++  expect("NB alone", wasix_fd_flock(fd, W_LOCK_NB), WASI_EINVAL);
++  int pipefd[2];
++  expect("pipe", pipe(pipefd), 0);
++  expect("flock on a pipe", wasix_fd_flock(pipefd[0], W_LOCK_EX), WASI_EINVAL);
++  close(pipefd[0]);
++  close(pipefd[1]);
++  close(fd);
++}
++
++static void second_open_conflicts_in_one_process(void) {
++  int fd = open_lock_file();
++  int other = open_lock_file();
++  expect("EX on the first open", wasix_fd_flock(fd, W_LOCK_EX), WASI_ESUCCESS);
++  expect("EX|NB on a second open", wasix_fd_flock(other, W_LOCK_EX | W_LOCK_NB),
++         WASI_EAGAIN);
++  expect("SH|NB on a second open", wasix_fd_flock(other, W_LOCK_SH | W_LOCK_NB),
++         WASI_EAGAIN);
++  // A dup shares the description, so it already holds the lock.
++  int dup_fd = dup(fd);
++  expect("EX|NB on a dup", wasix_fd_flock(dup_fd, W_LOCK_EX | W_LOCK_NB), WASI_ESUCCESS);
++  expect("UN on the dup", wasix_fd_flock(dup_fd, W_LOCK_UN), WASI_ESUCCESS);
++  expect("SH|NB after UN", wasix_fd_flock(other, W_LOCK_SH | W_LOCK_NB), WASI_ESUCCESS);
++  expect("SH|NB beside SH", wasix_fd_flock(fd, W_LOCK_SH | W_LOCK_NB), WASI_ESUCCESS);
++  close(dup_fd);
++  close(other);
++  close(fd);
++}
++
++static void child_waits_for_the_parent(void) {
++  int fd = open_lock_file();
++  expect("parent EX", wasix_fd_flock(fd, W_LOCK_EX), WASI_ESUCCESS);
++
++  int to_child[2];
++  int to_parent[2];
++  expect("pipe", pipe(to_child), 0);
++  expect("pipe", pipe(to_parent), 0);
++
++  pid_t pid = fork();
++  if (pid < 0) {
++    fail("fork", pid);
++  }
++  if (pid == 0) {
++    close(to_child[1]);
++    close(to_parent[0]);
++    // The inherited fd shares the parent's description; a new open does not.
++    int own = open_lock_file();
++    expect("child EX|NB", wasix_fd_flock(own, W_LOCK_EX | W_LOCK_NB), WASI_EAGAIN);
++    write_byte(to_parent[1], 'w');
++    expect("child blocking EX", wasix_fd_flock(own, W_LOCK_EX), WASI_ESUCCESS);
++    // The parent writes 'U' before it unlocks.
++    if (!byte_is_waiting(to_child[0])) {
++      fail("child got the lock before the parent unlocked", 0);
++    }
++    expect("unlock byte", read_byte(to_child[0]), 'U');
++    expect("child UN", wasix_fd_flock(own, W_LOCK_UN), WASI_ESUCCESS);
++    close(own);
++    exit(0);
++  }
++
++  close(to_child[0]);
++  close(to_parent[1]);
++  expect("child is about to wait", read_byte(to_parent[0]), 'w');
++  // Give the child time to block in its LOCK_EX.
++  usleep(200 * 1000);
++  write_byte(to_child[1], 'U');
++  expect("parent UN", wasix_fd_flock(fd, W_LOCK_UN), WASI_ESUCCESS);
++
++  int status = 0;
++  expect("waitpid", waitpid(pid, &status, 0), pid);
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++    fail("child status", status);
++  }
++  close(to_child[1]);
++  close(to_parent[0]);
++  close(fd);
++}
++
++static void lock_dies_with_the_last_fd(void) {
++  int fd = open_lock_file();
++  int probe = open_lock_file();
++  expect("EX", wasix_fd_flock(fd, W_LOCK_EX), WASI_ESUCCESS);
++  int dup_fd = dup(fd);
++  close(fd);
++  expect("held while a dup is open", wasix_fd_flock(probe, W_LOCK_EX | W_LOCK_NB),
++         WASI_EAGAIN);
++  close(dup_fd);
++  expect("free after the last close", wasix_fd_flock(probe, W_LOCK_EX | W_LOCK_NB),
++         WASI_ESUCCESS);
++  expect("probe UN", wasix_fd_flock(probe, W_LOCK_UN), WASI_ESUCCESS);
++  close(probe);
++}
++
++static void last_close_in_a_child_releases(void) {
++  int fd = open_lock_file();
++  int probe = open_lock_file();
++  expect("EX", wasix_fd_flock(fd, W_LOCK_EX), WASI_ESUCCESS);
++
++  int to_child[2];
++  int to_parent[2];
++  expect("pipe", pipe(to_child), 0);
++  expect("pipe", pipe(to_parent), 0);
++
++  pid_t pid = fork();
++  if (pid < 0) {
++    fail("fork", pid);
++  }
++  if (pid == 0) {
++    close(to_child[1]);
++    close(to_parent[0]);
++    close(probe);
++    expect("go", read_byte(to_child[0]), 'g');
++    // The child holds the last fd of the parent's description.
++    close(fd);
++    write_byte(to_parent[1], 'c');
++    exit(0);
++  }
++
++  close(to_child[0]);
++  close(to_parent[1]);
++  close(fd);
++  expect("held while the child has the fd", wasix_fd_flock(probe, W_LOCK_EX | W_LOCK_NB),
++         WASI_EAGAIN);
++  write_byte(to_child[1], 'g');
++  expect("child closed", read_byte(to_parent[0]), 'c');
++  expect("free after the child's close", wasix_fd_flock(probe, W_LOCK_EX | W_LOCK_NB),
++         WASI_ESUCCESS);
++
++  int status = 0;
++  expect("waitpid", waitpid(pid, &status, 0), pid);
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++    fail("child status", status);
++  }
++  close(probe);
++  close(to_child[1]);
++  close(to_parent[0]);
++}
++
++int main(void) {
++  bad_arguments();
++  second_open_conflicts_in_one_process();
++  child_waits_for_the_parent();
++  lock_dies_with_the_last_fd();
++  last_close_in_a_child_releases();
++  printf("flock ok\n");
++  return 0;
++}

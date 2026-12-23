@@ -95,6 +95,15 @@ class StoreHeldTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             put("other")
 
+    def test_a_revision_and_the_engines_of_several_machines_find_their_build(self):
+        self.assertEqual(added(version="2-r3")["objects"][0]["build"]["file_sha256"], "ff")
+        with self.assertRaises(ValueError):
+            added(version="2-p3")
+        engines = [{"name": "wasmer", "version": "7.6.0", "ok": True, "target": t, "size": n, "sha256": t} for t, n in (("linux", 7), ("mac", 8))]
+        rows = [{**row("wasmer", "7.6.0-p83", "sha384:" + t), "key": ["tools", "wasmer", "7.6.0-p83", t], "size": n} for t, n in (("linux", 7), ("mac", 8))]
+        held = mod.add({"format": 1, "objects": []}, {"objects": rows}, json.dumps({"tools": engines}).encode(), "SH4", "vps3", "c" * 40)
+        self.assertEqual([o["build"]["file_sha256"] for o in held["objects"]], ["linux", "mac"])
+
     def test_the_record_of_another_build_is_refused(self):
         with self.assertRaisesRegex(ValueError, "another build"):
             mod.add({"format": 1, "objects": []}, {"objects": [{**row("dash", "2", "sha384:bbb"), "size": 11}]}, INGEST, "SH4", "vps2", "c" * 40)

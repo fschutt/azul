@@ -1,0 +1,160 @@
+fix(virtual-fs): a folder that two programs make has one winner
+
+The file system of a program with mounts answered yes to mkdir of a folder that
+is there. The look before it covers that, but not when another program makes the
+folder in between: both were told that they had made it, and a lock built on
+mkdir let two in.
+
+Fork branch ci-wip/azci-engine-19 at dcf4ce532616.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after inode-numbers.patch.
+
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index 4ec1afe..f3ec6e1 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -187,20 +187,10 @@ impl MountFileSystem {
+ 
+         self.back_synthetic_parents(&path);
+         match self.resolve_mount(path) {
+-            Some(resolved) => {
+-                let result = match mode {
+-                    Some(mode) => resolved.fs.create_dir_mode(&resolved.delegated_path, mode),
+-                    None => resolved.fs.create_dir(&resolved.delegated_path),
+-                };
+-
+-                if let Err(error) = result
+-                    && error == FsError::AlreadyExists
+-                {
+-                    return Ok(());
+-                }
+-
+-                result
+-            }
++            Some(resolved) => match mode {
++                Some(mode) => resolved.fs.create_dir_mode(&resolved.delegated_path, mode),
++                None => resolved.fs.create_dir(&resolved.delegated_path),
++            },
+             None => Err(FsError::EntryNotFound),
+         }
+     }
+@@ -1913,6 +1903,10 @@ mod tests {
+             .unwrap();
+         assert_eq!(fs.create_dir(Path::new("/usr/local")), Ok(()));
+         assert_eq!(fs.create_dir(Path::new("/usr/local/bin")), Ok(()));
++        assert_eq!(
++            fs.create_dir(Path::new("/usr/local/bin")),
++            Err(FsError::AlreadyExists)
++        );
+         assert_eq!(fs.create_dir(Path::new("/usr/bin")), Ok(()));
+ 
+         assert!(root.metadata(Path::new("/usr/x")).unwrap().is_file());
+@@ -2151,6 +2145,8 @@ mod tests {
+         ] {
+             let mut listed = fs.list_dir(Path::new(path)).unwrap();
+             listed.sort_by(|a, b| a.name.cmp(&b.name));
++            // A listing may leave the number out.
++            listed.iter_mut().for_each(|entry| entry.file_id = None);
+             let mut read: Vec<ListedEntry> = fs
+                 .read_dir(Path::new(path))
+                 .unwrap()
+@@ -2159,6 +2155,7 @@ mod tests {
+                     ListedEntry {
+                         name: entry.file_name(),
+                         file_type: entry.file_type().unwrap(),
++                        file_id: None,
+                     }
+                 })
+                 .collect();
+diff --git a/lib/virtual-fs/src/ops.rs b/lib/virtual-fs/src/ops.rs
+index 0d08db6..0eeae47 100644
+--- a/lib/virtual-fs/src/ops.rs
++++ b/lib/virtual-fs/src/ops.rs
+@@ -62,7 +62,11 @@ where
+         }
+     }
+ 
+-    fs.create_dir(path)
++    match fs.create_dir(path) {
++        // Somebody else made it since the look above.
++        Err(FsError::AlreadyExists) if is_dir(fs, path) => Ok(()),
++        result => result,
++    }
+ }
+ 
+ static WHITEOUT_PREFIX: &str = ".wh.";
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index bb479ec..74bbae8 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -890,7 +890,6 @@ mod tests {
+         builder.preopen_vfs_dirs(["/".to_string()]).unwrap();
+         let env = builder.build().unwrap();
+         let fs = &env.state.fs.root_fs;
+-        fs.create_dir(Path::new("/bin")).unwrap();
+         fs.create_dir(Path::new("/pkg")).unwrap();
+ 
+         let mut target = fs
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index fe41b06..25020b8 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -5045,7 +5045,6 @@ mod tests {
+         // that runs no program file.
+         assert!(matches!(exe_link(&wasi_fs, false), Err(Errno::Noent)));
+ 
+-        wasi_fs.root_fs.create_dir(Path::new("/bin")).unwrap();
+         wasi_fs
+             .root_fs
+             .new_open_options()
+diff --git a/lib/wasix/src/journal/effector/syscalls/path_create_directory.rs b/lib/wasix/src/journal/effector/syscalls/path_create_directory.rs
+index bcca490..9081ef7 100644
+--- a/lib/wasix/src/journal/effector/syscalls/path_create_directory.rs
++++ b/lib/wasix/src/journal/effector/syscalls/path_create_directory.rs
+@@ -1,6 +1,6 @@
+ use std::path::Path;
+ 
+-use virtual_fs::FileSystem;
++use virtual_fs::{FileSystem, FsError};
+ 
+ use crate::VIRTUAL_ROOT_FD;
+ 
+@@ -28,7 +28,11 @@ impl JournalEffector {
+     ) -> anyhow::Result<()> {
+         // see `VIRTUAL_ROOT_FD` for details as to why this exists
+         if fd == VIRTUAL_ROOT_FD {
+-            ctx.data().state.fs.root_fs.create_dir(Path::new(path))?;
++            match ctx.data().state.fs.root_fs.create_dir(Path::new(path)) {
++                // The file system may have outlived the program that made the directory.
++                Ok(()) | Err(FsError::AlreadyExists) => {}
++                Err(err) => return Err(err.into()),
++            }
+         } else {
+             crate::syscalls::path_create_directory_internal(ctx, fd, path).map_err(|err| {
+                 anyhow::format_err!(
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index 004f952..cf79f4f 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -979,12 +979,16 @@ impl WasiEnvBuilder {
+                     // All good
+                 }
+                 Err(FsError::EntryNotFound) => {
+-                    fs_backing.create_dir(dir).map_err(|err| {
+-                        WasiStateCreationError::WasiFsSetupError(format!(
+-                            "Could not create specified current directory at '{}': {err}",
+-                            dir.display()
+-                        ))
+-                    })?;
++                    match fs_backing.create_dir(dir) {
++                        // Another program that starts there may have made it by now.
++                        Ok(()) | Err(FsError::AlreadyExists) => {}
++                        Err(err) => {
++                            return Err(WasiStateCreationError::WasiFsSetupError(format!(
++                                "Could not create specified current directory at '{}': {err}",
++                                dir.display()
++                            )));
++                        }
++                    }
+                 }
+                 Err(err) => {
+                     return Err(WasiStateCreationError::WasiFsSetupError(format!(

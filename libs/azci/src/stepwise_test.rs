@@ -8,14 +8,15 @@ fn workspace(name: &str) -> Held<Workspace> {
     let store = Store { root: root.to_path_buf() };
     let job = store.create(&Spec::default()).expect("a job");
     fs::write(job.work().join("generated.txt"), "made by the run").expect("a file of the run");
-    Held::new(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new(), via: None }, root)
+    let shared = job.make_shared().expect("the shared folders");
+    Held::new(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new(), via: None, shared }, root)
 }
 
 #[test]
 fn a_run_that_passed_loses_its_work_folder_and_keeps_its_state_and_log() {
     let run = workspace("passed");
     run.finish(true);
-    assert!(!run.job.work().exists());
+    assert!(!run.job.work().exists() && !run.job.dir.join("shared").exists());
     assert_eq!(run.job.state().status, Status::Passed);
     assert!(run.job.log_path().is_file());
     let why = run.job.work_removed().expect("a reason");

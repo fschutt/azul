@@ -63,7 +63,6 @@ fn the_first_keystroke_into_an_empty_field_carries_the_values_style_not_the_cont
         },
         DomId::ROOT_ID,
         NodeId::new(CONTAINER),
-        0,
     );
 
     let affected = lw.record_text_input("a");
@@ -194,7 +193,6 @@ fn typing_into_an_empty_field_stops_the_placeholder_from_being_painted() {
         },
         DomId::ROOT_ID,
         NodeId::new(CONTAINER),
-        0,
     );
     let affected = lw.record_text_input("a");
     assert!(

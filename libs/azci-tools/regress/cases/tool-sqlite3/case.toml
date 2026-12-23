@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["sqlite3"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_SQLITE3\" --entrypoint sqlite3 -- -version"

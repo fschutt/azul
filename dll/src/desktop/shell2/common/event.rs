@@ -7628,7 +7628,7 @@ pub trait PlatformWindow {
                 let Some(layout_window) = self.get_layout_window_mut() else {
                     return ProcessEventResult::DoNothing;
                 };
-                if layout_window.undo_text_edit(*target) {
+                if layout_window.undo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                     ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                 } else {
                     ProcessEventResult::DoNothing
@@ -7639,7 +7639,7 @@ pub trait PlatformWindow {
                 let Some(layout_window) = self.get_layout_window_mut() else {
                     return ProcessEventResult::DoNothing;
                 };
-                if layout_window.redo_text_edit(*target) {
+                if layout_window.redo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                     ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                 } else {
                     ProcessEventResult::DoNothing
@@ -7716,40 +7716,12 @@ pub trait PlatformWindow {
                             ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                         }
                     }
-                    KeyboardShortcut::Undo => {
-                        let Some(layout_window) = self.get_layout_window_mut() else {
-                            return ProcessEventResult::DoNothing;
-                        };
-                        match layout_window.undo_text_edit_for_seat(*target, *seat_id) {
-                            Some(restore) => {
-                                let selection = match (restore.range, restore.cursor) {
-                                    (Some(range), _) => azul_core::selection::Selection::Range(range),
-                                    (None, Some(cursor)) => azul_core::selection::Selection::Cursor(cursor),
-                                    (None, None) => {
-                                        return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
-                                    }
-                                };
-                                // The seat's caret goes back into the block its
-                                // edit was in.
-                                let block = layout_window
-                                    .text_edit_manager
-                                    .caret_of(*seat_id)
-                                    .map(|c| c.block)
-                                    .filter(|block| layout_window.is_in_node(*block, *target))
-                                    .or_else(|| layout_window.text_block_named_by(*target));
-                                if let Some(block) = block {
-                                    layout_window.put_seat(*seat_id, block, selection);
-                                }
-                                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
-                            }
-                            None => ProcessEventResult::DoNothing,
-                        }
-                    }
-                    KeyboardShortcut::Redo => {
-                        let Some(layout_window) = self.get_layout_window_mut() else {
-                            return ProcessEventResult::DoNothing;
-                        };
-                        if layout_window.redo_text_edit_for_seat(*target, *seat_id) {
+                    KeyboardShortcut::Undo | KeyboardShortcut::Redo => {
+                        let is_undo = matches!(shortcut, KeyboardShortcut::Undo);
+                        let is_done = self.get_layout_window_mut().is_some_and(|lw| {
+                            if is_undo { lw.undo_text_edit(*seat_id, *target) } else { lw.redo_text_edit(*seat_id, *target) }
+                        });
+                        if is_done {
                             ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                         } else {
                             ProcessEventResult::DoNothing

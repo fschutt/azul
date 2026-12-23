@@ -1,0 +1,1172 @@
+feat(wasix): process groups and sessions, group signals, proc_spawn4
+
+Every process has a process group and a session, with Linux's rules. The
+first process of an instance leads both, and fork and spawn inherit them.
+New calls: proc_setsid, proc_getsid, proc_getpgid, proc_setpgid (EPERM,
+EACCES after exec, ESRCH and EINVAL as on Linux).
+
+proc_signal reads pid as kill(2) does: 0 is the caller's group, -1 is everyone
+but the caller and the first process, and -pgid is a group. Before, a pid of
+0 or less was a no-op Success. The sender needs root or a matching real or
+saved uid (EPERM otherwise), and signal 0 only checks. A process that ended
+and was waited for, or whose parent ended, is ESRCH; before, a pid stayed
+signalable forever.
+
+proc_spawn4 takes proc_spawn3's arguments plus ProcSpawnAttrs (SETPGROUP,
+SETSID, RESETIDS), so posix_spawn puts the child in place before it runs.
+
+There is no controlling terminal: no SIGHUP when a session leader exits, and
+no job control. The rules have unit tests (process_group.rs). The fixture
+process/setsid-group checks setsid, a group kill that reaches a grandchild,
+proc_spawn4 and the EACCES/ESRCH cases.
+
+Fork branch ci-wip/azci-engine-19 at 0d839ce0fce1.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after file-modes-and-owners.patch.
+
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index 7292ee3..c005b40 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -728,6 +728,29 @@ unsafe impl ValueType for Credentials {
+     fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
+ }
+ 
++/// What posix_spawn's attributes ask of a new child (`proc_spawn4`).
++#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
++#[repr(C)]
++pub struct ProcSpawnAttrs {
++    /// [`Self::SETPGROUP`], [`Self::SETSID`], [`Self::RESETIDS`].
++    pub flags: u32,
++    /// With `SETPGROUP`: the group to join; 0 is a new group of the child.
++    pub pgroup: u32,
++    /// Must be 0.
++    pub reserved: u32,
++}
++
++impl ProcSpawnAttrs {
++    pub const SETPGROUP: u32 = 1;
++    pub const SETSID: u32 = 2;
++    pub const RESETIDS: u32 = 4;
++}
++
++unsafe impl ValueType for ProcSpawnAttrs {
++    #[inline]
++    fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
++}
++
+ #[cfg(test)]
+ mod fsstat_layout_tests {
+     use super::Fsstat;
+@@ -781,4 +804,13 @@ mod identity_layout_tests {
+         assert_eq!(offset_of!(Credentials, suid), 16);
+         assert_eq!(offset_of!(Credentials, sgid), 20);
+     }
++
++    #[test]
++    fn spawn_attrs_are_three_u32s() {
++        assert_eq!(size_of::<ProcSpawnAttrs>(), 12);
++        assert_eq!(align_of::<ProcSpawnAttrs>(), 4);
++        assert_eq!(offset_of!(ProcSpawnAttrs, flags), 0);
++        assert_eq!(offset_of!(ProcSpawnAttrs, pgroup), 4);
++        assert_eq!(offset_of!(ProcSpawnAttrs, reserved), 8);
++    }
+ }
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 6bcda1e..81cd252 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -604,6 +604,11 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_spawn" => Function::new_typed_with_env(&mut store, env, proc_spawn::<Memory32>),
+         "proc_spawn2" => Function::new_typed_with_env(&mut store, env, proc_spawn2::<Memory32>),
+         "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory32>),
++        "proc_spawn4" => Function::new_typed_with_env(&mut store, env, proc_spawn4::<Memory32>),
++        "proc_setsid" => Function::new_typed_with_env(&mut store, env, proc_setsid::<Memory32>),
++        "proc_getsid" => Function::new_typed_with_env(&mut store, env, proc_getsid::<Memory32>),
++        "proc_getpgid" => Function::new_typed_with_env(&mut store, env, proc_getpgid::<Memory32>),
++        "proc_setpgid" => Function::new_typed_with_env(&mut store, env, proc_setpgid),
+         "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory32>),
+         "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory32>),
+         "random_get" => Function::new_typed_with_env(&mut store, env, random_get::<Memory32>),
+@@ -769,6 +774,11 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_spawn" => Function::new_typed_with_env(&mut store, env, proc_spawn::<Memory64>),
+         "proc_spawn2" => Function::new_typed_with_env(&mut store, env, proc_spawn2::<Memory64>),
+         "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory64>),
++        "proc_spawn4" => Function::new_typed_with_env(&mut store, env, proc_spawn4::<Memory64>),
++        "proc_setsid" => Function::new_typed_with_env(&mut store, env, proc_setsid::<Memory64>),
++        "proc_getsid" => Function::new_typed_with_env(&mut store, env, proc_getsid::<Memory64>),
++        "proc_getpgid" => Function::new_typed_with_env(&mut store, env, proc_getpgid::<Memory64>),
++        "proc_setpgid" => Function::new_typed_with_env(&mut store, env, proc_setpgid),
+         "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory64>),
+         "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory64>),
+         "random_get" => Function::new_typed_with_env(&mut store, env, random_get::<Memory64>),
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 6e9a45d..12610bf 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -166,6 +166,44 @@ impl WasiControlPlane {
+         mutable.next_process_id()
+     }
+ 
++    /// The processes of the instance that still run, in pid order.
++    pub fn live_processes(&self) -> Vec<WasiProcess> {
++        let mut procs: Vec<_> = self
++            .state
++            .mutable
++            .read()
++            .unwrap()
++            .processes
++            .values()
++            .filter(|p| p.is_alive())
++            .cloned()
++            .collect();
++        procs.sort_by_key(|p| p.pid().raw());
++        procs
++    }
++
++    /// Whether `pid` names a process that runs, or one that ended and its
++    /// parent, still running, has not waited for yet (a zombie). A process
++    /// that ended and was waited for, or whose parent ended, is gone.
++    pub fn process_exists(&self, pid: WasiProcessId) -> bool {
++        let Some(process) = self.get_process(pid) else {
++            return false;
++        };
++        process.is_alive()
++            || self
++                .live_processes()
++                .iter()
++                .any(|parent| parent.lock().children.iter().any(|c| c.pid() == pid))
++    }
++
++    /// The running members of process group `pgid`.
++    pub fn group_members(&self, pgid: WasiProcessId) -> Vec<WasiProcess> {
++        self.live_processes()
++            .into_iter()
++            .filter(|p| p.group_and_session().0 == pgid)
++            .collect()
++    }
++
+     /// Gets a reference to a running process
+     pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
+         self.state
+diff --git a/lib/wasix/src/os/task/mod.rs b/lib/wasix/src/os/task/mod.rs
+index 755645f..679f3c0 100644
+--- a/lib/wasix/src/os/task/mod.rs
++++ b/lib/wasix/src/os/task/mod.rs
+@@ -3,6 +3,7 @@
+ pub mod backoff;
+ pub mod control_plane;
+ pub mod process;
++pub mod process_group;
+ pub mod signal;
+ mod task_join_handle;
+ pub mod thread;
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index ff21c93..f99a76c 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -168,6 +168,18 @@ pub struct WasiProcessInner {
+     pub signal_interval_generation: u64,
+     /// List of all the children spawned from this thread
+     pub children: Vec<WasiProcess>,
++    /// The process group, as Linux's pgid. The first process of an instance
++    /// leads its group and session; fork and spawn inherit both.
++    pub pgid: WasiProcessId,
++    /// The session, as Linux's sid.
++    pub sid: WasiProcessId,
++    /// Whether the process has run exec since it was made: `setpgid` from
++    /// its parent is then refused (EACCES), as on Linux.
++    pub has_execd: bool,
++    /// The real, effective and saved ids of the process: the same cell as its
++    /// `WasiState::credentials`, set when the environment is made. Signals
++    /// between processes check them.
++    pub credentials: Option<Arc<Mutex<wasmer_wasix_types::wasi::Credentials>>>,
+     /// Represents a checkpoint which blocks all the threads
+     /// and then executes some maintenance action
+     pub checkpoint: WasiProcessCheckpoint,
+@@ -441,6 +453,10 @@ impl WasiProcess {
+                 signal_intervals: Default::default(),
+                 signal_interval_generation: 0,
+                 children: Default::default(),
++                pgid: pid,
++                sid: pid,
++                has_execd: false,
++                credentials: None,
+                 checkpoint: WasiProcessCheckpoint::Execute,
+                 wakers: Default::default(),
+                 cleanup_started: false,
+@@ -500,6 +516,29 @@ impl WasiProcess {
+ 
+     pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
+         self.pid = pid;
++        // A new process leads its own group and session until it is given
++        // its parent's (fork, spawn) or changes them (setsid, setpgid).
++        let mut inner = self.inner.0.lock().unwrap();
++        inner.pid = pid;
++        inner.pgid = pid;
++        inner.sid = pid;
++    }
++
++    /// The process group and the session of the process.
++    pub fn group_and_session(&self) -> (WasiProcessId, WasiProcessId) {
++        let inner = self.inner.0.lock().unwrap();
++        (inner.pgid, inner.sid)
++    }
++
++    /// Whether the process still runs (it has not exited).
++    pub fn is_alive(&self) -> bool {
++        !self.finished.status().is_finished()
++    }
++
++    /// The process's credentials, once its environment has been made.
++    pub fn credentials(&self) -> Option<wasmer_wasix_types::wasi::Credentials> {
++        let inner = self.inner.0.lock().unwrap();
++        inner.credentials.as_ref().map(|c| *c.lock().unwrap())
+     }
+ 
+     /// Gets the process ID of this process
+diff --git a/lib/wasix/src/os/task/process_group.rs b/lib/wasix/src/os/task/process_group.rs
+new file mode 100644
+index 0000000..5ab0895
+--- /dev/null
++++ b/lib/wasix/src/os/task/process_group.rs
+@@ -0,0 +1,261 @@
++//! Process groups and sessions, with Linux's rules: `setsid`, `setpgid`, and
++//! the processes a signal to a pid, a group or everybody reaches.
++//!
++//! No controlling terminal: a session has no tty, so there is no SIGHUP when
++//! its leader exits and no job control.
++
++use wasmer_wasix_types::wasi::{Credentials, Errno};
++
++use super::{control_plane::WasiControlPlane, process::WasiProcess};
++use crate::WasiProcessId;
++
++/// The pid of the instance's first process, which a signal to every process
++/// (-1) leaves out, as Linux leaves out init.
++pub const FIRST_PID: u32 = 1;
++
++/// `setsid` for `caller`: a new session and group, both its own pid. EPERM
++/// when a group with that id exists already (the caller leads one, or still
++/// has members of a group it led).
++pub fn set_session(plane: &WasiControlPlane, caller: &WasiProcess) -> Result<WasiProcessId, Errno> {
++    let pid = caller.pid();
++    if caller.group_and_session().0 == pid || !plane.group_members(pid).is_empty() {
++        return Err(Errno::Perm);
++    }
++    let mut inner = caller.lock();
++    inner.pgid = pid;
++    inner.sid = pid;
++    Ok(pid)
++}
++
++/// `setpgid(pid, pgid)` for `caller`; 0 means the caller for `pid` and the
++/// target's own pid for `pgid`.
++pub fn set_process_group(
++    plane: &WasiControlPlane,
++    caller: &WasiProcess,
++    pid: u32,
++    pgid: u32,
++) -> Result<(), Errno> {
++    if (pgid as i32) < 0 {
++        return Err(Errno::Inval);
++    }
++    let me = caller.pid();
++    let target_pid = if pid == 0 {
++        me
++    } else {
++        WasiProcessId::from(pid)
++    };
++    let pgid = if pgid == 0 {
++        target_pid
++    } else {
++        WasiProcessId::from(pgid)
++    };
++    let target = if target_pid == me {
++        caller.clone()
++    } else {
++        let child = caller
++            .lock()
++            .children
++            .iter()
++            .find(|c| c.pid() == target_pid)
++            .cloned();
++        child.ok_or(Errno::Srch)?
++    };
++    let (_, my_sid) = caller.group_and_session();
++    let (_, target_sid) = target.group_and_session();
++    if target_pid != me {
++        if target_sid != my_sid {
++            return Err(Errno::Perm);
++        }
++        if target.lock().has_execd {
++            return Err(Errno::Access);
++        }
++    }
++    if target_sid == target_pid {
++        // A session leader stays the leader of its group.
++        return Err(Errno::Perm);
++    }
++    if pgid != target_pid
++        && !plane
++            .group_members(pgid)
++            .iter()
++            .any(|p| p.group_and_session().1 == my_sid)
++    {
++        return Err(Errno::Perm);
++    }
++    target.lock().pgid = pgid;
++    Ok(())
++}
++
++/// Whether a process with `sender` credentials may signal one with
++/// `target`'s, as Linux's kill(2): root, or the sender's real or effective
++/// uid is the target's real or saved uid.
++pub fn may_signal(sender: &Credentials, target: Option<&Credentials>) -> bool {
++    let Some(target) = target else {
++        return true;
++    };
++    sender.euid == 0
++        || [sender.uid, sender.euid]
++            .iter()
++            .any(|id| *id == target.uid || *id == target.suid)
++}
++
++/// The processes kill(`pid`) from `caller` addresses: one process (> 0; a
++/// zombie counts until it is waited for, as on Linux), the
++/// caller's group (0), every process but the caller and the first one (-1),
++/// or group -`pid` (< -1). ESRCH when it addresses none.
++pub fn signal_targets(
++    plane: &WasiControlPlane,
++    caller: &WasiProcess,
++    pid: i32,
++) -> Result<Vec<WasiProcess>, Errno> {
++    let targets = match pid {
++        p if p > 0 => {
++            let pid = WasiProcessId::from(p as u32);
++            match plane.get_process(pid) {
++                Some(process) if plane.process_exists(pid) => vec![process],
++                _ => vec![],
++            }
++        }
++        0 => plane.group_members(caller.group_and_session().0),
++        -1 => plane
++            .live_processes()
++            .into_iter()
++            .filter(|p| p.pid() != caller.pid() && p.pid().raw() != FIRST_PID)
++            .collect(),
++        p => plane.group_members(WasiProcessId::from(p.unsigned_abs())),
++    };
++    if targets.is_empty() {
++        Err(Errno::Srch)
++    } else {
++        Ok(targets)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::state::credentials_for;
++    use wasmer_types::ModuleHash;
++
++    fn plane_with(n: usize) -> (WasiControlPlane, Vec<WasiProcess>) {
++        let plane = WasiControlPlane::default();
++        let procs = (0..n)
++            .map(|_| plane.new_process(ModuleHash::random()).unwrap())
++            .collect();
++        (plane, procs)
++    }
++
++    /// `child` becomes a child of `parent`, in its group and session.
++    fn adopt(parent: &WasiProcess, child: &WasiProcess) {
++        let (pgid, sid) = parent.group_and_session();
++        let mut inner = child.lock();
++        inner.pgid = pgid;
++        inner.sid = sid;
++        drop(inner);
++        parent.lock().children.push(child.clone());
++    }
++
++    #[test]
++    fn setsid_makes_a_new_session_unless_the_caller_leads_a_group() {
++        let (plane, p) = plane_with(2);
++        adopt(&p[0], &p[1]);
++        // The first process leads its group: EPERM, as on Linux.
++        assert_eq!(set_session(&plane, &p[0]), Err(Errno::Perm));
++        // A forked child is no leader: it gets its own session and group.
++        assert_eq!(set_session(&plane, &p[1]), Ok(p[1].pid()));
++        assert_eq!(p[1].group_and_session(), (p[1].pid(), p[1].pid()));
++        // And now leads one.
++        assert_eq!(set_session(&plane, &p[1]), Err(Errno::Perm));
++    }
++
++    #[test]
++    fn setpgid_follows_linux() {
++        let (plane, p) = plane_with(5);
++        let (leader, a, b, other, d) = (&p[0], &p[1], &p[2], &p[3], &p[4]);
++        adopt(leader, a);
++        adopt(leader, b);
++        adopt(leader, d);
++        // A child moves into a new group of its own, then a sibling joins it.
++        assert_eq!(set_process_group(&plane, leader, a.pid().raw(), 0), Ok(()));
++        assert_eq!(a.group_and_session().0, a.pid());
++        assert_eq!(
++            set_process_group(&plane, leader, b.pid().raw(), a.pid().raw()),
++            Ok(())
++        );
++        assert_eq!(b.group_and_session().0, a.pid());
++        // Not a child: ESRCH. A negative group: EINVAL. A group nobody has: EPERM.
++        assert_eq!(
++            set_process_group(&plane, leader, other.pid().raw(), 0),
++            Err(Errno::Srch)
++        );
++        assert_eq!(
++            set_process_group(&plane, leader, 0, u32::MAX),
++            Err(Errno::Inval)
++        );
++        assert_eq!(set_process_group(&plane, a, 0, 999), Err(Errno::Perm));
++        // The session leader cannot leave its group.
++        assert_eq!(
++            set_process_group(&plane, leader, 0, a.pid().raw()),
++            Err(Errno::Perm)
++        );
++        // A child that has exec'd: EACCES.
++        b.lock().has_execd = true;
++        assert_eq!(
++            set_process_group(&plane, leader, b.pid().raw(), 0),
++            Err(Errno::Access)
++        );
++        // A group leader cannot start a session; a child in another session
++        // cannot be moved by its parent.
++        assert_eq!(set_session(&plane, a), Err(Errno::Perm));
++        assert_eq!(set_session(&plane, d), Ok(d.pid()));
++        assert_eq!(
++            set_process_group(&plane, leader, d.pid().raw(), 0),
++            Err(Errno::Perm)
++        );
++    }
++
++    #[test]
++    fn a_signal_reaches_a_pid_a_group_or_everybody_but_init_and_the_caller() {
++        let (plane, p) = plane_with(4);
++        let (init, a, b, c) = (&p[0], &p[1], &p[2], &p[3]);
++        for child in [a, b, c] {
++            adopt(init, child);
++        }
++        set_session(&plane, a).unwrap();
++        adopt(a, b);
++        let pids = |v: Vec<WasiProcess>| v.iter().map(|p| p.pid().raw()).collect::<Vec<_>>();
++        let raw = |p: &WasiProcess| p.pid().raw();
++
++        assert_eq!(
++            pids(signal_targets(&plane, init, raw(c) as i32).unwrap()),
++            [raw(c)]
++        );
++        assert_eq!(
++            pids(signal_targets(&plane, init, -(raw(a) as i32)).unwrap()),
++            [raw(a), raw(b)]
++        );
++        assert_eq!(
++            pids(signal_targets(&plane, b, 0).unwrap()),
++            [raw(a), raw(b)]
++        );
++        assert_eq!(
++            pids(signal_targets(&plane, b, -1).unwrap()),
++            [raw(a), raw(c)]
++        );
++        assert_eq!(signal_targets(&plane, init, -999).err(), Some(Errno::Srch));
++        assert_eq!(signal_targets(&plane, init, 999).err(), Some(Errno::Srch));
++    }
++
++    #[test]
++    fn only_root_or_a_matching_uid_may_signal() {
++        let root = credentials_for(0, 0);
++        let user = credentials_for(1234, 1234);
++        let mut dropped = credentials_for(1234, 1234);
++        dropped.suid = 0;
++        assert!(may_signal(&root, Some(&user)));
++        assert!(may_signal(&user, Some(&user)));
++        assert!(may_signal(&user, Some(&dropped)));
++        assert!(!may_signal(&user, Some(&root)));
++        assert!(may_signal(&user, None));
++    }
++}
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index a62a624..004f952 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -1065,10 +1065,10 @@ impl WasiEnvBuilder {
+             signals: std::sync::Mutex::new(self.signals.iter().map(|s| (s.sig, s.disp)).collect()),
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             sigactions: Default::default(),
+-            credentials: std::sync::Mutex::new(crate::state::credentials_for(
++            credentials: Arc::new(std::sync::Mutex::new(crate::state::credentials_for(
+                 instance_ids.0,
+                 instance_ids.1,
+-            )),
++            ))),
+             instance_ids,
+         };
+ 
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index e78b26e..6b3b0b7 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -158,7 +158,7 @@ impl WasiEnvInit {
+                 signals: std::sync::Mutex::new(self.state.signals.lock().unwrap().deref().clone()),
+                 signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+                 sigactions: std::sync::Mutex::new(*self.state.sigactions.lock().unwrap()),
+-                credentials: std::sync::Mutex::new(self.state.credentials()),
++                credentials: Arc::new(std::sync::Mutex::new(self.state.credentials())),
+                 instance_ids: self.state.instance_ids,
+                 preopen: self.state.preopen.clone(),
+             },
+@@ -315,6 +315,15 @@ impl WasiEnv {
+         thread.copy_stack_from(&self.thread);
+ 
+         let state = Arc::new(self.state.fork());
++        {
++            // The child is in its parent's group and session, and its
++            // credentials are its state's.
++            let (pgid, sid) = self.process.group_and_session();
++            let mut inner = process.lock();
++            inner.pgid = pgid;
++            inner.sid = sid;
++            inner.credentials = Some(state.credentials.clone());
++        }
+ 
+         let bin_factory = self.bin_factory.clone();
+ 
+@@ -504,6 +513,7 @@ impl WasiEnv {
+             replaced_by_exec: false,
+         };
+         env.owned_handles.push(thread);
++        env.process.lock().credentials = Some(env.state.credentials.clone());
+ 
+         // TODO: should not be here - should be callers responsibility!
+         for pkg in &init.webc_dependencies {
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index 10af0c6..48e60de 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -26,7 +26,7 @@ mod types;
+ use std::{
+     collections::{BTreeMap, HashMap},
+     path::Path,
+-    sync::Mutex,
++    sync::{Arc, Mutex},
+     task::Waker,
+     time::Duration,
+ };
+@@ -172,7 +172,7 @@ pub(crate) struct WasiState {
+     /// The real, effective and saved user and group ids of the process.
+     /// Children inherit them; `proc_credentials_set` changes them. Read them
+     /// with [`Self::credentials`].
+-    pub credentials: Mutex<wasmer_wasix_types::wasi::Credentials>,
++    pub credentials: Arc<Mutex<wasmer_wasix_types::wasi::Credentials>>,
+     /// The user and group the instance started as. A host file of the
+     /// engine's own user shows these ids, as a Linux user namespace maps one
+     /// outside id to one inside; a later `proc_credentials_set` does not move
+@@ -334,7 +334,7 @@ impl WasiState {
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             // A fork keeps its parent's handlers.
+             sigactions: Mutex::new(*self.sigactions.lock().unwrap()),
+-            credentials: Mutex::new(self.credentials()),
++            credentials: Arc::new(Mutex::new(self.credentials())),
+             instance_ids: self.instance_ids,
+             preopen: self.preopen.clone(),
+         }
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 1bce329..13c1f06 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -1780,8 +1780,10 @@ pub(crate) fn _prepare_wasi(
+         *wasi_env.state.args.lock().unwrap() = args;
+     }
+ 
+-    // A new program image: the saved ids become the effective ones.
++    // A new program image: the saved ids become the effective ones, and a
++    // parent may no longer move the process to another group.
+     wasi_env.state.exec_credentials();
++    wasi_env.process.lock().has_execd = true;
+ 
+     // The list is the whole environment of the program, as execve and posix_spawn
+     // define it: a variable that the caller unset stays unset. An empty list keeps
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 4053fc8..868c364 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -56,6 +56,7 @@ mod proc_fork_env;
+ mod proc_id;
+ mod proc_join;
+ mod proc_parent;
++mod proc_session;
+ mod proc_sigaction;
+ mod proc_signal;
+ mod proc_signals_get;
+@@ -64,6 +65,7 @@ mod proc_snapshot;
+ mod proc_spawn;
+ mod proc_spawn2;
+ mod proc_spawn3;
++mod proc_spawn4;
+ mod reflect_signature;
+ mod resolve;
+ mod sched_yield;
+@@ -161,6 +163,7 @@ pub use proc_fork_env::*;
+ pub use proc_id::*;
+ pub use proc_join::*;
+ pub use proc_parent::*;
++pub use proc_session::*;
+ pub use proc_sigaction::*;
+ pub use proc_signal::*;
+ pub use proc_signals_get::*;
+@@ -169,6 +172,7 @@ pub use proc_snapshot::*;
+ pub use proc_spawn::*;
+ pub use proc_spawn2::*;
+ pub use proc_spawn3::*;
++pub use proc_spawn4::*;
+ pub use reflect_signature::*;
+ pub use resolve::*;
+ pub use sched_yield::*;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_session.rs b/lib/wasix/src/syscalls/wasix/proc_session.rs
+new file mode 100644
+index 0000000..4e4c0da
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_session.rs
+@@ -0,0 +1,89 @@
++use super::*;
++use crate::os::task::process_group::{set_process_group, set_session};
++use crate::syscalls::*;
++
++/// ### `proc_setsid()`
++/// Starts a new session and process group led by the caller, as `setsid`:
++/// both get the caller's pid, which is written to `ret_sid`. EPERM when the
++/// caller already leads a process group. There is no controlling terminal
++/// to give up.
++#[instrument(level = "trace", skip_all, ret)]
++pub fn proc_setsid<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    ret_sid: WasmPtr<Pid, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let env = ctx.data();
++    let sid = wasi_try_ok!(set_session(&env.control_plane, &env.process));
++    let memory = unsafe { env.memory_view(&ctx) };
++    wasi_try_mem_ok!(ret_sid.write(&memory, sid.raw() as Pid));
++    Ok(Errno::Success)
++}
++
++/// ### `proc_getsid()`
++/// The session of process `pid` (0: the caller), as `getsid`. ESRCH for an
++/// unknown pid.
++#[instrument(level = "trace", skip_all, fields(pid), ret)]
++pub fn proc_getsid<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    pid: Pid,
++    ret_sid: WasmPtr<Pid, M>,
++) -> Errno {
++    group_or_session_of(ctx, pid, ret_sid, |(_, sid)| sid)
++}
++
++/// ### `proc_getpgid()`
++/// The process group of process `pid` (0: the caller), as `getpgid`. ESRCH
++/// for an unknown pid.
++#[instrument(level = "trace", skip_all, fields(pid), ret)]
++pub fn proc_getpgid<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    pid: Pid,
++    ret_pgid: WasmPtr<Pid, M>,
++) -> Errno {
++    group_or_session_of(ctx, pid, ret_pgid, |(pgid, _)| pgid)
++}
++
++fn group_or_session_of<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    pid: Pid,
++    ret: WasmPtr<Pid, M>,
++    pick: fn((WasiProcessId, WasiProcessId)) -> WasiProcessId,
++) -> Errno {
++    let env = ctx.data();
++    let process = if pid == 0 {
++        env.process.clone()
++    } else {
++        match env.control_plane.get_process(WasiProcessId::from(pid)) {
++            Some(process) => process,
++            None => return Errno::Srch,
++        }
++    };
++    let id = pick(process.group_and_session());
++    let memory = unsafe { env.memory_view(&ctx) };
++    wasi_try_mem!(ret.write(&memory, id.raw() as Pid));
++    Errno::Success
++}
++
++/// ### `proc_setpgid()`
++/// Moves process `pid` (0: the caller) into process group `pgid` (0: a new
++/// group with the id `pid`), as `setpgid`. The target is the caller or one of
++/// its children in its session that has not exec'd yet (EACCES), and not a
++/// session leader (EPERM); an existing group must be in the caller's session
++/// (EPERM). EINVAL for a negative `pgid`, ESRCH for any other process.
++#[instrument(level = "trace", skip_all, fields(pid, pgid), ret)]
++pub fn proc_setpgid(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    pid: Pid,
++    pgid: Pid,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let env = ctx.data();
++    wasi_try_ok!(set_process_group(
++        &env.control_plane,
++        &env.process,
++        pid,
++        pgid
++    ));
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/src/syscalls/wasix/proc_signal.rs b/lib/wasix/src/syscalls/wasix/proc_signal.rs
+index 3578bde..4fa4c33 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_signal.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_signal.rs
+@@ -1,29 +1,48 @@
+ use super::*;
++use crate::os::task::process_group::{may_signal, signal_targets};
+ use crate::syscalls::*;
+ 
+ /// ### `proc_signal()`
+-/// Sends a signal to a child process
++/// Sends a signal, as `kill(2)`: `pid` is read as a signed number.
+ ///
+-/// ## Parameters
++/// - `> 0`: that process.
++/// - `0`: every process of the caller's process group.
++/// - `-1`: every process the caller may signal, except itself and the
++///   instance's first process (as Linux leaves out init).
++/// - `< -1`: every process of group `-pid`.
+ ///
+-/// * `pid` - Handle of the child process to wait on
+-/// * `sig` - Signal to send the child process
++/// The caller may signal a process when its effective uid is 0, or its real
++/// or effective uid is the target's real or saved uid. ESRCH when `pid`
++/// addresses no process; EPERM when it may signal none of them. Signal 0
++/// only checks.
+ #[instrument(level = "trace", skip_all, fields(%pid, ?sig), ret)]
+ pub fn proc_signal(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     pid: Pid,
+     sig: Signal,
+ ) -> Result<Errno, WasiError> {
+-    // A non-positive PID addresses a process group or every process, as in
+-    // kill(2). WASIX has no process groups, and the caller's own group always
+-    // exists, so these stay a no-op rather than reporting ESRCH.
+-    let result = if (pid as i32) <= 0 {
+-        Errno::Success
+-    } else if let Some(process) = ctx.data().control_plane.get_process(pid.into()) {
+-        process.signal_own_threads(sig);
+-        Errno::Success
+-    } else {
+-        Errno::Srch
++    let result = {
++        let env = ctx.data();
++        match signal_targets(&env.control_plane, &env.process, pid as i32) {
++            Err(err) => err,
++            Ok(targets) => {
++                let sender = env.state.credentials();
++                let permitted: Vec<_> = targets
++                    .into_iter()
++                    .filter(|t| may_signal(&sender, t.credentials().as_ref()))
++                    .collect();
++                if permitted.is_empty() {
++                    Errno::Perm
++                } else {
++                    if sig != Signal::Signone {
++                        for target in permitted {
++                            target.signal_own_threads(sig);
++                        }
++                    }
++                    Errno::Success
++                }
++            }
++        }
+     };
+ 
+     WasiEnv::do_pending_operations(&mut ctx)?;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+index c56e36c..c950ced 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+@@ -94,6 +94,7 @@ pub fn proc_spawn2<M: MemorySize>(
+         signals,
+         search_path,
+         path.as_deref(),
++        None,
+         ret,
+     )
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index c934d66..f90adc6 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -15,6 +15,45 @@ use crate::{VIRTUAL_ROOT_FD, WasiFs, syscalls::*};
+     fields(name = field::Empty, full_path = field::Empty, pid = field::Empty, tid = field::Empty, %args_len),
+     ret)]
+ pub fn proc_spawn3<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    name: WasmPtr<u8, M>,
++    name_len: M::Offset,
++    args: WasmPtr<WasmPtr<u8, M>, M>,
++    args_len: M::Offset,
++    envs: WasmPtr<WasmPtr<u8, M>, M>,
++    envs_len: M::Offset,
++    fd_ops: WasmPtr<ProcSpawnFdOp<M>, M>,
++    fd_ops_len: M::Offset,
++    signal_actions: WasmPtr<SignalDisposition, M>,
++    signal_actions_len: M::Offset,
++    search_path: Bool,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    ret: WasmPtr<Pid, M>,
++) -> Result<Errno, WasiError> {
++    proc_spawn_syscall(
++        ctx,
++        name,
++        name_len,
++        args,
++        args_len,
++        envs,
++        envs_len,
++        fd_ops,
++        fd_ops_len,
++        signal_actions,
++        signal_actions_len,
++        search_path,
++        path,
++        path_len,
++        None,
++        ret,
++    )
++}
++
++/// `proc_spawn3`, and `proc_spawn4` with its attributes.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn proc_spawn_syscall<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     name: WasmPtr<u8, M>,
+     name_len: M::Offset,
+@@ -29,6 +68,7 @@ pub fn proc_spawn3<M: MemorySize>(
+     search_path: Bool,
+     path: WasmPtr<u8, M>,
+     path_len: M::Offset,
++    attrs: Option<wasmer_wasix_types::wasi::ProcSpawnAttrs>,
+     ret: WasmPtr<Pid, M>,
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+@@ -84,6 +124,7 @@ pub fn proc_spawn3<M: MemorySize>(
+         signals,
+         search_path,
+         path.as_deref(),
++        attrs,
+         ret,
+     )
+ }
+@@ -97,8 +138,12 @@ pub(crate) fn proc_spawn3_impl<M: MemorySize>(
+     signals: Option<Vec<SignalDisposition>>,
+     search_path: Bool,
+     path: Option<&str>,
++    attrs: Option<wasmer_wasix_types::wasi::ProcSpawnAttrs>,
+     ret: WasmPtr<Pid, M>,
+ ) -> Result<Errno, WasiError> {
++    if let Some(attrs) = &attrs {
++        wasi_try_ok!(check_spawn_attrs(ctx.data(), attrs));
++    }
+     let memory = unsafe { ctx.data().memory_view(&ctx) };
+ 
+     // A script is handed to its interpreter under the path the caller spelled.
+@@ -166,6 +211,9 @@ pub(crate) fn proc_spawn3_impl<M: MemorySize>(
+         .record("pid", pid.raw())
+         .record("tid", tid.raw());
+ 
++    if let Some(attrs) = &attrs {
++        apply_spawn_attrs(&child_env, attrs);
++    }
+     _prepare_wasi(&mut child_env, Some(args), envs, signals);
+ 
+     for fd_op in fd_ops {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn4.rs b/lib/wasix/src/syscalls/wasix/proc_spawn4.rs
+new file mode 100644
+index 0000000..86a4cbc
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn4.rs
+@@ -0,0 +1,112 @@
++use wasmer_wasix_types::wasi::ProcSpawnAttrs;
++
++use super::*;
++use crate::syscalls::*;
++
++/// ### `proc_spawn4()`
++/// `proc_spawn3`, plus `attrs`: what posix_spawn's attributes ask of the
++/// child before its first instruction, so the parent need not race it.
++/// `attrs` may be null (as `proc_spawn3`).
++///
++/// - `SETPGROUP`: the child joins process group `pgroup` (0: a new group
++///   with the child's pid); an existing group must be in the caller's
++///   session (EPERM).
++/// - `SETSID`: the child leads a new session and group.
++/// - `RESETIDS`: the child's effective ids become its real ids.
++///
++/// `SETPGROUP` with `SETSID`, unknown flag bits or a non-zero `reserved`:
++/// EINVAL.
++#[instrument(
++    level = "trace",
++    skip_all,
++    fields(name = field::Empty, full_path = field::Empty, pid = field::Empty, tid = field::Empty, %args_len),
++    ret)]
++#[allow(clippy::too_many_arguments)]
++pub fn proc_spawn4<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    name: WasmPtr<u8, M>,
++    name_len: M::Offset,
++    args: WasmPtr<WasmPtr<u8, M>, M>,
++    args_len: M::Offset,
++    envs: WasmPtr<WasmPtr<u8, M>, M>,
++    envs_len: M::Offset,
++    fd_ops: WasmPtr<ProcSpawnFdOp<M>, M>,
++    fd_ops_len: M::Offset,
++    signal_actions: WasmPtr<SignalDisposition, M>,
++    signal_actions_len: M::Offset,
++    search_path: Bool,
++    path: WasmPtr<u8, M>,
++    path_len: M::Offset,
++    attrs: WasmPtr<ProcSpawnAttrs, M>,
++    ret: WasmPtr<Pid, M>,
++) -> Result<Errno, WasiError> {
++    let attrs = if attrs.is_null() {
++        None
++    } else {
++        let memory = unsafe { ctx.data().memory_view(&ctx) };
++        Some(wasi_try_mem_ok!(attrs.read(&memory)))
++    };
++    proc_spawn_syscall(
++        ctx,
++        name,
++        name_len,
++        args,
++        args_len,
++        envs,
++        envs_len,
++        fd_ops,
++        fd_ops_len,
++        signal_actions,
++        signal_actions_len,
++        search_path,
++        path,
++        path_len,
++        attrs,
++        ret,
++    )
++}
++
++/// EINVAL for attributes that make no sense, EPERM for a group the child may
++/// not join; checked before the child exists.
++pub(crate) fn check_spawn_attrs(env: &WasiEnv, attrs: &ProcSpawnAttrs) -> Result<(), Errno> {
++    let known = ProcSpawnAttrs::SETPGROUP | ProcSpawnAttrs::SETSID | ProcSpawnAttrs::RESETIDS;
++    let both = ProcSpawnAttrs::SETPGROUP | ProcSpawnAttrs::SETSID;
++    if attrs.flags & !known != 0 || attrs.reserved != 0 || attrs.flags & both == both {
++        return Err(Errno::Inval);
++    }
++    if attrs.flags & ProcSpawnAttrs::SETPGROUP != 0 && attrs.pgroup != 0 {
++        let (_, sid) = env.process.group_and_session();
++        let group = WasiProcessId::from(attrs.pgroup);
++        if !env
++            .control_plane
++            .group_members(group)
++            .iter()
++            .any(|p| p.group_and_session().1 == sid)
++        {
++            return Err(Errno::Perm);
++        }
++    }
++    Ok(())
++}
++
++/// Puts a new child, not yet started, where `attrs` asks.
++pub(crate) fn apply_spawn_attrs(child: &WasiEnv, attrs: &ProcSpawnAttrs) {
++    let pid = child.process.pid();
++    if attrs.flags & ProcSpawnAttrs::SETSID != 0 {
++        let mut inner = child.process.lock();
++        inner.pgid = pid;
++        inner.sid = pid;
++    }
++    if attrs.flags & ProcSpawnAttrs::SETPGROUP != 0 {
++        child.process.lock().pgid = if attrs.pgroup == 0 {
++            pid
++        } else {
++            WasiProcessId::from(attrs.pgroup)
++        };
++    }
++    if attrs.flags & ProcSpawnAttrs::RESETIDS != 0 {
++        let mut creds = child.state.credentials.lock().unwrap();
++        creds.euid = creds.uid;
++        creds.egid = creds.gid;
++    }
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/setsid-group/build.sh b/lib/wasix/tests/wasm_tests/process/setsid-group/build.sh
+new file mode 100755
+index 0000000..03ecec6
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/setsid-group/build.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++##SkipEngine:V8:SharedMemoryOps are not supported yet
++##BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++##CurrentDirectory: /home
++##MappedDirectory: .:/home
++##ExpectedStdout: setsid-group ok
++
++set -euo pipefail
++
++"$CC" main.c -o main
+diff --git a/lib/wasix/tests/wasm_tests/process/setsid-group/main.c b/lib/wasix/tests/wasm_tests/process/setsid-group/main.c
+new file mode 100644
+index 0000000..bcedd24
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/setsid-group/main.c
+@@ -0,0 +1,139 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++// Process groups and sessions. A forked child calls setsid and forks a
++// grandchild; one kill(-pgid, SIGTERM) from the first process ends both,
++// while the first process, in another group, lives on. A child spawned with
++// proc_spawn4 SETPGROUP leads a new group that kill(-pgid) reaches; one
++// spawned with SETSID leads a new session; a spawned child has exec'd, so
++// setpgid on it is EACCES. kill(pid, 0) on a process that ended and was
++// waited for is ESRCH. The calls are imported directly, so the test does not
++// depend on a libc that already uses them.
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define IMPORT(name) __attribute__((import_module("wasix_32v1"), import_name(#name)))
++IMPORT(proc_setsid) int wx_setsid(uint32_t *ret);
++IMPORT(proc_getsid) int wx_getsid(uint32_t pid, uint32_t *ret);
++IMPORT(proc_getpgid) int wx_getpgid(uint32_t pid, uint32_t *ret);
++IMPORT(proc_setpgid) int wx_setpgid(uint32_t pid, uint32_t pgid);
++IMPORT(proc_signal) int wx_signal(uint32_t pid, uint32_t sig);
++typedef struct { uint32_t flags, pgroup, reserved; } attrs_t;
++IMPORT(proc_spawn4)
++int wx_spawn4(const char *name, size_t name_len, char **args, size_t args_len, char **envs,
++              size_t envs_len, void *fd_ops, size_t fd_ops_len, void *sigs, size_t sigs_len,
++              uint32_t search_path, const char *path, size_t path_len, attrs_t *attrs,
++              uint32_t *ret);
++
++enum { SETPGROUP = 1, SETSID = 2 };
++enum { WASI_EACCES = 2, WASI_EPERM = 63, WASI_ESRCH = 71 };
++enum { WASI_SIGTERM = 15 };
++
++static uint32_t id_of(int (*get)(uint32_t, uint32_t *), uint32_t pid) {
++  uint32_t id = 0;
++  return get(pid, &id) == 0 ? id : 0;
++}
++
++// Waits until pid is gone (kill(pid, 0) is ESRCH), at most ~5 s.
++static int gone(uint32_t pid) {
++  for (int i = 0; i < 500; i++) {
++    if (wx_signal(pid, 0) == WASI_ESRCH) return 1;
++    usleep(10000);
++  }
++  return 0;
++}
++
++static int spawn_sleeper(uint32_t flags, uint32_t *pid) {
++  char *args[] = {"/home/main", "sleep", NULL};
++  attrs_t attrs = {flags, 0, 0};
++  return wx_spawn4("/home/main", strlen("/home/main"), args, 2, NULL, 0, NULL, 0, NULL, 0, 0,
++                   NULL, 0, &attrs, pid);
++}
++
++int main(int argc, char **argv) {
++  if (argc > 1 && strcmp(argv[1], "sleep") == 0) {
++    sleep(60);
++    return 3;
++  }
++  uint32_t me = getpid();
++  uint32_t sid0 = id_of(wx_getsid, 0), pgid0 = id_of(wx_getpgid, 0);
++  if (sid0 == 0 || pgid0 == 0) return 1;
++  // The first process leads its group: setsid is EPERM.
++  uint32_t ignored;
++  if (wx_setsid(&ignored) != WASI_EPERM) return 2;
++
++  int fds[2];
++  if (pipe(fds) != 0) return 10;
++  pid_t child = fork();
++  if (child < 0) return 11;
++  if (child == 0) {
++    uint32_t sid;
++    if (wx_setsid(&sid) != 0 || sid != (uint32_t)getpid()) _exit(20);
++    pid_t grandchild = fork();
++    if (grandchild < 0) _exit(21);
++    if (grandchild == 0) {
++      sleep(60);
++      _exit(22);
++    }
++    uint32_t g = grandchild;
++    if (write(fds[1], &g, sizeof g) != sizeof g) _exit(23);
++    sleep(60);
++    _exit(24);
++  }
++  uint32_t g;
++  if (read(fds[0], &g, sizeof g) != sizeof g) return 12;
++  uint32_t c = child;
++  if (id_of(wx_getsid, c) != c || id_of(wx_getpgid, c) != c) return 13;
++  if (id_of(wx_getpgid, g) != c || id_of(wx_getsid, g) != c) return 14;
++  if (id_of(wx_getpgid, 0) != pgid0) return 15;
++
++  // One signal to the group ends the child and the grandchild, not us.
++  int err = wx_signal((uint32_t)(-(int32_t)c), WASI_SIGTERM);
++  if (err != 0) {
++    fprintf(stderr, "kill(-%u): errno %d\n", c, err);
++    return 16;
++  }
++  int status;
++  if (waitpid(child, &status, 0) != child) return 17;
++  if (WIFEXITED(status) && WEXITSTATUS(status) == 24) return 18;  // it slept on
++  if (!gone(g)) {
++    fprintf(stderr, "the grandchild %u is still there\n", g);
++    return 19;
++  }
++  if (!gone(c)) return 25;
++  // A group with nobody left: ESRCH.
++  if (wx_signal((uint32_t)(-(int32_t)c), WASI_SIGTERM) != WASI_ESRCH) return 26;
++
++  // Spawned into a new group, then a new session.
++  uint32_t p;
++  if ((err = spawn_sleeper(SETPGROUP, &p)) != 0) {
++    fprintf(stderr, "proc_spawn4 SETPGROUP: errno %d\n", err);
++    return 30;
++  }
++  if (id_of(wx_getpgid, p) != p || id_of(wx_getsid, p) != sid0) return 31;
++  if ((err = wx_setpgid(p, pgid0)) != WASI_EACCES) {
++    fprintf(stderr, "setpgid on a spawned child: errno %d, want EACCES\n", err);
++    return 32;
++  }
++  if (wx_signal((uint32_t)(-(int32_t)p), WASI_SIGTERM) != 0) return 33;
++  if (waitpid(p, &status, 0) != (pid_t)p) return 34;
++  if (WIFEXITED(status) && WEXITSTATUS(status) == 3) return 35;
++
++  if ((err = spawn_sleeper(SETSID, &p)) != 0) return 40;
++  if (id_of(wx_getsid, p) != p || id_of(wx_getpgid, p) != p) return 41;
++  attrs_t bad = {SETSID | SETPGROUP, 0, 0};
++  char *args[] = {"/home/main", "sleep", NULL};
++  uint32_t unused;
++  if (wx_spawn4("/home/main", 10, args, 2, NULL, 0, NULL, 0, NULL, 0, 0, NULL, 0, &bad, &unused) !=
++      28 /* EINVAL */)
++    return 42;
++  if (wx_signal(p, WASI_SIGTERM) != 0) return 43;
++  if (waitpid(p, &status, 0) != (pid_t)p) return 44;
++  if (!gone(p)) return 45;
++
++  if ((uint32_t)getpid() != me) return 50;
++  printf("setsid-group ok\n");
++  return 0;
++}

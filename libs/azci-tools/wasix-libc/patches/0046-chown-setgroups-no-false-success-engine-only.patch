@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 46/59] chown, setgroups: no false success (engine-only)
+
+The runtime cannot give a file another owner. chown, fchown, lchown and
+fchownat took uid 0 as success for any file, also one that is not there,
+and gave ENOSYS for the rest. Now the ids a file has already succeed for
+its owner or uid 0, -1 succeeds for anyone, all else is EPERM. setgroups
+is EPERM but for the empty list as uid 0, which is what there is.
+
+In place of the other part of
+https://github.com/fschutt/wasix-libc/pull/34, whose fd_chown,
+path_chown and proc_groups_set our engine does not have.
+---
+ libc-top-half/musl/src/linux/setgroups.c |  9 ++++--
+ libc-top-half/musl/src/unistd/chown.c    |  7 +----
+ libc-top-half/musl/src/unistd/fchown.c   | 14 ++++++----
+ libc-top-half/musl/src/unistd/fchownat.c | 35 ++++++++++++++++++++----
+ libc-top-half/musl/src/unistd/lchown.c   |  7 +----
+ 5 files changed, 46 insertions(+), 26 deletions(-)
+
+diff --git a/libc-top-half/musl/src/linux/setgroups.c b/libc-top-half/musl/src/linux/setgroups.c
+index 5258781..316ab29 100644
+--- a/libc-top-half/musl/src/linux/setgroups.c
++++ b/libc-top-half/musl/src/linux/setgroups.c
+@@ -32,6 +32,7 @@ static void do_setgroups(void *p)
+ }
+ #else
+ #include <errno.h>
++#include <unistd.h>
+ #endif
+ 
+ int setgroups(size_t count, const gid_t list[])
+@@ -43,7 +44,11 @@ int setgroups(size_t count, const gid_t list[])
+ 	__synccall(do_setgroups, &c);
+ 	return __syscall_ret(c.ret);
+ #else
+-  errno = ENOTSUP;
+-  return -1;
++	/* The runtime keeps no supplementary groups. uid 0 may ask for the
++	 * empty list, which is what every process has; all else is EPERM. */
++	if (count == 0 && geteuid() == 0)
++		return 0;
++	errno = EPERM;
++	return -1;
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/chown.c b/libc-top-half/musl/src/unistd/chown.c
+index 68cc383..a86f30f 100644
+--- a/libc-top-half/musl/src/unistd/chown.c
++++ b/libc-top-half/musl/src/unistd/chown.c
+@@ -12,11 +12,6 @@ int chown(const char *path, uid_t uid, gid_t gid)
+ 	return syscall(SYS_fchownat, AT_FDCWD, path, uid, gid, 0);
+ #endif
+ #else
+-	// TODO: Implement ownership in WASIX
+-	if ((uid == 0 || uid == -1) && (gid == 0 || gid == -1))
+-		return 0; // No-op for WASIX, all files belong to 0:0
+-	// Every operation that would change ownership is not implemented in WASIX
+-	errno = ENOSYS;
+-	return -1;
++	return fchownat(AT_FDCWD, path, uid, gid, 0);
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/fchown.c b/libc-top-half/musl/src/unistd/fchown.c
+index 35087ed..23cb31b 100644
+--- a/libc-top-half/musl/src/unistd/fchown.c
++++ b/libc-top-half/musl/src/unistd/fchown.c
+@@ -2,6 +2,10 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include "syscall.h"
++#ifndef __wasilibc_unmodified_upstream
++#include <sys/stat.h>
++hidden int __chown_check(const struct stat *, uid_t, gid_t);
++#endif
+ 
+ int fchown(int fd, uid_t uid, gid_t gid)
+ {
+@@ -18,12 +22,10 @@ int fchown(int fd, uid_t uid, gid_t gid)
+ 	return syscall(SYS_fchownat, AT_FDCWD, buf, uid, gid, 0);
+ #endif
+ #else
+-	// TODO: Implement ownership in WASIX
+-	if ((uid == 0 || uid == -1) && (gid == 0 || gid == -1))
+-		return 0; // No-op for WASIX, all files belong to 0:0
+-	// Every operation that would change ownership is not implemented in WASIX
+-	errno = ENOSYS;
+-	return -1;
++	struct stat st;
++	if (fstat(fd, &st) != 0)
++		return -1;
++	return __chown_check(&st, uid, gid);
+ #endif
+ 
+ }
+diff --git a/libc-top-half/musl/src/unistd/fchownat.c b/libc-top-half/musl/src/unistd/fchownat.c
+index 6275e70..0c6d314 100644
+--- a/libc-top-half/musl/src/unistd/fchownat.c
++++ b/libc-top-half/musl/src/unistd/fchownat.c
+@@ -1,17 +1,40 @@
+ #include <unistd.h>
+ #include <errno.h>
+ #include "syscall.h"
++#ifndef __wasilibc_unmodified_upstream
++#include <fcntl.h>
++#include <sys/stat.h>
++
++/* The runtime has no call that gives a file another owner. What changes
++ * nothing succeeds, with Linux's rule for who may ask: -1 for both by
++ * anyone, the ids the file has by its owner or uid 0. Everything else is
++ * EPERM, as for a user who is not root. */
++hidden int __chown_check(const struct stat *st, uid_t uid, gid_t gid)
++{
++	if (uid == (uid_t)-1 && gid == (gid_t)-1)
++		return 0;
++	uid_t me = geteuid();
++	if ((me == 0 || me == st->st_uid) &&
++	    (uid == (uid_t)-1 || uid == st->st_uid) &&
++	    (gid == (gid_t)-1 || gid == st->st_gid))
++		return 0;
++	errno = EPERM;
++	return -1;
++}
++#endif
+ 
+ int fchownat(int fd, const char *path, uid_t uid, gid_t gid, int flag)
+ {
+ #ifdef __wasilibc_unmodified_upstream /* WASIX has real no ownership yet */
+ 	return syscall(SYS_fchownat, fd, path, uid, gid, flag);
+ #else
+-	// TODO: Implement ownership in WASIX
+-	if ((uid == 0 || uid == -1) && (gid == 0 || gid == -1))
+-		return 0; // No-op for WASIX, all files belong to 0:0
+-	// Every operation that would change ownership is not implemented in WASIX
+-	errno = ENOSYS;
+-	return -1;
++	if (flag & ~AT_SYMLINK_NOFOLLOW) {
++		errno = EINVAL;
++		return -1;
++	}
++	struct stat st;
++	if (fstatat(fd, path, &st, flag) != 0)
++		return -1;
++	return __chown_check(&st, uid, gid);
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/lchown.c b/libc-top-half/musl/src/unistd/lchown.c
+index 747ab33..a6961f4 100644
+--- a/libc-top-half/musl/src/unistd/lchown.c
++++ b/libc-top-half/musl/src/unistd/lchown.c
+@@ -12,11 +12,6 @@ int lchown(const char *path, uid_t uid, gid_t gid)
+ 	return syscall(SYS_fchownat, AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW);
+ #endif
+ #else
+-	// TODO: Implement ownership in WASIX
+-	if ((uid == 0 || uid == -1) && (gid == 0 || gid == -1))
+-		return 0; // No-op for WASIX, all files belong to 0:0
+-	// Every operation that would change ownership is not implemented in WASIX
+-	errno = ENOSYS;
+-	return -1;
++	return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW);
+ #endif
+ }
+-- 
+2.39.5 (Apple Git-154)
+

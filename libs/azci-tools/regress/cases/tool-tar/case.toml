@@ -1,5 +1,5 @@
 id = "tool-tar"
-title = "the smoke test of tools.json for tar 1.35.0 still gives what it expects"
+title = "the smoke test of tools.json for tar 1.35 still gives what it expects"
 guards = ["tar"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["tar"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_TAR\" --entrypoint tar -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["tar"]
+stdout_has = ["tar (GNU tar) 1.35"]
 
 [stock]
 result = "passes"
