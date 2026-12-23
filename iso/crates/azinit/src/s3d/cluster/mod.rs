@@ -29,7 +29,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_mesh::{open as link, Id};
+use azlin_mesh::{open as link, Id, Member};
 use azlin_proto::admin_doc::PeerLink;
 use azlin_proto::budget::{Budget, Over};
 use azlin_proto::raft::Locator;
@@ -331,8 +331,11 @@ async fn turned_out(out: &Notify, net: &Net, id: &Id) {
     loop {
         match tokio::time::timeout(LOOK_AGAIN, out.notified()).await {
             Ok(()) => return tokio::time::sleep(GOODBYE).await,
-            Err(_) if net.has(id) => {}
-            Err(_) => return,
+            Err(_) => match net.member(id) {
+                // with no list to look at nobody is taken out, and no request is let in either
+                Member::Yes | Member::NotKnown => {}
+                Member::No => return,
+            },
         }
     }
 }
@@ -357,21 +360,31 @@ struct RpcService {
 }
 
 impl RpcService {
-    /// The refusal of a peer that is no server of the cluster now.
+    /// The refusal of a peer that is no server of the cluster now, or none.
     fn refusal(&self) -> Option<Response<Full<Bytes>>> {
-        let is_in = match (self.who, &self.net) {
-            (Peer::Server(id), Some(net)) => net.has(&id),
+        let why: &'static str = match (self.who, &self.net) {
+            (Peer::Server(id), Some(net)) => match net.member(&id) {
+                Member::Yes => return None,
+                Member::No => "the caller is no server of this cluster",
+                // the caller may well be one: it is refused and not taken out, its connection stays
+                Member::NotKnown => {
+                    log::warn!(target: "azlin::cluster", "cluster port: a request of {id} is refused, the list of servers was not read yet");
+                    return Some(reply(
+                        StatusCode::FORBIDDEN,
+                        Bytes::from_static(b"this server has not read its list of servers yet"),
+                    ));
+                }
+            },
             // a port without proofs, as tests open it
-            (Peer::Plain, None) => true,
-            (Peer::Server(_), None) | (Peer::Plain, Some(_)) => false,
+            (Peer::Plain, None) => return None,
+            (Peer::Server(_), None) | (Peer::Plain, Some(_)) => {
+                "the caller did not prove which server it is"
+            }
         };
-        if is_in {
-            return None;
-        }
         self.out.notify_one();
         Some(reply(
             StatusCode::FORBIDDEN,
-            Bytes::from_static(b"the caller is no server of this cluster"),
+            Bytes::from_static(why.as_bytes()),
         ))
     }
 }

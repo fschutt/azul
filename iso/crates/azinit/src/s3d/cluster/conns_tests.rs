@@ -53,7 +53,7 @@ fn line(sender: Opening, opened: Instant) -> Line {
 #[tokio::test]
 async fn a_connection_is_used_while_it_leads_to_the_same_server_and_is_not_old() {
     let on_its_way = futures::future::pending().boxed().shared();
-    let failed = futures::future::ready(Err(NoLine::NotAMember(2)));
+    let failed = futures::future::ready(Err(NoLine::NotListed(2)));
     let now = Instant::now();
     let good = line(on_its_way, now);
     let fit = |addr: &str, at: Instant| good.fit(addr, None, at);
@@ -145,30 +145,64 @@ fn a_server_is_silent_after_three_requests_without_an_answer() {
         of: Mutex::default(),
         since: Instant::now(),
     };
-    assert_eq!(standings.of(2), PeerLink::NotKnown, "nobody asked it");
-    standings.note(2, Heard::Nothing);
-    assert_eq!(standings.of(2), PeerLink::NotKnown, "too little to say");
-    standings.note(2, Heard::Answer);
+    let missed = || Err(Failed::NoAnswer(Fault::Late));
+    assert_eq!(standings.of(2), PeerLink::NotAsked);
+    // one that never answered: its connection is of no use after the third miss
+    for silent in [false, false, true] {
+        assert_eq!(is_silent(&standings.note(4, missed())), silent);
+        assert_eq!(standings.of(4), PeerLink::NeverAnswered);
+    }
+    assert!(!is_silent(&standings.note(2, Ok(()))));
     assert_eq!(standings.of(2), PeerLink::Answers);
-    standings.note(2, Heard::Nothing);
-    assert_eq!(standings.of(2), PeerLink::Doubtful);
-    standings.note(2, Heard::Nothing);
-    standings.note(2, Heard::Nothing);
-    assert_eq!(standings.of(2), PeerLink::Silent);
-    standings.note(2, Heard::Answer);
-    assert_eq!(
-        standings.of(2),
-        PeerLink::Silent,
-        "one answer is not enough"
-    );
-    standings.note(2, Heard::Answer);
-    standings.note(2, Heard::Answer);
-    assert_eq!(standings.of(2), PeerLink::Answers);
+    for (silent, link) in [
+        (false, PeerLink::Doubtful),
+        (false, PeerLink::Doubtful),
+        (true, PeerLink::Silent),
+    ] {
+        assert_eq!(is_silent(&standings.note(2, missed())), silent);
+        assert_eq!(standings.of(2), link);
+    }
+    for link in [PeerLink::Returning, PeerLink::Returning, PeerLink::Answers] {
+        assert!(!is_silent(&standings.note(2, Ok(()))));
+        assert_eq!(standings.of(2), link);
+    }
     assert_eq!(
         standings.of(3),
-        PeerLink::NotKnown,
+        PeerLink::NotAsked,
         "and says nothing of another"
     );
     standings.forget(2);
-    assert_eq!(standings.of(2), PeerLink::NotKnown);
+    assert_eq!(standings.of(2), PeerLink::NotAsked);
+}
+
+/// Which servers are called: one that the list names with an id of its own. Why another one is not has a name for each case, and a list
+/// that was not read yet takes nobody out.
+#[test]
+fn a_server_that_the_list_does_not_name_clearly_is_not_called() {
+    use super::super::net::id_of;
+    use azlin_proto::keys::Seed;
+    let seeds = [Seed::generate(), Seed::generate(), Seed::generate()];
+    let ids = [&seeds[0], &seeds[1], &seeds[2]].map(id_of);
+    let net = Net::new(&seeds[0]).unwrap();
+    let conns = Conns::new(Some(net.clone()));
+    let why = |node: u64| conns.line(node, "10.0.0.2:7000").err();
+    // drop: only that it is noted counts here
+    let _ = conns.standings.note(2, Ok(()));
+    assert!(matches!(why(2), Some(NoLine::ListNotRead(2))));
+    assert_eq!(conns.standing(2), PeerLink::NotKnown);
+    net.nodes()
+        .set(vec![(1, ids[0]), (2, ids[1]), (3, ids[2]), (4, ids[2])]);
+    assert_eq!(conns.standing(2), PeerLink::Answers, "it was not forgotten");
+    assert!(matches!(why(1), Some(NoLine::Itself(1))));
+    assert!(matches!(why(3), Some(NoLine::Unclear(3))));
+    assert!(matches!(why(9), Some(NoLine::NotListed(9))));
+    assert_eq!(conns.standing(3), PeerLink::NotListed);
+    net.nodes().set(vec![(1, ids[0])]);
+    assert!(matches!(why(2), Some(NoLine::NotListed(2))));
+    net.nodes().set(vec![(1, ids[0]), (2, ids[1])]);
+    assert_eq!(
+        conns.standing(2),
+        PeerLink::NotAsked,
+        "taken out and put back: it starts anew"
+    );
 }

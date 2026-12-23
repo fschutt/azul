@@ -1283,9 +1283,13 @@ fn x_ar3_nc4_a_read_back_counts_by_its_method_and_a_size_alone_is_no_verificatio
 fn a_word_for_a_peer_s_link_that_nobody_knows_is_not_known() {
     let words = [
         (PeerLink::ThisNode, "\"this_node\""),
+        (PeerLink::NotListed, "\"not_listed\""),
+        (PeerLink::NotAsked, "\"not_asked\""),
+        (PeerLink::NeverAnswered, "\"never_answered\""),
         (PeerLink::Answers, "\"answers\""),
         (PeerLink::Doubtful, "\"doubtful\""),
         (PeerLink::Silent, "\"silent\""),
+        (PeerLink::Returning, "\"returning\""),
         (PeerLink::NotKnown, "\"not_known\""),
     ];
     for (link, word) in words {

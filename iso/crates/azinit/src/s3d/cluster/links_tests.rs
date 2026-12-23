@@ -183,7 +183,7 @@ async fn a_write_to_a_silent_server_is_not_known_and_does_not_hold_up_the_other(
             .await;
         assert!(matches!(asked, Err(ClusterError::Timeout(_))), "{asked:?}");
     }
-    assert_eq!(one.client.standing(3), PeerLink::Silent);
+    assert_eq!(one.client.standing(3), PeerLink::NeverAnswered);
     assert_eq!(one.client.standing(2), PeerLink::Answers);
 }
 
@@ -318,6 +318,32 @@ async fn the_answer_of_a_server_that_is_taken_out_meanwhile_does_not_count() {
     );
     assert_eq!(three.got().len(), 1, "the second one never came");
     assert!(stored(&one.write(2, b"piece").await));
+}
+
+/// Before a server has read its list it lets nobody in and calls nobody. The others are not taken out by it: with the list they are served
+/// at once.
+#[tokio::test]
+async fn a_server_without_a_list_lets_nobody_in_and_calls_nobody() {
+    let seeds = [Seed::generate(), Seed::generate()];
+    let one = Server::start(1, &seeds[0], Does::Stores).await;
+    let two = Server::start(2, &seeds[1], Does::Stores).await;
+    one.knows(&[&one, &two]);
+    two.client
+        .addr_override
+        .write()
+        .unwrap()
+        .insert(1, one.addr.clone());
+    for wrote in [one.write(2, b"in").await, two.write(1, b"out").await] {
+        assert!(
+            matches!(wrote, Wrote::NotStored(NotStored::NotSent(_))),
+            "{wrote:?}"
+        );
+    }
+    assert!(one.got().is_empty() && two.got().is_empty());
+    assert_eq!(two.client.standing(1), PeerLink::NotKnown);
+    two.knows(&[&one, &two]);
+    assert!(stored(&one.write(2, b"in").await));
+    assert!(stored(&two.write(1, b"out").await));
 }
 
 /// Another member at the address of server 2 does not get what is for server 2, although it is trusted itself.

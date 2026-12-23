@@ -4,7 +4,8 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use azlin_mesh::{Id, Me};
+use azlin_mesh::me::NoMe;
+use azlin_mesh::{Id, Me, Member};
 use azlin_proto::keys::Seed;
 
 /// The name of the network in the proofs: a proof for another program of the same owner is none here.
@@ -13,52 +14,83 @@ pub const NETWORK: &str = "azlin-storage";
 /// Why this server can make no links at all.
 #[derive(Debug, thiserror::Error)]
 #[error("the links to the other servers: {0}")]
-pub struct NoLinks(String);
+pub struct NoLinks(NoMe);
 
-/// The servers of the cluster now, by node: written again with every poll of the control plane.
+/// The servers of the cluster now, by node.
 #[derive(Debug, Default)]
-pub struct Nodes(RwLock<Vec<(u64, Id)>>);
+enum List {
+    /// The control plane was not read yet: nobody gets in and nobody is called.
+    #[default]
+    NotRead,
+    Is(Vec<(u64, Id)>),
+}
+
+/// The list that holds now: written again with every poll of the control plane.
+#[derive(Debug, Default)]
+pub struct Nodes(RwLock<List>);
+
+/// What the list says of a node that this server wants to call.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// The node must prove this id.
+    Is(Id),
+    /// The list has no such node, or no id for it.
+    NotListed,
+    /// Two ids for one node, or one id for two nodes: nobody can tell who would answer.
+    Unclear,
+    /// There is no list yet.
+    NotRead,
+}
 
 impl Nodes {
     /// Takes `nodes` as all there are. A server that is not among them any more is refused from the next request on.
     pub fn set(&self, nodes: Vec<(u64, Id)>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = nodes;
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = List::Is(nodes);
     }
 
     /// Whether a server with this id is one of them.
-    #[must_use]
-    pub fn has(&self, id: &Id) -> bool {
-        let nodes = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        nodes.iter().any(|(_, of)| of == id)
+    pub fn member(&self, id: &Id) -> Member {
+        match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
+            List::NotRead => Member::NotKnown,
+            List::Is(nodes) if nodes.iter().any(|(_, of)| of == id) => Member::Yes,
+            List::Is(_) => Member::No,
+        }
     }
 
     /// The node with this id. None for a stranger, and for an id that two nodes have: then nobody can tell which of them it is.
     #[must_use]
     pub fn node_of(&self, id: &Id) -> Option<u64> {
-        let nodes = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let mut named = nodes
-            .iter()
-            .filter(|(_, of)| of == id)
-            .map(|(node, _)| *node);
-        let first = named.next()?;
-        named.all(|node| node == first).then_some(first)
+        match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
+            List::NotRead => None,
+            List::Is(nodes) => only_node(nodes, id),
+        }
     }
 
-    /// The id of a node, to which it must prove itself when it is called. None for a node that has none or two, and for one that shares
-    /// its id with another.
-    #[must_use]
-    pub fn id_of(&self, node: u64) -> Option<Id> {
-        let id = {
-            let nodes = self.0.read().unwrap_or_else(PoisonError::into_inner);
-            let mut ids = nodes
-                .iter()
-                .filter(|(of, _)| *of == node)
-                .map(|(_, id)| *id);
-            let first = ids.next()?;
-            ids.all(|id| id == first).then_some(first)?
+    /// The id of a node, to which it must prove itself when it is called.
+    pub fn id_of(&self, node: u64) -> Named {
+        let list = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let nodes = match &*list {
+            List::NotRead => return Named::NotRead,
+            List::Is(nodes) => nodes,
         };
-        (self.node_of(&id) == Some(node)).then_some(id)
+        let mut ids = nodes.iter().filter(|(of, _)| *of == node);
+        let Some((_, id)) = ids.next() else {
+            return Named::NotListed;
+        };
+        if ids.all(|(_, other)| other == id) && only_node(nodes, id) == Some(node) {
+            Named::Is(*id)
+        } else {
+            Named::Unclear
+        }
     }
+}
+
+/// The node that `nodes` has under this id, when it is one and no more.
+fn only_node(nodes: &[(u64, Id)], id: &Id) -> Option<u64> {
+    let mut named = nodes.iter().filter(|(_, of)| of == id);
+    let (first, _) = named.next()?;
+    named.all(|(node, _)| node == first).then_some(*first)
 }
 
 /// This server's part in the links: its keys, and the servers that it lets in and calls.
@@ -69,7 +101,7 @@ pub struct Net {
 }
 
 impl Net {
-    /// With the keys that come from this node's seed. The list starts empty: nobody gets in before [`Nodes::set`].
+    /// With the keys that come from this node's seed. There is no list yet: nobody gets in before [`Nodes::set`].
     ///
     /// # Errors
     ///
@@ -78,7 +110,13 @@ impl Net {
         let nodes = Arc::new(Nodes::default());
         let members = {
             let nodes = Arc::clone(&nodes);
-            Arc::new(move |network: &str, id: &Id| network == NETWORK && nodes.has(id))
+            Arc::new(move |network: &str, id: &Id| {
+                if network == NETWORK {
+                    nodes.member(id)
+                } else {
+                    Member::No
+                }
+            })
         };
         let provider = Arc::new(super::tls::hybrid_provider());
         let me = Me::new(seed.mesh_keys(), provider, members).map_err(NoLinks)?;
@@ -99,9 +137,8 @@ impl Net {
     }
 
     /// Whether the server with this id is another one of the cluster now: asked for every request.
-    #[must_use]
-    pub fn has(&self, id: &Id) -> bool {
-        self.me.is_member(NETWORK, id)
+    pub fn member(&self, id: &Id) -> Member {
+        self.me.member(NETWORK, id)
     }
 }
 

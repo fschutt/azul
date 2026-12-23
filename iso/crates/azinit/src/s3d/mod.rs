@@ -1473,8 +1473,8 @@ impl Node {
         match u64::try_from(id) {
             Ok(id) if id == self.node_id => PeerLink::ThisNode,
             Ok(id) => self.cluster.standing(id),
-            // no node has a number below zero, so none was asked
-            Err(_) => PeerLink::NotKnown,
+            // no server has a number below zero
+            Err(_) => PeerLink::NotListed,
         }
     }
 

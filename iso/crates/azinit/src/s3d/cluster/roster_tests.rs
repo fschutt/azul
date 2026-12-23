@@ -3,6 +3,7 @@ use azlin_proto::placement::map::{Rule, Server};
 
 use super::super::net::id_of;
 use super::*;
+use azlin_mesh::Member;
 
 fn row(id: i64, mesh_id: String) -> Node {
     Node {
@@ -78,4 +79,27 @@ fn a_node_whose_own_row_is_not_right_is_told_apart() {
     assert_eq!(own(&[row(1, String::new())]), OwnRow::NoId);
     assert_eq!(own(&[row(1, "no id".into())]), OwnRow::NoId);
     assert_eq!(own(&[row(2, other.to_string())]), OwnRow::NoRow);
+}
+
+/// A node that has read nothing of the control plane has no list: the others are "not known", which is no word on who is out.
+#[test]
+fn a_node_that_has_read_nothing_gives_the_links_no_list() {
+    let seed = Seed::generate();
+    let control = Control::new(
+        1,
+        None,
+        None,
+        seed.box_key(),
+        std::time::Duration::from_secs(10),
+        86_400,
+    );
+    let net = Net::new(&seed).unwrap();
+    let mut roster = Roster::default();
+    roster.refresh(&control, &net);
+    assert_eq!(roster.list, Given::Missing);
+    assert_eq!(net.member(&new_id()), Member::NotKnown);
+    // once there was a list, a reading that names nobody counts too
+    roster.list = Given::Yes;
+    roster.refresh(&control, &net);
+    assert_eq!(net.member(&new_id()), Member::No);
 }

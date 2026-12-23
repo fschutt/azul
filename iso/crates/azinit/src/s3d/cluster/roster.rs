@@ -64,19 +64,41 @@ fn listed(rows: &[Node], map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Liste
     listed
 }
 
+/// Whether the links have a list of this node's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Given {
+    /// Not one yet: they let nobody in, and say that they do not know who is in.
+    #[default]
+    NotYet,
+    /// Not one yet, and the log says so.
+    Missing,
+    Yes,
+}
+
 /// Keeps the list of the links, and tells once what is wrong with it.
 #[derive(Debug, Default)]
 pub struct Roster {
+    /// Whether the links have a list already.
+    list: Given,
     own: Option<OwnRow>,
     without: Vec<u64>,
 }
 
 impl Roster {
-    /// Gives `net` the servers that hold now.
+    /// Gives `net` the servers that hold now. Before anything was read of the control plane there is no list to give; from the first one on
+    /// every reading counts, also one that names nobody.
     pub fn refresh(&mut self, control: &Control, net: &Net) {
         let state = control.get();
         let map = control.map().and_then(|map| map.current());
         let map = map.as_ref().map(|current| &current.map);
+        if self.list != Given::Yes && !control.is_loaded() && map.is_none() {
+            if self.list == Given::NotYet {
+                log::warn!(target: "azlin::cluster", "nothing was read of the control plane yet, so no other server is let in or called");
+                self.list = Given::Missing;
+            }
+            return;
+        }
+        self.list = Given::Yes;
         let now = listed(&state.snap.nodes, map, control.node_id, net.me().id());
         net.nodes().set(now.servers);
         if self.own != Some(now.own) {
