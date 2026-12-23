@@ -328,7 +328,7 @@ pub(crate) fn dialog(
         .with_id(ids::ADD_DRIVE)
         .with_css(crate::look::dialog_column())
         // its pages follow each other: on a desktop they are all one width
-        .with_css(if azul_appkit::shell::is_phone() { "" } else { "width: 460px;" })
+        .with_css(if azul_appkit::shell::is_phone() { "" } else { "width: 440px;" })
         .with_css(TEXT_SIZE)
         .with_child(page);
     (title, content)

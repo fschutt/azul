@@ -661,6 +661,8 @@ def scenario(m, app, scene, dump=None):
             if scene.get("under_bars"):
                 preset_step["under_bars"] = True
             steps += [preset_step, {"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
+        # what the state asks for in the background (the preview of a file) is there after a moment
+        steps.append({"op": "wait", "ms": 1500, "real": True})
         if dump:
             steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
         steps.append({"op": "take_screenshot"})
@@ -1006,7 +1008,13 @@ def stand_in_service():
 
 def with_service(plan, url):
     """The plan with the address of the stand-in service in the place of the word {service}."""
-    return [dict(item, args=[a.replace(SERVICE_WORD, url) for a in item["args"]]) for item in plan]
+    # a scripted run asks the network nothing but the addresses of this variable
+    def told(item):
+        env = dict(item.get("env") or {})
+        if any(SERVICE_WORD in a for a in item["args"]):
+            env["AZ_E2E_ALLOW_HTTP"] = "http://127.0.0.1:*"
+        return dict(item, args=[a.replace(SERVICE_WORD, url) for a in item["args"]], env=env)
+    return [told(item) for item in plan]
 
 
 def cmd_run(m, bins, out, shots, jobs=1):
