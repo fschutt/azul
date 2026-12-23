@@ -2,9 +2,9 @@
 //! added, changed and deleted with the same calls as "Advanced" of a domain and "Connect" of a page. At the end the zone has to be what it
 //! was before, record for record, in the JSON of Cloudflare.
 //!
-//! `cf_trial --token-file FILE --domain example.org [--name azl-trial] [--write]`
+//! `cf_trial --token-file FILE --domain example.org [--name azl-trial] [--write | --sweep]`
 //!
-//! Without `--write` it only reads. The token is read from the file, goes to `curl` on its standard input, and is never printed. It works
+//! Without `--write` it only reads. `--sweep` takes away what a trial left at its name that was cut off: only the records that a trial makes. The token is read from the file, goes to `curl` on its standard input, and is never printed. It works
 //! on no other name than the trial's, and stops before the first write when that name has a record. The addresses are the ones that
 //! are kept for documents (RFC 5737). The last line begins with `VERDICT`.
 
@@ -18,7 +18,7 @@ use azworkspace_core::{
     cf_access::{check_token, token_of, TokenCheck, ZoneSeen},
     cf_records::{add, change, delete, list, AddEnd, ChangeEnd, DeleteEnd, NewRecord, RecordDraft, RecordKind, ZoneRecord},
     cloudflare::{Cloudflare, Endpoints, Zone},
-    connect::{Connector, Plan},
+    connect::{clean_host, Connector, Plan},
     limits::Limits,
     stalwart_plan::Secret,
 };
@@ -28,6 +28,16 @@ const FIRST: &str = "192.0.2.10";
 const SECOND: &str = "192.0.2.11";
 const SERVERS: [&str; 2] = ["198.51.100.31", "198.51.100.32"];
 const TEXT: &str = "azlin trial; \"quoted\" \\ end";
+
+/// Whether the trial makes a record like this one: its text, or an address that is kept for documents.
+fn of_a_trial(record: &ZoneRecord) -> bool {
+    let value = record.value();
+    match record.record.kind.as_str() {
+        "A" => [FIRST, SECOND, SERVERS[0], SERVERS[1]].contains(&value.as_str()),
+        "TXT" => value == TEXT,
+        _ => false,
+    }
+}
 
 /// Sends a call with the `curl` of the computer. Everything of the call goes through its standard input, so no argument list holds the
 /// token.
@@ -167,7 +177,7 @@ impl Trial<'_> {
     /// The steps Token and Records of "Connect", and one record of them changed by hand.
     fn connect(&self) -> Result<(), String> {
         let addresses = SERVERS.iter().map(|address| address.parse().map_err(|_| "an address".to_string())).collect::<Result<Vec<_>, String>>()?;
-        let plan = Plan::new(&self.host, &addresses, false).map_err(|words| words.to_string())?;
+        let plan = Plan::new(&self.host, &addresses).map_err(|words| words.to_string())?;
         let connector = Connector::new(&self.cf);
         let zone = connector.token(&plan).map_err(|stop| format!("{:?}: {}", stop.step, stop.words))?;
         expect(zone.name == self.zone.name, "Connect: the token opens the zone", &zone)?;
@@ -181,37 +191,45 @@ impl Trial<'_> {
         expect((now.record.ttl, &now.record.comment) == (made.record.ttl, &made.record.comment), "a change by hand keeps the TTL and the comment", now)
     }
 
-    /// Every record at the trial name goes. None was there before.
+    /// Every record of a trial at the trial name goes. None was there before.
     fn sweep(&self) -> Result<(), String> {
-        for record in self.here()? {
+        for record in self.here()?.into_iter().filter(of_a_trial) {
             match delete(&self.cf, &self.zone.id, &record).map_err(|words| words.to_string())? {
                 DeleteEnd::Deleted | DeleteEnd::Gone => {}
                 end @ (DeleteEnd::ChangedElsewhere(_) | DeleteEnd::OfCloudflare | DeleteEnd::Unsure) => return Err(format!("{} {} stays: {end:?}", record.record.kind, record.record.content)),
             }
         }
         let left = self.here()?;
-        expect(left.is_empty(), "nothing is left at the trial name", &left)
+        expect(left.is_empty(), &format!("nothing is left at {}", self.host), &left)
     }
 }
 
+/// What is done with the zone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Read,
+    Write,
+    Sweep,
+}
+
 /// What the command line asks for.
-#[derive(Default)]
 struct Asked {
     token_file: String,
     domain: String,
     name: String,
-    write: bool,
+    mode: Mode,
 }
 
 fn asked() -> Option<Asked> {
-    let mut asked = Asked { name: "azl-trial".to_string(), ..Asked::default() };
+    let mut asked = Asked { token_file: String::new(), domain: String::new(), name: "azl-trial".to_string(), mode: Mode::Read };
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
         match word.as_str() {
             "--token-file" => asked.token_file = words.next()?,
             "--domain" => asked.domain = words.next()?,
             "--name" => asked.name = words.next()?,
-            "--write" => asked.write = true,
+            "--write" if asked.mode == Mode::Read => asked.mode = Mode::Write,
+            "--sweep" if asked.mode == Mode::Read => asked.mode = Mode::Sweep,
             _ => return None,
         }
     }
@@ -219,6 +237,8 @@ fn asked() -> Option<Asked> {
 }
 
 fn run(asked: &Asked) -> Result<(), String> {
+    // a name of its own below the domain: no star, not the domain itself
+    clean_host(&format!("{}.{}", asked.name, asked.domain)).map_err(|words| words.to_string())?;
     let text = std::fs::read_to_string(&asked.token_file).map_err(|error| format!("the token file: {error}"))?;
     let token = Secret::new(token_of(&text).map_err(|_| "the file holds no token".to_string())?);
     let cf = Cloudflare::new(&Curl, token.clone(), Endpoints::production(), Limits::default());
@@ -238,15 +258,21 @@ fn run(asked: &Asked) -> Result<(), String> {
     said(&format!("the zone has {} records", before.len()));
     let trial = Trial { cf, host: format!("{}.{}", asked.name.to_ascii_lowercase(), zone.name), zone };
     let there = trial.here()?;
+    if asked.mode == Mode::Sweep {
+        println!("found   {} records at {}", there.len(), trial.host);
+        return trial.sweep();
+    }
     expect(there.is_empty(), &format!("{} has no record", trial.host), &there)?;
-    if !asked.write {
+    if asked.mode == Mode::Read {
         println!("only read: with --write the trial name is added, changed and deleted");
         return Ok(());
     }
+    println!("note    if this is cut off, records can stay at {}: the same command with --sweep instead of --write deletes them", trial.host);
     let steps = trial.by_hand().and_then(|()| trial.connect());
-    let swept = trial.sweep();
-    let after = snapshot(&token, &trial.zone)?;
-    let same = expect(before == after, "the zone is what it was before, record for record", (before.len(), after.len()));
+    let swept = trial.sweep().map_err(|why| format!("records can still stand at {}, --sweep deletes them: {why}", trial.host));
+    let same = snapshot(&token, &trial.zone)
+        .map_err(|why| format!("the zone could not be read at the end: {why}"))
+        .and_then(|after| expect(before == after, "the zone is what it was before, record for record", (before.len(), after.len())));
     let failed: Vec<String> = [steps, swept, same].into_iter().filter_map(Result::err).collect();
     if failed.is_empty() {
         Ok(())
@@ -257,7 +283,7 @@ fn run(asked: &Asked) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let Some(asked) = asked() else {
-        eprintln!("cf_trial --token-file FILE --domain example.org [--name azl-trial] [--write]");
+        eprintln!("cf_trial --token-file FILE --domain example.org [--name azl-trial] [--write | --sweep]");
         return ExitCode::from(64);
     };
     match run(&asked) {

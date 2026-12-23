@@ -31,7 +31,7 @@ use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
     connect::{
         certify, clean_host, dc_apply_link, find_provider, manual_rows, provider_records, provider_token, register, resolves, too_old, zone_token_entry, CertKind, ConnectBackend, ConnectFix, Connector, Found,
-        Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, Yes, ZoneFound,
+        Goes, Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, Yes, ZoneFound,
     },
     dns::DnsLookup,
     domain_connect::{discover_pages, page_variables, Discovery, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
@@ -50,7 +50,7 @@ use azworkspace_core::{
 
 use crate::{
     screen::{self, Facts},
-    ws_fleet::{Run, ALONE},
+    ws_fleet::{self, Run, ALONE},
     ws_zone::{self, LoadEnd},
 };
 
@@ -313,8 +313,6 @@ pub(crate) struct ConnectUi {
     pub(crate) servers: Servers,
     pub(crate) choosing: Choosing,
     pub(crate) rows: [Row; 5],
-    /// The person said the records in the way go.
-    pub(crate) replace: bool,
     /// The token of the flow. In memory only.
     pub(crate) token: Option<Secret>,
     pub(crate) from: TokenFrom,
@@ -333,9 +331,7 @@ pub(crate) struct ConnectUi {
     pub(crate) doing: Doing,
     /// What the servers showed for each page when they were last looked at: by the certificate step, and by the button of the card.
     pub(crate) kinds: BTreeMap<Id, Kinds>,
-    /// The certificates of a person that went with "Replace certificate".
-    pub(crate) replaced: Kinds,
-    /// What the person said yes to on the Certificate row, in this run of the steps.
+    /// What the person said yes to on the Certificate row, in this run of the steps: the certificates of a person that go.
     pub(crate) yes: Yes,
     /// What the Registered step did.
     pub(crate) registration: Option<Registration>,
@@ -664,7 +660,7 @@ pub(crate) fn run(job: Job) -> Answer {
         Work::StopRenewal { page, serve, host } => Answer::Looked { page, result: world.backend.stop_renewal(&serve, &host).and_then(|()| world.backend.certificates(&serve, &host)) },
         Work::Certificate { serve, plan, token, yes } => {
             let reached = plan.addresses.iter().all(|address| world.reach.can_connect(&address.to_string(), 80));
-            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref(), yes).map(|(_, shown)| shown))
+            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref(), &yes).map(|(_, shown)| shown))
         }
     }
 }
@@ -675,8 +671,8 @@ pub(crate) fn run(job: Job) -> Answer {
 pub(crate) enum Out {
     /// A step goes to a worker; the host gives it its world. `busy` is the key of the words shown while it runs.
     Job { busy: &'static str, work: Work },
-    /// The servers of this group are updated.
-    Update(Id),
+    /// These servers of the group are updated.
+    Update { group: Id, proxies: Vec<String> },
     /// The updates of the servers are shown.
     OpenUpdates,
     /// Opens a link in the user's browser.
@@ -769,6 +765,15 @@ pub(crate) fn group_of(model: &Workspace, target: &Target) -> Id {
     match target {
         Target::Network(id) => id.clone(),
         Target::Server(id) => model.networks_of_kind(NetworkKind::Pages).into_iter().find(|network| network.members.contains(id)).map_or_else(|| ALONE.to_string(), |network| network.id.clone()),
+    }
+}
+
+/// The proxies that "Update servers" updates for `target`: a network has one version on all its servers, a server in no network goes alone.
+pub(crate) fn updated_with(model: &Workspace, target: &Target, group: &str) -> Vec<String> {
+    if group == ALONE {
+        proxies_of(model, target)
+    } else {
+        ws_fleet::proxies_of(model, group)
     }
 }
 
@@ -870,9 +875,6 @@ fn fail(st: &mut ConnectUi, stop: Stop) {
 /// Runs the flow from `step`: this row runs, the ones after wait.
 fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) {
     let (Some(plan), Some(serve), Some(way)) = (st.plan.clone(), st.serve.clone(), st.way()) else { return };
-    let mut plan = plan;
-    plan.replace = st.replace;
-    st.plan = Some(plan.clone());
     let at = index(step);
     if st.rows[at] == Row::Skipped {
         let next = match step {
@@ -913,7 +915,7 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
             };
             Work::Registered { serve, host: plan.host.clone(), points }
         }
-        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone(), yes: st.yes },
+        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone(), yes: st.yes.clone() },
     };
     st.rows[at] = Row::Running;
     job(st, work, cmds);
@@ -932,7 +934,7 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-no-address").arg("name", name))));
         return;
     }
-    let plan = match Plan::new(&st.drafts.host, &addresses, st.replace) {
+    let plan = match Plan::new(&st.drafts.host, &addresses) {
         Ok(plan) => plan,
         Err(words) => {
             cmds.push(Cmd::Notice(Some(words)));
@@ -1003,12 +1005,19 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         }
         Way::Cloudflare | Way::Provider(_) => {}
     }
-    st.replaced.clear();
     st.yes = Yes::default();
     cmds.push(Cmd::Unfocus);
     cmds.push(Cmd::Notice(None));
     cmds.push(Cmd::Open(ConnectSheet::Progress { page }));
     run_from(st, f, Step::Token, cmds);
+}
+
+/// What a yes to the red row of `step` takes away.
+fn gone_with(st: &ConnectUi, step: Step) -> Goes {
+    match &st.rows[index(step)] {
+        Row::Failed(stop) => stop.goes.clone(),
+        Row::Waiting | Row::Running | Row::Done | Row::Skipped => Goes::Nothing,
+    }
 }
 
 /// Back to the first sheet, which asks for what the red row lacks.
@@ -1050,9 +1059,13 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
             }
         }
         ConnectAct::Find => {
-            if matches!(st.doing, Doing::Nothing | Doing::Finding | Doing::Asking(_)) {
-                cmds.push(Cmd::Notice(None));
-                find(st, &mut cmds);
+            match st.doing {
+                // an update that runs goes on without this sheet
+                Doing::Nothing | Doing::Finding | Doing::Asking(_) | Doing::Updating { .. } => {
+                    cmds.push(Cmd::Notice(None));
+                    find(st, &mut cmds);
+                }
+                Doing::Working => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-busy")))),
             }
         }
         ConnectAct::Choose(which) => st.choosing = if st.choosing == which { Choosing::Nothing } else { which },
@@ -1075,7 +1088,8 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
         ConnectAct::UpdateServers => {
             if let (true, Some(target)) = (st.idle(), &st.target) {
                 cmds.push(Cmd::Notice(None));
-                cmds.push(Cmd::Out(Out::Update(group_of(model, target))));
+                let group = group_of(model, target);
+                cmds.push(Cmd::Out(Out::Update { proxies: updated_with(model, target, &group), group }));
             }
         }
         ConnectAct::NewToken => {
@@ -1094,22 +1108,29 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
                 run_from(st, f, step, &mut cmds);
             }
         }
+        // each yes is about what its red row shows, and about nothing else
         ConnectAct::Replace => {
-            st.replace = true;
             if st.idle() {
+                // a row that only saw the wrong address in DNS lists no record: the records step looks, and asks when there is one
+                let given_up = match gone_with(st, Step::Records) {
+                    Goes::Records(records) => records,
+                    Goes::Nothing | Goes::Certificates(_) => Vec::new(),
+                };
+                if let Some(plan) = &mut st.plan {
+                    plan.given_up = given_up;
+                }
                 run_from(st, f, Step::Records, &mut cmds);
             }
         }
-        ConnectAct::ReplaceCertificate | ConnectAct::SendToken => {
-            if act == ConnectAct::SendToken {
-                st.yes.keep_token = true;
-            } else {
-                st.yes.replace = true;
-                if let Row::Failed(stop) = &st.rows[index(Step::Certificate)] {
-                    st.replaced.clone_from(&stop.goes);
-                }
+        ConnectAct::ReplaceCertificate => {
+            if let (true, Goes::Certificates(certificates)) = (st.idle(), gone_with(st, Step::Certificate)) {
+                st.yes.replace = certificates;
+                run_from(st, f, Step::Certificate, &mut cmds);
             }
+        }
+        ConnectAct::SendToken => {
             if st.idle() {
+                st.yes.keep_token = true;
                 run_from(st, f, Step::Certificate, &mut cmds);
             }
         }
@@ -1196,19 +1217,27 @@ fn set_address(st: &ConnectUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut 
     screen::done(model.set_page_address(&c, page, &plan.host), |()| Vec::new(), cmds);
 }
 
+/// What the button of a page card found, or why it failed: it counts, whatever was opened meanwhile.
+pub(crate) fn looked(st: &mut ConnectUi, page: Id, result: Result<Kinds, Words>) -> Option<Cmd> {
+    match result {
+        Ok(kinds) => {
+            st.kinds.insert(page, kinds);
+            None
+        }
+        Err(words) => Some(Cmd::Notice(Some(words))),
+    }
+}
+
 /// Puts an answer into the screen and starts the next step.
 pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let was = std::mem::take(&mut st.doing);
     // the look of the page card belongs to no sheet
     if let Answer::Looked { page, result } = answer {
-        match result {
-            Ok(kinds) => {
-                cmds.push(Cmd::Notice(None));
-                st.kinds.insert(page, kinds);
-            }
-            Err(words) => cmds.push(Cmd::Notice(Some(words))),
+        if result.is_ok() {
+            cmds.push(Cmd::Notice(None));
         }
+        cmds.extend(looked(st, page, result));
         return cmds;
     }
     // the sheet was closed while the job ran: the answer goes nowhere
@@ -1219,6 +1248,12 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
         Answer::Looked { .. } => {}
         Answer::Found { host, result, access, dc, can_sign } => match result {
             Ok(found) => {
+                match &access {
+                    // the sheet shows no field for what is saved: a text that nobody sees must not count
+                    Access::Token(_) => st.drafts.token = Zeroizing::new(String::new()),
+                    Access::Key => st.drafts.provider_key = Zeroizing::new(String::new()),
+                    Access::NotLooked | Access::Missing | Access::Silent(_) => {}
+                }
                 st.looked = host;
                 st.way = Some(found.way);
                 st.found = Some(found);

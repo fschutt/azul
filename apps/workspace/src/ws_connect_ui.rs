@@ -13,7 +13,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     cf_access::{RIGHT_DNS_EDIT, RIGHT_ZONE_READ, TOKENS_PAGE},
     checks::Level,
-    connect::{CertKind, ConnectFix, Registration, Step, Way},
+    connect::{CertKind, ConnectFix, Goes, Registration, Step, Way},
     domain_connect::{page_variables, TemplateState},
 };
 
@@ -22,7 +22,7 @@ use crate::{
     ws::Field,
     ws_actions::{Act, PathKind},
     ws_connect::{
-        dc_offered, index, lacks, manual, serve_of, served, target_of_page, targets, Access, Choosing, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Doing, Kept, NotReady, Row, Servers,
+        dc_offered, group_of, index, lacks, manual, serve_of, served, target_of_page, targets, updated_with, Access, Choosing, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Doing, Kept, NotReady, Row, Servers,
         SiteThere, Target,
     },
     ws_group_sheets::said_words,
@@ -48,7 +48,7 @@ pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, f: &Facts<'_>,
         let light = match kind {
             CertKind::Kept { .. } => dot(Level::Ok),
             CertKind::ByHand { .. } => dot(Level::Warn),
-            _ => dot(Level::Fail),
+            CertKind::SelfSigned | CertKind::Untrusted { .. } | CertKind::StandIn | CertKind::None | CertKind::NotSeen => dot(Level::Fail),
         };
         let words = format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()));
         rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![light, plain(&words)]).with_id(format!("workspace-page-cert-{i}").as_str()));
@@ -71,8 +71,9 @@ fn bold(text: &str) -> Dom {
     pieces::block("font-weight: bold; font-size: 14px;", pieces::text(text))
 }
 
-/// The servers that come first: the ones that are too old, with the button that updates them, and the ones that did not answer.
-fn not_ready(app: &RefAny, late: &[(String, NotReady)]) -> Dom {
+/// The servers that come first: the ones that are too old, with the button that updates them, and the ones that did not answer. The servers
+/// that are updated with them are named before the press.
+fn not_ready(st: &ConnectUi, model: &Workspace, app: &RefAny, late: &[(String, NotReady)]) -> Dom {
     let mut rows = vec![bold(&t("azworkspace-pageconnect-look-first"))];
     let mut old = false;
     for (name, why) in late {
@@ -83,6 +84,11 @@ fn not_ready(app: &RefAny, late: &[(String, NotReady)]) -> Dom {
             }
             NotReady::Silent(words) => format!("{name}: {}", ws_look::say(words)),
         }));
+    }
+    let with_them: Vec<String> = st.target.as_ref().map(|target| updated_with(model, target, &group_of(model, target))).unwrap_or_default();
+    let with_them: Vec<String> = with_them.iter().map(|proxy| model.proxy_label(proxy)).filter(|name| !late.iter().any(|(first, _)| first == name)).collect();
+    if old && !with_them.is_empty() {
+        rows.push(plain(&t_args("azworkspace-pageconnect-updated-too", &[("servers", Arg::from(with_them.join(", ")))])).with_id("workspace-connect-updated-too"));
     }
     let again = button(app, "azworkspace-pageconnect-again", "workspace-connect-ask-servers", act(ConnectAct::AskServers));
     rows.push(controls(if old {
@@ -102,7 +108,7 @@ pub(crate) fn card_button(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: 
 pub(crate) fn sheet(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &ConnectSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
         ConnectSheet::Setup { page } => ("azworkspace-pageconnect-title", setup(st, model, f, app, page)),
-        ConnectSheet::Progress { page } => ("azworkspace-pageconnect-title", progress(st, f, app)),
+        ConnectSheet::Progress { page } => ("azworkspace-pageconnect-title", progress(st, model, f, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -296,7 +302,7 @@ fn servers_part(st: &ConnectUi, model: &Workspace, app: &RefAny, page: &str) -> 
         }
         (Doing::Asking(_), _) => rows.push(muted(&t("azworkspace-busy-pageconnect-servers")).with_id("workspace-connect-asking")),
         (Doing::Nothing | Doing::Finding | Doing::Working, Servers::NotAsked) => {}
-        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::NotReady(late)) => rows.push(not_ready(app, late)),
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::NotReady(late)) => rows.push(not_ready(st, model, app, late)),
         (Doing::Nothing | Doing::Finding | Doing::Working, Servers::Ready(SiteThere::Silent(words))) => rows.push(boxed(
             "workspace-connect-site-unknown",
             vec![plain(&ws_look::say(words)), controls(vec![button(app, "azworkspace-pageconnect-again", "workspace-connect-ask-servers", act(ConnectAct::AskServers))])],
@@ -374,7 +380,7 @@ fn done(st: &ConnectUi, step: Step) -> String {
         // who issued it and that the servers renew it, as every server showed it
         Step::Certificate => {
             let now = st.page.as_ref().and_then(|page| st.kinds.get(page)).and_then(|kinds| kinds.first()).map_or_else(|| t("azworkspace-pageconnect-row-done"), |(_, kind)| ws_look::say(&kind.words()));
-            match st.replaced.first() {
+            match st.yes.replace.first() {
                 Some((_, before)) => t_args("azworkspace-pageconnect-did-replace", &[("now", Arg::from(now)), ("before", Arg::from(ws_look::say(&before.words())))]),
                 None => now,
             }
@@ -394,7 +400,7 @@ fn detail(st: &ConnectUi, step: Step, row: &Row) -> String {
 }
 
 /// One row: its mark, its name, one line; a red row adds its fix line and its buttons.
-fn step_row(st: &ConnectUi, app: &RefAny, step: Step) -> Dom {
+fn step_row(st: &ConnectUi, model: &Workspace, app: &RefAny, step: Step) -> Dom {
     let row = &st.rows[index(step)];
     let slug = step_slug(step);
     let mark = match row {
@@ -436,12 +442,15 @@ fn step_row(st: &ConnectUi, app: &RefAny, step: Step) -> Dom {
             | ConnectFix::SendToken
             | ConnectFix::ReplaceCertificate => parts.push(plain(&ws_look::say(&stop.fix.words())).with_id(format!("workspace-connect-fix-{slug}").as_str())),
         }
-        // every certificate that goes, when there is more than the one in the words of the stop
-        if stop.goes.len() > 1 {
-            parts.extend(stop.goes.iter().map(|(server, kind)| plain(&format!("{server}: {}", ws_look::say(&kind.words())))));
+        let writes = !matches!(st.way(), Some(Way::Manual | Way::DomainConnect));
+        match &stop.goes {
+            // every certificate that goes, when there is more than the one in the words of the stop
+            Goes::Certificates(all) if all.len() > 1 => parts.extend(all.iter().map(|(server, kind)| plain(&format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()))))),
+            Goes::Records(_) if writes => parts.push(plain(&t("azworkspace-pageconnect-replace-deletes")).with_id("workspace-connect-replace-deletes")),
+            Goes::Certificates(_) | Goes::Records(_) | Goes::Nothing => {}
         }
         let mut buttons = Vec::new();
-        if stop.fix == ConnectFix::ReplaceRecords && !matches!(st.way(), Some(Way::Manual | Way::DomainConnect)) {
+        if stop.fix == ConnectFix::ReplaceRecords && writes {
             buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace", act(ConnectAct::Replace)));
         }
         if stop.fix == ConnectFix::ReplaceCertificate {
@@ -483,12 +492,12 @@ fn step_row(st: &ConnectUi, app: &RefAny, step: Step) -> Dom {
         .with_id(format!("workspace-connect-row-{slug}").as_str())
 }
 
-fn progress(st: &ConnectUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+fn progress(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     if let Some(plan) = &st.plan {
         rows.push(code(&plan.host).with_id("workspace-connect-host-shown"));
     }
-    rows.extend(Step::ALL.iter().map(|step| step_row(st, app, *step)));
+    rows.extend(Step::ALL.iter().map(|step| step_row(st, model, app, *step)));
     if st.way() == Some(Way::Manual) && st.rows[index(Step::Resolves)] != Row::Done {
         if let Some((list, _)) = manual(st) {
             rows.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(t("azworkspace-pageconnect-records"))));

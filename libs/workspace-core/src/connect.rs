@@ -30,14 +30,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cf_access::{check_token, Inactive, Right, TokenCheck, ZoneSeen, RIGHT_DNS_EDIT, RIGHT_DNS_READ, RIGHT_ZONE_READ},
-    cloudflare::{CfRecord, Change, Cloudflare},
+    cloudflare::{CfRecord, Cloudflare},
     cloudflare_edge::is_cloudflare_edge,
     dns::DnsLookup,
     dns_records::{page_records, verify, ChecklistRow, Expected, State},
     dns_writer::{DnsWriter, Handoff, RowsWriter, Wanted},
     domain_connect::{apply_url, find_zone, page_variables, ApplyRequest, Discovery, Service, SignatureOrder, UrlSigner},
     presets::{dns_host, DnsHost},
-    providers::{ProviderApi, ProviderId, ProviderWriter},
+    providers::{self, ProviderApi, ProviderId, ProviderRecord},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -73,6 +73,8 @@ pub enum CertKind {
     StandIn,
     /// The server answers no HTTPS for the host.
     None,
+    /// The server holds a certificate that it does not renew, and answers no HTTPS here: nobody can say whose it is.
+    NotSeen,
 }
 
 /// What a visitor is shown: who issued it, whether it is its own issuer, whether browsers trust it for the host.
@@ -86,6 +88,9 @@ pub struct Shown {
 /// The word of azproxy for a site whose server answers with the pair it made for itself.
 pub const OWN_PAIR: &str = "self-signed";
 
+/// The word of azproxy for a site that has no certificate at all.
+const NO_PAIR: &str = "none";
+
 /// What stands in the name of every issuer of the test service of Let's Encrypt.
 const TEST_ISSUER: &str = "(STAGING)";
 
@@ -95,7 +100,8 @@ impl CertKind {
     #[must_use]
     pub fn of(shown: Option<&Shown>, state: &str, renews: bool) -> CertKind {
         match shown {
-            None => CertKind::None,
+            None if renews || state == OWN_PAIR || state == NO_PAIR => CertKind::None,
+            None => CertKind::NotSeen,
             Some(shown) if shown.trusted && renews => CertKind::Kept { by: shown.issuer.clone() },
             Some(shown) if shown.trusted => CertKind::ByHand { by: shown.issuer.clone() },
             Some(_) if state == OWN_PAIR => CertKind::StandIn,
@@ -122,6 +128,7 @@ impl CertKind {
             CertKind::Untrusted { by } => Words::new("azworkspace-sitecert-untrusted").arg("by", by),
             CertKind::StandIn => Words::new("azworkspace-sitecert-stand-in"),
             CertKind::None => Words::new("azworkspace-sitecert-none"),
+            CertKind::NotSeen => Words::new("azworkspace-sitecert-not-seen"),
         }
     }
 }
@@ -210,8 +217,40 @@ pub struct Stop {
     pub step: Step,
     pub words: Words,
     pub fix: ConnectFix,
-    /// With [`ConnectFix::ReplaceCertificate`]: the certificates of a person that a yes takes away, by the name of the machine.
-    pub goes: Vec<(String, CertKind)>,
+    /// What a yes to the fix takes away.
+    pub goes: Goes,
+}
+
+/// What is lost when the person says yes. The yes is about exactly this: what comes to light later is asked for anew.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Goes {
+    #[default]
+    Nothing,
+    /// With [`ConnectFix::ReplaceRecords`]: the DNS records of somebody else at the host.
+    Records(Vec<OldRecord>),
+    /// With [`ConnectFix::ReplaceCertificate`]: the certificates of a person, by the name of the machine.
+    Certificates(Vec<(String, CertKind)>),
+}
+
+/// A DNS record at the host as the person is shown it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldRecord {
+    pub kind: String,
+    pub value: String,
+    /// Behind the proxy of Cloudflare.
+    pub proxied: bool,
+}
+
+impl OldRecord {
+    fn of(record: &CfRecord) -> OldRecord {
+        OldRecord { kind: record.kind.clone(), value: record.content.trim().to_string(), proxied: record.proxied }
+    }
+}
+
+impl std::fmt::Display for OldRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}{}", self.kind, self.value, if self.proxied { " (proxied)" } else { "" })
+    }
 }
 
 /// The key of the words a backend answers with when this computer has no owner key: the flow stops and offers the import.
@@ -220,7 +259,7 @@ pub const NO_OWNER_KEY: &str = "azworkspace-connect-no-owner-key";
 impl Stop {
     #[must_use]
     pub fn new(step: Step, words: Words, fix: ConnectFix) -> Stop {
-        Stop { step, words, fix, goes: Vec::new() }
+        Stop { step, words, fix, goes: Goes::Nothing }
     }
 
     /// A refusal of the backend on `step`: no owner key stops with [`ConnectFix::ImportKey`], anything else with
@@ -258,8 +297,8 @@ pub struct Plan {
     pub host: String,
     /// The addresses of the servers of the network.
     pub addresses: Vec<IpAddr>,
-    /// The person confirmed that the records of somebody else at the host go.
-    pub replace: bool,
+    /// The records of somebody else at the host that the person gave up, as they were shown. Any other one stops the records step.
+    pub given_up: Vec<OldRecord>,
 }
 
 /// The host name as the steps use it: trimmed, lower case, no final dot, with a dot inside, at most 253 characters, labels of
@@ -285,7 +324,7 @@ impl Plan {
     /// # Errors
     ///
     /// The words that say what is wrong.
-    pub fn new(host: &str, addresses: &[IpAddr], replace: bool) -> Result<Plan, Words> {
+    pub fn new(host: &str, addresses: &[IpAddr]) -> Result<Plan, Words> {
         let host = clean_host(host)?;
         if addresses.is_empty() || addresses.len() > MOST_ADDRESSES {
             return Err(Words::new("azworkspace-connect-addresses-count").arg("most", MOST_ADDRESSES));
@@ -296,7 +335,7 @@ impl Plan {
                 seen.push(*address);
             }
         }
-        Ok(Plan { host, addresses: seen, replace })
+        Ok(Plan { host, addresses: seen, given_up: Vec::new() })
     }
 
     /// The records the host must have.
@@ -320,18 +359,18 @@ pub struct RecordsDone {
     pub created: Vec<String>,
     /// Right already.
     pub kept: Vec<String>,
-    /// Taken away: records of Azlin with an old address, and with [`Plan::replace`] the records of somebody else.
+    /// Taken away: records of Azlin with an old address, and the records of somebody else in [`Plan::given_up`].
     pub deleted: Vec<String>,
 }
 
 /// The records of somebody else that stand in the way (they are named in the stop, so the person sees what goes).
 #[must_use]
 pub fn in_the_way(plan: &Plan, records: &[CfRecord]) -> Vec<CfRecord> {
-    at_host(plan, records).into_iter().filter(|record| !record.is_ours() && !is_wanted(plan, record)).collect()
+    at_host(plan, records).filter(|record| !record.is_ours() && !is_wanted(plan, record)).cloned().collect()
 }
 
-fn at_host(plan: &Plan, records: &[CfRecord]) -> Vec<CfRecord> {
-    records.iter().filter(|record| record.name.eq_ignore_ascii_case(&plan.host) && matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME")).cloned().collect()
+fn at_host<'p, 'r: 'p>(plan: &'p Plan, records: &'r [CfRecord]) -> impl Iterator<Item = &'r CfRecord> + 'p {
+    records.iter().filter(move |record| record.name.eq_ignore_ascii_case(&plan.host) && matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME"))
 }
 
 /// A record that is one of the wanted ones as it must be: an address of a server, not behind the proxy.
@@ -339,8 +378,42 @@ fn is_wanted(plan: &Plan, record: &CfRecord) -> bool {
     !record.proxied && (record.kind == "A" || record.kind == "AAAA") && record.content.trim().parse::<IpAddr>().is_ok_and(|address| plan.addresses.contains(&address))
 }
 
-fn shown(record: &CfRecord) -> String {
-    format!("{} {}{}", record.kind, record.content.trim(), if record.proxied { " (proxied)" } else { "" })
+/// What the records step has to do in a zone.
+struct Sorted<'r> {
+    /// The records that go.
+    going: Vec<&'r CfRecord>,
+    /// The records that are missing.
+    wanted: Vec<Expected>,
+    /// What the person is told when it is done.
+    done: RecordsDone,
+}
+
+/// Compares the records of the zone with the plan.
+///
+/// # Errors
+///
+/// A [`Stop`] that names the records of somebody else in the way, when one of them is not in [`Plan::given_up`].
+fn sort_out<'r>(plan: &Plan, records: &'r [CfRecord]) -> Result<Sorted<'r>, Stop> {
+    let foreign: Vec<OldRecord> = in_the_way(plan, records).iter().map(OldRecord::of).collect();
+    if foreign.iter().any(|record| !plan.given_up.contains(record)) {
+        let list: Vec<String> = foreign.iter().map(ToString::to_string).collect();
+        let words = Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", list.join(", "));
+        return Err(Stop { goes: Goes::Records(foreign), ..Stop::new(Step::Records, words, ConnectFix::ReplaceRecords) });
+    }
+    let (staying, going): (Vec<&CfRecord>, Vec<&CfRecord>) = at_host(plan, records).partition(|record| is_wanted(plan, record));
+    let mut done = RecordsDone { deleted: going.iter().map(|record| OldRecord::of(record).to_string()).collect(), ..RecordsDone::default() };
+    let mut wanted: Vec<Expected> = Vec::new();
+    for record in plan.expected() {
+        let label = format!("{} {}", record.kind.label(), record.value);
+        let there = staying.iter().any(|have| have.kind == record.kind.label() && have.content.trim().parse::<IpAddr>().ok() == record.value.parse::<IpAddr>().ok());
+        if there {
+            done.kept.push(label);
+        } else {
+            done.created.push(label);
+            wanted.push(record);
+        }
+    }
+    Ok(Sorted { going, wanted, done })
 }
 
 /// The calls of the steps that talk to Cloudflare.
@@ -384,34 +457,14 @@ impl<'a> Connector<'a> {
         Ok(ZoneFound { id: zone.id, name: zone.name })
     }
 
-    /// Step 2: the address records, in one batch. Records of somebody else in the way stop the step unless the plan says replace.
+    /// Step 2: the address records, in one batch. Records of somebody else in the way stop the step until the person gave them up.
     ///
     /// # Errors
     ///
     /// A [`Stop`]: records in the way ([`ConnectFix::ReplaceRecords`], the words name them), or a refusal of Cloudflare.
     pub fn records(&self, plan: &Plan, zone: &ZoneFound) -> Result<RecordsDone, Stop> {
         let records = self.cf.records(&zone.id).map_err(|words| Stop::of_cloudflare(Step::Records, words))?;
-        let here = at_host(plan, &records);
-        let foreign = in_the_way(plan, &records);
-        if !foreign.is_empty() && !plan.replace {
-            let list: Vec<String> = foreign.iter().map(shown).collect();
-            return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", list.join(", ")), ConnectFix::ReplaceRecords));
-        }
-        let going: Vec<&CfRecord> = here.iter().filter(|record| !is_wanted(plan, record)).collect();
-        let staying: Vec<&CfRecord> = here.iter().filter(|record| is_wanted(plan, record)).collect();
-        let mut done = RecordsDone::default();
-        let mut wanted: Vec<Expected> = Vec::new();
-        for record in plan.expected() {
-            let label = format!("{} {}", record.kind.label(), record.value);
-            let there = staying.iter().any(|have| have.kind == record.kind.label() && have.content.trim().parse::<IpAddr>().ok() == record.value.parse::<IpAddr>().ok());
-            if there {
-                done.kept.push(label);
-            } else {
-                done.created.push(label);
-                wanted.push(record);
-            }
-        }
-        done.deleted = going.iter().map(|record| shown(record)).collect();
+        let Sorted { going, wanted, done } = sort_out(plan, &records)?;
         let ids: Vec<String> = going.iter().map(|record| record.id.clone()).collect();
         if !ids.is_empty() || !wanted.is_empty() {
             self.cf.swap_records(&zone.id, &ids, &wanted).map_err(|words| Stop::of_cloudflare(Step::Records, words))?;
@@ -617,27 +670,21 @@ pub fn find_provider(dns: &dyn DnsLookup, host: &str) -> Result<Found, Words> {
 }
 
 /// Step 2 for another provider: the address records through its API with the saved key. Records of somebody else in the way
-/// stop the step unless the plan says replace.
+/// stop the step until the person gave them up; another provider marks no record as ours, so an address of before is asked for too.
 ///
 /// # Errors
 ///
 /// A [`Stop`]: the key or the zone is refused (on the Token row), records in the way, or the provider does not answer.
 pub fn provider_records(api: &dyn ProviderApi, plan: &Plan, zone: &str) -> Result<RecordsDone, Stop> {
-    let wanted = Wanted::page(zone, &plan.host, &plan.addresses.iter().map(ToString::to_string).collect::<Vec<_>>());
-    let writer = ProviderWriter { api, replace_conflicts: plan.replace };
-    if !plan.replace {
-        // nothing is written while records of somebody else are in the way: the stop names them first
-        let (_, changes) = writer.plan(&wanted).map_err(|words| Stop::of_provider(Step::Records, words))?;
-        let foreign: Vec<String> = changes.iter().filter_map(|change| if let Change::Conflict(record, _) = change { Some(format!("{} {}", record.kind.label(), record.value)) } else { None }).collect();
-        if !foreign.is_empty() {
-            return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", foreign.join(", ")), ConnectFix::ReplaceRecords));
-        }
-    }
-    let report = writer.write(&wanted).map_err(|words| Stop::of_provider(Step::Records, words))?;
-    if !report.written.conflicts.is_empty() {
-        return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", report.written.conflicts.join(", ")), ConnectFix::ReplaceRecords));
-    }
-    Ok(RecordsDone { created: report.written.created, kept: report.written.kept, deleted: report.written.replaced })
+    let refused = |words: Words| Stop::of_provider(Step::Records, words);
+    let zone = zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    api.check(&zone).map_err(refused)?;
+    let existing = api.records(&zone).map_err(refused)?;
+    let records: Vec<CfRecord> = existing.iter().map(ProviderRecord::to_cf).collect();
+    let Sorted { going, wanted, done } = sort_out(plan, &records)?;
+    let removals: Vec<&ProviderRecord> = existing.iter().filter(|record| going.iter().any(|gone| gone.id == record.id)).collect();
+    providers::swap(api, &zone, removals, &wanted).map_err(refused)?;
+    Ok(done)
 }
 
 /// Step 1 for another provider: the saved key works and the account holds the zone.
@@ -782,7 +829,11 @@ pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points:
 
 /// The stop for the first machine whose certificate is not one that browsers trust and that it renews; `None` when all are fine.
 fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
-    let (server, kind) = kinds.iter().find(|(_, kind)| kind.in_the_way()).or_else(|| kinds.iter().find(|(_, kind)| !matches!(kind, CertKind::Kept { .. })))?;
+    kinds.iter().find(|(_, kind)| kind.in_the_way()).or_else(|| kinds.iter().find(|(_, kind)| !matches!(kind, CertKind::Kept { .. }))).map(|one| stop_at(one, kinds))
+}
+
+/// The stop for this machine.
+fn stop_at((server, kind): &(String, CertKind), kinds: &[(String, CertKind)]) -> Stop {
     let fix = if kind.in_the_way() { ConnectFix::ReplaceCertificate } else { ConnectFix::TryAgain };
     let key = match kind {
         CertKind::SelfSigned => "azworkspace-connect-cert-self-signed",
@@ -790,14 +841,15 @@ fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
         CertKind::ByHand { .. } => "azworkspace-connect-cert-by-hand",
         CertKind::StandIn | CertKind::Kept { .. } => "azworkspace-connect-cert-stand-in",
         CertKind::None => "azworkspace-connect-cert-none",
+        CertKind::NotSeen => "azworkspace-connect-cert-not-seen",
     };
     let words = Words::new(key).arg("server", server);
     let words = match kind {
         CertKind::Untrusted { by } | CertKind::ByHand { by } => words.arg("by", by),
-        _ => words,
+        CertKind::SelfSigned | CertKind::StandIn | CertKind::Kept { .. } | CertKind::None | CertKind::NotSeen => words,
     };
-    let goes = kinds.iter().filter(|(_, kind)| kind.in_the_way()).cloned().collect();
-    Some(Stop { goes, ..Stop::new(Step::Certificate, words, fix) })
+    let goes = if kind.in_the_way() { Goes::Certificates(kinds.iter().filter(|(_, kind)| kind.in_the_way()).cloned().collect()) } else { Goes::Nothing };
+    Stop { goes, ..Stop::new(Step::Certificate, words, fix) }
 }
 
 /// The key of the words of a backend for a certificate that has to wait: the weekly limit of the authority, or a server or an
@@ -809,16 +861,16 @@ pub const CERTIFICATE_LATER: &str = "azworkspace-connect-cert-later";
 pub const CERTIFICATE_NAMES: &str = "azworkspace-connect-cert-names";
 
 /// What the person said yes to on the Certificate row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Yes {
-    /// The certificate files that a person put on the machines go.
-    pub replace: bool,
+    /// These certificates of a person go, by the name of the machine. Any other one stops the step.
+    pub replace: Vec<(String, CertKind)>,
     /// The machines may keep the token of the DNS proof.
     pub keep_token: bool,
 }
 
 /// Step 5 through the backend. A certificate that a person put on a machine stops it before anything is changed, until the person
-/// says to replace it. Every order is tried at the test service of the authority first ([`ConnectBackend::trial`]), so that a mistake
+/// says to replace that one; so does a machine whose certificate nobody can see, because the new one goes to every machine. Every order is tried at the test service of the authority first ([`ConnectBackend::trial`]), so that a mistake
 /// costs none of the few real tries; not where visitors see a good certificate now, because they would see the one of the test for a
 /// minute. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS proof with
 /// `token`, and only when the person said that the machines may keep it (`yes.keep_token`). At the end every machine is looked at as a visitor sees it: the step is done only when each
@@ -829,12 +881,13 @@ pub struct Yes {
 /// A [`Stop`] on the Certificate row: [`ConnectFix::ReplaceCertificate`] for a file of a person, [`ConnectFix::ImportKey`] when there
 /// is no owner key, [`ConnectFix::UseDnsProof`] when the DNS proof is needed and there is no token, [`ConnectFix::SendToken`] when there
 /// is one and nobody was asked yet, else [`ConnectFix::TryAgain`].
-pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>, yes: Yes) -> Result<(Proof, Vec<(String, CertKind)>), Stop> {
+pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>, yes: &Yes) -> Result<(Proof, Vec<(String, CertKind)>), Stop> {
     let refused = |words: Words| Stop::of_backend(Step::Certificate, words);
     let before = backend.certificates(serve, host).map_err(refused)?;
     let in_the_way = before.iter().any(|(_, kind)| kind.in_the_way());
-    if in_the_way && !yes.replace {
-        return Err(unfinished(&before).unwrap_or_else(|| refused(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "?"))));
+    let asks = |one: &&(String, CertKind)| one.1.in_the_way() && !yes.replace.contains(*one);
+    if let Some(one) = before.iter().find(asks).or_else(|| before.iter().find(|(_, kind)| *kind == CertKind::NotSeen)) {
+        return Err(stop_at(one, &before));
     }
     let good_now = before.iter().any(|(_, kind)| matches!(kind, CertKind::Kept { .. } | CertKind::ByHand { .. }));
     let order = |proof: Proof, token: Option<&Secret>| {

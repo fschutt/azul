@@ -46,8 +46,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         }
         Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
         // the updates of the servers are the ones of the page Updates: one at a time, with their way back, wherever they were started
-        Out::Update(group) => {
-            crate::ws_host_fleet::reduce(ws, FleetAct::Update(Some(group.clone())), out);
+        Out::Update { group, proxies } => {
+            crate::ws_host_fleet::reduce(ws, FleetAct::UpdateThese { group: group.clone(), proxies }, out);
             // when nothing runs now, it said itself why not
             if let Some(run) = ws.fleet_ui.run.as_ref().filter(|run| run.running) {
                 if run.network == group {
@@ -84,15 +84,17 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, Sheet::PageConnect, carry_out, out);
 }
 
-/// Puts an answer into the window and starts the next step. The answer of a flow that was closed or started again goes nowhere.
+/// Puts an answer into the window and starts the next step. The answer of a flow that was closed or started again goes nowhere; only
+/// what the button of a page card found, or did not, is kept: a server that still holds a token is never passed over in silence.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
-    if flow != ws.connect_ui.flow {
-        return Next::nothing();
-    }
-    let pre = Pre::of(ws);
-    let cmds = {
-        let f = facts!(ws, pre, false);
-        ws_connect::apply(&mut ws.connect_ui, &mut ws.workspace, &f, answer)
+    let cmds = match answer {
+        Answer::Looked { page, result } if flow != ws.connect_ui.flow => ws_connect::looked(&mut ws.connect_ui, page, result).into_iter().collect(),
+        _ if flow != ws.connect_ui.flow => return Next::nothing(),
+        answer => {
+            let pre = Pre::of(ws);
+            let f = facts!(ws, pre, false);
+            ws_connect::apply(&mut ws.connect_ui, &mut ws.workspace, &f, answer)
+        }
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::PageConnect, carry_out, &mut out);
