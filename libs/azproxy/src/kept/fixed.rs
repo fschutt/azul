@@ -152,7 +152,7 @@ fn one_of(site: &Site, of: &SiteFile, file: &SiteFile, address: &str, from_disk:
     if file.content_type.starts_with("text/html") {
         added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
     }
-    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), is_picture: site.has_forms(of), no_plain, plain, gzip, br };
+    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), is_picture: site.has_forms(of), no_plain, plain, gzip, br, quality: 0 };
     let made = Made { at: 0, due: u64::MAX, gone: u64::MAX, tick: 0, reads: Reads::default(), on_write: false, listed: true };
     Some(parts.copy(Class::default(), Kind::File, made))
 }
