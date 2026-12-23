@@ -190,7 +190,14 @@ static JOB: [Key; 5] = [
     key("timeout_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
 ];
 
-static RUN: [Key; 15] = [
+static SETUP: [Key; 4] = [
+    key("command", "The program and its words. It reads one JSON object on standard input: do (check, setup or password), values and secrets. It ends with 0 when the site is set up and with 3 when it is empty.", Shape::Texts("php")).needed(),
+    key("timeout_seconds", "Default: 300.", Shape::Int(10, 1800, 300)),
+    key("values", "The names of the values it takes.", Shape::Texts("title")),
+    key("secrets", "The names of the secrets it takes. They come once with azproxy deploy --setup and are kept nowhere.", Shape::Texts("password")),
+];
+
+static RUN: [Key; 16] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
@@ -206,6 +213,7 @@ static RUN: [Key; 15] = [
     key("limits", "The limits of the app.", Shape::Table(&RUN_LIMITS)),
     key("mounts", "The folders the app sees.", Shape::Rows(&MOUNT)).was("mount"),
     key("jobs", "Commands that run on a clock or at a switch.", Shape::Rows(&JOB)).was("job"),
+    key("setup", "The step that sets a new site up before its first visitor. The app starts only when it says that the site is set up.", Shape::Table(&SETUP)),
 ];
 
 static STATIC: [Key; 2] = [

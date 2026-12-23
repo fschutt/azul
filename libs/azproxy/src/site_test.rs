@@ -127,7 +127,7 @@ fn a_site_without_a_404_page_says_none() {
 
 /// A site of the template `name` whose folder holds `files`, each with its own name as its text.
 fn of_template(dir: &TempDir, name: &str, files: &[&str]) -> Site {
-    let written = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "docs");
+    let written = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "docs", None);
     let (_, text) = written.iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
     let signed = azlin_sdt::sitefile::parse(text, azlin_sdt::pack::AZPROXY_VERSION).unwrap().signed;
     let keys = keyset();

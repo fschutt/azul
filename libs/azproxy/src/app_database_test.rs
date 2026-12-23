@@ -227,7 +227,7 @@ fn a_server_says_where_the_app_keeps_its_database() {
 fn the_templates_that_start_on_a_file_are_known_and_a_program_without_a_database_is_not() {
     let of = |name: &str| {
         let template = azlin_sdt::templates::find(name).unwrap();
-        let (_, text) = azlin_sdt::templates::render(template, "shop").into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+        let (_, text) = azlin_sdt::templates::render(template, "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
         is_in_a_file(&azlin_sdt::sitefile::parse(&text, "0.3.0").unwrap().meta)
     };
     assert_eq!(["wordpress", "laravel", "php", "static"].map(of), [true, true, false, false]);

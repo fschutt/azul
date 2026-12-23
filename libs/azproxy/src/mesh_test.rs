@@ -28,7 +28,7 @@ fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, S
 }
 
 fn site(host: &str) -> SiteInfo {
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false, shares: None }), problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Default::default() }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, with_setup: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false, shares: None }), problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Default::default() }
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {

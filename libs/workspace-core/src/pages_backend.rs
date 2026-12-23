@@ -23,6 +23,7 @@ use crate::{
     admin_model::{Id, Workspace},
     limits::Limits,
     networks::{NetworkKind, NetworkSync},
+    new_site::{MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
@@ -297,6 +298,25 @@ pub trait PagesBackend: Send + Sync {
     /// The size and the time of the last change of the file at `path`; `None` when it is not there.
     fn stamp(&self, _path: &str) -> Option<(u64, u64)> {
         None
+    }
+
+    /// Makes a site from nothing and sets it up: the app is fetched and packed, put on the servers, its database connected, its setup run
+    /// once. `on` hears which step begins. A call after one that failed goes on where that one stopped.
+    ///
+    /// # Errors
+    ///
+    /// What stopped it, in words. The site is closed for everybody until its setup has run.
+    fn make_site(&self, _plan: &MakePlan, _secrets: &MakeSecrets, _on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Orders a new password for the admin of a site, and answers how that ended, and the password. It ends every session of the admin.
+    ///
+    /// # Errors
+    ///
+    /// No server answered, or the app has no such admin.
+    fn new_password(&self, _plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
     }
 
     /// Sends the file to every server of the network and makes it live there. `on` hears where each server is; it is called

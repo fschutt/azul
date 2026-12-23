@@ -2,7 +2,7 @@
 //! secret replaced), its memory read from `/proc`, and ended by a signal to the whole group.
 
 use std::{
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
@@ -16,6 +16,7 @@ use crate::{
     host_panic::Watch,
     leftover::Note,
     logs::{redact, Logs},
+    setup::Talk,
     sys,
 };
 
@@ -33,7 +34,7 @@ pub struct Spawned {
 
 /// Reads a stream into the log, line by line. With `watch`, each line is looked at from its first character for the host panic of
 /// the engine; a line longer than `cap` is read in pieces, and only its first piece is looked at.
-fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[String], cap: usize, watch: Option<&Watch>) {
+fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[String], cap: usize, watch: Option<&Watch>, talk: Option<&Talk>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     let mut fresh = true;
@@ -50,7 +51,11 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
         }
         fresh = line.ends_with(b"\n");
         if !text.is_empty() {
-            logs.line(kind, &redact(text, secrets));
+            let text = redact(text, secrets);
+            if let Some(talk) = talk {
+                talk.hear(&text);
+            }
+            logs.line(kind, &text);
         }
     }
 }
@@ -63,10 +68,21 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
 ///
 /// The error of the system when the program cannot be started, or when its walls cannot be set by a kernel that has them.
 pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps) -> io::Result<Spawned> {
+    spawn_with(line, logs, secrets, line_bytes, place, caps, None)
+}
+
+/// [`spawn`] for a process that is told something on its standard input and says a sentence back. What it is told is in no argument, no
+/// variable and no file, and the log has the secrets of it replaced.
+///
+/// # Errors
+///
+/// As [`spawn`].
+pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps, talk: Option<&Talk>) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let start = |group: Option<&Group>| -> io::Result<Child> {
         let mut command = Command::new(program);
-        command.args(args).env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
+        command.args(args).env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(cwd) = &line.cwd {
             if cwd.is_dir() {
                 command.current_dir(cwd);
@@ -84,14 +100,21 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
         logs.line("runner", &format!("process {} is not marked as the first that ends when the memory of the server runs out: {error}", child.id()));
     }
     let mut readers = Vec::new();
+    let all: Vec<String> = secrets.iter().chain(talk.iter().flat_map(|talk| &talk.hide)).cloned().collect();
     let watch = line.panic_tag.clone().map(Watch::new);
     if let Some(out) = child.stdout.take() {
-        let (logs, secrets) = (Arc::clone(logs), secrets.to_vec());
-        readers.push(std::thread::spawn(move || pump(out, &logs, "app", &secrets, line_bytes, None)));
+        let (logs, secrets, talk) = (Arc::clone(logs), all.clone(), talk.cloned());
+        readers.push(std::thread::spawn(move || pump(out, &logs, "app", &secrets, line_bytes, None, talk.as_ref())));
     }
     if let Some(err) = child.stderr.take() {
-        let (logs, secrets, watch) = (Arc::clone(logs), secrets.to_vec(), watch.clone());
-        readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref())));
+        let (logs, secrets, watch) = (Arc::clone(logs), all, watch.clone());
+        readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref(), None)));
+    }
+    // At most 16 KiB and a few names: it fits into the pipe, so a process that does not read it holds nobody up. One that ended already
+    // is judged by its code.
+    if let (Some(mut stdin), Some(talk)) = (child.stdin.take(), talk) {
+        // drop: a step that ended before it read its input is judged by the code it ended with
+        let _ = stdin.write_all(&talk.input);
     }
     Ok(Spawned { child, readers, watch, note: None, place })
 }

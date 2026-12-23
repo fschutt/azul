@@ -48,9 +48,11 @@ pub enum Do {
     Ask,
     /// A version that is live at once.
     Live,
+    /// The one-off setup of a site that is not set up yet ([`crate::firstrun`]): the order comes in place of a package, and `build` is its hash.
+    Setup,
 }
 
-static WORDS: [(Do, &str); 4] = [(Do::Look, "look"), (Do::Preview, "preview"), (Do::Ask, "ask"), (Do::Live, "live")];
+static WORDS: [(Do, &str); 5] = [(Do::Look, "look"), (Do::Preview, "preview"), (Do::Ask, "ask"), (Do::Live, "live"), (Do::Setup, "setup")];
 
 impl Do {
     #[must_use]
@@ -143,7 +145,7 @@ impl Ticket {
         };
         let ticket = Ticket {
             site: text("site")?.to_string(),
-            what: Do::from_word(text("do")?).ok_or_else(|| malformed("a ticket is for look, preview, ask or live"))?,
+            what: Do::from_word(text("do")?).ok_or_else(|| malformed("a ticket is for look, preview, ask, live or setup"))?,
             build: unhex(text("build")?).ok_or_else(|| malformed("the build of a ticket is 64 hexadecimal digits"))?,
             version: int("version")?,
             bytes: int("bytes")?,

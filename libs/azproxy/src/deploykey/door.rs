@@ -44,9 +44,11 @@ use super::{
 };
 use crate::{
     catchup::MOST_FILE_BYTES,
+    firstrun::{self, Outcome},
     http::{self, Response},
     limits::Limits,
     server::{response_seconds, Mode as Listener, Wire},
+    service_state::{Services, Word},
     serving,
     site::Live,
     sites::Sites,
@@ -382,14 +384,21 @@ impl Upload<'_> {
         let live = self.site.current()?.and_then(|dir| Live::read(&dir).ok());
         let next = take::next_version(self.site)?;
         if ticket.what == Do::Look {
+            let services = Services::load(self.site, now);
+            // The words of a step can name the admins: they are for a key that may order the setup.
+            let setup = services.setup.map(|last| if key.may.allows(Do::Setup) { last } else { Outcome { said: String::new(), ..last } });
             return Ok(answer(
                 200,
                 &json!({
                     "v": 1, "server": crate::control::proxy_fingerprint(&Store::new(self.site.proxy_root()))?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
                     "site_id": live.as_ref().map(|live| hex(&live.site_id)), "live": live.as_ref().map(|live| live.version),
+                    "app": services.app.as_ref().map(|app| app.word.text()), "app_version": services.app.as_ref().map(|app| app.version), "setup": setup.as_ref().map(Outcome::to_json),
                 }),
                 now,
             ));
+        }
+        if ticket.what == Do::Setup {
+            return self.set_up(wire, &key);
         }
         let most = self.door.limits.sdt.container_bytes.min(MOST_FILE_BYTES);
         if ticket.bytes > most {
@@ -415,6 +424,45 @@ impl Upload<'_> {
         // The version is there: while this answer waits for its pages, others may upload.
         drop(running);
         Ok(answer(200, &self.said(done, next), now))
+    }
+
+    /// Takes the order for the setup of the site, and seals it at once: it is in no file as it came. It changes nothing on a site that is set
+    /// up, and it does not take the place of an order that waits: that one may be the owner's.
+    fn set_up(&self, wire: &mut Wire, key: &list::Key) -> Result<Response, Failure> {
+        let (now, ticket) = (self.door.now, &self.signed.ticket);
+        let refuse = |code: &'static str, words: &str| Failure::new(exit::REFUSED, code, words);
+        if ticket.bytes > firstrun::MOST_PLAIN as u64 {
+            return Err(refuse("deploy-size", "the order for the setup is too long"));
+        }
+        let services = Services::load(self.site, now);
+        if services.setup.as_ref().is_some_and(|order| !order.state.is_over()) {
+            return Err(refuse("deploy-setup", "an order for this site waits already or runs now"));
+        }
+        if services.app.as_ref().is_some_and(|app| app.word == Word::Ready) {
+            return Err(refuse("deploy-setup", "the site is set up already"));
+        }
+        take::book(self.site, key, Use { at: now, key: key.id, nonce: ticket.nonce, what: ticket.what, bytes: ticket.bytes, version: ticket.version, commit: ticket.commit.clone(), from: self.door.address })?;
+        let wanted = usize::try_from(ticket.bytes).unwrap_or(usize::MAX);
+        let mut body = zeroize::Zeroizing::new(Vec::with_capacity(wanted));
+        body.extend_from_slice(&self.begun[..self.begun.len().min(wanted)]);
+        let deadline = Instant::now() + Duration::from_secs(TICKET_SECONDS);
+        let mut chunk = zeroize::Zeroizing::new([0u8; 1024]);
+        while body.len() < wanted {
+            let most = (wanted - body.len()).min(chunk.len());
+            match wire.read_by(&mut chunk[..most], deadline) {
+                Ok(0) | Err(_) => return Ok(no(408, "deploy-cut", "the order did not come whole", now)),
+                Ok(count) => body.extend_from_slice(&chunk[..count]),
+            }
+        }
+        if azul_crypto::hash::blake3_256(&body) != ticket.build {
+            return Err(refuse("deploy-ticket", "the order is not the one that the ticket names"));
+        }
+        let wish = firstrun::Wish::from_json(&body).ok_or_else(|| refuse("deploy-ticket", "the order cannot be read"))?;
+        // Every server of the site gets the same ticket, so the order has one number on all of them.
+        let sealed = firstrun::seal(&self.site.bridge_public()?, &ticket.site, azrun::setup::Do::Setup, ticket.nonce, &wish, &mut azul_crypto::rng::OsRng)?;
+        self.uploads.note(format!("{}: the deploy key {} ordered the setup of the site", ticket.site, key.name));
+        firstrun::take(self.site, &ticket.site, &sealed, firstrun::Giver::Key, ticket.issued, now)?;
+        Ok(answer(200, &json!({"v": 1, "did": "setup", "id": hex(&ticket.nonce)}), now))
     }
 
     /// Writes the package to `file`; `false` when it did not come whole.

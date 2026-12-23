@@ -1817,6 +1817,7 @@ fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
         assert_eq!(code, status, "{first}: {out} {err}");
         assert!(out.contains("stays a preview") && !out.contains("is live for everybody"), "{out}");
         assert!(out.contains("Next: azproxy relay bind --site shop.example.org --root ") && out.contains("Next: azproxy deploy --percent 100 --site shop.example.org --root "), "{out}");
+        assert!(out.contains("Next: azproxy site setup shop.example.org setup.json --root "), "{out}");
     }
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --site shop.example.org --root {}", root.display()));
     assert!(code == 2 && format!("{out}{err}").contains("no database address"), "{code}: {out} {err}");
@@ -1824,8 +1825,8 @@ fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
     assert!(site.current().unwrap().is_none());
     let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
     crate::relay::store::save_config(&site.relay_dir(), &config).unwrap();
-    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site shop.example.org --root {}", root.display()));
-    assert_eq!(code, 0, "{out} {err}");
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --setup-later --site shop.example.org --root {}", root.display()));
+    assert!(code == 0 && out.contains("no server runs there now") && out.contains("Next: azproxy site setup shop.example.org setup.json --root ") && !out.contains("live for everybody"), "{code}: {out} {err}");
 }
 
 #[test]
@@ -2248,7 +2249,7 @@ mod deploy_acme {
     }
 
     fn job<'a>(bed: &'a Bed, limits: &'a Limits) -> Job<'a> {
-        Job { parsed: &bed.parsed, env: &bed.env, home: &bed.home, limits, file: Path::new("site.sdt"), version: 7, build: [0; 32], percent: None, first_staged: false, on_a_file: false, folder: None }
+        Job { parsed: &bed.parsed, env: &bed.env, home: &bed.home, limits, file: Path::new("site.sdt"), version: 7, build: [0; 32], percent: None, first_staged: false, on_a_file: false, folder: None, setup: SetupOf::NoStep }
     }
 
     fn lacking() -> Option<CertificateRound> {

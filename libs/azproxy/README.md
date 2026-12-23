@@ -109,8 +109,10 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   and `max_variants_per_path` pages of one path with other queries; the copies are on the disk too (`sites/HOST/kept`), but for the pages with a
   query, so a restart begins with them. `stale_if_error` is read and changes nothing: a copy is given for as long as the app fails.
 * `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
-  (the cookie `azp-preview`); every other visitor gets 403, as for `deny`. The WordPress template names its installer there, so the
-  owner installs the first version through `azproxy preview` and nobody else can.
+  (the cookie `azp-preview`); every other visitor gets 403, as for `deny`.
+* `[run.setup]` of a site of the kind wasix: the step that makes the site and its first admin from the owner's one-off order
+  (`deploy --setup`, `site setup`). The app starts only when the step says that the site is set up; until then every request gets 503.
+  The order is a signed record, sealed to the key of the server, and is kept sealed for a day at most.
 * Visitors: the proxy holds at most `connections` connections at the same moment (10,000 by default; the unit lets it open 65536 files).
   One that waits for its next request costs its buffers and no thread, for `keep-alive-seconds`. What needs a thread of its own (the app, a
   file from the disk, a body) is capped by `busy-requests` (1024). One address (an IPv6 address by its /64) has no cap of its own by

@@ -222,6 +222,8 @@ struct SharedPage {
     networks: Vec<Id>,
     follow_newest: bool,
     pin_in_memory: bool,
+    /// So that each of them can give its admin a new password.
+    app: Option<crate::new_site::PageApp>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -294,6 +296,7 @@ pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
             networks: page.networks.clone(),
             follow_newest: page.follow_newest,
             pin_in_memory: page.pin_in_memory,
+            app: page.app.clone(),
         };
         put(Kind::Page, page.id.clone(), value_of(&shared));
     }
@@ -1119,7 +1122,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
         });
         let Some(page) = workspace.pages.list.get_mut(at) else { continue };
         (page.name, page.mode, page.address, page.vms) = (shared.name, shared.mode, shared.address, shared.vms);
-        (page.networks, page.follow_newest, page.pin_in_memory) = (shared.networks, shared.follow_newest, shared.pin_in_memory);
+        (page.networks, page.follow_newest, page.pin_in_memory, page.app) = (shared.networks, shared.follow_newest, shared.pin_in_memory, shared.app);
     }
     let runners = &mut workspace.runners;
     runners.secrets = in_order(runners.secrets.iter().map(|one| one.id.clone()).collect(), whole.of_kind::<SecretRef>(Kind::Secret));

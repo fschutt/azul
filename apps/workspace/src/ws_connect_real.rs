@@ -194,6 +194,12 @@ impl AzproxyConnect {
         ordered(&ran, host)
     }
 
+    /// Where the folders of the sites are that this app makes: beside the person's own files, because plugins and a theme are put in there. None
+    /// without a home folder.
+    pub(crate) fn sites_dir(&self) -> Option<PathBuf> {
+        self.ssh_dir.as_ref().and_then(|dir| dir.parent()).map(|home| home.join("Azlin Sites"))
+    }
+
     /// The home of azproxy's records, when there is one.
     pub(crate) fn home(&self) -> Option<Home> {
         self.home.clone().map(Home::new)

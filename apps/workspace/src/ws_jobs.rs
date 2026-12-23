@@ -164,6 +164,8 @@ pub(crate) enum WsJob {
     /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
     Mesh(Box<crate::ws_mesh::Job>),
     Fleet(Box<crate::ws_fleet::Job>),
+    /// Work of "New site": the making of a site, a new password for its admin. A password is in this job and nowhere else.
+    NewSite(Box<crate::ws_newsite::Job>),
     File(Box<crate::ws_openfile::Job>),
     /// The work of a press of the login screen: the key made or read, and proven. The key store is in it.
     Login(Box<crate::ws_login::Job>),
@@ -235,6 +237,7 @@ impl WsJob {
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
             WsJob::Fleet(_) => "fleet",
+            WsJob::NewSite(_) => "new-site",
             WsJob::File(_) => "file",
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
@@ -339,6 +342,7 @@ pub(crate) enum WsResult {
     /// What the mesh of the runners answered.
     Mesh(Box<crate::ws_mesh::Answer>),
     Fleet(Box<crate::ws_fleet::Answer>),
+    NewSite(Box<crate::ws_newsite::Answer>),
     File(Box<crate::ws_openfile::Answer>),
     /// What a press of the login screen came to.
     Login(Box<crate::ws_login::Answer>),
@@ -789,6 +793,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
+        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run(*job, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
         WsJob::File(job) => WsResult::File(Box::new(crate::ws_openfile::run(*job, &mut |said| emit(WsResult::File(Box::new(said)))))),
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
@@ -1118,6 +1123,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
+        WsResult::NewSite(answer) => crate::ws_host_newsite::apply(ws, *answer),
         WsResult::File(answer) => crate::ws_host_openfile::apply(ws, *answer),
         WsResult::Fleet(answer) => crate::ws_host_fleet::apply(ws, *answer),
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),

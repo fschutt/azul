@@ -419,7 +419,7 @@ fn call_announce(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         secrets.push((name.to_string(), value.trim_end_matches(['\n', '\r']).to_string()));
     }
     let dir = std::fs::canonicalize(flags.one("--dir").ok_or("azrun announce: --dir DIR is needed, the folder of the version. Run azrun help announce.")?).map_err(|error| format!("azrun announce: --dir: {error}"))?;
-    let call = Announce { site: site_of("announce", &flags)?, version: version_of("announce", &flags)?, dir, mode, secrets, relay: None, outside: None };
+    let call = Announce { site: site_of("announce", &flags)?, version: version_of("announce", &flags)?, dir, mode, secrets, relay: None, outside: None, apart: false };
     show(&client::post_json(&socket_of("announce", &flags)?, "/v1/version", &call.to_json())?, out)
 }
 

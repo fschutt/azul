@@ -188,6 +188,8 @@ pub(crate) enum Act {
     Mesh(crate::ws_mesh::MeshAct),
     /// "Open .sdt file".
     File(crate::ws_openfile::FileAct),
+    /// A button of "New site".
+    NewSite(crate::ws_newsite::NewAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
     /// A button of the login screen: "Create new account", "Log in".
@@ -884,6 +886,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Times(act) => crate::ws_host_times::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::NewSite(act) => crate::ws_host_newsite::reduce(ws, act, &mut out),
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
@@ -1352,6 +1355,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
+        Field::NewSite(_) => Some(Act::NewSite(crate::ws_newsite::NewAct::Enter)),
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),

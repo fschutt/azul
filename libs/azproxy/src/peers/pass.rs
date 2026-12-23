@@ -66,8 +66,8 @@ impl Refused {
     /// starts somewhere is not covered by a server that has none.
     fn or(self, next: Refused) -> Refused {
         match (self.app, next.app) {
-            (Stands::Starting, Stands::Stopped | Stands::Failed | Stands::NotKnown) => self,
-            (Stands::Starting, Stands::Started | Stands::Starting) | (Stands::Started | Stands::Stopped | Stands::Failed | Stands::NotKnown, _) => next,
+            (Stands::Starting, Stands::Unset | Stands::Stopped | Stands::Failed | Stands::NotKnown) => self,
+            (Stands::Starting, Stands::Started | Stands::Starting) | (Stands::Started | Stands::Unset | Stands::Stopped | Stands::Failed | Stands::NotKnown, _) => next,
         }
     }
 }

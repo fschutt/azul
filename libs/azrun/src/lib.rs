@@ -10,7 +10,7 @@
 //! runner itself), `http` (the small HTTP/1.1 reader and writer), `plan` (what sdt.toml and the proxy's announcement say, as the
 //! values one instance needs), `engine` (the command line of the engine), `child` (a process in its own group, its log and its
 //! memory), `host_panic` (a panic of the engine itself, told from the guest's output by the tag of the run), `mounts` (the folders of a site), `quota`, `instance` (the supervisor of one app: start, health, restart, drain),
-//! `workers` (more processes of an app for requests at the same moment), `room` (the memory for them), `jobs` (wp-cron, backups), `functions` (server functions: a sandbox for each call), `forward` (one visitor's request to the app, with the limits), `runner` (the sites and their
+//! `workers` (more processes of an app for requests at the same moment), `room` (the memory for them), `jobs` (wp-cron, backups), `setup` (the step that sets a new site up before its first visitor), `functions` (server functions: a sandbox for each call), `forward` (one visitor's request to the app, with the limits), `runner` (the sites and their
 //! instances), `api` (the calls of the proxy), `server` (the unix socket), `client` (a call over the socket), `bridge` (what the proxy does with the runner: the tree of a version, the calls, one visitor's request) and `cli` (the program).
 //!
 //! The crate holds no global state: every table is a field of the value that owns it.
@@ -45,6 +45,7 @@ pub mod quota;
 pub mod room;
 pub mod runner;
 pub mod server;
+pub mod setup;
 pub mod sys;
 pub mod unit;
 pub mod stands;

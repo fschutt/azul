@@ -1,0 +1,159 @@
+//! "New site" with the stand-in machines, without a window.
+
+use std::sync::Arc;
+
+use azworkspace_core::{fleet::FleetBackend, fleet_fake::FakeFleet, pages_backend_fake::{FakePages, SAMPLE_PASSWORD}};
+
+use super::*;
+use crate::screen::Stage;
+
+/// An owner with the network `mesh` of two servers, a form with a database, and the stand-in of the pages.
+fn world() -> (Stage, Workspace, NewUi, Arc<FakePages>) {
+    let pages = Arc::new(FakePages::new(Stage::NOW));
+    let mut stage = Stage::new("account:me");
+    stage.backends.pages = pages.clone();
+    let mut model = Workspace::made_by("me");
+    let limits = azworkspace_core::limits::Limits::default();
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
+    model.take_over(&c, None, &FakeFleet::new().import("/x").unwrap(), 1).unwrap();
+    let st = NewUi { db_address: "mysql://wp@db.example.org/wp".to_string(), db_password: Some(Secret::new("Kestrel-Lagoon-7")), ..NewUi::default() };
+    (stage, model, st, pages)
+}
+
+/// What the presses left: the words that were said, the sheet, the clipboard, the log.
+#[derive(Default)]
+struct Seen {
+    said: Option<String>,
+    sheet: Option<NewSheet>,
+    copied: Vec<String>,
+    log: Vec<Words>,
+    steps: usize,
+}
+
+fn press(stage: &Stage, st: &mut NewUi, model: &mut Workspace, seen: &mut Seen, act: NewAct) {
+    let mut cmds = update(st, model, &stage.facts(), seen.sheet.as_ref(), act);
+    while !cmds.is_empty() {
+        let mut next = Vec::new();
+        for cmd in cmds {
+            match cmd {
+                Cmd::Notice(words) => seen.said = words.map(|words| words.key),
+                Cmd::Open(sheet) => seen.sheet = Some(sheet),
+                Cmd::Close => {
+                    seen.sheet = None;
+                    st.closed();
+                }
+                Cmd::Copy(text) => seen.copied.push(text),
+                Cmd::Log(_, words) => seen.log.push(words),
+                Cmd::Out(Out::Job { job, .. }) => {
+                    let mut heard = Vec::new();
+                    let answer = run(job, &mut |answer| heard.push(answer));
+                    seen.steps += heard.len();
+                    for one in heard {
+                        next.extend(apply(st, model, &stage.facts(), one));
+                    }
+                    next.extend(apply(st, model, &stage.facts(), answer));
+                }
+                _ => {}
+            }
+        }
+        cmds = next;
+    }
+}
+
+#[test]
+fn a_site_is_made_from_an_address_and_its_password_is_gone_with_the_sheet() {
+    let (stage, mut model, mut st, _) = world();
+    let mut seen = Seen::default();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    assert_eq!((seen.sheet.as_ref(), st.admin.as_str(), st.network.is_some(), st.language.is_empty()), (Some(&NewSheet::Form), "admin", true, false));
+    st.set(NewField::Title, "Mein Laden");
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!((seen.sheet.as_ref(), seen.steps), (Some(&NewSheet::Made), 4), "{:?}", seen.said);
+    let made = st.made.clone().unwrap();
+    assert_eq!((made.host.as_str(), made.admin_url.as_str()), ("shop.example.org", "https://shop.example.org/wp-admin/"));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Copy);
+    assert_eq!(seen.copied, [SAMPLE_PASSWORD]);
+    assert!(!format!("{:?}{st:?}", seen.log).contains(SAMPLE_PASSWORD), "neither the log nor a debug text has it");
+    assert!(model.has_database("shop.example.org") && st.db_password.is_none());
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    assert!(st.made.is_none() && st.title.is_empty());
+    let page = &model.pages.list[0];
+    assert_eq!((page.name.as_str(), page.app.as_ref().unwrap().admin.as_str()), ("Mein Laden", "admin"));
+}
+
+#[test]
+fn a_database_needs_its_password_and_one_with_a_site_in_it_is_taken_as_it_is() {
+    let (stage, mut model, mut st, pages) = world();
+    let mut seen = Seen::default();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    assert_eq!(st.data, Some(Pick::New), "the list has none");
+    st.set(NewField::DbAddress, "mysql://wp@db.example.org/old");
+    st.set(NewField::DbPassword, "");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!((seen.said.as_deref(), st.making), (Some("azworkspace-databases-secret-value-empty"), false));
+    assert!(pages.calls().is_empty());
+    st.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!(seen.steps, 4);
+    assert!(st.made.as_ref().is_some_and(|made| made.password.is_none() && matches!(made.what, Ordered::Site(OrderEnd::WasThere, _))), "no password was made for a site that was there");
+    assert!(model.has_database("shop.example.org") && st.db_password.is_none());
+    assert!(!serde_json::to_string(&model).unwrap().contains("Kestrel"));
+}
+
+/// The activity list says what happened: only a setup that is over is one, and a site that was there was not made.
+#[test]
+fn each_end_has_its_line_in_the_activity_list() {
+    use azworkspace_core::new_site::OrderWait;
+    let open = [OrderEnd::Runs, OrderEnd::Waits(OrderWait::Database), OrderEnd::Waits(OrderWait::Server), OrderEnd::NoAnswer, OrderEnd::NotKnown];
+    for good in [OrderEnd::Done, OrderEnd::WasThere] {
+        assert!(open.iter().all(|end| end.setup_log() != good.setup_log() && end.password_log() != good.password_log()));
+    }
+    assert_ne!(OrderEnd::Done.setup_log(), OrderEnd::WasThere.setup_log());
+    assert_ne!(OrderEnd::Done.password_log(), OrderEnd::WasThere.password_log());
+}
+
+#[test]
+fn what_failed_is_said_and_the_form_keeps_what_was_typed() {
+    let (stage, mut model, mut st, pages) = world();
+    let mut seen = Seen::default();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "nobody");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Enter);
+    assert_eq!(seen.said.as_deref(), Some("azworkspace-newsite-email-invalid"));
+    st.set(NewField::Email, "ada@example.org");
+    pages.fail_next(PagesError::Unreachable);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Enter);
+    assert!(!st.making && st.made.is_none() && model.pages.list.is_empty() && seen.said.is_some());
+    assert_eq!((seen.sheet.as_ref(), st.address.as_str()), (Some(&NewSheet::Form), "shop.example.org"));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!(seen.sheet, Some(NewSheet::Made), "the second try works");
+}
+
+#[test]
+fn the_admin_of_a_page_gets_a_new_password() {
+    let (stage, mut model, mut st, pages) = world();
+    let mut seen = Seen::default();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Admin, "ada");
+    st.set(NewField::Email, "ada@example.org");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    let page = model.pages.list[0].id.clone();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::AskPassword(page.clone()));
+    assert_eq!(seen.sheet, Some(NewSheet::Password { page: page.clone() }));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::NewPassword(page));
+    assert!(st.made.as_ref().is_some_and(|made| made.what == Ordered::Password(OrderEnd::Done) && made.password.is_some()));
+    assert!(pages.calls().contains(&"password shop.example.org for ada".to_string()));
+    // somebody who may not
+    let mut other = Stage::new("nobody@example.org");
+    other.backends.pages = pages.clone();
+    let mut seen = Seen::default();
+    press(&other, &mut st, &mut model, &mut seen, NewAct::Open);
+    assert_eq!((seen.said.as_deref(), seen.sheet), (Some("azworkspace-pages-not-allowed"), None));
+}
