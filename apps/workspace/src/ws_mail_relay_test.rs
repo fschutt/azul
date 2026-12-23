@@ -320,6 +320,27 @@ fn switching_on_a_ready_relay_puts_the_plan_on_the_server_and_keeps_the_key_in_t
     assert!(matches!(ws.mail_ui.relay.look_of("example.org").map(|l| &l.result), Some(Ok(RelayVerdict::Ready))));
 }
 
+fn spf_line(ws: &Ws, domain: &str) -> String {
+    ws.workspace.domain(domain).and_then(|d| d.records.iter().find(|r| r.role == Role::Spf)).map(|r| r.value.clone()).expect("an SPF line")
+}
+
+#[test]
+fn the_spf_line_of_a_domain_follows_its_relay() {
+    let (mut ws, _) = window();
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx ~all");
+    fill(&mut ws, "example.org", Some("mailgun"));
+    press(&mut ws, RelayAct::SwitchOn);
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx include:mailgun.org ~all");
+    let others = |ws: &Ws| ws.workspace.domain("example.org").is_some_and(|d| d.records.iter().all(|r| r.role == Role::Spf || r.state == State::Found));
+    assert!(others(&ws), "what was found for the other lines stays");
+    // a server that is set up again plans the lines anew
+    let server = ws.workspace.domain("example.org").and_then(|d| d.mail_server.clone()).expect("a server");
+    ws.workspace.plan_mail_records("example.org", &server).expect("planned");
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx include:mailgun.org ~all");
+    press(&mut ws, RelayAct::SwitchOff("example.org".to_string()));
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx ~all");
+}
+
 #[test]
 fn a_relay_that_is_not_ready_is_not_switched_on() {
     for sample in [RelaySample::Blocked, RelaySample::WrongPassword, RelaySample::NoTls] {
