@@ -28,9 +28,11 @@ const ENTRIES: usize = 1000;
 const GPS: u16 = 0x8825;
 /// The most entries of a GPS directory: it has 32 tags.
 const GPS_ENTRIES: usize = 100;
-/// The last tag of a GPS directory, and the last kind of a value.
+/// The last tag of a GPS directory.
 const GPS_LAST: u16 = 31;
-const KIND_LAST: u16 = 13;
+/// The kinds of a value; the one for UTF-8 came with EXIF 3.0.
+const KINDS: std::ops::RangeInclusive<u16> = 1..=13;
+const KIND_UTF8: u16 = 129;
 /// The most bytes that one value of a GPS directory has: a sentence about the area, at most.
 const GPS_VALUE: usize = 4096;
 /// The longest name in XMP that is looked at, and the longest value.
@@ -223,8 +225,8 @@ fn pages(data: &[u8]) -> Found {
     }
 }
 
-/// Takes the GPS directory out of an EXIF block, and its entry in the first directory. Nothing is written where the block does not look like
-/// one that a camera wrote: in a TIFF the picture lies beside it.
+/// Takes the GPS directory out of an EXIF block, and its entry in the first directory. Nothing is written over a directory that does not look
+/// like one: in a TIFF the picture lies beside it.
 fn tiff(data: &mut [u8]) -> Found {
     let Some(order) = Order::of(data) else { return Found::Unclear };
     let Some(first) = order.long(data, 4) else { return Found::Unclear };
@@ -239,11 +241,10 @@ fn tiff(data: &mut [u8]) -> Found {
     let inside = order.short(data, gps).map_or(0, usize::from);
     let from = gps.saturating_add(2);
     let to = from.saturating_add(inside * 12);
-    let looks = |at: usize| order.short(data, at).is_some_and(|tag| tag <= GPS_LAST) && order.short(data, at + 2).is_some_and(|kind| (1..=KIND_LAST).contains(&kind));
-    if inside > GPS_ENTRIES || (inside > 0 && (to > data.len() || !apart(gps, to))) || !(0..inside).all(|n| looks(from + n * 12)) {
-        return Found::Unclear;
-    }
-    let mut found = Found::TakenOut;
+    let looks = |at: usize| order.short(data, at).is_some_and(|tag| tag <= GPS_LAST) && order.short(data, at + 2).is_some_and(|kind| KINDS.contains(&kind) || kind == KIND_UTF8);
+    let known = inside == 0 || (inside <= GPS_ENTRIES && to <= data.len() && apart(gps, to) && (0..inside).all(|n| looks(from + n * 12)));
+    // Of one that looks different only the entry that points to it goes: no reader finds the place any more, and its bytes are still there.
+    let (inside, to, mut found) = if known { (inside, to, Found::TakenOut) } else { (0, from, Found::Unclear) };
     // The values of the directory, then the directory.
     for at in (0..inside).map(|n| from + n * 12) {
         let (Some(kind), Some(many), Some(value)) = (order.short(data, at + 2), order.long(data, at + 4), order.long(data, at + 8)) else { continue };
@@ -290,8 +291,8 @@ fn tiff(data: &mut [u8]) -> Found {
 /// Whether a name in XMP is one of a place: `GPSLatitude` of cameras, `GpsLongitude` of drones, `Latitude`.
 fn names_place(name: &[u8]) -> bool {
     let name = name.to_ascii_lowercase();
-    // One maker of drones writes `Longtitude`.
-    name.starts_with(b"gps") || [&b"latitude"[..], b"longitude", b"longtitude", b"altitude"].iter().any(|end| name.ends_with(end))
+    // One maker of drones writes `Longtitude`, and `LRFTargetLat` for what the drone aims at.
+    name.starts_with(b"gps") || [&b"latitude"[..], b"longitude", b"longtitude", b"altitude", b"targetlat", b"targetlon"].iter().any(|end| name.ends_with(end))
 }
 
 /// Writes spaces over the values of a place in the text that some programs put beside the EXIF block, as attributes and as elements.
@@ -300,7 +301,7 @@ fn xmp(data: &mut [u8]) -> Found {
     let mut from = 0;
     while let Some(colon) = data.get(from..).and_then(|rest| rest.iter().position(|&byte| byte == b':')).map(|at| from + at) {
         from = colon + 1;
-        let Some(end) = data[from..].iter().take(NAME).position(|byte| !byte.is_ascii_alphanumeric()).map(|len| from + len) else { continue };
+        let Some(end) = data[from..].iter().take(NAME).position(|&byte| !byte.is_ascii_alphanumeric() && byte != b'_').map(|len| from + len) else { continue };
         if !names_place(&data[from..end]) {
             continue;
         }
