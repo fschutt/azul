@@ -27,7 +27,7 @@ use crate::{
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
-    secrets,
+    secrets::{self, Copied},
     tool_use::{self, Used},
 };
 
@@ -123,11 +123,16 @@ pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64
     // the group ends first: a process that is left in it would hold the pipes open
     let full = full.or(group.map(cgroup::Group::end).and_then(|end| end.full));
     let out = output.map_or(Ok(Ok(Vec::new())), thread::JoinHandle::join);
-    if let Some(errors) = errors {
-        let _ = errors.join();
-    }
+    // a line that does not come out on the screen is nothing that this depends on; one that was not read can be the one of a host panic
+    let errors = match errors.map_or(Copied::Whole, Copied::of) {
+        Copied::Whole | Copied::Unwritten(_) => None,
+        lost @ (Copied::Unread(_) | Copied::Ended) => lost.trouble(),
+    };
     if let Some(full) = full {
         return Err(Unready::Full(full, preparing.clone()));
+    }
+    if let Some(why) = errors {
+        return Err(failed(why));
     }
     let status = status.map_err(|e| failed(e.to_string()))?;
     match watch.found() {
@@ -851,9 +856,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
     };
     // the whole error output is read before the job is judged: the line of a host panic may come last
-    for relay in relays {
-        let _ = relay.join();
-    }
+    let missing: Vec<String> = relays.into_iter().filter_map(|relay| Copied::of(relay).trouble()).collect();
     let group = group.map(cgroup::Group::end);
     for note in group.iter().flat_map(|end| &end.notes) {
         eprintln!("{note}");
@@ -871,6 +874,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         eprintln!("AzCI: {}", String::from_utf8_lossy(&secrets::mask(reason.as_bytes(), &hidden)));
     }
     (state.status, state.exit) = host_panic::judge((state.status, state.exit), panic.as_deref());
+    if !missing.is_empty() && state.status != Status::Cancelled {
+        missing.iter().for_each(|why| eprintln!("AzCI: {why}"));
+        (state.status, state.exit, state.signal) = (Status::Failed, None, None);
+    }
     if let Some(channel) = &channel {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));

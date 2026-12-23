@@ -123,6 +123,9 @@ impl Git for FakeGit {
         if self.broken.borrow().contains("no branches") {
             return Ok(None);
         }
+        if self.broken.borrow().contains("odd branches") {
+            return Ok(Some(("main".to_string(), "-topic".to_string())));
+        }
         Ok(Some(("main".to_string(), format!("topic-{}", reference.len()))))
     }
 
@@ -1364,6 +1367,25 @@ fn the_options_of_the_statuses_reach_the_service() {
     for bad in ["ci:push --hook 80", "ci:push --hook x", "ci:push --hook 70000", "ci:push --hook", "ci:push --hook 9000 --once"] {
         assert!(parse(&words(bad)).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_ref_that_no_run_can_be_started_for_gets_a_mark_beside_its_commit() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    let (accept, _) = accepted(&[], false, "origin", &git);
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    let mut state = State { telling: Some(Telling { comment: false }), ..State::default() };
+    look(&w, &mut state).unwrap();
+    git.set(&pull(1), sha(1));
+    git.broken.borrow_mut().insert("odd branches".to_string());
+    let lines = look(&w, &mut state).unwrap();
+    assert!(lines.iter().any(|line| line.ends_with("\"-topic\" is not the name of a branch: not run")), "{lines:?}");
+    assert!(runs.started.borrow().is_empty());
+    // it is not looked at again, so the book holds it until the server has taken it
+    assert_eq!(look(&w, &mut state).unwrap(), Vec::<String>::new());
+    let open = &state.book.open[0];
+    assert_eq!((open.sha.clone(), open.story.clone()), (sha(1), Story::Unread("\"-topic\" is not the name of a branch".to_string())));
+    assert_eq!(State::parse(&state.to_text()).book, state.book);
 }
 
 #[test]

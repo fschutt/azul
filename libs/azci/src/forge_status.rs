@@ -42,6 +42,8 @@ pub enum Story {
     Stopped(Code, String),
     /// Its pull request is by somebody whose pull requests do not run here.
     Waits(String),
+    /// Its ref is none that a run can be started for, and why. The watcher does not look at it again, so the commit has to say it.
+    Unread(String),
 }
 
 /// One workflow of the commit.
@@ -131,6 +133,7 @@ impl Open {
             Story::Run(run) => ("run", run.to_string(), String::new()),
             Story::Stopped(run, why) => ("stopped", run.to_string(), why.clone()),
             Story::Waits(who) => ("waits", String::new(), who.clone()),
+            Story::Unread(why) => ("unread", String::new(), why.clone()),
         };
         let lines: Vec<Value> = self.lines.iter().map(|line| json!({"file": line.file, "context": line.context, "mark": line.sent.as_ref().map(|(mark, _)| mark.word()), "text": line.sent.as_ref().map(|(_, text)| text)})).collect();
         json!({"sha": self.sha, "ref": self.reference, "story": story, "run": run, "text": text, "lines": lines, "since": self.since, "tries": self.tries, "next": self.next, "commented": self.commented})
@@ -143,6 +146,7 @@ impl Open {
             "run" => Story::Run(run()?),
             "stopped" => Story::Stopped(run()?, text("text")?),
             "waits" => Story::Waits(text("text")?),
+            "unread" => Story::Unread(text("text")?),
             _ => return None,
         };
         let lines = value["lines"]
@@ -271,6 +275,7 @@ fn wanted(open: &Open, line: &Line, seen: &Seen) -> (Mark, String, bool) {
     let run = match &open.story {
         Story::Waits(who) => return (Mark::Pending, format!("waits for approval: pull requests by {who} do not run here"), true),
         Story::Stopped(run, why) => return (Mark::Error, format!("run {run}: {why}"), true),
+        Story::Unread(why) => return (Verdict::NotRun.mark(), format!("not run: {why}"), true),
         Story::Run(run) => run,
     };
     if line.file.is_empty() {
@@ -481,7 +486,7 @@ impl Book {
 fn tell(open: &mut Open, host: &Host<'_>, around: &Around<'_>) -> Result<bool, Trouble> {
     let run = match &open.story {
         Story::Run(run) | Story::Stopped(run, _) => Some(*run),
-        Story::Waits(_) => None,
+        Story::Waits(_) | Story::Unread(_) => None,
     };
     let seen = run.map_or(Seen::Gone, |run| (around.seen)(run));
     let link = run.and_then(|run| (around.link)(run));

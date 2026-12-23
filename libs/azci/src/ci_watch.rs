@@ -668,6 +668,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
             Err(why) => {
                 lines.push(format!("{reference}: {why}: not run"));
+                if let Some(telling) = state.telling {
+                    let line = [(String::new(), "workflows".to_string())];
+                    state.book.note(Open::new(sha, reference, Story::Unread(why), &line, &name, telling.comment, crate::clock::now_s()));
+                }
                 seen.insert(reference.clone(), sha.clone());
                 continue;
             }
