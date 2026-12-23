@@ -247,6 +247,23 @@ fn a_notification_shows_who_wrote_the_start_of_the_text_and_how_many_more() {
 }
 
 #[test]
+fn a_conversation_counts_as_registered_once_the_service_has_it_also_when_it_had_it_before() {
+    let me = identity();
+    for status in [201, 409] {
+        let mut net = Net::new(SERVER);
+        let made = space();
+        assert!(!made.registered, "nobody asked a service yet");
+        net.track(&made, "Ada", true, NOW);
+        assert!(!net.registered(&made.id));
+        let job = net.jobs(&me, NOW, Some(&made.id)).remove(0);
+        net.answer(&me, &made.id, &job.what, Some(503), "", NOW);
+        assert!(!net.registered(&made.id), "refused: it is tried again");
+        net.answer(&me, &made.id, &job.what, Some(status), "{}", NOW);
+        assert!(net.registered(&made.id), "{status}");
+    }
+}
+
+#[test]
 fn a_meeting_of_a_call_card_is_registered_as_a_meeting_and_tried_again_until_the_service_takes_it() {
     let me = identity();
     let mut net = Net::new(SERVER);

@@ -43,6 +43,7 @@ fn an_emptied_field_takes_the_service_out_for_good() {
     let mut s = starting();
     assert!(without_server(&mut s));
     assert!(server_retry(&mut s).is_none(), "nothing is asked any more");
+    assert!(service_out(&s), "the rooms of before ask theirs no more either");
     let lobby = snapshot(&s).lobby.expect("the start screen");
     assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meetings service is set."));
     let saved = kit_prefs(&s.kit).server;

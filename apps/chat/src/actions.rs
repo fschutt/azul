@@ -997,6 +997,8 @@ fn join_by_link(s: &mut ChatApp) {
         return;
     }
     let mut space = Space::new(&room, SpaceKind::Channel, "");
+    // whoever made the link registers its room
+    space.registered = true;
     space.link = secret.map(|k| chat_link(&room, &k)).unwrap_or_default();
     space.active = s.now_ms();
     space.people = vec![Person { device: s.me.clone(), name: s.name.clone() }];

@@ -51,8 +51,10 @@ pub fn server_setting(
     built_in: &str,
 ) -> String {
     let saved = saved.and_then(settings::meeting_server);
+    // taken out in the shared config: the built-in one does not take its place
+    let off = shared.is_some_and(|s| s.trim().eq_ignore_ascii_case(meet_rooms::SERVER_OFF));
     let shared = shared.and_then(meet_rooms::normalize_server);
-    let fallback = shared.as_deref().unwrap_or(built_in);
+    let fallback = if off { "" } else { shared.as_deref().unwrap_or(built_in) };
     meet_rooms::server_choice(flag, saved.as_deref(), env, fallback).0
 }
 
@@ -388,6 +390,9 @@ mod tests {
             server_setting(None, Some("garbage"), Some("  "), None, "https://built.in/"),
             "https://built.in"
         );
+        for (saved, env, shared) in [(Some("meeting_server=off\n"), None, Some("https://meet.example.com")), (None, Some("off"), None), (None, None, Some("off"))] {
+            assert_eq!(server_setting(None, saved, env, shared, "https://built.in"), "", "taken out: {saved:?} {env:?} {shared:?}");
+        }
         assert_eq!(
             server_setting(None, None, None, None, ""),
             "",

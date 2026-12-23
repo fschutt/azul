@@ -490,6 +490,11 @@ struct RoomSession {
     server_pending: bool,
     /// Counts the checks of the meeting server; the answer to an older one is ignored.
     checks: u32,
+    /// The person typed this address: it is saved once it answers. One from the profile, the configuration or the command line is not:
+    /// saved, it would win over them for good.
+    server_typed: bool,
+    /// The person took the service out: no room asks its own service either.
+    server_out: bool,
     /// Where the iroh endpoint relays (`relay_for`): `--relay`, the settings' choice, the shared
     /// config, else by the meetings service's host.
     relay: Relay,
@@ -582,6 +587,8 @@ impl RoomSession {
             server_ok: false,
             server_pending: false,
             checks: 0,
+            server_typed: false,
+            server_out: false,
             relay,
             worker,
             stage: Stage::Start,
@@ -2944,7 +2951,7 @@ fn server_address(url: &str) -> Option<(String, u16)> {
 
 /// Where the Azlin services are for this run, as azlin-appkit's shared config resolves them
 /// (`azlin_config::resolve_endpoints`): the profile's addresses (`local`, the default: the local
-/// stack's; `production`: n0's relays, no meeting server yet), under the config file's
+/// stack's; `production`: n0's relays and the live meetings service), under the config file's
 /// `endpoints` (`AZLIN_CONFIG`, else `~/.azlin/config.json`), under the environment
 /// (`AZMEET_WORKER`, `AZMEET_RELAY`, `AZLIN_PROFILE`), under the switches (`--worker`,
 /// `--relay`). A `--shot` run (a screenshot fixture) reads no config file, as the kit does.
@@ -2999,6 +3006,9 @@ fn azlin_endpoints() -> &'static azlin_config::EffectiveEndpoints {
 /// its switches itself). With where it came from.
 fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, String)> {
     let resolved = azlin_endpoints().get(endpoint);
+    if azlin_endpoints().is_off(endpoint) {
+        return Some((rooms::SERVER_OFF, resolved.source.label()));
+    }
     let value = resolved.value.as_deref()?;
     let shot = launch_args().kit.shot.is_some();
     match resolved.source {
@@ -3044,6 +3054,14 @@ fn meeting_server() -> (String, String) {
         rooms::ServerSource::Unset => t("azmeet-server-none-set"),
     };
     (url, from)
+}
+
+/// Whether [`meeting_server`] found none because somebody said so (`off`), the closest word to the person first.
+fn server_taken_out() -> bool {
+    let off = |value: Option<&str>| value.is_some_and(|v| v.trim().eq_ignore_ascii_case(rooms::SERVER_OFF));
+    let saved = store::Prefs::read(saved_settings()).server;
+    let flag = launch_args().switch("AZMEET_WORKER");
+    off(flag) || (flag.is_none() && (off(saved.as_deref()) || (saved.is_none() && azlin_endpoints().is_off(azlin_config::Endpoint::Meet))))
 }
 
 /// The command line this run was started with (`args.rs`), read once by [`start`].
@@ -3146,6 +3164,7 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
     // Never checked: the first room tick (and the window's start) asks at once.
     room.checked_at = 0;
     room.server_pending = !room.worker.is_empty();
+    room.server_out = room.worker.is_empty() && server_taken_out();
     room.server_status = if room.worker.is_empty() {
         no_server_notice()
     } else {

@@ -398,9 +398,6 @@ pub fn transport_label(relay: &Relay, relay_only: bool) -> String {
     }
 }
 
-/// What the meetings service field shows while it is empty: an example, never an address AzMeet
-/// would use by itself.
-pub const SERVER_PLACEHOLDER: &str = "https://meet.example.com";
 /// What the custom relay field shows while it is empty.
 pub const RELAY_PLACEHOLDER: &str = "https://relay.example.com";
 /// The longest meeting server address taken.

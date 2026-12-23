@@ -251,4 +251,3 @@ Decided, built one at a time after an integration build, because each step needs
 ## Open
 
 - **Removing a member, a consistent roster**: see `CRYPTO.md`, "Limits and what is not done".
-- **A meetings service for production**: the shared config's production profile names none yet.

@@ -1588,7 +1588,7 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
     }
     let field = TextInput::create()
         .with_text(s.server_text.as_str())
-        .with_placeholder(crate::rooms::SERVER_PLACEHOLDER)
+        .with_placeholder(azul_appkit::anchors::MEETINGS_SERVICE)
         .with_on_text_input(data.clone(), actions.server_text)
         .with_on_virtual_key_down(data.clone(), actions.server_key)
         .with_on_focus_lost(data.clone(), actions.server_blur)

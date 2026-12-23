@@ -491,6 +491,7 @@ class RealWindowApp(e2e.App):
         env = dict(os.environ)
         env.pop("AZ_BACKEND", None)
         env["AZ_DEBUG"] = str(port)
+        env.setdefault("AZMEET_WORKER", "off")  # a check of the window asks the live meetings service nothing
         self.process = subprocess.Popen([binary] + list(args), env=env, stdin=subprocess.DEVNULL,
                                         stdout=open(self.out_path, "wb"),
                                         stderr=open(self.err_path, "wb"))
