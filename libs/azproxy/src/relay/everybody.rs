@@ -25,7 +25,7 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, begins, has, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, words_of, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
     trouble::{Fault, Way},
     watch::{word_of, Watch},
@@ -470,6 +470,11 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 count_it();
                 sets.push(text);
                 say(out, &ok_packet())?;
+                // The database hears it with the next question, so a count behind it is not kept beside the list.
+                before = match before {
+                    Before::Counts(..) | Before::There => Before::There,
+                    Before::Given(..) => before,
+                };
                 continue;
             }
             Does::Reads { .. } => {}
@@ -486,10 +491,10 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         }
         count_it();
         // From here on the database is asked.
-        let fail = |out: &mut BufWriter<&UnixStream>, why: Option<RelayError>| -> io::Result<()> {
+        let fail = |out: &mut BufWriter<&UnixStream>, question: &str, why: Option<RelayError>| -> io::Result<()> {
             shared.failed.fetch_add(1, Relaxed);
             target.has_failed();
-            target.troubles.note(way, text.as_bytes(), why.as_ref().map_or(Fault::Cut, Fault::from));
+            target.troubles.note(way, question.as_bytes(), why.as_ref().map_or(Fault::Cut, Fault::from));
             answers.miss();
             // An error is sent only when nothing of an answer was, else the app would read it as a row.
             match why {
@@ -498,7 +503,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         };
         if let Err(why) = line.ready(target, &sets) {
-            return fail(out, Some(why));
+            return fail(out, &text, Some(why));
         }
         let server = line.used.as_ref().and_then(|used| used.conn.as_ref()).map(super::mysql::MySqlConn::server).unwrap_or_default();
         if let Some(what) = refused(text.as_bytes(), target, server) {
@@ -510,15 +515,23 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         // A question is asked once more when the connection was closed while it rested, and nothing else is, for it may have been done.
         if !matches!(does, Does::Reads { .. }) {
             if let Err(why) = line.make_sure(target, &sets) {
-                return fail(out, Some(why));
+                return fail(out, &text, Some(why));
             }
         }
         // The database counts the rows of the last statement that it saw: the one before has to be asked there too.
         if let (Does::FoundRows, Before::Given(None, counted)) = (&does, &before) {
             match line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)) {
-                Ok(_) => {}
-                Err(Passed::Nothing(why)) => return fail(out, Some(why)),
-                Err(Passed::Cut) => return fail(out, None),
+                // Without the list there is no count, and the one of an earlier list would be wrong.
+                Ok(_) => {
+                    if let Some(fault) = line.fault.take() {
+                        target.troubles.note(way, counted.as_bytes(), fault);
+                        answers.miss();
+                        say(out, &error_packet(1105, "HY000", "the list before this count could not be asked again"))?;
+                        continue;
+                    }
+                }
+                Err(Passed::Nothing(why)) => return fail(out, counted, Some(why)),
+                Err(Passed::Cut) => return fail(out, counted, None),
             }
         }
         // It may leave something at its connection (`LAST_INSERT_ID(5)`), so that one does not rest as it is.
@@ -540,7 +553,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let mut asked = line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input));
         if !was_sure && matches!(asked, Err(Passed::Nothing(RelayError::Io(_)))) {
             if let Err(why) = line.renew(target, &sets) {
-                return fail(out, Some(why));
+                return fail(out, &text, Some(why));
             }
             asked = line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input));
         }
@@ -553,7 +566,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 } else if does == Does::Ends {
                     target.wrote(end);
                 }
-                return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
+                return fail(out, &text, if let Passed::Nothing(why) = passed { Some(why) } else { None });
             }
         };
         let took = started.elapsed();
@@ -626,7 +639,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     if let Err(why) = line.ready(target, &sets).and_then(|()| line.make_sure(target, &sets)) {
         shared.failed.fetch_add(1, Relaxed);
         target.has_failed();
-        target.troubles.note(way, begun.1.get(1..).unwrap_or_default(), Fault::from(&why));
+        target.troubles.note(way, words_of(&begun.1), Fault::from(&why));
         answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
@@ -637,6 +650,10 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             target.troubles.note(way, counted.as_bytes(), Fault::from(&passed));
             answers.miss();
             return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", "MySQL server has gone away"))).and_then(|()| out.flush());
+        }
+        if let Some(fault) = line.fault.take() {
+            target.troubles.note(way, counted.as_bytes(), fault);
+            answers.miss();
         }
     }
     let words = std::mem::take(&mut line.words);

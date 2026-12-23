@@ -16,7 +16,7 @@ fn a_line_names_the_question_the_error_and_the_way() {
     let lines = said(Way::Everybody, "SELECT option_value FROM `wp_options` WHERE option_name = 'siteurl' LIMIT 1", missing());
     assert_eq!(lines, ["a question of the app failed for a page for everybody: the database says error 1146 (42S02): SELECT option_value FROM `wp_options` WHERE option_name = ? LIMIT ?"]);
     let lines = said(Way::Person, "SELECT 1", Fault::from(&RelayError::Timeout("10.0.0.7 is silent".to_string())));
-    assert_eq!(lines, ["a question of the app failed for the page of a person who is signed in: no answer of the database (AZ_BACKEND_TIMEOUT): SELECT ?"]);
+    assert_eq!(lines, ["a question of the app failed for the page of a person who may be signed in: no answer of the database (AZ_BACKEND_TIMEOUT): SELECT ?"]);
 }
 
 #[test]

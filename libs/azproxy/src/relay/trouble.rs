@@ -40,7 +40,7 @@ pub(super) enum Way {
     Everybody,
     /// A visitor with a cart or a language.
     Visitor,
-    /// Somebody who is signed in, with questions that are asked ahead.
+    /// Somebody who may be signed in, with questions that are asked ahead.
     Person,
 }
 
@@ -50,7 +50,7 @@ impl Way {
             Way::App => "at its own connection",
             Way::Everybody => "for a page for everybody",
             Way::Visitor => "for the page of a visitor",
-            Way::Person => "for the page of a person who is signed in",
+            Way::Person => "for the page of a person who may be signed in",
         }
     }
 }

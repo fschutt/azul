@@ -5,7 +5,7 @@ use super::*;
 use crate::answers::ahead::{Ahead, Guest, Names, Page, Running, Who};
 use crate::relay::{
     backend::TlsMode,
-    front::{tests::{db_as, App, Db, Packets, PASSWORD}, Front, APP_USER, EVERYBODY},
+    front::{tests::{db_as, App, Db, Packets, FAILS, PASSWORD}, Front, APP_USER, EVERYBODY},
     mysql::Dialer,
 };
 
@@ -237,6 +237,43 @@ fn the_rows_of_an_answer_that_was_given_are_counted_in_every_spelling_and_after_
             assert!(texts.len() == 2 && texts[0].ends_with("ID FROM wp_posts LIMIT 0, 10") && texts[1].starts_with(counting), "{version}, {between:?}: {texts:?}");
         }
     }
+}
+
+/// The settings are said with the next question, so a count behind them may not be the one of the list: it is asked for each page.
+#[test]
+fn a_count_behind_a_setting_is_kept_for_nobody() {
+    for version in ["11.4.2-MariaDB-test", "8.0.11-TiDB-v8.5.4"] {
+        let bed = bed_as(version);
+        bed.says("SELECT  ID FROM wp_posts", "7");
+        for page in 0..4 {
+            let mut app = bed.app(EVERYBODY);
+            for (text, count) in [(POSTS, if version.contains("TiDB") { 5 } else { 6 }), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (COUNT, 5)] {
+                app.query(text, count);
+            }
+            app.send(COM_QUIT, b"");
+            assert!(bed.asked().iter().any(|line| line.contains("FOUND_ROWS()") || line.contains("COUNT(*)")), "{version}, page {page}");
+        }
+    }
+}
+
+/// The list was given, and when its count is asked the database does not have it any more: a number would be the one of something else.
+#[test]
+fn a_list_that_cannot_be_asked_again_has_no_count() {
+    let bed = bed();
+    for _ in 0..2 {
+        let mut app = bed.app(EVERYBODY);
+        app.query(POSTS, 6);
+        app.send(COM_QUIT, b"");
+        bed.asked();
+    }
+    bed.says(POSTS, FAILS);
+    let mut app = bed.app(EVERYBODY);
+    assert_eq!(app.query(POSTS, 6).len(), 6, "the list itself is kept");
+    let said = text_of(&app.query(COUNT, 1));
+    assert!(said.contains("could not be asked again"), "{said}");
+    assert!(!bed.asked().iter().any(|line| line.contains("SELECT FOUND_ROWS()")));
+    let lines = bed.target.troubles.news(Instant::now());
+    assert!(lines.len() == 1 && lines[0].contains("error 1146") && lines[0].contains("wp_posts"), "{lines:?}");
 }
 
 /// The server says what the last statement did, so nothing of the relay may stand between a write and the question for it.
