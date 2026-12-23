@@ -311,12 +311,21 @@ pub(crate) enum Works {
     At(ProviderId),
 }
 
-/// Asks the company whether the key works and the domain is in its account.
+/// The zone that was found for `domain`, when Cloudflare answers for it.
+fn in_use(found: Option<Zone>, domain: &str) -> Result<Works, Words> {
+    match found {
+        Some(zone) if zone.status == "active" => Ok(Works::Cloudflare(zone)),
+        Some(zone) => Err(Words::new("azworkspace-cf-zone-pending").arg("domain", &zone.name).arg("status", &zone.status)),
+        None => Err(Words::new("azworkspace-cf-no-zone").arg("domain", domain)),
+    }
+}
+
+/// Asks the company whether the key works and the domain is in its account, and in use there.
 pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Company, key: Secret) -> Result<Works, Words> {
     let Company::Other(id) = company else {
         let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
         client.verify_token()?;
-        return client.find_zone(domain)?.map(Works::Cloudflare).ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", domain));
+        return in_use(client.find_zone(domain)?, domain);
     };
     let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
     let pace = SystemPace;
@@ -325,7 +334,7 @@ pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company
 }
 
 /// Writes the lines at the company (`replace`: also the lines of the user's that are in the way).
-pub(crate) fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, replace: bool) -> Result<WriteReport, Words> {
+fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, replace: bool) -> Result<WriteReport, Words> {
     let Company::Other(id) = company else {
         let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
         return CloudflareWriter { client: &client, replace_conflicts: replace }.write(wanted);
@@ -336,12 +345,25 @@ pub(crate) fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, comp
     ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
 }
 
+/// Writes with the key that `from` names. The saved token is read only now, and the keychain may hold another one than when the card was
+/// checked: it is checked once more first. Blocking: a worker calls it.
+pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: KeyFrom, replace: bool) -> Result<WriteReport, Words> {
+    let key = match from {
+        KeyFrom::Typed(key) => key,
+        KeyFrom::Saved(_) => {
+            let key = from.read(keyring, &wanted.zone)?;
+            let _works = check(http, limits, &wanted.zone, company, key.clone())?;
+            key
+        }
+    };
+    write(http, limits, wanted, company, key, replace)
+}
+
 /// What a check of the key found: the domain's zone, or why not.
 pub(crate) fn checked(works: Result<Works, Words>) -> Cf {
     match works {
         Ok(Works::At(company)) => Cf::ReadyAt { company },
-        Ok(Works::Cloudflare(zone)) if zone.status == "active" => Cf::Ready { zone: zone.name, account: zone.account_name },
-        Ok(Works::Cloudflare(zone)) => Cf::Problem(Words::new("azworkspace-cf-zone-pending").arg("domain", &zone.name).arg("status", &zone.status)),
+        Ok(Works::Cloudflare(zone)) => Cf::Ready { zone: zone.name, account: zone.account_name },
         Err(words) => Cf::Problem(words),
     }
 }

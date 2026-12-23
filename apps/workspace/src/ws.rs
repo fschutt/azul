@@ -1049,6 +1049,8 @@ impl Ws {
         crate::ws_accounts::closed(self);
         self.connect_ui.forget();
         self.zone_ui.forget();
+        // the pasted key went with the drafts, and whoever comes back may have another one in the keychain
+        crate::ws_cloudflare::saved_tokens_changed(self);
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();

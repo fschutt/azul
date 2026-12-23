@@ -210,7 +210,7 @@ fn a_zone_that_is_not_active_yet_is_a_calm_line_and_not_a_green_one() {
         account_name: "Acme".to_string(),
         permissions: Vec::new(),
     };
-    assert!(matches!(checked(Ok(Works::Cloudflare(pending))), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
+    assert!(matches!(checked(in_use(Some(pending), CASE_CONNECT)), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
 }
 
 /// The window with a domain whose names are kept at the company `name`, with the lines of the mail server to add.
@@ -420,6 +420,33 @@ fn after_a_write_another_key_is_checked_first() {
     let end = ws_jobs::WsResult::CfWritten { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, result: Ok(*report) };
     ws_jobs::apply(&mut ws, end);
     assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}
+
+/// The pasted key goes when somebody signs out, and with it what was checked: the saved token that is taken after that was not.
+#[test]
+fn after_a_sign_out_the_key_is_checked_again() {
+    let mut ws = window();
+    ws.services.keyring.set(&azworkspace_core::connect::zone_token_entry(CASE_CONNECT), "another-token").expect("the keyring of the sample");
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+    ws.lock();
+    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}
+
+/// A write reads the saved token when it runs. One that took the place of the checked one meanwhile is checked before the first record.
+#[test]
+fn a_saved_token_that_was_replaced_while_the_write_waited_writes_nothing() {
+    let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
+    let mut ws = window();
+    ws.services.keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let mut waiting = reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
+    ws.services.keyring.set(&entry, "another-token").expect("the keyring of the sample");
+    let Some(Effect::Job(job)) = waiting.pop() else { panic!("the write is a job") };
+    let ws_jobs::WsResult::CfWritten { result, .. } = ws_jobs::run(*job, &Limits::default()) else { panic!("the end of a write") };
+    assert_eq!(result.expect_err("the token is not good").key, "azworkspace-cf-token-denied");
 }
 
 /// The card stands on the saved token, and that one is taken away or replaced: from "Advanced" of this domain or of another one, also while
