@@ -97,6 +97,11 @@ class StoreHeldTest(unittest.TestCase):
         self.assertEqual([p.split(": ")[1].split(",")[0] for p in mod.lost(OLD, OLD, gone, {})], ["tools-gone.json says it is gone", "it is gone"])
         self.assertIn("is not on the list", mod.lost(HEAD, OLD, gone, {})[0])
 
+    def test_a_withdrawn_tool_stays_withdrawn_on_the_next_list(self):
+        before = OLD + "tool dash 2 withdrawn/wasm32-wasix/failing-tests-pass sha384:bbb -\n"
+        self.assertIn("does not name it any more", mod.lost(NEW, before, {}, {})[0])
+        self.assertEqual(mod.lost(before, before, {}, {"sha384:bbb": "failing tests pass"}), [])
+
     def test_leave_out_takes_the_named_lines_and_no_others(self):
         gone = {("awk", "1", "wasm32-wasix"): {"digest": "sha384:aaa"}}
         self.assertEqual(mod.leave_out(NEW + "module a b c d e f g sha384:1\n", gone), HEAD + "tool dash 2 wasm32-wasix sha384:bbb -\nmodule a b c d e f g sha384:1\n")

@@ -1276,7 +1276,13 @@ fn judge_rows(from: &dyn ToolSource, names: &[String], here: Option<&str>, guard
             }
         }
         if let (false, Some(why)) = (allowed, first) {
-            return Err(why);
+            // the list may name a build that needs a newer engine than this one: then a newer azci is what helps
+            let newer: Vec<&str> = rows
+                .iter()
+                .filter(|row| field(row, "name") == name && engine_need(field(row, "target")).is_some() && guard.tool(row).is_ok())
+                .map(|row| field(row, "target"))
+                .collect();
+            return Err(if newer.is_empty() { why } else { no_build(name, "the tool store", here, &newer) });
         }
         let has: Vec<&str> = rows.iter().filter(|row| field(row, "name") == name).map(|row| field(row, "target")).collect();
         if !has.iter().any(|target| fits(target, here)) && has.iter().any(|target| engine_need(target).is_some()) {
@@ -1300,21 +1306,17 @@ pub fn ensure_with(
         return pick(tools_of(own, transport, scratch("own"))?, names, "your tool store", here);
     }
     let cache = in_cache(setup.cache.clone());
-    let cached = if setup.cache.is_file() {
-        tools_of(&cache, transport, scratch("own"))?
-    } else {
-        Vec::new()
-    };
-    let missing: Vec<String> = names
-        .iter()
-        .filter(|n| !cached.iter().any(|t| t.name == **n && fits(&t.target, here)))
-        .cloned()
-        .collect();
+    let cached = if setup.cache.is_file() { open(&cache, transport, scratch("own")).tools()? } else { Vec::new() };
+    let of = |row: &Row, name: &str| field(row, "name") == name && fits(field(row, "target"), here);
+    // a build that has left the signed list is as good as none: the master has the one that took its place
+    let missing: Vec<String> =
+        names.iter().filter(|name| !cached.iter().any(|row| of(row, name) && guard.tool(row).is_ok())).cloned().collect();
     if !missing.is_empty() {
+        let refused = || cached.iter().filter(|row| missing.iter().any(|name| of(row, name))).find_map(|row| guard.tool(row).err());
         let master = setup
             .master
             .as_ref()
-            .ok_or_else(|| format!("{} is not in the local cache", missing.join(", ")))?;
+            .ok_or_else(|| refused().unwrap_or_else(|| format!("{} is not in the local cache", missing.join(", "))))?;
         let from = open_kept(master, transport, scratch("from"), Some(kept_index(&setup.cache)));
         let to = open(&cache, transport, scratch("to"));
         judge_rows(from.as_ref(), &missing, here, guard)?;

@@ -341,11 +341,16 @@ fn only_the_build_for_the_target_asked_for_is_fetched() {
 
 /// The same tool as `greet`, built for a target that no machine of the tests is.
 fn other_build(folder: &Path, version: &str) {
-    let second = format!(
+    second_greet(folder, version, "riscv64-unknown-linux-gnu");
+}
+
+/// Another row of the tool `greet` in the store of `folder`, with the same file.
+fn second_greet(folder: &Path, version: &str, target: &str) {
+    let row = format!(
         "INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke) \
-         VALUES ('greet', '{version}', 'riscv64-unknown-linux-gnu', '{DIGEST}', 11, 2, 'greet', 'build', '')"
+         VALUES ('greet', '{version}', '{target}', '{DIGEST}', 11, 2, 'greet.wasm', 'build', '')"
     );
-    sql(&folder.join("master.db"), &[&second]);
+    sql(&folder.join("master.db"), &[&row]);
 }
 
 #[test]
@@ -1292,6 +1297,41 @@ fn a_tool_that_a_line_names_is_taken_and_its_variables_are_the_ones_of_the_line(
     let guard = judged(&setup, &release, Vec::new());
     let why = bring_with(&setup, &Bundled, &names, &folder.join("files"), &guard, &mut |_| {}).err().unwrap();
     assert!(why.ends_with("the signed list (serial 5) lacks this tool: refused before the download"), "{why}");
+}
+
+#[test]
+fn a_cached_build_that_left_the_list_makes_room_for_the_one_that_took_its_place() {
+    let folder = folder("left-the-list");
+    let setup = Setup { own: None, cache: folder.join("cache/tools.db"), master: Some(master_in(&folder)), scratch: folder.join("scratch") };
+    let release = crate::cache_trust::Signing::generate().unwrap();
+    let names = ["greet".to_string()];
+    let bring = |setup: &Setup, guard: &Guard| {
+        bring_with(setup, &Bundled, &names, &folder.join("files"), guard, &mut |_| {}).map(|brought| brought[0].tool.version.clone())
+    };
+    assert_eq!(bring(&setup, &judged(&setup, &release, vec![greet_line(DIGEST, &[])])).unwrap(), "1");
+    // the store has a newer build, and the next list names that one only
+    second_greet(&folder, "2", "wasm32-wasix");
+    let newer = crate::tools_list::ToolLine { version: "2".to_string(), ..greet_line(DIGEST, &[]) };
+    let guard = judged(&setup, &release, vec![newer]);
+    // a machine without the store says what is wrong with the build that it has
+    let alone = Setup { own: None, master: None, cache: setup.cache.clone(), scratch: setup.scratch.clone() };
+    let why = bring(&alone, &guard).unwrap_err();
+    assert_eq!(why, "greet 1 (wasm32-wasix): the signed list (serial 5) lacks this tool: refused before the download");
+    assert_eq!(bring(&setup, &guard).unwrap(), "2");
+    // and from then on it needs the store no more
+    assert_eq!(bring(&alone, &guard).unwrap(), "2");
+}
+
+#[test]
+fn an_older_engine_is_told_that_the_build_on_the_list_needs_a_newer_one() {
+    let folder = folder("left-the-list-old-engine");
+    let setup = Setup { own: None, cache: folder.join("cache/tools.db"), master: Some(master_in(&folder)), scratch: folder.join("scratch") };
+    let release = crate::cache_trust::Signing::generate().unwrap();
+    let target = format!("wasm32-wasix-e{}", crate::runtime::engine_patches() + 1);
+    second_greet(&folder, "2", &target);
+    let guard = judged(&setup, &release, vec![crate::tools_list::ToolLine { version: "2".to_string(), target, ..greet_line(DIGEST, &[]) }]);
+    let why = ensure_with(&setup, &Bundled, &["greet".to_string()], &guard, &mut |_| {}).unwrap_err();
+    assert!(why.contains("needs a newer engine") && why.ends_with("update AzCI"), "{why}");
 }
 
 #[test]

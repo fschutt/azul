@@ -126,6 +126,8 @@ def lost(text, previous, gone, denied):
     _, before, _ = lists.parse_tools_list(previous)
     problems = []
     for key, digest in sorted(before.items()):
+        if key[2].startswith(lists.WITHDRAWN) and digest not in denied:
+            problems.append(f"{' '.join(key)}: the last signed list says it is withdrawn, and tools-withdrawn.json does not name it any more")
         if key in tools or key[2].startswith(lists.WITHDRAWN) or digest in denied or (key in gone and gone[key]["digest"] == digest):
             continue
         problems.append(f"{' '.join(key)}: the last signed list has it, this one does not, and tools-gone.json does not name it with this digest")

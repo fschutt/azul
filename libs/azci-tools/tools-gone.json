@@ -231,7 +231,7 @@
    "target": "wasm32-wasix",
    "digest": "sha384:8397680c19fe24044fd26ce14418dbcb14b777639a4b75a09a9fe9ba21c24d968e818bd6b6d38ed9bf24518270bc9d99",
    "instead": "wasix-ruff 0.17.5-r2 wasm32-wasix-e83",
-   "reason": "our build before 0.17.5-r2, which reports EXE001 and EXE002"
+   "reason": "our build before 0.17.5-r2, which is built for the engine of 83 patches"
   },
   {
    "name": "wasix-valkey",
