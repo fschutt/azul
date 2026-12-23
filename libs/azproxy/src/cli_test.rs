@@ -269,6 +269,15 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     assert_eq!(code, 0, "{err}");
     assert!(builds::read(&home, "pages.test").unwrap().iter().any(|build| build.version == 9));
 
+    // What is made smaller is written into the file of the folder and holds for the next build.
+    let settings = || std::fs::read_to_string(site.join("azproxy.json")).unwrap();
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env --optimize texts,copies", site.display(), file.display()));
+    assert!(code == 0 && settings().contains("\"pictures\": false"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env --optimize all", site.display(), file.display()));
+    assert!(code == 0 && !settings().contains("\"pictures\""), "{err}");
+    let (code, _, err) = go(&env, &format!("package {} {} --optimize photos", site.display(), file.display()));
+    assert!(code == 64 && err.contains("\"photos\" is not known here"), "{err}");
+
     for line in ["package", "package x", "package x y --version many", "package x y --proxy web", "package x y --site pages.test", "package x y z"] {
         assert_eq!(go(&env, line).0, 64, "{line}");
     }
