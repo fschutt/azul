@@ -94,7 +94,7 @@ fn an_answer_that_does_not_say_how_the_job_ended_is_none() {
         Answer::parse(&value.to_string())
     };
     assert_eq!(whole(json!(0), Value::Null).unwrap().end, Ended::Code(0));
-    for (exit, halt) in [(Value::Null, Value::Null), (json!(0), json!({"kind": "time", "why": ""})), (json!("0"), Value::Null), (Value::Null, json!({"kind": "tired", "why": ""})), (Value::Null, json!("time")), (json!(1 << 40), Value::Null)] {
+    for (exit, halt) in [(Value::Null, Value::Null), (json!(0), json!({"kind": "time", "why": ""})), (json!("0"), Value::Null), (Value::Null, json!({"kind": "tired", "why": ""})), (Value::Null, json!("time")), (json!(1_i64 << 40), Value::Null)] {
         assert!(whole(exit.clone(), halt.clone()).is_err(), "{exit} {halt}");
     }
 }
