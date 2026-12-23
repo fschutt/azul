@@ -978,7 +978,9 @@ impl TextEditManager {
         }
         let composition = Composition { text, cursor_begin, cursor_end };
         let is_new = self.compositions.insert(seat_id, composition.clone()).is_none();
-        let phase = if is_new { CompositionPhase::Start } else { CompositionPhase::Update };
+        // (A shell may compose twice before a pass tells the app: it hears of the beginning first.)
+        let is_unheard = self.composition_steps.get(&seat_id).is_some_and(|step| step.phase == CompositionPhase::Start);
+        let phase = if is_new || is_unheard { CompositionPhase::Start } else { CompositionPhase::Update };
         self.composition_steps.insert(seat_id, CompositionStep { phase, composition });
         self.mark_dirty();
     }
@@ -1014,7 +1016,6 @@ impl TextEditManager {
         let composition = Composition { text: committed, ..Composition::default() };
         self.composition_steps.insert(seat_id, CompositionStep { phase: CompositionPhase::End, composition });
         let _ = self.clear_preedit_for_seat(seat_id);
-        self.mark_dirty();
     }
 
     /// [`Self::commit_composition_for_seat`] for the first keyboard.

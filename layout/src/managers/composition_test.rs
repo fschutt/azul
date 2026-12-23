@@ -63,3 +63,14 @@ fn a_caret_nobody_named_is_none() {
     let at = |cursor_begin, cursor_end| Composition { text: "ab".into(), cursor_begin, cursor_end }.cursor();
     assert_eq!((at(-1, -1), at(1, -1), at(0, 0), at(i32::MIN, 2)), (None, Some((1, 1)), Some((0, 0)), None));
 }
+
+/// Two steps before a pass tells the app: it hears of the beginning, with the newest text.
+#[test]
+fn a_beginning_nobody_heard_of_stays_one() {
+    let mut m = TextEditManager::new();
+    m.set_preedit("a".into(), 0, 1);
+    m.set_preedit("ab".into(), 0, 2);
+    assert_eq!(told(&mut m, FIRST), Some((CompositionPhase::Start, "ab".into())));
+    m.set_preedit("abc".into(), 0, 3);
+    assert_eq!(told(&mut m, FIRST), Some((CompositionPhase::Update, "abc".into())));
+}

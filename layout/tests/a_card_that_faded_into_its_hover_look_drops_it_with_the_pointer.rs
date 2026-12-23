@@ -75,6 +75,7 @@ fn a_card_is_at_rest_again_when_the_pointer_has_left_it() {
             let _ = lw.tick_animations(0.02);
         }
         pointer(&mut lw, Some(first), next);
+        let _ = lw.tick_animations(0.02);
         assert_eq!(look(&lw, first), (AT_REST, 5), "in the middle of the fade the pointer went to {next:?}");
         assert!(lw.css_transitions.iter().all(|fade| fade.node != first), "its fade is over");
 
