@@ -509,7 +509,7 @@ fn the_master_is_not_asked_for_a_module_of_which_the_list_names_none() {
     let release = Signing::generate().unwrap();
     let of_another = ModuleLine { module: format!("sha384:{}", "cd".repeat(48)), ..module_line("x86-64-v3", &fixture.artifact_digest) };
     let (mut setup, guard) = judged(&fixture, &release, vec![of_another], 200);
-    let none = [format!("program: the store has no compiled module for {X86}: the engine compiles it when it first starts")];
+    let none = ["program: the signed list names no compiled module: the engine compiles it when it first starts"];
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
     assert_eq!(said, none);

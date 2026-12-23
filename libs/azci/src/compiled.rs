@@ -163,9 +163,8 @@ fn bring_module(on: &Place, label: &str, to: &Path, digest: &str, say: &mut dyn 
     if let Some(why) = on.guard.modules_off() {
         return Ok(Found::No(format!("no compiled module ({why})")));
     }
-    let none = || Found::No(format!("the store has no compiled module for {}", on.machine.target));
     if on.guard.names_no_module_of(digest) {
-        return Ok(none());
+        return Ok(Found::No("the signed list names no compiled module".to_string()));
     }
     let want = Want {
         module: digest,
@@ -188,7 +187,7 @@ fn bring_module(on: &Place, label: &str, to: &Path, digest: &str, say: &mut dyn 
             }
             Ok(Found::Yes)
         }
-        Ok(None) => Ok(none()),
+        Ok(None) => Ok(Found::No(format!("the store has no compiled module for {}", on.machine.target))),
         // a store of the user's own that fails is an error, the master that cannot be reached is said and the module compiled
         Err(why) if on.setup.own.is_some() => Err(format!("{label}: the compiled module: {why}")),
         Err(why) => Ok(Found::No(format!("no compiled module ({why})"))),
