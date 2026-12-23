@@ -5,7 +5,8 @@
 //! key exchange, and that is the strict one here as everywhere: the hybrid groups and nothing else. Only the sealing of the packets, with a key that this
 //! exchange made, is done by ring, which iroh brings and does it with anyway.
 //!
-//! An endpoint with this provider connects to none without a hybrid group, a relay over HTTPS included.
+//! An endpoint with this provider connects to none without a hybrid group, a relay over HTTPS included: the server of `iroh-relay` 1.6.0 does its TLS with the
+//! groups of ring, which are classical, so it is not reached as it is.
 
 use rustls::crypto::CryptoProvider;
 

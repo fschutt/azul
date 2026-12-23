@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-/// The protocol name of the mesh on iroh. The number changes with a protocol that does not read the old one.
-pub const ALPN: &[u8] = b"azci/mesh/1";
 /// The mDNS service of a serving machine, apart from the `irohv1` of every other iroh program: only AzCI looks for it.
 pub const MDNS_SERVICE: &str = "azcimesh1";
 /// The user data a serving machine announces; a machine that joins asks only these endpoints.
@@ -12,12 +10,14 @@ pub const BOX_TAG: &str = "azci1:box";
 
 /// One control message (JSON): a request, an answer, a signed job. Larger is refused.
 pub const MAX_CONTROL: usize = 1 << 20;
-/// The most bytes of a file in one range of a transfer.
-pub const MAX_RANGE: u64 = 1 << 20;
-/// Ranges in one `get`.
-pub const MAX_GET_ITEMS: usize = 256;
-/// Bytes in all the ranges of one `get`.
-pub const MAX_GET_BYTES: u64 = 64 << 20;
+/// The most bytes of the small files that go together in one file.
+pub const MAX_CARRIER_BYTES: u64 = 64 << 20;
+/// A file of this size goes by itself.
+pub const OWN_CARRIER_BYTES: u64 = 4 << 20;
+/// Files that are asked for in one question.
+pub const MAX_FILES_ASKED: usize = 4096;
+/// Files that come at the same time on one connection.
+pub const MAX_FETCHES: usize = 4;
 /// Files in a source tree.
 pub const MAX_TREE_FILES: usize = 200_000;
 /// Bytes of a source tree.
@@ -32,8 +32,6 @@ pub const MAX_OUTPUT_LIST: u64 = 16 << 20;
 pub const MAX_OUTPUT_BYTES: u64 = 4 << 30;
 /// The longest path of a file in a tree.
 pub const MAX_PATH_BYTES: usize = 1024;
-/// The most bytes of a log in one message.
-pub const LOG_CHUNK: usize = 32 << 10;
 /// Members in one list: the founder and the machines that joined.
 pub const MAX_DEVICES: usize = 16;
 /// Connections at once from members: a workflow run holds one for each of its jobs here and one to ask how the machine is.

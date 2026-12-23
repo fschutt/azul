@@ -1,0 +1,461 @@
+//! The members of the network of this machine: who may talk to whom.
+//!
+//! The list is the one of `azlin-mesh`, the same for azci, azproxy and the storage server: signed by the owner, numbered, and changed under a
+//! lock of the folder, so that two programs of one machine that change it at the same moment both keep their change. This module says where azci
+//! keeps it, what azci notes about a machine in it, and the rules of azci for a change.
+//!
+//! ```text
+//! network.json       {"v":2,"name":"home","owner":"<hex of the public keys of the owner>"}
+//! members.list       the signed list; the note of a machine is `<role> <id of its endpoint>`
+//! member-keys.json   {"<id of a member>":"<hex of its public keys>"}
+//! ```
+//!
+//! The list names a machine by the digest of its public keys ([`Id`]), so whoever has the keys can check them against it, and the list needs no more.
+//! `network.json` holds what the list does not say of itself: whose signature counts. It is written once, when the machine founds a network or a person
+//! compared the two screens (`pair.rs`), and no list that comes later changes it.
+//!
+//! The id of the endpoint is where iroh dials. It proves nothing here: who a machine is says the proof of `link.rs`.
+
+use std::{collections::BTreeMap, fmt, path::Path, sync::Arc};
+
+use azlin_mesh::{
+    kept::{Kept, Trouble},
+    list::{List, News, Server, Signed},
+    Id,
+};
+use azlin_mesh_requests::MACHINE_NAME_MAX;
+use azul_crypto::{
+    hash::{hash_role, HashRole},
+    rng::OsRng,
+    sig::VerifyKeys,
+};
+use iroh::EndpointId;
+use serde_json::{json, Value};
+
+use super::{
+    keys::{self, Identity, Owner, MAX_KEYS_BYTES, SUITE},
+    limits::MAX_DEVICES,
+    names,
+    util::{hex, unhex, Home},
+};
+use crate::{
+    clock::now_s,
+    fsio::{read_capped, write_private},
+};
+
+/// What a machine is in its network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// It holds the owner key.
+    Founder,
+    /// It joined.
+    Member,
+    /// A member that sends jobs and runs none.
+    Agent,
+    /// The list says a role that this azci has no name for. Such a machine is shown and may do nothing here.
+    NotKnown,
+}
+
+impl Role {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Role::Founder => "founder",
+            Role::Member => "member",
+            Role::Agent => "agent",
+            Role::NotKnown => "not known",
+        }
+    }
+
+    pub fn parse(word: &str) -> Role {
+        match word {
+            "founder" => Role::Founder,
+            "member" => Role::Member,
+            "agent" => Role::Agent,
+            _ => Role::NotKnown,
+        }
+    }
+
+    /// Whether a machine of this role may send jobs.
+    pub const fn sends_jobs(self) -> bool {
+        match self {
+            Role::Founder | Role::Member | Role::Agent => true,
+            Role::NotKnown => false,
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.word())
+    }
+}
+
+/// A machine of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub id: Id,
+    pub name: String,
+    pub role: Role,
+    /// Where iroh dials it. `None` when the note of the list has none that can be read: the machine cannot be called then, and may still call.
+    pub dial: Option<EndpointId>,
+}
+
+impl Member {
+    /// This machine as a member with `role`.
+    pub fn of(identity: &Identity, name: &str, role: Role) -> Member {
+        Member { id: identity.id(), name: clean_name(name), role, dial: Some(identity.dial()) }
+    }
+
+    pub fn id_text(&self) -> String {
+        self.id.to_string()
+    }
+
+    /// Whether `key` names it: its name or its whole id.
+    pub fn is(&self, key: &str) -> bool {
+        self.name == key || self.id_text() == key
+    }
+
+    fn read(server: &Server) -> Member {
+        let mut words = server.note.split(' ');
+        let role = words.next().map_or(Role::NotKnown, Role::parse);
+        let dial = words.next().and_then(|word| word.parse().ok());
+        Member { id: server.id, name: server.name.clone(), role, dial }
+    }
+
+    fn server(&self) -> Server {
+        let note = self.dial.map_or_else(|| self.role.word().to_string(), |dial| format!("{} {dial}", self.role.word()));
+        Server { name: self.name.clone(), id: self.id, addresses: Vec::new(), note }
+    }
+}
+
+/// What azci calls the machine it runs on: a member with such a name would be taken for it (its jobs, its secrets).
+pub static OWN_WORDS: [&str; 2] = ["here", "local"];
+
+/// A name that is safe to print and to use in a file name: letters, digits, `-`, `_` and `.`, at most [`MACHINE_NAME_MAX`].
+pub fn clean_name(name: &str) -> String {
+    let cleaned: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).take(MACHINE_NAME_MAX).collect();
+    // the list takes a name that starts with a letter or a digit
+    let cleaned = cleaned.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
+    if cleaned.is_empty() {
+        "machine".to_string()
+    } else if OWN_WORDS.contains(&cleaned.as_str()) {
+        format!("{cleaned}-machine")
+    } else {
+        cleaned
+    }
+}
+
+/// The digits of a short id: 48 bits of the id of the network: a look-alike owner key takes long to grind.
+pub const SHORT_ID: usize = 12;
+
+/// The id of a network: a hash of the public keys of its owner, 64 hex digits or more.
+pub fn network_id(owner: &VerifyKeys) -> String {
+    let mut data = b"azci-network-id-v1\0".to_vec();
+    data.extend_from_slice(&hash_role(HashRole::Id, &owner.to_bytes()).bytes);
+    hex(&hash_role(HashRole::Id, &data).bytes)
+}
+
+/// The network as its list says at one moment.
+#[derive(Clone, Debug)]
+pub struct View {
+    /// The name of the network, in lower case.
+    pub name: String,
+    pub owner: VerifyKeys,
+    /// The number of the list: every change has a higher one.
+    pub serial: u64,
+    /// In the order of their names.
+    pub members: Vec<Member>,
+}
+
+impl View {
+    fn of(list: &List, owner: &VerifyKeys) -> View {
+        View { name: list.network.clone(), owner: owner.clone(), serial: list.serial, members: list.servers.iter().map(Member::read).collect() }
+    }
+
+    pub fn id(&self) -> String {
+        network_id(&self.owner)
+    }
+
+    /// The first twelve digits of the id: what a person reads and types.
+    pub fn short_id(&self) -> String {
+        self.id().chars().take(SHORT_ID).collect()
+    }
+
+    pub fn find(&self, id: &Id) -> Option<&Member> {
+        self.members.iter().find(|member| member.id == *id)
+    }
+
+    /// The member that `key` names, by its name or its whole id.
+    pub fn named(&self, key: &str) -> Option<&Member> {
+        self.members.iter().find(|member| member.is(key))
+    }
+
+    /// The machine that holds the owner key.
+    pub fn founder(&self) -> Option<&Member> {
+        self.members.iter().find(|member| member.role == Role::Founder)
+    }
+
+    /// The other machines, for the machine `own`.
+    pub fn others<'a>(&'a self, own: &'a Id) -> impl Iterator<Item = &'a Member> {
+        self.members.iter().filter(move |member| member.id != *own)
+    }
+}
+
+/// What a change of the role of a machine did.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleChange {
+    Changed,
+    /// It had the role already, and no new list was signed.
+    WasSo,
+}
+
+/// The network of this machine: whose signature counts, and the list.
+#[derive(Debug)]
+pub struct Network {
+    pub name: String,
+    pub owner: VerifyKeys,
+    kept: Kept,
+}
+
+fn said(trouble: &Trouble) -> String {
+    trouble.to_string()
+}
+
+impl Network {
+    /// The network of this machine. `None`: it is in none.
+    pub fn open(home: &Home) -> Result<Option<Network>, String> {
+        let path = home.network_file();
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let value: Value = serde_json::from_slice(&read_capped(&path, MAX_KEYS_BYTES * 3)?).map_err(|e| failed(e.to_string()))?;
+        if value.get("v").and_then(Value::as_u64) != Some(2) {
+            return Err(failed("it is of a version that this azci does not read; `azci network create NAME` or `azci join NAME` makes the network again after the file is gone".to_string()));
+        }
+        let name = value.get("name").and_then(Value::as_str).ok_or_else(|| failed("it names no network".to_string()))?;
+        if names::check(name).as_deref() != Ok(name) {
+            return Err(failed(format!("{name:?} is no name of a network")));
+        }
+        let owner = value.get("owner").and_then(Value::as_str).ok_or_else(|| failed("it names no owner".to_string()))?;
+        let owner = keys::verify_keys_of(owner).map_err(failed)?;
+        Ok(Some(Network::at(&home.members_file(), name, owner)))
+    }
+
+    fn at(list: &Path, name: &str, owner: VerifyKeys) -> Network {
+        Network { name: name.to_string(), kept: Kept::new(list, name, owner.clone()), owner }
+    }
+
+    /// Writes down whose signature counts from now on.
+    fn write(&self, home: &Home) -> Result<(), String> {
+        home.ensure()?;
+        let text = json!({"v": 2, "name": self.name, "owner": hex(&self.owner.to_bytes())}).to_string();
+        write_private(&home.network_file(), text)
+    }
+
+    /// The members as the file has them now. It costs a look at the file, and a read when somebody has changed it.
+    ///
+    /// # Errors
+    ///
+    /// There is no list, or it cannot be read and never could be since this program runs.
+    pub fn now(&self) -> Result<View, String> {
+        match self.kept.held() {
+            Some(signed) => Ok(View::of(signed.list(), &self.owner)),
+            None => Err(self.kept.trouble().unwrap_or_else(|| format!("the list of the members of {} is gone: `azci leave`, then `azci join {}`", self.name, self.name))),
+        }
+    }
+
+    /// Why the file of the list could not be read at the last look. The last good list holds until it can.
+    pub fn trouble(&self) -> Option<String> {
+        self.kept.trouble()
+    }
+
+    /// Whether `id` is a member of this network now: what a link asks for every record on it. Without a list nobody is.
+    pub fn has(&self, network: &str, id: &Id) -> bool {
+        network == self.name && self.kept.held().is_some_and(|signed| signed.list().server(id).is_some())
+    }
+
+    /// The signed list, to hand it on as it is.
+    pub fn signed(&self) -> Option<Arc<Signed>> {
+        self.kept.held()
+    }
+
+    /// The question which list another machine holds, the answer to it, and what to do with the answer: they are the ones of `azlin-mesh`.
+    pub const fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
+    /// Takes a list that a machine handed over, when the owner signed it and it is newer. [`News::LostChange`] is to be said to the person:
+    /// a machine that was taken out may be back.
+    pub fn offer(&self, text: &str) -> Result<(View, News), String> {
+        let taken = self.kept.offer(text).map_err(|trouble| said(&trouble))?;
+        Ok((View::of(taken.held.list(), &self.owner), taken.news))
+    }
+
+    /// Changes the list on the machine that holds the owner key. `change` gets it as it is in the file at that moment, under the lock of the
+    /// folder: a change that another program of this machine made just before is in it.
+    fn change(&self, owner: &Owner, change: impl FnOnce(&mut List) -> Result<(), String>) -> Result<View, String> {
+        let signed = self.kept.change(&owner.signing, now_s(), &mut OsRng, change).map_err(|trouble| said(&trouble))?;
+        Ok(View::of(signed.list(), &self.owner))
+    }
+
+    /// Adds a member. The names stay distinct: a second `mac` is `mac-2`. The member as the list has it.
+    pub fn add(&self, owner: &Owner, member: &Member) -> Result<(Member, View), String> {
+        let mut added = Member { role: Role::Member, ..member.clone() };
+        let view = self.change(owner, |list| {
+            if let Some(have) = list.server(&added.id).map(|have| have.name.clone()) {
+                if list.server(&added.id).map(Member::read).is_some_and(|have| have.role == Role::Founder) {
+                    return Err("the machine that holds the owner key is in the list already".to_string());
+                }
+                list.take_out(&have);
+            }
+            if list.servers.len() >= MAX_DEVICES {
+                return Err(format!("the list has {MAX_DEVICES} members already, which is the most; take one out first"));
+            }
+            let (base, mut number) = (added.name.clone(), 2);
+            while list.servers.iter().any(|have| have.name == added.name) {
+                added.name = format!("{base}-{number}");
+                number += 1;
+            }
+            list.put(added.server());
+            Ok(())
+        })?;
+        Ok((added, view))
+    }
+
+    /// Takes a member out, by its name or its id. The machine that holds the owner key stays.
+    pub fn remove(&self, owner: &Owner, key: &str) -> Result<(Member, View), String> {
+        let mut gone = None;
+        let view = self.change(owner, |list| {
+            let member = list.servers.iter().map(Member::read).find(|member| member.is(key)).ok_or_else(|| format!("no member {key:?} in the list"))?;
+            if member.role == Role::Founder {
+                return Err("the machine that holds the owner key stays in the list; azci leave on it ends the network".to_string());
+            }
+            list.take_out(&member.name);
+            gone = Some(member);
+            Ok(())
+        })?;
+        Ok((gone.ok_or("no member was taken out")?, view))
+    }
+
+    /// Makes a member an agent, or an agent a member. The machine and the list that holds then.
+    pub fn set_role(&self, owner: &Owner, key: &str, role: Role) -> Result<(Member, View, RoleChange), String> {
+        match role {
+            Role::Member | Role::Agent => {}
+            Role::Founder | Role::NotKnown => return Err(format!("{:?} is not a role that a machine can get: member or agent", role.word())),
+        }
+        let mut found = None;
+        let changed = self.change(owner, |list| {
+            let member = list.servers.iter().map(Member::read).find(|member| member.is(key)).ok_or_else(|| format!("no member {key:?} in the list"))?;
+            let member = found.insert(member);
+            if member.role == Role::Founder {
+                return Err("the machine that holds the owner key keeps its role".to_string());
+            }
+            if member.role == role {
+                // no new number for nothing
+                return Err("it has the role already".to_string());
+            }
+            member.role = role;
+            list.put(member.server());
+            Ok(())
+        });
+        match (changed, found) {
+            (Ok(view), Some(member)) => Ok((member, view, RoleChange::Changed)),
+            (Err(_), Some(member)) if member.role == role => Ok((member, self.now()?, RoleChange::WasSo)),
+            (Err(why), _) => Err(why),
+            (Ok(_), None) => Err(format!("no member {key:?} in the list")),
+        }
+    }
+}
+
+/// Creates a network of this name: the list with the first machine alone, signed by `owner`, kept.
+pub fn found(home: &Home, owner: &Owner, founder: &Identity, machine: &str, network: &str) -> Result<(Network, View), String> {
+    let made = Network::at(&home.members_file(), network, owner.verify.clone());
+    made.write(home)?;
+    let view = made.change(owner, |list| {
+        if !list.servers.is_empty() {
+            return Err("there is a list of members already".to_string());
+        }
+        list.put(Member::of(founder, machine, Role::Founder).server());
+        Ok(())
+    })?;
+    Ok((made, view))
+}
+
+/// A list that a machine got when it joined, read against the owner that it came with. Nothing is kept: the caller compares the network with the one
+/// that the person confirmed first.
+pub fn read_first(network: &str, owner: &VerifyKeys, text: &str) -> Result<View, String> {
+    let signed = Signed::open(text, owner).map_err(|refused| refused.to_string())?;
+    if signed.list().network != network {
+        return Err(format!("the list that came back is of {}, not of {network}", signed.list().network));
+    }
+    let view = View::of(signed.list(), owner);
+    if view.members.iter().filter(|member| member.role == Role::Founder).count() != 1 {
+        return Err("the list has not exactly one machine that holds the owner key".to_string());
+    }
+    Ok(view)
+}
+
+/// Makes the network of `text` the one of this machine, after a person compared the screens. A machine that is in one leaves it first.
+pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) -> Result<(Network, View), String> {
+    if home.network_file().is_file() {
+        return Err("this machine is in a network already: `azci leave` first".to_string());
+    }
+    read_first(network, owner, text)?;
+    let made = Network::at(&home.members_file(), network, owner.clone());
+    // The list goes first: a machine that stops between the two is in no network, and joins again.
+    home.ensure()?;
+    let (view, _) = made.offer(text)?;
+    made.write(home)?;
+    Ok((made, view))
+}
+
+/// The network and its members now. `None`: this machine is in no network.
+pub fn load(home: &Home) -> Result<Option<(Network, View)>, String> {
+    let Some(network) = Network::open(home)? else { return Ok(None) };
+    let view = network.now()?;
+    Ok(Some((network, view)))
+}
+
+/// This machine in the list, found without its key: the keyring is not asked. `None` when it has no key, or is not in the list.
+pub fn own<'a>(home: &Home, view: &'a View) -> Result<Option<&'a Member>, String> {
+    let Some(dial) = keys::own_dial(home)? else { return Ok(None) };
+    Ok(view.members.iter().find(|member| member.dial.is_some_and(|have| have.to_string() == dial)))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the public keys of the members
+
+fn read_keys(home: &Home) -> BTreeMap<String, String> {
+    // a file that cannot be read costs a question to the member, nothing else: every key is checked against the list when it is used
+    read_capped(&home.member_keys_file(), MAX_DEVICES * MAX_KEYS_BYTES * 3).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Keeps the public keys that the member `id` said are its own, when they are: the id is their digest.
+pub fn learn(home: &Home, view: &View, id: &Id, keys_hex: &str) -> Result<VerifyKeys, String> {
+    let keys = keys::keys_of_id(id, keys_hex)?;
+    let mut all = read_keys(home);
+    if all.get(&id.to_string()).map(String::as_str) != Some(keys_hex) {
+        all.insert(id.to_string(), keys_hex.to_string());
+        // machines that left take their keys with them
+        all.retain(|have, _| Id::parse(have).is_some_and(|have| view.find(&have).is_some()));
+        write_private(&home.member_keys_file(), json!(all).to_string())?;
+    }
+    Ok(keys)
+}
+
+/// The public keys of the members of now, as far as this machine has heard them: whose signatures the cache of the steps believes. A member that never
+/// talked to this machine is missing, and what it signed is not believed until it does.
+pub fn member_verify_keys(home: &Home) -> Result<Vec<VerifyKeys>, String> {
+    let Some((_, view)) = load(home)? else { return Ok(Vec::new()) };
+    let all = read_keys(home);
+    Ok(view.members.iter().filter_map(|member| keys::keys_of_id(&member.id, all.get(&member.id_text())?).ok()).collect())
+}
+
+/// The suite of the keys of the owner and of every member.
+pub const KEYS_SUITE: azul_crypto::SuiteId = SUITE;
+
+#[cfg(test)]
+#[path = "members_test.rs"]
+mod tests;
