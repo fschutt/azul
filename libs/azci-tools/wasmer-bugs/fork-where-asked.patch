@@ -1,0 +1,502 @@
+feat(wasix, compiler): a module asks for fork by the engine with a custom section, and fork without a way gives ENOSYS
+
+The code that unwinds the stack for fork went into every program that imports proc_fork,
+also into those that never fork: the first compile of clang took 7.7 GB instead of 2.5. A
+program asks for it now with the custom section wasix.engine_fork, and a fork with neither
+that nor asyncify gives ENOSYS instead of ending the program.
+
+Fork branch ci-wip/azci-engine-23 at 298cdbd92a56, commits 298cdbd.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after path-without-a-name.patch.
+
+diff --git a/lib/cli/src/backend.rs b/lib/cli/src/backend.rs
+index 609108a..fa203c6 100644
+--- a/lib/cli/src/backend.rs
++++ b/lib/cli/src/backend.rs
+@@ -212,6 +212,29 @@ pub struct WasmFeatures {
+     pub all: bool,
+ }
+ 
++/// `--engine-fork`: the modules without asyncify that can fork.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
++pub enum EngineForkOf {
++    /// Those with the custom section `wasix.engine_fork`
++    #[default]
++    Marked,
++    /// All of them
++    All,
++    /// None of them
++    Never,
++}
++
++#[cfg(feature = "cranelift")]
++impl From<EngineForkOf> for wasmer_wasix::EngineFork {
++    fn from(which: EngineForkOf) -> Self {
++        match which {
++            EngineForkOf::Marked => Self::Marked,
++            EngineForkOf::All => Self::All,
++            EngineForkOf::Never => Self::Never,
++        }
++    }
++}
++
+ #[derive(Debug, Clone, clap::Parser, Default)]
+ /// The compiler options
+ pub struct RuntimeOptions {
+@@ -304,16 +327,16 @@ pub struct RuntimeOptions {
+     #[clap(long = "enable-nan-canonicalization")]
+     enable_nan_canonicalization: bool,
+ 
+-    /// Compile WASIX modules without the code that unwinds the wasm stack
+-    /// for `fork`.
++    /// Which WASIX modules without asyncify can fork, for example modules
++    /// that use wasm exceptions.
+     ///
+-    /// With that code, a module that was built without asyncify can fork,
+-    /// for example a module that uses wasm exceptions. A module that does
+-    /// not import `proc_fork` is compiled the same either way.
++    /// The engine adds code to them that unwinds the wasm stack for `fork`.
++    /// A large module then takes more time and memory to compile. A module
++    /// that does not import `proc_fork` is compiled the same either way.
+     ///
+     /// Available for Cranelift.
+-    #[clap(long)]
+-    disable_fork_unwind: bool,
++    #[clap(long, value_enum, value_name = "WHICH", default_value_t)]
++    engine_fork: EngineForkOf,
+ 
+     /// Disable LLVM non-volatile memory operations.
+     ///
+@@ -614,9 +637,7 @@ impl RuntimeOptions {
+             #[cfg(feature = "cranelift")]
+             BackendType::Cranelift => {
+                 let mut config = wasmer_compiler_cranelift::Cranelift::new();
+-                if !self.disable_fork_unwind {
+-                    config.unwind_imports(wasmer_wasix::engine_unwind_imports());
+-                }
++                config.unwind_imports(wasmer_wasix::engine_unwind_imports(self.engine_fork.into()));
+                 if self.enable_experimental_unaligned_memory_accesses {
+                     config.allow_experimental_unaligned_memory_accesses(true);
+                 }
+@@ -778,9 +799,9 @@ impl BackendType {
+             #[cfg(feature = "cranelift")]
+             Self::Cranelift => {
+                 let mut config = wasmer_compiler_cranelift::Cranelift::new();
+-                if !runtime_opts.disable_fork_unwind {
+-                    config.unwind_imports(wasmer_wasix::engine_unwind_imports());
+-                }
++                config.unwind_imports(wasmer_wasix::engine_unwind_imports(
++                    runtime_opts.engine_fork.into(),
++                ));
+                 if runtime_opts.experimental_artifact {
+                     config.experimental_artifact(true);
+                 }
+diff --git a/lib/compiler-cranelift/src/config.rs b/lib/compiler-cranelift/src/config.rs
+index f930787..3cf9f45 100644
+--- a/lib/compiler-cranelift/src/config.rs
++++ b/lib/compiler-cranelift/src/config.rs
+@@ -357,6 +357,10 @@ impl Cranelift {
+         for import in &self.unwind_imports {
+             add(import.module.as_bytes());
+             add(import.name.as_bytes());
++            if let Some(section) = &import.section {
++                add(b"section");
++                add(section.as_bytes());
++            }
+         }
+         hash
+     }
+diff --git a/lib/types/src/unwind.rs b/lib/types/src/unwind.rs
+index bdd75f0..326bcfe 100644
+--- a/lib/types/src/unwind.rs
++++ b/lib/types/src/unwind.rs
+@@ -53,6 +53,8 @@ pub struct UnwindImport {
+     pub module: String,
+     /// The name of the import.
+     pub name: String,
++    /// Only for modules that carry a custom section of this name.
++    pub section: Option<String>,
+ }
+ 
+ impl UnwindImport {
+@@ -61,8 +63,22 @@ impl UnwindImport {
+         Self {
+             module: module.into(),
+             name: name.into(),
++            section: None,
+         }
+     }
++
++    /// The same import, but only in modules that carry the custom section
++    /// `section`. Other modules are compiled as if it were not listed.
++    pub fn in_modules_with(mut self, section: impl Into<String>) -> Self {
++        self.section = Some(section.into());
++        self
++    }
++
++    fn applies_to(&self, module: &ModuleInfo) -> bool {
++        self.section
++            .as_ref()
++            .is_none_or(|section| module.custom_sections.contains_key(section))
++    }
+ }
+ 
+ /// Packs the identity of a function for the frame check.
+@@ -93,9 +109,9 @@ pub fn resolve_unwind_imports(module: &ModuleInfo, imports: &[UnwindImport]) ->
+         let ImportIndex::Function(func_index) = index else {
+             continue;
+         };
+-        let listed = imports
+-            .iter()
+-            .any(|import| import.module == key.module && import.name == key.field);
++        let listed = imports.iter().any(|import| {
++            import.module == key.module && import.name == key.field && import.applies_to(module)
++        });
+         if listed && !roots.contains(func_index) {
+             roots.push(*func_index);
+         }
+diff --git a/lib/types/src/unwind_test.rs b/lib/types/src/unwind_test.rs
+index 5305bfe..aaa3b62 100644
+--- a/lib/types/src/unwind_test.rs
++++ b/lib/types/src/unwind_test.rs
+@@ -35,6 +35,22 @@ fn a_listed_import_is_found_by_namespace_and_name() {
+     assert_eq!(roots, vec![FunctionIndex::new(1)]);
+ }
+ 
++#[test]
++fn an_import_can_ask_for_a_custom_section() {
++    let mut module = module_with_imports(&[("wasix_32v1", "proc_fork")]);
++    let list = [UnwindImport::new("wasix_32v1", "proc_fork").in_modules_with("mark")];
++    assert!(resolve_unwind_imports(&module, &list).is_empty());
++    let other = module.custom_sections_data.push(Box::default());
++    module.custom_sections.insert("other".to_string(), other);
++    assert!(resolve_unwind_imports(&module, &list).is_empty());
++    let mark = module.custom_sections_data.push(Box::default());
++    module.custom_sections.insert("mark".to_string(), mark);
++    assert_eq!(
++        resolve_unwind_imports(&module, &list),
++        vec![FunctionIndex::new(0)]
++    );
++}
++
+ #[test]
+ fn a_module_with_asyncify_exports_is_left_alone() {
+     let mut module = module_with_imports(&[("wasix_32v1", "proc_fork")]);
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 1b06909..19f551b 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -120,8 +120,9 @@ pub use crate::{
+         WasiFunctionEnv, WasiModuleInstanceHandles, WasiModuleTreeHandles, WasiStateCreationError,
+     },
+     syscalls::{
+-        engine_unwind::engine_unwind_imports, journal::wait_for_snapshot, rewind, rewind_ext,
+-        types, unwind,
++        engine_unwind::{ENGINE_FORK_SECTION, EngineFork, engine_unwind_imports},
++        journal::wait_for_snapshot,
++        rewind, rewind_ext, types, unwind,
+     },
+     utils::is_wasix_module,
+     utils::{
+diff --git a/lib/wasix/src/syscalls/engine_unwind.rs b/lib/wasix/src/syscalls/engine_unwind.rs
+index 317a66d..f2daff3 100644
+--- a/lib/wasix/src/syscalls/engine_unwind.rs
++++ b/lib/wasix/src/syscalls/engine_unwind.rs
+@@ -16,17 +16,43 @@ use super::*;
+ /// The import namespaces a module can take a WASIX syscall from.
+ const WASIX_NAMESPACES: [&str; 2] = ["wasix_32v1", "wasix_64v1"];
+ 
++/// The custom section by which a module asks the engine to unwind its stack
++/// for `fork`. Its content does not matter.
++pub const ENGINE_FORK_SECTION: &str = "wasix.engine_fork";
++
++/// Which modules without asyncify can `fork`.
++///
++/// The engine adds code to every function of such a module that may be on the
++/// stack at a `fork`. That makes a large module take more time and memory to
++/// compile, whether it ever forks or not.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum EngineFork {
++    /// The modules that ask for it with [`ENGINE_FORK_SECTION`].
++    #[default]
++    Marked,
++    /// Every module.
++    All,
++    /// No module.
++    Never,
++}
++
+ /// The syscalls that unwind the wasm stack with the engine's unwind support.
+ ///
+ /// A compiler that gets this list through its `unwind_imports` option
+-/// compiles the modules that import one of these syscalls so that the
+-/// syscall works without asyncify. Today that is `proc_fork` with a copy of
+-/// the memory.
+-pub fn engine_unwind_imports() -> Vec<UnwindImport> {
+-    WASIX_NAMESPACES
++/// compiles the modules of `which` that import one of these syscalls so that
++/// the syscall works without asyncify. Today that is `proc_fork` with a copy
++/// of the memory.
++pub fn engine_unwind_imports(which: EngineFork) -> Vec<UnwindImport> {
++    let imports = WASIX_NAMESPACES
+         .iter()
+-        .map(|namespace| UnwindImport::new(*namespace, "proc_fork"))
+-        .collect()
++        .map(|namespace| UnwindImport::new(*namespace, "proc_fork"));
++    match which {
++        EngineFork::Marked => imports
++            .map(|import| import.in_modules_with(ENGINE_FORK_SECTION))
++            .collect(),
++        EngineFork::All => imports.collect(),
++        EngineFork::Never => Vec::new(),
++    }
+ }
+ 
+ /// Whether `module` was compiled so that the engine can unwind the wasm
+diff --git a/lib/wasix/src/syscalls/engine_unwind_test.rs b/lib/wasix/src/syscalls/engine_unwind_test.rs
+index 9384456..a6ff759 100644
+--- a/lib/wasix/src/syscalls/engine_unwind_test.rs
++++ b/lib/wasix/src/syscalls/engine_unwind_test.rs
+@@ -10,27 +10,56 @@ const FORKING: &str = r#"
+     (drop (call $fork (i32.const 1) (i32.const 0)))))
+ "#;
+ 
+-fn engine_with_unwind_imports() -> wasmer::Engine {
++fn engine_for(which: EngineFork) -> wasmer::Engine {
+     let mut compiler = Cranelift::default();
+-    compiler.unwind_imports(engine_unwind_imports());
++    compiler.unwind_imports(engine_unwind_imports(which));
+     EngineBuilder::new(compiler).engine().into()
+ }
+ 
+ #[test]
+ fn proc_fork_is_an_unwind_import_in_both_namespaces() {
+-    let imports = engine_unwind_imports();
++    let imports = engine_unwind_imports(EngineFork::All);
+     assert!(imports.contains(&UnwindImport::new("wasix_32v1", "proc_fork")));
+     assert!(imports.contains(&UnwindImport::new("wasix_64v1", "proc_fork")));
+     assert_eq!(imports.len(), 2);
++    assert_eq!(engine_unwind_imports(EngineFork::Marked).len(), 2);
++    assert!(engine_unwind_imports(EngineFork::Never).is_empty());
+ }
+ 
+ #[test]
+ fn a_module_compiled_with_the_imports_unwinds_through_proc_fork() {
+-    let module = Module::new(&engine_with_unwind_imports(), FORKING).unwrap();
++    let module = Module::new(&engine_for(EngineFork::All), FORKING).unwrap();
+     assert!(engine_unwinds_through(&module, "proc_fork"));
+     assert!(!engine_unwinds_through(&module, "proc_exec"));
+ }
+ 
++#[test]
++fn a_mark_picks_the_modules_that_unwind() {
++    let marked = FORKING.replacen("(module", "(module (@custom \"wasix.engine_fork\" \"\")", 1);
++    for (which, wat, expected) in [
++        (EngineFork::Marked, FORKING, false),
++        (EngineFork::Marked, marked.as_str(), true),
++        (EngineFork::All, FORKING, true),
++        (EngineFork::Never, marked.as_str(), false),
++    ] {
++        let module = Module::new(&engine_for(which), wat).unwrap();
++        assert_eq!(
++            engine_unwinds_through(&module, "proc_fork"),
++            expected,
++            "{which:?}"
++        );
++    }
++}
++
++#[test]
++fn each_choice_has_a_compile_cache_of_its_own() {
++    let ids = [EngineFork::Marked, EngineFork::All, EngineFork::Never]
++        .map(|which| engine_for(which).deterministic_id());
++    assert_ne!(ids[0], ids[1]);
++    assert_ne!(ids[0], ids[2]);
++    assert_ne!(ids[1], ids[2]);
++}
++
+ #[test]
+ fn a_module_compiled_without_the_imports_does_not() {
+     let engine: wasmer::Engine = EngineBuilder::new(Cranelift::default()).engine().into();
+@@ -48,7 +77,7 @@ fn a_module_with_asyncify_exports_keeps_the_asyncify_path() {
+   (func (export "_start")
+     (drop (call $fork (i32.const 1) (i32.const 0)))))
+ "#;
+-    let module = Module::new(&engine_with_unwind_imports(), wat).unwrap();
++    let module = Module::new(&engine_for(EngineFork::All), wat).unwrap();
+     assert!(!engine_unwinds_through(&module, "proc_fork"));
+ }
+ 
+@@ -60,7 +89,7 @@ fn a_module_that_does_not_import_proc_fork_is_left_alone() {
+   (memory 1)
+   (func (export "_start")))
+ "#;
+-    let module = Module::new(&engine_with_unwind_imports(), wat).unwrap();
++    let module = Module::new(&engine_for(EngineFork::All), wat).unwrap();
+     assert!(module.info().unwind_imports.is_empty());
+     assert!(!engine_unwinds_through(&module, "proc_fork"));
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index 020ff04..5cf29c7 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -6,7 +6,8 @@ use crate::{
+     state::context_switching::ContextSwitchingEnvironment,
+     syscalls::{
+         engine_unwind::{
+-            engine_handle_rewind, engine_rewind, engine_unwind, engine_unwinds_through,
++            ENGINE_FORK_SECTION, engine_handle_rewind, engine_rewind, engine_unwind,
++            engine_unwinds_through,
+         },
+         *,
+     },
+@@ -91,6 +92,12 @@ pub fn proc_fork<M: MemorySize>(
+         .inner()
+         .static_module_instance_handles()
+         .is_some_and(|handles| engine_unwinds_through(&handles.module_clone(), "proc_fork"));
++    if !engine_unwinds && static_module_asyncify(ctx.data()).is_none() {
++        warn!(
++            "fork: this program was built without asyncify and does not ask the engine for fork. Add the custom section {ENGINE_FORK_SECTION} to its wasm file, or run it with --engine-fork=all"
++        );
++        return Ok(Errno::Nosys);
++    }
+     if engine_unwinds && copy_memory == Bool::False {
+         // Such a module has no asyncify code that could run the child on
+         // the stack of the parent. Its libc builds `vfork` on
+diff --git a/lib/wasix/tests/engine_fork.rs b/lib/wasix/tests/engine_fork.rs
+new file mode 100644
+index 0000000..5d09a28
+--- /dev/null
++++ b/lib/wasix/tests/engine_fork.rs
+@@ -0,0 +1,117 @@
++#![cfg(target_os = "linux")]
++
++//! `fork` in a program without asyncify: the engine does it for the programs that ask for it
++//! with a custom section, and the others are told at once that there is no such call.
++
++use std::{sync::mpsc, time::Duration};
++
++use wasmer::{
++    Engine, Module,
++    sys::{Cranelift, EngineBuilder},
++};
++use wasmer_types::ModuleHash;
++use wasmer_wasix::runners::wasi::{RuntimeOrEngine, WasiRunner};
++use wasmer_wasix::{ENGINE_FORK_SECTION, EngineFork, WasiError, WasiRuntimeError};
++
++const LIMIT: Duration = Duration::from_secs(20);
++/// What the parent ends with when it has a child.
++const FORKED: i32 = 7;
++const NOSYS: i32 = 52;
++
++/// Forks. The child ends with 0, the parent with [`FORKED`], a refused fork with its errno.
++fn program(section: &str, copy_memory: bool) -> String {
++    let copy_memory = i32::from(copy_memory);
++    format!(
++        r#"
++        (module
++            {section}
++            (import "wasix_32v1" "proc_fork" (func $fork (param i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
++            (memory (export "memory") 1)
++            (global $sp (export "__stack_pointer") (mut i32) (i32.const 65536))
++            (func (export "_start") (local $errno i32)
++                (local.set $errno (call $fork (i32.const {copy_memory}) (i32.const 64)))
++                (if (local.get $errno) (then (call $exit (local.get $errno))))
++                (if (i32.load (i32.const 64)) (then (call $exit (i32.const {FORKED}))))
++                (call $exit (i32.const 0))))
++        "#
++    )
++}
++
++fn engine(which: EngineFork) -> Engine {
++    let mut compiler = Cranelift::default();
++    compiler.unwind_imports(wasmer_wasix::engine_unwind_imports(which));
++    EngineBuilder::new(compiler).engine().into()
++}
++
++/// The exit code of the program, or why there is none.
++fn ends_with(which: EngineFork, program: &str) -> Result<i32, String> {
++    let engine = engine(which);
++    let module = Module::new(&engine, program).unwrap();
++    let (tell, told) = mpsc::channel();
++    std::thread::spawn(move || {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .enable_all()
++            .build()
++            .unwrap();
++        let _guard = runtime.enter();
++        let result = WasiRunner::new().run_wasm(
++            RuntimeOrEngine::Engine(engine),
++            "engine-fork",
++            module,
++            ModuleHash::random(),
++        );
++        let code = match result {
++            Ok(()) => Ok(0),
++            Err(error) => error
++                .chain()
++                .find_map(|cause| {
++                    if let Some(WasiError::Exit(code)) = cause.downcast_ref() {
++                        return Some(code.raw());
++                    }
++                    let error = cause.downcast_ref::<WasiRuntimeError>()?;
++                    error.as_exit_code().map(|code| code.raw())
++                })
++                .ok_or_else(|| format!("{error:?}")),
++        };
++        let _ = tell.send(code);
++    });
++    told.recv_timeout(LIMIT)
++        .map_err(|_| format!("no answer in {} s", LIMIT.as_secs()))?
++}
++
++#[test]
++fn a_program_forks_by_the_engine_when_it_asks_for_it() {
++    let mark = format!(r#"(@custom "{ENGINE_FORK_SECTION}" "")"#);
++    let other = r#"(@custom "wasix.other" "")"#;
++    for (which, section, expected) in [
++        (EngineFork::Marked, "", NOSYS),
++        (EngineFork::Marked, other, NOSYS),
++        (EngineFork::Marked, mark.as_str(), FORKED),
++        (EngineFork::All, "", FORKED),
++        (EngineFork::Never, mark.as_str(), NOSYS),
++    ] {
++        assert_eq!(
++            ends_with(which, &program(section, true)),
++            Ok(expected),
++            "{which:?} {section}"
++        );
++    }
++    // vfork on the stack of the parent needs asyncify; a program without anything is told the same
++    assert_eq!(
++        ends_with(EngineFork::Marked, &program("", false)),
++        Ok(NOSYS)
++    );
++}
++
++#[test]
++fn the_bytes_of_the_mark_behind_a_finished_file_are_a_custom_section() {
++    let mut file = wasmer::wat2wasm(program("", true).as_bytes())
++        .unwrap()
++        .into_owned();
++    file.extend([0, 18, 17]);
++    file.extend(b"wasix.engine_fork");
++    let module = Module::new(&engine(EngineFork::Marked), &file).unwrap();
++    assert_eq!(module.custom_sections(ENGINE_FORK_SECTION).count(), 1);
++    assert!(!module.info().unwind_imports.is_empty());
++}
+diff --git a/lib/wasix/tests/wasm_tests/runner.rs b/lib/wasix/tests/wasm_tests/runner.rs
+index 500c1c9..42c5fef 100644
+--- a/lib/wasix/tests/wasm_tests/runner.rs
++++ b/lib/wasix/tests/wasm_tests/runner.rs
+@@ -284,7 +284,9 @@ fn create_engine_for_wasm(wasm_bytes: &[u8], engine: Engine) -> wasmer::Engine {
+             config.experimental_artifact(cfg!(target_os = "linux"));
+             config.num_threads(std::num::NonZero::new(1).unwrap());
+             // A module without asyncify forks with the engine's unwind support.
+-            config.unwind_imports(wasmer_wasix::engine_unwind_imports());
++            config.unwind_imports(wasmer_wasix::engine_unwind_imports(
++                wasmer_wasix::EngineFork::All,
++            ));
+             EngineBuilder::new(config)
+         }
+         #[cfg(feature = "llvm")]
