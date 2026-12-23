@@ -112,8 +112,8 @@ struct Named {
     with_hash: HashSet<String>,
     /// Named in a link that opens a file.
     opened: HashSet<String>,
-    /// A script checks the hashes of others.
-    hashes: bool,
+    /// The folders around the scripts that know hashes ([`around`]).
+    hashes: HashSet<String>,
     /// A page or a script was too large to look for names in it.
     not_all: bool,
 }
@@ -138,6 +138,22 @@ fn says_hash(text: &[u8]) -> bool {
     text.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) && text.windows(7).any(|part| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash)))
 }
 
+/// What npm writes about its packages: their hashes are of no file of the site.
+static OF_PACKAGES: [&str; 2] = ["/package-lock.json", "/npm-shrinkwrap.json"];
+
+/// The files that a script may load and compare with the hashes it knows. It puts their names together (`"js/" + id + ".js"`), so they cannot be
+/// looked for: the ones in its folder count, in the folder above that one, and below both (`/static/js/run.js` loads `/static/css/7.css`). A plugin
+/// and a theme of WordPress load their own files. What such a script names whole is kept wherever it lies.
+fn around(path: &str) -> &str {
+    let folder = |path: &str| path.trim_end_matches('/').rfind('/').map_or(0, |at| at + 1);
+    let above = folder(&path[..folder(path)]).max(1);
+    let own = ["/wp-content/plugins/", "/wp-content/themes/"].iter().find_map(|all| {
+        let name = path.find(all)? + all.len();
+        path[name..].find('/').map(|at| name + at + 1)
+    });
+    &path[..own.map_or(above, |own| own.max(above))]
+}
+
 impl Named {
     fn of(files: &[Walked]) -> SdtResult<Named> {
         let mut named = Named::default();
@@ -155,7 +171,10 @@ impl Named {
             let bytes = read_plain_file(&file.disk, Some(file.len), NAMES_BYTES)?;
             if script {
                 names_in(&bytes, &mut named.scripts);
-                named.hashes |= says_hash(&bytes);
+                if says_hash(&bytes) && !ends(&file.path, &OF_PACKAGES) {
+                    names_in(&bytes, &mut named.with_hash);
+                    named.hashes.insert(around(&file.path).to_string());
+                }
                 continue;
             }
             names_in(&bytes, &mut named.shown);
@@ -197,7 +216,7 @@ impl Named {
         let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
         if ["/wp-admin/", "/wp-includes/"].iter().any(|folder| path.contains(folder)) {
             Some(Why::WordPress)
-        } else if self.hashes || self.with_hash.contains(&name) {
+        } else if self.with_hash.contains(&name) || self.hashes.iter().any(|folder| path.starts_with(folder.as_str())) {
             Some(Why::Integrity)
         } else if may_hold_hash(path, &Hashed::Detect) {
             Some(Why::HashedName)

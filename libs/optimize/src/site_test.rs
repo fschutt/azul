@@ -142,7 +142,37 @@ fn a_kept_form_whose_bytes_are_others_is_made_again() {
 }
 
 #[test]
-fn a_script_that_knows_hashes_keeps_every_text() {
+fn a_script_that_knows_hashes_keeps_the_texts_around_it() {
+    for (path, folder) in [
+        ("/load.js", "/"),
+        ("/assets/load.js", "/"),
+        ("/static/js/load.js", "/static/"),
+        ("/wp-content/plugins/a/load.js", "/wp-content/plugins/a/"),
+        ("/wp-content/plugins/a/js/dist/load.js", "/wp-content/plugins/a/js/"),
+        ("/shop/wp-content/themes/b/js/load.js", "/shop/wp-content/themes/b/"),
+        ("/wp-content/plugins/load.js", "/wp-content/"),
+    ] {
+        assert_eq!(around(path), folder, "{path}");
+    }
+    let dir = TempDir::new("smaller-around");
+    let all = [
+        ("/wp-content/plugins/a/load.js", "tag.integrity = 'sha384-x'; load('/far/named.css')"),
+        ("/wp-content/plugins/a/css/a.css", "a  {  }"),
+        ("/wp-content/plugins/b/b.css", "a  {  }"),
+        ("/far/named.css", "a  {  }"),
+        ("/wp-content/themes/c/package-lock.json", "{ \"integrity\": \"sha512-x\" }"),
+        ("/wp-content/themes/c/c.css", "a  {  }"),
+    ];
+    let files = walked(&dir, &all);
+    let mut out = Optimized::default();
+    texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
+    let changed: Vec<&str> = out.changed.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(changed, ["/wp-content/plugins/b/b.css", "/wp-content/themes/c/c.css"], "the lock file of npm speaks of packages");
+    assert_eq!(out.fates.count(Step::Texts, Fate::Left(Why::Integrity)), 3);
+}
+
+#[test]
+fn a_script_at_the_top_that_knows_hashes_keeps_every_text() {
     let dir = TempDir::new("smaller");
     let files = walked(&dir, &[("/load.js", "tag.integrity  =  'sha384-x'"), ("/a.css", "a  {  }")]);
     let mut out = Optimized::default();
