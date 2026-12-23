@@ -30,7 +30,7 @@ use azworkspace_core::{
         saved::{Monitor, Move},
         source::{collect_parallel, Collected, Context, Source},
         source_domains::{Expiry, NoExpiry, RdapExpiry},
-        source_other::{NoPages, NoRunners, NoStorage},
+        source_other::NoStorage,
         source_server::{self, Fetched, Sampler},
         Agg, Key, Kind, Query, Range, Time,
     },
@@ -45,6 +45,7 @@ use crate::{
     ws_keyssh::KeySsh,
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
+    ws_monitor_sources,
 };
 
 /// The file of the history, in the workspace folder.
@@ -304,14 +305,14 @@ pub(crate) fn readable(ws: &Ws) -> Workspace {
     workspace
 }
 
-fn env_of(ws: &Ws) -> Env {
+fn env_of(ws: &Ws, now: Time) -> Env {
     Env {
         ssh: ssh_of(ws),
         reach: ws.services.reach.clone(),
         dns: Arc::from(ws.services.discovery_dns()),
         expiry: ws.monitor.expiry.clone(),
-        pages: Arc::new(NoPages),
-        runners: Arc::new(NoRunners),
+        pages: Arc::new(ws_monitor_sources::Pages::of(ws, now)),
+        runners: Arc::new(ws_monitor_sources::Runners::of(ws, now)),
         storage: Arc::new(NoStorage),
         known_hosts: ws.known_hosts(),
     }
@@ -381,7 +382,7 @@ pub(crate) fn run(job: Job) -> Answer {
 fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     let m = &ws.monitor;
     let workspace = readable(ws);
-    let sources = gather::sources(&workspace, &env_of(ws));
+    let sources = gather::sources(&workspace, &env_of(ws, now));
     let mut sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
     // the reputation looks are slow and ask other people's block lists: they keep their own step, also for "look now"
     sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws), &m.last, now, step_of(ws)));

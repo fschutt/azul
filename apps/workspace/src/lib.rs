@@ -134,6 +134,7 @@ mod ws_mail_work;
 mod ws_mesh;
 mod ws_mesh_ui;
 mod ws_monitor;
+mod ws_monitor_sources;
 mod ws_monitor_scenes;
 mod ws_move_dns;
 mod ws_move_dns_sheets;

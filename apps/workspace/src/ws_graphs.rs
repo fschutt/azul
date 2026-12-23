@@ -76,15 +76,15 @@ pub(crate) fn course_width(width: f32, phone: bool, per_row: usize) -> f32 {
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 1200.0)
 }
 
-/// Draws the course of one or more numbers, each with its name. A step without a value has no point, and the line goes on to the next one: the page says in words how many steps were missed.
+/// Draws the course of one or more numbers, each with its name. The line stops where a step has no value and begins again after it; the page says in words how many steps were missed.
 pub(crate) fn course_chart(course: &Course<'_>, lines: Vec<(String, Vec<(u64, Option<f64>)>)>) -> Dom {
     let mut chart = Chart::create(course.kind, course.width, 180.0).with_title(s(course.title)).with_y_unit(s(course.unit)).with_x_time(true);
     for (name, points) in lines.into_iter().take(SERIES_MAX) {
         let points: Vec<ChartPoint> = points
             .into_iter()
-            .filter_map(|(at, value)| {
+            .map(|(at, value)| {
                 let x = if course.whole_days { at as f64 } else { at as f64 + offset_at(at) as f64 };
-                Some(ChartPoint::create(x, value?))
+                ChartPoint::create(x, value.unwrap_or(f64::NAN))
             })
             .collect();
         chart = chart.with_added_series(ChartSeries::create(s(&name), points));
