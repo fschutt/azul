@@ -14,8 +14,9 @@ use azul::widgets::RichTextDoc;
 use azul_storage::keyring::KeyringStore;
 
 use crate::{
-    doc::{Left, LiveDoc},
+    doc::{Left, LiveDoc, Own},
     home::{device, Home},
+    kept::TextMark,
     live::{Live, Relay},
 };
 
@@ -37,8 +38,9 @@ pub struct Wish {
     pub id: String,
     pub name: String,
     pub relay: Relay,
-    /// The document as the program has it already.
+    /// The document as the program has it already, and what its file says it was written from.
     pub doc: Option<RichTextDoc>,
+    pub mark: Option<TextMark>,
 }
 
 /// A document that is being opened.
@@ -104,7 +106,7 @@ impl Starting {
             let live = Live::open(setup, &wish.name, Box::new(files), key, wish.relay)?;
             // (Now: a damaged copy was put aside when it was opened.)
             let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
-            LiveDoc::new(live, wish.doc, &wish.own, left).map_err(|e| e.to_string())
+            LiveDoc::new(live, wish.doc.map(|doc| Own::new(doc, wish.mark)), &wish.own, left).map_err(|e| e.to_string())
         }))
     }
 }

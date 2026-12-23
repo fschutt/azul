@@ -193,6 +193,8 @@ pub struct AppState {
     pub closed_origins: std::collections::HashMap<String, Option<DocxOrigin>>,
     /// The same for where and when they became a version of their own (`DocumentModel::own`).
     pub closed_marks: std::collections::HashMap<String, String>,
+    /// Which text of several people the file of a document was written from (`crate::storage::with_text_mark`).
+    pub text_marks: std::collections::HashMap<String, azlin_together_ui::TextMark>,
     /// The marks of the texts that are on their way to the files of documents.
     pub sent: std::collections::HashMap<String, Mark>,
     /// What the file of each document had when it was read or written the last time. A document that is not here has no file yet.
@@ -310,6 +312,7 @@ impl AppState {
             queued_saves: Vec::new(),
             closed_origins: std::collections::HashMap::new(),
             closed_marks: std::collections::HashMap::new(),
+            text_marks: std::collections::HashMap::new(),
             sent: std::collections::HashMap::new(),
             on_disk: std::collections::HashMap::new(),
             keeping: 0,

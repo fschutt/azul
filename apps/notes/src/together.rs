@@ -4,7 +4,10 @@ use azul::{
     callbacks::{CallbackInfo, RefAny},
     widgets::{RichTextDoc, RichTextEditorState},
 };
-use azlin_together_ui::program::{Program, Show, WithOthers};
+use azlin_together_ui::{
+    program::{Program, Show, WithOthers},
+    TextMark,
+};
 
 use crate::{editor, jobs, model::{self, Note}, AppState};
 
@@ -28,6 +31,10 @@ impl Program for AppState {
 
     fn text(&self, id: &str) -> Option<RichTextDoc> {
         self.library.get(id).filter(|note| !note.is_trashed()).map(|note| note.doc.clone())
+    }
+
+    fn text_mark(&self, id: &str) -> Option<TextMark> {
+        self.library.get(id)?.meta.text_mark()
     }
 
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {

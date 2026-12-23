@@ -19,6 +19,7 @@ use azul_appkit::l10n::{t, t_args, Arg};
 use azul_storage_azul::azul_keyring::AppKeyrings;
 
 use crate::{
+    kept::TextMark,
     doc::{LiveDoc, Says, Trouble},
     home::Home,
     live::Relay,
@@ -44,6 +45,18 @@ pub enum Show {
     No,
 }
 
+/// What is in a file that the program found in the place of its own.
+#[must_use]
+#[derive(Clone, Debug)]
+pub enum Found {
+    /// The document is not open with others: the file counts.
+    Alone,
+    /// The document has all of it, and this is its text.
+    Known(RichTextDoc),
+    /// Something was changed there: the document with it.
+    New(RichTextDoc),
+}
+
 /// What a program is for its documents that are open with others.
 pub trait Program: Sized + 'static {
     /// The name of its folder in the system's data folder.
@@ -54,6 +67,8 @@ pub trait Program: Sized + 'static {
     fn shown(&self) -> Option<String>;
     /// The text of `id`; `None`: it is not open any more.
     fn text(&self, id: &str) -> Option<RichTextDoc>;
+    /// What the file of `id` said it was written from, when it was read or written last ([`WithOthers::saving`]).
+    fn text_mark(&self, id: &str) -> Option<TextMark>;
     /// Runs `f` on the editor of `id`.
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R>;
     /// Others changed `id`, or the person did: it is to be saved, its pages are old.
@@ -127,20 +142,20 @@ impl WithOthers {
         matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over)
     }
 
-    /// The program is about to write its file of `id`. To be said each time: what the file has beside what was noted then was changed by
-    /// somebody else, or did not reach the others.
-    pub fn saving(&mut self, id: &str) {
-        if let Some(live) = self.of_mut(id) {
-            live.saving(now());
-        }
+    /// The program is about to write `doc`, the text of `id` as it is now, into its file. The file is to have the mark; `None`: the one it
+    /// had, if it had one. To be said each time: what the file has beside the text of that mark did not reach the others.
+    #[must_use]
+    pub fn saving(&mut self, id: &str, doc: &RichTextDoc) -> Option<TextMark> {
+        self.of_mut(id)?.saving(doc, now())
     }
 
-    /// The program found `file` in the place of its own file of `id`, which is open with others and has the text `mine` in the window: the
-    /// text to show then.
-    #[must_use]
-    pub fn with_file(&self, id: &str, file: &RichTextDoc, mine: Option<&RichTextDoc>) -> Option<RichTextDoc> {
-        let live = self.of(id).filter(|live| live.is_open())?;
-        live.with_file(file, mine).or_else(|| mine.cloned()).or_else(|| live.shown_doc())
+    /// The program found `file` with the mark `mark` in the place of its own file of `id`, which has the text `mine` in the window.
+    pub fn with_file(&self, id: &str, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
+        let Some(live) = self.of(id).filter(|live| live.is_open()) else { return Found::Alone };
+        match live.with_file(file, mark, mine) {
+            Some(both) => Found::New(both),
+            None => mine.cloned().or_else(|| live.shown_doc()).map_or(Found::Alone, Found::Known),
+        }
     }
 
     /// Whether `id` came by a link and waits for the text of its file. When there is no such file, it is an empty document.
@@ -149,13 +164,18 @@ impl WithOthers {
         self.joins.iter().any(|join| join.id == id)
     }
 
-    /// The program found `file` in the place of its own file of `id`: what was changed there goes into its editor, and with the next look to
-    /// the others. `None`: `id` is not open with others.
-    #[must_use]
-    pub fn take_file(&mut self, id: &str, editor: &mut RichTextEditorState, info: CallbackInfo, file: &RichTextDoc) -> Option<Update> {
-        let both = self.with_file(id, file, Some(&editor.doc))?;
-        self.replaced(id);
-        Some(editor.take_in(info, both, crate::editor::everybody(self.of(id)?.people())))
+    /// The same for the document that the window shows: what was changed in the file goes into its editor, and with the next look to the
+    /// others. The program builds its window again then.
+    pub fn take_file(&mut self, id: &str, editor: &mut RichTextEditorState, info: CallbackInfo, file: &RichTextDoc, mark: Option<TextMark>) -> Found {
+        let found = self.with_file(id, file, mark, Some(&editor.doc));
+        if let (Found::New(both), Some(live)) = (&found, self.of_mut(id)) {
+            let before = editor.doc.clone();
+            // drop: the window is built again whatever the editor asks for
+            let _ = editor.take_in(info, both.clone(), crate::editor::everybody(live.people()));
+            live.fell_behind(&before);
+            live.unsaid = true;
+        }
+        found
     }
 
     /// The program gave the editor of `id` another text: it goes to the others like one that was typed.
@@ -226,7 +246,8 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
     let how = how.unwrap_or_else(|| {
         How::Home(Home { folder: folder.join("space"), state: folder.join("state"), keyring: keyring.clone(), name: person.clone() })
     });
-    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc };
+    let mark = app.text_mark(id);
+    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc, mark };
     all.starting.push((id.to_string(), Starting::new(wish, keyring)));
     app.mark(id, true);
 }
@@ -406,7 +427,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         }
         // (A document that is not open any more is open to nobody, until it is shown again.)
         let Some(looked) = looked else {
-            live.saving(now);
+            live.note_shown(now);
             app.with_others_mut().followed.clear();
             continue;
         };

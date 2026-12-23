@@ -14,7 +14,7 @@ use azul::{
     pdf::Pdf,
     str::String as AzString,
 };
-use azlin_together_ui::program;
+use azlin_together_ui::program::{self, Found};
 use azul_appkit::{docs, flow, safe_write::Mark, ui as kit, FileJob};
 
 use crate::{
@@ -78,8 +78,16 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
-    st.shared.saving(&id);
+    let mut markdown = markdown;
+    // (What waited for another write is old by now, and the mark is that of the newest text.)
+    if let Some(doc) = st.open.iter().find(|d| d.id == id).filter(|_| st.shared.of(&id).is_some()) {
+        markdown = doc.markdown();
+        if let Some(mark) = st.shared.saving(&id, doc.doc()) {
+            st.text_marks.insert(id.clone(), mark);
+        }
+    }
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
+    let text = storage::with_text_mark(text, st.text_marks.get(&id).copied());
     st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
     let job = storage::save_job(&id, text, st.known(&id));
     st.pending_saves.push((id, markdown));
@@ -112,22 +120,24 @@ pub(crate) fn keep_origin(st: &mut AppState, info: &mut CallbackInfo, app: &RefA
 /// document is written again. `false`: it is open to nobody.
 pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
     let text = String::from_utf8_lossy(theirs);
-    let file = azul::widgets::RichTextDoc::create_from_markdown(storage::from_file_text(&text).markdown);
+    let read = storage::from_file_text(&text);
+    let file = azul::widgets::RichTextDoc::create_from_markdown(read.markdown);
     let Some(index) = st.index_of(id) else { return false };
-    let taken = st.open.get_mut(index).and_then(|doc| {
-        let update = st.shared.take_file(id, &mut doc.editor, *info, &file)?;
-        doc.touch();
-        // It is not in the file yet, whatever the text is.
-        doc.saved.clear();
-        Some(update)
-    });
-    if taken.is_none() {
-        return false;
+    let Some(doc) = st.open.get_mut(index) else { return false };
+    match st.shared.take_file(id, &mut doc.editor, *info, &file, read.together) {
+        Found::Alone => return false,
+        Found::Known(_) => {}
+        Found::New(_) => doc.touch(),
     }
+    // What the file has now.
+    doc.saved = file.to_markdown().as_str().to_string();
+    let is_old = doc.is_dirty();
     st.on_disk.insert(id.to_string(), Mark::of(theirs));
     // drop: the one that waited is older than the text that is written now
     let _ = st.take_queued(id);
-    save_at(st, info, app, index, storage::tag::SAVE);
+    if is_old {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
     true
 }
 

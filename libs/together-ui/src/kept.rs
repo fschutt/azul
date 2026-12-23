@@ -4,16 +4,18 @@
 //! The steps are kept with every letter, the program's file a little later, and another device may write that file, too. Whoever finds a
 //! text in it has to know what it was made from: what the steps had then is no change somebody made, and what is missing in it was
 //! only removed when it was there. So a text is noted before the program writes its file, and it is the text of the steps, never that of
-//! the program: what the program's file has beside it did not reach the others yet.
+//! the program: what the program's file has beside it did not reach the others yet. The file says which of the texts it was written from
+//! ([`TextMark`]), and goes on saying so when somebody changes it who does not take part.
 
 use std::{
-    collections::HashMap,
+    fmt,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 use azlin_together::{Files as _, Folder, Right};
 use azul::widgets::RichTextDoc;
+use azul_storage::sigv4::sha256_hex;
 
 /// So many of the newest texts are all kept; of older ones one a minute, then one every ten minutes, then one a day.
 const NEWEST: usize = 16;
@@ -22,17 +24,44 @@ const MINUTE: u64 = 60_000;
 const DAY: u64 = 24 * 60 * MINUTE;
 const TEXT: &str = "text-";
 const STOPS: &str = "stops";
-/// A file is made from a text when no more than this is different (bytes of words), or a quarter of it.
-const NEAR: usize = 400;
+const LOST: &str = "lost";
+
+/// Which text of the steps a program's file was written from. It stands in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextMark(u128);
+
+impl TextMark {
+    /// Of a text as [`as_read`] gives it.
+    fn of(text: &str) -> TextMark {
+        let hash = sha256_hex(text.as_bytes());
+        // (A hash is 64 such letters.)
+        TextMark(hash.get(..32).and_then(|half| u128::from_str_radix(half, 16).ok()).unwrap_or_default())
+    }
+
+    /// The mark that a file has as `text`; `None`: it is none.
+    #[must_use]
+    pub fn read(text: &str) -> Option<TextMark> {
+        let is_mark = text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        is_mark.then(|| u128::from_str_radix(text, 16).ok().map(TextMark)).flatten()
+    }
+}
+
+impl fmt::Display for TextMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
 
 /// What a program's file is, for the document that others write.
 #[derive(Debug)]
 pub(crate) enum FileIs {
     /// All of it was in the steps.
     Ours,
+    /// Another device that takes part wrote it from its steps: they come to the others by themselves.
+    FromSteps,
     /// Somebody changed it since: the text that it was.
     ChangedFrom(RichTextDoc),
-    /// Nobody knows.
+    /// Nobody knows what it was made from.
     Unknown,
 }
 
@@ -49,6 +78,8 @@ pub(crate) struct Kept {
     at: Folder,
     /// The last one is the newest.
     texts: Vec<Text>,
+    /// The steps of this device were lost, and no text was noted since.
+    are_lost: bool,
     pub stops: Vec<Right>,
     pub stops_are: OnDisk,
 }
@@ -66,17 +97,17 @@ fn doc_of(markdown: &str) -> RichTextDoc {
     RichTextDoc::create_from_markdown(markdown.into())
 }
 
-/// The text as it is after it was written and read once.
+/// The text as it is however often it is written and read.
 fn as_read(markdown: &str) -> String {
-    doc_of(markdown).to_markdown().as_str().to_string()
-}
-
-/// How many bytes of words only one of the two has.
-fn distance(a: &str, b: &str) -> usize {
-    let mut count: HashMap<&str, isize> = HashMap::new();
-    a.split_whitespace().for_each(|word| *count.entry(word).or_default() += 1);
-    b.split_whitespace().for_each(|word| *count.entry(word).or_default() -= 1);
-    count.iter().map(|(word, n)| n.unsigned_abs() * (word.len() + 1)).sum()
+    let mut text = markdown.to_string();
+    for _ in 0..4 {
+        let again = doc_of(&text).to_markdown().as_str().to_string();
+        if again == text {
+            break;
+        }
+        text = again;
+    }
+    text
 }
 
 impl Kept {
@@ -110,7 +141,9 @@ impl Kept {
             Err(e) if e.kind() == ErrorKind::InvalidData => all(),
             Err(e) => return Err(e),
         };
-        Ok(Kept { folder: folder.to_path_buf(), at, texts, stops, stops_are: OnDisk::Yes })
+        // (A damaged word is one that was said.)
+        let are_lost = !matches!(at.load(LOST), Ok(None)) && texts.is_empty();
+        Ok(Kept { folder: folder.to_path_buf(), at, texts, are_lost, stops, stops_are: OnDisk::Yes })
     }
 
     /// The steps have this text now, and they are on the disk.
@@ -124,8 +157,14 @@ impl Kept {
             return OnDisk::No;
         }
         self.texts.push(Text { at, text });
+        self.are_lost = false;
         self.thin(at);
         OnDisk::Yes
+    }
+
+    /// The mark of the text that was noted last, for the file that is written now.
+    pub fn mark(&self) -> Option<TextMark> {
+        self.texts.last().map(|t| TextMark::of(&t.text))
     }
 
     fn thin(&mut self, now: u64) {
@@ -160,23 +199,27 @@ impl Kept {
     ///
     /// One of them is still there.
     pub fn forget_texts(&mut self) -> std::io::Result<()> {
+        self.at.save(LOST, b"")?;
+        self.at.sync()?;
+        self.are_lost = true;
         for text in std::mem::take(&mut self.texts) {
             std::fs::remove_file(self.folder.join(format!("{TEXT}{}", text.at)))?;
         }
         Ok(())
     }
 
-    pub fn file_is(&self, file: &RichTextDoc) -> FileIs {
+    /// What `file` is, which says that it was written from `mark`.
+    pub fn file_is(&self, file: &RichTextDoc, mark: Option<TextMark>) -> FileIs {
         let text = as_read(file.to_markdown().as_str());
         if self.texts.iter().any(|t| t.text == text) {
             return FileIs::Ours;
         }
-        // (Of two that are as near the older one: what it does not have is not taken for removed.)
-        let nearest = self.texts.iter().map(|t| (distance(&t.text, &text), t)).min_by_key(|(far, _)| *far);
-        match nearest {
-            Some((far, base)) if far <= NEAR.max(text.len() / 4) => FileIs::ChangedFrom(doc_of(&base.text)),
-            _ => FileIs::Unknown,
+        let Some(mark) = mark else { return FileIs::Unknown };
+        if mark == TextMark::of(&text) {
+            return if self.are_lost { FileIs::Unknown } else { FileIs::FromSteps };
         }
+        // (Only the very text it was made from says what was removed in it: one that is newer has words that were never there.)
+        self.texts.iter().rev().find(|t| TextMark::of(&t.text) == mark).map_or(FileIs::Unknown, |t| FileIs::ChangedFrom(doc_of(&t.text)))
     }
 
     /// The links that allow these rights are to end, also when the program is closed before that is done.
@@ -200,21 +243,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_the_steps_had_is_ours_and_another_one_was_changed_from_the_nearest() {
+    fn a_file_the_steps_had_is_ours_and_another_one_was_changed_from_the_text_it_names() {
         let dir = TempDir::new("together-kept");
         let mut kept = Kept::open(dir.path()).unwrap();
-        assert!(matches!(kept.file_is(&doc_of("one")), FileIs::Unknown));
+        assert!(matches!(kept.file_is(&doc_of("one"), None), FileIs::Unknown) && kept.mark().is_none());
         assert_eq!((kept.note("one\n", 1_000), kept.note("one two\n", 2_000)), (OnDisk::Yes, OnDisk::Yes));
-        let others = "words that others wrote in the ten minutes after it ".repeat(3);
-        assert_eq!(kept.note(&format!("one two {others}\n"), 3_000), OnDisk::Yes);
+        let mark = kept.mark();
+        assert_eq!(mark.and_then(|m| TextMark::read(&m.to_string())), mark);
+        assert_eq!(kept.note("one two and what others wrote after it\n", 3_000), OnDisk::Yes);
         let kept = Kept::open(dir.path()).unwrap();
         // The program was killed before the last one was written.
-        assert!(matches!(kept.file_is(&doc_of("one two")), FileIs::Ours) && matches!(kept.file_is(&doc_of("one")), FileIs::Ours));
-        // Another device wrote in a text that was ten minutes old: what came since was not removed there.
-        let FileIs::ChangedFrom(was) = kept.file_is(&doc_of("one two three")) else { panic!() };
+        assert!(matches!(kept.file_is(&doc_of("one two"), mark), FileIs::Ours) && matches!(kept.file_is(&doc_of("one"), None), FileIs::Ours));
+        // Somebody wrote in a text that was a while old: what came since was not removed there.
+        let FileIs::ChangedFrom(was) = kept.file_is(&doc_of("one two three"), mark) else { panic!() };
         assert_eq!(was, doc_of("one two"));
-        // A file with nothing of it was made from none of them.
-        assert!(matches!(kept.file_is(&doc_of(&"another text ".repeat(60))), FileIs::Unknown));
+        // Nobody knows what this one was made from, and this one a device wrote that takes part.
+        let other = Some(TextMark::of("one two other\n"));
+        assert!(matches!(kept.file_is(&doc_of("one two three"), None), FileIs::Unknown));
+        assert!(matches!(kept.file_is(&doc_of("one two three"), other), FileIs::Unknown));
+        assert!(matches!(kept.file_is(&doc_of("one two other"), other), FileIs::FromSteps));
+    }
+
+    #[test]
+    fn when_the_steps_are_lost_no_file_is_taken_for_known() {
+        let dir = TempDir::new("together-kept");
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert_eq!(kept.note("one\n", 1_000), OnDisk::Yes);
+        let mark = kept.mark();
+        kept.forget_texts().unwrap();
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert!(matches!(kept.file_is(&doc_of("one"), mark), FileIs::Unknown));
+        assert_eq!(kept.note("one two\n", 2_000), OnDisk::Yes);
+        assert!(matches!(Kept::open(dir.path()).unwrap().file_is(&doc_of("one"), mark), FileIs::FromSteps));
     }
 
     #[test]

@@ -457,7 +457,9 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let id = storage::id_of_key(&key).unwrap_or_default().to_string();
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
-                    if !commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                        close = true;
+                    } else {
                         commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
                     }
                 }
@@ -486,8 +488,13 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    let storage::FileText { markdown, from_word, own } = storage::from_file_text(&text);
+                    let storage::FileText { markdown, from_word, own, together } = storage::from_file_text(&text);
                     st.on_disk.insert(id.clone(), Mark::of(&bytes));
+                    // drop: the mark of the file as it was before
+                    let _ = st.text_marks.remove(&id);
+                    if let Some(mark) = together {
+                        st.text_marks.insert(id.clone(), mark);
+                    }
                     let mut doc = DocumentModel::from_markdown(id, markdown);
                     doc.docx_missing = original.is_none() && from_word;
                     if let Some(own) = own {

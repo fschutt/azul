@@ -21,6 +21,7 @@
 //! azul-layout's `widgets::rich_text::markdown`). Front matter keys AzNotes
 //! does not know (an Obsidian `aliases:`) are kept verbatim.
 
+use azlin_together_ui::TextMark;
 use azul::widgets::RichTextDoc;
 
 /// The front matter of a note.
@@ -35,6 +36,23 @@ pub struct Meta {
     pub modified: u64,
     /// Lines of keys AzNotes does not know, written back unchanged.
     pub extra: Vec<String>,
+}
+
+/// The key of the line that says which text of several people a page's file was written from.
+const TOGETHER: &str = "written-together: ";
+
+impl Meta {
+    /// Which text of several people the file was written from.
+    #[must_use]
+    pub fn text_mark(&self) -> Option<TextMark> {
+        self.extra.iter().find_map(|line| TextMark::read(line.strip_prefix(TOGETHER)?.trim()))
+    }
+
+    /// The file is written from the text `mark` now.
+    pub fn set_text_mark(&mut self, mark: TextMark) {
+        self.extra.retain(|line| !line.starts_with(TOGETHER));
+        self.extra.push(format!("{TOGETHER}{mark}"));
+    }
 }
 
 // ==== Front matter ====
@@ -393,6 +411,17 @@ mod tests {
         let (meta2, doc2) = parse_note(&file, 0);
         assert_eq!(meta2, meta);
         assert_eq!(doc2, doc);
+    }
+
+    #[test]
+    fn a_page_says_which_text_of_several_people_it_was_written_from() {
+        let mark = |n: char| TextMark::read(&n.to_string().repeat(32)).unwrap();
+        let mut meta = Meta { extra: vec!["aliases: x".to_string()], ..Meta::default() };
+        assert_eq!(meta.text_mark(), None);
+        meta.set_text_mark(mark('a'));
+        meta.set_text_mark(mark('b'));
+        let (read, _) = parse_note(&note_to_file(&meta, &RichTextDoc::create_from_markdown("one\n")), 0);
+        assert_eq!((read.text_mark(), read.extra.len()), (Some(mark('b')), 2));
     }
 
     #[test]

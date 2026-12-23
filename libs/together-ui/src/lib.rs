@@ -17,3 +17,5 @@ pub mod program;
 pub mod rich;
 pub mod share;
 pub mod start;
+
+pub use kept::TextMark;
