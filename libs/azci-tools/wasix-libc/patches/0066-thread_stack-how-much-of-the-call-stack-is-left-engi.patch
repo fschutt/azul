@@ -1,0 +1,59 @@
+From b209bdd6e2dd1294fc5a00bf227d7044d96ae044 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 10:55:50 +0100
+Subject: [PATCH 66/69] thread_stack: how much of the call stack is left
+ (engine-only)
+
+---
+ libc-bottom-half/headers/public/wasi/api_wasix.h | 10 ++++++++++
+ libc-bottom-half/sources/__wasixlibc_real.c      | 13 +++++++++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index f158489..386602d 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4390,6 +4390,16 @@ __wasi_errno_t __wasi_shm_ctl(
+     uint32_t cmd,
+     __wasi_shmid_ds_t *buf
+ ) __attribute__((__warn_unused_result__));
++/**
++ * The call stack of the calling thread: the bytes left and all of them. It
++ * is not in the memory of the program, which holds only what has an address:
++ * a deep recursion can end this stack with the other one empty, and that is a
++ * trap. For programs that end a deep recursion themselves. Engine-only.
++ */
++__wasi_errno_t __wasi_thread_stack(
++    uint64_t *retptr0,
++    uint64_t *retptr1
++) __attribute__((__warn_unused_result__));
+ /**
+  * Makes the directory behind an open descriptor the current one (fchdir).
+  * NOTDIR for a descriptor that is no directory. Engine-only: not in stock
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 5b12d6c..005f19b 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -591,6 +591,19 @@ __wasi_errno_t __wasi_shm_ctl(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_thread_stack(intptr_t arg0, intptr_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("thread_stack")
++));
++
++__wasi_errno_t __wasi_thread_stack(
++    uint64_t *retptr0,
++    uint64_t *retptr1
++){
++    int32_t ret = __imported_wasix_32v1_thread_stack((intptr_t) retptr0, (intptr_t) retptr1);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_chdir(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_chdir")
+-- 
+2.39.5 (Apple Git-154)
+
