@@ -128,6 +128,60 @@ impl Exec for Fake {
     }
 }
 
+/// A native job in a box: its steps have other names for its folders than this machine.
+struct Boxed(Fake);
+
+impl Exec for Boxed {
+    fn place(&self) -> Place {
+        Place::Native
+    }
+
+    fn work(&self) -> PathBuf {
+        self.0.work()
+    }
+
+    fn seen(&self) -> Seen {
+        Seen::At("/home/runner/work/it/it".into())
+    }
+
+    fn places(&self) -> Places {
+        Places { temp: "/home/runner/work/_temp".to_string(), ..Places::of(&self.seen(), &self.work()) }
+    }
+
+    fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        self.0.run(command, limit_s)
+    }
+}
+
+#[test]
+fn the_expressions_of_a_step_give_the_names_that_its_box_has() {
+    let flow = "\
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - name: look
+        env:
+          TOOL: ${{ runner.temp }}/tool
+        run: grep -rn FORBIDDEN ${{ github.workspace }}/src > ${{ runner.temp }}/found
+";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
+    let texts = |exec: &mut dyn Exec| {
+        assert_eq!(state_of(&run(&plan, &workflow.jobs[0], &[], exec, &Options::default(), &[]), "look"), StepEnd::Passed);
+        ["script.1.sh", "step.1.sh"].map(|file| fs::read_to_string(exec.work().join(WORK).join(file)).unwrap())
+    };
+    let [script, wrapper] = texts(&mut Boxed(Fake::new("boxed", Place::Native, Vec::new())));
+    assert!(script.contains("grep -rn FORBIDDEN /home/runner/work/it/it/src > /home/runner/work/_temp/found"), "{script}");
+    assert!(wrapper.contains("export TOOL='/home/runner/work/_temp/tool'"), "{wrapper}");
+    // without a box the names are the ones of this machine
+    let mut plain = Fake::new("not-boxed", Place::Native, Vec::new());
+    let here = plain.work.display().to_string();
+    let [script, _] = texts(&mut plain);
+    assert!(script.contains(&format!("grep -rn FORBIDDEN {here}/src > {here}/.azci-job/temp/found")), "{script}");
+}
+
 fn state_of(report: &Report, label: &str) -> StepEnd {
     report.steps.iter().find(|s| s.label == label).unwrap_or_else(|| panic!("no step {label}")).end
 }

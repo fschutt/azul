@@ -243,9 +243,7 @@ pub struct Live<'a> {
 
 impl<'a> Live<'a> {
     /// `actions` is `None` where no action of the marketplace is run.
-    pub fn new(plan: &'a Plan, job: &'a Job, options: &'a Options, place: Place, work: &Path, actions: Option<&dyn Actions>) -> Live<'a> {
-        let root = if place == Place::Guest { action_js::GUEST_ROOT.to_string() } else { work.display().to_string() };
-        let places = Places { root };
+    pub fn new(plan: &'a Plan, job: &'a Job, options: &'a Options, place: Place, places: Places, work: &Path, actions: Option<&dyn Actions>) -> Live<'a> {
         let facts = options.facts.clone();
         let mut base = ctx::of_job(job, &facts, &places, &options.secret_names);
         for name in options.own_token.iter().flat_map(|_| ctx::TOKEN_NAMES) {
