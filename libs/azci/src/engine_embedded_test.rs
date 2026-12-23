@@ -18,7 +18,7 @@ fn the_patch_set_of_the_manifest_is_the_one_of_the_commit_that_is_pinned() {
         set, ENGINE_PATCH_SET,
         "tools.json has other patches than the commit of the fork that Cargo.toml pins: pin a commit that has them and name its set here"
     );
-    assert!(set.starts_with("sha384:87e063e32669"));
+    assert!(set.starts_with("sha384:2dab5c91010a"));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn the_embedded_engine_runs_cranelift_and_singlepass_and_leaves_llvm_and_v8_to_t
         assert_eq!(engine.patch_set(&store).as_deref(), Some(ENGINE_PATCH_SET));
         let cache = engine.cache_dir().unwrap();
         assert!(cache.starts_with(store.root.join("engine")), "{}", cache.display());
-        assert!(cache.file_name().unwrap().to_string_lossy().starts_with("wasmer-7.6.0-87e063e32669-"));
+        assert!(cache.file_name().unwrap().to_string_lossy().starts_with("wasmer-7.6.0-2dab5c91010a-"));
         assert_eq!(engine.has("napi"), Ok(false));
         assert!(engine.has("quantum").is_err());
     }
