@@ -31,10 +31,10 @@ fn a_job_of_azci_is_a_run_with_its_log() {
 
 #[test]
 fn every_end_of_azci_has_a_state_of_its_own_and_only_a_pass_is_green() {
-    let states: Vec<RunState> = azci::end::Standing::ALL.into_iter().map(state_of).collect();
+    let states: Vec<RunState> = Standing::ALL.into_iter().map(state_of).collect();
     assert!(RunState::ALL.iter().all(|state| states.iter().filter(|one| *one == state).count() == 1), "{states:?}");
-    for standing in azci::end::Standing::ALL {
-        let green = matches!(standing, azci::end::Standing::Passed | azci::end::Standing::Unchanged);
-        assert_eq!(state_of(standing).level() == Some(azworkspace_core::monitor::Level::Ok), green, "{standing:?}");
+    for standing in Standing::ALL {
+        let green = matches!(standing, Standing::Passed | Standing::Unchanged);
+        assert_eq!(state_of(standing).level() == Some(azworkspace_core::checks::Level::Ok), green, "{standing:?}");
     }
 }
