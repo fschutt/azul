@@ -151,7 +151,7 @@ aznotes-status-pages = { $count ->
    *[other] { $count } pages
  }
 aznotes-exported-to = Exported to { $path }
-aznotes-pdf-failed = The PDF could not be made.
+aznotes-pdf-failed = The PDF could not be created.
 aznotes-export-failed = The export could not be written: { $why }
 aznotes-open-file = Import file
 aznotes-open-dialog = Open Markdown or text file

@@ -64,7 +64,7 @@ fn a_folder_that_is_away_is_said_until_it_is_back() {
     look(&mut s);
     assert_eq!(s.reading, Reading::Read);
     s.reading = s.reading.failed("no disk".into());
-    assert_eq!((&s.reading, s.reading.words().as_str()), (&Reading::Away("no disk".into()), "The tasks folder is not there: no disk"));
+    assert_eq!((&s.reading, s.reading.words().as_str()), (&Reading::Away("no disk".into()), "The tasks folder is missing: no disk"));
     look(&mut s);
     assert_eq!((&s.reading, s.lists.len()), (&Reading::Read, 1), "it is no first look again");
 }

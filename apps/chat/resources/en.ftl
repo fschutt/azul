@@ -159,19 +159,19 @@ azchat-restore-pieces = { $count ->
    *[other] { $count } pieces could not be read.
  }
 azchat-restore-others = { $count ->
-    [one] 1 device is under another key.
-   *[other] { $count } devices are under another key.
+    [one] 1 device uses a different key.
+   *[other] { $count } devices use a different key.
  }
 azchat-restore-wrong-key = This key does not open the backup on the team drive.
 azchat-restore-nothing = There is no backup on the team drive.
 azchat-restore-newer = A newer AzChat wrote this backup. Update AzChat to restore it.
 azchat-restore-newer-pieces = { $count ->
-    [one] 1 piece is of a newer AzChat.
-   *[other] { $count } pieces are of a newer AzChat.
+    [one] 1 piece is from a newer AzChat.
+   *[other] { $count } pieces are from a newer AzChat.
  }
 azchat-restore-unnamed = { $count ->
-    [one] 1 conversation is in no list and was left out.
-   *[other] { $count } conversations are in no list and were left out.
+    [one] 1 conversation is not in any list and was skipped.
+   *[other] { $count } conversations are not in any list and were skipped.
  }
 azchat-restore-no-store = The chats are not kept on this device.
 azchat-backup-why-drive = the team drive folder: { $detail }
@@ -183,7 +183,7 @@ azchat-backup-unread = { $count ->
  }
 azchat-backup-unkept = Not all chats are saved on this device
 azchat-close-without = Close the window again to quit anyway.
-azchat-backup-why-key = the key does not fit
+azchat-backup-why-key = the key does not match
 azchat-history-unreadable = The backup key in the keychain cannot be read.
 azchat-set-drive-dir = Team drive folder
 azchat-drive-dir-placeholder = Folder of AzDrive

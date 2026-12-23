@@ -141,7 +141,7 @@ aztasks-exported = { $count ->
    *[other] Exported { $count } to-dos to { $path }.
  }
 aztasks-load-failed = The tasks could not be read: { $why }
-aztasks-folder-away = The tasks folder is not there: { $why }
+aztasks-folder-away = The tasks folder is missing: { $why }
 aztasks-open-failed = The file cannot be opened: { $why }
 aztasks-attach-failed = "{ $name }" could not be attached: { $why }
 aztasks-files-failed = Moving or deleting attachments failed: { $why }
