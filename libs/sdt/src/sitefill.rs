@@ -156,6 +156,29 @@ fn fill_with(base: Option<&str>, idle_controls: Option<u64>, made: &str, program
     Ok(Filled { text, added })
 }
 
+/// The `azproxy.json` of a person with `paths` named in `package.allow`, after the ones that stand there.
+///
+/// # Errors
+///
+/// What [`sitefile::parse`] says about the file.
+pub fn allow(base: &str, paths: &[String], program_version: &str) -> Result<String> {
+    sitefile::check_names(base, program_version)?;
+    let mut members = members_of(base)?;
+    if !members.iter().any(|member| member.key == "package") {
+        members.push(member("package", Node::Obj(Vec::new())));
+    }
+    for package in members.iter_mut().filter(|member| member.key == "package") {
+        let Node::Obj(package) = &mut package.value.node else { continue };
+        match package.iter_mut().find(|member| member.key == "allow").map(|member| &mut member.value.node) {
+            Some(Node::Arr(have)) => have.extend(paths.iter().map(|path| Spot { at: 0, node: text(path) })),
+            _ => package.push(member("allow", texts(paths))),
+        }
+    }
+    let text = jsontree::pretty(&Node::Obj(members));
+    sitefile::parse(&text, program_version).map_err(|error| relocated(error, Some(base), program_version))?;
+    Ok(text)
+}
+
 /// The `azproxy.json` that says only what the app knows of itself: the site and one entry of `pages` for each route.
 #[must_use]
 pub fn of_app(facts: &AppFacts<'_>) -> String {

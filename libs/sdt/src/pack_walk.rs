@@ -11,10 +11,10 @@ use std::{
 
 use crate::{
     app::DECLARATION_FILE,
-    error::{Kind, Result, SdtError},
+    error::{Result, SdtError},
     folder::LEFT_OUT,
     limits::{bytes_text, raise_text, Limits},
-    path::{check_path, fold, secret_name},
+    path::{check_path, fold},
     pattern::Pattern,
     source::{read_plain_file, Content},
 };
@@ -176,30 +176,6 @@ pub fn is_allowed(path: &str, allow: &[String]) -> bool {
     allow.iter().any(|entry| {
         let entry = entry.trim_end_matches('/');
         path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
-/// The first file whose name looks like a secret and that the owner did not name (design check 11): `.env`, `*.pem`, `id_*`, `.git/`.
-///
-/// # Errors
-///
-/// `sdt-secret-name`, with both ways out: leave the file out or name it.
-pub fn check_secret_names(files: &[Walked], allow: &[String], label: &dyn Fn(&str) -> String) -> Result<()> {
-    let mut hits = files.iter().filter(|file| !is_allowed(&file.path, allow)).filter_map(|file| secret_name(&file.path).map(|pattern| (file, pattern)));
-    let Some((file, pattern)) = hits.next() else { return Ok(()) };
-    let more = hits.count();
-    let also = if more == 0 { String::new() } else { format!(" ({more} more files have such names)") };
-    Err(SdtError {
-        kind: Kind::SecretName,
-        code: "sdt-secret-name",
-        rule: 0,
-        detail: format!(
-            "{} looks like a secret (it matches {pattern}){also}: leave it out with [package] exclude = [\"{}\"], or put it in on purpose with allow = [\"{}\"] in [package] (or --allow {})",
-            label(&file.path),
-            file.path,
-            file.path,
-            file.path
-        ),
     })
 }
 

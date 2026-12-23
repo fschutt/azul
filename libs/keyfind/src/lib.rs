@@ -36,6 +36,8 @@ pub struct Hit {
     /// `Some(true)`: protected by a passphrase; `Some(false)`: readable by anyone who reads the
     /// file; `None`: the format does not say, or the key is cut off.
     pub encrypted: Option<bool>,
+    /// A key follows the marker. The marker alone stands in the comments and the code of libraries that read and write keys.
+    pub has_body: bool,
 }
 
 /// What [`scan`] found.
@@ -122,9 +124,62 @@ fn openssh_encrypted(body: &str) -> Option<bool> {
 fn body_after(lines: &[&str], index: usize, column_end: usize) -> String {
     let rest = &lines[index][column_end..];
     if rest.contains("\\n") {
-        return rest.split("\\n").skip(1).take_while(|part| !part.contains("-----")).collect();
+        return rest.split("\\n").skip(1).take_while(|part| !part.contains("-----")).collect::<String>().replace("\\/", "/");
     }
     lines.iter().skip(index + 1).take(64).take_while(|l| !l.contains("-----END")).map(|l| l.trim()).collect()
+}
+
+/// The most bytes of a line that are read behind a marker: a script may be one line of megabytes.
+const LINE_READ: usize = 16 * 1024;
+
+/// Whether what follows the marker at `column_end` of a line holds the text of a key: a long run of base64 with letters of both cases and digits, or
+/// lines and strings of nothing but base64 that together are as long as the shortest key. It ends at the next marker of any kind.
+fn has_body(lines: &[&str], index: usize, column_end: usize) -> bool {
+    const LEAST: usize = 40;
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    let mut short_lines = 0;
+    for (at, line) in lines.iter().enumerate().skip(index).take(32) {
+        let part = if at == index { &line[column_end..] } else { line };
+        let part = &part[..part.floor_char_boundary(LINE_READ)];
+        let end = ["-----END", "-----BEGIN"].iter().filter_map(|marker| part.find(marker)).min();
+        // PHP writes `/` as `\/` into JSON.
+        for piece in part[..end.unwrap_or(part.len())].replace("\\/", "/").replace("\\r", "\n").replace("\\n", "\n").split('\n') {
+            let is_key = |run: &str| run.len() >= LEAST && [char::is_uppercase, char::is_lowercase, |c: char| c.is_ascii_digit()].iter().all(|kind| run.contains(*kind));
+            // The head of a key that has a passphrase stands in no comment.
+            if piece.starts_with("Proc-Type:") || piece.split(|c| !is_base64(c)).any(is_key) {
+                return true;
+            }
+            let bare = piece.trim_matches(|c: char| c.is_whitespace() || "\"'`+.,;*#>".contains(c));
+            if bare.len() >= 16 && bare.chars().all(is_base64) {
+                short_lines += bare.len();
+            }
+        }
+        if short_lines >= LEAST {
+            return true;
+        }
+        if end.is_some() {
+            break;
+        }
+    }
+    false
+}
+
+/// The markers of private keys in a line, each with its label (`RSA`, `OPENSSH`, empty for PKCS#8) and the place behind it. A line may have several: a
+/// certificate and its key in one JSON text, or code that looks for a marker and a key after it.
+fn markers(line: &str) -> Vec<(&str, usize)> {
+    const BEGIN: &str = "-----BEGIN ";
+    let mut found = Vec::new();
+    for (at, _) in line.match_indices(BEGIN) {
+        let start = at + BEGIN.len();
+        let Some(length) = line[start..].find("-----").filter(|length| *length <= 80) else { continue };
+        let words = &line[start..start + length];
+        let words = words.strip_suffix(" BLOCK").unwrap_or(words);
+        let Some(label) = words.strip_suffix("PRIVATE KEY") else { continue };
+        if label.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'_')) {
+            found.push((label.trim(), start + length + 5));
+        }
+    }
+    found
 }
 
 /// The private keys in `bytes`.
@@ -136,42 +191,34 @@ pub fn scan(bytes: &[u8], limits: &Limits) -> Scan {
     let mut scan = Scan { hits: Vec::new(), truncated: truncated_bytes };
     for (index, line) in lines.iter().enumerate() {
         let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-        let found = if let Some(at) = line.find("-----BEGIN OPENSSH PRIVATE KEY-----") {
-            let end = at + "-----BEGIN OPENSSH PRIVATE KEY-----".len();
-            Some((Kind::OpenSsh, openssh_encrypted(&body_after(&lines, index, end))))
-        } else if line.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
-            Some((Kind::Pkcs8, Some(true)))
-        } else if line.contains("-----BEGIN PRIVATE KEY-----") {
-            Some((Kind::Pkcs8, Some(false)))
-        } else if line.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----") {
-            Some((Kind::Pgp, None))
-        } else if let Some(label) = pem_label(line) {
-            let window: Vec<&str> = if line.contains("\\n") { line.split("\\n").take(4).collect() } else { lines.iter().skip(index + 1).take(3).copied().collect() };
-            let encrypted = window.iter().any(|l| l.contains("Proc-Type: 4,ENCRYPTED"));
-            Some((Kind::Pem(label), Some(encrypted)))
-        } else if line.trim_start().starts_with("PuTTY-User-Key-File-") || line.contains("\"PuTTY-User-Key-File-") {
+        let mut found: Vec<Hit> = markers(line).into_iter().take(limits.max_hits.saturating_add(1)).map(|(label, end)| {
+            let (kind, encrypted) = match label {
+                "OPENSSH" => (Kind::OpenSsh, openssh_encrypted(&body_after(&lines, index, end))),
+                "" => (Kind::Pkcs8, Some(false)),
+                "ENCRYPTED" => (Kind::Pkcs8, Some(true)),
+                "PGP" => (Kind::Pgp, None),
+                label => {
+                    let rest = &line[end..];
+                    let window: Vec<&str> = if rest.contains("\\n") { rest.split("\\n").take(4).collect() } else { lines.iter().skip(index + 1).take(3).copied().collect() };
+                    (Kind::Pem(label.to_string()), Some(label.starts_with("ENCRYPTED") || window.iter().any(|l| l.contains("Proc-Type: 4,ENCRYPTED"))))
+                }
+            };
+            Hit { kind, line: number, encrypted, has_body: has_body(&lines, index, end) }
+        }).collect();
+        if line.trim_start().starts_with("PuTTY-User-Key-File-") || line.contains("\"PuTTY-User-Key-File-") {
             let encryption = lines.iter().skip(index + 1).take(3).find_map(|l| l.trim().strip_prefix("Encryption:")).map(str::trim);
-            Some((Kind::Putty, encryption.map(|e| e != "none")))
-        } else {
-            None
-        };
-        if let Some((kind, encrypted)) = found {
+            // Its marker is the first line of a file and stands in no comment.
+            found.push(Hit { kind: Kind::Putty, line: number, encrypted: encryption.map(|e| e != "none"), has_body: true });
+        }
+        for hit in found {
             if scan.hits.len() >= limits.max_hits {
                 scan.truncated = true;
-                break;
+                return scan;
             }
-            scan.hits.push(Hit { kind, line: number, encrypted });
+            scan.hits.push(hit);
         }
     }
     scan
-}
-
-/// The label of a legacy PEM private key marker (`RSA`, `DSA`, `EC`), if the line has one.
-fn pem_label(line: &str) -> Option<String> {
-    let start = line.find("-----BEGIN ")? + "-----BEGIN ".len();
-    let rest = &line[start..];
-    let label = rest.strip_suffix("PRIVATE KEY-----").or_else(|| rest.find(" PRIVATE KEY-----").map(|end| &rest[..=end]))?.trim();
-    (!label.is_empty() && label.len() <= 16 && label.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then(|| label.to_string())
 }
 
 /// What the name of a file says about it. A `.pub` file is a public key and says nothing.

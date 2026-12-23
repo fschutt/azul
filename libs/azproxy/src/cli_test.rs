@@ -258,6 +258,13 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     let (code, _, err) = go(&env, &format!("package {} {}", site.display(), file.display()));
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("looks like a secret"), "{err}");
+    // One word names what a library may bring, and no .env.
+    std::fs::create_dir_all(site.join("lib")).unwrap();
+    std::fs::write(site.join("lib/test.pem"), format!("-----BEGIN PRIVATE KEY-----\n{}\n", "MI1e".repeat(16))).unwrap();
+    let (code, _, err) = go(&env, &format!("package {} {} --allow-found", site.display(), file.display()));
+    assert!(code == 2 && err.contains(".env looks like a secret"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env --allow-found", site.display(), file.display()));
+    assert!(code == 0 && err.contains("names lib/test.pem (it matches *.pem)"), "{err}");
     let (code, _, err) = go(&env, &format!("package {} {} --allow .env", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert!(builds::read(&home, "pages.test").unwrap().iter().any(|build| build.version == 9));

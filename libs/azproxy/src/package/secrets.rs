@@ -248,7 +248,14 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
-    let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
+    let encrypted = |line: usize| keys.hits.iter().filter(|hit| hit.line as usize == line && hit.has_body).all(|hit| hit.encrypted == Some(true));
+    // The comments and the code of a library that reads keys name the marker, and no key follows.
+    let is_bare = |line: usize| {
+        let mut on_line = keys.hits.iter().filter(|hit| hit.line as usize == line).peekable();
+        // Where the finder stopped, nobody looked at the rest of the line.
+        let is_cut = keys.truncated && keys.hits.last().is_some_and(|hit| hit.line as usize == line);
+        !is_cut && on_line.peek().is_some() && on_line.all(|hit| !hit.has_body)
+    };
     for (at, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
         // Only what is refused counts: a file full of harmless words must not hide a secret behind them.
         if live >= limits.max_findings {
@@ -260,12 +267,15 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         let line = &line[..line.len().min(limits.max_line_bytes)];
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         for (kind, class, span) in scan_line_spans(line, browser) {
+            if kind == "private-key" && is_bare(at + 1) {
+                continue;
+            }
             let is_word = class == Class::Live && code && span.is_some_and(|(start, end)| is_word_of_code(kind, &line[start..end])) && !*account.get_or_insert_with(|| names_account(line));
             let class = if is_word { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
             }
-            let kind = if kind == "private-key" && encrypted(at + 1) { "private-key-encrypted" } else { kind };
+            let kind = if kind == "private-key" && keys.hits.iter().any(|hit| hit.line as usize == at + 1) && encrypted(at + 1) { "private-key-encrypted" } else { kind };
             if let Some((_, known)) = on_line.iter().find(|(known, _)| *known == kind) {
                 // One finding for a kind and a line, and the worst of them counts.
                 if class == Class::Live && out[*known].class != Class::Live {

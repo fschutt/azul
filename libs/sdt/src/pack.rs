@@ -18,8 +18,8 @@ use crate::{
     error::{Result, SdtError},
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
-    pack_checks::{check_cache, check_root_dir, check_site, scan, type_of, Ctx, Tree},
-    pack_walk::{check_old_declaration, check_secret_names, walk, Excludes},
+    pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
+    pack_walk::{check_old_declaration, walk, Excludes},
     partfile::PartFile,
     sdtfile::{self, Build, FileInput, OpenOptions},
     sitefile::{self, Site},
@@ -431,9 +431,9 @@ fn built_text(authored: &str, meta: &SiteMeta, changed: &Changed, warnings: &mut
     text
 }
 
-fn normalized_allow(meta: &SiteMeta, request: &Request<'_>) -> Vec<String> {
+fn normalized_allow(meta: &SiteMeta, more: &[String]) -> Vec<String> {
     let mut allow: Vec<String> = meta.package.allow.clone();
-    allow.extend(request.allow.iter().map(|path| if path.starts_with('/') { path.clone() } else { format!("/{path}") }));
+    allow.extend(more.iter().map(|path| if path.starts_with('/') { path.clone() } else { format!("/{path}") }));
     allow
 }
 
@@ -520,6 +520,28 @@ pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut 
     }
 }
 
+/// The files of the folder of a site that look like secrets and that nobody named yet: what [`pack`] refuses.
+///
+/// # Errors
+///
+/// What [`sitefile::read`] says about the site file, and what stands in the way of reading the folder.
+pub fn suspects(folder: &Path, allow: &[String], program_version: &str, limits: &Limits) -> Result<Vec<Suspect>> {
+    let site = sitefile::read(folder, program_version, limits)?;
+    let meta = &site.meta;
+    let root_dir = check_root_dir(folder, &meta.package.root)?;
+    let found = walk(&root_dir, &Excludes::new(&meta.package.exclude)?, skipped(meta), limits)?;
+    let allow = normalized_allow(meta, allow);
+    let tree = Tree::new(&found.files);
+    Ok(scan(&Ctx { meta, tree: &tree, files: &found.files, root: &meta.package.root, root_abs: "", allow: &allow })?.suspects)
+}
+
+/// The files beside the site that are no part of it.
+static BESIDE: [&str; 5] = [sitefile::FILE, sitefile::OLD_FILE, sitefile::SCHEMA_FILE, statements::FILE, statements::TEXT_FILE];
+
+fn skipped(meta: &SiteMeta) -> &'static [&'static str] {
+    if meta.package.root == "." { &BESIDE } else { &[] }
+}
+
 /// [`pack`] with the site file that was read.
 fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     let meta = &site.meta;
@@ -528,8 +550,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
     let excludes = Excludes::new(&meta.package.exclude)?;
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
-    let skip_top: &[&str] = if meta.package.root == "." { &[sitefile::FILE, sitefile::OLD_FILE, sitefile::SCHEMA_FILE, statements::FILE, statements::TEXT_FILE] } else { &[] };
-    let found = walk(&root_dir, &excludes, skip_top, limits)?;
+    let found = walk(&root_dir, &excludes, skipped(meta), limits)?;
     if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED)) {
         return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
     }
@@ -548,12 +569,12 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
     }
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
-    let allow = normalized_allow(meta, request);
+    let allow = normalized_allow(meta, request.allow);
     let ctx = Ctx { meta, tree: &tree, files: &found.files, root: &meta.package.root, root_abs: &root_abs, allow: &allow };
-    check_secret_names(&found.files, &allow, &|path| ctx.shown(path))?;
+    let scanned = scan(&ctx)?;
+    refuse_suspects(&scanned.suspects)?;
     check_site(&ctx)?;
-    let mut warnings = Vec::new();
-    warnings.extend(scan(&ctx)?.warnings);
+    let mut warnings = scanned.warnings;
     warnings.extend(check_cache(&ctx)?);
     for host in &meta.site.hosts {
         if host == "example.org" || host == "example.com" || host.ends_with(".example.org") || host.ends_with(".example.com") {

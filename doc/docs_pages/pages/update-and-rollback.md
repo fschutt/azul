@@ -100,7 +100,8 @@ azproxy site remove old.example.org --proxy pages
 
 ```text
 azproxy deploy [FOLDER | FILE.sdt | LINK] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR]
-    [--version N] [--old N] [--allow PATH] [--valid-days N]
+    [--version N] [--old N] [--allow PATH] [--allow-found]
+    [--valid-days N]
     [--acme --accept-terms [--email ADDRESS] [--staging] [--new-account]] [--limit NAME=VALUE]
 azproxy preview [--site HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR]
 azproxy rollback [--site HOST] [--proxy NAME | --network NAME | --root DIR]

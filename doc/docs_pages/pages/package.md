@@ -103,13 +103,14 @@ A PHP site says how long a page is good and where its PHP runs:
 ## Reference
 
 ```text
-azproxy package FOLDER FILE.sdt [--version N] [--allow PATH] [--valid-days N] [--php-runtime DIR]
+azproxy package FOLDER FILE.sdt [--version N] [--allow PATH] [--allow-found] [--valid-days N] [--php-runtime DIR]
     [--secret-ok PLACE] [--public-code CODE] [--limit NAME=VALUE]
 azproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]
 ```
 
 - `--version N`: the number of this build. It has to be above every build of the site.
 - `--allow PATH`: a path that looks like a secret and goes into the page on purpose. Can be given more than once.
+- `--allow-found`: you have looked at the files that were listed as secrets, and they belong to the site. Each is written into `package.allow` of `azproxy.json`. A `.env`, an `id_*` and `.git/` still need `--allow`.
 - `--valid-days N`: the file names an end N days from now, from 1 to 366.
 - `--public-code CODE`, `--secret-ok PLACE`, `--php-runtime DIR`: for [PHP in the browser](#php-in-the-browser).
 - `--limit NAME=VALUE`: change a cap for this run. `azproxy help limits` lists them.

@@ -22,19 +22,6 @@ fn the_tree_answers_for_files_folders_indexes_and_php_files() {
 }
 
 #[test]
-fn a_private_key_block_is_found_in_every_form_and_a_certificate_is_not() {
-    for head in ["-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----"] {
-        let text = format!("# note\n{head}\nMIIE\n");
-        assert_eq!(private_key_at(text.as_bytes()), Some(7), "{head}");
-        assert_eq!(line_of(text.as_bytes(), 7), 2);
-    }
-    assert_eq!(private_key_at(b"-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"), None);
-    assert_eq!(private_key_at(b"-----BEGIN PUBLIC KEY-----\nabc"), None);
-    assert_eq!(private_key_at(b"plain text"), None);
-    assert_eq!(private_key_at(b"-----BEGIN "), None);
-}
-
-#[test]
 fn wp_config_keys_that_hold_a_written_text_are_found_with_their_line() {
     let literal = b"<?php\ndefine( 'DB_NAME', 'wordpress' );\ndefine( 'DB_PASSWORD', 'hunter2' );\n";
     assert_eq!(wp_literal(literal), Some(("DB_PASSWORD", 3)));

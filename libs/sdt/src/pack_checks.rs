@@ -12,7 +12,7 @@ use crate::{
     error::{Result, SdtError},
     hashed::is_hashed,
     pack_walk::{is_allowed, Walked},
-    path::content_type,
+    path::{content_type, secret_name},
     pattern::Pattern,
     sitemeta::{Kind, SiteMeta, Source},
     sitemeta_run::{MountSource, Program},
@@ -287,18 +287,13 @@ fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
     Ok(())
 }
 
+static WP_VERSION: &str = "/wp-includes/version.php";
+
 /// The checks that go with the apps the templates make: WordPress (a `wp-config.php`) and Laravel (an `artisan`).
 fn check_apps(ctx: &Ctx<'_>) -> Result<()> {
     let tree = ctx.tree;
-    if tree.has_file("/wp-config.php") {
-        for (path, how) in [
-            ("/wp-includes/version.php", "unpack the WordPress release into the folder (the Next lines of azproxy template init wordpress give the download and its checksum)"),
-            ("/wp-content/db.php", "install the SQLite Database Integration plugin and copy its db.copy to wp-content/db.php (see the Next lines of azproxy template init wordpress)"),
-        ] {
-            if !tree.has_file(path) {
-                return Err(refuse("sdt-pack-file", format!("{} is not in the folder, and {} is: {how}", ctx.shown(path), ctx.shown("/wp-config.php"))));
-            }
-        }
+    if tree.has_file("/wp-config.php") && !tree.has_file(WP_VERSION) {
+        return Err(refuse("sdt-pack-file", format!("{} is not in the folder, and {} is: unpack the WordPress release into the folder (the Next lines of azproxy template init wordpress give the download and its checksum)", ctx.shown(WP_VERSION), ctx.shown("/wp-config.php"))));
     }
     if tree.has_file("/artisan") && !tree.has_file("/vendor/autoload.php") {
         let place = if ctx.root == "." { "the folder".to_string() } else { ctx.root.to_string() };
@@ -403,6 +398,68 @@ fn seconds_text(seconds: u64) -> String {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub warnings: Vec<String>,
+    /// The files that look like secrets and that the owner did not name.
+    pub suspects: Vec<Suspect>,
+}
+
+/// A file that looks like a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suspect {
+    /// The path of the site, starting with `/`.
+    pub path: String,
+    pub shown: String,
+    /// The rule that its name matches, or the line on which a private key begins.
+    pub why: Why,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    Name(&'static str),
+    Key(u32),
+}
+
+impl Suspect {
+    /// Whether it is a file that no library brings (`.env`, `id_rsa`, `.git/`): one word for all does not let it in.
+    #[must_use]
+    pub fn is_own(&self) -> bool {
+        matches!(self.why, Why::Name(pattern) if pattern != "*.pem")
+    }
+
+    /// The file with the reason, for a list.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self.why {
+            Why::Name(pattern) => format!("{} (it matches {pattern})", self.shown),
+            Why::Key(line) => format!("{} (a private key on line {line})", self.shown),
+        }
+    }
+}
+
+/// The most files that a refusal lists: as many as package.allow takes, so --allow-found writes none that was not named.
+const SUSPECTS_LISTED: usize = 256;
+
+/// Refuses a site with files that look like secrets: all of them at once, with the ways out.
+///
+/// # Errors
+///
+/// `sdt-secret-name` when a name says so, `sdt-pack-secret-content` when all of them hold a private key.
+pub fn refuse_suspects(suspects: &[Suspect]) -> Result<()> {
+    let Some(first) = suspects.first() else { return Ok(()) };
+    let has_name = suspects.iter().any(|one| matches!(one.why, Why::Name(_)));
+    let detail = if suspects.len() == 1 {
+        let (shown, path) = (&first.shown, &first.path);
+        match first.why {
+            Why::Name(pattern) => format!("{shown} looks like a secret (it matches {pattern}): leave it out with [package] exclude = [\"{path}\"], or put it in on purpose with allow = [\"{path}\"] in [package] (or --allow {path})"),
+            Why::Key(line) => format!("{shown} line {line}: holds a private key; keep the key outside the folder, leave the file out with [package] exclude, or put it in on purpose with allow = [\"{path}\"] in [package]"),
+        }
+    } else {
+        let listed: Vec<String> = suspects.iter().take(SUSPECTS_LISTED).map(Suspect::text).collect();
+        let more = if suspects.len() > SUSPECTS_LISTED { format!(" and {} more", suspects.len() - SUSPECTS_LISTED) } else { String::new() };
+        let own: Vec<&str> = suspects.iter().filter(|one| one.is_own()).map(|one| one.shown.as_str()).take(SUSPECTS_LISTED).collect();
+        let but = if own.is_empty() { String::new() } else { format!(", but for {}: each of these needs --allow PATH", own.join(", ")) };
+        format!("{} files look like secrets: {}{more}. Leave them out with [package] exclude, or look at them and put them in on purpose with --allow-found, which writes them into [package] allow{but}", suspects.len(), listed.join(", "))
+    };
+    Err(SdtError { kind: if has_name { crate::error::Kind::SecretName } else { crate::error::Kind::Input }, code: if has_name { "sdt-secret-name" } else { "sdt-pack-secret-content" }, rule: 0, detail })
 }
 
 const WP_SECRET_KEYS: [&str; 9] = ["DB_PASSWORD", "AUTH_KEY", "SECURE_AUTH_KEY", "LOGGED_IN_KEY", "NONCE_KEY", "AUTH_SALT", "SECURE_AUTH_SALT", "LOGGED_IN_SALT", "NONCE_SALT"];
@@ -418,17 +475,17 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     hay[from..].windows(needle.len()).position(|window| window == needle).map(|at| at + from)
 }
 
-/// The position of a private key block (`-----BEGIN ... PRIVATE KEY-----`).
-fn private_key_at(bytes: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = find(bytes, b"-----BEGIN ", from) {
-        let end = (at + 64).min(bytes.len());
-        if find(&bytes[at..end], b"PRIVATE KEY-----", 0).is_some() {
-            return Some(at);
-        }
-        from = at + 11;
-    }
-    None
+/// The line on which a private key begins. The marker of one in a comment or in the code of a library is no key.
+fn private_key_line(bytes: &[u8]) -> Option<u32> {
+    find(bytes, b"PRIVATE KEY", 0)?;
+    let found = azlin_keyfind::scan(bytes, &azlin_keyfind::Limits { max_hits: 1_024, ..azlin_keyfind::Limits::default() });
+    // With more markers than that nobody looked at the rest.
+    found.hits.iter().find(|hit| hit.has_body).or(found.hits.last().filter(|_| found.truncated)).map(|hit| hit.line)
+}
+
+/// Whether a `.pem` holds certificates or public keys and nothing that is private.
+fn is_public_pem(bytes: &[u8]) -> bool {
+    find(bytes, b"PRIVATE", 0).is_none() && [&b"-----BEGIN CERTIFICATE-----"[..], b"-----BEGIN PUBLIC KEY-----"].iter().any(|marker| find(bytes, marker, 0).is_some())
 }
 
 /// The name of a key that `wp-config.php` sets to a text written in the file, and the line.
@@ -537,7 +594,7 @@ fn html_links(bytes: &[u8], page_dir: &str) -> Vec<(usize, String)> {
 ///
 /// # Errors
 ///
-/// `sdt-pack-secret-content` for a private key block, and for a key of `wp-config.php` that holds a text written in the file;
+/// `sdt-pack-secret-content` for a key of `wp-config.php` that holds a text written in the file;
 /// `sdt-pack-file` for a file of `bootstrap/cache` that holds the path of this computer; `sdt-input-changed` and `sdt-io` for a file that
 /// cannot be read as the walk saw it.
 pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
@@ -550,7 +607,12 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
     for file in ctx.files {
         let allowed = is_allowed(&file.path, ctx.allow);
         let shown = ctx.shown(&file.path);
+        let named = secret_name(&file.path).filter(|_| !allowed);
+        let mut suspect = |why| scan.suspects.push(Suspect { path: file.path.clone(), shown: shown.clone(), why });
         if file.len > SCAN_BYTES {
+            if let Some(pattern) = named {
+                suspect(Why::Name(pattern));
+            }
             if wasix {
                 let head = read_plain_prefix(&file.disk, Some(file.len), 4096)?;
                 if let Some(what) = native_program(&head) {
@@ -563,13 +625,16 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
             continue;
         }
         let bytes = read_plain_file(&file.disk, Some(file.len), SCAN_BYTES)?;
-        if !allowed {
-            if let Some(at) = private_key_at(&bytes) {
-                return Err(refuse(
-                    "sdt-pack-secret-content",
-                    format!("{shown} line {}: holds a private key; keep the key outside the folder, leave the file out with [package] exclude, or put it in on purpose with allow = [\"{}\"] in [package]", line_of(&bytes, at), file.path),
-                ));
+        match named {
+            // The list of authorities that a library brings.
+            Some("*.pem") if is_public_pem(&bytes) => {}
+            Some(pattern) => suspect(Why::Name(pattern)),
+            None if !allowed => {
+                if let Some(line) = private_key_line(&bytes) {
+                    suspect(Why::Key(line));
+                }
             }
+            None => {}
         }
         if file.path.rsplit('/').next() == Some("wp-config.php") && !allowed {
             if let Some((name, line)) = wp_literal(&bytes) {
@@ -601,6 +666,9 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
         }
     }
     scan.warnings.append(&mut links);
+    if wasix && ctx.tree.has_file("/wp-config.php") && !ctx.tree.has_file("/wp-content/db.php") {
+        scan.warnings.push("this WordPress needs a MySQL or MariaDB database: azproxy relay bind --site HOST, or \"Bind site\" in AzWorkspace. Only with the plugin SQLite Database Integration it lives on a database in a file".to_string());
+    }
     if more_links > 0 {
         scan.warnings.push(format!("{more_links} more links of HTML files point to files that are not in the folder"));
     }
