@@ -28,8 +28,8 @@ use azworkspace_core::{
     accounts_here::{AccountsHere, Known},
     checks::Level,
     limits::Limits,
-    runner_publish::keys_of_text,
     secret_stores::Zeroizing,
+    signed_doc::keys_of_text,
     stalwart_plan::Secret,
     words::Words,
 };
