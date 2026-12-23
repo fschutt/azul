@@ -1,6 +1,7 @@
 //! together-sim: people who write in one document at once, one process each, over real connections. Not shipped.
 //!
 //!     together-sim drive --dir D                  the drive of the test; its place is in D/place
+//!     together-sim post --do get|put|who --place P --key K --file F --dir D
 //!     together-sim person --as manager|member|link|host|invited --name N --index I --of N --dir D ...
 //!     together-sim rogue --rogue reader|noise|hostile ...
 //!
@@ -23,8 +24,9 @@ fn main() {
         "drive" => {
             let dir = std::path::PathBuf::from(person::get(&args, "dir"));
             std::fs::create_dir_all(dir.join("folder")).expect("a folder");
-            drive::serve(dir.join("folder"), person::endpoint_key(&dir), &dir.join("place"));
+            drive::serve(dir.join("folder"), person::endpoint_key(&dir), &dir.join("place"), args.get("allow").cloned(), args.get("relay").map(String::as_str));
         }
+        "post" => std::process::exit(drive::post(&args)),
         "person" => person::run(&args),
         "rogue" => rogue::run(&args),
         _ => {

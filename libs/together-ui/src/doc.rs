@@ -92,7 +92,7 @@ pub struct LiveDoc {
     links: Vec<(Right, String)>,
     /// What the window's own copy of the editor holds: the document before others changed it, until the window is
     /// built again. A letter typed in that moment comes with that copy.
-    behind: RefCell<Option<RichTextDoc>>,
+    pub(crate) behind: RefCell<Option<RichTextDoc>>,
     /// A link that is being made, and those that are made on the thread of the folder.
     wanted: Option<Right>,
     made: (Sender<(Right, String)>, Receiver<(Right, String)>),

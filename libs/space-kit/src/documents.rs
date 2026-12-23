@@ -518,7 +518,9 @@ impl Document {
         if *doc.people.account.as_bytes() != ticket.account {
             return Err(corrupt("a link", "the place it leads to holds another account"));
         }
-        doc.refresh()?;
+        // (The two lists were read just now.)
+        doc.read_keys()?;
+        doc.refreshed = Some(Instant::now());
         Ok(doc)
     }
 

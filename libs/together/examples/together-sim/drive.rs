@@ -79,17 +79,52 @@ fn answer(drive: &ServiceFolder, question: &[u8]) -> Result<Vec<u8>, DriveError>
     }
 }
 
-/// Serves `folder` until the program is ended.
-pub fn serve(folder: PathBuf, key: [u8; 32], tell: &std::path::Path) {
+/// The two hosts of a run hand things to each other over a drive of their own: `post get KEY FILE`, `post put KEY FILE`.
+/// It ends with 1 when the thing is not there, and with 3 when nobody answers.
+pub fn post(args: &crate::person::Args) -> i32 {
+    let get = |name| crate::person::get(args, name);
     let rt = net::runtime();
-    let (endpoint, place) = net::bind(&rt, key, ALPN, true);
+    let dir = PathBuf::from(get("dir"));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let (endpoint, me) = net::bind(&rt, crate::person::endpoint_key(&dir), ALPN, false);
+    if get("do") == "who" {
+        println!("{}", me.node);
+        return 0;
+    }
+    let place = azul_room_core::find::Place::read(get("place").trim()).expect("a place");
+    let addr = net::address(&place).expect("an address");
+    let drive = FarDrive { rt, endpoint, addr, conn: std::sync::Mutex::new(None), off: Arc::default() };
+    let done = match get("do") {
+        "get" => drive.get(get("key")).map(|bytes| std::fs::write(get("file"), bytes).expect("written")),
+        _ => drive.put(get("key"), &std::fs::read(get("file")).expect("a file")),
+    };
+    match done {
+        Ok(()) => 0,
+        Err(DriveError::NotFound { .. }) => 1,
+        Err(e) => {
+            eprintln!("{e}");
+            3
+        }
+    }
+}
+
+/// Serves `folder` until the program is ended. `allow`: the only endpoint that is answered; `relay`: the only relay.
+pub fn serve(folder: PathBuf, key: [u8; 32], tell: &std::path::Path, allow: Option<String>, relay: Option<&str>) {
+    let rt = net::runtime();
+    let mode = relay.map_or(iroh::RelayMode::Default, |url| iroh::RelayMode::custom([url.parse().expect("a relay")]));
+    let (endpoint, place) = net::bind_at(&rt, key, ALPN, true, mode);
     std::fs::write(tell, place.word()).expect("the place is written");
     let drive = Arc::new(ServiceFolder::new(folder));
     rt.block_on(async move {
         while let Some(incoming) = endpoint.accept().await {
             let drive = Arc::clone(&drive);
+            let allow = allow.clone();
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
+                if allow.is_some_and(|only| only != conn.remote_id().to_string()) {
+                    conn.close(1u32.into(), b"no");
+                    return;
+                }
                 while let Ok((mut send, mut recv)) = conn.accept_bi().await {
                     let drive = Arc::clone(&drive);
                     tokio::spawn(async move {

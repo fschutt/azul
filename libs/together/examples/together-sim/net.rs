@@ -79,10 +79,15 @@ pub fn place(endpoint: &Endpoint) -> Place {
 
 /// An endpoint with a kept key, reachable through the public relays; `waits` until it is.
 pub fn bind(rt: &Runtime, key: [u8; 32], alpn: &[u8], waits: bool) -> (Endpoint, Place) {
+    bind_at(rt, key, alpn, waits, RelayMode::Default)
+}
+
+/// The same at one relay: a place that was written down once stays right.
+pub fn bind_at(rt: &Runtime, key: [u8; 32], alpn: &[u8], waits: bool, relay: RelayMode) -> (Endpoint, Place) {
     rt.block_on(async {
         let endpoint = Endpoint::builder(presets::Minimal)
             .alpns(vec![alpn.to_vec()])
-            .relay_mode(RelayMode::Default)
+            .relay_mode(relay)
             .ca_tls_config(iroh::tls::CaTlsConfig::embedded())
             .secret_key(SecretKey::from_bytes(&key))
             .bind()
