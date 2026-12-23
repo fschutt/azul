@@ -120,9 +120,14 @@ extern "C" fn on_word_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-/// `doc` read-only, with `title` over it (a version in the history, the PDF
-/// export), in the theme's hand (`look::paper_font`: flora's Garamond, flat's
-/// sans).
+/// Whether `title` stands over the text of `doc`: not when it is the first line of the text already (`markdown::derived_title`).
+fn title_stands_over(doc: &RichTextDoc, title: &str) -> bool {
+    crate::markdown::derived_title(doc) != title
+}
+
+/// `doc` read-only (a version in the history, the PDF export), in the theme's
+/// hand (`look::paper_font`: flora's Garamond, flat's sans); `title` over it
+/// when the text does not begin with it.
 #[must_use]
 pub fn print_dom(s: &AppState, note: &Note, doc: &RichTextDoc, title: &str, font_px: f32, flora: bool) -> Dom {
     let mut view = state_for(doc);
@@ -131,16 +136,17 @@ pub fn print_dom(s: &AppState, note: &Note, doc: &RichTextDoc, title: &str, font
         .with_read_only(true)
         .with_accessibility_name(title)
         .with_font_size(font_px);
-    Dom::create_div()
-        .with_css(format!(
-            "display: block; font-size: {font_px}px; font-family: {};",
-            crate::look::paper_font(flora)
-        ))
-        .with_child(
+    let mut page = Dom::create_div().with_css(format!(
+        "display: block; font-size: {font_px}px; font-family: {};",
+        crate::look::paper_font(flora)
+    ));
+    if title_stands_over(doc, title) {
+        page.add_child(
             Dom::create_h1_with_text(title)
                 .with_css(format!("margin: 0px; margin-bottom: 14px; font-size: {}px;", (font_px * 2.0).round())),
-        )
-        .with_child(with_images(editor, s, note, doc).content_dom())
+        );
+    }
+    page.with_child(with_images(editor, s, note, doc).content_dom())
 }
 
 /// `on_change`: the editor's new state is kept; its document is the open
