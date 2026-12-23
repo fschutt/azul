@@ -119,6 +119,19 @@ fn a_kmz_is_the_kml_in_its_zip() {
     assert!(kml::parse_kmz(b"not a zip", "x").is_err());
 }
 
+/// A KMZ of a few kilobytes that unpacks to gigabytes is refused at the limit, not after them.
+#[test]
+fn the_kml_of_a_kmz_has_a_limit() {
+    use std::io::Read;
+
+    let mut endless = std::io::repeat(b'x').take(1 << 40);
+    assert!(kml::read_text(&mut endless, 1000).is_err());
+    assert_eq!(endless.limit(), (1 << 40) - 1001, "one byte over the limit is read, and no more");
+    assert_eq!(kml::read_text(&b"<kml/>"[..], 6).as_deref(), Ok("<kml/>"));
+    assert!(kml::read_text(&b"<kml/>"[..], 5).is_err());
+    assert!(kml::read_text(&b"\xff\xfe"[..], 5).is_err(), "no text");
+}
+
 #[test]
 fn a_csv_with_coordinate_columns_is_a_list() {
     let text = "Name,Latitude,Longitude,Description\nBerlin Hbf,52.5250,13.3691,station\n\"Leipzig, Hbf\",51.3455,12.3821,\nbroken,abc,12\n";

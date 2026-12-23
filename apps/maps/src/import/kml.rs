@@ -10,6 +10,10 @@ use roxmltree::{Document, Node};
 use super::{gpx::child_text, Imported};
 use crate::saved::{slug, ListKind, PlaceList, SavedPlace, SavedRoute};
 
+/// The most bytes the KML of a KMZ unpacks to: 64 MiB, some hundred thousand places. The file is somebody
+/// else's, and one of a few kilobytes unpacks to gigabytes when it was made for that.
+const MAX_KML_BYTES: u64 = 64 << 20;
+
 /// KML's coordinates (`lon,lat[,alt]` tuples split by white space) as `(lat, lon)`.
 fn coordinates(text: &str) -> Vec<(f64, f64)> {
     text.split_whitespace()
@@ -103,7 +107,7 @@ pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
 ///
 /// # Errors
 ///
-/// The file is no zip, or has no KML in it.
+/// The file is no zip, has no KML in it, or one that is too large ([`MAX_KML_BYTES`]).
 pub fn parse_kmz(bytes: &[u8], name: &str) -> Result<Imported, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a KMZ: {e}"))?;
     // zip 9 reads a name as a Result (a name that is no UTF-8 and has no usable fallback is an error): such an entry is skipped.
@@ -114,11 +118,17 @@ pub fn parse_kmz(bytes: &[u8], name: &str) -> Result<Imported, String> {
         .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().ends_with(".kml")))
         .ok_or_else(|| "the KMZ has no KML in it".to_string())?
         .clone();
-    let mut text = String::new();
-    archive
-        .by_name(&kml)
-        .map_err(|e| format!("{kml}: {e}"))?
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{kml}: {e}"))?;
-    parse_kml(&text, name)
+    let entry = archive.by_name(&kml).map_err(|e| format!("{kml}: {e}"))?;
+    parse_kml(&read_text(entry, MAX_KML_BYTES).map_err(|e| format!("{kml}: {e}"))?, name)
+}
+
+/// The text of `entry`, refused when it is longer than `most` bytes. They are counted as they come:
+/// the size an archive states is its own word.
+pub(super) fn read_text(entry: impl Read, most: u64) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let read = entry.take(most + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if read as u64 > most {
+        return Err(format!("it is larger than {} MB", most >> 20));
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
 }

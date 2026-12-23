@@ -231,6 +231,12 @@ struct FluentLocaleBundle {
 /// The largest integer below which every integer is exact in an `f64`: 2^53.
 const F64_EXACT_INTEGER_LIMIT: u64 = 1 << 53;
 
+/// The most bytes one file of a pack of translations unpacks to: 4 MiB. What is read stays in memory,
+/// as text and parsed, and a pack may come from a stranger.
+const MAX_TRANSLATION_BYTES: u64 = 4 << 20;
+/// The most bytes all files of a pack of translations unpack to: 32 MiB.
+const MAX_TRANSLATIONS_BYTES: u64 = 32 << 20;
+
 /// The Fluent value of an integer argument.
 ///
 /// Up to 2^53 the integer is a Fluent number. It prints its own digits and it takes part in plural
@@ -759,7 +765,10 @@ impl FluentLocalizerHandle {
         locale_override: Option<&str>,
     ) -> FluentZipLoadResult {
         // Nothing is written: a path only names the locale, wherever it leads.
-        let config = ZipReadConfig::default().with_allow_path_traversal(true);
+        let config = ZipReadConfig::default()
+            .with_allow_path_traversal(true)
+            .with_max_file_size(MAX_TRANSLATION_BYTES)
+            .with_max_total_size(MAX_TRANSLATIONS_BYTES);
         let mut archive = match ZipReader::open(std::io::Cursor::new(data), &config) {
             Ok(a) => a,
             Err(e) => {
@@ -2847,6 +2856,37 @@ mod autotest_generated {
 
         // has_message is a pure lookup and must never create a bundle
         assert_eq!(h.get_loaded_locales().len(), 1);
+    }
+
+    /// A file of a pack that is far larger than a translation is not taken in, and the others are.
+    #[test]
+    fn a_huge_file_in_a_pack_of_translations_is_left_out() {
+        let comment = |bytes: u64| format!("# {}", "x".repeat(usize::try_from(bytes).unwrap() - 2));
+        let pack = |files: Vec<(&str, String)>| {
+            create_fluent_zip_from_strings(files.into_iter().map(|(path, text)| (path.to_string(), text)).collect())
+                .expect("a pack")
+        };
+
+        let zip = pack(vec![
+            ("de-DE.fluent", comment(MAX_TRANSLATION_BYTES + 1)),
+            ("en-US.fluent", "k = v\n".to_string()),
+        ]);
+        let h = FluentLocalizerHandle::create("en-US", &[]);
+        let r = h.load_from_zip(&zip);
+        assert_eq!((r.files_loaded, r.files_failed), (1, 1), "{:?}", r.errors);
+        assert!(h.has_message("en-US", "k"));
+        assert_eq!(h.get_loaded_locales().len(), 1);
+
+        // Nine files that are each small enough come to the limit of all.
+        let names: Vec<String> = (0..9).map(|i| format!("en-US/{i}.fluent")).collect();
+        let files = names.iter().enumerate().map(|(i, name)| {
+            let key = format!("k{i} = v\n");
+            (name.as_str(), key.clone() + &comment(MAX_TRANSLATION_BYTES - key.len() as u64))
+        });
+        let h = FluentLocalizerHandle::create("en-US", &[]);
+        let r = h.load_from_zip(&pack(files.collect()));
+        assert_eq!((r.files_loaded, r.files_failed), (8, 1), "{:?}", r.errors);
+        assert!(h.has_message("en-US", "k7") && !h.has_message("en-US", "k8"));
     }
 
     #[test]
