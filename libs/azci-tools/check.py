@@ -418,13 +418,14 @@ for t in tools["tools"]:
             fail(f"tools.json {t['name']}: the patch {p.get('file')} needs upstream (a URL or null) and why: upload.py refuses the row without them")
 
 # The base packages that tool_use.rs pins (BASE) must be real: a digest that is sha384 and not
-# all zeros, and an engine target that matches the store engine of these patches (a stale -eNN or a
-# placeholder digest would stop every job, or let one run from an unpinned registry build).
+# all zeros, and the engine target that the row of the package gives it (a stale -eNN or a placeholder
+# digest would stop every job, or let one run from an unpinned registry build). -eNN is the engine the
+# package was proven with and the oldest that runs it: a newer engine asks for no new package.
 base_rs = (here / ".." / "azci" / "src" / "tool_use.rs").resolve()
 if base_rs.exists():
     text = base_rs.read_text()
     block = re.search(r"pub static BASE:.*?\n\];", text, re.S)
-    engine_target = f"wasm32-wasix-e{len(wasmer['patches'])}"
+    rows = {t["name"]: t for t in tools["tools"]}
     if not block:
         fail("tool_use.rs: the BASE array was not found to check its pins")
     else:
@@ -434,9 +435,14 @@ if base_rs.exists():
         for tool, target, hexd in entries:
             if len(hexd) != 96 or set(hexd) <= {"0"}:
                 fail(f"tool_use.rs BASE {tool}: digest is not a real sha384 (96 hex, not all zeros) — build the base row and set it")
-            if target != engine_target and target != "wasm32-wasix":
-                fail(f"tool_use.rs BASE {tool}: target {target} is neither the registry wasm32-wasix nor the engine's {engine_target}")
-        print(f"tool_use.rs BASE: 4 packages, digests real, engine target {engine_target}")
+            if tool not in rows:
+                fail(f"tool_use.rs BASE {tool}: tools.json has no such row")
+                continue
+            needs = rows[tool].get("needs_engine")
+            wanted = f"wasm32-wasix-e{needs.rsplit('-p', 1)[1]}" if needs else "wasm32-wasix"
+            if target != wanted:
+                fail(f"tool_use.rs BASE {tool}: target {target}, but its row in tools.json says {wanted}")
+        print("tool_use.rs BASE: 4 packages, digests real, engine targets as in tools.json")
 
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)
