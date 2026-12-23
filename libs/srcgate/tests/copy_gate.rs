@@ -77,14 +77,13 @@ static KNOWN: &[Known] = &[
     known("apps/term", 2, 0),
     known("apps/videocut", 4, 0),
     known("apps/widgets", 1, 4),
-    known("apps/workspace", 71, 18),
+    known("apps/workspace", 70, 18),
     known("apps/writer", 3, 0),
     known("libs/appkit", 11, 0),
     known("libs/dav-ui", 0, 0),
     known("libs/forge-ui", 36, 0),
     known("libs/importer", 0, 0),
     known("libs/room-core", 0, 0),
-    known("libs/together-ui", 0, 0),
 ];
 
 /// One finding in the tree.

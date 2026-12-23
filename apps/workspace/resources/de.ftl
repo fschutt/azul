@@ -214,7 +214,7 @@ azworkspace-storage-drive-invalid = Eine Team-Laufwerk-ID hat Buchstaben, Ziffer
 
 ## Probleme des Verwaltungskerns (libs/workspace-core): Namen nachschlagen
 azworkspace-dns-name-invalid = "{ $name }" ist kein gültiger Name. Ein Name hat Buchstaben, Ziffern und Bindestriche, in Teilen mit Punkten dazwischen.
-azworkspace-dns-asked = Gefragte öffentliche DNS-Server: { $servers }
+azworkspace-dns-asked = Geprüft über öffentliche DNS-Server: { $servers }
 azworkspace-dns-unreachable = Keine Antwort vom Nameserver { $server }.
 azworkspace-dns-server-error = Der Nameserver antwortete mit dem Fehlercode { $code }.
 azworkspace-dns-truncated = Die Antwort für { $name } war zu groß zum Lesen.
@@ -558,16 +558,16 @@ azworkspace-ago-hours = { $count ->
 }
 
 ## The status line and the Overview
-azworkspace-status-label = Zum Ansehen
+azworkspace-status-label = Hinweise
 azworkspace-status-fine = Alles in Ordnung
 azworkspace-status-look = { $count ->
-    [one] Eine Sache braucht einen Blick
-   *[other] { $count } Sachen brauchen einen Blick
+    [one] 1 Hinweis
+   *[other] { $count } Hinweise
 }
 azworkspace-overview-fine = Alles in Ordnung
 azworkspace-overview-look = { $count ->
-    [one] Eine Sache braucht einen Blick.
-   *[other] { $count } Sachen brauchen einen Blick.
+    [one] 1 Hinweis
+   *[other] { $count } Hinweise
 }
 azworkspace-overview-checked = Server geprüft
 azworkspace-overview-not-checked = Noch nicht geprüft. Auf „Jetzt prüfen“ klicken, um die Einrichtung anzusehen.
@@ -651,7 +651,7 @@ azworkspace-connect-browser = Im Browser öffnen
 azworkspace-checklist-title = DNS-Einträge beim Anbieter hinzufügen
 azworkspace-col-name = Name
 azworkspace-col-type = Art
-azworkspace-col-should = Soll sein
+azworkspace-col-should = Wert
 azworkspace-col-state = Zustand
 azworkspace-row-ok = Gefunden
 azworkspace-row-waiting = Wartet
@@ -1557,8 +1557,8 @@ azworkspace-reg-no-contact = Das Cloudflare-Konto hat keinen Kontakt für den In
 azworkspace-reg-no-funds = Das Cloudflare-Konto kann das nicht bezahlen. Kein Kauf durchgeführt.
 azworkspace-reg-no-payment = Ihr Cloudflare-Konto hat keine Zahlungsart. Tragen Sie bei Cloudflare eine ein. Es wurde nichts gekauft.
 azworkspace-reg-no-price = Cloudflare hat keinen Preis für { $name } genannt. Kein Kauf durchgeführt.
-azworkspace-reg-over-cap = { $price } { $currency } sind mehr als die Grenze von { $cap } { $currency } für einen Namen. Kein Kauf durchgeführt. Die Grenze lässt sich unter Domains in der Karte Ausgabengrenzen erhöhen.
-azworkspace-reg-over-day = Nach den { $spent } { $currency } des letzten Tages sind { $price } { $currency } mehr als die Grenze von { $cap } { $currency } für einen Tag. Kein Kauf durchgeführt.
+azworkspace-reg-over-cap = { $price } { $currency } sind mehr als die Grenze von { $cap } { $currency } pro Domain. Kein Kauf durchgeführt. Die Grenze lässt sich unter Domains in der Karte Ausgabengrenzen erhöhen.
+azworkspace-reg-over-day = Nach den { $spent } { $currency } des letzten Tages sind { $price } { $currency } mehr als die Grenze von { $cap } { $currency } pro Tag. Kein Kauf durchgeführt.
 azworkspace-reg-pending = Ein Kauf von { $name } ist noch offen. Zuerst im Cloudflare-Konto nachsehen.
 azworkspace-reg-poll-timeout = Cloudflare arbeitet noch an { $name }. Azlin sieht wieder nach, beim Öffnen.
 azworkspace-reg-premium-off = { $name } ist ein Premium-Name. Azlin verkauft solche Namen nicht. Die Seite von Cloudflare öffnen.
@@ -1880,7 +1880,7 @@ azworkspace-runners-agent-name-empty = Dem Agenten einen Namen geben.
 azworkspace-runners-agent-exists = Ein Agent namens { $name } steht schon in der Liste.
 azworkspace-runners-limit-agents = Höchstens { $max } Agenten erlaubt.
 azworkspace-runners-unknown-agent = Dieser Agent steht nicht in der Liste.
-azworkspace-runners-agent-unconfirmed = Den Agenten zuerst bestätigen. Er darf erst Läufe an einen Runner senden, wenn ein Admin ihn geprüft hat.
+azworkspace-runners-agent-unconfirmed = Den Agenten zuerst bestätigen. Er darf erst Jobs an einen Runner senden, wenn ein Admin ihn geprüft hat.
 azworkspace-runners-compute-confirm = Zuerst bestätigen, dass klar ist, was das bewirkt.
 azworkspace-runners-compute-check-failed = Die letzte Prüfung dieses Runners hat ein Problem gefunden. Zuerst beheben, dann einschalten.
 azworkspace-runners-heal = { $count ->
@@ -1902,14 +1902,14 @@ azworkspace-runners-job-no-build = Dieser Runner darf nicht bauen.
 azworkspace-runners-job-no-test = Dieser Runner darf keine Tests ausführen.
 azworkspace-runners-job-compute-off = Dieser Runner nimmt nicht am vertraulichen Rechnen teil.
 azworkspace-runners-job-compute-secret = Ein Auftrag für vertrauliches Rechnen darf keine Geheimnisse anfordern.
-azworkspace-runners-job-offload = Dieser Runner übernimmt keine ausgelagerten Team-Läufe.
-azworkspace-runners-job-agent = Der Agent { $name } darf keine Läufe an diesen Runner senden.
+azworkspace-runners-job-offload = Dieser Runner übernimmt keine Jobs von Rechnern des Teams.
+azworkspace-runners-job-agent = Der Agent { $name } darf keine Jobs an diesen Runner senden.
 azworkspace-runners-job-secret = Dieser Runner darf das Geheimnis { $name } nicht sehen.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runner
 azworkspace-view-runners = Runner
-azworkspace-view-runs = Läufe
+azworkspace-view-runs = CI-Jobs
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
 azworkspace-view-compute = Rechnen
@@ -1931,10 +1931,10 @@ azworkspace-runners-count-agents = { $count ->
 azworkspace-runners-none-open = Kein Runner ist geöffnet.
 azworkspace-runners-sheet-runner = Runner
 azworkspace-runners-detail-may = Berechtigungen
-azworkspace-runners-offload = Schwere Läufe von Rechnern des Teams übernehmen
+azworkspace-runners-offload = Schwere Jobs von Rechnern des Teams übernehmen
 azworkspace-runners-secrets-title = Geheimnisse
 azworkspace-runners-secrets-none = Noch keine Geheimnisse
-azworkspace-runners-agents-title = Agenten, die Läufe senden dürfen
+azworkspace-runners-agents-title = Agenten, die Jobs senden dürfen
 azworkspace-runners-agents-none = Noch keine Agenten
 azworkspace-runners-agent-waiting = Noch nicht bestätigt
 azworkspace-runners-compute-line-off = Vertrauliches Rechnen ist für diesen Runner aus.
@@ -1961,8 +1961,8 @@ azworkspace-agents-add = Agenten hinzufügen
 azworkspace-agents-empty = Noch keine Agenten
 azworkspace-agents-confirmed = Bestätigt
 azworkspace-agents-waiting = Wartet auf Bestätigung
-azworkspace-agents-sends-to = Sendet Läufe an: { $runners }
-azworkspace-agents-sends-to-none = Sendet Läufe an keinen Runner.
+azworkspace-agents-sends-to = Sendet Jobs an: { $runners }
+azworkspace-agents-sends-to-none = Sendet Jobs an keinen Runner.
 azworkspace-agents-confirm = Bestätigen
 azworkspace-agents-remove = Entfernen
 azworkspace-agents-sheet-new = Neuer Agent
@@ -2868,7 +2868,7 @@ azworkspace-relay-apply-failed = Der Server hat die Relay-Einstellung nicht ange
 azworkspace-port25-use-relay = Stattdessen Relay nutzen
 
 # Mail: der Tab Ruf
-azworkspace-view-reputation = Ruf
+azworkspace-view-reputation = Zustellbarkeit
 azworkspace-busy-reputation = Ruf wird geprüft
 azworkspace-rep-title = Ruf von { $domain }
 azworkspace-rep-not-looked = Noch nicht geprüft
@@ -3212,10 +3212,10 @@ azworkspace-buy-key-kept = Schlüssel für { $seller } gespeichert.
 azworkspace-buy-check = Preis prüfen
 azworkspace-buy-key-forget = Schlüssel vergessen
 azworkspace-buy-dns-only = Mit dem Schlüssel für { $seller } lassen sich nur DNS-Einträge ändern, keine Domains registrieren. Erstellen Sie einen Schlüssel, der Domains registrieren darf.
-azworkspace-buy-key-help-cloudflare = Im Cloudflare-Konto einen Schlüssel erstellen, der Domains registrieren darf. Das Zahlungsmittel bei Cloudflare bezahlt den Namen.
+azworkspace-buy-key-help-cloudflare = Im Cloudflare-Konto ein API-Token erstellen, das Domains registrieren darf. Das Zahlungsmittel bei Cloudflare bezahlt die Domain.
 azworkspace-buy-key-help-epik = Den API-Schlüssel des Epik-Kontos einfügen. Epik nimmt den Preis vom Guthaben dieses Kontos.
-azworkspace-buy-key-field = Schlüssel
-azworkspace-buy-key-placeholder = Schlüssel hier einfügen
+azworkspace-buy-key-field = API-Schlüssel
+azworkspace-buy-key-placeholder = Hier einfügen
 azworkspace-buy-key-save = Schlüssel speichern
 azworkspace-buy-price = { $price } { $currency }
 azworkspace-buy-price-year = { $price } { $currency } für das erste Jahr
@@ -3283,10 +3283,9 @@ azworkspace-buy-expires-red = { $days ->
    *[other] { $name } läuft in { $days } Tagen ab, am { $date }. Den Namen jetzt bei { $seller } verlängern.
 }
 azworkspace-buy-expired = { $name } ist am { $date } abgelaufen. Jemand anderes könnte ihn nehmen. Den Namen bei { $seller } verlängern.
-azworkspace-buy-limits-title = Ausgabengrenzen
-azworkspace-buy-limits-lead = Grenzen je Kauf und je Tag, in { $currency }
-azworkspace-buy-limit-one = Höchstens für einen Namen
-azworkspace-buy-limit-day = Höchstens an einem Tag
+azworkspace-buy-limits-title = Ausgabengrenzen ({ $currency })
+azworkspace-buy-limit-one = Höchstbetrag pro Domain
+azworkspace-buy-limit-day = Höchstbetrag pro Tag
 azworkspace-buy-limit-placeholder = 50.00
 azworkspace-buy-limits-save = Grenzen speichern
 azworkspace-buy-limits-saved = Die Grenzen sind gespeichert.
@@ -3636,7 +3635,7 @@ azworkspace-pages-trouble-app = Die App antwortet nicht: { $note }
 azworkspace-pages-trouble-database = Die Datenbank ist nicht erreichbar: { $note }
 azworkspace-pages-trouble-sign-in = Die Seite ist geschlossen, ihre Anmeldung hat keine gültigen Einstellungen: { $note }
 azworkspace-pages-trouble-functions = Die Serverfunktionen laufen nicht: { $note }
-azworkspace-pages-trouble-job = Die Aufgabe { $name } ist nicht erfolgreich beendet worden: { $note }
+azworkspace-pages-trouble-job = Die Aufgabe { $name } ist fehlgeschlagen: { $note }
 azworkspace-pages-trouble-site = { $note }
 azworkspace-pages-report-live = liefert { $version } aus
 azworkspace-pages-report-staged = wartet: { $versions }
@@ -3844,9 +3843,9 @@ azworkspace-recovery-needed = Noch kein Wiederherstellungscode
 azworkspace-recovery-there = Aufgeschrieben
 azworkspace-recovery-make = Code erstellen
 azworkspace-recovery-new = Code ersetzen
-azworkspace-recovery-rest = { $count } Schlüssel dieses Computers fehlen noch in der Wiederherstellungskopie
-azworkspace-recovery-copy-rest = Kopieren
-azworkspace-recovery-what = Mit diesem Code und einer Kopie des Ordners kommen dieser Arbeitsbereich und seine Schlüssel auf einem anderen Computer zurück. Schreiben Sie den Code jetzt auf: Er wird nicht noch einmal gezeigt.
+azworkspace-recovery-rest = { $count } Schlüssel dieses Computers lassen sich mit dem Code noch nicht wiederherstellen
+azworkspace-recovery-copy-rest = Schlüssel aufnehmen
+azworkspace-recovery-what = Mit diesem Code und einer Kopie dieses Ordners können Sie den Arbeitsbereich und seine Schlüssel auf einem anderen Computer wiederherstellen. Schreiben Sie den Code jetzt auf: Er wird nicht noch einmal gezeigt.
 azworkspace-recovery-dead = Wiederherstellungscode nicht mehr gültig
 azworkspace-recovery-files = Diese Zugänge sind Dateien, der Code bringt sie nicht zurück: { $files }
 azworkspace-recovery-left = Der Code gilt ab jetzt. Diese Schlüssel sind nicht auf diesem Computer, nur der ältere Code öffnet sie: { $keys }. Die ältere Datei ist { $file }.
@@ -3861,7 +3860,7 @@ azworkspace-recovery-enter = Wiederherstellungscode verwenden
 azworkspace-recovery-go = Alles zurückholen
 azworkspace-recovery-no-code = Das ist kein Wiederherstellungscode. Er hat 52 Buchstaben und Ziffern.
 azworkspace-recovery-other-code = Dieser Code gehört zu einem anderen Arbeitsbereich, oder er ist älter.
-azworkspace-recovery-foreign = Diese Datei wurde nicht mit Ihrem Wiederherstellungscode gemacht.
+azworkspace-recovery-foreign = Diese Datei gehört nicht zu Ihrem Wiederherstellungscode.
 azworkspace-recovery-none-here = In diesem Ordner liegt keine Wiederherstellungsdatei.
 azworkspace-recovery-not-read = { $path } ließ sich nicht lesen. Die Datei blieb, wie sie ist.
 azworkspace-recovery-failed = Der Wiederherstellungscode ließ sich nicht verwenden ({ $why }).
@@ -3943,39 +3942,39 @@ azworkspace-team-damaged = In der gemeinsamen Liste fehlen Daten oder wurden ers
 azworkspace-team-undecided = Es gibt zwei Fassungen der gemeinsamen Liste, die einander widersprechen ({ $why }). Damit das aufgelöst wird, muss ein Inhaber etwas ändern.
 azworkspace-team-stranger = { $address } kann den Arbeitsbereich öffnen, steht aber nicht in der Liste. Bleibt das so, entfernen Sie diese Person.
 azworkspace-team-news = { $all }
-azworkspace-copy-title = Kopie des Arbeitsbereichs
-azworkspace-copy-what = Zum Code gehört eine Kopie des Ordners. Sichern Sie jetzt eine: Es ist eine Datei, die nur der Code öffnet. Bewahren Sie sie nicht auf diesem Computer auf.
-azworkspace-copy-save = Kopie sichern
+azworkspace-copy-title = Sicherung des Arbeitsbereichs
+azworkspace-copy-what = Der Wiederherstellungscode braucht eine Sicherung des Arbeitsbereichs. Sie ist eine Datei, die nur der Code öffnet. Bewahren Sie sie nicht auf diesem Computer auf.
+azworkspace-copy-save = Sicherung speichern
 azworkspace-copy-folder = Ordner
-azworkspace-copy-folder-placeholder = Laufwerk oder Stick
-azworkspace-copy-no-folder = Wählen Sie einen Ordner für die Kopie.
-azworkspace-copy-saved = Gesichert als { $path }. Die Kopie öffnet sich mit dem heutigen Code. Für Server und Schlüssel, die später dazukommen, brauchen Sie eine neue Kopie.{ $shared ->
-        [yes] { " " }Zurück kommt sie als Ihr eigener Arbeitsbereich, nicht als der gemeinsame.
+azworkspace-copy-folder-placeholder = USB-Stick oder Ordner
+azworkspace-copy-no-folder = Wählen Sie einen Ordner für die Sicherung.
+azworkspace-copy-saved = Sicherung gespeichert: { $path }. Sie öffnet sich nur mit Ihrem aktuellen Wiederherstellungscode. Speichern Sie eine neue Sicherung, wenn Server oder Schlüssel dazukommen.{ $shared ->
+        [yes] { " " }Sie stellt einen eigenen Arbeitsbereich wieder her, nicht den gemeinsamen.
        *[no] { "" }
     }
-azworkspace-copy-saved-without = Gesichert als { $path }. Die Kopie öffnet sich mit dem heutigen Code. Diese Dateien sind nicht darin: { $files }. Für Server und Schlüssel, die später dazukommen, brauchen Sie eine neue Kopie.{ $shared ->
-        [yes] { " " }Zurück kommt sie als Ihr eigener Arbeitsbereich, nicht als der gemeinsame.
+azworkspace-copy-saved-without = Sicherung gespeichert: { $path }. Sie öffnet sich nur mit Ihrem aktuellen Wiederherstellungscode. Diese Dateien sind nicht darin: { $files }. Speichern Sie eine neue Sicherung, wenn Server oder Schlüssel dazukommen.{ $shared ->
+        [yes] { " " }Sie stellt einen eigenen Arbeitsbereich wieder her, nicht den gemeinsamen.
        *[no] { "" }
     }
-azworkspace-copy-back = Der Arbeitsbereich ist zurück.{ $stays ->
+azworkspace-copy-back = Arbeitsbereich wiederhergestellt.{ $stays ->
         [none] { "" }
-       *[other] { " " }AzCI hat auf diesem Computer eigene Geheimnisse, die der Kopie blieben deshalb draußen: { $stays }.
+       *[other] { " " }AzCI hat auf diesem Computer eigene Geheimnisse, die der Sicherung wurden deshalb nicht übernommen: { $stays }.
     }{ $aside ->
         [none] { "" }
        *[other] { " " }Was vorher hier war, liegt im selben Ordner: { $aside }.
     }{ $keys ->
         [none] { "" }
-       *[other] { " " }Diese Schlüssel kamen nicht zurück: { $keys }.
+       *[other] { " " }Diese Schlüssel wurden nicht wiederhergestellt: { $keys }.
     }
 azworkspace-copy-no-workspace = In diesem Arbeitsbereich ist noch nichts.
 azworkspace-copy-bring = Arbeitsbereich wiederherstellen
-azworkspace-copy-file = Datei mit Kopie
+azworkspace-copy-file = Sicherungsdatei
 azworkspace-copy-file-placeholder = AzWorkspace.azworkspace
-azworkspace-copy-not-one = { $path } ist keine Kopie eines Arbeitsbereichs, oder eine von einer neueren Version.
+azworkspace-copy-not-one = { $path } ist keine Sicherung eines Arbeitsbereichs, oder eine neuere Version hat sie erstellt.
 azworkspace-copy-order-here = Auf diesem Computer liegt noch eine eigene Bestellung: { $path }. Es wurde nichts geändert.
 azworkspace-copy-not-empty = In { $path } liegt schon ein Arbeitsbereich. Es wurde nichts geändert.
-azworkspace-copy-failed = Die Kopie ließ sich nicht verwenden ({ $why }).
-azworkspace-busy-copy = Kopie wird gesichert
+azworkspace-copy-failed = Die Sicherung ließ sich nicht verwenden ({ $why }).
+azworkspace-busy-copy = Sicherung wird gespeichert
 azworkspace-not-allowed = Das kann nur die Administration des Arbeitsbereichs.
 
 ## SSH-Schlüssel (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
@@ -4253,7 +4252,7 @@ azworkspace-pageconnect-token-placeholder = Token einfügen
 azworkspace-pageconnect-token-rights = Rechte: Zone Read und DNS Edit, nur für diese Zone
 azworkspace-pageconnect-token-make = Token erstellen
 azworkspace-pageconnect-provider-key = Nutzt den gespeicherten Schlüssel von { $provider }.
-azworkspace-pageconnect-provider-key-field = Schlüssel
+azworkspace-pageconnect-provider-key-field = API-Schlüssel
 azworkspace-pageconnect-provider-key-placeholder = Schlüssel einfügen
 azworkspace-pageconnect-save-key = Speichern
 azworkspace-pageconnect-provider-key-empty = Fügen Sie zuerst den Schlüssel ein.
@@ -4699,9 +4698,9 @@ azworkspace-times-failed = Die Zeiten der Jobs konnten nicht gelesen werden: { $
 azworkspace-times-none = Keine Jobs in diesem Zeitraum
 azworkspace-times-time = Laufzeit
 azworkspace-times-cpu = Prozessor: { $time }
-azworkspace-times-runs = Läufe
+azworkspace-times-runs = CI-Jobs
 azworkspace-times-failed-runs = { $count } fehlgeschlagen
-azworkspace-times-runs-each = { $count } Läufe, je { $time }
+azworkspace-times-runs-each = { $count } Jobs, je { $time }
 azworkspace-times-wait = Wartezeit, 95 von 100
 azworkspace-times-cache = Aus dem Cache
 azworkspace-times-by-day = Laufzeit pro Tag (UTC)
@@ -5192,13 +5191,13 @@ azworkspace-runs-state-lost = Keine Antwort
 # $state: der Zustand des Laufs; $time: wie lange er dauerte, als Uhr; $code: der Code des Laufs
 azworkspace-runs-line = { $state } · { $time } · { $code }
 azworkspace-runs-stop = Stoppen
-azworkspace-runs-stopped = Der Lauf { $code } wurde gestoppt.
-azworkspace-runs-back = Alle Läufe
-azworkspace-runs-looking = Läufe werden geladen …
-azworkspace-runs-empty = Noch keine Läufe
+azworkspace-runs-stopped = Der Job { $code } wurde gestoppt.
+azworkspace-runs-back = Alle CI-Jobs
+azworkspace-runs-looking = Jobs werden geladen …
+azworkspace-runs-empty = Noch keine CI-Jobs
 azworkspace-runs-log-empty = Keine Ausgabe
-azworkspace-runs-failed = Läufe nicht lesbar: { $why }
-azworkspace-runs-stop-failed = Lauf nicht gestoppt: { $why }
+azworkspace-runs-failed = CI-Jobs nicht lesbar: { $why }
+azworkspace-runs-stop-failed = Job nicht gestoppt: { $why }
 
 # "Advanced" of a domain: Cloudflare token and DNS records
 azworkspace-zone-open = Erweitert
