@@ -50,7 +50,7 @@ use azul_css::{
 };
 
 use super::{
-    command_palette::palette_matches, inner_theme, look_for, part, root_classes, stack_state,
+    command_palette::palette_matches, inner_theme, look_for, part, root_classes, stack_selected,
     state_classes, text, ShellLook, CHROME_ROW_BASE, COLUMN_BASE, FILL_COLUMN_BASE,
     GROW_LABEL_BASE, GROW_ROW_BASE, ITEM_BASE, LABEL_BASE, RAIL_BASE, SCROLL_COLUMN_BASE,
 };
@@ -539,7 +539,7 @@ fn category(
     let (icon, badge, inner) = extras;
     let base = part(ITEM_BASE, &look.settings_category);
     let css = if active {
-        stack_state(&base, &look.settings_category_active)
+        stack_selected(&base, &look.settings_category_active)
     } else {
         base
     };

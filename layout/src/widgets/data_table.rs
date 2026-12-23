@@ -3673,6 +3673,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         }
         if selected {
             skin.extend(look.row_selected.iter().cloned());
+            skin.extend(crate::widgets::themes::decl::selected_mark());
         }
         let mut row_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
         if place_of_columns > 0 {
