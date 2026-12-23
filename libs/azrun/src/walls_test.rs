@@ -62,9 +62,31 @@ fn a_process_uses_the_ports_that_are_its_own() {
     assert!(said.contains("good kept good kept end"), "{said}");
 }
 
+/// The socket of the runner belongs to the user of the apps, and Landlock lets a connection to it through: the filter does not.
+#[test]
+fn a_process_opens_no_unix_socket_and_may_have_a_pair() {
+    if !Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let dir = Scratch::new("walls-unix");
+    let dir = dir.path();
+    fs::create_dir(dir.join("run")).unwrap();
+    // even one in a folder that the process may write to
+    let socket = dir.join("run/s");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let python = fs::canonicalize("/usr/bin/python3").unwrap();
+    let walls = Walls { run: vec![fs::canonicalize("/bin/sh").unwrap(), python.clone()], read: vec!["/usr".into()], write: vec![dir.join("run")], bind: vec![], connect: vec![] };
+    let program = "import ctypes, socket\na, b = socket.socketpair(); a.send(b'x'); print('pair', b.recv(1) == b'x', end=' ')\ntry:\n    s = socket.socket(socket.AF_UNIX); s.connect('s'); print('connected', end=' ')\nexcept OSError as e: print('refused', e.errno, end=' ')\nsocket.socket().close(); print('tcp', end=' ')\nc = ctypes.CDLL(None, use_errno=True); print('ring', c.syscall(425, 1, 0), ctypes.get_errno(), 'end')";
+    fs::write(dir.join("run/p.py"), program).unwrap();
+    let said = run(dir, walls, &format!("exec {} -I -S p.py", python.display()));
+    assert!(said.contains("pair True refused 97 tcp ring -1 38 end"), "{said}");
+}
+
 #[test]
 fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
     if sys::landlock_version() == 0 {
+        assert!(sys::rules(&Walls::default()).unwrap().is_some(), "the filter of the calls stands without Landlock too");
         return;
     }
     let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }).unwrap_err().to_string();

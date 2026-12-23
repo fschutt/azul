@@ -1,10 +1,15 @@
-//! What the process of an app may touch of the machine. The engine keeps an app in its folders; the kernel (Landlock) keeps the engine there, so that a
-//! fault of the engine opens nothing else: no file of another site, no environment of another process, no port of another app.
+//! What the process of an app may touch of the machine. The engine keeps an app in its folders. Behind it stand walls of the kernel, for the day the
+//! engine has a fault: Landlock for files and ports, and a filter of the calls of the system for unix sockets, which Landlock does not look at (the
+//! one of the runner leads to the files of every site).
 //!
 //! - **Starts:** the engine, once. No other program of the machine.
 //! - **Reads:** its version, its runtime and the libraries of the system.
 //! - **Writes:** the folders that it keeps, the one of its process, and the compiled code of the engine, which all apps share.
+//! - **Unix sockets:** none with a name. A pair of joined ones is given.
 //! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to that and to the door of its database.
+//!
+//! What stays open: the compiled code is one folder for all apps, so what a broken engine writes there another app may run; and before Linux 6.12
+//! a process may send signals to others of the same user.
 //!
 //! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
 //! folder to another: the app gets the error of another disk and copies, as every program has to.

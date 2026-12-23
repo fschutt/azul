@@ -1298,10 +1298,9 @@ fn each_start_of_a_runner_has_a_mark_of_its_own() {
 }
 
 #[test]
-fn the_status_names_a_runner_whose_kernel_keeps_no_walls() {
-    let name = |state| runner_name(&state);
-    assert_eq!(name(serde_json::json!({ "version": "0.1.0", "walls": "files and ports" })).as_deref(), Some("0.1.0"));
-    assert_eq!(name(serde_json::json!({ "version": "0.1.0" })).as_deref(), Some("0.1.0"), "one of an earlier version says nothing of it");
-    assert_eq!(name(serde_json::json!({ "version": "0.1.0", "walls": "none" })).as_deref(), Some("0.1.0 without Landlock"));
-    assert_eq!(name(serde_json::json!({})), None);
+fn the_status_names_a_kernel_that_keeps_no_walls() {
+    for quiet in [serde_json::json!({ "walls": "files and ports" }), serde_json::json!({ "walls": "files" }), serde_json::json!({ "version": "0.1.0" })] {
+        assert_eq!(missing_walls(&quiet), None, "{quiet}");
+    }
+    assert!(missing_walls(&serde_json::json!({ "walls": "none" })).is_some_and(|why| why.contains("no Landlock")));
 }

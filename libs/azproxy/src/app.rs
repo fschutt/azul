@@ -299,11 +299,10 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
-/// The version that a runner says, for the status of a server; with a word when its kernel keeps no walls around the apps.
+/// What the status of this server says when its kernel keeps no walls around the apps.
 #[must_use]
-pub fn runner_name(state: &serde_json::Value) -> Option<String> {
-    let version = state["version"].as_str()?;
-    Some(if state["walls"].as_str() == Some("none") { format!("{version} without Landlock") } else { version.to_string() })
+pub fn missing_walls(state: &serde_json::Value) -> Option<String> {
+    (state["walls"].as_str() == Some("none")).then(|| "this kernel has no Landlock: an app has the walls of its engine only (Linux 5.13 or newer has it)".to_string())
 }
 
 /// What the kernel keeps the apps of this server from, as the runner says it. `None` without a runner, or with one of an earlier version.
