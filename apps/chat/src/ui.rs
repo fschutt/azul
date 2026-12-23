@@ -45,6 +45,7 @@ use azul_chat_core::{
     store::{Store, StoreError},
 };
 use azul_directory::{Directory, EmptyDirectory};
+use azul_pim::write_queue::{CloseHold, MainClose};
 use azul_room_core::{
     crypto::Identity,
     entry::Entry,
@@ -265,7 +266,9 @@ pub struct ChatApp {
     pub(crate) unsent: BTreeMap<String, Vec<Record>>,
     /// Records that could not be written on this device, by conversation (none: the list of the conversations could not): they are tried
     /// again every minute and with the next one.
-    pub(crate) unkept: BTreeMap<String, Vec<Record>>,
+    pub(crate) unkept: BTreeMap<String, Unkept>,
+    /// A close while something is unkept: it is asked about once.
+    pub(crate) close: CloseHold,
     /// Where the line of the new messages stands in the open conversation: how far it was read when it was opened.
     pub(crate) line: Marker,
     pub query: String,
@@ -339,6 +342,13 @@ pub struct ChatApp {
     pub(crate) scroll: Option<ScrollTo>,
     /// The field that takes the keys after the next rebuild.
     pub(crate) focus: Option<AzString>,
+}
+
+/// Records of a conversation that are not on the disk (none: only the list of the conversations is not), and the words for why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unkept {
+    pub(crate) records: Vec<Record>,
+    pub(crate) why: String,
 }
 
 /// Whether records are on this device's disk.
@@ -474,6 +484,7 @@ impl ChatApp {
             fields_changed: false,
             unsent: BTreeMap::new(),
             unkept: BTreeMap::new(),
+            close: CloseHold::default(),
             line: Marker::default(),
             query: String::new(),
             search_open: false,
@@ -813,7 +824,7 @@ impl ChatApp {
         if let Some(sp) = self.index.find_mut(&room).filter(|_| said) {
             sp.active = sp.active.max(record.entry.ts);
         }
-        // what it could not write waits in `unkept`, and the notice says why
+        // what it could not write waits in `unkept`, and the window says why
         let _kept = self.keep(&room, std::slice::from_ref(&record));
         if said && record.entry.to.is_none() && self.current.as_deref() == Some(room.as_str()) {
             self.win = ListWindow::at_end();
@@ -862,24 +873,29 @@ impl ChatApp {
     }
 
     /// Keeps records in the store (the sample keeps nothing), and what could not be written before with them. A store that cannot write
-    /// says so in the status line.
+    /// says so in the window for as long as it is so (`ui_composer::said`).
     pub(crate) fn keep(&mut self, room: &str, records: &[Record]) -> Kept {
-        let mut all = self.unkept.remove(room).unwrap_or_default();
+        let mut all = self.unkept.remove(room).map(|left| left.records).unwrap_or_default();
         all.extend_from_slice(records);
         let kept = self.write_down(room, &all);
-        match &kept {
-            Kept::Whole | Kept::NoStore => {}
-            Kept::NoList(why) => {
-                self.notice.clone_from(why);
-                self.unkept.insert(room.to_string(), Vec::new());
-            }
-            Kept::Not(why) => {
-                self.notice.clone_from(why);
-                self.unkept.insert(room.to_string(), all);
-            }
+        let left = match &kept {
+            Kept::Whole | Kept::NoStore => None,
+            Kept::NoList(why) => Some(Unkept { records: Vec::new(), why: why.clone() }),
+            Kept::Not(why) => Some(Unkept { records: all, why: why.clone() }),
+        };
+        if let Some(left) = left {
+            self.unkept.insert(room.to_string(), left);
         }
-        self.backup.unkept = self.unkept.len();
+        self.unkept_changed();
         kept
+    }
+
+    /// [`ChatApp::unkept`] has another length.
+    pub(crate) fn unkept_changed(&mut self) {
+        self.backup.unkept = self.unkept.len();
+        if self.unkept.is_empty() {
+            self.close.told = false;
+        }
     }
 
     /// Writes `records` and the list of the conversations.
@@ -893,13 +909,20 @@ impl ChatApp {
         store.write_index(&self.index).map_or_else(|e| Kept::NoList(failed(e)), |()| Kept::Whole)
     }
 
-    /// What could not be written is tried again. The person was told why it could not: nothing new is said.
+    /// What could not be written is tried again.
     pub(crate) fn keep_again(&mut self) {
-        let notice = self.notice.clone();
         for room in self.unkept.keys().cloned().collect::<Vec<String>>() {
+            // what still does not land stays in `unkept`
             let _still = self.keep(&room, &[]);
         }
-        self.notice = notice;
+    }
+
+    /// The window is asked to close: what could not be written is tried once more, then the person is told, and the next close goes
+    /// without it.
+    pub(crate) fn close_step(&mut self) -> MainClose {
+        self.keep_again();
+        // the store writes here, not on a thread: nothing is on its way
+        self.close.request(false, self.unkept.len())
     }
 
     /// The people the picker lists: the company directory's, and everybody who is in a conversation with this device.
@@ -1194,7 +1217,21 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyUp), app.clone(), on_key_up)
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_in_front)
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
         .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
+}
+
+extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<ChatApp>() else {
+        return Update::DoNothing;
+    };
+    match s.close_step() {
+        MainClose::Close => Update::DoNothing,
+        MainClose::Wait | MainClose::Tell => {
+            info.prevent_window_close();
+            Update::RefreshDom
+        }
+    }
 }
 
 /// The window comes to the front: what arrived in the open conversation meanwhile is read now (its line stays).
@@ -1570,7 +1607,13 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
     let backup_note = match s.backup.standing() {
         Standing::NoDrive => t("azchat-backup-not-signed-in"),
         Standing::Whole => t("azchat-backup-up-to-date"),
-        Standing::Off | Standing::NoKey | Standing::NotLooked | Standing::Failed(_) | Standing::Behind(_) => crate::ui_screens::storage_words(&s.backup),
+        Standing::Off
+        | Standing::NoKey
+        | Standing::NotLooked
+        | Standing::Failed(_)
+        | Standing::Unkept
+        | Standing::Behind(_)
+        | Standing::Unread(_) => crate::ui_screens::storage_words(&s.backup),
     };
     let mut rows = vec![
         kit::row(

@@ -1013,6 +1013,8 @@ struct MeetState {
     /// The rooms whose files of an earlier visit are being read back (`on_history_read`): their
     /// chat and record are not written over meanwhile.
     reading_history: BTreeSet<String>,
+    /// The files of an earlier visit that neither read nor move aside: they are not written over either.
+    blocked: store::Blocked,
     /// The sound check of the waiting room and the settings (`soundcheck.rs`): the speaker
     /// test's chime, the test clip being recorded or played back.
     sound_check: soundcheck::SoundCheck,
@@ -1194,6 +1196,7 @@ impl MeetState {
             unsaved: Unsaved::default(),
             files: store::Files::default(),
             reading_history: BTreeSet::new(),
+            blocked: store::Blocked::default(),
             sound_check: soundcheck::SoundCheck::new(),
             sound_check_ticking: false,
             sound_check_shown: 0,
@@ -3228,7 +3231,12 @@ fn start_rooms(worker: String, from: &str) {
     // The rooms this device is in (their chats come back once its identity is loaded).
     match files_root().map(store::load_index) {
         Some(store::Read::Here(index)) => me.index = index,
-        Some(store::Read::Unread(unread)) => me.notice = unread_words(&unread),
+        Some(store::Read::Unread(unread)) => {
+            me.blocked.index_unread(&unread);
+            if !me.blocked.has_index() {
+                me.notice = unread_words(&unread);
+            }
+        }
         Some(store::Read::New) | None => {}
     }
     configure_audio(&mut me);

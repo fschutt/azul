@@ -65,8 +65,9 @@ pub(crate) fn dialog(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     );
     let mut inside = body;
     // what went wrong is said where the person looks
-    if !s.notice.is_empty() {
-        inside.push(words("c-warn", s.notice.as_str()).with_id(ids::DIALOG_NOTICE));
+    let said = crate::ui_composer::said(s);
+    if !said.is_empty() {
+        inside.push(words("c-warn", said).with_id(ids::DIALOG_NOTICE));
     }
     vec![shade, dialog_box(s, 460.0, (s.window.1 * 0.14).max(24.0), vec![head, div("c-dialogbody", inside)]).with_id(id)]
 }
@@ -310,6 +311,8 @@ pub(crate) fn storage_words(backup: &BackupState) -> String {
         Standing::NoKey => t("azchat-backup-no-key"),
         Standing::NotLooked => t("azchat-backup-not-looked"),
         Standing::Failed(why) => why.words(),
+        Standing::Unkept => t("azchat-backup-unkept"),
+        Standing::Unread(count) => t_args("azchat-backup-unread", &[("count", Arg::from(count))]),
         Standing::Behind(count) => t_args("azchat-backup-waiting", &[("count", Arg::from(count))]),
         Standing::Whole => t("azchat-status-backup-ok-words"),
     }
@@ -350,7 +353,7 @@ pub(crate) fn storage_page(s: &ChatApp, app: &RefAny) -> Dom {
 /// The backup has its key: the switch, what it did last, the key (hidden until asked for) and the commands.
 fn backup_with_key(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     let last = match s.backup.last {
-        LastCopy::At { ms } | LastCopy::Failed { before: Some(ms), .. } => Some(ms),
+        LastCopy::At { ms } | LastCopy::Partly { ms, .. } | LastCopy::Failed { before: Some(ms), .. } => Some(ms),
         LastCopy::NotLooked | LastCopy::Failed { before: None, .. } => None,
     };
     let backup_switch = Switch::create(s.backup.on)

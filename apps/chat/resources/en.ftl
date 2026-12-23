@@ -177,10 +177,12 @@ azchat-restore-no-store = The chats are not kept on this device.
 azchat-backup-why-drive = the team drive folder: { $detail }
 azchat-backup-why-no-folder = the team drive folder does not exist
 azchat-backup-why-store = the chats on this device: { $detail }
-azchat-backup-why-unread = { $count ->
-    [one] 1 piece of the chats on this device cannot be read
-   *[other] { $count } pieces of the chats on this device cannot be read
+azchat-backup-unread = { $count ->
+    [one] Backed up, but for 1 piece that cannot be read on this device
+   *[other] Backed up, but for { $count } pieces that cannot be read on this device
  }
+azchat-backup-unkept = Not all chats are saved on this device
+azchat-close-without = Close the window again to quit anyway.
 azchat-backup-why-key = the key does not fit
 azchat-history-unreadable = The backup key in the keyring cannot be read.
 azchat-set-drive-dir = Team drive folder

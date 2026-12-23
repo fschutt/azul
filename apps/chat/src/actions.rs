@@ -1063,7 +1063,7 @@ pub(crate) fn let_go(s: &mut ChatApp, id: &str) {
     s.index.remove(id);
     s.logs.remove(id);
     s.unkept.remove(id);
-    s.backup.unkept = s.unkept.len();
+    s.unkept_changed();
     if let Some(store) = s.store.as_mut() {
         if let Err(e) = store.forget(id) {
             s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);

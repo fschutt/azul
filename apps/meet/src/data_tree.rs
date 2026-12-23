@@ -147,21 +147,25 @@ pub(crate) fn note_people(s: &mut MeetState) {
 pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
     let mut unsaved = std::mem::take(&mut s.unsaved);
     let meeting = meeting_name(s);
-    // The rooms whose earlier visit's files are on their way back: written once they are in
+    // The rooms whose earlier visit's files are on their way back, or do not read: written once they are in
     // (`on_history_read`), never the new ones over them.
-    if unsaved.record && s.reading_history.contains(&meeting) {
+    if unsaved.record && is_held_back(s, &meeting) {
         s.unsaved.record = true;
         unsaved.record = false;
     }
     let reading: Vec<String> = unsaved
         .chats
         .iter()
-        .filter(|id| s.reading_history.contains(*id))
+        .filter(|id| is_held_back(s, id))
         .cloned()
         .collect();
     for id in reading {
         unsaved.chats.remove(&id);
         s.unsaved.chats.insert(id);
+    }
+    if unsaved.index && s.blocked.has_index() {
+        s.unsaved.index = true;
+        unsaved.index = false;
     }
     if !unsaved.record && unsaved.chats.is_empty() && !unsaved.index {
         return;
@@ -196,16 +200,21 @@ pub(crate) fn keep(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, fil
     }
 }
 
-/// The line of the window: what was said last, and that files are not on the disk for as long as it is so.
+/// The line of the window: what was said last, and how it stands with the files for as long as it is so.
 pub(crate) fn notice_shown(s: &MeetState) -> String {
-    let said = t_text(&s.notice);
-    match s.files.missing() {
-        store::Missing::Nothing => said,
-        store::Missing::Files { count, why } => {
-            let missing = t_text(&not_saved(*count, why));
-            if said.is_empty() { missing } else { format!("{said} {missing}") }
-        }
-    }
+    let close = match s.files.asked() {
+        store::Asked::Nobody => None,
+        store::Asked::Saving => Some(Text::key("azmeet-files-saving")),
+        store::Asked::Told(count) => Some(close_without(count)),
+    };
+    let missing = match s.files.missing() {
+        store::Missing::Nothing => None,
+        store::Missing::Files { count, why } => Some(not_saved(*count, why)),
+    };
+    let blocked = s.blocked.first().map(unread_words);
+    let lines = [Some(s.notice.clone()), close, missing, blocked];
+    let said: Vec<String> = lines.iter().flatten().map(t_text).filter(|line| !line.is_empty()).collect();
+    said.join(" ")
 }
 
 /// "rooms.json cannot be read. It is kept as .."
@@ -216,15 +225,65 @@ pub(crate) fn unread_words(unread: &store::Unread) -> Text {
     }
 }
 
-/// Whether something that was not written waits for the files of an earlier visit ([`flush_files`] and `transcribe::flush` ran before).
-fn held_back(s: &MeetState) -> bool {
-    !s.reading_history.is_empty() && (s.unsaved.record || !s.unsaved.chats.is_empty() || s.transcription.has_unsaved())
+/// Whether the files of `meeting` wait for the ones of an earlier visit: those are being read, or do not read.
+pub(crate) fn is_held_back(s: &MeetState, meeting: &str) -> bool {
+    s.reading_history.contains(meeting) || s.blocked.has_room(meeting)
 }
 
-/// What did not land is tried again, now and then.
-fn retry_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
-    if let (Some(root), true) = (files_root(), s.files.retry(wall_ms())) {
+/// What was not written because of a file of an earlier visit ([`flush_files`] and `transcribe::flush` ran before).
+fn held_back(s: &MeetState) -> store::HeldBack {
+    let meeting = meeting_name(s);
+    let record = s.unsaved.record.then_some(meeting.as_str());
+    let transcript = s.transcription.has_unsaved().then(|| s.transcription.meeting());
+    let mut blocked = usize::from(s.unsaved.index && s.blocked.has_index());
+    for room in s.unsaved.chats.iter().map(String::as_str).chain(record).chain(transcript) {
+        if s.reading_history.contains(room) {
+            return store::HeldBack::Reading;
+        }
+        blocked += usize::from(s.blocked.has_room(room));
+    }
+    if blocked == 0 { store::HeldBack::Nothing } else { store::HeldBack::Blocked(blocked) }
+}
+
+/// Now and then: what did not land is tried again, what did not read is read again, and a close that waits is looked at. Answers whether
+/// the window shows something else now.
+fn look_at_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) -> bool {
+    let now = wall_ms();
+    if let (Some(root), true) = (files_root(), s.files.retry(now)) {
         s.files.start(info, root, app, on_saved);
+    }
+    for room in s.blocked.again(now) {
+        read_history(s, info, app.clone(), &room);
+    }
+    let held = held_back(s);
+    let ended = match s.files.told_ends(now, held) {
+        store::Landed::Changed => true,
+        store::Landed::Same => false,
+    };
+    close_goes_on(s, info, now) || ended
+}
+
+/// What becomes of a close that waits. Answers whether the window says something else now.
+fn close_goes_on(s: &mut MeetState, info: &mut CallbackInfo, now: u64) -> bool {
+    match s.files.held(now, held_back(s)) {
+        Some(MainClose::Close) => {
+            println!("AZMEET_CLOSED_AFTER_WRITES");
+            info.close_window();
+            false
+        }
+        Some(MainClose::Tell) => true,
+        Some(MainClose::Wait) | None => false,
+    }
+}
+
+/// The words for a file that lies beside its place now. One that is still where it was is said for as long as it is ([`notice_shown`]).
+fn kept_words(read: &store::Read<String>) -> Option<String> {
+    match read {
+        store::Read::New | store::Read::Here(_) => None,
+        store::Read::Unread(unread) => match unread.aside {
+            store::Aside::At(_) => Some(t_text(&unread_words(unread))),
+            store::Aside::InPlace => None,
+        },
     }
 }
 
@@ -267,17 +326,7 @@ extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     if let Some(root) = files_root() {
         s.files.start(&mut info, root, &app, on_saved);
     }
-    match s.files.held(wall_ms(), held_back(s)) {
-        Some(MainClose::Close) => {
-            println!("AZMEET_CLOSED_AFTER_WRITES");
-            info.close_window();
-        }
-        Some(MainClose::Tell) => {
-            s.notice = close_without(s.files.open());
-            changed = true;
-        }
-        Some(MainClose::Wait) | None => {}
-    }
+    changed |= close_goes_on(s, &mut info, wall_ms());
     if changed { Update::RefreshDom } else { Update::DoNothing }
 }
 
@@ -298,13 +347,11 @@ pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: Callback
             if let Some(root) = files_root() {
                 s.files.start(&mut info, root, &app, on_saved);
             }
-            s.notice = Text::key("azmeet-files-saving");
             // Last: the veto rides on whatever this callback queued.
             info.prevent_window_close();
             Update::RefreshDom
         }
         MainClose::Tell => {
-            s.notice = close_without(s.files.open().max(1));
             info.prevent_window_close();
             Update::RefreshDom
         }
@@ -338,11 +385,11 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     };
     let s = &mut *guard;
     s.reading_history.remove(&meeting);
-    for read in [&chat, &record, &transcript] {
-        match read {
-            store::Read::Unread(unread) => s.notice = unread_words(unread),
-            store::Read::New | store::Read::Here(_) => {}
-        }
+    let files = [&chat, &record, &transcript];
+    s.blocked.read(&meeting, &files);
+    let aside: Vec<String> = files.iter().filter_map(|read| kept_words(read)).collect();
+    if !aside.is_empty() {
+        s.notice = Text::from(aside.join(" "));
     }
     let me = s
         .identity
@@ -584,7 +631,7 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         changed |= read_what_shows(&mut s, focused);
-        retry_files(&mut s, &mut info.callback_info, &app);
+        changed |= look_at_files(&mut s, &mut info.callback_info, &app);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {

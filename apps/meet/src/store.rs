@@ -404,6 +404,104 @@ impl Read<String> {
     }
 }
 
+/// The files of an earlier run that neither read nor move aside. What belongs there is not written over them: it waits, and the files of
+/// a meeting are looked at again now and then ([`Blocked::again`]); the list of the rooms is read at the next start.
+#[derive(Debug, Default)]
+pub struct Blocked {
+    index: Option<Unread>,
+    /// By the meeting they belong to.
+    rooms: BTreeMap<String, Unread>,
+    /// When the meetings were looked at again (ms).
+    looked_at: u64,
+}
+
+impl Blocked {
+    /// `meet/rooms.json` did not read at start.
+    pub fn index_unread(&mut self, unread: &Unread) {
+        match unread.aside {
+            Aside::InPlace => self.index = Some(unread.clone()),
+            Aside::At(_) => {}
+        }
+    }
+
+    /// The files of `meeting` were read.
+    pub fn read(&mut self, meeting: &str, files: &[&Read<String>]) {
+        let in_place = files.iter().find_map(|read| match read {
+            Read::Unread(unread) => match unread.aside {
+                Aside::InPlace => Some(unread),
+                Aside::At(_) => None,
+            },
+            Read::New | Read::Here(_) => None,
+        });
+        match in_place {
+            Some(unread) => self.rooms.insert(meeting.to_string(), unread.clone()),
+            None => self.rooms.remove(meeting),
+        };
+    }
+
+    /// Whether `meet/rooms.json` is not to be written.
+    #[must_use]
+    pub fn has_index(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Whether the files of `meeting` are not to be written.
+    #[must_use]
+    pub fn has_room(&self, meeting: &str) -> bool {
+        self.rooms.contains_key(meeting)
+    }
+
+    /// One of them, for the line of the window.
+    #[must_use]
+    pub fn first(&self) -> Option<&Unread> {
+        self.index.as_ref().or_else(|| self.rooms.values().next())
+    }
+
+    /// The meetings to look at again at `now` (ms).
+    pub fn again(&mut self, now: u64) -> Vec<String> {
+        if self.rooms.is_empty() || now.saturating_sub(self.looked_at) < RETRY_MS {
+            return Vec::new();
+        }
+        self.looked_at = now;
+        self.rooms.keys().cloned().collect()
+    }
+}
+
+/// What was not written and is not in the queue, because of a file of an earlier visit.
+#[must_use]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum HeldBack {
+    #[default]
+    Nothing,
+    /// It is being read.
+    Reading,
+    /// So many are [`Blocked`].
+    Blocked(usize),
+}
+
+impl HeldBack {
+    /// How many files are not written because of it.
+    #[must_use]
+    pub fn count(self) -> usize {
+        match self {
+            HeldBack::Nothing => 0,
+            HeldBack::Reading => 1,
+            HeldBack::Blocked(count) => count,
+        }
+    }
+}
+
+/// What became of a close that somebody asked for, while the window is still there.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Nobody,
+    /// The window goes once everything is on the disk.
+    Saving,
+    /// So many files are not on the disk: the next close goes without them.
+    Told(usize),
+}
+
 /// The text of `key`: what waits to be written is newer than what the disk has.
 pub fn read_text(drive: &LocalDrive, key: &str, waiting: Option<String>) -> Read<String> {
     if let Some(text) = waiting {
@@ -578,8 +676,9 @@ pub struct Files {
     /// The batch on its way, for who reads one of its files meanwhile ([`Files::waiting`]).
     flying: Vec<Write>,
     hold: CloseHold,
-    /// When the person was told what is not saved (ms).
+    /// When the person was told what is not saved (ms), and how many files that were.
     told_at: u64,
+    told_of: usize,
     /// Since when a close waits without an answer of the disk (ms).
     waits_since: Option<u64>,
     /// When what did not land was tried again (ms).
@@ -652,13 +751,9 @@ impl Files {
         }
         self.queue.finish(result.failed);
         self.flying.clear();
-        self.waits_since = None;
         let failures = self.queue.failures();
         let missing = match failures.first() {
-            None => {
-                self.hold.told = false;
-                Missing::Nothing
-            }
+            None => Missing::Nothing,
             Some((_, why)) => Missing::Files { count: failures.len(), why: why.clone() },
         };
         if missing == self.missing {
@@ -670,44 +765,98 @@ impl Files {
     }
 
     /// The window is asked to close at `now` (ms): what did not land is tried once more, then the person is told, then it closes
-    /// without. `held_back`: something waits for a file of an earlier visit before it can be written.
-    pub fn close(&mut self, now: u64, held_back: bool) -> MainClose {
-        if now.saturating_sub(self.told_at) > TOLD_MS {
-            // they went on with the call since: what came in the meantime is news
-            self.hold.told = false;
-        }
+    /// without.
+    pub fn close(&mut self, now: u64, held_back: HeldBack) -> MainClose {
+        let _news = self.told_ends(now, held_back);
         if !self.hold.told {
             self.queue.retry();
         }
-        let waits = held_back || !self.queue.is_idle();
-        let hangs = waits && self.waits_since.is_some_and(|since| now.saturating_sub(since) >= HANGS_MS);
-        let step = match (hangs, self.hold.told) {
+        let waits = self.waits(held_back);
+        let step = match (waits && self.hangs(now), self.hold.told) {
             (true, true) => MainClose::Close,
             (true, false) => {
                 self.hold = CloseHold { closing: false, told: true };
                 MainClose::Tell
             }
-            (false, _) => self.hold.request(waits, self.queue.failures().len()),
+            (false, _) => self.hold.request(waits, self.stays(held_back)),
         };
-        match step {
-            MainClose::Wait => self.waits_since = self.waits_since.or(Some(now)),
-            MainClose::Tell => self.told_at = now,
-            MainClose::Close => {}
-        }
+        self.stepped(step, now, held_back);
         step
     }
 
-    /// After a batch: what becomes of a close that was held for it. The person who was told already is not held a second time.
-    pub fn held(&mut self, now: u64, held_back: bool) -> Option<MainClose> {
+    /// After a batch, and at every look at the clock: what becomes of a close that waits. The person who was told already is not held a
+    /// second time; who hears nothing from the disk for [`HANGS_MS`] is told.
+    pub fn held(&mut self, now: u64, held_back: HeldBack) -> Option<MainClose> {
         let knew = self.hold.told;
-        match self.hold.landed(held_back || !self.queue.is_idle(), self.queue.failures().len()) {
-            Some(MainClose::Tell) if knew => Some(MainClose::Close),
-            Some(MainClose::Tell) => {
-                self.told_at = now;
-                Some(MainClose::Tell)
-            }
-            step => step,
+        let waits = self.waits(held_back);
+        let step = if self.hold.closing && waits && self.hangs(now) {
+            self.hold = CloseHold { closing: false, told: true };
+            MainClose::Tell
+        } else {
+            self.hold.landed(waits, self.stays(held_back))?
+        };
+        let step = match step {
+            MainClose::Tell if knew => MainClose::Close,
+            MainClose::Tell | MainClose::Close | MainClose::Wait => step,
+        };
+        self.stepped(step, now, held_back);
+        Some(step)
+    }
+
+    /// What the person was told no longer holds: everything landed, or they went on for so long that what came since is news.
+    pub fn told_ends(&mut self, now: u64, held_back: HeldBack) -> Landed {
+        let landed = self.open() == 0 && held_back.count() == 0;
+        if self.hold.told && (landed || now.saturating_sub(self.told_at) > TOLD_MS) {
+            self.hold.told = false;
+            self.waits_since = None;
+            Landed::Changed
+        } else {
+            Landed::Same
         }
+    }
+
+    /// What the window says about a close.
+    pub fn asked(&self) -> Asked {
+        match (self.hold.closing, self.hold.told) {
+            (true, _) => Asked::Saving,
+            (false, true) => Asked::Told(self.told_of),
+            (false, false) => Asked::Nobody,
+        }
+    }
+
+    fn stepped(&mut self, step: MainClose, now: u64, held_back: HeldBack) {
+        match step {
+            MainClose::Wait => self.waits_since = self.waits_since.or(Some(now)),
+            MainClose::Tell => {
+                // a write that hangs still does: the next close goes past it
+                self.waits_since = self.waits_since.filter(|_| self.waits(held_back));
+                self.told_at = now;
+                self.told_of = (self.open() + held_back.count()).max(1);
+            }
+            MainClose::Close => self.waits_since = None,
+        }
+    }
+
+    /// Something is on its way.
+    fn waits(&self, held_back: HeldBack) -> bool {
+        !self.queue.is_idle()
+            || match held_back {
+                HeldBack::Reading => true,
+                HeldBack::Nothing | HeldBack::Blocked(_) => false,
+            }
+    }
+
+    /// How many files do not land.
+    fn stays(&self, held_back: HeldBack) -> usize {
+        self.queue.failures().len()
+            + match held_back {
+                HeldBack::Blocked(count) => count,
+                HeldBack::Nothing | HeldBack::Reading => 0,
+            }
+    }
+
+    fn hangs(&self, now: u64) -> bool {
+        self.waits_since.is_some_and(|since| now.saturating_sub(since) >= HANGS_MS)
     }
 
     /// What did not land goes again, so often. Answers whether there is something to start.

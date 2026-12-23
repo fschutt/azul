@@ -48,8 +48,6 @@ pub(crate) enum Why {
     Drive(String),
     /// The chats on this device.
     Store(String),
-    /// Everything else was copied; so many pieces of the chats do not read on this device.
-    Unread(usize),
     Key,
     NoRandom,
 }
@@ -71,7 +69,6 @@ impl Why {
     pub(crate) fn words(&self) -> String {
         let why = match self {
             Why::NoFolder => t("azchat-backup-why-no-folder"),
-            Why::Unread(count) => t_args("azchat-backup-why-unread", &[("count", Arg::from(*count))]),
             Why::Drive(detail) => t_args("azchat-backup-why-drive", &[("detail", Arg::from(detail.clone()))]),
             Why::Store(detail) => t_args("azchat-backup-why-store", &[("detail", Arg::from(detail.clone()))]),
             Why::Key => t("azchat-backup-why-key"),
@@ -89,6 +86,8 @@ pub(crate) enum LastCopy {
     NotLooked,
     /// All that was here at `ms` is there.
     At { ms: u64 },
+    /// All of it but `unread` pieces that do not read on this device.
+    Partly { ms: u64, unread: usize },
     /// It stopped; `before` is the last one of this run that did not.
     Failed { why: Why, before: Option<u64> },
 }
@@ -102,8 +101,12 @@ pub(crate) enum Standing {
     NoKey,
     NotLooked,
     Failed(Why),
+    /// Something is not even on this device's disk.
+    Unkept,
     /// So many segments are not in the drive.
     Behind(usize),
+    /// Everything is there but so many pieces that do not read on this device.
+    Unread(usize),
     /// Everything is in the drive.
     Whole,
 }
@@ -119,12 +122,13 @@ impl BackupState {
         if !self.has_key {
             return Standing::NoKey;
         }
-        let behind = self.waiting + self.unkept;
         match &self.last {
             LastCopy::Failed { why, .. } => Standing::Failed(why.clone()),
-            LastCopy::NotLooked | LastCopy::At { .. } if behind > 0 => Standing::Behind(behind),
+            LastCopy::NotLooked | LastCopy::At { .. } | LastCopy::Partly { .. } if self.unkept > 0 => Standing::Unkept,
+            LastCopy::NotLooked | LastCopy::At { .. } | LastCopy::Partly { .. } if self.waiting > 0 => Standing::Behind(self.waiting),
             LastCopy::NotLooked => Standing::NotLooked,
             LastCopy::At { .. } => Standing::Whole,
+            LastCopy::Partly { unread, .. } => Standing::Unread(*unread),
         }
     }
 
@@ -134,26 +138,42 @@ impl BackupState {
         self.turn += 1;
     }
 
-    /// A copy ended that began with `taken` segments waiting. Answers whether it is news that it stopped.
-    fn copied(&mut self, result: Result<(), Why>, taken: usize, now: u64) -> bool {
-        let before = match &self.last {
-            LastCopy::At { ms } => Some(*ms),
-            LastCopy::Failed { before, .. } => *before,
-            LastCopy::NotLooked => None,
-        };
-        match result {
-            Ok(()) => {
-                self.waiting = self.waiting.saturating_sub(taken);
-                self.last = LastCopy::At { ms: now };
-                false
-            }
-            Err(why) => {
-                let is_news = !matches!(&self.last, LastCopy::Failed { why: known, .. } if *known == why);
-                self.last = LastCopy::Failed { why, before };
-                is_news
-            }
+    /// A copy went through that began with `taken` segments waiting; `unread` pieces do not read on this device.
+    fn copied(&mut self, unread: usize, taken: usize, now: u64) -> Told {
+        self.waiting = self.waiting.saturating_sub(taken);
+        let was = std::mem::take(&mut self.last);
+        if unread == 0 {
+            self.last = LastCopy::At { ms: now };
+            return Told::Nothing;
+        }
+        self.last = LastCopy::Partly { ms: now, unread };
+        match was {
+            LastCopy::Partly { unread: known, .. } if known == unread => Told::Known,
+            LastCopy::Partly { .. } | LastCopy::NotLooked | LastCopy::At { .. } | LastCopy::Failed { .. } => Told::News,
         }
     }
+
+    /// A copy stopped.
+    fn stopped(&mut self, why: Why) -> Told {
+        let (before, told) = match &self.last {
+            LastCopy::At { ms } | LastCopy::Partly { ms, .. } => (Some(*ms), Told::News),
+            LastCopy::Failed { why: known, before } => (*before, if *known == why { Told::Known } else { Told::News }),
+            LastCopy::NotLooked => (None, Told::News),
+        };
+        self.last = LastCopy::Failed { why, before };
+        told
+    }
+}
+
+/// Whether the end of a copy is said in the window: a copy runs every minute, and the storage page says how it stands all the time.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Told {
+    /// All is well.
+    Nothing,
+    /// The one before ended the same way.
+    Known,
+    News,
 }
 
 /// What a thread found.
@@ -393,11 +413,9 @@ fn done(s: &mut ChatApp, reply: Reply) -> TypedKey {
 fn take_in(s: &mut ChatApp, work: Work, outcome: Outcome, taken: usize) {
     match outcome {
         Outcome::Pushed { segments, unread } => {
-            let result = if unread == 0 { Ok(()) } else { Err(Why::Unread(unread)) };
-            let why = result.clone();
-            let is_news = s.backup.copied(result, taken, wall_ms());
-            if let (true, Err(why)) = (is_news, why) {
-                s.notice = why.words();
+            match s.backup.copied(unread, taken, wall_ms()) {
+                Told::News => s.notice = t_args("azchat-backup-unread", &[("count", Arg::from(unread))]),
+                Told::Known | Told::Nothing => {}
             }
             if segments > 0 {
                 println!("AZCHAT_BACKUP {segments}");
@@ -423,13 +441,13 @@ fn take_in(s: &mut ChatApp, work: Work, outcome: Outcome, taken: usize) {
         }
         Outcome::Failed(why) => {
             let words = why.words();
-            let is_news = match work {
-                // a copy runs every minute: the same reason is said once, and stands on the storage page
-                Work::Push => s.backup.copied(Err(why), taken, wall_ms()),
-                Work::Restore | Work::TryKey => true,
+            let told = match work {
+                Work::Push => s.backup.stopped(why),
+                Work::Restore | Work::TryKey => Told::News,
             };
-            if is_news {
-                s.notice = words;
+            match told {
+                Told::News => s.notice = words,
+                Told::Known | Told::Nothing => {}
             }
         }
     }
