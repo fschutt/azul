@@ -169,6 +169,10 @@ fn a_token_that_is_wrong_expired_or_may_not_edit_is_told_apart() {
     assert_eq!(with("nobody").verify_token().unwrap_err().key, "azworkspace-cf-token-denied");
     assert_eq!(with("old").verify_token().unwrap_err().key, "azworkspace-cf-token-inactive");
     assert!(with(TOKEN).verify_token().is_ok());
+    // a token that belongs to the account is known at the account only
+    w.sim.add_zone_token("account", &["example.org"], true);
+    w.sim.token_of_account("account");
+    assert_eq!(with("account").verify_token().unwrap().status, "active");
     let read_only = with("readonly");
     assert!(read_only.verify_token().is_ok());
     assert_eq!(read_only.zones(None).unwrap().len(), 1, "it can read");

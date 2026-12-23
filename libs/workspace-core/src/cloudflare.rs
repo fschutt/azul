@@ -188,6 +188,15 @@ impl Fault {
     }
 }
 
+/// What an account says about a token of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AccountSays {
+    /// The answer of its `verify`.
+    This(Value),
+    /// It does not say it. The token lists a zone of the account, so it works.
+    Nothing,
+}
+
 /// The client: a transport, a token and the base address.
 pub struct Cloudflare<'a> {
     transport: &'a dyn Transport,
@@ -227,6 +236,23 @@ impl<'a> Cloudflare<'a> {
     pub(crate) fn ask(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Result<Value, Fault> {
         let reply = self.send(method, path, query, body, &[])?;
         self.judge(&reply)
+    }
+
+    /// Deletes what stands at `path`. The documentation of the DNS records names only `{"result": {"id": ...}}` as the answer, with no
+    /// `success`: an answer with status 200 that names `id` is a yes as well.
+    pub(crate) fn ask_delete(&self, path: &str, id: &str) -> Result<(), Fault> {
+        let reply = self.send(Method::Delete, path, &[], None, &[])?;
+        let why = match self.judge(&reply) {
+            Ok(_) => return Ok(()),
+            Err(why) => why,
+        };
+        let named = serde_json::from_slice::<Value>(&reply.body).ok().filter(|value| value.get("success").is_none());
+        let deleted = named.as_ref().and_then(|value| value.get("result")).and_then(|r| r.get("id")).and_then(Value::as_str) == Some(id);
+        if deleted && (200..300).contains(&reply.status) {
+            Ok(())
+        } else {
+            Err(why)
+        }
     }
 
     fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Result<HttpReply, Fault> {
@@ -302,22 +328,33 @@ impl<'a> Cloudflare<'a> {
         let first = value.get("errors").and_then(Value::as_array).and_then(|e| e.first());
         let code = first.and_then(|e| e.get("code")).and_then(Value::as_u64).unwrap_or(0);
         let message = first.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("");
-        // 6003: a text that has not the form of a token
-        if matches!(reply.status, 401 | 403) || matches!(code, 1000 | 6003 | 9103 | 9109 | 10000) {
+        if matches!(reply.status, 401 | 403) || matches!(code, 1000 | 9103 | 9109 | 10000) {
             return Err(Fault::Denied { code });
         }
         let (message, _) = crate::limits::cap_text(&redact_hex_runs(message), 160, "azworkspace-limit-name");
         Err(Fault::Refused { status: reply.status, code, message: self.redact_secret(&message) })
     }
 
-    /// Asks Cloudflare whether the token works (`GET /user/tokens/verify`). An account-owned token
-    /// has its own address that needs the account id; this app asks for a user token.
+    /// Asks Cloudflare whether the token works (`GET /user/tokens/verify`). A token that belongs to an
+    /// account and not to a person is not known there: the account of a zone that it lists is asked.
     ///
     /// # Errors
     ///
     /// The token is refused, expired or disabled, or Cloudflare cannot be reached.
     pub fn verify_token(&self) -> Outcome<TokenInfo> {
-        let value = self.call(Method::Get, "/user/tokens/verify", &[], None)?;
+        let value = match self.ask(Method::Get, "/user/tokens/verify", &[], None) {
+            Ok(value) => value,
+            Err(why @ Fault::Denied { .. }) => {
+                let zones = self.ask(Method::Get, "/zones", &[("per_page", "5".to_string())], None).ok();
+                let zone = zones.as_ref().and_then(|v| v.get("result")).and_then(Value::as_array).and_then(|list| list.iter().find_map(zone_of));
+                let Some(zone) = zone else { return Err(why.words()) };
+                match self.verify_at(&zone.account_id).map_err(Fault::words)? {
+                    AccountSays::This(value) => value,
+                    AccountSays::Nothing => return Ok(TokenInfo { id: String::new(), status: "active".to_string() }),
+                }
+            }
+            Err(why) => return Err(why.words()),
+        };
         let result = value.get("result").cloned().unwrap_or(Value::Null);
         let status = result.get("status").and_then(Value::as_str).unwrap_or_default().to_string();
         if status != "active" {
@@ -325,6 +362,20 @@ impl<'a> Cloudflare<'a> {
         }
         let id = result.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         Ok(TokenInfo { id, status })
+    }
+
+    /// What the account `account` says about a token that has just listed one of its zones.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare cannot be reached, or asks to wait.
+    pub(crate) fn verify_at(&self, account: &str) -> Result<AccountSays, Fault> {
+        let Ok(account) = safe_id(account) else { return Ok(AccountSays::Nothing) };
+        match self.ask(Method::Get, &format!("/accounts/{account}/tokens/verify"), &[], None) {
+            Ok(value) => Ok(AccountSays::This(value)),
+            Err(Fault::Denied { .. } | Fault::Refused { .. } | Fault::Unreadable { .. }) => Ok(AccountSays::Nothing),
+            Err(why @ (Fault::NotSent | Fault::NoAnswer | Fault::RateLimited { .. })) => Err(why),
+        }
     }
 
     /// The zones the token can see, or the one called `name`.
@@ -572,29 +623,44 @@ pub(crate) fn label_of(record: &Expected) -> String {
 }
 
 /// The text of a TXT value as Cloudflare answers it: with quotes around it, or around each string
-/// of 255 bytes, or with none. Quotes and the cut into strings are not part of the value.
+/// of 255 bytes, or with none. Quotes and the cut into strings are not part of the value. A text
+/// that has quotes only around a part of it is taken as it stands: nothing of it is lost.
 #[must_use]
 pub fn txt_text(content: &str) -> String {
     let trimmed = content.trim();
-    if !trimmed.starts_with('"') {
-        return trimmed.to_string();
+    quoted_strings(trimmed).unwrap_or_else(|| trimmed.to_string())
+}
+
+/// The text of `written` when all of it is strings in quotes with only space between them. A backslash makes the next character part of
+/// the text, or, before three digits, names one byte of it (`\195\188` is one letter).
+fn quoted_strings(written: &str) -> Option<String> {
+    if !written.starts_with('"') {
+        return None;
     }
-    let mut out = String::new();
-    let mut chars = trimmed.chars();
+    let mut out = Vec::new();
     let mut inside = false;
-    while let Some(ch) = chars.next() {
-        match (ch, inside) {
-            ('"', _) => inside = !inside,
-            ('\\', true) => {
-                if let Some(next) = chars.next() {
+    let mut rest = written.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        match (byte, inside) {
+            (b'"', _) => inside = !inside,
+            (b'\\', true) => {
+                let named = after.get(..3).filter(|digits| digits.iter().all(u8::is_ascii_digit));
+                if let Some(named) = named.and_then(|digits| std::str::from_utf8(digits).ok()) {
+                    out.push(named.parse::<u8>().ok()?);
+                    rest = after.get(3..)?;
+                } else {
+                    let (&next, after) = after.split_first()?;
                     out.push(next);
+                    rest = after;
                 }
             }
-            (c, true) => out.push(c),
-            _ => {}
+            (b, true) => out.push(b),
+            (b, false) if b.is_ascii_whitespace() => {}
+            (_, false) => return None,
         }
     }
-    out
+    if inside { None } else { String::from_utf8(out).ok() }
 }
 
 /// Whether the record `existing` already holds what `wanted` says.

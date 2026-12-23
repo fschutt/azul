@@ -1073,6 +1073,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
         }
+        // a button that is drawn before the field changed may still be pressed
+        Act::CfWrite { domain, .. } if !ws_cloudflare::may_write(ws, &domain) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws, &domain) {
@@ -1242,6 +1244,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
                 ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+                // the page may have been opened without a pick from the list: then `open` sees no other domain
+                ws_cloudflare::leave_zone(ws);
                 ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }
@@ -1277,17 +1281,24 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     out
 }
 
+/// The most bytes of a text that is typed or pasted into `field`.
+pub(crate) fn field_cap(ws: &Ws, field: &Field) -> usize {
+    match field {
+        Field::KeyText => ws.limits.key_bytes,
+        // one byte more than the reader takes, so that it says that the file was cut
+        Field::MoveFile => azworkspace_core::zone_file::MAX_ZONE_FILE_BYTES + 1,
+        // one more than the cap, so that the form says that the text is too long and nothing is cut: a cut value is a wrong value
+        Field::Secrets(field) => crate::ws_secrets::draft_cap(ws, *field),
+        // as above: the sheet of a record says that a text is too long; with the quotes and the backslashes of a text that is pasted as it stands in a zone file
+        Field::Zone(_) => 2 * azworkspace_core::cf_records::MAX_TXT_BYTES + 64,
+        _ => 2048,
+    }
+}
+
 /// Keeps what a field holds.
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     if let Some(mut m) = app.downcast_mut::<Manager>() {
-        let max = match field {
-            Field::KeyText => m.ws.limits.key_bytes,
-            // one byte more than the reader takes, so that it says that the file was cut
-            Field::MoveFile => azworkspace_core::zone_file::MAX_ZONE_FILE_BYTES + 1,
-            // one more than the cap, so that the form says that the text is too long and nothing is cut: a cut value is a wrong value
-            Field::Secrets(field) => crate::ws_secrets::draft_cap(&m.ws, *field),
-            _ => 2048,
-        };
+        let max = field_cap(&m.ws, field);
         let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
         m.ws.keep_draft(field, &capped);
         m.ws.field = field.clone();

@@ -372,7 +372,24 @@ fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names
     company_changed(&mut ws, CASE_NO_TEMPLATE);
     assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN);
     // an answer of Gandi that was still on its way
-    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), result: Ok(Works::At(ProviderId::Gandi)) };
+    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved, result: Ok(Works::At(ProviderId::Gandi)) };
     ws_jobs::apply(&mut ws, late);
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
+}
+
+/// Another key than the checked one is never written with, neither by a button that was drawn before nor by an answer that comes late.
+#[test]
+fn a_key_that_was_not_checked_writes_nothing() {
+    let mut ws = window();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let key = token(&ws, CASE_CONNECT).expect("a key").1;
+    paste(&mut ws, CASE_CONNECT, "");
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    assert!(reduce(&mut ws, write.clone()).is_empty());
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-cf-need-check"));
+    let late = ws_jobs::WsResult::CfChecked { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, key, result: Ok(Works::At(ProviderId::Gandi)) };
+    ws_jobs::apply(&mut ws, late);
+    assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle);
+    assert!(reduce(&mut ws, write).is_empty());
 }

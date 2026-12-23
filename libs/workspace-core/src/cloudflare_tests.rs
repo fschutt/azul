@@ -106,6 +106,9 @@ fn a_txt_value_is_the_same_with_quotes_or_without_and_cut_or_whole() {
     assert_eq!(txt_text("\"p=AAAA\" \"BBBB\""), "p=AAAABBBB");
     assert_eq!(txt_text("\"say \\\"hi\\\"\""), "say \"hi\"");
     assert_eq!(txt_text("  \"x\"  "), "x");
+    assert_eq!(txt_text("\"x\" y"), "\"x\" y", "quotes around a part are the text's own");
+    assert_eq!(txt_text("\"M\\195\\188ller \\\\ \\\"\u{e4}\\\"\""), "M\u{fc}ller \\ \"\u{e4}\"", "bytes by their number, and characters after a backslash");
+    assert_eq!(txt_text("\"\\999\""), "\"\\999\"", "no byte has this number: the text stays as it stands");
     assert_eq!(txt_text(""), "");
 }
 
