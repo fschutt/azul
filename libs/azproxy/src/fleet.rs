@@ -22,7 +22,7 @@ use crate::{
     home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
     machines::{networks_of, remove, How},
-    proxylist::{self, ProxyList, MAX_LISTS, MAX_PROXIES},
+    proxylist::{self, Kept, ProxyList, MAX_LISTS, MAX_PROXIES},
     records::MAX_SIGNATURE_HEX,
     remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
     server_program::{Part, Release},
@@ -200,6 +200,7 @@ done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
 $SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  [ "$($SUDO head -n 1 "$ROOT/proxylist/$F")" = '{form}' ] || continue
   echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^serial //p' "$ROOT/proxylist/$F" | head -n 1)"
 done
 "#,
@@ -208,6 +209,8 @@ done
         root = instance.root_word(),
         binary = instance.binary(),
         service = instance.service(),
+        // one that the program there cannot read is none
+        form = proxylist::LIST_HEADER,
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
             Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $SUDO ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, service = names.service(), home = names.home()),
@@ -369,8 +372,8 @@ pub fn adopt_script(instance: &Instance) -> String {
 BIN={binary}
 CONF={config}
 if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
-# keygen makes a key where there is none, and nothing is made here
-if ! $SUDO test -f "$ROOT/bridge.key" || ! $SUDO test -f "$ROOT/link.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
+# keygen makes the key that names the proxy where there is none, and that is not to happen here. The one for links every start makes
+if ! $SUDO test -f "$ROOT/bridge.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
 echo "VERSION=$("$BIN" version | head -n 1)"
 for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
 $AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
@@ -422,7 +425,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
     let remote = address.remote(ssh, home)?;
     let output = remote.run_ok(&adopt_script(instance), SCRIPT_SECONDS, "reading the proxy")?;
     let bridge_public = pick_key(&output, "BRIDGE_PUBLIC").and_then(|text| azlin_sdt::keys::public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the public key of the proxy"))?;
-    let link = pick_key(&output, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the id of its key for the other servers"))?;
+    let link = pick_key(&output, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text));
     let mine = home.control_keys(false).ok().map(|held| held.keys.verify_keys());
     let networks = lists_in(&output, mine.as_ref(), now);
     let id = crate::records::fingerprint(&bridge_public);
@@ -450,7 +453,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
         bind: pick(&output, "bind").filter(|text| azlin_sdt::proxy::valid_bind(text)).unwrap_or_else(|| crate::config::DEFAULT_BIND.to_string()),
         port: number("port").unwrap_or(crate::config::DEFAULT_PORT),
         bridge_public,
-        link: Some(link),
+        link,
         version: pick(&output, "VERSION").unwrap_or_default(),
         object: known.as_ref().and_then(|known| known.object.clone()),
         drive: known.as_ref().and_then(|known| known.drive.clone()),
@@ -483,7 +486,7 @@ pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
     let failed = |error: &azlin_sdt::SdtError| proxy_failure(error);
     let there = home.network_names().contains(&list.network);
     let mut network = if there { home.network(&list.network)? } else { Network::new(&list.network).map_err(|error| failed(&error))? };
-    let mine = proxylist::saved(home, &list.network)?.filter(|mine| mine.serial >= list.serial);
+    let mine = proxylist::saved(home, &list.network)?.list().filter(|mine| mine.serial >= list.serial);
     let before = network.members.len();
     for member in &mine.as_ref().unwrap_or(list).members {
         if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
@@ -512,7 +515,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
             home.save_network(&members)?;
         }
         // a list that was never signed here is known to no server
-        if !members.members.is_empty() && proxylist::saved(home, &network)?.is_some() {
+        if !members.members.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
             // without the key of the network nothing is signed, and no other key is made in its place
             if home.control_keys(false).is_err() {
                 missed.extend(members.members);

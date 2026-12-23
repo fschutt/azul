@@ -4758,6 +4758,7 @@ azworkspace-fleet-stopped-service = Service stopped
 azworkspace-fleet-outdated-tag = { $program }, old
 azworkspace-fleet-stopped-tag = { $program }, stopped
 azworkspace-fleet-list-tag = Server list { $serial }
+azworkspace-fleet-list-none = No server list
 azworkspace-fleet-line = { $count ->
     [one] One server is out of date.
    *[other] { $count } servers are out of date.
@@ -4804,6 +4805,7 @@ azworkspace-fleet-step-current = Was up to date
 azworkspace-fleet-step-taken-back = Rolled back
 azworkspace-fleet-step-failed = Not changed
 azworkspace-fleet-step-skipped = Not updated
+azworkspace-fleet-step-no-list = Updated, no server list
 azworkspace-fleet-step-broken = Does not answer after the rollback
 azworkspace-fleet-step-unknown = Program unknown
 azworkspace-fleet-step-no-program = No matching program in the release
@@ -4816,6 +4818,7 @@ azworkspace-fleet-broken = { $server } does not answer after the rollback. Look 
 azworkspace-fleet-not-known = It is not known what { $server } runs now. Look at the server; the reason is in Activity.
 azworkspace-fleet-no-program = The release has no program for { $server }.
 azworkspace-fleet-back-done = Previous version restored: { $network }
+azworkspace-fleet-no-list = { $server } is updated and does not have the new server list yet. The reason is in Activity.
 azworkspace-fleet-back-failed = The rollback failed on { $server }.
 azworkspace-fleet-list-done = { $network } has server list { $serial }.
 azworkspace-fleet-list-missed = Server list { $serial } did not reach { $servers }.
