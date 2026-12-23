@@ -3567,7 +3567,7 @@ mod tests {
         assert_eq!(ids(&forged), (vec![1, 2], vec![3]), "nobody signed that");
         let removed = [("node_removed:2", &m0), ("node_removed:3", &m0)];
         let gone = verify_snapshot(poll(&removed), &t, &first.sticky, &policy(T0));
-        assert_eq!(ids(&gone), (vec![1], vec![]), "{:?}", gone.refused);
+        assert_eq!(ids(&gone), (vec![1], vec![]), "2 and 3 were removed");
         let undone = verify_snapshot(poll(&[]), &t, &gone.sticky, &policy(T0));
         assert_eq!(ids(&undone), (vec![1], vec![]), "remembered for good");
         // the memory moves with the node's state

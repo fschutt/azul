@@ -117,7 +117,11 @@ fn a_server_that_the_map_says_was_removed_is_out_with_or_without_its_row() {
         (3, ServerState::Removed),
     ]);
     let got = listed(&rows, Some(&map), 1, &ids[0]);
-    assert_eq!(got.servers, vec![(1, ids[0]), (4, ids[3])]);
+    assert_eq!(
+        got.servers,
+        vec![(1, ids[0]), (4, ids[3])],
+        "the map took two out"
+    );
 }
 
 #[test]
