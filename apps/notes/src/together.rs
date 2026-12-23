@@ -53,6 +53,11 @@ impl Program for AppState {
     fn set_text_mark(&mut self, id: &str, mark: TextMark) {
         if let Some(note) = self.library.get_mut(id) {
             note.meta.set_text_mark(mark);
+            // (A page without a file has nothing that says anything.)
+            if !note.saved.is_empty() {
+                note.dirty = true;
+                self.last_edit = self.last_edit.or_else(|| Some(std::time::Instant::now() + SAVED_WITHIN));
+            }
         }
     }
 

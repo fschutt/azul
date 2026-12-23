@@ -71,7 +71,7 @@ pub trait Program: Sized + 'static {
     fn older_file(&self, id: &str) -> Option<RichTextDoc>;
     /// What the file of `id` said it was written from, when it was read or written last ([`WithOthers::saving`]).
     fn text_mark(&self, id: &str) -> Option<TextMark>;
-    /// The text of `id` in the window was made from the text of this mark: its file says so when it is written the next time.
+    /// The text of `id` in the window was made from the text of this mark: its file is written again, also when it has the same text, and says so.
     fn set_text_mark(&mut self, id: &str, mark: TextMark);
     /// Runs `f` on the editor of `id`.
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R>;
@@ -244,19 +244,40 @@ fn login_name() -> Option<String> {
     ["AZSHARE_NAME", "USER", "USERNAME"].iter().filter_map(|key| std::env::var(key).ok()).find(|name| !name.trim().is_empty())
 }
 
+/// `id` is not open to this person any more, and will be by another link: what they wrote since is in the program's text. The mark of the text
+/// which that was made from.
+fn leave<P: Program>(app: &mut P, id: &str) -> Option<TextMark> {
+    let text = app.text(id);
+    let all = app.with_others_mut();
+    let mark = text.and_then(|text| all.saving(id, &text));
+    all.live.retain(|(doc, _)| doc != id);
+    if let Some(mark) = mark {
+        app.set_text_mark(id, mark);
+    }
+    mark
+}
+
+/// The text of the file, when the window has a newer one, and what the file says that it was made from. `left`: what the window's text was
+/// made from ([`leave`]); the file is older then, and was made from another text.
+fn made_from<P: Program>(app: &P, id: &str, left: Option<TextMark>) -> (Option<RichTextDoc>, Option<TextMark>) {
+    left.map_or_else(|| (app.older_file(id), app.text_mark(id)), |mark| (None, Some(mark)))
+}
+
+/// The document was opened just now. Its file has to say what it was made from before somebody goes on in it who does not take part: else
+/// nobody knows what they removed. (When the window has another text the file is written anyway.)
+fn mark_file<P: Program>(app: &mut P, id: &str, live: &mut LiveDoc) {
+    if !std::mem::take(&mut live.is_begun) || app.older_file(id).is_some() {
+        return;
+    }
+    if let Some(mark) = live.mark().filter(|mark| app.text_mark(id) != Some(*mark)) {
+        app.set_text_mark(id, mark);
+    }
+}
+
 /// Opens document `id` with others. (Once: a second wish for the same document changes nothing, but for a new link to one that is over.)
 fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
-    let mut made_from = None;
-    if how.is_some() && app.with_others().of(id).is_some_and(|live| live.says() == Says::Over) {
-        // What the person wrote since is in the program's text. What that was made from is newer than what its file says.
-        let text = app.text(id);
-        let all = app.with_others_mut();
-        made_from = text.and_then(|text| all.saving(id, &text));
-        all.live.retain(|(doc, _)| doc != id);
-        if let Some(mark) = made_from {
-            app.set_text_mark(id, mark);
-        }
-    }
+    let is_over = how.is_some() && app.with_others().of(id).is_some_and(|live| live.says() == Says::Over);
+    let left = if is_over { leave(app, id) } else { None };
     let all = app.with_others_mut();
     if all.of(id).is_some() || all.starting.iter().any(|(doc, _)| doc == id) {
         return;
@@ -269,8 +290,7 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
     let typed = all.share.name.trim().to_string();
     let person = Some(typed).filter(|name| !name.is_empty()).or_else(login_name).unwrap_or_else(|| t("azshare-guest"));
     let doc = app.text(id).filter(|d| !is_guest(id) || !d.is_blank());
-    // (An older file was made from another text than the one the window's text was made from just now.)
-    let (file, mark) = made_from.map_or_else(|| (app.older_file(id), app.text_mark(id)), |mark| (None, Some(mark)));
+    let (file, mark) = made_from(app, id, left);
     let all = app.with_others_mut();
     let keyring = all.keyrings.get_or_insert_with(|| AppKeyrings::opened_for("a document that several people write")).background();
     let how = how.unwrap_or_else(|| {
@@ -463,10 +483,11 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
             app.with_others_mut().followed.clear();
             continue;
         };
-        app.with_others_mut().live.push((id.clone(), live));
         if looked.changed {
             app.changed(&id);
         }
+        mark_file(app, &id, &mut live);
+        app.with_others_mut().live.push((id.clone(), live));
         if let (Some(file), Some(doc)) = (text_file.as_ref().filter(|_| shown.as_ref() == Some(&id)), app.text(&id)) {
             let new = format!("{file}.new");
             if let Err(e) = std::fs::write(&new, doc.plain_text().as_str()).and_then(|()| std::fs::rename(&new, file)) {
@@ -496,3 +517,7 @@ fn tell(live: &LiveDoc, now: u64) {
     let people: Vec<String> = live.people().iter().map(|p| format!("{}@{}", p.name, place(p.caret))).collect();
     println!("AZSHARE_PEOPLE {now} {:?} me@{} {}", live.says(), place(live.place()), people.join(" "));
 }
+
+#[cfg(test)]
+#[path = "program_test.rs"]
+mod program_test;

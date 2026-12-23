@@ -18,12 +18,12 @@ use crate::{
 
 /// The file of a program: its text, and what it says it was written from.
 #[derive(Clone)]
-struct File {
-    doc: RichTextDoc,
-    mark: Option<TextMark>,
+pub(crate) struct File {
+    pub doc: RichTextDoc,
+    pub mark: Option<TextMark>,
 }
 
-fn doc_of(markdown: &str) -> RichTextDoc {
+pub(crate) fn doc_of(markdown: &str) -> RichTextDoc {
     RichTextDoc::create_from_markdown(markdown)
 }
 
@@ -42,24 +42,24 @@ fn paragraphs(text: &str) -> Vec<&str> {
     all
 }
 
-fn file(markdown: &str, mark: Option<TextMark>) -> File {
+pub(crate) fn file(markdown: &str, mark: Option<TextMark>) -> File {
     File { doc: doc_of(markdown), mark }
 }
 
-struct World {
+pub(crate) struct World {
     dir: TempDir,
     keyring: Arc<MemoryKeyring>,
     clock: Cell<u64>,
 }
 
 impl World {
-    fn new() -> World {
+    pub fn new() -> World {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis();
         World { dir: TempDir::new("together-doc"), keyring: Arc::new(MemoryKeyring::new()), clock: Cell::new(u64::try_from(now).unwrap()) }
     }
 
     /// Half a second later each time: nobody waits here for the next look into the folder.
-    fn now(&self) -> u64 {
+    pub fn now(&self) -> u64 {
         self.clock.set(self.clock.get() + 500);
         self.clock.get()
     }
@@ -70,6 +70,11 @@ impl World {
 
     /// The program of `device` starts with its file, and the document is not open yet.
     fn begin(&self, device: &str, file: Option<&File>) -> LiveDoc {
+        self.begin_from(device, file.map(|file| file.doc.clone()), None, file.and_then(|file| file.mark))
+    }
+
+    /// The same with the text of the window, that of its file when it is an older one, and what the text or the file was made from.
+    pub fn begin_from(&self, device: &str, doc: Option<RichTextDoc>, older: Option<RichTextDoc>, mark: Option<TextMark>) -> LiveDoc {
         let own = self.own(device);
         let home = Home { folder: self.dir.path().join("space"), state: own.join("state"), keyring: self.keyring.clone(), name: String::from("Anna") };
         let wish = Wish {
@@ -78,9 +83,9 @@ impl World {
             id: String::from("letter"),
             name: String::from("Anna"),
             relay: Relay::Default,
-            doc: file.map(|file| file.doc.clone()),
-            file: None,
-            mark: file.and_then(|file| file.mark),
+            doc,
+            file: older,
+            mark,
         };
         let mut starting = Starting::new(wish, self.keyring.clone());
         let end = Instant::now() + Duration::from_secs(60);
@@ -95,7 +100,7 @@ impl World {
         live
     }
 
-    fn open(&self, device: &str, file: Option<&File>) -> LiveDoc {
+    pub fn open(&self, device: &str, file: Option<&File>) -> LiveDoc {
         let mut live = self.begin(device, file);
         self.until(&mut live, "it is open", LiveDoc::is_open);
         live
@@ -124,7 +129,7 @@ impl World {
     }
 
     /// It has this text, and all of it is in the log.
-    fn all_have(&self, live: &mut LiveDoc, wanted: &str) {
+    pub fn all_have(&self, live: &mut LiveDoc, wanted: &str) {
         self.until(live, wanted, |live| text(live) == wanted && live.live.together.document().is_some_and(Replica::is_saved));
     }
 
@@ -137,7 +142,7 @@ impl World {
     }
 
     /// A document that was opened to others with `markdown`, which is in the log and in the file.
-    fn begun(&self, device: &str, markdown: &str) -> (LiveDoc, File) {
+    pub fn begun(&self, device: &str, markdown: &str) -> (LiveDoc, File) {
         let mut live = self.open(device, Some(&file(markdown, None)));
         self.all_have(&mut live, markdown);
         let file = self.save(&mut live, markdown);
@@ -319,19 +324,12 @@ fn what_two_devices_that_do_not_take_part_wrote_stays_also_when_one_of_them_is_b
 }
 
 #[test]
-fn a_new_link_before_the_file_was_written_again_brings_each_word_once() {
+fn a_device_with_a_page_from_before_it_was_shared_removes_nothing_in_it() {
     let w = World::new();
-    let (mut a, first) = w.begun("a", "one");
-    assert_eq!(a.mine(&doc_of("one two"), w.now()), Taken::Yes);
-    w.all_have(&mut a, "one two");
-    a.part(w.now());
-    // The file still has the first text; what is in the window was made from the last one the others had.
-    let window = doc_of("one two three");
-    let mark = a.saving(&window, w.now());
-    assert!(mark.is_some() && mark != first.mark);
-    drop(a);
-    let mut a = w.open("a", Some(&File { doc: window, mark }));
-    w.all_have(&mut a, "one two three");
+    let mut a = w.open("a", Some(&file("Packing list for the lake house\n\nAsk Jon for the key", None)));
+    assert!(a.is_begun && a.mark().is_some());
+    let phone = file("Packing list for the lake house\n\nBuy bread", None);
+    assert_eq!(paragraphs(&w.take(&mut a, &phone)), ["Ask Jon for the key", "Buy bread", "Packing list for the lake house"]);
     assert_eq!(a.take_troubles(), []);
 }
 
@@ -386,13 +384,13 @@ fn what_is_gone_when_the_log_was_read_once_more_lies_beside() {
     let w = World::new();
     let (mut a, _) = w.begun("a", "one");
     assert!(lacks(&doc_of("one"), &doc_of("one\n\ngone")) && !lacks(&doc_of("zero\n\none"), &doc_of("one")));
-    // The disk does not take it at first.
-    let own = w.own("a");
-    let aside = w.dir.path().join("aside");
-    std::fs::rename(&own, &aside).unwrap();
-    a.beside_soon(&doc_of("one\n\ngone"));
+    // The disk does not take it at first: something else has its place.
+    let gone = doc_of("one\n\ngone");
+    let (_, place) = a.place_beside(gone.to_markdown().as_str());
+    std::fs::create_dir(&place).unwrap();
+    a.beside_soon(&gone);
     assert_eq!((a.take_troubles(), a.says()), (vec![], Says::NotKept));
-    std::fs::rename(&aside, &own).unwrap();
+    std::fs::remove_dir(&place).unwrap();
     a.pump(w.now());
     assert_ne!(a.says(), Says::NotKept);
     let troubles = a.take_troubles();

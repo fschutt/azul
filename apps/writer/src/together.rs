@@ -52,6 +52,10 @@ impl Program for AppState {
 
     fn set_text_mark(&mut self, id: &str, mark: TextMark) {
         self.text_marks.insert(id.to_string(), mark);
+        // (A document without a file has nothing that says anything.)
+        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id && !d.saved.is_empty()) {
+            doc.is_mark_old = true;
+        }
     }
 
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {

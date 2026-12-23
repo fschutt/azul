@@ -78,10 +78,14 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     let mut markdown = markdown;
     // (What waited for another write is old by now, and the mark is that of the newest text. A text that has to wait gets its mark now: its
     // document may be closed when it is written.)
-    if let Some(doc) = st.open.iter().find(|d| d.id == id).filter(|_| st.shared.of(&id).is_some()) {
-        markdown = doc.markdown();
-        if let Some(mark) = st.shared.saving(&id, doc.doc()) {
-            st.text_marks.insert(id.clone(), mark);
+    if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
+        // (The text that is written says it.)
+        doc.is_mark_old = false;
+        if st.shared.of(&id).is_some() {
+            markdown = doc.markdown();
+            if let Some(mark) = st.shared.saving(&id, doc.doc()) {
+                st.text_marks.insert(id.clone(), mark);
+            }
         }
     }
     if st.queue_save(&id, &markdown, tag) {

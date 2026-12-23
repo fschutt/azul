@@ -204,6 +204,8 @@ pub struct LiveDoc {
     is_apart: bool,
     /// The window does not say so yet.
     pub(crate) is_news: bool,
+    /// It was opened just now, and the program's file does not say yet what it was made from.
+    pub(crate) is_begun: bool,
     /// When the links that are to end were asked for last (ms), and those that ended.
     stops_at: u64,
     stopped: (Sender<Right>, Receiver<Right>),
@@ -240,7 +242,7 @@ impl LiveDoc {
             // What was only in the damaged copy may be in the program's file, and nobody else has it.
             kept.forget_texts()?;
         }
-        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, waits: Vec::new(), waits_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
+        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, waits: Vec::new(), waits_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, is_begun: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -353,6 +355,11 @@ impl LiveDoc {
         if self.is_apart { self.apart.clone() } else { self.shown_doc() }
     }
 
+    /// What a file with the text of the document says of it.
+    pub(crate) fn mark(&self) -> Option<TextMark> {
+        self.text_of_all().as_ref().map(Kept::mark_of)
+    }
+
     /// The text that the steps have is noted.
     pub(crate) fn note_shown(&mut self, now: u64) {
         if let Some(text) = self.text_of_all() {
@@ -396,16 +403,22 @@ impl LiveDoc {
         Found::New(both)
     }
 
+    /// Where a text lies that is not in the document, and where it is while it is written.
+    fn place_beside(&self, markdown: &str) -> (PathBuf, PathBuf) {
+        let name = azul_storage::sigv4::sha256_hex(markdown.as_bytes());
+        let at = self.folder.join(format!("text-{}.md", name.get(..12).unwrap_or_default()));
+        let new = at.with_extension("new");
+        (at, new)
+    }
+
     /// This text is not in the document: it is written beside it, once, and the person is told where.
     fn put_beside(&mut self, text: &RichTextDoc) -> OnDisk {
         let markdown = text.to_markdown();
-        let name = azul_storage::sigv4::sha256_hex(markdown.as_str().as_bytes());
-        let at = self.folder.join(format!("text-{}.md", name.get(..12).unwrap_or_default()));
+        let (at, new) = self.place_beside(markdown.as_str());
         if at.exists() {
             return OnDisk::Yes;
         }
         let write = || {
-            let new = at.with_extension("new");
             let mut file = std::fs::File::create(&new)?;
             file.write_all(markdown.as_str().as_bytes())?;
             file.sync_all()?;
@@ -712,6 +725,11 @@ impl LiveDoc {
                 },
             });
         }
+        let goes_in = may_write && doc != shared.doc;
+        if goes_in && self.report.as_ref().is_none_or(|report| report.right.is_none()) {
+            // It is asked again: the right is not known yet.
+            return None;
+        }
         // Nothing of theirs is replaced before it has another place. (And nothing goes in while it has none: it would go in each time.)
         if alone.as_ref().is_some_and(|own| self.put_beside(own) == OnDisk::No) {
             return None;
@@ -720,10 +738,9 @@ impl LiveDoc {
             return None;
         }
         let replica = self.live.together.replica()?;
-        if may_write && doc != shared.doc {
+        if goes_in {
             match Self::write(replica, now, &doc, &ATTRIBUTES) {
                 Ok(()) => {}
-                // It is asked again: the right is not known yet.
                 Err(Refused::Stopped | Refused::NotAllowed) => return None,
                 // More than a document can hold: each text stays where it is, and the person hears of it.
                 Err(Refused::TooBig | Refused::NotThere) => {
@@ -766,6 +783,7 @@ impl LiveDoc {
         }
         let doc = shown.doc.clone();
         self.shown = Some(shown);
+        self.is_begun = true;
         Some(doc)
     }
 
@@ -918,4 +936,4 @@ fn with_texts<'a>(mut doc: RichTextDoc, texts: impl Iterator<Item = &'a str>) ->
 
 #[cfg(test)]
 #[path = "doc_test.rs"]
-mod doc_test;
+pub(crate) mod doc_test;

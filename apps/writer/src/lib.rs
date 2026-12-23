@@ -563,6 +563,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                             doc.save_failed = true;
+                            doc.is_mark_old = !doc.saved.is_empty() && st.shared.of(&id).is_some();
                         }
                         st.notice = azul_appkit::l10n::t_args(
                             "azwriter-doc-unsaved",

@@ -17,7 +17,10 @@ use std::{
 };
 
 use azlin_together::{Files as _, Folder, Right};
-use azul::widgets::RichTextDoc;
+use azul::{
+    vec::RichBlockVec,
+    widgets::{RichBlock, RichTextDoc},
+};
 use azul_storage::sigv4::sha256_hex;
 
 use crate::{doc::merged, rich::is_without_text};
@@ -109,7 +112,7 @@ struct Taken {
     text: String,
     is: Is,
     by: By,
-    /// An older one with the same mark was let go.
+    /// The one before it with the same mark was let go.
     is_after_gap: bool,
 }
 
@@ -159,8 +162,27 @@ enum After {
     Apart,
 }
 
+/// The blocks of the three without those that all have at the beginning and at the end: these say nothing, and may be a whole book.
+fn middles(docs: [&RichTextDoc; 3]) -> [RichTextDoc; 3] {
+    let all: [&[RichBlock]; 3] = docs.map(|doc| doc.blocks.as_ref());
+    let [a, b, c] = all;
+    let shortest = a.len().min(b.len()).min(c.len());
+    let head = (0..shortest).take_while(|at| a.get(*at) == b.get(*at) && a.get(*at) == c.get(*at)).count();
+    let ends = a.iter().rev().zip(b.iter().rev()).zip(c.iter().rev());
+    let tail = ends.take(shortest - head).take_while(|((a, b), c)| a == b && a == c).count();
+    all.map(|blocks| {
+        let mut doc = RichTextDoc::create();
+        let middle = blocks.get(head..blocks.len() - tail).unwrap_or_default();
+        if !middle.is_empty() {
+            doc.blocks = RichBlockVec::from_vec(middle.to_vec());
+        }
+        doc
+    })
+}
+
 /// `file` and `taken`, both made from `base`.
 fn after(base: &RichTextDoc, taken: &RichTextDoc, file: &RichTextDoc) -> After {
+    let [base, taken, file] = &middles([base, taken, file]);
     let both = |one: &RichTextDoc, other: &RichTextDoc| merged(taken, one, other).map(|doc| size(&doc));
     let (Some(bases), Some(files), Some(together)) = (both(base, base), both(file, file), both(base, file)) else { return After::Apart };
     let (base, taken, file) = (size(base), size(taken), size(file));
@@ -215,8 +237,7 @@ impl Kept {
         files.sort_by_key(|t| t.at);
         if files.len() >= FILES {
             // (Perhaps there was an older one with that mark.)
-            let first = files.first().map(|t| t.mark);
-            files.iter_mut().filter(|t| Some(t.mark) == first).for_each(|t| t.is_after_gap = true);
+            files.iter_mut().take(1).for_each(|t| t.is_after_gap = true);
         }
         let all = || vec![Right::Read, Right::Comment, Right::Edit];
         let stops = match at.load(STOPS) {
@@ -308,7 +329,7 @@ impl Kept {
 
     fn let_go(&mut self, at: usize) {
         let file = self.files.remove(at);
-        self.files.iter_mut().skip(at).filter(|t| t.mark == file.mark).for_each(|t| t.is_after_gap = true);
+        self.files.iter_mut().skip(at).filter(|t| t.mark == file.mark).take(1).for_each(|t| t.is_after_gap = true);
         if file.is == Is::Noted {
             // drop: one too many is read the next time, and goes with the next one that is taken in
             let _ = std::fs::remove_file(self.folder.join(format!("{FILE}{}", file.at)));
@@ -373,18 +394,23 @@ impl Kept {
         // The program that changed it may have gone on in it: then what was taken in is no change any more. From the oldest to the newest, each
         // beside the last one that the file has: a device that is behind has the first ones, and never had what came after them.
         let (file, blank) = (doc_of(&text), RichTextDoc::create());
+        // There was a text before the next one that nobody knows here. What the file has not of the next one may be new in that one, and then a
+        // device that is behind never had it.
+        let mut is_after_gap = was.is_none();
+        let mut is_in_doubt = false;
         for taken in self.files.iter().filter(|t| t.mark == mark) {
             let text = doc_of(&taken.text);
+            is_after_gap |= taken.is_after_gap;
             match after(was.as_ref().unwrap_or(&blank), &text, &file) {
-                // (What it has not of this one may be what came after the one that was let go.)
-                After::Corrected if taken.is_after_gap => return FileIs::Unknown,
-                After::MadeFrom | After::Corrected => was = Some(text),
+                // (It has all that was new in this one: so it had the ones before, too.)
+                After::MadeFrom => (was, is_after_gap, is_in_doubt) = (Some(text), false, false),
+                After::Corrected => (was, is_after_gap, is_in_doubt) = (Some(text), false, is_in_doubt || is_after_gap),
                 // (Whether it was removed in it, or another device never had it, nobody can say: so it stays.)
                 After::NothingNew => return FileIs::Ours,
                 After::Apart => {}
             }
         }
-        was.map_or(FileIs::Unknown, FileIs::ChangedFrom)
+        was.filter(|_| !is_in_doubt).map_or(FileIs::Unknown, FileIs::ChangedFrom)
     }
 
     /// The links that allow these rights are to end, also when the program is closed before that is done.
@@ -492,6 +518,40 @@ mod tests {
         assert_eq!(was("Bring the tent and the stove and two lamps, please"), phone[1]);
         assert_eq!(was("Bring the tent and the stove and two maps"), phone[1]);
         assert!(matches!(kept.file_is(&doc_of(phone[0]), mark), FileIs::Ours));
+    }
+
+    #[test]
+    fn of_a_text_that_nobody_knows_nothing_was_removed_until_a_file_shows_what_it_was_made_from() {
+        let dir = TempDir::new("together-kept");
+        let mut kept = Kept::open(dir.path()).unwrap();
+        // The page as it was when it was shared: its file has no mark, and the phone has an older one.
+        let page = "Packing list for the lake house\n\nAsk Jon for the key";
+        kept.take(&doc_of(page), None, By::Another);
+        assert!(matches!(kept.file_is(&doc_of("Packing list for the lake house\n\nBuy bread"), None), FileIs::Unknown));
+        let FileIs::ChangedFrom(was) = kept.file_is(&doc_of(&format!("{page}\n\nBuy bread")), None) else { panic!() };
+        assert_eq!(was, doc_of(page));
+    }
+
+    #[test]
+    fn a_device_that_writes_on_for_long_under_one_mark_brings_each_word_once() {
+        let dir = TempDir::new("together-kept");
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert_eq!(kept.note("one\n", 1_000), OnDisk::Yes);
+        let mark = Some(Kept::mark_of(&doc_of("one")));
+        let words = |first: &str, many: usize| (2..=many).fold(format!("one {first}"), |text, n| format!("{text} w{n}"));
+        for many in 1..FILES + 3 {
+            kept.take(&doc_of(&words("w1", many)), mark, By::Another);
+        }
+        // In the last one the first word was corrected.
+        let last = words("v1", FILES + 3);
+        kept.take(&doc_of(&last), mark, By::Another);
+        kept.are_in_the_steps();
+        assert_eq!(kept.note_files(2_000), OnDisk::Yes);
+        for kept in [Kept::open(dir.path()).unwrap(), kept] {
+            assert_eq!(kept.files.len(), FILES);
+            let FileIs::ChangedFrom(was) = kept.file_is(&doc_of(&format!("{last} new")), mark) else { panic!() };
+            assert_eq!(was, doc_of(&last));
+        }
     }
 
     #[test]
