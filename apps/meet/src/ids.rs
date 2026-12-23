@@ -66,6 +66,8 @@ pub const TOOLS: AzString = AzString::from_const_str("__azmeet_tools");
 /// "Show safety codes" in the people panel; the pin of a person there is this prefix and their name.
 pub const CODES: AzString = AzString::from_const_str("__azmeet_codes");
 pub const PIN_PREFIX: &str = "__azmeet_pin_";
+/// "Report" beside a person: the prefix, then the name.
+pub const REPORT_PREFIX: &str = "__azmeet_report_";
 /// The top row: the time, the details' button, the number of people; the link in the details.
 pub const CLOCK: AzString = AzString::from_const_str("__azmeet_clock");
 pub const DETAILS_BUTTON: AzString = AzString::from_const_str("__azmeet_details");

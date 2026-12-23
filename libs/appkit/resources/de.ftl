@@ -682,3 +682,7 @@ spell-error-fetch = Download fehlgeschlagen
 spell-error-busy = Eine andere App verwendet das Wörterbuch. Versuchen Sie es erneut.
 spell-error-word = Dieses Wort kann nicht hinzugefügt werden.
 spell-error-disk = Der Datenträger konnte nicht gelesen oder beschrieben werden.
+
+## A report of abuse (AzChat, AzMeet)
+
+kit-abuse-no-mail = Kein Mailprogramm wurde geöffnet. Die Adresse ist { $address }.
