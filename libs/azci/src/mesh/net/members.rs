@@ -326,7 +326,7 @@ impl Network {
         let failed = |why: String| format!("{}: {why}. azci leave takes the network away from this machine, then azci network create NAME or azci join NAME makes it again", path.display());
         let value: Value = serde_json::from_slice(&read_capped(&path, MAX_KEYS_BYTES * 3)?).map_err(|e| failed(e.to_string()))?;
         if value.get("v").and_then(Value::as_u64) != Some(2) {
-            return Err(failed("the network is of another version of azci, which this one does not read".to_string()));
+            return Err(failed("it is of a version that this azci does not read".to_string()));
         }
         let name = value.get("name").and_then(Value::as_str).ok_or_else(|| failed("it names no network".to_string()))?;
         if names::check(name).as_deref() != Ok(name) {

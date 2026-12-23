@@ -175,17 +175,16 @@ fn a_machine_that_lost_the_name_of_its_network_says_so_and_leaves() {
     }
 }
 
-/// The files of azci before 24 December 2026 have another form. The machine runs no job until a person says `azci leave`, and that word has to work.
+/// Such a machine runs no job until a person says `azci leave`, and that word has to work.
 #[test]
-fn a_network_of_an_older_azci_is_left_with_one_word() {
-    let home = home_in("network-older", "home");
-    std::fs::write(home.network_file(), "{\"v\":1,\"name\":\"home\"}").unwrap();
-    std::fs::write(home.owner_key_file(), "a key of another form").unwrap();
-    std::fs::remove_file(home.members_file()).unwrap();
+fn a_network_whose_files_are_damaged_is_left_with_one_word() {
+    let home = home_in("network-damaged", "home");
+    std::fs::write(home.network_file(), "{\"v\":2,\"na").unwrap();
+    std::fs::write(home.owner_key_file(), "half a key").unwrap();
     for said in [status_line_in(&home).unwrap(), current(&home).map(|_| ()).unwrap_err(), summary(&home).map(|_| ()).unwrap_err()] {
-        assert!(said.contains("azci leave") && said.contains("another version of azci"), "{said}");
+        assert!(said.contains("azci leave") && said.contains("network.json"), "{said}");
     }
-    let (lines, told) = leave_rest(&home, "another version".to_string()).unwrap();
+    let (lines, told) = leave_rest(&home, "it cannot be read".to_string()).unwrap();
     assert_eq!(told, Told::NobodyToTell);
     assert!(lines[0].contains("is kept in"), "{lines:?}");
     assert!(![home.network_file(), home.key_file(), home.owner_key_file()].iter().any(|file| file.exists()));

@@ -728,7 +728,7 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("usage: azci leave [--json]; not {extra:?}"));
     }
     let home = Home::open()?;
-    // a file of an older azci, or a damaged one: this is the word that every message about it names
+    // a damaged file: this is the word that every message about it names, so it has to work with one
     let not_read = members::Network::open(&home).is_err();
     let have = if not_read { None } else { current(&home)? };
     let ((lines, told), what) = if let Some(have) = &have {
