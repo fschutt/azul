@@ -3696,6 +3696,7 @@ azworkspace-mesh-asked-ago = { $minutes ->
    *[other] Asked { $minutes } min ago
 }
 azworkspace-mesh-founder-only = Only the creator of the network may accept. You can forward the request.
+azworkspace-mesh-in-network = In this network
 azworkspace-mesh-machines-title = Machines
 azworkspace-mesh-machines-none = No runners in the network yet.
 azworkspace-mesh-look = Check now

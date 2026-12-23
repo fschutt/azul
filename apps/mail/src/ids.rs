@@ -264,6 +264,8 @@ pub const COMPOSE_BODY: AzString = AzString::from_const_str("__azmail_compose_bo
 
 // ==== The reading pane ====
 
+/// The class of the box that scrolls a mail wider than the pane sideways (`ui_main::document`).
+pub const MAIL_SCROLL: AzString = AzString::from_const_str("__azmail_mail_scroll");
 /// The class of the paper a mail's HTML part is read on (`html.rs`).
 pub const PAPER: AzString = AzString::from_const_str("__azmail_paper");
 /// The mail's own `<body>` inside the paper (`html.rs`): the mail's `body` rules and attributes

@@ -110,14 +110,14 @@ fn a_site_that_says_nothing_gives_nobody_a_kept_answer_who_may_be_signed_in() {
     assert!(is("/wp-administration/", "") && is("/how-to-login-to-your-account/", "") && is("/?p=1&utm_source=a", ""), "pages of the site");
     assert!(is("/list?page=2&orderby=price&keyword=shoes&design=7", ""));
     // Some apps have the session in the address, all paths in the query, or a page behind the site as a value.
-    for target in ["/?sid=1", "/?PHPSESSID=1", "/?%73id=1", "/?access_token=x", "/?apikey=1", "/order?key=wc_1", "/back?code=1&state=2", "/?user=ann", "/?mode=login", "/?page=admin", "/index.php?/orders/7", "/?%2Forders", "/?%zz=1"] {
+    for target in ["/?sid=1", "/?osCsid=1", "/?zenid=1", "/?PHPSESSID=1", "/?%73id=1", "/?access_token=x", "/?apikey=1", "/order?key=wc_1", "/back?code=1&state=2", "/?user=ann", "/?mode=login", "/?page=admin", "/index.php?/orders/7", "/?%2Forders", "/?%zz=1"] {
         assert!(!is(target, ""), "{target}");
     }
     let mut post = request("/", "");
     post.method = "POST".to_string();
     assert!(!is_of_a_visitor(&post, &nothing));
     let mut plain = request("/", "");
-    for header in ["Host", "User-Agent", "Accept", "Accept-Language", "Referer", "Sec-Fetch-Mode", "Sec-CH-UA-Platform", "Upgrade-Insecure-Requests", "If-None-Match", "CF-Connecting-IP", "CF-IPCountry", "X-Forwarded-For", "X-Real-IP", "Via", "DNT"] {
+    for header in ["Host", "User-Agent", "Accept", "Accept-Language", "Referer", "Sec-Fetch-Mode", "Sec-CH-UA-Platform", "Upgrade-Insecure-Requests", "If-None-Match", "CF-Connecting-IP", "CF-IPCountry", "X-Forwarded-For", "X-Real-IP", "Via", "DNT", "Alt-Used", "X-Amzn-Trace-Id", "X-Forwarded-Ssl"] {
         plain.headers.push((header.to_string(), "x".to_string()));
     }
     assert!(is_of_a_visitor(&plain, &nothing));

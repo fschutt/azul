@@ -99,6 +99,11 @@ static NOT_TWICE: [&str; 11] = ["INTO", "PROCEDURE", "GET_LOCK", "RELEASE_LOCK",
 
 type Placed = [(Token, Range<usize>)];
 
+/// The first words of statements without rows.
+static WITHOUT_ROWS: [&str; 19] = [
+    "ALTER", "BEGIN", "COMMIT", "CREATE", "DELETE", "DO", "DROP", "INSERT", "LOCK", "RELEASE", "REPLACE", "ROLLBACK", "SAVEPOINT", "SET", "START", "TRUNCATE", "UNLOCK", "UPDATE", "USE",
+];
+
 /// The translations of one connection of the app, which has one connection to the server.
 #[derive(Debug, Default)]
 pub struct Translator {
@@ -146,8 +151,12 @@ impl Translator {
     }
 
     fn say(&mut self, text: &[u8], whole: bool, ask: &mut dyn FnMut() -> Option<Reading>) -> Option<String> {
+        // It is a text with the values of the list, written for the session as it was then.
+        if reads_anew(text) {
+            self.count = None;
+        }
         // The count belongs to the last statement with rows, as at MySQL.
-        let count = if !whole || begins(text, &["INSERT", "UPDATE", "DELETE", "REPLACE", "COMMIT"]) { None } else { self.count.take() };
+        let count = if !whole || begins(text, &WITHOUT_ROWS) { None } else { self.count.take() };
         if text.len() > MAX_TEXT || !(has(text, "COLLATE") || has(text, "FOUND_ROWS")) {
             return None;
         }
@@ -198,7 +207,7 @@ fn count_of(text: &str, edits: &[(Range<usize>, String)], limit: usize) -> Strin
 }
 
 /// Whether the first word of a text is one of these; never for one that begins with a comment or a sign.
-fn begins(text: &[u8], words: &[&str]) -> bool {
+pub(super) fn begins(text: &[u8], words: &[&str]) -> bool {
     let text = text.trim_ascii_start();
     let first = &text[..text.iter().position(|byte| !byte.is_ascii_alphabetic()).unwrap_or(text.len())];
     words.iter().any(|word| first.eq_ignore_ascii_case(word.as_bytes()))
@@ -209,6 +218,11 @@ fn begins(text: &[u8], words: &[&str]) -> bool {
 #[must_use]
 pub fn names(word: &str, name: &str) -> bool {
     word.chars().count() == name.len() && word.chars().zip(name.chars()).all(|(one, other)| one == other || !one.is_ascii())
+}
+
+/// Whether the session may read a text in another way after this statement: what is a quote and what a sign before one.
+fn reads_anew(text: &[u8]) -> bool {
+    begins(text, &["SET"]) && ["SQL_MODE", "NAMES", "CHAR"].iter().any(|word| has(text, word))
 }
 
 /// Whether the letters of `word` are in `text` somewhere: a quick no for nearly every text. What it is there, the tokens say.

@@ -17,10 +17,11 @@
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
 
 use std::{
+    cell::Cell,
     collections::{hash_map, BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
@@ -50,10 +51,15 @@ const MOST_RUNNING: usize = 64;
 const MOST_OF_A_LINE: usize = 16;
 /// The most requests of visitors and of the proxy itself that have a name at a time.
 const MOST_GUESTS: usize = 512;
-/// An app gets names once it closed so many connections itself, and none for a while after so many in a row stayed open when their requests were over.
+/// All requests of an app get names once so many left no connection open, and none does while so many connections of requests that are over are open.
 const CLOSES_FROM: u32 = 3;
-const LEFT_OPEN: u32 = 3;
-const NAMELESS_FOR: Duration = Duration::from_secs(3600);
+const MOST_LEFT: usize = 3;
+/// How long after its answer a script may close its connections and count as one that closes them.
+const CLOSES_WITHIN: Duration = Duration::from_secs(5);
+/// How long no request has a name once it is seen that the app keeps its connections.
+const NAMELESS_FOR: Duration = Duration::from_secs(24 * 3600);
+/// How long a request that runs keeps the others from a name while nobody knows what the app does.
+const TRIED_FOR: Duration = Duration::from_secs(30);
 /// The longest wait of a request for an answer that is on its way: then the app asks itself, this question and all others.
 const MOST_WAIT: Duration = Duration::from_secs(3);
 /// How long an answer is good for after it was asked. A page with twenty plugins runs for ten seconds and more, and WordPress itself reads its settings
@@ -207,32 +213,25 @@ struct Inner {
     next: Place,
     running: HashMap<String, Named>,
     habit: Habit,
+    /// The connections that are open and whose requests are over.
+    left: usize,
 }
 
-/// What the app does with a connection when its request is over. One that it keeps for the next request has the name of the first: the next would open
+/// What the app does with its connections when a request is over. One that it keeps for the next request has the name of the first: the next would open
 /// another one, and none of them would ever be used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Habit {
-    /// It closed so many itself, and nothing says that it keeps one.
-    Unknown { closed: u32 },
-    /// It closes them; so many in a row stayed open, as when a script goes on after its visitor left.
-    Closes { left_open: u32 },
+    /// So many requests left none open. One request at a time has a name.
+    Tried { good: u32 },
+    /// It closes them.
+    Closes,
     /// It keeps them, so no request has a name before this.
     Keeps { until: Instant },
 }
 
-/// Which connection the app closed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Closed {
-    /// The one of a request that has a name.
-    OfANamedOne,
-    /// Another, as the one of a job. It says nothing of what the pages do.
-    Another,
-}
-
 impl Default for Habit {
     fn default() -> Habit {
-        Habit::Unknown { closed: 0 }
+        Habit::Tried { good: 0 }
     }
 }
 
@@ -265,6 +264,24 @@ impl Inner {
                 self.names.remove(name);
             }
         }
+    }
+
+    /// A request left no connection open.
+    fn closed_all(&mut self) {
+        self.habit = match self.habit {
+            Habit::Tried { good } if good + 1 < CLOSES_FROM => Habit::Tried { good: good + 1 },
+            Habit::Tried { .. } | Habit::Closes => Habit::Closes,
+            keeps @ Habit::Keeps { .. } => keeps,
+        };
+    }
+
+    /// Nobody used a connection again whose request was over. At an app that is known to close them it was a script that was silent for long, and the app
+    /// is tried once more; else the app keeps them.
+    fn left_one(&mut self) {
+        self.habit = match self.habit {
+            Habit::Closes => Habit::default(),
+            Habit::Tried { .. } | Habit::Keeps { .. } => Habit::Keeps { until: Instant::now() + NAMELESS_FOR },
+        };
     }
 
     /// Makes room: who did not come for long goes, and then of the new and of the known ones as many as there are too many.
@@ -317,20 +334,92 @@ pub enum Guest {
 /// A request that runs, as the relay finds it by its name. The name is drawn by lot for this request alone: an app that writes it down has a name later
 /// that nobody knows, and is asked for like any other.
 #[derive(Clone)]
-pub struct Named {
-    pub reader: Reader,
-    ended: Arc<AtomicBool>,
+struct Named {
+    reader: Reader,
+    begun: Instant,
+    life: Arc<Mutex<Life>>,
+}
+
+/// The connections of a request.
+#[derive(Default)]
+struct Life {
+    /// How many it had, how many of them are open, and how many the app closed.
+    all: usize,
+    open: usize,
+    closed: usize,
+    /// When the visitor had his answer, or left.
+    ended: Option<Instant>,
+}
+
+impl Life {
+    /// Whether the app closed every one that it had.
+    fn has_closed_all(&self) -> bool {
+        self.all > 0 && self.closed == self.all
+    }
 }
 
 impl Named {
     fn new(reader: Reader) -> Named {
-        Named { reader, ended: Arc::default() }
+        Named { reader, begun: Instant::now(), life: Arc::default() }
     }
 
-    /// Whether the visitor has his answer, or left.
+    /// Never held while the lock of [`Ahead`] is asked for.
+    fn life(&self) -> MutexGuard<'_, Life> {
+        self.life.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How a connection of the app ended, or who closed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    ByTheApp,
+    /// Nobody used it for so long that the relay closed it.
+    Silent,
+    /// The database failed, or something on the way: that says nothing of what the app does.
+    Lost,
+}
+
+/// A connection of a request that has a name, until it is dropped.
+pub struct Connected<'a> {
+    ahead: &'a Ahead,
+    named: Named,
+    ending: Cell<Ending>,
+}
+
+impl Connected<'_> {
+    #[must_use]
+    pub fn reader(&self) -> &Reader {
+        &self.named.reader
+    }
+
+    /// Whether the request is over. What the connection asks then is of a script that goes on without its visitor, or of a later request.
     #[must_use]
     pub fn has_ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed)
+        self.named.life().ended.is_some()
+    }
+
+    /// Says how it ends; without a word it is lost.
+    pub fn ends(&self, ending: Ending) {
+        self.ending.set(ending);
+    }
+}
+
+impl Drop for Connected<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.ahead.lock();
+        let mut life = self.named.life();
+        life.open = life.open.saturating_sub(1);
+        let ending = self.ending.get();
+        life.closed += usize::from(ending == Ending::ByTheApp);
+        // While the request runs it counts at its end.
+        let Some(ended) = life.ended else { return };
+        inner.left = inner.left.saturating_sub(1);
+        match ending {
+            Ending::Silent => inner.left_one(),
+            Ending::ByTheApp if life.has_closed_all() && ended.elapsed() < CLOSES_WITHIN => inner.closed_all(),
+            // A script went on, or a process of the app ended with the ones that it kept: that says nothing.
+            Ending::ByTheApp | Ending::Lost => {}
+        }
     }
 }
 
@@ -564,7 +653,7 @@ impl Visit {
         if state.wrote_all || state.over {
             return;
         }
-        names.iter().for_each(|name| drop(state.wrote.remove(name)));
+        state.wrote.retain(|name| !names.contains(name));
         let State { list, queue, slots, known, .. } = &mut *state;
         let waits: HashSet<usize> = queue.iter().copied().collect();
         let is_due = |at: usize, (one, times): &(Asked, u8)| {
@@ -616,63 +705,42 @@ impl Ahead {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The request with the name `id`, while it runs.
+    /// A connection of the request with the name `id` begins. `None` when no request that runs has this name.
     #[must_use]
-    pub fn find(&self, id: &str) -> Option<Named> {
-        self.lock().running.get(id).cloned()
+    pub fn connect(&self, id: &str) -> Option<Connected<'_>> {
+        let inner = self.lock();
+        let named = inner.running.get(id)?.clone();
+        let mut life = named.life();
+        (life.all, life.open) = (life.all + 1, life.open + 1);
+        drop(life);
+        drop(inner);
+        Some(Connected { ahead: self, named, ending: Cell::new(Ending::Lost) })
     }
 
-    /// The same for a request of a person.
+    /// The request of a person with the name `id`, while it runs.
     #[cfg(test)]
     pub(crate) fn visit(&self, id: &str) -> Option<Arc<Visit>> {
-        match self.find(id)?.reader {
+        let named = self.lock().running.get(id).cloned();
+        match named?.reader {
             Reader::Person(visit) => Some(visit),
             Reader::Everybody | Reader::Visitor => None,
         }
     }
 
-    /// Whether a request of this app may have a name: once it is seen that the app closes its connections, and not when it keeps them.
+    /// Whether the next request of this app may have a name. Each connection that an app keeps after its request holds a place at the database, so while it
+    /// is not known to close them only one request at a time has a name.
     #[must_use]
     pub fn may_name(&self) -> bool {
         let mut inner = self.lock();
         match inner.habit {
-            Habit::Closes { .. } => true,
-            Habit::Unknown { .. } => false,
+            Habit::Tried { .. } => inner.left == 0 && inner.running.values().all(|named| named.begun.elapsed() >= TRIED_FOR),
+            Habit::Closes => inner.left < MOST_LEFT,
             Habit::Keeps { until } => {
                 if Instant::now() >= until {
                     inner.habit = Habit::default();
                 }
                 false
             }
-        }
-    }
-
-    /// The app closed a connection itself.
-    pub fn closed(&self, what: Closed) {
-        let mut inner = self.lock();
-        inner.habit = match (inner.habit, what) {
-            (Habit::Unknown { closed }, _) if closed + 1 < CLOSES_FROM => Habit::Unknown { closed: closed + 1 },
-            (Habit::Unknown { .. }, Closed::OfANamedOne | Closed::Another) | (Habit::Closes { .. }, Closed::OfANamedOne) => Habit::Closes { left_open: 0 },
-            (as_before @ (Habit::Closes { .. } | Habit::Keeps { .. }), Closed::OfANamedOne | Closed::Another) => as_before,
-        };
-    }
-
-    /// A connection of a request that is over is open, and nothing comes from it.
-    pub fn left_open(&self) {
-        let mut inner = self.lock();
-        inner.habit = match inner.habit {
-            Habit::Closes { left_open } if left_open + 1 < LEFT_OPEN => Habit::Closes { left_open: left_open + 1 },
-            Habit::Unknown { .. } | Habit::Closes { .. } => Habit::Keeps { until: Instant::now() + NAMELESS_FOR },
-            keeps @ Habit::Keeps { .. } => keeps,
-        };
-    }
-
-    /// Whether the app keeps its connections, so that nothing comes from the one of a request that is over.
-    #[must_use]
-    pub fn is_kept(&self) -> bool {
-        match self.lock().habit {
-            Habit::Keeps { .. } => true,
-            Habit::Unknown { .. } | Habit::Closes { .. } => false,
         }
     }
 
@@ -781,7 +849,14 @@ impl Ahead {
     fn finish(&self, id: &str) {
         let mut inner = self.lock();
         let Some(named) = inner.running.remove(id) else { return };
-        named.ended.store(true, Ordering::Relaxed);
+        let mut life = named.life();
+        life.ended = Some(Instant::now());
+        let (has_closed_all, open) = (life.has_closed_all(), life.open);
+        drop(life);
+        inner.left += open;
+        if has_closed_all {
+            inner.closed_all();
+        }
         let visit = match named.reader {
             Reader::Person(visit) => visit,
             Reader::Everybody | Reader::Visitor => return,

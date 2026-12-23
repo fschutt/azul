@@ -74,6 +74,8 @@ fn start_with(ws: &mut Ws, mesh: FakeMesh) {
     start(ws, 0);
     ws.services.backends.mesh = Arc::new(mesh);
     press(ws, Act::Mesh(MeshAct::Check));
+    // the minutes a request has left are counted from the moment of the sample
+    ws.mesh_ui.looked_at = NOW;
     press(ws, Act::Runners(RunnersAct::OpenRunner(BUILD.to_string())));
 }
 

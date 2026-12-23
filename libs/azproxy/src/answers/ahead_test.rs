@@ -65,7 +65,7 @@ fn a_page_that_is_opened_again_has_its_answers_and_nobody_else_gets_them() {
     let (other, bobs) = begin(&answers, "third", "bob", "/list");
     assert_eq!((bobs.waiting(), bobs.take(&key("options"))), (0, None));
     drop(running);
-    assert!(answers.ahead.find("second").is_none() && visit.next().is_none() && visit.take(&key("options")).is_none(), "it ends with the request");
+    assert!(answers.ahead.connect("second").is_none() && visit.next().is_none() && visit.take(&key("options")).is_none(), "it ends with the request");
     drop(other);
     assert_eq!(answers.ahead.counts(), (2, 1));
     // What the page did not ask this time is not asked for the next time.
@@ -236,7 +236,11 @@ fn names_that_somebody_makes_up_take_no_place_from_the_others() {
 fn made_up_names_from_a_few_lines_take_a_place_or_two_of_a_full_site() {
     let answers = Arc::new(Answers::new(1 << 20));
     let (most, _) = Standing::Known.most();
-    let visit = |who: &str, from: [u8; 4]| (0..KNOWN_FROM).for_each(|_| drop(open(&answers, (who, from.into()), Page::Made, Names::Same)));
+    let visit = |who: &str, from: [u8; 4]| {
+        for _ in 0..KNOWN_FROM {
+            open(&answers, (who, from.into()), Page::Made, Names::Same);
+        }
+    };
     let persons: Vec<(String, [u8; 4])> = (0..most).map(|at| (format!("person {at}"), [10, 0, u8::try_from(at).unwrap(), 1])).collect();
     persons.iter().for_each(|(who, from)| visit(who, *from));
     for at in 0..60u8 {
@@ -265,35 +269,91 @@ fn one_line_has_only_a_part_of_the_requests_that_run() {
     assert!(begins(0, [192, 0, 2, 1]).is_some());
 }
 
-/// An app that closes its connections gets names, and one that keeps them does not: no later request has the name of an earlier one, so each would cost
-/// it another connection.
+/// One request, and what its connections do: how many the script closes before the answer is over; the rest is given back.
+fn request<'a>(answers: &'a Arc<Answers>, id: &str, all: usize, closes: usize) -> Vec<Connected<'a>> {
+    let running = Ahead::begin_guest(answers, id.to_string(), Guest::Visitor).unwrap();
+    let mut open: Vec<Connected<'_>> = (0..all).map(|_| answers.ahead.connect(id).unwrap()).collect();
+    open.drain(..closes).for_each(|one| one.ends(Ending::ByTheApp));
+    assert!(open.iter().all(|one| !one.has_ended()));
+    drop(running);
+    assert!(open.iter().all(Connected::has_ended) && answers.ahead.connect(id).is_none(), "the name is nobody's now");
+    open
+}
+
 #[test]
-fn an_app_that_keeps_its_connections_gets_no_names() {
+fn an_app_that_closes_its_connections_gets_names_for_all_its_requests() {
     let answers = Arc::new(Answers::new(1 << 20));
     let ahead = &answers.ahead;
-    assert!(!ahead.may_name(), "nobody knows yet");
-    (1..CLOSES_FROM).for_each(|_| ahead.closed(Closed::Another));
-    assert!(!ahead.may_name());
-    ahead.closed(Closed::Another);
     assert!(ahead.may_name());
-    // Scripts that go on after their visitors left: the others close theirs.
-    for _ in 0..10 {
-        (1..LEFT_OPEN).for_each(|_| ahead.left_open());
-        ahead.closed(Closed::OfANamedOne);
-    }
-    assert!(ahead.may_name() && !ahead.is_kept());
-    // A job closes its own between the pages.
-    (0..LEFT_OPEN).for_each(|_| {
-        ahead.left_open();
-        ahead.closed(Closed::Another);
-    });
-    assert!(!ahead.may_name() && ahead.is_kept());
-    ahead.closed(Closed::OfANamedOne);
-    assert!(!ahead.may_name(), "one that is closed says little now");
+    let running = Ahead::begin_guest(&answers, "first".to_string(), Guest::Everybody).unwrap();
+    assert!(!ahead.may_name(), "one at a time while nobody knows what the app does");
+    drop(running);
+    (0..5).for_each(|_| assert!(request(&answers, "no question", 0, 0).is_empty()));
+    drop(request(&answers, "its database failed", 1, 0));
+    assert_eq!(ahead.lock().habit, Habit::Tried { good: 0 }, "a page without a connection says nothing, and one that lost it neither");
+    // The last connection of the second one is closed a moment after the answer.
+    assert!(request(&answers, "a", 1, 1).is_empty());
+    request(&answers, "b", 2, 1).iter().for_each(|one| one.ends(Ending::ByTheApp));
+    assert_eq!(ahead.lock().habit, Habit::Tried { good: 2 });
+    assert!(request(&answers, "c", 3, 3).is_empty());
+    let _running: Vec<Option<Running>> = ["d", "e"].iter().map(|id| Ahead::begin_guest(&answers, (*id).to_string(), Guest::Visitor)).collect();
+    assert!(ahead.may_name());
+}
+
+/// Each connection that stays holds a place at the database, whatever else the request closed.
+#[test]
+fn an_app_that_keeps_a_connection_of_each_request_leaves_one_and_gets_no_more_names() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let ahead = &answers.ahead;
+    let open = request(&answers, "a", 2, 1);
+    assert!(!ahead.may_name());
+    // Nobody used it again until the relay closed it.
+    open.iter().for_each(|one| one.ends(Ending::Silent));
+    drop(open);
+    assert!(!ahead.may_name() && matches!(ahead.lock().habit, Habit::Keeps { .. }));
     ahead.lock().habit = Habit::Keeps { until: Instant::now() };
-    assert!(!ahead.may_name() && !ahead.is_kept(), "it is looked at anew");
-    ahead.left_open();
-    assert!(ahead.is_kept());
+    assert!(!ahead.may_name() && ahead.may_name(), "it is tried anew after a day");
+}
+
+/// A script that goes on without its visitor is no sign that an app keeps its connections, however often it pauses.
+#[test]
+fn a_few_scripts_that_go_on_take_no_names_from_the_others() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let ahead = &answers.ahead;
+    let first = request(&answers, "first", 1, 0);
+    assert!(!ahead.may_name());
+    drop(first);
+    assert!(ahead.may_name());
+    (0..CLOSES_FROM).for_each(|_| assert!(request(&answers, "a", 1, 1).is_empty()));
+    let mut open: Vec<Vec<Connected<'_>>> = (0..MOST_LEFT - 1).map(|at| request(&answers, &format!("on {at}"), 1, 0)).collect();
+    assert!(ahead.may_name());
+    open.push(request(&answers, "one more", 1, 0));
+    assert!(!ahead.may_name(), "so many hold a place each");
+    open.pop();
+    assert!(ahead.may_name());
+    drop(open);
+    let now = || {
+        let inner = ahead.lock();
+        (inner.left, inner.habit)
+    };
+    assert_eq!(now(), (0, Habit::Closes));
+    // One that asked nothing for so long that it was closed is no more than a doubt, and the next one is the answer to it.
+    request(&answers, "a long silence", 1, 0).iter().for_each(|one| one.ends(Ending::Silent));
+    assert_eq!(now(), (0, Habit::Tried { good: 0 }));
+    request(&answers, "and another", 1, 0).iter().for_each(|one| one.ends(Ending::Silent));
+    assert!(matches!(now(), (0, Habit::Keeps { .. })));
+}
+
+/// While nobody knows what the app does, a request without an end, as one that waits for news, keeps the others from a name for a while only.
+#[test]
+fn a_request_without_an_end_does_not_keep_the_others_from_a_name() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let _news = Ahead::begin_guest(&answers, "news".to_string(), Guest::Visitor).unwrap();
+    assert!(!answers.ahead.may_name());
+    if let Some(named) = answers.ahead.lock().running.get_mut("news") {
+        named.begun = named.begun.checked_sub(TRIED_FOR).unwrap();
+    }
+    assert!(answers.ahead.may_name());
 }
 
 #[test]

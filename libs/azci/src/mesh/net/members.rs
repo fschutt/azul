@@ -323,10 +323,10 @@ impl Network {
         if !path.is_file() {
             return Ok(None);
         }
-        let failed = |why: String| format!("{}: {why}", path.display());
+        let failed = |why: String| format!("{}: {why}. {}", path.display(), way_out(home, "azci leave takes the network away from this machine, then azci join NAME joins it again"));
         let value: Value = serde_json::from_slice(&read_capped(&path, MAX_KEYS_BYTES * 3)?).map_err(|e| failed(e.to_string()))?;
         if value.get("v").and_then(Value::as_u64) != Some(2) {
-            return Err(failed("it is of a version that this azci does not read; `azci network create NAME` or `azci join NAME` makes the network again after the file is gone".to_string()));
+            return Err(failed("it is of a version that this azci does not read".to_string()));
         }
         let name = value.get("name").and_then(Value::as_str).ok_or_else(|| failed("it names no network".to_string()))?;
         if names::check(name).as_deref() != Ok(name) {
@@ -569,15 +569,52 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     Ok((made, view))
 }
 
-/// Writes the file that names the network again, on the machine that holds the owner key, when the list that is here is of `network` and signed with that key.
-pub fn name_again(home: &Home, owner: &Owner, network: &str) -> Result<(), String> {
+/// The way out of a network that nobody can let this machine into.
+pub static ANEW: &str = "azci leave takes that network away from this machine and keeps its owner key, then azci network create NAME makes a new one or azci join NAME joins another";
+
+/// What a person can do about a network whose file with the name is gone or damaged. `member`: the words for a machine without the owner key, which the one that
+/// holds it lets in again. The machine with the owner key needs its list for that (`name_again`).
+pub fn way_out(home: &Home, member: &'static str) -> &'static str {
+    match (home.owner_key_file().is_file(), home.members_file().is_file()) {
+        (true, true) => "azci join with the name of the network makes that file again, azci leave gives the network up",
+        (true, false) => ANEW,
+        (false, true | false) => member,
+    }
+}
+
+/// What came of naming a network again.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedAgain {
+    Yes,
+    /// The list names this machine with other keys than the ones that it has ([`not_in_own_list`]). Nothing was written: the machine would count as one of the
+    /// network, and nobody could let it in.
+    OtherKeys,
+}
+
+/// Writes the file that names the network again, on the machine that holds the owner key.
+///
+/// # Errors
+///
+/// The list that is here is not of `network`, or not signed with that key.
+pub fn name_again(home: &Home, owner: &Owner, network: &str) -> Result<NamedAgain, String> {
     let made = Network::at(home, network, owner.verify.clone());
-    made.now().and_then(|_| made.write())
+    let view = made.now()?;
+    if own(home, &view)?.is_none() {
+        return Ok(NamedAgain::OtherKeys);
+    }
+    made.write().map(|()| NamedAgain::Yes)
+}
+
+/// The list names the machine with the owner key by other keys than the ones that it has now. Nobody else can let it in again.
+pub fn not_in_own_list(home: &Home, network: &str) -> String {
+    format!("the list of {network} names this machine with other keys than the ones in {}", home.key_file().display())
 }
 
 /// Takes the list of the members away from this machine. Another program of it that is about to write a newer one does not bring it back.
 pub fn leave(home: &Home) -> Result<Left, String> {
-    // without the file that names the network no program of this machine writes a list for it
+    // Without the file that names the network the folder has no lock of it. A listener that still runs knows the name and may write the list once more: the
+    // machine takes no job then either, and says so.
     let Ok(Some(network)) = Network::open(home) else {
         return match std::fs::remove_file(home.members_file()) {
             Ok(()) => Ok(Left::Now),

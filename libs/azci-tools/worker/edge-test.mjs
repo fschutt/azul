@@ -342,11 +342,15 @@ async function run(world) {
   // a withdrawn tool keeps its row in the index; the page and tools.txt do not offer it, and the page says why
   const [denied] = readJson("../tools-withdrawn.json").withdrawn;
   await putTool(world, "gonetool", "1", "wasm32-wasix", { ...fx.packedObject, digest: denied.digest });
+  await putTool(world, "oldbuild", "1", "wasm32-wasix", { ...fx.packedObject, digest: readJson("../tools-gone.json").gone[0].digest });
   world.clock.now += 61_000;
   assert.ok((await counted(world, TOOLS, "/v1/index.json")).body.toString().includes("gonetool"), "the index keeps the row of a withdrawn tool");
   assert.ok(!(await counted(world, TOOLS, "/tools.txt")).body.toString().includes("gonetool"), "tools.txt leaves a withdrawn tool out");
+  assert.ok((await counted(world, TOOLS, "/v1/index.json")).body.toString().includes("oldbuild"), "the index keeps the row of a replaced tool");
+  assert.ok(!(await counted(world, TOOLS, "/tools.txt")).body.toString().includes("oldbuild"), "tools.txt leaves a replaced tool out");
   const said = (await counted(world, TOOLS, "/")).body.toString();
   assert.ok(said.includes(`gonetool 1: ${denied.reason}`) && !said.includes("gonetool  "), "the page names a withdrawn tool with the reason and not in the list");
+  assert.ok(!said.includes("oldbuild"), "the page leaves a replaced tool out");
   assert.equal((await counted(world, TOOLS, "/")).statements, 0);
   await world.sql([["DELETE FROM tools WHERE name = 'newtool'"]]);
   world.clock.now += 61_000;

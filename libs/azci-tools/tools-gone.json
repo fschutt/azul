@@ -1,0 +1,309 @@
+{
+ "about": "Tools that lie in the store and are left off the signed list, each with the reason and with the line that takes its place. store_held.py leave-out takes these lines out of the text of a list and no others, and store_held.py prove refuses a list that lost a line which is not named here. The files stay in the store. A tool that has a fault goes into tools-withdrawn.json.",
+ "gone": [
+  {
+   "name": "curl",
+   "version": "8.4.0+build.05",
+   "target": "wasm32-wasix",
+   "digest": "sha384:1763962c7c757a425c51e68338a322c54ff6b5cd53a1a17bc23aa2b8e00d0f92899748f663bb5cbebe3d91d9035638d5",
+   "instead": "curl 8.24.0 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry: curl 8.4.0-DEV with OpenSSL 3.2.0-dev of September 2023"
+  },
+  {
+   "name": "diffutils",
+   "version": "3.12.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:5e72238488b24f075c78609b203a1968ea99d89bac5864d83273fa424fe5d8acd394191ec02f8a3791dcda8f259a801e",
+   "instead": "diffutils 3.12-r3 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 3.12-r3 is built by us from pinned sources"
+  },
+  {
+   "name": "find",
+   "version": "0.10.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:451a34715fec1c5bfe78c7e4aee4a2d8806bea96b80d33a39f4a7f75d11dae98b78b8f75cb29a608ab8737290e9ba533",
+   "instead": "find 4.11.0 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 4.11.0 is built by us from pinned sources"
+  },
+  {
+   "name": "gawk",
+   "version": "5.3.2",
+   "target": "wasm32-wasix",
+   "digest": "sha384:1ae6dcf4d3c6d2c192d6ce579cad7fcb88c9ee80d871b66b12b3a856410432064ead43c41114e6071f3a4fe1144ac0fc",
+   "instead": "gawk 5.4.2-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 5.4.2-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "git",
+   "version": "2.51.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:6de4f5b835c406c81e0e7fcf3f833aca188d5b22d2fe99343843558d9842bc1fb1b7cecc7900a57912cd888be61ea254",
+   "instead": "git 2.56.1 wasm32-wasix-e83",
+   "reason": "our build before 2.56.1"
+  },
+  {
+   "name": "grep",
+   "version": "3.12.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:0eaf2f8f439023219891de8369f3f82e46a40de002a435c43f763091f6ade5e4a548c37935671a07a0a7291f4205ccb7",
+   "instead": "grep 3.12-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 3.12-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "gzip",
+   "version": "1.14.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:f5e88e69de61f0be5fd72a9575e8588ac4f300384a413fad49a1d3affc6baf0eb6eb73e5c2e8db8a5cb94a1bc04563a6",
+   "instead": "gzip 1.15 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 1.15 is built by us from pinned sources"
+  },
+  {
+   "name": "jq",
+   "version": "1.8.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:e91defb1dd87af67b6c236901794b25b6c87b8df9bce73bf068488be7fdd015f592ecb1dd1e5d945661f6c1c8da92fce",
+   "instead": "jq 1.8.1-r2 wasm32-wasix-e83",
+   "reason": "our build before 1.8.1-r2, which has the newer C library"
+  },
+  {
+   "name": "lua5.4",
+   "version": "5.4.9",
+   "target": "wasm32-wasix",
+   "digest": "sha384:424bd57a6489ce5b4f191e99a776423e8c9a33ac1985926e63ea83dd66fdc8392a1157e902c30ec92a1bd25091435530",
+   "instead": "lua5.4 5.4.9-r2 wasm32-wasix-e83",
+   "reason": "our build before 5.4.9-r2, which has the newer C library"
+  },
+  {
+   "name": "luac5.4",
+   "version": "5.4.9",
+   "target": "wasm32-wasix",
+   "digest": "sha384:4c9b7a61147fa62ed7bcb699fd836da5c8411edb482ad6a2bea5993d2b7fb48b4d05f2513dc337bd7e30d75345cea23d",
+   "instead": "luac5.4 5.4.9-r2 wasm32-wasix-e83",
+   "reason": "our build before 5.4.9-r2, which has the newer C library"
+  },
+  {
+   "name": "m4",
+   "version": "1.4.21",
+   "target": "wasm32-wasix",
+   "digest": "sha384:e936cdd426020eb3abded55b324d6886fd83ded272d8edd6063ccd2d3d8bc149ddd4ab4fa6c61ea46439adf37a2d3359",
+   "instead": "m4 1.4.21-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 1.4.21-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "make",
+   "version": "4.4.2",
+   "target": "wasm32-wasix",
+   "digest": "sha384:32dcec09d786156bb9c106932e5f8c6cf8efdd23cbbd1ef3c562f7666cc1f80a0bc7b461a35b4cc31eba700b4333213f",
+   "instead": "make 4.4.1-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 4.4.1-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "patch",
+   "version": "2.8.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:483685fcabfa7b88c5a65544111691fc24a82159948a41de957a5a0965f526665240b15192ca9ba13eb46c71b291587e",
+   "instead": "patch 2.8.1 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 2.8.1 is built by us from pinned sources"
+  },
+  {
+   "name": "rsync",
+   "version": "3.4.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:daa910f2ef27912ca913469d9dba03fac6ebe8cd57ac96af9e55a9586c5a80ab6358ee23fc181c60d57dfecea9da1050",
+   "instead": "rsync 3.5.2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 3.5.2 is built by us from pinned sources"
+  },
+  {
+   "name": "sed",
+   "version": "4.9.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:5a4656b990f8c0563ef7fbd8937cff22c79e97898c707edcac67125c14f4c340a69944616af10dd9b8cead950f6196f2",
+   "instead": "sed 4.10 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 4.10 is built by us from pinned sources"
+  },
+  {
+   "name": "sqlite3",
+   "version": "3.54.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:7ade069b2c0cf36912bb967cfe9d3fea06a54a8fe8a5acc40c5c9925a562915d2a3a02a6b73716ee4e4411760d376b35",
+   "instead": "sqlite3 3.54.1-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 3.54.1-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "tar",
+   "version": "1.35.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:9a720635e3b0a1ac8cddbae049e0fab2b81cf63844a21d4b280cb47a53f1c4f8b3e343028c75b0eaef41e07fa5dfc52c",
+   "instead": "tar 1.35-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 1.35-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "unzip",
+   "version": "6.0.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:5b5883c2cc4fbde8b89afc1b1017132b4af16b88090bb2a17ac75b1121d45b43b7ce3b3269d3baa240660716cb1e8e8b",
+   "instead": "unzip 6.0-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 6.0-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "wasix-bc",
+   "version": "1.08.2",
+   "target": "wasm32-wasix",
+   "digest": "sha384:b1fbed31dd10b87e3e0c325615fde28e013257043bf6f14d2d4e105aa2f416b859cddfdb74c1eed5c56047258a9b409d",
+   "instead": "wasix-bc 1.08.2-r2 wasm32-wasix-e83",
+   "reason": "our build before 1.08.2-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-bison",
+   "version": "3.8.2",
+   "target": "wasm32-wasix",
+   "digest": "sha384:d280d31174bc23ef72f03887275c7c8ff8901b83cb54e55d0d9ad9d990301cbc275c0617a7b15f1e9374a2fa461f1efa",
+   "instead": "wasix-bison 3.8.2-r2 wasm32-wasix-e83",
+   "reason": "our build before 3.8.2-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-coreutils",
+   "version": "9.12",
+   "target": "wasm32-wasix",
+   "digest": "sha384:69cb9844afde148943ebf44e30d13914c5a51ae062d66b66bdeda00778cb0766d246b04bfaf74b609e3b14b6afebc7b6",
+   "instead": "wasix-coreutils 9.12-r3 wasm32-wasix-e83",
+   "reason": "our build before 9.12-r3, which has the newer C library"
+  },
+  {
+   "name": "wasix-cpio",
+   "version": "2.15",
+   "target": "wasm32-wasix",
+   "digest": "sha384:e26c6cecb091d9173b2c0f77a042d000ec50a3636ed229604218c65c41d0218864b1f68492c13f53fab1462ca0c18434",
+   "instead": "wasix-cpio 2.15-r2 wasm32-wasix-e83",
+   "reason": "our build before 2.15-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-dash",
+   "version": "0.5.13.6",
+   "target": "wasm32-wasix",
+   "digest": "sha384:a7215dbf642c158a8d26c7d12dad0a2984b50fba3d73d6506027872f62720b16449fc367ddca2641c714c22735bf985f",
+   "instead": "wasix-dash 0.5.13.6-r3 wasm32-wasix-e83",
+   "reason": "our build before 0.5.13.6-r3, which has the newer C library"
+  },
+  {
+   "name": "wasix-flex",
+   "version": "2.6.4",
+   "target": "wasm32-wasix",
+   "digest": "sha384:048c844dfedc54a93e08202d533c0b77bab3d76474e2532623e85742da8f420a61760210e9521b63b4c7c75812cd70dd",
+   "instead": "wasix-flex 2.6.4-r2 wasm32-wasix-e83",
+   "reason": "our build before 2.6.4-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-gperf",
+   "version": "3.3",
+   "target": "wasm32-wasix",
+   "digest": "sha384:e5763bd411bf0eec16080b438e0dfc709d6284f252c0dabef3e62b947b36c0f53388225df5a46d29a8a1d314bdfd8c19",
+   "instead": "wasix-gperf 3.3-r2 wasm32-wasix-e83",
+   "reason": "our build before 3.3-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-libxml2",
+   "version": "2.15.4",
+   "target": "wasm32-wasix",
+   "digest": "sha384:2fa6faa22a48bfedce7ca4e28d5a61e5a3ee363cf6be2b468f78e6f049e3683c10e9f342e492c32e97a356fd0ed334f5",
+   "instead": "wasix-libxml2 2.15.4-r2 wasm32-wasix-e83",
+   "reason": "our build before 2.15.4-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-nasm",
+   "version": "3.02",
+   "target": "wasm32-wasix",
+   "digest": "sha384:2a61ba807ed4400f1c7109e6079f9b40430febc4e856b6d1d4ea4bd3198baeacdc10240f48004752627ffaa0284ebfc1",
+   "instead": "wasix-nasm 3.02-r2 wasm32-wasix-e83",
+   "reason": "our build before 3.02-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-re2c",
+   "version": "4.6",
+   "target": "wasm32-wasix",
+   "digest": "sha384:a41beb06d9e40190f87ca573004c7e0acf1cad9da9a76261dc4e296b132de43c1305c3cca97631dffbe1f8223a3db8a7",
+   "instead": "wasix-re2c 4.6-r2 wasm32-wasix-e83",
+   "reason": "our build before 4.6-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-ruff",
+   "version": "0.17.5",
+   "target": "wasm32-wasix",
+   "digest": "sha384:8397680c19fe24044fd26ce14418dbcb14b777639a4b75a09a9fe9ba21c24d968e818bd6b6d38ed9bf24518270bc9d99",
+   "instead": "wasix-ruff 0.17.5-r2 wasm32-wasix-e83",
+   "reason": "our build before 0.17.5-r2, which is built for the engine of 83 patches"
+  },
+  {
+   "name": "wasix-valkey",
+   "version": "9.2.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:010953710e4aae4881cc3aec42243b5ba0b546644da3d28bb732ca31fd8dde749edf84f2798e2bffd833ef92e6b78d7d",
+   "instead": "wasix-valkey 9.2.1-r2 wasm32-wasix-e83",
+   "reason": "our build before 9.2.1-r2, which has the newer C library"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0",
+   "target": "aarch64-apple-darwin",
+   "digest": "sha384:750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801",
+   "instead": "wasmer 7.6.0-p104 aarch64-apple-darwin",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0",
+   "target": "aarch64-unknown-linux-gnu",
+   "digest": "sha384:882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175",
+   "instead": "wasmer 7.6.0-p104 aarch64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0",
+   "target": "x86_64-unknown-linux-gnu",
+   "digest": "sha384:b0ebb7529ddacb2aa77bd8dde18ac3f62b16d9515bffaecf6243a6284f93400e4a455906211a3038463629066b3dd5f0",
+   "instead": "wasmer 7.6.0-p104 x86_64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0-p83",
+   "target": "aarch64-apple-darwin",
+   "digest": "sha384:35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
+   "instead": "wasmer 7.6.0-p104 aarch64-apple-darwin",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0-p83",
+   "target": "aarch64-unknown-linux-gnu",
+   "digest": "sha384:c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
+   "instead": "wasmer 7.6.0-p104 aarch64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0-p83",
+   "target": "x86_64-unknown-linux-gnu",
+   "digest": "sha384:918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
+   "instead": "wasmer 7.6.0-p104 x86_64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "xz",
+   "version": "5.8.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:de0d07942f33144fc1edc888d432281008213b79656baf744433a10bd6d7a16be2ee79112d2a32313b17997f5ae3b7df",
+   "instead": "xz 5.8.5 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 5.8.5 is built by us from pinned sources"
+  },
+  {
+   "name": "zip",
+   "version": "3.0.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:86788b0610ded97958887629ad33f70a8f7e3b991b4a675d2aeb691cad118c0cba6927f5e7c76e9527fab8af9a06069f",
+   "instead": "zip 3.0-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry; 3.0-r2 is built by us from pinned sources"
+  }
+ ]
+}

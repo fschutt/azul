@@ -35,17 +35,17 @@ static OURS: &str = "azp-";
 static SIGNS: [&str; 2] = ["authorization", "proxy-authorization"];
 /// The ends of the names of headers that a signed-in page sends with what it asks for.
 static ENDS_OF_SIGNS: [&str; 3] = ["-nonce", "-token", "-key"];
-/// Parts of the names in a query that may say who somebody is, words of such names, and the end of one. They count where a site does not name the cookies
+/// Parts of the names in a query that may say who somebody is, words of such names, and the ends of one. They count where a site does not name the cookies
 /// of its sign-in: there nobody said how a person is known.
 static SIGNS_OF_A_QUERY: [&str; 12] = ["auth", "credential", "hmac", "invit", "jwt", "login", "nonce", "pass", "secret", "sess", "ticket", "token"];
-static WORDS_OF_A_QUERY: [&str; 14] = ["code", "email", "hash", "mail", "member", "otp", "pin", "sid", "sig", "sign", "signature", "state", "uid", "user"];
-static END_OF_A_QUERY: &str = "key";
+static WORDS_OF_A_QUERY: [&str; 13] = ["code", "email", "hash", "mail", "member", "otp", "pin", "sig", "sign", "signature", "state", "uid", "user"];
+static ENDS_OF_A_QUERY: [&str; 3] = ["key", "sid", "zenid"];
 /// The headers that browsers and the networks before a server send with every request. At such a site another one may say who somebody is.
-static HEADERS: [&str; 57] = [
-    "accept*", "access-control-request-*", "cache-control", "cdn-loop", "cf-connecting*", "cf-ip*", "cf-ray", "cf-visitor", "cf-worker", "client-ip", "connection", "content-*", "cookie", "date", "device-memory",
-    "dnt", "downlink", "dpr", "early-data", "ect", "expect", "fastly-client-ip", "forwarded", "host", "if-*", "keep-alive", "origin", "pragma", "priority", "purpose", "range", "referer", "rtt", "save-data",
+static HEADERS: [&str; 63] = [
+    "accept*", "access-control-request-*", "alt-used", "cache-control", "cdn-loop", "cf-connecting*", "cf-ip*", "cf-ray", "cf-visitor", "cf-worker", "client-ip", "connection", "content-*", "cookie", "date", "device-memory",
+    "dnt", "downlink", "dpr", "early-data", "ect", "expect", "fastly-client-ip", "forwarded", "from", "host", "if-*", "keep-alive", "origin", "pragma", "priority", "purpose", "range", "referer", "rtt", "save-data",
     "sec-ch-*", "sec-fetch-*", "sec-gpc", "sec-purpose", "te", "traceparent", "tracestate", "trailer", "transfer-encoding", "true-client-ip", "upgrade", "upgrade-insecure-requests", "user-agent", "via",
-    "viewport-width", "width", "x-forwarded-for", "x-forwarded-host", "x-forwarded-port", "x-forwarded-proto", "x-real-ip", "x-request-id", "x-requested-with",
+    "viewport-width", "width", "x-amzn-trace-id", "x-forwarded-for", "x-forwarded-host", "x-forwarded-port", "x-forwarded-proto", "x-forwarded-scheme", "x-forwarded-server", "x-forwarded-ssl", "x-real-ip", "x-request-id", "x-requested-with",
 ];
 /// The cookies of the services that ask about cookies: they may make another page and say nothing of who somebody is.
 static CONSENTS: [&str; 5] = ["hu-consent", "cookieyes-consent", "CookieConsent", "OptanonConsent", "OptanonAlertBoxClosed"];
@@ -219,7 +219,7 @@ fn is_path(value: &str) -> bool {
 /// Whether the name of a value in a query may say who somebody is. It is a guess, and a mistake costs a kept answer.
 fn may_be_a_sign(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    SIGNS_OF_A_QUERY.iter().any(|part| name.contains(part)) || name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| WORDS_OF_A_QUERY.contains(&word) || word.ends_with(END_OF_A_QUERY))
+    SIGNS_OF_A_QUERY.iter().any(|part| name.contains(part)) || name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| WORDS_OF_A_QUERY.contains(&word) || ENDS_OF_A_QUERY.iter().any(|end| word.ends_with(end)))
 }
 
 /// Whether something in a request may say who asks, apart from its cookies, at a site that does not say how a person is known: a session in the address

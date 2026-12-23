@@ -293,6 +293,23 @@ pub(crate) fn excerpt(markdown: &str) -> Vec<String> {
         .collect()
 }
 
+/// A line of the notes as the window shows it: its words without the signs of Markdown, and the look that these ask for.
+#[must_use]
+pub(crate) fn shown(line: &str) -> (String, &'static str) {
+    let line = line.trim().replace("**", "");
+    let behind = line.trim_start_matches('#');
+    if behind.len() < line.len() && behind.starts_with(' ') {
+        return (behind.trim().to_string(), "font-weight: bold; margin-top: 4px;");
+    }
+    if let Some(item) = line.strip_prefix("- ") {
+        return (format!("\u{2022} {item}"), "");
+    }
+    match line.strip_prefix('_').and_then(|rest| rest.strip_suffix('_')) {
+        Some(words) => (words.to_string(), "font-style: italic;"),
+        None => (line, ""),
+    }
+}
+
 /// The writer for the notes: the model when the device has a generator, else the key sentences.
 fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
     match generator {

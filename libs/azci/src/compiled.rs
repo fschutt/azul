@@ -163,6 +163,9 @@ fn bring_module(on: &Place, label: &str, to: &Path, digest: &str, say: &mut dyn 
     if let Some(why) = on.guard.modules_off() {
         return Ok(Found::No(format!("no compiled module ({why})")));
     }
+    if on.guard.names_no_module_of(digest) {
+        return Ok(Found::No("the signed list names no compiled module".to_string()));
+    }
     let want = Want {
         module: digest,
         engine: WASMER_VERSION,

@@ -94,6 +94,11 @@ fn cannot_follow(job: &Job, why: String, alone_wait: Duration) -> Result<(), Str
 /// process, however it ends.
 pub async fn follow_in(setup: &Setup, store: &Store, job: &Job) -> Result<(), String> {
     let Some(_alone) = crate::fsio::lock_file_for(&job.dir.join("follow.lock"), setup.alone_wait)? else { return Ok(()) };
+    // The follower that had the lock may have written the end of the job meanwhile. A cancel that was written without one still has to reach a box that has it.
+    let to_stop = || job.state().status == Status::Cancelled && job.cancel_requested() && remote::read(job).is_some_and(|record| record.job.is_some());
+    if remote::ended(job) && !to_stop() {
+        return Ok(());
+    }
     let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
     let beating = tokio::spawn(beat(job.clone()));
     let result = run(setup, store, job, &mut record).await;

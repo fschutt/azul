@@ -164,6 +164,20 @@ def withdrawn_digests() -> set[str]:
     return {entry["digest"] for entry in json.loads(record.read_text())["withdrawn"]}
 
 
+def left_off(file: pathlib.Path = pathlib.Path(__file__).resolve().parent / "tools-gone.json") -> dict[tuple[str, str, str], dict[str, str]]:
+    """{(name, version, target): entry} of tools-gone.json: the tools of the store that the list does not name, each with the reason and with the line
+    that takes its place. An entry that does not say both is an error."""
+    out: dict[tuple[str, str, str], dict[str, str]] = {}
+    for entry in json.loads(file.read_text())["gone"]:
+        key = (entry["name"], entry["version"], entry["target"])
+        if key in out:
+            raise ValueError(f"{file.name} names {' '.join(key)} twice")
+        if not entry["reason"].strip() or len(entry["instead"].split()) != 3 or not entry["digest"].startswith("sha384:"):
+            raise ValueError(f"{file.name}: {' '.join(key)} needs a digest, a reason and `instead` (name, version and target of the line in its place)")
+        out[key] = entry
+    return out
+
+
 def pinned_patch_sets() -> set[str]:
     """The patch sets of the engines that tools.json pins: a compiled module of another one is loaded by no azci of this commit."""
     tools = json.loads((pathlib.Path(__file__).resolve().parent / "tools.json").read_text())["tools"]
@@ -181,7 +195,7 @@ def rows_with_a_manifest(index_data: dict[str, Any]) -> int:
 
 def compare_store_and_list(
     index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset(),
-    patch_sets: frozenset[str] | set[str] | None = None,
+    patch_sets: frozenset[str] | set[str] | None = None, gone: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     index_tools, index_artifacts = parse_index_tools_and_artifacts(index_data)
     serial, list_tools, list_artifacts = parse_tools_list(list_text)
@@ -189,6 +203,9 @@ def compare_store_and_list(
     kept = sorted(" ".join(k) for k, d in index_tools.items() if d in withdrawn)
     index_tools = {k: d for k, d in index_tools.items() if d not in withdrawn}
     list_tools = {k: d for k, d in list_tools.items() if not k[2].startswith(WITHDRAWN)}
+    # one that tools-gone.json names, with this digest, may be off the list
+    off = {k for k in index_tools.keys() - list_tools.keys() if k in (gone or {}) and gone[k]["digest"] == index_tools[k]}
+    index_tools = {k: d for k, d in index_tools.items() if k not in off}
 
     unsigned = [
         {"name": k[0], "version": k[1], "target": k[2], "digest": index_tools[k]}
@@ -238,6 +255,7 @@ def compare_store_and_list(
         "artifact_differences": artifact_differences,
         "variable_differences": variable_differences,
         "withdrawn_in_store": kept,
+        "left_off_the_list": sorted(" ".join(k) for k in off),
         "retired_artifacts_in_store": len(retired),
         "manifest_programs_in_store": rows_with_a_manifest(index_data),
     }
@@ -259,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         list_bytes = read_source(list_target)
         list_text = list_bytes.decode("utf-8")
         report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests(),
-                                        patch_sets=pinned_patch_sets())
+                                        patch_sets=pinned_patch_sets(), gone=left_off())
         report["signature"] = "good"
         try:
             release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
@@ -279,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if report["withdrawn_in_store"]:
             print(f"withdrawn, no node takes them: {', '.join(report['withdrawn_in_store'])}")
+        if report["left_off_the_list"]:
+            print(f"in the store and left off the list, each named with its reason in tools-gone.json: {len(report['left_off_the_list'])}")
         if report["retired_artifacts_in_store"] or report["manifest_programs_in_store"]:
             print(f"not on the list and not compared: {report['retired_artifacts_in_store']} modules of engines that are not pinned, "
                   f"{report['manifest_programs_in_store']} files that a manifest of their own names")

@@ -1276,7 +1276,13 @@ fn judge_rows(from: &dyn ToolSource, names: &[String], here: Option<&str>, guard
             }
         }
         if let (false, Some(why)) = (allowed, first) {
-            return Err(why);
+            // the list may name a build that needs a newer engine than this one: then a newer azci is what helps
+            let newer: Vec<&str> = rows
+                .iter()
+                .filter(|row| field(row, "name") == name && engine_need(field(row, "target")).is_some() && guard.tool(row).is_ok())
+                .map(|row| field(row, "target"))
+                .collect();
+            return Err(if newer.is_empty() { why } else { no_build(name, "the tool store", here, &newer) });
         }
         let has: Vec<&str> = rows.iter().filter(|row| field(row, "name") == name).map(|row| field(row, "target")).collect();
         if !has.iter().any(|target| fits(target, here)) && has.iter().any(|target| engine_need(target).is_some()) {
@@ -1300,27 +1306,29 @@ pub fn ensure_with(
         return pick(tools_of(own, transport, scratch("own"))?, names, "your tool store", here);
     }
     let cache = in_cache(setup.cache.clone());
-    let cached = if setup.cache.is_file() {
-        tools_of(&cache, transport, scratch("own"))?
-    } else {
-        Vec::new()
-    };
-    let missing: Vec<String> = names
-        .iter()
-        .filter(|n| !cached.iter().any(|t| t.name == **n && fits(&t.target, here)))
-        .cloned()
-        .collect();
+    let cached = if setup.cache.is_file() { open(&cache, transport, scratch("own")).tools()? } else { Vec::new() };
+    let of = |row: &Row, name: &str| field(row, "name") == name && fits(field(row, "target"), here);
+    // a build that has left the signed list is as good as none: the master has the one that took its place
+    let missing: Vec<String> =
+        names.iter().filter(|name| !cached.iter().any(|row| of(row, name) && guard.tool(row).is_ok())).cloned().collect();
     if !missing.is_empty() {
+        let refused = || cached.iter().filter(|row| missing.iter().any(|name| of(row, name))).find_map(|row| guard.tool(row).err());
         let master = setup
             .master
             .as_ref()
-            .ok_or_else(|| format!("{} is not in the local cache", missing.join(", ")))?;
+            .ok_or_else(|| refused().unwrap_or_else(|| format!("{} is not in the local cache", missing.join(", "))))?;
         let from = open_kept(master, transport, scratch("from"), Some(kept_index(&setup.cache)));
+        // a machine without a network hears first what is wrong with the build that it has
+        from.tools().map_err(|why| refused().map_or_else(|| why.clone(), |refusal| format!("{refusal}. The tool store has another build, and it did not answer: {why}")))?;
         let to = open(&cache, transport, scratch("to"));
         judge_rows(from.as_ref(), &missing, here, guard)?;
         replicate_rows(from.as_ref(), to.as_ref(), &missing, &|row| fits(field(row, "target"), here) && guard.tool(row).is_ok(), say)?;
     }
-    pick(tools_of(&cache, transport, scratch("own"))?, names, "the local cache", here)
+    let mut tools = pick(tools_of(&cache, transport, scratch("own"))?, names, "the local cache", here)?;
+    let rows = open(&cache, transport, scratch("own")).tools()?;
+    let row_of = |tool: &Tool| rows.iter().find(|row| (field(row, "name"), field(row, "version"), field(row, "target")) == (&tool.name, &tool.version, &tool.target));
+    tools.retain(|tool| row_of(tool).is_none_or(|row| guard.tool(row).is_ok()));
+    Ok(tools)
 }
 
 /// A tool whose file was put into a folder.
@@ -1739,7 +1747,10 @@ pub fn fetch(names: &[String]) -> Result<(), String> {
     if names.is_empty() {
         return Err("usage: azci tool fetch <name>...".to_string());
     }
-    let tools = ensure(&Setup::from_env()?, &Bundled, names, &mut |line| crate::say(&line))?;
+    let (setup, say) = (Setup::from_env()?, &mut |line: String| crate::say(&line));
+    refresh_list(&setup, say);
+    let guard = guard_by(&setup, tools_list::Rules::of(&crate::mesh::settings::load(&crate::job::Store::open_default()?)));
+    let tools = ensure_with(&setup, &Bundled, names, &guard, say)?;
     for line in tools::table(&tools) {
         crate::say(&line);
     }

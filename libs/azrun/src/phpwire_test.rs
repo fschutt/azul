@@ -390,7 +390,7 @@ fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     assert!(text.contains("foreach (['AZL_DB_USER', 'DB_USER', 'DB_USERNAME', 'DATABASE_URL'] as $name)") && text.contains("~^((?:mysql://)?azl)(?:"), "{text}");
     assert!(text.contains(&format!("$end = {END};")) && text.ends_with(THEN), "{text}");
     assert!(!text.contains("'.e'"), "that name is good for ever, and an app may write its settings down: {text}");
-    for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "define(", "THE_", "NAMES_WITH"] {
+    for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "DB_PASSWORD", "THE_", "NAMES_WITH"] {
         assert!(!text.contains(part), "{part} is for another app, or was not filled in: {text}");
     }
     assert_eq!(left_out(&plan), Vec::<String>::new());

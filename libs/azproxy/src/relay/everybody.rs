@@ -1,5 +1,5 @@
-//! A connection of the app that makes a page for everybody ([`super::front::EVERYBODY`]): it gets the kept answers ([`crate::answers`]), and has a
-//! connection to the database only once it asks something that is not kept.
+//! A connection of the app that makes a page for everybody: it gets the kept answers ([`crate::answers`]), and has a connection to the database only once
+//! it asks something that is not kept. It is known by the name that its request has ([`crate::peers::ahead`]), or by [`super::front::EVERYBODY`].
 //!
 //! Nothing of any visitor is in the request of such a page, so nothing of any visitor is in what it asks. A person who is signed in, a form that is
 //! sent, a job and the shell come in under the other name: they ask the database each time, and what they write makes the answers here old.
@@ -15,7 +15,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    io::{self, BufRead, BufReader, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -24,13 +24,15 @@ use std::{
 
 use super::{
     backend::RelayError,
-    dialect::{self, Translator},
-    front::{commands, Begun, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, SILENT_MOST, WHOLE_PACKET},
+    dialect::{self, begins, has, Translator},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
+    trouble::{Fault, Way},
     watch::{word_of, Watch},
 };
 use crate::{
-    answers::{ahead::{Ahead, Closed, Named, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Connected, Ending, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
+    kept::marks,
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -50,12 +52,6 @@ const LOOK_IN_TURN: Duration = Duration::from_secs(600);
 /// How long the connections that asked ahead rest for the next request of a person, who reads a page before he opens another.
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
-/// How often a silent connection looks whether its request has ended, and how long after the end it counts as one that the app leaves open. The app closes
-/// its connections as soon as the script ends.
-const LOOK_FOR_THE_END: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_millis(500) };
-const OPEN_AFTER: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(1) };
-/// How long the ones stay of an app that is known to keep them.
-const KEPT_FOR: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(10) };
 static COUNT: &str = "SELECT FOUND_ROWS()";
 /// What the columns take ([`Room`]); the ones of other types are not in the answer.
 static ROOMS: &str = "SELECT CONCAT(COALESCE(character_maximum_length, data_type), '|', table_name, '|', column_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint')";
@@ -110,6 +106,8 @@ pub(super) struct Line {
     words: Translator,
     /// The settings that were said.
     said: Vec<String>,
+    /// The error that the last answer was.
+    fault: Option<Fault>,
     /// Only questions were asked on it: it can rest as it is.
     is_plain: bool,
     /// The database answered on it since it was taken.
@@ -119,7 +117,7 @@ pub(super) struct Line {
 
 impl Line {
     fn new(login: Login, rests: Duration) -> Line {
-        Line { login, used: None, words: Translator::default(), said: Vec::new(), is_plain: true, is_sure: false, rests }
+        Line { login, used: None, words: Translator::default(), said: Vec::new(), fault: None, is_plain: true, is_sure: false, rests }
     }
 
     fn start(&mut self, Taken { used, said, is_sure }: Taken, sets: &[String]) {
@@ -181,7 +179,12 @@ impl Line {
         let passed = conn.write_packet(0, &message).map_err(Passed::from).and_then(|_| pass_answer(conn, COM_QUERY, time, &mut copying, wait));
         target.took(started.elapsed());
         self.is_sure |= passed.is_ok();
-        passed.map(|()| copying.copy)
+        let ended = passed?;
+        self.fault = match ended {
+            Ended::Well => None,
+            Ended::With(fault) => Some(fault),
+        };
+        Ok(copying.copy)
     }
 
     /// Gives the connection back for the next one, with the settings said: one that wrote is made new first, now that nobody waits for it.
@@ -203,7 +206,7 @@ impl Line {
     }
 }
 
-/// The statement before the one that comes, for `SELECT FOUND_ROWS()`.
+/// The last statement with rows, for `SELECT FOUND_ROWS()`.
 enum Before {
     /// It was asked of the database, or there was none.
     There,
@@ -211,6 +214,16 @@ enum Before {
     Given(Option<Arc<[u8]>>, String),
     /// It was asked at this tick, and its count is kept beside it.
     Counts(Key, u64),
+}
+
+impl Before {
+    /// What it is after one more statement that the database has answered. The count belongs to the last one with rows: a write or an error has none.
+    fn after(self, has_rows: bool) -> Before {
+        match self {
+            Before::Given(..) if !has_rows => self,
+            Before::Given(..) | Before::There | Before::Counts(..) => Before::There,
+        }
+    }
 }
 
 /// The way to the database for a reader. It takes a connection with the first question that needs one. After a connection failed the app of a visitor or
@@ -284,80 +297,26 @@ fn asks(text: &str) -> bool {
     }
 }
 
-/// The request that a connection is for.
-#[derive(Clone, Copy)]
-pub(super) struct Owner<'a> {
-    pub ahead: &'a Ahead,
-    pub named: &'a Named,
-}
-
-/// What the wait for a command came to.
-pub(super) enum Waited {
-    /// It begins, or the app closed the connection.
-    Comes,
-    /// None comes any more.
-    GivenUp,
-}
-
-/// Whether a connection holds something that its end would undo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Holds {
-    Nothing,
-    /// A transaction that has written.
-    Writes,
-}
-
-/// Sets the time that a read may take. macOS refuses that when the other side has closed; the next read says so by itself.
-fn patience(stream: &UnixStream, time: Duration) -> io::Result<()> {
-    match stream.set_read_timeout(Some(time)) {
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
-        other => other,
+/// Whether an answer that was given has to be asked for on the connection before `message` goes there: the app may ask, then or later, how many rows it
+/// had. A question has rows of its own, and one for what the last write did has to come right behind the write.
+fn needs_the_one_before(message: &[u8]) -> bool {
+    let text = message.get(1..).unwrap_or_default();
+    match message.first() {
+        Some(&(COM_QUERY | COM_STMT_PREPARE)) if has(text, "ROW_COUNT") || begins(text, &["GET"]) => false,
+        Some(&COM_QUERY) if begins(text, &["SELECT"]) => has(text, "FOUND_ROWS"),
+        Some(_) | None => true,
     }
 }
 
-impl Owner<'_> {
-    /// Waits for the next command, as long as any connection may be silent. An app that keeps its connections for later requests is found here: its
-    /// names were for one request each, so what it kept ends soon, but for a transaction.
-    pub(super) fn wait(self, input: &mut BufReader<&UnixStream>, stream: &UnixStream, holds: Holds) -> io::Result<Waited> {
-        if !input.buffer().is_empty() {
-            return Ok(Waited::Comes);
-        }
-        let begun = Instant::now();
-        // When its request was found to be over, and whether that was told.
-        let mut over: Option<(Instant, bool)> = None;
-        patience(stream, LOOK_FOR_THE_END)?;
-        let waited = loop {
-            match input.fill_buf() {
-                Ok(_) => break Waited::Comes,
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
-                Err(error) => return Err(error),
-            }
-            if self.named.has_ended() {
-                let (since, is_told) = over.get_or_insert_with(|| (Instant::now(), false));
-                if since.elapsed() >= OPEN_AFTER && !std::mem::replace(is_told, true) {
-                    self.ahead.left_open();
-                }
-                if since.elapsed() >= KEPT_FOR && holds == Holds::Nothing && self.ahead.is_kept() {
-                    break Waited::GivenUp;
-                }
-            }
-            if begun.elapsed() >= SILENT_MOST {
-                break Waited::GivenUp;
-            }
-        };
-        patience(stream, SILENT_MOST)?;
-        Ok(waited)
-    }
-}
-
-/// Whether a command asks for the count of the rows of the one before, in whatever words.
-fn says_found_rows(message: &[u8]) -> bool {
-    static NAME: &[u8] = b"FOUND_ROWS";
-    message.windows(NAME.len()).any(|part| part.eq_ignore_ascii_case(NAME))
+/// A transaction that runs.
+struct Within {
+    begun: Instant,
+    /// The tables that it has written: others see it when it has ended.
+    tables: BTreeSet<String>,
 }
 
 /// Serves a connection until the app leaves.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream, named): (&Shared, &UnixStream, Option<&Named>), reader: &Reader, mut line: Line) -> io::Result<()> {
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream, connected): (&Shared, &UnixStream, Option<&Connected<'_>>), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
@@ -365,7 +324,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         Reader::Everybody | Reader::Visitor => None,
         Reader::Person(visit) => Some(visit),
     };
-    let owner = named.map(|named| Owner { ahead: &answers.ahead, named });
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
@@ -388,30 +346,43 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         }
         target.wrote(text);
     };
-    // The tables that the transaction which runs has written: others see it when it has ended.
-    let mut within: Option<BTreeSet<String>> = None;
+    let mut within: Option<Within> = None;
+    let ends = |ending: Ending| {
+        if let Some(connected) = connected {
+            connected.ends(ending);
+        }
+    };
     if let Some(visit) = visit.filter(|visit| answers.may_keep(&[]) && visit.begins()) {
         ask_ahead(target, visit);
     }
     let mut before = Before::There;
+    let way = Way::from(reader);
     let begun = loop {
         let mut held = Held::of(shared);
-        let holds = if within.is_some() { Holds::Writes } else { Holds::Nothing };
-        let (last, message) = match next_command(input, out, (shared, stream, owner), &mut held, holds)? {
+        let (last, message) = match next_command(input, out, (shared, stream), &mut held)? {
             Command::Is(last, message) => (last, message),
             Command::Refused => continue,
             Command::Left => {
+                ends(Ending::ByTheApp);
                 line.rest(target);
+                return Ok(());
+            }
+            Command::Silent => {
+                ends(Ending::Silent);
                 return Ok(());
             }
             Command::Lost => return Ok(()),
         };
+        // The answers here were for a request that is over: what comes now is asked like any other.
+        if message.first() != Some(&COM_QUIT) && connected.is_some_and(Connected::has_ended) {
+            break (last, message);
+        }
         let reply = last.wrapping_add(1);
         let count_it = || shared.commands.fetch_add(1, Relaxed);
         let say = |out: &mut BufWriter<&UnixStream>, packet: &[u8]| out.write_all(&frame(reply, packet)).and_then(|()| out.flush());
         let text = match message.first() {
             Some(&COM_QUIT) => {
-                answers.ahead.closed(owner.map_or(Closed::Another, |_| Closed::OfANamedOne));
+                ends(Ending::ByTheApp);
                 line.rest(target);
                 return Ok(());
             }
@@ -463,7 +434,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 Source::Nowhere => {
                     count_it();
                     answers.miss();
-                    before = Before::There;
+                    target.troubles.note(way, text.as_bytes(), Fault::Away);
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                     continue;
                 }
@@ -471,7 +442,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             },
             Does::Sets if is_away && answers.knows_set(&key) && sets.len() < MOST_SETS => {
                 count_it();
-                before = Before::There;
                 sets.push(text);
                 say(out, &ok_packet())?;
                 continue;
@@ -486,10 +456,10 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 } else {
                     if asks(&text) {
                         answers.miss();
+                        target.troubles.note(way, text.as_bytes(), Fault::Away);
                     }
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                 }
-                before = Before::There;
                 continue;
             }
             Does::Own => break (last, message),
@@ -519,6 +489,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let fail = |out: &mut BufWriter<&UnixStream>, why: Option<RelayError>| -> io::Result<()> {
             shared.failed.fetch_add(1, Relaxed);
             target.has_failed();
+            target.troubles.note(way, text.as_bytes(), why.as_ref().map_or(Fault::Cut, Fault::from));
             answers.miss();
             // An error is sent only when nothing of an answer was, else the app would read it as a row.
             match why {
@@ -532,6 +503,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let server = line.used.as_ref().and_then(|used| used.conn.as_ref()).map(super::mysql::MySqlConn::server).unwrap_or_default();
         if let Some(what) = refused(text.as_bytes(), target, server) {
             shared.refused.fetch_add(1, Relaxed);
+            target.troubles.note(way, text.as_bytes(), Fault::NotRun(what));
             say(out, &error_packet(1142, "42000", &format!("{what} is not run for an app of this site")))?;
             continue;
         }
@@ -555,11 +527,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         if writes {
             writes_now(&text, false);
             if let (Some(within), Tables::Known(names)) = (&mut within, written(&text)) {
-                within.extend(names);
+                within.tables.extend(names);
             }
         }
+        // The end of a long one names no table: what it wrote first is not known by then.
+        let end: &str = if within.as_ref().is_some_and(|within| marks::end_of(within.begun.elapsed()).is_empty()) { "" } else { &text };
         if does == Does::Ends {
-            target.wrote(&text);
+            target.wrote(end);
         }
         let (tick, started) = (answers.written.now(), Instant::now());
         let was_sure = line.is_sure;
@@ -577,30 +551,36 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 if writes {
                     writes_now(&text, false);
                 } else if does == Does::Ends {
-                    target.wrote(&text);
+                    target.wrote(end);
                 }
                 return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
             }
         };
         let took = started.elapsed();
+        if let Some(fault) = line.fault.take() {
+            target.troubles.note(way, text.as_bytes(), fault);
+        }
         // Before the app knows that it is done: what it asks next is asked after the write.
         if writes {
             writes_now(&text, within.is_none());
         }
         let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
         match does {
-            Does::Begins if is_ok => within = Some(BTreeSet::new()),
+            Does::Begins if is_ok => within = Some(Within { begun: started, tables: BTreeSet::new() }),
             // With an error, or another one that began at once, all goes on at this connection.
             Does::Ends => {
-                target.wrote(&text);
+                target.wrote(end);
                 if copy.as_ref().is_some_and(|copy| is_done(copy)) {
-                    seen_by_all(&Tables::Known(within.take().unwrap_or_default().into_iter().collect()));
+                    seen_by_all(&Tables::Known(within.take().map(|within| within.tables).unwrap_or_default().into_iter().collect()));
                 }
             }
             _ => {}
         }
         out.flush()?;
+        // One that is too long for a copy has rows.
+        let has_rows = copy.as_ref().is_none_or(|copy| !matches!(copy.get(4), Some(0x00 | 0xFF)));
         let whole = copy.filter(|copy| is_whole(copy));
+        let past = std::mem::replace(&mut before, Before::There);
         before = match (does, whole) {
             (Does::Sets, _) => {
                 if is_ok {
@@ -608,9 +588,9 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     sets.push(text);
                     line.said.clone_from(&sets);
                 }
-                Before::There
+                past.after(has_rows)
             }
-            (Does::Reads { .. }, _) if within.is_some() => Before::There,
+            (Does::Reads { .. }, _) if within.is_some() => past.after(has_rows),
             (Does::Reads { tables, counts }, Some(copy)) => {
                 let question = Question { flags: login.flags, charset: login.charset, sets: sets.clone(), text, counts };
                 if let Some(visit) = visit.filter(|_| !tables.is_empty()) {
@@ -618,7 +598,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                         visit.saw(Plain { key, question, tables });
                         more_ahead(target, Some(visit));
                     }
-                    before = Before::There;
                     continue;
                 }
                 match reader {
@@ -631,12 +610,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 }
             }
             (Does::FoundRows, Some(copy)) => {
-                if let Before::Counts(key, tick) = before {
+                if let Before::Counts(key, tick) = past {
                     answers.put_count(&key, tick, Arc::from(copy));
                 }
                 Before::There
             }
-            _ => Before::There,
+            _ => past.after(has_rows),
         };
     };
     // The rest goes through one connection, and nobody looks at what it writes for this request.
@@ -647,25 +626,32 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     if let Err(why) = line.ready(target, &sets).and_then(|()| line.make_sure(target, &sets)) {
         shared.failed.fetch_add(1, Relaxed);
         target.has_failed();
+        target.troubles.note(way, begun.1.get(1..).unwrap_or_default(), Fault::from(&why));
         answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
-    // It asks in its own words how many rows the statement before has, and that one was given without the database.
-    if let (Before::Given(_, counted), true) = (&before, says_found_rows(&begun.1)) {
-        if line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)).is_err() {
+    if let (Before::Given(_, counted), true) = (&before, needs_the_one_before(&begun.1)) {
+        if let Err(passed) = line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)) {
             shared.failed.fetch_add(1, Relaxed);
             target.has_failed();
+            target.troubles.note(way, counted.as_bytes(), Fault::from(&passed));
             answers.miss();
             return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", "MySQL server has gone away"))).and_then(|()| out.flush());
         }
     }
     let words = std::mem::take(&mut line.words);
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
-    let begun = Begun { last: begun.0, message: begun.1, words };
-    if commands(input, out, conn, target, login, (shared, stream, owner), Some(begun)).unwrap_or(false) {
-        line.rest(target);
-    } else {
-        answers.miss();
+    let begun = Begun { last: begun.0, message: begun.1, words, within: within.map(|within| within.begun), way };
+    match commands(input, out, conn, target, login, (shared, stream), Some(begun)).unwrap_or(Parted::Within) {
+        Parted::Between => {
+            ends(Ending::ByTheApp);
+            line.rest(target);
+        }
+        Parted::Within => answers.miss(),
+        Parted::Silent => {
+            ends(Ending::Silent);
+            answers.miss();
+        }
     }
     Ok(())
 }
@@ -875,7 +861,7 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
             for one in &found {
                 let mut parts = one.splitn(3, '|');
                 if let (Some(room), Some(table), Some(column)) = (parts.next().and_then(Room::of), parts.next(), parts.next()) {
-                    drop(rooms.entry(table.to_string()).or_default().insert(column.to_string(), room));
+                    rooms.entry(table.to_string()).or_default().insert(column.to_string(), room);
                 }
             }
         }

@@ -503,6 +503,28 @@ fn a_module_that_the_list_lacks_is_compiled_here_and_the_cache_of_wasmer_stays_e
 }
 
 #[test]
+fn the_master_is_not_asked_for_a_module_of_which_the_list_names_none() {
+    let fixture = Fixture::new("none-named", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let of_another = ModuleLine { module: format!("sha384:{}", "cd".repeat(48)), ..module_line("x86-64-v3", &fixture.artifact_digest) };
+    let (mut setup, guard) = judged(&fixture, &release, vec![of_another], 200);
+    let none = ["program: the signed list names no compiled module: the engine compiles it when it first starts"];
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, none);
+    // a master that does not answer would be said
+    setup.master = Some(Location::Web("http://127.0.0.1:1/v1".to_string()));
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, none);
+    let (_, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &fixture.artifact_digest)], 200);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert!(said[0].starts_with("program: no compiled module ("), "{said:?}");
+}
+
+#[test]
 fn a_row_with_another_digest_than_its_line_is_refused_with_the_digest_of_the_row() {
     let fixture = Fixture::new("digest", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
     let machine = Machine::new(X86, &flags(V3)).unwrap();

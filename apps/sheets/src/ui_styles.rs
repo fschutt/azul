@@ -108,7 +108,8 @@ pub(crate) fn drawer(s: &AppState, app: &RefAny) -> Dom {
     for (index, name) in NAMES.iter().enumerate() {
         let mut children = vec![Dom::create_span_with_text(label(name)).with_css(look_css(index))];
         if !SAMPLES[index].is_empty() {
-            children.push(Dom::create_span_with_text(AzString::from(SAMPLES[index])).with_css("color: system:secondary-text; font-size: 13px;"));
+            let sample = if s.cache.snapshot.decimal_comma { crate::csv_tsv::swapped(SAMPLES[index], '.') } else { None };
+            children.push(Dom::create_span_with_text(AzString::from(sample.as_deref().unwrap_or(SAMPLES[index]))).with_css("color: system:secondary-text; font-size: 13px;"));
         }
         content.add_child(plain_toggle(
             &row_css(height, lit == Some(index)),
