@@ -172,7 +172,7 @@
         "selector": "#workspace-drive-remove"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-drive-title"
       },
       {

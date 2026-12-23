@@ -120,8 +120,7 @@ fn limits_card(ws: &Ws, app: &RefAny) -> Dom {
     card(
         "workspace-buy-limits",
         vec![
-            heading(&t("azworkspace-buy-limits-title")),
-            muted(&t_args("azworkspace-buy-limits-lead", &[("currency", Arg::from(currency))])),
+            heading(&t_args("azworkspace-buy-limits-title", &[("currency", Arg::from(currency))])),
             controls(vec![
                 field_of(BuyField::PerPurchase, &ws.drafts.buy.per_purchase, "azworkspace-buy-limit-one", "workspace-buy-limit-one"),
                 field_of(BuyField::PerDay, &ws.drafts.buy.per_day, "azworkspace-buy-limit-day", "workspace-buy-limit-day"),
@@ -172,13 +171,13 @@ fn key_part(ws: &Ws, app: &RefAny, seller: Seller, name: &str) -> Vec<Dom> {
             if state == KeyState::DnsOnly {
                 rows.push(plain(&t_args("azworkspace-buy-dns-only", &who)).with_id("workspace-buy-dns-only"));
             }
-            let help = match seller {
-                Seller::Cloudflare => "azworkspace-buy-key-help-cloudflare",
-                Seller::Epik => "azworkspace-buy-key-help-epik",
+            let (help, label) = match seller {
+                Seller::Cloudflare => ("azworkspace-buy-key-help-cloudflare", "azworkspace-cf-key"),
+                Seller::Epik => ("azworkspace-buy-key-help-epik", "azworkspace-buy-key-field"),
             };
             rows.push(muted(&t(help)).with_id("workspace-buy-key-help"));
             rows.push(controls(vec![
-                secret_field(app, Field::Buy(BuyField::Key), &ws.drafts.buy.key, "azworkspace-buy-key-field", "azworkspace-buy-key-placeholder", "workspace-buy-key", "gap: 3px; flex-grow: 1; min-width: 220px;"),
+                secret_field(app, Field::Buy(BuyField::Key), &ws.drafts.buy.key, label, "azworkspace-buy-key-placeholder", "workspace-buy-key", "gap: 3px; flex-grow: 1; min-width: 220px;"),
                 primary(app, "azworkspace-buy-key-save", "workspace-buy-key-save", act(BuyAct::KeySave)),
             ]));
             rows

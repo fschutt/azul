@@ -136,7 +136,7 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
         gbutton(app, "azworkspace-databases-bind", &format!("workspace-database-bind-{index}"), bind, may, NOT_ALLOWED),
         gbutton(app, "azworkspace-databases-rotate", &format!("workspace-database-rotate-{index}"), rotate, may, NOT_ALLOWED),
     ];
-    // A page that uses it would stay on it: "Unbind" of each page comes first.
+    // A page that uses it would stay on it: "Disconnect" of each page comes first.
     if database.bindings.is_empty() {
         buttons.push(gbutton(app, "azworkspace-databases-remove", &format!("workspace-database-remove-{index}"), remove, may, NOT_ALLOWED));
     }

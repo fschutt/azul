@@ -103,7 +103,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Not active yet: no runner takes a sealed job."
+        "text": "Not active yet: no runner takes encrypted jobs."
       },
       {
         "op": "assert_response",

@@ -105,7 +105,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 2 of 4: Change the name servers"
+        "text": "Step 2 of 4: Change name servers"
       },
       {
         "op": "assert_response",
@@ -257,7 +257,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for the change"
+        "text": "Step 3 of 4: Wait for DNS"
       },
       {
         "op": "assert_response",
@@ -289,7 +289,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back"
+        "text": "Undo move"
       },
       {
         "op": "assert_response",
@@ -501,7 +501,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 4 of 4: Check every line"
+        "text": "Step 4 of 4: Check DNS records"
       },
       {
         "op": "assert_response",
@@ -741,7 +741,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back for shop.example"
+        "text": "Undo move of shop.example?"
       },
       {
         "op": "assert_response",
@@ -957,7 +957,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for the change"
+        "text": "Step 3 of 4: Wait for DNS"
       },
       {
         "op": "assert_response",

@@ -101,7 +101,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your drive has no folder yet. Set one under Mail backup."
+        "text": "Your drive has no folder yet. Set one under Mail > Backup."
       },
       {
         "op": "assert_response",
