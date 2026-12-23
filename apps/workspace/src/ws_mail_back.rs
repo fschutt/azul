@@ -82,8 +82,7 @@ struct ReadOnly(Arc<dyn KeyringStore>);
 
 impl KeyringStore for ReadOnly {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        // the entries are AzDrive's: they stay where they are, so an AzDrive of the time before finds them too
-        self.0.look(key)
+        self.0.get(key)
     }
 
     fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {

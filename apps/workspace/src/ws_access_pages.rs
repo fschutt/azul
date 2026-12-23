@@ -117,7 +117,7 @@ pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, ta
         }
         for plan in &plans {
             match pages.ask_again(plan) {
-                Ok(delivery) => miss(delivery.missed),
+                Ok(delivery) => miss(delivery.unconfirmed()),
                 // the look after it says who has it still
                 Err(PagesError::Unreachable) => {}
                 // one site that is refused does not keep the others open

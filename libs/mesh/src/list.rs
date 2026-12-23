@@ -6,6 +6,7 @@
 //! network main
 //! serial 4
 //! issued 1800000000
+//! origin 5b1f..(32 digits)
 //! before 77aa..(96 digits) 41c0.. 9e02..
 //! server fra1 3f9a..(96 digits) 203.0.113.10:443 [2001:db8::10]:443 | place 50.11,8.68 Frankfurt
 //! server sfo1 9b21.. 198.51.100.7:443
@@ -22,8 +23,11 @@
 //! **A removal is for ever.** The id of a server that was taken out stays in the list as `removed`, with the serial of the list that took it out, and no list
 //! names it as a server again: one that comes back makes new keys, so it has a new id.
 //!
+//! **A network has an origin**, a random number from the day when it was founded. Another network of the same owner and name, one from before, is another
+//! network: its lists have higher numbers, and none of them counts.
+//!
 //! **Two changes at once.** When two computers of the owner sign the next list at the same moment, one of the two changes is lost. So a list names the ones
-//! that it was made from in `before` (their digests, the last one first). Who holds number 5 and gets another number 5 keeps his ([`Refused::Conflict`]); who
+//! that it was made from in `before` (their digests, the last one first). Who holds number 5 and gets another number 5 keeps his ([`News::Conflict`]); who
 //! gets number 6 that was not made from his number 5 takes it, for all must end with the same list, and hears that a change was lost ([`News::LostChange`]).
 //! The program must say both to the owner. A removal is never lost with it: a list that takes out a server which the newest one does not name as removed is kept
 //! beside that one ([`Known`]) and handed on with it, until the owner signs the next.
@@ -52,7 +56,7 @@ pub const MOST_NOTE: usize = 200;
 pub const MOST_BYTES: usize = 128 * 1024;
 /// How many lists before it a list names.
 pub const MOST_BEFORE: usize = 8;
-/// The most servers that a list names as removed.
+/// The most servers that a list names as removed. After that nobody can be taken out any more, so [`List::removals_left`] is to be said to the owner in time.
 pub const MOST_REMOVED: usize = 512;
 /// The most older lists that are kept beside the newest one, and the bytes of all together.
 const MOST_FORKS: usize = 31;
@@ -96,6 +100,8 @@ pub enum Wrong {
     Order,
     /// Two servers with one id.
     SameId(String, String),
+    /// The network has no origin.
+    NoOrigin,
     /// More than [`MOST_REMOVED`].
     ManyRemoved,
     /// A line `removed` that is not written as one, is there twice, or is not in the order of the ids.
@@ -128,7 +134,8 @@ impl fmt::Display for Wrong {
             Wrong::Note(name) => write!(out, "the note of {name} is one line of at most {MOST_NOTE} bytes"),
             Wrong::Order => out.write_str("each server is listed once, in the order of the names"),
             Wrong::SameId(one, other) => write!(out, "{one} and {other} have the same id"),
-            Wrong::ManyRemoved => write!(out, "a list names at most {MOST_REMOVED} servers that were taken out: begin a new network"),
+            Wrong::NoOrigin => out.write_str("a network is known by 32 hexadecimal digits from the day when it was founded"),
+            Wrong::ManyRemoved => write!(out, "a list names at most {MOST_REMOVED} servers that were taken out: found a new network"),
             Wrong::NoRemoval => out.write_str("a server that was taken out is named once by its id and a number, in the order of the ids"),
             Wrong::WasRemoved(name) => write!(out, "{name} was taken out of the network before and stays out: make new keys on it, then add it again"),
             Wrong::OtherWriting => out.write_str("it is not written the one way a list is written"),
@@ -143,12 +150,12 @@ pub enum Refused {
     Malformed(Wrong),
     /// The owner did not sign it.
     NotSigned,
+    /// It has the name of this network and is one from before, or one that was founded twice.
+    OtherOrigin,
     /// It is the list of another network.
     OtherNetwork(String),
     /// The one that is held is newer.
     Older { serial: u64, held: u64 },
-    /// The one that is held has this serial and another content.
-    Conflict { serial: u64 },
     /// The owner signs with keys of suite 3, and these are others.
     OtherSuite,
     /// It could not be signed.
@@ -160,9 +167,9 @@ impl fmt::Display for Refused {
         match self {
             Refused::Malformed(why) => write!(out, "the list of servers cannot be read: {why}"),
             Refused::NotSigned => out.write_str("the list of servers is not signed by the owner"),
+            Refused::OtherOrigin => out.write_str("this is the list of another network with the same name: one from before, or it was founded twice"),
             Refused::OtherNetwork(name) => write!(out, "this is the list of the network {name}"),
             Refused::Older { serial, held } => write!(out, "the list of servers has the number {serial}, and number {held} is here already"),
-            Refused::Conflict { serial } => write!(out, "there are two different lists of servers with the number {serial}: the one that is here stays. Change the network once more, then all have the same list"),
             Refused::OtherSuite => out.write_str("the owner signs a list of servers with keys of suite 3"),
             Refused::NotMade(error) => write!(out, "the list of servers could not be signed: {error}"),
         }
@@ -246,6 +253,8 @@ pub struct List {
     pub serial: u64,
     /// Seconds since 1970 when it was signed, by the clock of the owner. For people.
     pub issued: u64,
+    /// Random, from the first list on ([`crate::kept::Kept::found`]).
+    pub origin: [u8; 16],
     /// The digests of the lists it was made from, the last one first ([`MOST_BEFORE`] at most).
     pub before: Vec<Digest>,
     /// In the order of their names.
@@ -258,7 +267,7 @@ impl List {
     /// The list of a network without servers, before the first one is signed.
     #[must_use]
     pub fn new(network: &str) -> List {
-        List { network: network.to_string(), serial: 0, issued: 0, before: Vec::new(), servers: Vec::new(), removed: Vec::new() }
+        List { network: network.to_string(), serial: 0, issued: 0, origin: [0; 16], before: Vec::new(), servers: Vec::new(), removed: Vec::new() }
     }
 
     #[must_use]
@@ -270,7 +279,19 @@ impl List {
     /// address that a listener for both kinds writes as an IPv6 one (`::ffff:203.0.113.10`) is the same address.
     #[must_use]
     pub fn has_address(&self, address: IpAddr) -> bool {
-        self.servers.iter().flat_map(|server| &server.addresses).any(|have| have.ip().to_canonical() == address.to_canonical())
+        self.server_at(address).is_some()
+    }
+
+    /// The server of the list that has this address; the first one, when several do.
+    #[must_use]
+    pub fn server_at(&self, address: IpAddr) -> Option<&Server> {
+        self.servers.iter().find(|server| server.addresses.iter().any(|have| have.ip().to_canonical() == address.to_canonical()))
+    }
+
+    /// How many servers can still be taken out in the life of this network. Said to the owner in time: below 100, he founds a new one.
+    #[must_use]
+    pub fn removals_left(&self) -> usize {
+        MOST_REMOVED.saturating_sub(self.removed.len())
     }
 
     /// Puts a server in, in place of the one that has its name.
@@ -286,7 +307,7 @@ impl List {
     }
 
     fn body(&self) -> String {
-        let mut text = format!("{HEADER}\nnetwork {}\nserial {}\nissued {}\nbefore", self.network, self.serial, self.issued);
+        let mut text = format!("{HEADER}\nnetwork {}\nserial {}\nissued {}\norigin {}\nbefore", self.network, self.serial, self.issued, hex(&self.origin));
         for digest in &self.before {
             text.push(' ');
             text.push_str(&hex(digest));
@@ -318,7 +339,7 @@ impl List {
         let gone = held.list.servers.iter().filter(|server| wanted.server(&server.id).is_none()).map(|server| Removed { id: server.id, serial });
         let mut removed: Vec<Removed> = held.list.removed.iter().copied().chain(gone).collect();
         removed.sort_by_key(|removed| removed.id);
-        Some(List { network: newest.network.clone(), serial, issued: now, before, servers: wanted.servers, removed })
+        Some(List { network: newest.network.clone(), serial, issued: now, origin: newest.origin, before, servers: wanted.servers, removed })
     }
 
     /// Which list this is, by all that it says.
@@ -331,6 +352,9 @@ impl List {
     fn check(&self) -> Result<(), Wrong> {
         if !valid_name(&self.network) {
             return Err(Wrong::NetworkName(self.network.clone()));
+        }
+        if self.origin == [0; 16] {
+            return Err(Wrong::NoOrigin);
         }
         if self.before.len() > MOST_BEFORE {
             return Err(Wrong::ManyBefore);
@@ -380,6 +404,7 @@ impl List {
         let network = field("network")?.to_string();
         let mut number = |name: &'static str| field(name)?.parse::<u64>().map_err(|_| Wrong::NoNumber(name));
         let (serial, issued) = (number("serial")?, number("issued")?);
+        let origin = field("origin").map(unhex)?.and_then(|origin| origin.try_into().ok()).ok_or(Wrong::NoOrigin)?;
         let before = lines.next().and_then(|line| line.strip_prefix("before")).ok_or(Wrong::NoLine("before"))?;
         let before = before.split(' ').skip(1).take(MOST_BEFORE + 1).map(|word| unhex(word)?.try_into().ok()).collect::<Option<Vec<Digest>>>().ok_or(Wrong::NoDigest)?;
         let (mut servers, mut removed) = (Vec::new(), Vec::new());
@@ -390,7 +415,7 @@ impl List {
                 servers.push(Server::parse(line)?);
             }
         }
-        let list = List { network, serial, issued, before, servers, removed };
+        let list = List { network, serial, issued, origin, before, servers, removed };
         list.check()?;
         if list.body() != body {
             return Err(Wrong::OtherWriting);
@@ -625,6 +650,8 @@ pub enum News {
     LostChange,
     /// It holds from now on. It is so much newer that nobody can say whether it was made from the one that was here: the owner looks at his servers.
     NewerNotKnown,
+    /// Nothing: it has the number of the one that is here and says something else. Each server keeps its own until the owner signs the next. He must hear it.
+    Conflict { serial: u64 },
     /// It is not newer, and takes out a server that the one that holds does not name as removed. That counts from now on.
     Removal,
 }
@@ -701,6 +728,9 @@ pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyK
         if signed.list.network != network {
             return Err(Refused::OtherNetwork(signed.list.network));
         }
+        if known.as_ref().is_some_and(|known| known.newest.list.origin != signed.list.origin) {
+            return Err(Refused::OtherOrigin);
+        }
         theirs.push(signed.clone());
         known = Some(match known {
             None => {
@@ -732,9 +762,8 @@ pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyK
     let (own, stand) = (known.stand(), Stand::of(theirs.as_ref()));
     if news == News::Same && stand != own {
         if theirs.is_some_and(|theirs| theirs.newest.list.serial == own.serial && theirs.newest.list != known.newest.list) {
-            return Err(Refused::Conflict { serial: own.serial });
-        }
-        if highest < own.serial {
+            news = News::Conflict { serial: own.serial };
+        } else if highest < own.serial {
             return Err(Refused::Older { serial: highest, held: own.serial });
         }
     }

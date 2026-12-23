@@ -17,7 +17,7 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::home::Home;
+use crate::{home::Home, outcome};
 
 /// How long one script may run.
 pub const SCRIPT_SECONDS: u64 = 300;
@@ -56,7 +56,9 @@ pub fn describe(words: &Words) -> String {
 pub fn failure_of(words: &Words) -> Failure {
     let (code, status) = match words.key.as_str() {
         "azworkspace-ssh-auth-failed" | "azworkspace-ssh-host-key-changed" => ("ssh-denied", exit::DENIED),
-        "azworkspace-ssh-refused" | "azworkspace-ssh-unreachable" | "azworkspace-ssh-no-such-host" | "azworkspace-ssh-timeout" => ("ssh-unreachable", exit::TRY_LATER),
+        "azworkspace-ssh-refused" | "azworkspace-ssh-unreachable" | "azworkspace-ssh-no-such-host" => (outcome::SSH_UNREACHABLE, exit::TRY_LATER),
+        // The time ran out, or ssh ended without a reason that it knows: a script may be at work on the server, or be done.
+        "azworkspace-ssh-timeout" | "azworkspace-ssh-failed" => (outcome::SSH_LOST, exit::TRY_LATER),
         "azproxy-key-in-store" => ("key-in-store", exit::REFUSED),
         "azworkspace-ssh-kex-refused" | "azworkspace-ssh-local-no-pq-kex" => ("ssh-kex", exit::REFUSED),
         "azworkspace-ssh-key-unusable" | "azworkspace-ssh-host-invalid" | "azworkspace-ssh-user-invalid" | "azworkspace-ssh-port-invalid" | "azworkspace-ssh-no-client" => ("ssh-config", exit::CONFIG),
@@ -231,7 +233,11 @@ pub fn state(output: &Output) -> StepState {
 ///
 /// A failure (77) for a key that changed or is not the expected one, or is new and nobody confirmed it.
 pub fn trust_host(ssh: &dyn SshTransport, home: &Home, host: &str, port: u16, expected: Option<&str>, ask: &mut dyn FnMut(&HostKey) -> bool) -> Result<String, Failure> {
-    let trust = check_host_key(ssh, &home.known_hosts(), host, port).map_err(|words| failure_of(&words))?;
+    // This is the first word to a server: a connection that is lost here has sent nothing.
+    let trust = check_host_key(ssh, &home.known_hosts(), host, port).map_err(|words| match failure_of(&words) {
+        failure if failure.code == outcome::SSH_LOST => Failure { code: outcome::SSH_UNREACHABLE.to_string(), ..failure },
+        failure => failure,
+    })?;
     match trust {
         HostTrust::Pinned { fingerprint } => Ok(fingerprint),
         HostTrust::Changed { pinned, seen } => Err(Failure::new(exit::DENIED, "host-key-changed", format!("the host key of {host} is {} and the one that was confirmed is {}. Nothing was sent. If the server was set up again, take its line out of {} and run the command again", seen.fingerprint, pinned.join(", "), home.known_hosts().display()))),

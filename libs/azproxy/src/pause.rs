@@ -363,7 +363,10 @@ mod owner {
     use azworkspace_core::ssh::SshTransport;
 
     use super::{sign, Pause, MAX_BYTES, MAX_SKEW_SECONDS};
-    use crate::home::Home;
+    use crate::{
+        home::Home,
+        outcome::{self, Answers},
+    };
 
     fn note(home: &Home, network: &str, host: &str) -> std::path::PathBuf {
         home.dir().join("pauses").join(network).join(format!("{host}.txt"))
@@ -376,8 +379,8 @@ mod owner {
         Pause::parse_body(&String::from_utf8(bytes).ok()?).ok()
     }
 
-    /// Signs the word of the owner about `host` and gives it to `servers`, one after the other. Returns the servers that hold it and the ones
-    /// that do not, with the reason: these hear it from the others when they are back.
+    /// Signs the word of the owner about `host` and gives it to `servers`, one after the other. A server that does not take it hears it
+    /// from the others when it is back.
     ///
     /// Its time is after the one of the word before it that this computer signed, also when the clock was ahead then.
     ///
@@ -385,7 +388,7 @@ mod owner {
     ///
     /// A failure when it cannot be signed or written down.
     #[allow(clippy::too_many_arguments)]
-    pub fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, host: &str, paused: bool, servers: &[String], now: u64, rng: &mut dyn Rng) -> Result<(Vec<String>, Vec<(String, Failure)>), Failure> {
+    pub fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, host: &str, paused: bool, servers: &[String], now: u64, rng: &mut dyn Rng) -> Result<Answers<()>, Failure> {
         let keys = home.control_keys(false)?;
         let path = note(home, network, host);
         let before = last(home, network, host).map(|pause| pause.issued);
@@ -395,15 +398,10 @@ mod owner {
         perm::make_private_dir(&home.dir().join("pauses"))?;
         perm::make_private_dir(&home.dir().join("pauses").join(network))?;
         perm::write_file(&path, pause.body().as_bytes(), 0o600, true)?;
-        let (mut told, mut missed) = (Vec::new(), Vec::new());
-        for name in servers {
+        Ok(Answers::ask(servers, |name| {
             let (mut said, mut quiet): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
-            match crate::issue::deliver(ssh, home, name, &text, false, rng, &mut said as &mut dyn Write, &mut quiet) {
-                Ok(_) => told.push(name.clone()),
-                Err(failure) => missed.push((name.clone(), failure)),
-            }
-        }
-        Ok((told, missed))
+            outcome::of(crate::issue::deliver(ssh, home, name, &text, false, rng, &mut said as &mut dyn Write, &mut quiet).map(|_| ()))
+        }))
     }
 }
 

@@ -173,9 +173,9 @@ fn the_exit_status_says_what_happened() {
     let low_byte = |status: i32| status.rem_euclid(256).to_string();
     for (status, expected) in [
         (-25300, Ok(None)),
-        (-25308, Err(KeyringError::Denied)),
-        (-25293, Err(KeyringError::Denied)),
-        (-128, Err(KeyringError::Denied)),
+        (-25308, Err(KeyringError::NotAsked)),
+        (-25293, Err(KeyringError::WrongPassword)),
+        (-128, Err(KeyringError::Closed)),
         (-25291, Err(KeyringError::Unavailable)),
         (-25307, Err(KeyringError::Unavailable)),
         (-25244, Err(KeyringError::Failed(String::from("the login keychain answered 100")))),

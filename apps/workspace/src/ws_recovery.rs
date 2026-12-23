@@ -11,7 +11,7 @@ use std::{
 use azul::prelude::*;
 use azul_appkit::{l10n::t, pieces};
 use azul_crypto::rng::OsRng;
-use azul_storage::keyring::{KeyringError, KeyringStore, Protection, Remake};
+use azul_storage::keyring::{Asking, KeyringError, KeyringStore, Protection, Remake};
 use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
     accounts_here::AccountsHere,
@@ -37,8 +37,9 @@ pub(crate) const SHARED: &str = "azlin";
 const OWNER: &str = azproxy::keychain::OWNER_SERVICE;
 const CI: &str = azworkspace_core::secret_stores_library::KEYRING_SERVICE;
 
-/// The entry of the shared keyring that says when the newest code was made: an older file that somebody brings back is not taken for the newest one.
-const NEWEST: &str = "azworkspace.recovery.newest";
+/// The entry of the shared keyring that says when the newest code of the account was made: an older file that somebody brings back is not
+/// taken for the newest one.
+pub(crate) const NEWEST: &str = "azworkspace.recovery.newest";
 
 /// What the key of the account gives for the copies, read when it was proven.
 #[derive(Clone, Debug)]
@@ -136,7 +137,7 @@ impl WithCopy {
 fn mine(dir: &std::path::Path, proven: &Proven) -> Option<(RecoveryFile, Proof)> {
     let (id, proof) = proven.get()?;
     let file = recovery::load(dir).ok()??;
-    let account = account::load_file(dir).ok()??;
+    let account = account::load_file(dir)?;
     let is_newest = proof.newest.is_none_or(|made| made == file.made);
     (account.key_id() == id && file.is_of(&account.public) && is_newest).then_some((file, proof))
 }
@@ -168,10 +169,6 @@ impl KeyringStore for WithCopy {
 
     fn could_be_bound(&self, key: &str) -> bool {
         self.below.could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.below.look(key)
     }
 
     fn protection(&self) -> Protection {
@@ -339,57 +336,105 @@ fn newest_is(file: &RecoveryFile, shared: &Arc<dyn KeyringStore>, proven: &Prove
     Ok(())
 }
 
-/// Whether the recovery file in `dir` is the one of the newest code of `id`, and brings the account back: asked, with the keyring that may ask the
-/// person, before this computer forgets the account. Blocking.
-pub(crate) fn brings_back(dir: &std::path::Path, id: &str, shared: &dyn KeyringStore) -> bool {
-    let Ok(Some(file)) = recovery::load(dir) else { return false };
-    let Ok(Some(account)) = account::load_file(dir) else { return false };
-    let Ok(newest) = shared.get(NEWEST) else { return false };
-    let is_newest = newest.and_then(|made| made.trim().parse::<u64>().ok()).is_none_or(|made| made == file.made);
-    account.key_id() == id && file.is_of(&account.public) && is_newest && file.has(SHARED, ACCOUNT_KEY_NAME)
+/// Whether a recovery code brings an account back that goes from this computer.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WayBack {
+    /// The newest code opens the file that stays here.
+    Works,
+    /// There is no code, or the file here is not the one of the newest code.
+    None,
+    /// The file cannot be read, or the keyring does not say which code is the newest.
+    NotKnown,
+}
+
+/// Looked up before this computer forgets the account. The keyring asks the person nothing. Blocking.
+pub(crate) fn way_back(dir: &std::path::Path, account: &account::AccountFile, quiet: &dyn KeyringStore) -> WayBack {
+    let file = match recovery::load(dir) {
+        Ok(Some(file)) if file.is_of(&account.public) && file.has(SHARED, ACCOUNT_KEY_NAME) => file,
+        Ok(_) => return WayBack::None,
+        Err(_) => return WayBack::NotKnown,
+    };
+    match quiet.get(NEWEST).map(|newest| newest.map(|made| made.trim().parse::<u64>())) {
+        // the file came here with a program that did not note it yet
+        Ok(None) => WayBack::Works,
+        Ok(Some(Ok(made))) if made == file.made => WayBack::Works,
+        Ok(Some(Ok(_))) => WayBack::None,
+        Ok(Some(Err(_))) | Err(_) => WayBack::NotKnown,
+    }
+}
+
+/// Whether `code` is the one of the recovery file of `account` in `dir`: who has it is whom the account belongs to.
+pub(crate) fn proves(dir: &std::path::Path, account: &account::AccountFile, code: &str) -> Outcome<()> {
+    let file = recovery::load(dir)?.filter(|file| file.is_of(&account.public)).ok_or_else(|| Words::new("azworkspace-recovery-none-here"))?;
+    file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map(|_| ())
+}
+
+/// Why the code brought nothing back.
+#[must_use]
+#[derive(Debug)]
+pub(crate) enum NotBack {
+    /// The system has to ask before it says what lies in the entry of the account, and nothing was changed: what the quiet read said.
+    HasToAsk(KeyringError),
+    /// The keyring did not give the key of the account or did not take it: as at every other login.
+    Key(KeyringError),
+    /// The file, the code or another key: what the person has to know.
+    Said(Words),
 }
 
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
-/// Blocking.
-pub(crate) fn restore(dir: &std::path::Path, code: &str, keyrings: &Keyrings) -> Result<Option<Words>, Words> {
-    let file = recovery::load(dir)?.ok_or_else(|| Words::new("azworkspace-recovery-none-here"))?;
-    let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME))?;
+/// The system is asked about the entry of the account only, and only when `asking` says that the page announced it; `quiet` are the same keyrings and
+/// ask nobody. Blocking.
+pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str, keyrings: &Keyrings, quiet: &Keyrings, asking: Asking) -> Result<Option<Words>, NotBack> {
+    let file = recovery::load(dir).map_err(NotBack::Said)?.ok_or_else(|| NotBack::Said(Words::new("azworkspace-recovery-none-here")))?;
+    let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map_err(NotBack::Said)?;
+    // another window may be removing this account: its key would go right after it came back
+    let _turn = azworkspace_core::account_remove::turn(home, crate::ws_accounts::TURN).map_err(|error| {
+        // most often a question of an earlier press that nobody has answered yet
+        NotBack::Said(Words::new(if error.is_busy() { crate::ws_accounts::late_words() } else { "azworkspace-login-not-read" }))
+    })?;
+    let there = match (quiet.shared.get(ACCOUNT_KEY_NAME), asking) {
+        (Ok(there), Asking::User | Asking::Never) => there,
+        (Err(error), Asking::Never) => return Err(NotBack::HasToAsk(error)),
+        (Err(_), Asking::User) => keyrings.shared.get(ACCOUNT_KEY_NAME).map_err(NotBack::Key)?,
+    }
+    .map(Zeroizing::new);
+    let not_kept = |name: &str| NotBack::Said(failed(name));
     let mut left = opened.broken;
     for key in &opened.keys {
         let Some(keyring) = keyrings.of(&key.service) else {
             left.push(key.name.clone());
             continue;
         };
-        match keyring.get(&key.name).map_err(|_| failed(&key.name))?.map(Zeroizing::new) {
-            None => keyring.set(&key.name, key.secret.expose()).map_err(|_| failed(&key.name))?,
-            Some(there) if there.as_str() == key.secret.expose() => {}
-            Some(_) => left.push(key.name.clone()),
+        match quiet.of(&key.service).unwrap_or(keyring).get(&key.name).map(|there| there.map(Zeroizing::new)) {
+            Ok(None) => keyring.set(&key.name, key.secret.expose()).map_err(|_| not_kept(&key.name))?,
+            Ok(Some(there)) if there.as_str() == key.secret.expose() => {}
+            // another one is there, or one that the system shows only after a question: it is not replaced
+            Ok(Some(_)) | Err(_) => left.push(key.name.clone()),
         }
     }
-    let there = match keyrings.shared.get(ACCOUNT_KEY_NAME) {
-        // another build of the program on this Mac has a key of its own; this one gets the one of the code
-        Err(KeyringError::Failed(why)) if why == azul_storage::keyring_places::ELSEWHERE => None,
-        found => found.map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Zeroizing::new),
-    };
     if let Some(other) = there.filter(|there| there.as_str() != opened.account.expose()) {
         let keys = keys_of_text(&Secret::new(&other)).ok();
-        let aside = keys.as_ref().map_or_else(|| String::from("unreadable"), |keys| keys.verify_keys().bundle_id().to_hex());
+        // what cannot be read is named after what it is: a second one never replaces the first
+        let digits = || azul_crypto::hash::sha384(other.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let unreadable = || format!("unreadable-{}", digits());
+        let aside = keys.as_ref().map_or_else(unreadable, |keys| keys.verify_keys().bundle_id().to_hex());
         let entry = format!("{ACCOUNT_KEY_NAME}-{aside}");
-        keyrings.shared.set(&entry, &other).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
+        keyrings.shared.set(&entry, &other).map_err(NotBack::Key)?;
         // the page that signs in lists it under its name
-        let mut here = AccountsHere::load(dir);
+        let mut here = AccountsHere::load(home);
         if let Some(keys) = &keys {
             // one that never signed in since the list exists is noted now, or nobody would find its key again
             if here.get(&aside).is_none() {
-                here.know(&account::file_of_keys(keys, file.made), &entry, false);
+                here.know(&account::file_of_keys(keys, file.made), &entry, false, true);
             }
         }
         here.put_aside(&aside, &entry);
-        let _unlisted = here.save(dir, &azworkspace_core::limits::Limits::default());
+        let _unlisted = here.save(home, &azworkspace_core::limits::Limits::default());
     }
-    keyrings.shared.set(NEWEST, &file.made.to_string()).map_err(|_| failed(NEWEST))?;
-    keyrings.shared.set(ACCOUNT_KEY_NAME, opened.account.expose()).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
+    keyrings.shared.set(NEWEST, &file.made.to_string()).map_err(NotBack::Key)?;
+    keyrings.shared.set(ACCOUNT_KEY_NAME, opened.account.expose()).map_err(NotBack::Key)?;
     Ok((!left.is_empty()).then(|| Words::new("azworkspace-recovery-not-back").arg("keys", left.join(", "))))
 }
 
@@ -440,7 +485,7 @@ impl Ws {
     /// Looks whether the recovery file is the one of the account that is signed in, and of its newest code as far as that is known.
     pub(crate) fn look_recovery(&mut self) {
         let file = recovery::load(&self.dir);
-        self.recovery.is_there = !matches!(file, Ok(None));
+        self.recovery.is_there = !matches!(file, Ok(None)) || (self.login.shown() && !azworkspace_core::account_remove::left_behind(&self.home, &self.login.accounts).is_empty());
         let newest = self.services.proven.get().and_then(|(_, proof)| proof.newest);
         let account = self.login.file.as_ref().filter(|file| self.login.signed_in_id() == Some(file.key_id()));
         let is_mine = |file: RecoveryFile| account.is_some_and(|account| file.is_of(&account.public)) && newest.is_none_or(|made| made == file.made);

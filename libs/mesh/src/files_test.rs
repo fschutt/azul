@@ -137,6 +137,13 @@ fn a_server_that_lies_or_fails_is_left_and_its_piece_comes_from_another() {
     assert!(matches!(says("later"), Step::Leave(NoSource::Odd)));
     assert!(matches!(says("unread"), Step::Wait(_)), "it is asked once more");
 
+    // The answer was late, and that link carries no other question.
+    let mut late = Source::new(Arc::clone(&getting));
+    assert!(matches!(late.next(Came::Nothing).unwrap(), Step::Ask(_)));
+    assert!(matches!(late.next(Came::Failed(Failed::NoAnswer(Fault::Late))).unwrap(), Step::Wait(_)));
+    assert!(matches!(late.next(Came::Nothing).unwrap(), Step::Ask(_)));
+    assert!(matches!(late.next(Came::Failed(Failed::NoAnswer(Fault::Broken))).unwrap(), Step::Leave(NoSource::Failed(Failed::NoAnswer(Fault::Late)))));
+
     // One that hangs with a piece, and is given up.
     let mut hangs = Source::new(Arc::clone(&getting));
     let Step::Ask(words) = hangs.next(Came::Nothing).unwrap() else { panic!() };

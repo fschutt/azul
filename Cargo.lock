@@ -999,6 +999,7 @@ dependencies = [
  "azlin-idtoken",
  "azlin-keyfind",
  "azlin-lan",
+ "azlin-mesh",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",

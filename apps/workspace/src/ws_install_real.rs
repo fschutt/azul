@@ -139,7 +139,7 @@ pub(crate) fn error_of(code: &str, exit: i32, message: &str, step: Option<u8>) -
     if code.starts_with("host-key") {
         return InstallError::HostKeyChanged;
     }
-    if code == "ssh-unreachable" || (exit == TRY_LATER && step.is_none()) {
+    if code == azproxy::outcome::SSH_UNREACHABLE || code == azproxy::outcome::SSH_LOST || (exit == TRY_LATER && step.is_none()) {
         return InstallError::Unreachable;
     }
     InstallError::Failed { step, text: message.chars().take(MAX_TEXT_CHARS).collect() }

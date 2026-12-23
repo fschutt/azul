@@ -6,7 +6,7 @@
 //! system's unlock prompt.
 //!
 //! A quiet keyring ([`Asking::Never`]: azul's `*_quietly_in` ops) never shows a prompt: where the
-//! system would have to ask the user it answers [`KeyringError::Denied`]. Background work that
+//! system would have to ask the user it answers [`KeyringError::NotAsked`]. Background work that
 //! runs after the person's first action reads and writes with it, so a timer never raises a
 //! dialog.
 //!
@@ -49,7 +49,7 @@
 //!
 //! One map for the process, the entries of every namespace apart in it, as the system keeps them.
 //! Nothing in memory needs the user, so a quiet keyring ([`Asking::Never`]) answers what a user's
-//! keyring does - the system's quiet ops answer [`KeyringError::Denied`] only where the system
+//! keyring does - the system's quiet ops answer [`KeyringError::NotAsked`] only where the system
 //! would have had to ask.
 
 use azul_storage::{
@@ -131,10 +131,6 @@ impl Services for System {
         backing::get(service, true, entry)
     }
 
-    fn has_other_builds(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-
     fn are_apart(&self) -> bool {
         cfg!(not(target_os = "android"))
     }
@@ -146,7 +142,7 @@ impl Services for System {
 
 impl AzulKeyring {
     /// The keyring of `namespace`. `asking`: whether an op may show the system's prompt; one that may not and would
-    /// have to answers [`KeyringError::Denied`]. `locks`: the folder its entries are held under, so that every app
+    /// have to answers [`KeyringError::NotAsked`]. `locks`: the folder its entries are held under, so that every app
     /// and window of the user that reaches the same entries takes turns.
     #[must_use]
     fn new(namespace: KeyringNamespace, asking: Asking, locks: Option<LockDir>) -> Self {
@@ -340,10 +336,6 @@ impl KeyringStore for AzulKeyring {
         done
     }
 
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        if self.is_placed() { self.system.look(key) } else { self.get(key) }
-    }
-
     fn could_be_bound(&self, key: &str) -> bool {
         self.is_placed()
             && is_confirmed(key)
@@ -392,13 +384,11 @@ mod backing {
     /// What a keyring answer that is no success says.
     fn error_of(answer: &KeyringResult) -> KeyringError {
         match answer {
-            // The system refused, the user said no, or the keyring would have to ask (a quiet op
-            // met a dialog): the app waits for the user's own action.
-            KeyringResult::Denied
-            | KeyringResult::WouldPrompt
-            | KeyringResult::Cancelled
-            | KeyringResult::Failed
-            | KeyringResult::LockedOut => KeyringError::Denied,
+            KeyringResult::Denied => KeyringError::Denied,
+            KeyringResult::WouldPrompt => KeyringError::NotAsked,
+            KeyringResult::Cancelled => KeyringError::Closed,
+            KeyringResult::Failed => KeyringError::WrongPassword,
+            KeyringResult::LockedOut => KeyringError::LockedOut,
             KeyringResult::Unavailable => KeyringError::Unavailable,
             KeyringResult::NotFound => KeyringError::Failed(String::from("the entry is not there")),
             KeyringResult::Error => {

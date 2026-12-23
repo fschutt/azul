@@ -17,7 +17,7 @@ fn full() -> List {
 fn a_signed_list_reads_back_as_it_was() {
     let (public, secret) = keys();
     let signed = signed(full(), &secret);
-    assert!(signed.text().starts_with("azlin-servers 1\nnetwork main\nserial 4\nissued 1800000000\nbefore 1111"), "{}", signed.text());
+    assert!(signed.text().starts_with("azlin-servers 1\nnetwork main\nserial 4\nissued 1800000000\norigin 07070707070707070707070707070707\nbefore 1111"), "{}", signed.text());
     let read = Signed::open(signed.text(), &public).unwrap();
     assert_eq!(read, signed);
     assert_eq!(read.list(), &full());
@@ -60,6 +60,8 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
         (good.replace("serial 4", "serial 4 "), Wrong::NoNumber("serial")),
         (good.replace("network main\n", ""), Wrong::NoLine("network")),
         (good.replace("before 1111", "before  1111"), Wrong::NoDigest),
+        (good.replace("origin 07", "origin 7"), Wrong::NoOrigin),
+        (good.replace(&"07".repeat(16), &"00".repeat(16)), Wrong::NoOrigin),
         (good.replace("before 1111", "beforex 1111"), Wrong::OtherWriting),
         (good.replace("before 1111", "before 111"), Wrong::NoDigest),
         (good.replace("before", &format!("before{}", format!(" {}", "33".repeat(48)).repeat(7))), Wrong::ManyBefore),
@@ -141,7 +143,10 @@ fn only_a_newer_list_of_this_network_is_taken() {
     let newer = signed(List { before: vec![held.list().digest()], ..list(5, &[one.clone()]) }, &secret);
     assert_eq!(judged(&newer), taken(&Known::alone(newer.clone()), News::Newer));
     assert_eq!(judged(&with(3, &[one.clone()])), Err(Refused::Older { serial: 3, held: 4 }));
-    assert_eq!(judged(&with(4, &[one.clone()])), Err(Refused::Conflict { serial: 4 }));
+    let twin = with(4, &[one.clone()]);
+    assert_eq!(judged(&twin), Ok(Taken { held: held.clone(), news: News::Conflict { serial: 4 }, theirs: Known::alone(twin.clone()).stand() }));
+    let foreign = signed(List { origin: [9; 16], ..list(5, &[one.clone()]) }, &secret);
+    assert_eq!(judged(&foreign), Err(Refused::OtherOrigin));
     assert_eq!(judge(None, &held.text(), "main", &public), taken(&held, News::Newer));
     assert_eq!(judge(None, &held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
     // The clock of the owner was a year ahead, or this one is behind: that is no reason to stay with an older list.
@@ -173,7 +178,7 @@ fn whoever_was_taken_out_stays_out_whatever_order_the_lists_come_in() {
         for at in order {
             match judge(held.as_ref(), &all[at].text(), "main", &public) {
                 Ok(taken) => held = Some(taken.held),
-                Err(why) => assert!(matches!(why, Refused::Older { .. } | Refused::Conflict { .. }), "{why:?}"),
+                Err(why) => assert!(matches!(why, Refused::Older { .. }), "{why:?}"),
             }
         }
         ends.push(held.unwrap());

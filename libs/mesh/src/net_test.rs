@@ -10,9 +10,9 @@ use super::*;
 use crate::{
     help::{keys, Folder, NOW},
     door::Door,
-    kept::{Agreement, Made, Stored},
+    kept::{Agreement, Held, Made, Stored},
     link::answer,
-    list::{List, Refused, Server, TakenOut},
+    list::{List, Server, TakenOut},
     me::Member,
     peer::{Failed, ANSWERER_WAITS},
     SUITE,
@@ -58,10 +58,15 @@ impl Machine {
     }
 
     fn change(&self, owner: &SigningKeys, change: &dyn Fn(&mut List)) {
-        let changed = self.net.kept().change(owner, NOW, &mut OsRng, |list| {
+        let change = |list: &mut List| {
             change(list);
             Ok::<(), Infallible>(())
-        });
+        };
+        let kept = self.net.kept();
+        let changed = match kept.held() {
+            Held::NoFile => kept.found(owner, NOW, &mut OsRng, change),
+            _ => kept.change(owner, NOW, &mut OsRng, change),
+        };
         assert!(matches!(changed.unwrap().stored, Stored::Safe));
     }
 
@@ -122,29 +127,28 @@ fn two_changes_at_once_are_said_to_the_owner_and_both_removals_count() {
     let folder = Folder::new("twice");
     let (secret, [a, b, c]) = three(&folder);
     let note = |note: &'static str| move |list: &mut List| list.servers[0].note = note.to_string();
-    a.change(&secret, &note("one"));
-    b.change(&secret, &note("two"));
-    assert!(matches!(a.compare(&b), Err(why) if matches!(*why, NotCompared::Refused(Refused::Conflict { serial: 2 }))));
-    assert!(matches!((a.agreement(), a.theirs(&b)), (Agreement::Differ, Theirs::Other { serial: 2 })));
-    assert!(matches!(a.theirs(&c), Theirs::NotAsked), "the row of a server that nobody asked is not the same");
-    // One of the two takes c out, and the other one signs later.
+    // One of the two takes c out.
     a.change(&secret, &|list| assert!(matches!(list.take_out("c"), TakenOut::Server(_))));
+    b.change(&secret, &note("two"));
+    assert_eq!(b.net.peers().len(), 2);
+    assert_eq!(a.compare(&b).unwrap(), News::Conflict { serial: 2 });
+    assert_eq!(b.net.peers().len(), 1, "b has not asked anybody, and c is out there as well");
+    assert!(matches!((a.agreement(), a.theirs(&b), b.agreement(), b.theirs(&a)), (Agreement::Differ, Theirs::Other { serial: 2 }, Agreement::Differ, Theirs::Other { serial: 2 })));
+    // The next list of b was not made from the one of a.
     b.change(&secret, &note("three"));
     b.change(&secret, &note("four"));
-    assert_eq!(b.net.peers().len(), 2);
     assert_eq!(a.compare(&b).unwrap(), News::LostChange);
     assert!(matches!(a.net.kept().made(), Made::LostChange { serial: 4 }));
     for machine in [&a, &b] {
         let known = machine.net.kept().held().known().cloned().unwrap();
-        assert_eq!((known.list().serial, known.list().servers[0].note.as_str(), known.kept_out().len()), (4, "four", 1), "b got the removal of a in the same round");
-        assert_eq!(machine.net.peers().len(), 1);
-        assert_eq!(machine.agreement(), Agreement::Agree);
+        assert_eq!((known.list().serial, known.list().servers[0].note.as_str(), known.kept_out().len()), (4, "four", 0));
+        assert_eq!((machine.net.peers().len(), machine.agreement()), (1, Agreement::Agree));
     }
     b.change(&secret, &|_| {});
     assert!(matches!(b.theirs(&a), Theirs::Older { serial: 4 }));
     assert_eq!(b.compare(&a).unwrap(), News::Same, "b gives a the new list");
     assert_eq!((a.agreement(), b.agreement(), a.net.kept().made()), (Agreement::Agree, Agreement::Agree, Made::FromTheLast));
-    assert!(a.net.kept().held().known().unwrap().kept_out().is_empty());
+    assert!(matches!(c.compare(&a), Err(why) if matches!(*why, NotCompared::Failed(_))), "c has its old list, and nobody talks to it");
 }
 
 /// A server that was off while somebody was taken out.

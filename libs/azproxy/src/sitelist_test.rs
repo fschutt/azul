@@ -528,7 +528,7 @@ mod remote {
         std::fs::create_dir_all(bench.store.traffic_file().parent().unwrap()).unwrap();
         std::fs::write(bench.store.traffic_file(), Report { checked: NOW, versions: Vec::new(), steps }.to_text()).unwrap();
         let ask = |site: Option<&str>| {
-            let env = crate::cli::Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+            let env = crate::cli::Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
             let line = words_of(&list_script(&Instance::default(), site), &bench.proxy.root().display().to_string());
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = crate::cli::run(&line, &env, &mut out, &mut err);
@@ -613,7 +613,8 @@ fn the_way_back_from_a_version_that_is_held_back_is_the_one_that_visitors_get() 
     let bench = bench();
     let roots: Vec<[u8; 32]> = (1..=3).map(|n| add(&bench, n, &format!("<h1>{n}</h1>"))).collect();
     let mut holder = crate::serving::Holder::take(&bench.store).unwrap();
-    holder.tell(Some(2), Some(3));
+    let gives = |live: usize, next: usize| crate::serving::Gives { live: Some((live as u64, roots[live - 1])), next: Some((next as u64, roots[next - 1])), share: None };
+    holder.tell(gives(2, 3));
     let plan = crate::plan::Plan { mode: crate::plan::Mode::Staged, rollout: Some(crate::plan::Rollout { new: roots[2], old: Some(roots[1]), percent: 100, issued: 5 }), grants: Vec::new() };
     let plan_at_100 = plan.clone();
     // By a push (`state/current` names it already), and by a rollout that says 100 percent.
@@ -629,7 +630,7 @@ fn the_way_back_from_a_version_that_is_held_back_is_the_one_that_visitors_get() 
     }
     // Back from 3, which is live and broken, to 2, whose app is still starting: asked for again, it is the same way.
     bench.store.set_current(&version_name(3, &roots[2])).unwrap();
-    holder.tell(Some(3), Some(2));
+    holder.tell(gives(3, 2));
     let back_to_two = crate::plan::Rollout { new: roots[2], old: Some(roots[1]), percent: 0, issued: 6 };
     crate::plan::Plan { mode: crate::plan::Mode::Staged, rollout: Some(back_to_two), grants: Vec::new() }.save(&bench.store).unwrap();
     let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
@@ -641,6 +642,34 @@ fn the_way_back_from_a_version_that_is_held_back_is_the_one_that_visitors_get() 
     drop(holder);
     let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
     assert_eq!(info.rollout.as_ref().map(|rollout| rollout.percent), Some(100), "no server runs: the files say how it stands");
+    assert_eq!(info.monitor.gives, Runs::NoServer, "and nobody gets anything from it");
+    assert_eq!(SiteInfo::from_json(&info.to_json()).unwrap().monitor.gives, Runs::NoServer);
+}
+
+/// What the running server gives travels to the computer of the owner whole, or not at all.
+#[test]
+fn what_a_server_gives_travels_in_the_list() {
+    let bench = bench();
+    let one = add(&bench, 1, "<h1>one</h1>");
+    let two = add(&bench, 2, "<h1>two</h1>");
+    bench.store.set_current(&version_name(1, &one)).unwrap();
+    let mut holder = crate::serving::Holder::take(&bench.store).unwrap();
+    for share in [None, Some((25, two, one))] {
+        let gives = crate::serving::Gives { live: Some((1, one)), next: None, share };
+        holder.tell(gives);
+        let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+        assert_eq!(info.monitor.gives, Runs::Gives(gives));
+        assert_eq!(SiteInfo::from_json(&info.to_json()).as_ref(), Some(info));
+        assert!(info.holds(&one) && info.holds(&two) && !info.holds(&[9; 32]));
+    }
+    let mut json = collect(&bench.proxy, NOW, None).unwrap()[0].to_json();
+    json["gives"]["share"]["new"] = serde_json::json!("no root");
+    assert_eq!(SiteInfo::from_json(&json).unwrap().monitor.gives, Runs::NotSaid, "half of it would be another state");
+    // an azproxy of an earlier version has no such field: that is no server that does not run
+    json.as_object_mut().unwrap().remove("gives");
+    let old = SiteInfo::from_json(&json).unwrap();
+    assert_eq!(old.monitor.gives, Runs::NotSaid);
+    assert_eq!(SiteInfo::from_json(&old.to_json()).unwrap().monitor.gives, Runs::NotSaid);
 }
 
 #[test]
@@ -700,7 +729,7 @@ fn going_back_is_to_the_old_version_of_the_share_that_is_on_else_to_the_kept_ver
     site.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: format!("{:064x}", 4), old_version: Some(3), old_root: Some(format!("{:064x}", 3)) });
     let back = site.way_back().unwrap();
     assert_eq!((back.from_number, back.to_number), (Some(4), Some(3)));
-    assert_eq!(back.words("a.test"), "a.test: everybody is back on v3. v4 stays on the servers and nobody sees it.");
+    assert_eq!(back.words(&crate::outcome::Answers::ask(&["a"], |_| crate::outcome::Answer::Done(())).all_done().unwrap(), "a.test: "), "a.test: everybody is back on v3. v4 stays on the servers and nobody sees it.");
     // after 100 the new version is live and the old one is the kept version below it
     let mut done = staged_site();
     done.live = Some(VersionRef { version: 4, root: format!("{:064x}", 4) });

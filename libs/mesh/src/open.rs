@@ -147,6 +147,7 @@ pub async fn answer_on<S: Stream>(me: &Me, place: Place, mut stream: S, exporter
     within(place.deadline(), async {
         let (who, own) = me.admit(&receive_proof(&mut stream).await?, exporter)?;
         send(&mut stream, PROOF, &own).await?;
+        place.proved(&who.network, &who.peer);
         Ok(Open { stream, who })
     })
     .await

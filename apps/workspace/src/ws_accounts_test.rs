@@ -1,255 +1,475 @@
-//! The accounts on the page that signs in: named before the system asks, asked for once, and never lost or replaced by the window itself.
+//! The accounts of a computer: named before the system asks, asked for once, given a name inside, and removed only by whoever can log in.
 
-use std::{
-    collections::BTreeMap,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex,
-    },
-};
-
-use azul_storage::{
-    keyring::{KeyringError, KeyringGate},
-    testing::TempDir,
-};
+use azul_storage::testing::TempDir;
+use azworkspace_core::{account::own_entry, accounts_here::folder_of};
 
 use super::*;
-use crate::{has_id, ws::Services, ws_e2e::press};
+use crate::{
+    has_id,
+    ws_e2e::press,
+    ws_login::LATE,
+    ws_mac_test::{arrives, begin as begins, page, texts, Mac, Person},
+};
 
-/// A Mac's keychain whose entries belong to another program: the quiet handle is refused, the asking one puts a question.
-#[derive(Clone, Default)]
-struct Mac {
-    entries: Arc<Mutex<BTreeMap<String, String>>>,
-    questions: Arc<AtomicUsize>,
-    /// The entries are this program's: no question.
-    is_trusted: Arc<AtomicBool>,
-    is_refused: Arc<AtomicBool>,
-    is_quiet: bool,
+/// Anna in the home folder and Berta beside her, both signed out. Berta was here last.
+struct Two {
+    mac: Mac,
+    home: TempDir,
+    anna: String,
+    berta: String,
+    ws: Ws,
 }
 
-impl KeyringStore for Mac {
-    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        let found = self.entries.lock().unwrap().get(key).cloned();
-        if found.is_none() || self.is_trusted.load(Ordering::SeqCst) {
-            return Ok(found);
-        }
-        if self.is_quiet {
-            return Err(KeyringError::Denied);
-        }
-        self.questions.fetch_add(1, Ordering::SeqCst);
-        if self.is_refused.load(Ordering::SeqCst) { Err(KeyringError::Denied) } else { Ok(found) }
+fn login(ws: &mut Ws, act: LoginAct) {
+    press(ws, Act::Login(act));
+}
+
+fn two(name: &str) -> Two {
+    let (mac, home) = (Mac::new(), TempDir::new(name));
+    let mut ws = mac.start(&home);
+    let mut ids = Vec::new();
+    for name in ["Anna", "Berta"] {
+        login(&mut ws, LoginAct::Create);
+        ws.workspace.add_domain(&format!("{}.example", name.to_lowercase()), &Limits::default()).unwrap();
+        azworkspace_core::admin_model::save(&ws.dir, &ws.workspace, &Limits::default()).unwrap();
+        login(&mut ws, LoginAct::Naming);
+        ws.drafts.account_name = name.to_string();
+        login(&mut ws, LoginAct::SaveName);
+        ids.push(ws.login.signed_in_id().expect("signed in").to_string());
+        login(&mut ws, LoginAct::SignOut);
     }
-    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.entries.lock().unwrap().insert(key.to_string(), secret.to_string());
-        Ok(())
+    let berta = ids.pop().unwrap();
+    Two { mac, home, anna: ids.pop().unwrap(), berta, ws }
+}
+
+impl Two {
+    /// Every key and every file of Berta is there.
+    fn has_berta(&self) -> bool {
+        let is_listed = AccountsHere::load(self.home.path()).get(&self.berta).is_some();
+        let has_key = self.mac.peek(&own_entry(&self.berta)).is_some();
+        let has_files = folder_of(self.home.path(), &self.berta).join("workspace.json").exists();
+        assert!(is_listed == has_key && has_key == has_files, "all or nothing: listed {is_listed}, key {has_key}, files {has_files}");
+        is_listed
     }
-    fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.entries.lock().unwrap().remove(key);
-        Ok(())
+
+    fn has_anna(&self) -> bool {
+        AccountsHere::load(self.home.path()).get(&self.anna).is_some() && self.mac.peek(ACCOUNT_KEY_NAME).is_some() && self.home.path().join("workspace.json").exists()
     }
 }
 
-/// The window of a real run on `dir` over `mac`.
-fn window(dir: &TempDir, mac: &Mac) -> Ws {
-    let gate = KeyringGate::closed();
-    let mut services = Services::sample();
-    let behind = |keyring: Mac, why: Option<&'static str>| {
-        let keyring = azul_storage::keyring::GatedKeyring::new(keyring, gate.clone());
-        let keyring: Arc<dyn KeyringStore> = match why {
-            Some(why) => Arc::new(keyring.opening_for(why)),
-            None => Arc::new(keyring),
-        };
-        crate::ws_keystore::OfAccount::new(keyring, services.chosen.clone())
-    };
-    let person = behind(mac.clone(), Some("a workspace action"));
-    let timer = behind(Mac { is_quiet: true, ..mac.clone() }, None);
-    (services.keyring, services.timer_keyring, services.gate, services.sample_dns) = (person, timer, gate, None);
-    Ws::open(dir.path().to_path_buf(), services)
+fn stage(ws: &Ws) -> Stage {
+    ws.accounts_ui.removal.as_ref().expect("a removal").stage.clone()
 }
 
-/// A computer with an account, signed out. The entries are another program's from now on.
-fn computer(name: &str) -> (TempDir, Mac, String) {
-    let dir = TempDir::new(name);
-    let mac = Mac::default();
-    mac.is_trusted.store(true, Ordering::SeqCst);
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::Create));
-    let id = ws.login.signed_in_id().expect("signed in with one press").to_string();
-    press(&mut ws, Act::Login(LoginAct::SignOut));
-    mac.is_trusted.store(false, Ordering::SeqCst);
-    (dir, mac, id)
-}
-
-fn texts(doms: &[Dom]) -> Vec<String> {
-    fn walk(dom: &Dom, out: &mut Vec<String>) {
-        out.extend(dom.root.node_type.get_text().into_option().map(|text| text.as_str().to_string()));
-        dom.children.as_slice().iter().for_each(|child| walk(child, out));
+fn refusal(ws: &Ws) -> String {
+    match stage(ws) {
+        Stage::Refused(stays) => stays.words().key,
+        stage => format!("{stage:?}"),
     }
-    let mut out = Vec::new();
-    doms.iter().for_each(|dom| walk(dom, &mut out));
-    out
-}
-
-fn page(ws: &Ws) -> (Dom, Vec<String>) {
-    let dom = crate::ws_login_ui::screen(ws, &RefAny::new(()));
-    let said = texts(std::slice::from_ref(&dom));
-    (dom, said)
 }
 
 #[test]
 fn the_page_names_the_account_before_anything_is_asked() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, id) = computer("accounts-named");
-    let ws = window(&dir, &mac);
+    let (mac, home) = (Mac::new(), TempDir::new("accounts-named"));
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
+    let id = ws.login.signed_in_id().unwrap().to_string();
+    login(&mut ws, LoginAct::SignOut);
+    mac.of_another_build(ACCOUNT_KEY_NAME);
+    let ws = mac.start(&home);
     let (dom, said) = page(&ws);
-    let four: String = id.chars().take(4).collect();
-    assert!(said.contains(&format!("Account {four}")), "{said:?}");
-    assert!(said.contains(&format!("Sign in with account {four}")), "{said:?}");
+    assert!(said.contains(&format!("Account {}", &id[..4])), "{said:?}");
+    assert!(said.contains(&"Log in".to_string()) && said.contains(&"Create new account".to_string()), "{said:?}");
     assert!(said.iter().any(|text| text.contains("Last used today")), "{said:?}");
     assert!(!said.iter().any(|text| text.contains(&account::short_id(&id))), "the letters of the key only under Details: {said:?}");
-    assert!(!has_id(&dom, "workspace-login-create"), "a known account: no new one is offered beside it");
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 0);
+    assert!(!has_id(&dom, "workspace-login-name-it") && !has_id(&dom, "workspace-login-accounts") && !has_id(&dom, "workspace-login-cancel"), "{said:?}");
+    assert_eq!(mac.questions(), 0);
 }
 
 #[test]
-fn a_name_is_given_on_the_page_and_stands_in_the_button() {
+fn a_name_is_given_in_the_settings_and_stands_on_the_page() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, id) = computer("accounts-alias");
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::Naming));
-    assert!(has_id(&page(&ws).0, "workspace-login-name-field"));
+    let (mac, home) = (Mac::new(), TempDir::new("accounts-alias"));
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Naming);
+    assert!(!ws.accounts_ui.naming, "not on the page that signs in");
+    login(&mut ws, LoginAct::Create);
+    let id = ws.login.signed_in_id().unwrap().to_string();
+    login(&mut ws, LoginAct::Naming);
+    let app = RefAny::new(());
+    assert!(setting(&ws, &app).iter().any(|dom| has_id(dom, "workspace-login-name-field")));
     ws.drafts.account_name = "Anna's work".to_string();
-    press(&mut ws, Act::Login(LoginAct::SaveName));
+    login(&mut ws, LoginAct::SaveName);
+    login(&mut ws, LoginAct::SignOut);
     let said = page(&ws).1;
-    assert!(said.contains(&"Anna's work".to_string()) && said.contains(&"Sign in as Anna's work".to_string()), "{said:?}");
-    let four: String = id.chars().take(4).collect();
-    assert!(said.iter().any(|text| text.starts_with(&format!("Account {four} \u{b7}"))), "the letters are small: {said:?}");
+    assert!(said.contains(&"Anna's work".to_string()), "{said:?}");
+    assert!(said.iter().any(|text| text.starts_with(&format!("Account {} \u{b7}", &id[..4]))), "the letters are small: {said:?}");
     // it is kept on this computer, and not in what the workspace saves and sends
-    assert_eq!(window(&dir, &mac).login.accounts.get(&id).and_then(|known| known.name.clone()).as_deref(), Some("Anna's work"));
-    let elsewhere = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|file| file.file_name() != azworkspace_core::accounts_here::FILE);
+    assert_eq!(mac.start(&home).login.accounts.get(&id).and_then(|known| known.name.clone()).as_deref(), Some("Anna's work"));
+    let elsewhere = std::fs::read_dir(home.path()).unwrap().flatten().filter(|file| file.file_name() != azworkspace_core::accounts_here::FILE);
     for file in elsewhere.filter(|file| file.path().is_file()) {
         assert!(!String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).contains("Anna's work"), "{}", file.path().display());
     }
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 0, "a name needs no key");
 }
 
 #[test]
 fn the_window_says_what_comes_and_the_system_asks_once() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, _id) = computer("accounts-once");
-    let mut ws = window(&dir, &mac);
-    let effects = crate::ws_actions::reduce(&mut ws, Act::Login(LoginAct::LogIn));
-    let Some(Effect::Job(quiet)) = effects.into_iter().next() else { panic!("no job") };
-    let answer = crate::ws_jobs::run(*quiet, &Limits::default());
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 0, "first quietly");
-    let next = crate::ws_jobs::apply(&mut ws, answer);
-    assert!(matches!(ws.login.step, Step::Asking(_)));
-    let (dom, said) = page(&ws);
+    let mut two = two("accounts-once");
+    two.mac.of_another_build(&own_entry(&two.berta));
+    let quiet = begins(&mut two.ws, Act::Login(LoginAct::LogIn)).expect("a job");
+    let asking = arrives(&mut two.ws, quiet).expect("the read that asks");
+    assert_eq!(two.mac.questions(), 0, "first quietly");
+    assert!(matches!(two.ws.login.step, Step::Asking(_)));
+    let (dom, said) = page(&two.ws);
     assert!(has_id(&dom, "workspace-login-asks"), "the line is there before the question: {said:?}");
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 0);
-    for job in next.jobs {
-        let answer = crate::ws_jobs::run(job, &Limits::default());
-        crate::ws_jobs::apply(&mut ws, answer);
+    let _copies = arrives(&mut two.ws, asking);
+    assert_eq!(two.ws.login.signed_in_id(), Some(two.berta.as_str()));
+    assert_eq!(two.mac.questions(), 1, "exactly one entry, once");
+}
+
+#[test]
+fn the_list_chooses_an_account_and_its_last_line_removes_the_chosen_one() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-list");
+    let (dom, _) = page(&two.ws);
+    assert!(has_id(&dom, "workspace-login-accounts") && has_id(&dom, "workspace-login-log-in") && has_id(&dom, "workspace-login-create"));
+    let ids: Vec<String> = two.ws.login.accounts.all().map(|known| known.id().to_string()).collect();
+    assert_eq!(ids, [two.berta.clone(), two.anna.clone()], "the one that was used last first");
+    let list = ChoiceRef { app: RefAny::new(()), ids, chosen: two.berta.clone() };
+    assert_eq!([list.act(1), list.act(2)], [LoginAct::Choose(two.anna.clone()), LoginAct::Forget(two.berta.clone())]);
+}
+
+/// The whole way: the login, the one question with the name, then the account is gone, and nothing of anybody else.
+#[test]
+fn an_account_goes_after_its_login_and_takes_nothing_of_the_others() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-forget");
+    two.mac.of(azproxy::keychain::OWNER_SERVICE).put(azproxy::keychain::OWNER_ITEM, "the key of the pages");
+    let berta = two.berta.clone();
+    login(&mut two.ws, LoginAct::Forget(berta));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    assert!(two.has_berta(), "a question is no answer");
+    let (dom, said) = page(&two.ws);
+    assert!(has_id(&dom, "workspace-forget-yes") && has_id(&dom, "workspace-forget-code-first") && has_id(&dom, "workspace-login-cancel"), "{said:?}");
+    assert!(said.contains(&"This removes Berta from this computer: its key and its files here.".to_string()), "{said:?}");
+    assert!(said.contains(&"There is no recovery code. Without one nobody can bring this account back.".to_string()), "{said:?}");
+    assert!(!has_id(&dom, "workspace-login-log-in"), "one thing at a time: {said:?}");
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(!two.has_berta() && two.has_anna());
+    assert!(!folder_of(two.home.path(), &two.berta).exists());
+    assert!(two.mac.of(azproxy::keychain::OWNER_SERVICE).peek(azproxy::keychain::OWNER_ITEM).is_some());
+    let (dom, said) = page(&two.ws);
+    assert!(has_id(&dom, "workspace-login-said") && said.contains(&"Anna".to_string()), "the page shows who is left: {said:?}");
+    login(&mut two.ws, LoginAct::LogIn);
+    assert_eq!(two.ws.login.signed_in_id(), Some(two.anna.as_str()));
+}
+
+/// Anna is signed in and her key was read in this run: for the removal the system is asked again. Refused, nothing goes.
+#[test]
+fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-anew");
+    let (anna, berta) = (two.anna.clone(), two.berta.clone());
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::LogIn);
+    assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
+    two.mac.of_another_build(ACCOUNT_KEY_NAME);
+    for (person, said_so) in [(Person::Refuses, "azworkspace-login-not-read"), (Person::Closes, "azworkspace-login-closed"), (Person::Mistypes, "azworkspace-login-wrong-password")] {
+        let before = two.mac.questions();
+        two.mac.person(person);
+        login(&mut two.ws, LoginAct::Forget(anna.clone()));
+        assert_eq!((refusal(&two.ws).as_str(), two.mac.questions()), (said_so, before + 1));
+        let (title, dom) = sheet(&two.ws, &RefAny::new(()));
+        let said = texts(std::slice::from_ref(&dom));
+        assert!(title == "azworkspace-forget-title" && has_id(&dom, "workspace-forget-needs-login") && has_id(&dom, "workspace-login-again") && !has_id(&dom, "workspace-forget-yes"), "{said:?}");
+        login(&mut two.ws, LoginAct::ForgetNow);
+        assert!(two.has_anna() && two.has_berta(), "the question was never there: yes is no answer to it");
+        login(&mut two.ws, LoginAct::Cancel);
+        assert!(two.ws.accounts_ui.removal.is_none() && two.ws.sheet == Sheet::None && two.ws.login.signed_in(), "back in the settings");
     }
-    assert!(ws.login.signed_in());
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 1, "exactly one entry, once");
+    // she allows it, and is signed out before her files go
+    two.mac.person(Person::Allows);
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.ws.login.shown() && !two.ws.services.gate.is_open() && !two.has_anna() && two.has_berta());
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
+    assert!(!two.home.path().join(account::ACCOUNT_FILE).exists() && !two.home.path().join(account::SIGNED_IN_FILE).exists());
 }
 
+/// Berta's line is chosen, and under her entry lies the key of somebody else, or nothing: nobody showed that the account is his.
 #[test]
-fn a_refusal_is_one_sentence_with_a_way_on_and_no_second_question() {
+fn who_cannot_log_in_removes_nothing() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, _id) = computer("accounts-refused");
-    mac.is_refused.store(true, Ordering::SeqCst);
-    let before = mac.entries.lock().unwrap().clone();
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 1);
-    assert!(ws.login.shown());
+    let mut two = two("accounts-others");
+    let (berta, entry) = (two.berta.clone(), own_entry(&two.berta));
+    let hers = two.mac.peek(&entry).unwrap();
+    two.mac.put(&entry, &two.mac.peek(ACCOUNT_KEY_NAME).unwrap());
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    assert_eq!(refusal(&two.ws), "azworkspace-login-other-key");
+    two.mac.drop_entry(&entry);
+    login(&mut two.ws, LoginAct::Again);
+    assert_eq!(refusal(&two.ws), "azworkspace-login-key-gone");
+    assert!(folder_of(two.home.path(), &berta).join("workspace.json").exists());
+    let (dom, said) = page(&two.ws);
+    assert!(!has_id(&dom, "workspace-forget-code"), "there is no code: {said:?}");
+    two.mac.put(&entry, &hers);
+    login(&mut two.ws, LoginAct::Cancel);
+    assert!(two.has_berta() && two.ws.login.shown() && has_id(&page(&two.ws).0, "workspace-login-create"));
+}
+
+/// Cancel while the system asks, and before the work of the removal began.
+#[test]
+fn a_removal_can_be_given_up_at_every_moment() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-given-up");
+    let berta = two.berta.clone();
+    two.mac.of_another_build(&own_entry(&berta));
+    let quiet = begins(&mut two.ws, Act::Login(LoginAct::Forget(berta.clone()))).unwrap();
+    let asking = arrives(&mut two.ws, quiet).expect("the read that asks passes the page that signs in");
+    assert_eq!(stage(&two.ws), Stage::Runs(During::Asking));
+    assert!(has_id(&page(&two.ws).0, "workspace-login-asks"));
+    assert!(crate::ws_host_login::tick(&mut two.ws, Instant::now() + LATE));
+    let (dom, said) = page(&two.ws);
+    assert!(has_id(&dom, "workspace-login-late") && has_id(&dom, "workspace-login-again") && has_id(&dom, "workspace-login-cancel"), "{said:?}");
+    let answer = crate::ws_jobs::run(asking, &Limits::default());
+    login(&mut two.ws, LoginAct::Cancel);
+    let turn = two.ws.turn;
+    crate::ws_jobs::answered(&mut two.ws, Some(turn), answer);
+    assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0 && has_id(&page(&two.ws).0, "workspace-login-log-in"));
+
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    let going = begins(&mut two.ws, Act::Login(LoginAct::ForgetNow)).unwrap();
+    assert_eq!(stage(&two.ws), Stage::Runs(During::Going));
+    login(&mut two.ws, LoginAct::Cancel);
+    assert!(arrives(&mut two.ws, going).is_none());
+    assert!(two.has_berta() && two.has_anna() && two.ws.running == 0);
+
+    // too late: it went, and the page says so
+    login(&mut two.ws, LoginAct::Forget(berta));
+    let going = begins(&mut two.ws, Act::Login(LoginAct::ForgetNow)).unwrap();
+    let answer = crate::ws_jobs::run(going, &Limits::default());
+    login(&mut two.ws, LoginAct::Cancel);
+    let turn = two.ws.turn;
+    crate::ws_jobs::answered(&mut two.ws, Some(turn), answer);
+    assert!(!two.has_berta() && two.ws.running == 0);
+    assert_eq!(two.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(two.anna.as_str()));
+}
+
+/// The system says that the key went, and it is there; the program ends in the middle; it goes on at the next start.
+#[test]
+fn a_removal_that_is_cut_off_leaves_the_account_whole_or_goes_on() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-cut-off");
+    let berta = two.berta.clone();
+    two.mac.holds_on(true);
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(refusal(&two.ws), "azworkspace-forget-failed");
+    assert!(two.has_berta(), "nothing was changed");
+    two.mac.holds_on(false);
+
+    // another window is at a removal still: this one does nothing
+    let turn = account_remove::turn(two.home.path(), Duration::ZERO).unwrap();
+    login(&mut two.ws, LoginAct::Cancel);
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(stage(&two.ws), Stage::Refused(Stays::NotItsTurn));
+    assert!(two.has_berta());
+    drop(turn);
+
+    // the power went after the mark, before the key and the files
+    let mut accounts = AccountsHere::load(two.home.path());
+    accounts.removes(&berta);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    let mut ws = two.mac.start(&two.home);
+    assert!(!folder_of(two.home.path(), &berta).exists(), "the files go at the start");
+    assert_eq!((two.mac.questions(), two.mac.peek(&own_entry(&berta)).is_some()), (0, true), "the keychain waits for a press");
+    let said = page(&ws).1;
+    assert!(said.contains(&"Anna".to_string()) && !said.iter().any(|text| text.contains("Berta")), "{said:?}");
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!(ws.login.signed_in_id(), Some(two.anna.as_str()));
+    assert!(two.mac.peek(&own_entry(&berta)).is_none() && AccountsHere::load(two.home.path()).going().next().is_none());
+    assert!(two.has_anna());
+}
+
+/// "Make recovery code first": the account logs in, and the sheet with a new code opens.
+#[test]
+fn a_recovery_code_can_be_made_before_an_account_goes() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-code-first");
+    let anna = two.anna.clone();
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    login(&mut two.ws, LoginAct::ForgetCodeFirst);
+    assert_eq!((two.ws.login.signed_in_id(), &two.ws.sheet), (Some(anna.as_str()), &Sheet::Recovery));
+    let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
+    two.ws.drafts.recovery_code = code.clone();
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
+    press(&mut two.ws, Act::CloseSheet);
+
+    // now the question says that the code brings it back. The key itself is lost: the code is the login
+    two.mac.drop_entry(ACCOUNT_KEY_NAME);
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(refusal(&two.ws), "azworkspace-login-key-gone");
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    assert_eq!(stage(&two.ws), Stage::Code);
+    two.ws.drafts.recovery_code = "0000".to_string();
+    login(&mut two.ws, LoginAct::Recover);
+    assert_eq!(refusal(&two.ws), "azworkspace-recovery-no-code");
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    two.ws.drafts.recovery_code = code.clone();
+    login(&mut two.ws, LoginAct::Recover);
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
+    let said = texts(&[sheet(&two.ws, &RefAny::new(())).1]);
+    assert!(said.contains(&"Your recovery code brings the account back. Keep the paper.".to_string()), "{said:?}");
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.ws.login.accounts.get(&anna).is_none() && two.has_berta());
+
+    // and it does
+    login(&mut two.ws, LoginAct::AskCode);
+    two.ws.drafts.recovery_code = code;
+    login(&mut two.ws, LoginAct::Recover);
+    assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
+}
+
+/// The only account goes: the page is the one of a first start.
+#[test]
+fn after_the_last_account_the_page_is_a_first_start() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("accounts-last"));
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
+    let id = ws.login.signed_in_id().unwrap().to_string();
+    std::fs::write(home.path().join("azlin.json"), "{}").unwrap();
+    login(&mut ws, LoginAct::Forget(id));
+    login(&mut ws, LoginAct::ForgetNow);
+    assert!(ws.login.shown() && ws.login.file.is_none() && ws.login.accounts.all().next().is_none());
+    assert!(mac.peek(ACCOUNT_KEY_NAME).is_none() && home.path().join("azlin.json").exists(), "the settings of the programs stay");
     let (dom, said) = page(&ws);
-    assert!(said.contains(&"AzWorkspace could not read your account key.".to_string()), "{said:?}");
-    assert!(said.contains(&"Try again".to_string()) && !has_id(&dom, "workspace-login-create"), "{said:?}");
-    assert_eq!(*mac.entries.lock().unwrap(), before, "nothing was written or made");
-    // the person tries again and allows it
-    mac.is_refused.store(false, Ordering::SeqCst);
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert!(ws.login.signed_in());
+    assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-account") && !has_id(&dom, "workspace-login-code"), "{said:?}");
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.signed_in() && ws.dir == home.path());
 }
 
+/// The system reports an error, and the key is gone all the same: the account goes, and nobody is told that nothing was changed.
 #[test]
-fn a_key_that_is_gone_is_said_calmly_and_no_account_is_made() {
+fn a_key_that_went_with_an_error_is_gone() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, id) = computer("accounts-gone");
-    mac.entries.lock().unwrap().clear();
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    let (_, said) = page(&ws);
-    assert!(said.contains(&"The key of this account is no longer on this computer.".to_string()), "{said:?}");
-    assert!(mac.entries.lock().unwrap().is_empty(), "nothing is made by itself");
-    assert_eq!(account::load_file(dir.path()).unwrap().map(|file| file.key_id().to_string()), Some(id), "the account stays known");
+    let mut two = two("accounts-error");
+    two.mac.complains(true);
+    login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(two.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    assert!(!two.has_berta() && two.has_anna());
 }
 
+/// Anna shows with her recovery code that the account is hers, and in its entry lies the key of somebody else by now: that one stays.
 #[test]
-fn one_account_of_several_is_chosen_before_the_system_asks() {
+fn a_removal_with_the_code_leaves_the_key_of_another_account() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, first) = computer("accounts-several");
-    // the key of another account lies beside it, under its own name
-    let other_store = azworkspace_core::key_store::MemoryKeyStore::new();
-    let other = account::create_now(&other_store, 1_798_000_000).unwrap();
-    let entry = format!("{ACCOUNT_KEY_NAME}-{}", other.key_id);
-    let key = azworkspace_core::key_store::KeyStore::get(&other_store, ACCOUNT_KEY_NAME).unwrap().unwrap();
-    mac.set(&entry, key.expose()).unwrap();
-    let mut here = AccountsHere::load(dir.path());
-    here.know(&other.file, &entry, false);
-    here.save(dir.path(), &Limits::default()).unwrap();
+    let mut two = two("accounts-foreign-key");
+    let anna = two.anna.clone();
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::LogIn);
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Open));
+    let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
+    two.ws.drafts.recovery_code = code.clone();
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
+    login(&mut two.ws, LoginAct::SignOut);
+    let (elsewhere, other) = (Mac::new(), TempDir::new("accounts-foreign-key-2"));
+    login(&mut elsewhere.start(&other), LoginAct::Create);
+    let foreign = elsewhere.peek(ACCOUNT_KEY_NAME).unwrap();
+    two.mac.put(ACCOUNT_KEY_NAME, &foreign);
+    two.mac.of_another_build(ACCOUNT_KEY_NAME);
 
-    let mut ws = window(&dir, &mac);
-    assert!(has_id(&page(&ws).0, "workspace-login-others"));
-    press(&mut ws, Act::Login(LoginAct::Choose(other.key_id.clone())));
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 0);
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert_eq!(ws.login.signed_in_id(), Some(other.key_id.as_str()), "{:?}", ws.login.step);
-    assert_eq!(mac.questions.load(Ordering::SeqCst), 1, "only the key of the one that was chosen");
-    // both keys are where they were, and the first account signs in again (a sign-out ends the keyrings of the window: a new one is opened)
-    press(&mut ws, Act::Login(LoginAct::SignOut));
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::Choose(first.clone())));
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert_eq!(ws.login.signed_in_id(), Some(first.as_str()));
+    // she closes the question about the key: nobody has seen yet whose it is
+    two.mac.person(Person::Closes);
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(refusal(&two.ws), "azworkspace-login-closed");
+    two.mac.person(Person::Allows);
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    two.ws.drafts.recovery_code = code;
+    login(&mut two.ws, LoginAct::Recover);
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
+
+    // the page says first that the system asks whose key it is
+    let before = two.mac.questions();
+    let look = begins(&mut two.ws, Act::Login(LoginAct::ForgetNow)).unwrap();
+    let asking = arrives(&mut two.ws, look).expect("the look that asks");
+    assert_eq!((stage(&two.ws), two.mac.questions()), (Stage::Runs(During::Asking), before));
+    assert!(arrives(&mut two.ws, asking).is_none());
+    assert_eq!(two.mac.questions(), before + 1);
+    assert!(two.ws.login.accounts.get(&anna).is_none() && two.has_berta());
+    assert_eq!(two.mac.peek(ACCOUNT_KEY_NAME), Some(foreign), "the key of somebody else");
 }
 
+/// Two windows after a removal that was cut off. One brings the account back; the press in the other one, which was drawn before, takes nothing.
 #[test]
-fn an_account_is_removed_only_with_a_code_that_brings_it_back() {
+fn a_window_that_was_drawn_before_removes_no_account_that_came_back() {
     let _english = crate::l10n::in_english();
-    let (dir, mac, id) = computer("accounts-forget");
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    press(&mut ws, Act::Login(LoginAct::AskForget));
-    let first = texts(&[sheet(&ws, &RefAny::new(())).1]);
-    assert!(first.iter().any(|text| text.starts_with("Write down the recovery code first.")), "{first:?}");
-    press(&mut ws, Act::Login(LoginAct::Forget));
-    assert!(mac.entries.lock().unwrap().contains_key(ACCOUNT_KEY_NAME), "without a code nothing is removed");
-    ws.recovery.is_made = Some(true);
-    let sure = texts(&[sheet(&ws, &RefAny::new(())).1]);
-    let four: String = id.chars().take(4).collect();
-    assert!(sure.iter().any(|text| text.starts_with(&format!("Account {four} will be removed")) && text.contains("stay as they are")), "{sure:?}");
-    // the window says that there is a code, and the file that belongs to it is not there: the key stays
-    press(&mut ws, Act::Login(LoginAct::Forget));
-    assert!(mac.entries.lock().unwrap().contains_key(ACCOUNT_KEY_NAME));
-    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-recovery-dead"));
+    let two = two("accounts-came-back");
+    let mut accounts = AccountsHere::load(two.home.path());
+    accounts.removes(&two.berta);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    // drawn while the files are held by the window that removes
+    let turn = account_remove::turn(two.home.path(), Duration::ZERO).unwrap();
+    let mut older = two.mac.start(&two.home);
+    drop(turn);
+    assert_eq!(older.login.accounts.going().count(), 1);
+    accounts.keeps(&two.berta);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    login(&mut older, LoginAct::LogIn);
+    assert_eq!(older.login.signed_in_id(), Some(two.anna.as_str()));
+    assert!(two.has_berta() && two.has_anna());
+}
+
+/// The one question is on the screen, and the computer sleeps: who wakes it up did not show that the account is his.
+#[test]
+fn the_question_before_a_removal_does_not_outlast_a_sleep() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-slept");
+    login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    assert!(two.ws.suspended());
+    assert!(two.ws.accounts_ui.removal.is_none() && !two.ws.services.gate.is_open());
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.has_berta() && !two.ws.suspended());
+}
+
+/// A removal that was cut off, and in the entry of every first account lies a key that the system does not show: it stays.
+#[test]
+fn a_removal_that_goes_on_takes_no_key_it_cannot_see() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-unseen");
+    let (elsewhere, other) = (Mac::new(), TempDir::new("accounts-unseen-2"));
+    login(&mut elsewhere.start(&other), LoginAct::Create);
+    let foreign = elsewhere.peek(ACCOUNT_KEY_NAME).unwrap();
+    two.mac.put(ACCOUNT_KEY_NAME, &foreign);
+    two.mac.of_another_build(ACCOUNT_KEY_NAME);
+    let mut accounts = AccountsHere::load(two.home.path());
+    accounts.removes(&two.anna);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    let mut ws = two.mac.start(&two.home);
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((ws.login.signed_in_id(), two.mac.questions()), (Some(two.berta.as_str()), 0));
+    assert_eq!(two.mac.peek(ACCOUNT_KEY_NAME), Some(foreign));
+    assert_eq!(AccountsHere::load(two.home.path()).going().count(), 1, "its line stays, and the next press looks again");
 }
 
 /// The answer to a new name ended the count of another job: the window closed in the middle of it without a question.
 #[test]
 fn a_name_saved_while_other_work_runs_leaves_that_work_counted() {
     let _english = crate::l10n::in_english();
-    let dir = TempDir::new("accounts-count");
-    let mac = Mac::default();
-    mac.is_trusted.store(true, Ordering::SeqCst);
-    let mut ws = window(&dir, &mac);
-    press(&mut ws, Act::Login(LoginAct::Create));
+    let (mac, home) = (Mac::new(), TempDir::new("accounts-count"));
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
     ws.running = 1;
     ws.drafts.account_name = "Anna's work".to_string();
-    press(&mut ws, Act::Login(LoginAct::SaveName));
+    login(&mut ws, LoginAct::SaveName);
     let id = ws.login.signed_in_id().expect("signed in").to_string();
     assert_eq!(ws.login.accounts.get(&id).and_then(|known| known.name.clone()).as_deref(), Some("Anna's work"));
     assert_eq!(ws.running, 1);

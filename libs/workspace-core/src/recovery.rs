@@ -259,7 +259,12 @@ impl RecoveryFile {
 ///
 /// `azworkspace-recovery-not-read` for a file that cannot be read or is of a newer version. It stays as it is: it may be the only way back.
 pub fn load(dir: &Path) -> Outcome<Option<RecoveryFile>> {
-    let path = dir.join(FILE);
+    load_named(dir, FILE)
+}
+
+/// The same for the file `name`: one that was put aside ([`put_aside`]).
+pub(crate) fn load_named(dir: &Path, name: &str) -> Outcome<Option<RecoveryFile>> {
+    let path = dir.join(name);
     let bad = || Words::new("azworkspace-recovery-not-read").arg("path", path.display());
     match fs::metadata(&path) {
         Ok(found) if found.len() <= MOST_BYTES => {}

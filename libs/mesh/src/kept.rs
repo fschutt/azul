@@ -53,6 +53,8 @@ pub enum Trouble {
     OpenFolder(PathBuf),
     /// The file holds an older list, or one without a removal that is known here.
     OldFile(PathBuf),
+    /// The file holds another list with the number of the one that is known, which another program put there. The next change of the owner makes it good.
+    OtherFile(PathBuf),
     /// The list that was offered, or the one in the file, is not taken.
     Refused(Refused),
 }
@@ -65,6 +67,7 @@ impl fmt::Display for Trouble {
             Trouble::Locked(path) => write!(out, "{}: another program keeps it locked", path.display()),
             Trouble::OpenFolder(path) => write!(out, "{}: others can write to this folder or open it, and it must belong to this program alone", path.display()),
             Trouble::OldFile(path) => write!(out, "{}: an older list is in this file than the one that is known", path.display()),
+            Trouble::OtherFile(path) => write!(out, "{}: another list with the same number is in this file", path.display()),
             Trouble::Refused(refused) => refused.fmt(out),
         }
     }
@@ -84,6 +87,12 @@ pub enum NotChanged<E> {
     Stopped(E),
     /// These are not the keys of the owner of this network.
     NotTheOwner,
+    /// There is no list of this network here: get it first ([`Kept::offer`]), or found the network ([`Kept::found`]).
+    NoList,
+    /// The network is there already, so it is not founded again.
+    IsThere,
+    /// The system gave no randomness.
+    NoRandomness,
     /// There is no number after the one of the list that is here.
     NumbersUsedUp,
     Trouble(Trouble),
@@ -94,6 +103,9 @@ impl<E: fmt::Display> fmt::Display for NotChanged<E> {
         match self {
             NotChanged::Stopped(why) => why.fmt(out),
             NotChanged::NotTheOwner => out.write_str("these are not the keys of the owner of this network"),
+            NotChanged::NoList => out.write_str("there is no list of this network here"),
+            NotChanged::IsThere => out.write_str("this network is there already"),
+            NotChanged::NoRandomness => out.write_str("the system gave no randomness"),
             NotChanged::NumbersUsedUp => out.write_str("the numbers of the lists are used up"),
             NotChanged::Trouble(trouble) => trouble.fmt(out),
         }
@@ -318,7 +330,7 @@ impl Last {
         self.newest = Some(Arc::clone(known));
         let serial = known.stand().serial;
         self.made = match news {
-            News::Same | News::Removal => self.made,
+            News::Same | News::Removal | News::Conflict { .. } => self.made,
             News::Newer => Made::FromTheLast,
             News::LostChange => Made::LostChange { serial },
             News::NewerNotKnown => Made::NotKnown { serial },
@@ -350,7 +362,7 @@ struct Others {
 #[derive(Clone, Debug)]
 enum Said {
     Stand(Stand),
-    /// The number of its list, which is another one than the list with that number here.
+    /// The number of its list, which is not taken.
     Number(u64),
     NotKnown(Arc<NotCompared>),
 }
@@ -445,17 +457,22 @@ impl Kept {
             }
         };
         if last.stamp.is_none() || last.stamp != stamp {
-            (last.stamp, last.held) = match self.read_stamped(last.newest.as_deref()) {
+            let read = match self.read_stamped(last.newest.as_deref()) {
+                // The list was gone, and the owner has founded the network again.
+                Err(Trouble::Refused(Refused::OtherOrigin)) if matches!(last.held, Held::NoFile) => self.read_stamped(None),
+                read => read,
+            };
+            (last.stamp, last.held) = match read {
                 Ok(Some((taken, stamp))) => {
-                    let is_whole = taken.theirs == taken.held.stand();
+                    let lacks = self.lacks(&taken);
                     let known = Arc::new(taken.held);
                     last.note(&known, taken.news);
-                    (Some(stamp), self.with_file(known, is_whole, &last.held))
+                    (Some(stamp), self.with_file(known, lacks, &last.held))
                 }
                 Ok(None) => (None, Held::NoFile),
                 // The same bytes are no better the next time.
-                Err(Trouble::Refused(Refused::Older { .. })) => (stamp, last.newest.clone().map_or(Held::NoFile, |newest| self.with_file(newest, false, &last.held))),
-                Err(trouble @ (Trouble::Refused(_) | Trouble::OpenFolder(_) | Trouble::OldFile(_) | Trouble::NotSafe(..))) => (stamp, last.held.but(trouble)),
+                Err(Trouble::Refused(Refused::Older { .. })) => (stamp, last.newest.clone().map_or(Held::NoFile, |newest| self.with_file(newest, Err(self.old_file()), &last.held))),
+                Err(trouble @ (Trouble::Refused(_) | Trouble::OpenFolder(_) | Trouble::OldFile(_) | Trouble::OtherFile(_) | Trouble::NotSafe(..))) => (stamp, last.held.but(trouble)),
                 // The disk may give them the next time.
                 Err(trouble @ (Trouble::Io(..) | Trouble::Locked(_))) => (None, last.held.but(trouble)),
             };
@@ -463,15 +480,28 @@ impl Kept {
         last.held.clone()
     }
 
-    /// How `known` is held when the file could be read. `is_whole`: all of it is in there.
-    fn with_file(&self, known: Arc<Known>, is_whole: bool, before: &Held) -> Held {
-        match (is_whole, before) {
+    fn old_file(&self) -> Trouble {
+        Trouble::OldFile(self.path.clone())
+    }
+
+    /// Whether the file from which `taken` was read lacks something of what is known.
+    fn lacks(&self, taken: &Taken) -> Result<(), Trouble> {
+        match taken.news {
+            News::Conflict { .. } => Err(Trouble::OtherFile(self.path.clone())),
+            News::Same | News::Newer | News::LostChange | News::NewerNotKnown | News::Removal if taken.theirs != taken.held.stand() => Err(self.old_file()),
+            News::Same | News::Newer | News::LostChange | News::NewerNotKnown | News::Removal => Ok(()),
+        }
+    }
+
+    /// How `known` is held when the file could be read, which may lack something of it.
+    fn with_file(&self, known: Arc<Known>, lacks: Result<(), Trouble>, before: &Held) -> Held {
+        match (lacks, before) {
             // The first reason stays the one to say.
-            (false, Held::NotStored(_, why)) => Held::NotStored(known, Arc::clone(why)),
-            (false, Held::NoFile | Held::List(_) | Held::Before(..) | Held::NotRead(_)) => Held::NotStored(known, Arc::new(Trouble::OldFile(self.path.clone()))),
+            (Err(_), Held::NotStored(_, why)) => Held::NotStored(known, Arc::clone(why)),
+            (Err(lacks), Held::NoFile | Held::List(_) | Held::Before(..) | Held::NotRead(_)) => Held::NotStored(known, Arc::new(lacks)),
             // Until it was tried again.
-            (true, Held::NotStored(_, why)) if matches!(**why, Trouble::NotSafe(..)) => Held::NotStored(known, Arc::clone(why)),
-            (true, _) => match self.look_at_folder() {
+            (Ok(()), Held::NotStored(_, why)) if matches!(**why, Trouble::NotSafe(..)) => Held::NotStored(known, Arc::clone(why)),
+            (Ok(()), _) => match self.look_at_folder() {
                 Ok(()) => Held::List(known),
                 Err(open) => Held::NotStored(known, Arc::new(open)),
             },
@@ -572,11 +602,15 @@ impl Kept {
         let _lock = self.lock()?;
         let known = match self.read_stamped(Some(held)) {
             Ok(None) | Err(Trouble::Refused(Refused::Older { .. })) => held.clone(),
-            Ok(Some((file, _))) if file.theirs == file.held.stand() => {
-                self.sync()?;
-                return Ok(file.held);
-            }
-            Ok(Some((file, _))) => file.held,
+            Ok(Some((file, _))) => match self.lacks(&file) {
+                Ok(()) => {
+                    self.sync()?;
+                    return Ok(file.held);
+                }
+                // Nobody's change is written over: both programs say it until the owner signs the next.
+                Err(other @ Trouble::OtherFile(_)) => return Err(other),
+                Err(_) => file.held,
+            },
             Err(trouble) => return Err(trouble),
         };
         self.write(&known)?;
@@ -584,7 +618,7 @@ impl Kept {
     }
 
     /// Takes the list `text` that another server or the owner offers, when it is newer than the one that holds or takes out somebody whom that one does not. It
-    /// holds from this moment on, also when it cannot be stored. [`Kept::made`], [`Known::kept_out`] and [`Refused::Conflict`] are to be said to the owner.
+    /// holds from this moment on, also when it cannot be stored. [`Kept::made`], [`Known::kept_out`] and [`News::Conflict`] are to be said to the owner.
     ///
     /// # Errors
     ///
@@ -592,7 +626,7 @@ impl Kept {
     pub fn offer(&self, text: &str) -> Result<Offered, Refused> {
         let held = self.held();
         let mut taken = judge(held.as_known(), text, &self.network, &self.owner)?;
-        if taken.news == News::Same && matches!(held, Held::List(_)) {
+        if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
         let (known, stored) = match self.store(&taken.held) {
@@ -709,7 +743,7 @@ impl Kept {
                 self.note(from, Said::Stand(theirs));
                 let next = match self.held().as_known() {
                     Some(known) if theirs != Stand::NONE && theirs != known.stand() && theirs.serial <= known.stand().serial => Next::Ask(Kept::give(known)),
-                    Some(known) if news != News::Same => Next::Ask(Kept::ask(known.stand())),
+                    Some(known) if !matches!(news, News::Same | News::Conflict { .. }) => Next::Ask(Kept::ask(known.stand())),
                     Some(_) | None => Next::Nothing,
                 };
                 Ok(Compared { news, next })
@@ -717,7 +751,7 @@ impl Kept {
             Err(why) => {
                 let why = Arc::new(why);
                 self.note(from, match *why {
-                    NotCompared::Refused(Refused::Conflict { serial }) => Said::Number(serial),
+                    NotCompared::Refused(Refused::Older { serial, .. }) => Said::Number(serial),
                     _ => Said::NotKnown(Arc::clone(&why)),
                 });
                 Err(why)
@@ -763,8 +797,7 @@ impl Kept {
 
     /// Changes the list and signs it with the next serial. `change` gets the list as it is in the file at that moment, under the lock, so no
     /// other change of this machine can fall between; one of another computer of the owner can ([`News::LostChange`]), so get the newest list of the servers
-    /// first. `now` is the time for people to read. Whatever `change` does to anything but the servers does not count. Without a file it is the
-    /// first list of a new network: say so before, when there should be one.
+    /// first. `now` is the time for people to read. Whatever `change` does to anything but the servers does not count.
     ///
     /// Every server that the change leaves out is taken out for ever ([`List::removed`]).
     ///
@@ -772,6 +805,20 @@ impl Kept {
     ///
     /// [`NotChanged`]; the file is as it was.
     pub fn change<E>(&self, keys: &SigningKeys, now: u64, rng: &mut dyn Rng, change: impl FnOnce(&mut List) -> Result<(), E>) -> Result<Changed, NotChanged<E>> {
+        self.sign(false, keys, now, rng, change)
+    }
+
+    /// Founds the network: the first list of a new one, into which `change` puts the first servers. A network of this name that was there before is another one, and
+    /// its servers do not take this list: remove their file first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kept::change`]; [`NotChanged::IsThere`] when there is a list.
+    pub fn found<E>(&self, keys: &SigningKeys, now: u64, rng: &mut dyn Rng, change: impl FnOnce(&mut List) -> Result<(), E>) -> Result<Changed, NotChanged<E>> {
+        self.sign(true, keys, now, rng, change)
+    }
+
+    fn sign<E>(&self, is_first: bool, keys: &SigningKeys, now: u64, rng: &mut dyn Rng, change: impl FnOnce(&mut List) -> Result<(), E>) -> Result<Changed, NotChanged<E>> {
         if keys.verify_keys() != self.owner {
             return Err(NotChanged::NotTheOwner);
         }
@@ -785,12 +832,21 @@ impl Kept {
             Ok(Some((file, _))) => Some(file.held),
             Ok(None) if is_unstored => newest,
             Ok(None) => None,
-            Err(Trouble::Refused(Refused::Older { .. } | Refused::Conflict { .. })) => newest,
+            Err(Trouble::Refused(Refused::Older { .. })) => newest,
             Err(trouble) => return Err(trouble.into()),
         };
-        let mut list = held.as_ref().map_or_else(|| List::new(&self.network), |known| known.list().clone());
+        let mut origin = [0u8; 16];
+        let mut list = match &held {
+            Some(_) if is_first => return Err(NotChanged::IsThere),
+            Some(known) => known.list().clone(),
+            None if !is_first => return Err(NotChanged::NoList),
+            None => {
+                rng.fill(&mut origin).map_err(|_| NotChanged::NoRandomness)?;
+                List::new(&self.network)
+            }
+        };
         change(&mut list).map_err(NotChanged::Stopped)?;
-        list.network.clone_from(&self.network);
+        (list.network, list.origin) = (self.network.clone(), origin);
         let next = List::follow(held.as_ref(), list, now).ok_or(NotChanged::NumbersUsedUp)?;
         let known = Known::alone(Signed::sign(next, keys, rng).map_err(Trouble::Refused)?);
         let stored = match self.write(&known) {

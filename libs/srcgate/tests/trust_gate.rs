@@ -169,7 +169,7 @@ const ALLOWED: &[Allow] = &[
         "libs/mesh/src/me.rs",
         CLIENT,
         1,
-        "Me::new: a link between the servers of one owner has no certificate, so nobody's authority counts. Who is there says a signature under the owner's list, after the handshake",
+        "Me::new: a link between the servers of one owner has no certificate, so nobody's authority counts. Who is there says a signature under the owner's list, after the handshake. The configuration does not leave the crate",
     ),
     Allow::exactly(
         "libs/tls/src/run_ca.rs",

@@ -141,6 +141,7 @@ impl AzproxyConnect {
             let bytes = Zeroizing::new(token.expose().as_bytes().to_vec());
             Input::new(move |cap| Ok(bytes.iter().take(cap).copied().collect()))
         });
+        let heard = azproxy::outcome::Heard::default();
         let env = Env {
             home: self.home.clone(),
             keychain,
@@ -151,6 +152,8 @@ impl AzproxyConnect {
             resolve: None,
             now: azproxy::clock::now(),
             stdin,
+            heard: heard.clone(),
+            patience: azproxy::shows::Patience::default(),
             cloudflare_api: None,
             allow_classical_kex: false,
             ssh: self.ssh.clone().map(OwnSsh),
@@ -160,7 +163,7 @@ impl AzproxyConnect {
         let status = cli::run(args, &env, &mut *out, &mut err);
         drop(env);
         if out.len() > most {
-            return Ran { status: 1, out: Zeroizing::new(Vec::new()), why: format!("the answer is longer than {most} bytes") };
+            return Ran { status: 1, rows: heard.rows(), out: Zeroizing::new(Vec::new()), why: format!("the answer is longer than {most} bytes") };
         }
         err.truncate(MAX_ERROR_BYTES);
         let text = String::from_utf8_lossy(&err).to_string();
@@ -176,7 +179,7 @@ impl AzproxyConnect {
                 out = Zeroizing::new(redact(text, &[token.expose()]).into_bytes());
             }
         }
-        Ran { status, out, why }
+        Ran { status, rows: heard.rows(), out, why }
     }
 
     /// Orders the certificate of `host` with the command `args`; the DNS proof reads `token`.
@@ -236,6 +239,8 @@ pub(crate) const LATER: i32 = 75;
 pub(crate) struct Ran {
     /// The exit status: 0 when it worked.
     pub(crate) status: i32,
+    /// What came of it on each server it was for; none when it ended before it asked one.
+    pub(crate) rows: Vec<(String, azproxy::outcome::Answer<()>)>,
     /// The standard output, wiped when it is dropped.
     pub(crate) out: Zeroizing<Vec<u8>>,
     /// The last line of the error output, without the token, or `exit N`.
