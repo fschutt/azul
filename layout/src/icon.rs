@@ -1128,30 +1128,56 @@ pub fn register_font_icon(
 // ZIP Support
 // ============================================================================
 
+/// The most bytes the decoded pictures of one icon pack hold together: 512 MiB. A picture of one colour
+/// is some kilobytes in the ZIP and hundreds of megabytes in memory, and all of a pack stay there.
+#[cfg(all(feature = "zip", feature = "image_decoding"))]
+const MAX_ICON_PACK_PIXEL_BYTES: u64 = 512 << 20;
+
 /// Load all images from a ZIP file, returning (`icon_name`, `ImageRef`, width, height)
 #[cfg(all(feature = "zip", feature = "image_decoding"))]
-#[allow(clippy::cast_precision_loss)] // bounded graphics/coord/counter/fixed-point cast
 fn load_images_from_zip(zip_bytes: &[u8]) -> Vec<(String, ImageRef, f32, f32)> {
+    load_images_up_to(zip_bytes, MAX_ICON_PACK_PIXEL_BYTES)
+}
+
+/// The images of a ZIP file in its order, until they would hold more than `max_pixel_bytes` together.
+#[cfg(all(feature = "zip", feature = "image_decoding"))]
+#[allow(clippy::cast_precision_loss)] // bounded graphics/coord/counter/fixed-point cast
+fn load_images_up_to(zip_bytes: &[u8], max_pixel_bytes: u64) -> Vec<(String, ImageRef, f32, f32)> {
     use std::path::Path;
 
     use crate::{
         image::decode::{decode_raw_image_from_any_bytes, ResultRawImageDecodeImageError},
-        zip::{ZipFile, ZipReadConfig},
+        zip::{ZipReadConfig, ZipReader},
     };
 
     let mut result = Vec::new();
-    let config = ZipReadConfig::default();
-    let Ok(entries) = ZipFile::list(zip_bytes, &config) else {
-        return result;
+    let mut pixel_bytes = 0_u64;
+    // Smaller limits than those of an archive of documents: a broken picture is unpacked and decoded for
+    // nothing, and a pack may have many.
+    let config = ZipReadConfig::default().with_max_file_size(64 << 20).with_max_total_size(256 << 20);
+    let mut archive = match ZipReader::open(std::io::Cursor::new(zip_bytes), &config) {
+        Ok(archive) => archive,
+        Err(why) => {
+            eprintln!("[azul][icons] the icon ZIP is not opened: {why}");
+            return result;
+        }
     };
 
-    for entry in &entries {
-        if entry.path.ends_with('/') {
-            continue;
-        } // Skip directories
-
-        let Ok(Some(file_bytes)) = ZipFile::get_single_file(zip_bytes, entry, &config) else {
-            continue;
+    for index in 0..archive.len() {
+        let entry = match archive.describe(index) {
+            Ok(entry) if entry.is_directory => continue,
+            Ok(entry) => entry,
+            Err(why) => {
+                eprintln!("[azul][icons] entry {index} of the icon ZIP is left out: {why}");
+                continue;
+            }
+        };
+        let file_bytes = match archive.contents(index, &entry.path) {
+            Ok(file_bytes) => file_bytes,
+            Err(why) => {
+                eprintln!("[azul][icons] an entry of the icon ZIP is left out: {why}");
+                continue;
+            }
         };
 
         // Decode as image
@@ -1165,6 +1191,18 @@ fn load_images_from_zip(zip_bytes: &[u8]) -> Vec<(String, ImageRef, f32, f32)> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
+
+            // Four bytes a pixel, whatever the picture is kept in.
+            let bytes = (raw_image.width as u64).saturating_mul(raw_image.height as u64).saturating_mul(4);
+            pixel_bytes = pixel_bytes.saturating_add(bytes);
+            if pixel_bytes > max_pixel_bytes {
+                eprintln!(
+                    "[azul][icons] the pictures of the icon ZIP take more than {} MiB: {icon_name:?} and what \
+                     follows it are left out",
+                    max_pixel_bytes >> 20
+                );
+                break;
+            }
 
             let width = raw_image.width as f32;
             let height = raw_image.height as f32;
@@ -2233,6 +2271,35 @@ mod autotest_generated {
         // End-of-central-directory magic claiming 0xFFFF entries that don't exist
         assert!(load_images_from_zip(b"PK\x05\x06\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF").is_empty());
         assert!(load_images_from_zip(&[0xFFu8; 4096]).is_empty());
+    }
+
+    /// Three pictures of 400 bytes each where 800 fit: the first two are icons, the third is left out.
+    #[cfg(all(feature = "zip", feature = "png"))]
+    #[test]
+    fn the_pictures_of_an_icon_pack_have_a_limit_together() {
+        use azul_core::resources::{RawImage, RawImageData};
+
+        use crate::zip::{zip_create, ZipFileEntry, ZipWriteConfig};
+
+        let image = RawImage {
+            pixels: RawImageData::U8(vec![255_u8; 400].into()),
+            width: 10,
+            height: 10,
+            premultiplied_alpha: false,
+            data_format: RawImageFormat::RGBA8,
+            tag: Vec::new().into(),
+        };
+        let png = crate::image::encode::encode_png(&image).into_result().expect("a PNG").as_ref().to_vec();
+        let files = ["a.png", "b.png", "c.png"].map(|name| ZipFileEntry::file(name, png.clone()));
+        let zip = zip_create(files.to_vec(), &ZipWriteConfig::default()).expect("a pack");
+
+        let names = |limit| -> Vec<String> {
+            load_images_up_to(&zip, limit).into_iter().map(|(name, ..)| name).collect()
+        };
+        assert_eq!(names(1200), ["a", "b", "c"]);
+        assert_eq!(names(1199), ["a", "b"]);
+        assert_eq!(names(399), Vec::<String>::new());
+        assert_eq!(load_images_from_zip(&zip).len(), 3);
     }
 
     #[test]

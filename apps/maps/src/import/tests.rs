@@ -119,6 +119,61 @@ fn a_kmz_is_the_kml_in_its_zip() {
     assert!(kml::parse_kmz(b"not a zip", "x").is_err());
 }
 
+/// A hundred thousand folders without a name each took a copy of the name around them, and each folder in
+/// a folder took a part of the thread's stack.
+#[test]
+fn many_folders_cost_no_more_than_the_file() {
+    let place = "<Placemark><name>P</name><Point><coordinates>12.38,51.34</coordinates></Point></Placemark>";
+    let title = "a".repeat(1 << 20);
+    let beside = "<Folder/>".repeat(100_000);
+    let text = format!("<kml><Folder><name>{title}</name>{beside}<Folder>{place}</Folder></Folder></kml>");
+    let imported = kml::parse_kml(&text, "x").expect("a KML file");
+    assert_eq!(imported.lists.len(), 1, "a folder without a name makes no list");
+    assert_eq!(names(&imported.lists[0]), ["P"], "and loses no place");
+
+    let deep = 100_000;
+    let text = format!("<kml>{}{place}{}</kml>", "<Folder>".repeat(deep), "</Folder>".repeat(deep));
+    let imported = kml::parse_kml(&text, "x").expect("a KML file");
+    assert_eq!((imported.lists.len(), imported.places()), (1, 1));
+
+    let named = |count| format!("<kml>{}</kml>", "<Folder><name>a</name></Folder>".repeat(count));
+    assert_eq!(kml::parse_kml(&named(9_999), "x").expect("a KML file").lists.len(), 9_999);
+    assert!(kml::parse_kml(&named(10_000), "x").is_err());
+}
+
+/// Every element that declares a namespace keeps all that hold inside it: many names, on many elements,
+/// are refused before the XML is read. A program that writes the same one on every element is not.
+#[test]
+fn many_namespaces_are_refused_before_the_xml_is_read() {
+    let made_for_it = |names: String| format!("<kml{names}>{}</kml>", "<a xmlns:b=\"u\"/>".repeat(5_000));
+    let refused = |text: &str| kml::parse_kml(text, "x").is_err_and(|why| why.contains("namespaces"));
+
+    let names = |count| (0..count).map(|i| format!(" xmlns:a{i}=\"u\"")).collect::<String>();
+    assert!(refused(&made_for_it(names(5_000))));
+    let gpx = made_for_it(names(5_000)).replace("kml", "gpx");
+    assert!(gpx::parse_gpx(&gpx, "x").is_err_and(|why| why.contains("namespaces")));
+    // Names that look like few: "xmlns" inside each, and a space of Ogham, which is a letter in XML.
+    let bits = |i: usize| (0..13).map(|bit| if i >> bit & 1 == 0 { "xmlnsa" } else { "xmlnsb" }).collect::<String>();
+    assert!(refused(&made_for_it((0..5_000).map(|i| format!(" xmlns:a{}=\"u\"", bits(i))).collect())));
+    assert!(refused(&made_for_it((0..5_000).map(|i| format!("\nxmlns:a\u{1680}{i} = 'u'")).collect())));
+
+    let honest = format!("<kml{}>{}</kml>", names(20), "<a xmlns=\"\"/>".repeat(100_000));
+    assert!(kml::parse_kml(&honest, "x").is_ok());
+}
+
+/// A KMZ of a few kilobytes that unpacks to gigabytes is refused at the limit, not after them.
+#[test]
+fn the_kml_of_a_kmz_has_a_limit() {
+    use std::io::Read;
+
+    let mut endless = std::io::repeat(b'x').take(1 << 40);
+    assert!(kml::read_text(&mut endless, 1000).is_err());
+    assert_eq!(endless.limit(), (1 << 40) - 1001, "one byte over the limit is read, and no more");
+    assert_eq!(kml::read_text(&b"<kml/>"[..], 6).as_deref(), Ok("<kml/>"));
+    assert!(kml::read_text(&b"<kml/>"[..], 5).is_err());
+    assert!(kml::read_text(&b"\xff\xfe"[..], 5).is_err(), "no text");
+}
+
 #[test]
 fn a_csv_with_coordinate_columns_is_a_list() {
     let text = "Name,Latitude,Longitude,Description\nBerlin Hbf,52.5250,13.3691,station\n\"Leipzig, Hbf\",51.3455,12.3821,\nbroken,abc,12\n";

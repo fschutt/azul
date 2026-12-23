@@ -13,12 +13,13 @@ use azul_core::{
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
 };
 
-use super::{distance_outside, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
+use super::{distance_outside, BlankLineStarts, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
 
-/// The run an item of the layout comes from; `None` for one that is made up (a list's marker).
-const fn item_source_run(item: &ShapedItem) -> Option<u32> {
+/// The run an item of the layout comes from; `None` for one the layout made up (a hyphen at the end of
+/// a line).
+fn item_source_run(item: &ShapedItem) -> Option<u32> {
     match item {
-        ShapedItem::Cluster(cluster) => Some(cluster.source_cluster_id.source_run),
+        ShapedItem::Cluster(_) => item.as_text_cluster().map(|c| c.source_cluster_id.source_run),
         ShapedItem::CombinedBlock { source, .. }
         | ShapedItem::Object { source, .. }
         | ShapedItem::Tab { source, .. }
@@ -68,12 +69,14 @@ struct LinePlaces {
     /// The run of every line break, in the order of the text, and the line that begins behind the
     /// breaks up to it.
     behind_break: Vec<(u32, usize)>,
+    /// Where a line without a character begins.
+    blank: BlankLineStarts,
 }
 
 impl LinePlaces {
     fn of(layout: &UnifiedLayout) -> Self {
         let mut with_text = BTreeMap::new();
-        for (item, _) in layout.clusters() {
+        for (item, _) in layout.text_clusters() {
             let (top, height) = with_text.entry(item.line_index).or_insert((f32::INFINITY, 0.0_f32));
             *top = top.min(item.position.y);
             *height = height.max(item.item.bounds().height);
@@ -92,7 +95,7 @@ impl LinePlaces {
             furthest = furthest.max(*line);
             *line = furthest;
         }
-        Self { with_text, behind_break }
+        Self { with_text, behind_break, blank: layout.overflow.blank_lines }
     }
 
     /// How far the line behind a line with text stands below it, near `line`: from the lines with text
@@ -132,7 +135,7 @@ impl LinePlaces {
         let away = near.abs_diff(line) as f32 * self.pitch_near(line)?;
         Some(LogicalRect {
             origin: LogicalPosition {
-                x: 0.0,
+                x: self.blank.at(line),
                 y: if line > *near { top + away } else { top - away },
             },
             size: LogicalSize { width: 1.0, height: *height },
@@ -150,12 +153,6 @@ fn first_and_last(clusters: &[(&PositionedItem, &ShapedCluster)]) -> Option<(Tex
 }
 
 impl UnifiedLayout {
-    fn clusters(&self) -> impl Iterator<Item = (&PositionedItem, &ShapedCluster)> {
-        self.items
-            .iter()
-            .filter_map(|item| item.item.as_cluster().map(|cluster| (item, cluster)))
-    }
-
     /// `cursor`, or - when it stands behind the last character of its run, where typing leaves it
     /// and where no cluster begins - the trailing edge of that character: the same place, named by a
     /// cluster that can be drawn and that a step can start from. In a run without a character that has
@@ -163,7 +160,7 @@ impl UnifiedLayout {
     pub(crate) fn on_a_cluster(&self, cursor: TextCursor) -> TextCursor {
         let at = cursor.cluster_id;
         let mut before: Option<&ShapedCluster> = None;
-        for (_, cluster) in self.clusters() {
+        for (_, cluster) in self.text_clusters() {
             let letters = cluster.letters();
             if letters.holds(at) {
                 return cursor;
@@ -211,7 +208,7 @@ impl UnifiedLayout {
         let mut first: Option<&ShapedCluster> = None;
         let mut last: Option<&ShapedCluster> = None;
         let (mut has_start, mut has_end) = (false, false);
-        for (_, cluster) in self.clusters() {
+        for (_, cluster) in self.text_clusters() {
             let letters = cluster.letters();
             has_start |= letters.holds(start.cluster_id);
             has_end |= letters.holds(end.cluster_id);
@@ -249,7 +246,7 @@ impl UnifiedLayout {
     /// The paragraphs of the text, and the one `run` is in.
     fn paragraphs(&self, run: u32) -> (Vec<Paragraph>, usize) {
         let with_text: BTreeSet<u32> = self
-            .clusters()
+            .text_clusters()
             .map(|(_, c)| c.source_cluster_id.source_run)
             .collect();
         let mut breaks: Vec<u32> = self
@@ -284,7 +281,7 @@ impl UnifiedLayout {
     }
 
     fn clusters_of(&self, p: Paragraph) -> Vec<(&PositionedItem, &ShapedCluster)> {
-        self.clusters()
+        self.text_clusters()
             .filter(|(_, c)| (p.first..p.end).contains(&c.source_cluster_id.source_run))
             .collect()
     }
@@ -442,16 +439,19 @@ impl UnifiedLayout {
                     let (first, last) = first_and_last(&there)?;
                     if forward { first } else { last }
                 }
-                // The caret of an empty line stands at its left edge: so does the next one.
+                // Straight up or down from where the caret of the empty line stands.
                 Some(Place::Text(there)) => {
+                    let x = LinePlaces::of(self)
+                        .of_blank_line(cursor.cluster_id.source_run)
+                        .map_or(0.0, |caret| caret.origin.x);
                     let lines = there.iter().map(|(item, _)| item.line_index);
                     let line = if forward { lines.min()? } else { lines.max()? };
-                    let (_, cluster) = there
+                    let away = |item: &PositionedItem| distance_outside(x, item.position.x, item.item.bounds().width);
+                    let (item, cluster) = there
                         .iter()
                         .filter(|(item, _)| item.line_index == line)
-                        .min_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x))?;
-                    let letters = cluster.letters();
-                    if letters.rtl { letters.end() } else { letters.start() }
+                        .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))?;
+                    cluster.letters().caret_near(item.position.x, cluster.advance, x)
                 }
             });
         }

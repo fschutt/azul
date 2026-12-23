@@ -1341,7 +1341,10 @@ pub(super) fn layout_ifc<T: ParsedFontTrait>(
                         ctx.settings().dense_text,
                         Arc::new(text3::cache::UnifiedLayout {
                             items: Vec::new(),
-                            overflow: text3::cache::OverflowInfo::default(),
+                            overflow: text3::cache::OverflowInfo {
+                                blank_lines: text3::cache::BlankLineStarts::of(&text3_constraints),
+                                ..text3::cache::OverflowInfo::default()
+                            },
                         }),
                         constraints.available_width_type,
                         false,

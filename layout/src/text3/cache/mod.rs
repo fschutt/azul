@@ -101,9 +101,11 @@ mod line_order;
 pub use line_order::*;
 mod justification;
 pub use justification::*;
+mod blank_lines;
+pub use blank_lines::BlankLineStarts;
 mod caret_steps;
 mod cluster_carets;
-pub(crate) use cluster_carets::ClusterLetters;
+pub(crate) use cluster_carets::{is_made_up, ClusterLetters};
 #[allow(clippy::redundant_pub_crate)]
 mod char_classes;
 pub use char_classes::*;

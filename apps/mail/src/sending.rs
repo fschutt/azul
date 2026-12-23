@@ -566,7 +566,7 @@ mod tests {
         let no_key = ticked
             .apply_dkim(SendSettings::default(), "ada@example.org", "", NOW)
             .unwrap_err();
-        assert!(no_key.contains("Create a key"), "{no_key}");
+        assert!(no_key.contains("Create a key first"), "{no_key}");
         // A key file named by hand (azmail-send --dkim-key) is a key too.
         let with_file = SendSettings {
             dkim: Some(DkimSettings {

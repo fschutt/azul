@@ -25,6 +25,8 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+#[cfg(feature = "a11y")]
+use core::ops::Range;
 
 use azul_core::{
     dom::{DomNodeId, NodeId},
@@ -457,6 +459,19 @@ impl ScopeText {
         self.blocks.iter().map(|entry| entry.block)
     }
 
+    /// The blocks read one after the other, each with what it reads: the text is these with a line break between two.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn paragraphs(&self) -> Vec<Paragraph<'_>> {
+        self.blocks
+            .iter()
+            .filter(|entry| !entry.nested)
+            .map(|entry| {
+                let end = entry.start.0 + entry.hi.saturating_sub(entry.lo);
+                Paragraph { entry, text: self.text.get(entry.start.0..end).unwrap_or_default() }
+            })
+            .collect()
+    }
+
     /// Read `lo..hi` of `block`'s flat text after the text so far, one
     /// line break after the block before it.
     fn push_block(&mut self, block: TextBlock, content: BlockContent, lo: usize, hi: usize) {
@@ -531,6 +546,65 @@ impl ScopeText {
                 .map_or(self.text.len(), |(byte, _)| byte),
         )
     }
+}
+
+/// One of the blocks a [`ScopeText`] reads one after the other.
+#[cfg(feature = "a11y")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Paragraph<'s> {
+    entry: &'s ScopeEntry,
+    /// Its part of the scope's text.
+    text: &'s str,
+}
+
+#[cfg(feature = "a11y")]
+impl<'s> Paragraph<'s> {
+    pub(crate) const fn block(self) -> TextBlock {
+        self.entry.block
+    }
+
+    pub(crate) const fn text(self) -> &'s str {
+        self.text
+    }
+
+    /// From its first caret to its last.
+    pub(crate) fn range(self) -> Option<SelectionRange> {
+        let start = self.entry.content.caret_at(FlatByte(self.entry.lo))?;
+        let end = self.entry.content.caret_at(FlatByte(self.entry.hi))?;
+        Some(SelectionRange { start, end })
+    }
+}
+
+/// What a text written over several paragraphs changes of them.
+#[cfg(feature = "a11y")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ChangedParagraphs<'t> {
+    /// The paragraphs that read otherwise. At least one, when there is any.
+    pub(crate) which: Range<usize>,
+    /// What stands in their place, one line break between two paragraphs.
+    pub(crate) text: &'t str,
+}
+
+/// The paragraphs that `whole` leaves as they are at the beginning and at the end stay out of it: they keep their
+/// formatting.
+#[cfg(feature = "a11y")]
+pub(crate) fn changed_paragraphs<'t>(paragraphs: &[&str], whole: &'t str) -> ChangedParagraphs<'t> {
+    let (mut from, mut to, mut text) = (0, paragraphs.len(), whole);
+    while from + 1 < to {
+        let Some(rest) = text.strip_prefix(paragraphs[from]).and_then(|rest| rest.strip_prefix('\n')) else {
+            break;
+        };
+        text = rest;
+        from += 1;
+    }
+    while from + 1 < to {
+        let Some(rest) = text.strip_suffix(paragraphs[to - 1]).and_then(|rest| rest.strip_suffix('\n')) else {
+            break;
+        };
+        text = rest;
+        to -= 1;
+    }
+    ChangedParagraphs { which: from..to, text }
 }
 
 /// A selection as a screen reader sees it: the node it is read on, that

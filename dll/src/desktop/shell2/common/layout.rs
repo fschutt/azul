@@ -1478,6 +1478,7 @@ pub fn regenerate_layout(
     // 3.5. Reconcile against the previous layout (or an empty DOM on frame 0 so `InitialMount` /
     // `AfterMount` fires) to transfer heavy resources, remap manager NodeIds, and start transitions/exits.
     let span_reconcile = azul_layout::probe::Probe::span("regen_begin_reconciliation");
+    let had_primary_focus = layout_window.focus_manager.get_focused_node().is_some();
     // Pre-styling reconciliation runs on the unstyled tree; falls back to full styling + reconciliation if needed.
     let reconciled_before_styling = if reconciles_first && styled_by_one_cascade {
         layout_window.begin_reconciliation_before_styling(
@@ -1614,26 +1615,16 @@ pub fn regenerate_layout(
     // because old NodeIds no longer exist once `layout_results` is replaced.
     let span_lifecycle = azul_layout::probe::Probe::span("regen_lifecycle_queue");
     for event in core::mem::take(&mut pending.events) {
-        use azul_core::events::{ComponentEventFilter, EventFilter, EventType};
-        if event.event_type == EventType::Unmount {
-            let old_node_id = event
+        if event.event_type == azul_core::events::EventType::Unmount {
+            let gone = event
                 .target
                 .node
                 .into_crate_internal()
-                .map(|nid| nid.index());
-            if let Some(idx) = old_node_id {
-                if let Some(nd) = pending.old_node_data.get(idx) {
-                    for cb in nd.get_callbacks().as_ref().iter() {
-                        if matches!(
-                            cb.event,
-                            EventFilter::Component(ComponentEventFilter::BeforeUnmount)
-                        ) {
-                            layout_window
-                                .pending_unmount_invocations
-                                .push((cb.clone(), event.clone()));
-                        }
-                    }
-                }
+                .and_then(|node| pending.old_node_data.get(node.index()));
+            if let Some(gone) = gone {
+                layout_window
+                    .pending_unmount_invocations
+                    .extend(azul_layout::leaving_nodes::unmount_farewells(gone, &event));
             }
         } else {
             layout_window.pending_lifecycle_events.push(event);
@@ -1642,39 +1633,11 @@ pub fn regenerate_layout(
 
     // Emit `FocusLost` / `Blur` for any focused node removed by this rebuild while `old_node_data`
     // is still available.
-    let focus_lost = layout_window.focus_manager.take_focus_lost_to_unmount();
-    let had_the_focus = !focus_lost.is_empty();
-    for lost in focus_lost {
-        use azul_core::events::{
-            EventData, EventFilter, EventSource, EventType, FocusEventFilter,
-            SyntheticEvent,
-        };
-        let Some(idx) = lost.node.into_crate_internal().map(|n| n.index()) else {
-            continue;
-        };
-        let Some(nd) = pending.old_node_data.get(idx) else {
-            continue;
-        };
-        if layout_window.focus_manager.get_focused_node().is_none() {
-            let _ = layout_window.follow_the_editor(nd, lost.dom, &styled_dom);
-        }
-        let blur = SyntheticEvent::new(
-            EventType::Blur,
-            EventSource::Lifecycle,
-            lost,
-            azul_core::task::Instant::now(),
-            EventData::None,
-        );
-        for cb in nd.get_callbacks().as_ref().iter() {
-            if matches!(cb.event, EventFilter::Focus(FocusEventFilter::FocusLost)) {
-                layout_window
-                    .pending_unmount_invocations
-                    .push((cb.clone(), blur.clone()));
-            }
-        }
-    }
+    layout_window.tell_the_lost_focus(azul_core::dom::DomId::ROOT_ID, Some(&styled_dom), |node| {
+        pending.old_node_data.get(node.index())
+    });
 
-    let lost_primary_focus = had_the_focus && layout_window.focus_manager.get_focused_node().is_none();
+    let lost_primary_focus = had_primary_focus && layout_window.focus_manager.get_focused_node().is_none();
 
     // If a popup loses its focused node on rebuild, focus the first `autofocus` node in its new
     // content before applying runtime states so keyboard navigation is not stranded.

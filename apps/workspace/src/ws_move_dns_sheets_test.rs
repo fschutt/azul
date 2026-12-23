@@ -321,7 +321,7 @@ fn the_english_words_say_what_each_button_does() {
     assert!(with("azworkspace-move-confirm-what").contains("shop.example"));
     assert!(with("azworkspace-move-confirm-go").contains("6 DNS records"));
     assert!(with("azworkspace-move-confirm-no-change").contains("old name servers still answer"));
-    assert!(with("azworkspace-move-does-zone").contains("Creates the zone shop.example"));
+    assert!(with("azworkspace-move-does-zone").contains("Adds the domain shop.example"));
     assert!(t("azworkspace-move-start").contains("zone"), "the button says that it makes the zone");
     assert!(t("azworkspace-move-switched").contains("changed"));
 }

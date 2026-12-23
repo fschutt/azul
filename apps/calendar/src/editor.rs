@@ -858,7 +858,7 @@ mod tests {
         f.set_all_day(false);
         assert_eq!(f.last_day, f.date);
         f.last_day = d(2026, 10, 6);
-        assert!(f.event(None).unwrap_err().contains("make it all day"));
+        assert!(f.event(None).unwrap_err().contains("choose All day"));
     }
 
     #[test]
@@ -905,7 +905,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         let mut f = form();
         f.title = String::from("  ");
-        assert_eq!(f.event(None), Err(String::from("Enter an event title.")));
+        assert_eq!(f.event(None), Err(String::from("Event title missing")));
         let mut f = form();
         f.end = at(8, 0);
         assert_eq!(

@@ -38,7 +38,7 @@ azpasswordmanager-wrong-password-left =
         [one] Falsches Passwort. Noch 1 Versuch vor einer Wartezeit von { $seconds } s.
        *[other] Falsches Passwort. Noch { $count } Versuche vor einer Wartezeit von { $seconds } s.
     }
-azpasswordmanager-create-title = Ein neuer Tresor
+azpasswordmanager-create-title = Tresor erstellen
 azpasswordmanager-create-note = Eine verschlüsselte Datei auf diesem Gerät. Ein verlorenes Master-Passwort lässt sich nicht wiederherstellen: eine Notiz davon aufbewahren.
 azpasswordmanager-name = Name
 azpasswordmanager-create-name-placeholder = Privat
@@ -186,7 +186,7 @@ azpasswordmanager-username = Benutzername
 azpasswordmanager-username-placeholder = Benutzername oder E-Mail
 azpasswordmanager-generate = Erzeugen
 azpasswordmanager-one-time-code = Einmalcode
-azpasswordmanager-totp-placeholder = otpauth://totp/... oder das Base32-Geheimnis
+azpasswordmanager-totp-placeholder = otpauth://totp/... oder Base32-Geheimnis
 azpasswordmanager-website = Website
 azpasswordmanager-holder = Inhaber
 azpasswordmanager-holder-placeholder = Name auf der Karte
@@ -207,7 +207,7 @@ azpasswordmanager-favourite = Favorit
 azpasswordmanager-discard-ask = Änderungen verwerfen?
 azpasswordmanager-discard = Verwerfen
 azpasswordmanager-keep-editing = Weiter bearbeiten
-azpasswordmanager-item-needs-title = Dem Eintrag einen Titel geben.
+azpasswordmanager-item-needs-title = Titel fehlt
 azpasswordmanager-totp-field = Das Feld für den Einmalcode: { $problem }
 azpasswordmanager-nothing-edited = Es wird kein Eintrag bearbeitet
 azpasswordmanager-totp-empty = Das Feld für den Einmalcode ist leer.
@@ -222,7 +222,7 @@ azpasswordmanager-totp-no-secret = Die otpauth-URL hat kein Geheimnis.
 
 ## The generator
 
-azpasswordmanager-generator-title = Ein Passwort erzeugen
+azpasswordmanager-generator-title = Passwort erzeugen
 azpasswordmanager-mode-password = Passwort
 azpasswordmanager-mode-passphrase = Passphrase
 azpasswordmanager-mode-pin = PIN
@@ -414,7 +414,7 @@ azpasswordmanager-vault-not-renewed-write = Der Tresor ist geöffnet. Er wurde n
 azpasswordmanager-cost-lowered = Dieses Gerät hat wenig freien Arbeitsspeicher. Das Master-Passwort wurde daher mit { $mib } MiB festgelegt, weniger als Sie gewählt haben. Legen Sie das Master-Passwort auf einem Gerät mit mehr Speicher noch einmal fest, um den Wert zu erhöhen.
 azpasswordmanager-cost-mib = { $mib } MiB
 azpasswordmanager-unlock-cost = Speicher eines neuen Master-Passworts
-azpasswordmanager-unlock-cost-label = Speicher, den ein neues Master-Passwort verlangt
+azpasswordmanager-unlock-cost-label = Speicher für neues Master-Passwort
 azpasswordmanager-unlock-cost-note = Jedes Entsperren mit dem Master-Passwort verlangt vom Gerät so viel Speicher. Der Wert gilt, wenn ein Master-Passwort festgelegt oder ein Tresor erneuert wird. Senken Sie ihn nur, wenn dieses Gerät den Speicher nicht geben kann. Ein niedrigerer Wert schützt den Tresor weniger, wenn jemand die Datei kopiert.
 azpasswordmanager-unlock-cost-weak = Unter 512 MiB lässt sich der Tresor leichter angreifen, wenn jemand die Datei kopiert. Verwenden Sie ein langes Master-Passwort und erhöhen Sie den Wert, sobald Sie können.
 azpasswordmanager-kdf-weak-note = Das Master-Passwort dieses Tresors ist mit einem niedrigen Aufwand geschützt. Legen Sie unten ein neues Master-Passwort fest, um es zu erneuern.

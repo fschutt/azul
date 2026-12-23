@@ -658,7 +658,7 @@ mod set {
                 Some(parsed.pdf_font_metrics.us_weight_class).filter(|w| *w > 0),
             );
             // The face, registered in a one-font manager the glyph path
-            // resolves it from (`render_text_run_to_pixmap`'s way).
+            // resolves it from.
             let font_ref: FontRef = crate::parsed_font_to_font_ref(parsed);
             let hash = crate::font_ref_to_parsed_font(&font_ref).hash;
             let fm: FontManager<FontRef> = FontManager::new(FcFontCache::default()).ok()?;

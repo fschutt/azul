@@ -467,7 +467,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "I sent it"
+        "text": "Mark as sent"
       },
       {
         "op": "assert_response",
@@ -535,7 +535,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "I sent it"
+        "text": "Mark as sent"
       },
       {
         "op": "assert_response",

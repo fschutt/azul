@@ -63,7 +63,7 @@ fn the_words_of_the_doors_and_the_notice_that_the_browser_is_not_ready() {
     assert_eq!(t(Choice::GithubEnterprise.sub_key()), "A company server or ghe.com");
     // Plain words, no "error", no "failed": it is a fact, not a fault.
     let note = t("azforge-add-browser-later");
-    assert_eq!(note, "Signing in with the browser is not set up yet. Use a token for now.");
+    assert_eq!(note, "Browser sign-in is not available yet. Use a token.");
     assert!(!note.to_lowercase().contains("error") && !note.to_lowercase().contains("fail"));
 }
 
@@ -74,7 +74,7 @@ fn the_text_of_a_found_login_and_of_the_result() {
     assert_eq!(t_args("azforge-add-found", &args), "Found: gh is signed in as acme-dev (github.com)");
     assert_eq!(
         t_args("azforge-add-clones", &[("matched", Arg::from(38_u32)), ("total", Arg::from(40_u32))]),
-        "38 of 40 clones matched this account by their remote URL."
+        "38 of 40 clones belong to this account."
     );
 }
 

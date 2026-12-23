@@ -14,6 +14,7 @@ use azul::{
     widgets::{Avatar, AvatarSize, Button, ButtonType},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -453,18 +454,17 @@ fn helper_line(set: &[String], missing: &[String]) -> (String, HelperTone) {
 }
 
 fn helper_card(helper: &HelperCard, bound: &Bound) -> Dom {
-    let (body, state, button) = match helper {
-        HelperCard::NoGit => (t("azforge-acct-helper-phone"), None, false),
-        HelperCard::Hosts { set, missing } => (
-            t("azforge-acct-helper-what"),
-            Some(helper_line(set, missing)),
-            !missing.is_empty(),
+    let title = pieces::text(t("azforge-acct-helper-title")).with_css("font-weight: bold; font-size: 15px;");
+    let (mut column, state, button) = match helper {
+        HelperCard::NoGit => (
+            vec![title, pieces::text(t("azforge-acct-helper-phone")).with_css("font-size: 12px; margin-top: 4px; display: block;")],
+            None,
+            false,
         ),
+        HelperCard::Hosts { set, missing } => {
+            (vec![with_help(title, "azforge-acct-helper-what")], Some(helper_line(set, missing)), !missing.is_empty())
+        }
     };
-    let mut column = vec![
-        pieces::text(t("azforge-acct-helper-title")).with_css("font-weight: bold; font-size: 15px;"),
-        pieces::text(body).with_css("font-size: 12px; margin-top: 4px; display: block;"),
-    ];
     if let Some((state, tone)) = state {
         let (background, ink) = match tone {
             HelperTone::Warn => ("#fbf1dc", "#5c4a14"),
@@ -498,13 +498,12 @@ pub fn accounts_dom(view: &AccountsView, wide: bool, bound: &Bound) -> Dom {
         .dom();
     let mut page = vec![
         pieces::flex_row(
-            "margin-bottom: 4px;",
+            "margin-bottom: 12px;",
             vec![
                 pieces::text(t("azforge-acct-title")).with_css("font-size: 22px; font-weight: bold; flex-grow: 1;"),
                 add,
             ],
         ),
-        muted(t("azforge-acct-intro")).with_css("font-size: 12px; margin-bottom: 12px; display: block;"),
     ];
     if view.rows.is_empty() {
         page.push(muted(t("azforge-acct-none")).with_css("display: block; margin: 12px 0px;"));

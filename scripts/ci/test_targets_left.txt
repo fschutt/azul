@@ -1,0 +1,3 @@
+# The test targets that no command of our own machine runs, on purpose: `package/target | reason` (scripts/ci/test_targets_gate.py). A line whose target
+# has a command goes.
+azul-layout/test coretext_autoregression | it compares with the CoreText of macOS, and our own machine is a Linux

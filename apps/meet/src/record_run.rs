@@ -538,7 +538,7 @@ fn note(about: &serde_json::Value) -> String {
     if names.is_empty() {
         return String::new();
     }
-    let who = t_args("azmeet-record-note", &[("names", Arg::from(azul_appkit::l10n::and_list(names)))]);
+    let who = t_args("azmeet-record-note-missing", &[("names", Arg::from(azul_appkit::l10n::and_list(names)))]);
     match seconds(&about["left_out_ms"]) {
         0 => who,
         missing => format!("{who} {}", t_args("azmeet-record-note-others", &[("seconds", Arg::from(missing))])),

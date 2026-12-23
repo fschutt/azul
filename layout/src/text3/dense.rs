@@ -519,8 +519,7 @@ impl DenseText {
     pub fn grapheme_stops(&self) -> Vec<azul_core::selection::GraphemeClusterId> {
         use azul_core::selection::GraphemeClusterId;
         let mut stops: Vec<GraphemeClusterId> = self
-            .runs
-            .iter()
+            .runs_of_the_text()
             .flat_map(|r| (r.clusters.start..r.clusters.end).map(move |ci| (ci, r)))
             .filter(|(ci, _)| {
                 !self.clusters[*ci as usize]
@@ -532,6 +531,13 @@ impl DenseText {
         stops.sort_by_key(|id| (id.source_run, id.start_byte_in_run));
         stops.dedup();
         stops
+    }
+
+    /// The runs a caret can stand in: all but those the layout made up (a hyphen at the end of a line).
+    fn runs_of_the_text(&self) -> impl Iterator<Item = &DenseRun> {
+        self.runs
+            .iter()
+            .filter(|run| !super::cache::is_made_up(run.source_run))
     }
 
     /// Cluster `ci` of `run` as the carets see it: the twin of `ShapedCluster::letters`.
@@ -561,33 +567,10 @@ impl DenseText {
         }
     }
 
-    /// Cluster `ci` as the carets see it, `None` past the last one.
+    /// Cluster `ci` as the carets see it. `None` past the last one, and for a cluster the layout made
+    /// up (a hyphen at the end of a line).
     fn letters(&self, ci: u32) -> Option<super::cache::ClusterLetters<'_>> {
-        self.run_of(ci).map(|run| self.letters_in(ci, run))
-    }
-
-    /// (d6e) The cluster's source text slice (run text at `start_byte` for
-    /// `cluster_byte_len` bytes) — the word-boundary predicate's input.
-    fn cluster_text_slice(&self, ci: u32) -> &str {
-        let c = &self.clusters[ci as usize];
-        let run = self
-            .runs
-            .iter()
-            .find(|r| r.clusters.contains(&ci))
-            .expect("cluster belongs to a run by construction");
-        let start = c.start_byte as usize;
-        let len = self.cluster_byte_len(ci) as usize;
-        run.text.get(start..start + len).unwrap_or("")
-    }
-
-    /// (d6e) Word-boundary predicate — same as the sparse
-    /// `cluster_is_word_boundary`: no word character in the cluster text
-    /// (whitespace AND punctuation are boundaries).
-    fn cluster_is_word_boundary(&self, ci: u32) -> bool {
-        !self
-            .cluster_text_slice(ci)
-            .chars()
-            .any(super::cache::is_word_char)
+        self.letters_in(ci, self.run_of(ci)?).of_the_text()
     }
 
     /// (d6e) Line start in reading order, as the sparse flow: the first character of the line,
@@ -619,24 +602,6 @@ impl DenseText {
             .map_or(cursor, super::cache::ClusterLetters::end)
     }
 
-    /// (d6e) Cursor at index `ci`, given affinity.
-    fn cursor_at_index(
-        &self,
-        ci: u32,
-        affinity: azul_core::selection::CursorAffinity,
-    ) -> Option<azul_core::selection::TextCursor> {
-        use azul_core::selection::{GraphemeClusterId, TextCursor};
-        let c = self.clusters.get(ci as usize)?;
-        let run = self.runs.iter().find(|r| r.clusters.contains(&ci))?;
-        Some(TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: run.source_run,
-                start_byte_in_run: c.start_byte,
-            },
-            affinity,
-        })
-    }
-
     /// (d6e) One word left — mirrors the sparse two-phase flow (skip
     /// boundary clusters, then skip the word, land Leading on its first
     /// cluster). Identical for pure-cluster layouts (the dense domain).
@@ -645,47 +610,25 @@ impl DenseText {
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::CursorAffinity;
         let Some((current, _)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
         let Some(letters) = self.letters(current) else {
             return cursor;
         };
-        let mut pos = if letters.share_before(&cursor) <= 0.0 {
-            current.checked_sub(1)
-        } else {
-            Some(current)
-        };
-        while let Some(p) = pos {
-            if !self.cluster_is_word_boundary(p) {
+        let end = if letters.share_before(&cursor) <= 0.0 { current } else { current + 1 };
+        let mut word_start = None;
+        for letters in (0..end).rev().filter_map(|ci| self.letters(ci)) {
+            if !letters.is_word_boundary() {
+                word_start = Some(letters);
+            } else if word_start.is_some() {
                 break;
             }
-            pos = p.checked_sub(1);
         }
-        while let Some(p) = pos {
-            if self.cluster_is_word_boundary(p) {
-                if p + 1 < self.clusters.len() as u32 {
-                    if let Some(c) = self.cursor_at_index(p + 1, CursorAffinity::Leading) {
-                        return c;
-                    }
-                }
-                break;
-            }
-            if p == 0 {
-                if let Some(c) = self.cursor_at_index(0, CursorAffinity::Leading) {
-                    return c;
-                }
-                break;
-            }
-            pos = p.checked_sub(1);
-        }
-        if pos.is_none() {
-            if let Some(c) = self.cursor_at_index(0, CursorAffinity::Leading) {
-                return c;
-            }
-        }
-        cursor
+        // Without a word on the left, the first cluster.
+        word_start
+            .or_else(|| (0..end).find_map(|ci| self.letters(ci)))
+            .map_or(cursor, super::cache::ClusterLetters::start)
     }
 
     /// (d6h) The per-run resolved ascent — the baseline distance from an
@@ -885,7 +828,6 @@ impl DenseText {
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::CursorAffinity;
         let Some((current, _)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
@@ -901,19 +843,13 @@ impl DenseText {
         if start >= len {
             return cursor;
         }
-        let mut pos = start;
-        while pos < len && !self.cluster_is_word_boundary(pos) {
-            pos += 1;
-        }
-        while pos < len {
-            if !self.cluster_is_word_boundary(pos) {
-                if let Some(c) = self.cursor_at_index(pos, CursorAffinity::Leading) {
-                    return c;
-                }
-            }
-            pos += 1;
-        }
-        self.visual_last_cluster_cursor().unwrap_or(cursor)
+        (start..len)
+            .filter_map(|ci| self.letters(ci))
+            .skip_while(|letters| !letters.is_word_boundary())
+            .find(|letters| !letters.is_word_boundary())
+            .map(super::cache::ClusterLetters::start)
+            .or_else(|| self.visual_last_cluster_cursor())
+            .unwrap_or(cursor)
     }
 
     /// (d6d) Point -> cursor hit test by the SAME rule as the sparse
@@ -934,7 +870,7 @@ impl DenseText {
         // Every line's band: the union of its clusters' boxes.
         let mut bands: Vec<Option<(f32, f32)>> = vec![None; self.lines.len()];
         let mut line = 0usize;
-        for run in &self.runs {
+        for run in self.runs_of_the_text() {
             for ci in run.clusters.start..run.clusters.end {
                 while line < self.lines.len() && ci >= self.lines[line].clusters.1 {
                     line += 1;
@@ -963,7 +899,7 @@ impl DenseText {
         let (first, end) = self.lines[line].clusters;
 
         let mut best: Option<(f32, u32, &DenseRun)> = None;
-        for run in &self.runs {
+        for run in self.runs_of_the_text() {
             for ci in run.clusters.start.max(first)..run.clusters.end.min(end) {
                 let c = &self.clusters[ci as usize];
                 let distance = crate::text3::cache::distance_outside(point.x, c.x, c.advance);
@@ -983,7 +919,7 @@ impl DenseText {
         line_ord: usize,
     ) -> impl Iterator<Item = super::cache::ClusterLetters<'_>> + '_ {
         let (first, end) = self.lines.get(line_ord).map_or((0, 0), |line| line.clusters);
-        self.runs.iter().flat_map(move |run| {
+        self.runs_of_the_text().flat_map(move |run| {
             (run.clusters.start.max(first)..run.clusters.end.min(end))
                 .map(move |ci| self.letters_in(ci, run))
         })
@@ -1152,7 +1088,7 @@ impl DenseText {
         last: bool,
     ) -> Option<azul_core::selection::TextCursor> {
         let mut edge: Option<((u32, u32), u32)> = None;
-        for run in &self.runs {
+        for run in self.runs_of_the_text() {
             for ci in run.clusters.start..run.clusters.end {
                 let key = (run.source_run, self.clusters.get(ci as usize)?.start_byte);
                 edge = Some(match edge {
@@ -1168,8 +1104,11 @@ impl DenseText {
     /// The trailing cursor on the last cluster in VISUAL order: where a walk over the clusters towards their end
     /// stops (`move_cursor_to_next_word`, as the sparse walk over the items does).
     fn visual_last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
-        let last_ci = u32::try_from(self.clusters.len()).ok()?.checked_sub(1)?;
-        self.letters(last_ci).map(super::cache::ClusterLetters::end)
+        let clusters = u32::try_from(self.clusters.len()).ok()?;
+        (0..clusters)
+            .rev()
+            .find_map(|ci| self.letters(ci))
+            .map(super::cache::ClusterLetters::end)
     }
 }
 

@@ -34,7 +34,7 @@ use std::{
 
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},
-    events::ProcessEventResult,
+    events::{FocusMovedBy, ProcessEventResult},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
     gl::OptionGlContextPtr,
     hit_test::ScrollPosition,
@@ -1336,6 +1336,15 @@ impl Runner {
     /// focus events → re-entry. It used to run ONLY the keyboard branch, which
     /// is why no pointer op could focus a node headlessly.
     fn process_window_events(&mut self, depth: usize) -> ProcessEventResult {
+        let result = self.process_window_events_inner(depth);
+        if depth == 0 {
+            self.layout_window.forget_what_the_pass_told();
+        }
+        result
+    }
+
+    /// Inner implementation of [`Self::process_window_events`].
+    fn process_window_events_inner(&mut self, depth: usize) -> ProcessEventResult {
         #[allow(clippy::cast_possible_truncation)]
         let depth_u32 = depth as u32;
         self.layout_window.sync_frame_report();
@@ -1450,7 +1459,7 @@ impl Runner {
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
             // a phase left queued would fire again on every later pass.
-            drop(lw.text_edit_manager.take_composition_steps());
+            lw.text_edit_manager.tell_composition_steps();
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
@@ -1769,9 +1778,9 @@ impl Runner {
                     SystemChange::SetFocus {
                         new_focus,
                         old_focus,
-                        visible,
+                        moved_by,
                     } => {
-                        result = result.max(self.set_focus(*new_focus, *old_focus, *visible));
+                        result = result.max(self.set_focus(*new_focus, *old_focus, *moved_by));
                     }
                     _ => {}
                 }
@@ -1877,7 +1886,7 @@ impl Runner {
                 if old_focus.and_then(|f| f.node.into_crate_internal())
                     != new_focus_target.node.into_crate_internal()
                 {
-                    result = result.max(self.set_focus(Some(new_focus_target), old_focus, false));
+                    result = result.max(self.set_focus(Some(new_focus_target), old_focus, FocusMovedBy::PressOrApp));
                     mouse_click_focus_changed = true;
                 }
             } else if old_focus.is_some() {
@@ -1890,7 +1899,7 @@ impl Runner {
                         .any(|h| !h.scrollbar_hit_test_nodes.is_empty())
                 });
                 if !on_scrollbar {
-                    result = result.max(self.set_focus(None, old_focus, false));
+                    result = result.max(self.set_focus(None, old_focus, FocusMovedBy::PressOrApp));
                     mouse_click_focus_changed = true;
                 }
             }
@@ -2026,21 +2035,15 @@ impl Runner {
         &mut self,
         new_focus: Option<DomNodeId>,
         old_focus: Option<DomNodeId>,
-        visible: bool,
+        moved_by: FocusMovedBy,
     ) -> ProcessEventResult {
-        use azul_layout::managers::scroll_into_view::ScrollIntoViewOptions;
-
         let now = self.now();
         let window_state = self.window_state.clone();
         let lw = &mut self.layout_window;
         // BEFORE the restyle below, which is what rebuilds the display list the
         // focus ring is emitted into - see the dll's `SystemChange::SetFocus`.
-        lw.focus_manager
-            .set_focused_node_with_visibility(new_focus, visible);
-        if let Some(focus_node) = new_focus {
-            lw.scroll_node_into_view(focus_node, ScrollIntoViewOptions::nearest(), now);
-        }
-        arm_caret_for_focus(lw, new_focus, &window_state);
+        let action = lw.move_focus(new_focus, moved_by, &window_state, now);
+        drive_the_caret_timer(lw, action);
 
         let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
         // DOM + node, as in the dll: the same index in another DOM is a
@@ -2137,6 +2140,9 @@ impl Runner {
             /// event (the dll's dispatcher does the same).
             event_index: usize,
         }
+
+        self.layout_window.sound_the_press(events);
+        self.record_the_sounds();
 
         // Phase 1 — build the dispatch plan (read-only over the layout window).
         let planned_callbacks: Vec<PlannedInvocation> = {
@@ -3987,27 +3993,18 @@ impl Runner {
                 // No repaint: a haptic changes nothing on screen.
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::PlaySound { sound } => {
-                // Decided and recorded on the spot, never played: the runner is headless, so
-                // `assert_sound` reads the recording. No clock: a run records every request
-                // (the pacing belongs to a shell that has a real one).
-                let audio = self
-                    .layout_window
-                    .system_style
-                    .as_deref()
-                    .map_or_default(|style| style.audio);
-                self.layout_window.sound_manager.play(*sound);
-                self.layout_window.sound_manager.record_without_playing(
-                    azul_core::sound::SoundPlatform::current(),
-                    audio,
-                    None,
-                    "headless",
-                );
+            CallbackChange::PlaySound { sound, asked_by } => {
+                self.layout_window.sound_manager.play_asked_by(*asked_by, *sound);
+                self.record_the_sounds();
                 // No repaint: a sound changes nothing on screen.
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetSoundsMuted { muted } => {
                 self.layout_window.sound_manager.set_muted(*muted);
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::SetWidgetSounds { sounds } => {
+                self.layout_window.sound_manager.set_widget_sounds(*sounds);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::RequestSoftKeyboard { visible } => {
@@ -4557,7 +4554,18 @@ impl Runner {
             self.layout_window.finalize_pending_focus_changes();
         }
 
+        // The menus this layout opened or closed.
+        self.record_the_sounds();
         self.render_and_record();
+    }
+
+    /// The sounds asked for since the last call are decided and recorded, never played: the runner is headless, so
+    /// `assert_sound` reads the recording. No clock: a run records every request (the pacing belongs to a shell that has
+    /// a real one).
+    fn record_the_sounds(&mut self) {
+        let audio = self.layout_window.system_style.as_deref().map_or_default(|style| style.audio);
+        let platform = azul_core::sound::SoundPlatform::current();
+        self.layout_window.sound_manager.record_without_playing(platform, audio, None, "headless");
     }
 
     /// Port of `common::layout::incremental_relayout` + the headless backend's
@@ -4771,7 +4779,7 @@ impl Runner {
         if Some(new_focus) == focused {
             return (ProcessEventResult::DoNothing, false);
         }
-        (self.set_focus(Some(new_focus), focused, true), true)
+        (self.set_focus(Some(new_focus), focused, FocusMovedBy::Keys), true)
     }
 
     /// One seat's slice of [`Self::run_keyboard_default_action`]. The
@@ -4863,7 +4871,7 @@ impl Runner {
                 // it, and a modality set in only one of the two would make the
                 // harness disagree with the device about whether focus is
                 // indicated.
-                (self.set_focus(new_focus, focused, true), true)
+                (self.set_focus(new_focus, focused, FocusMovedBy::Keys), true)
             }
             DefaultAction::ClearFocus => {
                 if focused.is_none() {
@@ -4875,7 +4883,7 @@ impl Runner {
                 if self.layout_window.escape_in_a_text() {
                     return (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false);
                 }
-                (self.set_focus(None, focused, false), true)
+                (self.set_focus(None, focused, FocusMovedBy::PressOrApp), true)
             }
             DefaultAction::InsertLineBreakAtCursor { target } => {
                 // Same as the DLL shells: plain-text Enter records a literal
@@ -5243,10 +5251,16 @@ fn arm_caret_for_focus(
     new_focus: Option<DomNodeId>,
     window_state: &FullWindowState,
 ) {
+    let action = layout_window.handle_focus_change_for_cursor_blink(new_focus, window_state);
+    drive_the_caret_timer(layout_window, action);
+}
+
+/// The timer of the caret's blink starts, starts again with another interval or ends, as `action` says.
+fn drive_the_caret_timer(layout_window: &mut LayoutWindow, action: azul_layout::CursorBlinkTimerAction) {
     use azul_core::task::CURSOR_BLINK_TIMER_ID;
     use azul_layout::CursorBlinkTimerAction;
 
-    match layout_window.handle_focus_change_for_cursor_blink(new_focus, window_state) {
+    match action {
         CursorBlinkTimerAction::Start(timer) => {
             layout_window.add_timer(CURSOR_BLINK_TIMER_ID, timer);
         }
@@ -7557,8 +7571,8 @@ mod tests {
         );
         let styled_dom = StyledDom::create(&mut dom, css);
 
-        // Tab seats the caret at the END of a filled field, so each typed
-        // letter is appended.
+        // Tab selects the value of a field of one line, which the typed letter
+        // replaces; in the area with several lines it is appended.
         let test: super::E2eTest = serde_json::from_value(serde_json::json!({
             "name": "form_reset_puts_typed_fields_back",
             "setup": { "window_width": 400, "window_height": 400, "dpi": 96 },
@@ -7576,8 +7590,8 @@ mod tests {
                 { "op": "wait_frame" },
                 { "op": "key_down", "key": "c", "text": "c" }, { "op": "key_up", "key": "c" },
                 { "op": "wait_frame" },
-                { "op": "assert_text", "selector": "#user", "expected": "anna" },
-                { "op": "assert_text", "selector": "#free", "expected": "freeb" },
+                { "op": "assert_text", "selector": "#user", "expected": "a" },
+                { "op": "assert_text", "selector": "#free", "expected": "b" },
                 { "op": "assert_text", "selector": "#notes", "expected": "hic" },
                 { "op": "click", "selector": ".__azul-native-button" },
                 { "op": "wait_frame" },
@@ -8883,6 +8897,9 @@ mod screenshot_name_tests;
 mod assert_caret_tests;
 // ==== The caret of a typed text ====
 // `assert_caret`, and the keys that move the caret from where typing leaves it.
+#[cfg(test)]
+#[path = "animation_batch_tests.rs"]
+mod animation_batch_tests;
 #[cfg(test)]
 #[path = "caret_ops_tests.rs"]
 mod caret_ops_tests;

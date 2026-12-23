@@ -171,7 +171,7 @@ azerp-run-and-post = Ausführen und buchen
 
 ## The import
 
-azerp-choose-csv = CSV-Datei auswählen...
+azerp-choose-csv = CSV-Datei wählen...
 azerp-import-help = Eine CSV-Datei aus einer Tabellenkalkulation oder einem anderen Anlagenverzeichnis: eine Kopfzeile mit den Spaltennamen, eine Anlage pro Zeile (Komma, Semikolon oder Tabulator). Eine Zeile, deren Anlagennummer im Verzeichnis steht, aktualisiert diese Anlage.
 azerp-import-summary = { $file }: { $rows } Zeilen – { $new } neu, { $changed } geändert, { $left } übersprungen
 azerp-rows-left-out = Übersprungene Zeilen
@@ -426,7 +426,7 @@ azerp-label-view-category-new-title = Neue Kategorie
 azerp-label-view-checkout-new-title = Ausleihen
 azerp-label-view-checkouts-title = Ausleihen
 azerp-label-view-depreciation-run-new-title = AfA-Lauf
-azerp-label-view-dispose-title = Abgang der Anlage buchen
+azerp-label-view-dispose-title = Anlagenabgang buchen
 azerp-label-view-fixed-assets-title = Anlagevermögen
 azerp-label-view-location-edit-title = Standort bearbeiten
 azerp-label-view-location-new-title = Neuer Standort

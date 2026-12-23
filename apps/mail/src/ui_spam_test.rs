@@ -68,7 +68,7 @@ fn a_look_that_failed_says_why_and_lists_nothing() {
         rows: Err(String::from("an index cannot be read")),
     });
     assert!(page.rows.is_empty());
-    assert_eq!(page.notice, "The mail could not be looked at: an index cannot be read");
+    assert_eq!(page.notice, "The mail could not be checked: an index cannot be read");
 }
 
 #[test]

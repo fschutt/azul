@@ -14,13 +14,16 @@ use azul_core::{
     dom::{DomId, NodeId, ScrollbarOrientation},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
 };
-use azul_css::props::{layout::LayoutOverflow, style::scrollbar::LayoutScrollbarWidth};
+use azul_css::props::{
+    layout::{overflow::StyleScrollbarGutter, LayoutOverflow},
+    style::scrollbar::LayoutScrollbarWidth,
+};
 
 use crate::{
     font_traits::ParsedFontTrait,
     solver3::{
         geometry::EdgeSizes,
-        getters::{get_layout_scrollbar_width_px, get_overflow_y, ComputedScrollbarStyle},
+        getters::{get_layout_scrollbar_width_px, get_overflow_y, get_scrollbar_gutter_property, ComputedScrollbarStyle},
         layout_tree::{LayoutNodeId, LayoutTree},
         LayoutContext,
     },
@@ -32,7 +35,7 @@ use crate::{
 /// node's last layout found a bar needed (`LayoutNodeWarm::scrollbar_info`): the first layout reserves nothing, and the layout
 /// that finds the bar lays the children out again inside the gutter - the block formatting context asks the pass for another
 /// one, a flex or grid item does it itself (`taffy_bridge`). A bar that overlays the content (a phone's, `scrollbar-width: none`)
-/// reserves nothing.
+/// reserves nothing. With `scrollbar-gutter: stable` the room is there from the first layout on ([`keeps_its_gutter`]).
 ///
 /// The one rule of every formatting context that scrolls: the block's (`fc::bfc`) and taffy's (`taffy_bridge`).
 #[must_use]
@@ -55,7 +58,7 @@ pub(crate) fn scrollbar_reservation<T: ParsedFontTrait>(
                 .warm(LayoutNodeId::new(node_index))
                 .and_then(|w| w.scrollbar_info.as_ref())
                 .is_some_and(|s| s.needs_vertical);
-            if already_needs {
+            if already_needs || keeps_its_gutter(ctx, dom_id) {
                 get_layout_scrollbar_width_px(ctx, dom_id, &styled_node_state)
             } else {
                 0.0
@@ -63,6 +66,24 @@ pub(crate) fn scrollbar_reservation<T: ParsedFontTrait>(
         }
         _ => 0.0,
     }
+}
+
+/// Does the box keep the room of its vertical bar while it has none (`scrollbar-gutter: stable`)? Its content then does not
+/// move when the bar comes. Not the viewport, whose bar lies over the page.
+#[must_use]
+pub(crate) fn keeps_its_gutter<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, dom_id: NodeId) -> bool {
+    let styled_node_state = ctx
+        .styled_dom
+        .styled_nodes
+        .as_container()
+        .get(dom_id)
+        .map_or_default(|s| s.styled_node_state);
+    let gutter = get_scrollbar_gutter_property(ctx.styled_dom, dom_id, &styled_node_state).unwrap_or_default();
+    let scrolls = match get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state).unwrap_or_default() {
+        LayoutOverflow::Auto | LayoutOverflow::Scroll => true,
+        LayoutOverflow::Visible | LayoutOverflow::Hidden | LayoutOverflow::Clip => false,
+    };
+    scrolls && gutter == StyleScrollbarGutter::Stable && !is_viewport_scroller(ctx.styled_dom.dom_id, dom_id)
 }
 
 /// Does `node` of `dom` carry the VIEWPORT's scrollbar?

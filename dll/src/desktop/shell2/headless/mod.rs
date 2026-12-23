@@ -635,16 +635,14 @@ impl HeadlessWindow {
                     events_result = events_result.max(r);
                 }
                 HeadlessEvent::Composition { text, commit } => {
-                    self.snapshot_window_state_baseline("headless.run.composition");
-                    if let Some(lw) = self.common.layout_window.as_mut() {
+                    let r = self.process_input_method_step("headless.run.composition", |lw| {
                         if commit {
-                            lw.text_edit_manager.commit_composition(text.clone());
+                            let _has_text = lw.ime_commit(&text);
                         } else {
-                            let caret = text.len() as i32;
-                            lw.text_edit_manager.set_preedit(text.clone(), caret, caret);
+                            let caret = i32::try_from(text.len()).unwrap_or(i32::MAX);
+                            lw.ime_set_preedit(text, caret, caret);
                         }
-                    }
-                    let r = self.process_window_events(0);
+                    });
                     events_result = events_result.max(r);
                     events_need_redraw = true;
                 }
@@ -12667,8 +12665,16 @@ mod tests {
     // (`tests/a_text_area_tells_its_app_the_text_it_shows.rs`).
     mod a_text_area_tells_its_app_the_text_it_shows;
 
+    // Down in a field of one line, Backspace in an empty one: the app hears the keys the caret has no
+    // use for (`tests/a_field_hands_on_the_keys_it_has_no_use_for.rs`).
+    mod a_field_hands_on_the_keys_it_has_no_use_for;
+
     // What a phone's keyboard composes is the person's text (`tests/a_phones_keyboard_writes_into_the_field.rs`).
     mod a_phones_keyboard_writes_into_the_field;
+
+    // A step of an input method and a locked pointer's motion: told once, when it happens, and readable
+    // (`tests/an_app_hears_what_happens_once.rs`).
+    mod an_app_hears_what_happens_once;
 
     // The system's BACK is one step in the app (`tests/one_back_is_one_step.rs`).
     mod one_back_is_one_step;
@@ -12744,6 +12750,10 @@ mod tests {
     // A popup that opens after the first layout is laid out by the passes that follow its opening,
     // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
     mod a_popup_that_opens_after_the_first_layout_is_laid_out;
+
+    // In a scripted run a dialog's fade goes on with the clock of the script, and the window it hangs from is not at rest
+    // before it is over (`tests/a_dialog_follows_the_clock_of_the_script.rs`).
+    mod a_dialog_follows_the_clock_of_the_script;
 
     // A popup is in the picture of the window that opened it. The screenshot of a desktop window holds the sheet that is
     // open, and a list that hangs off the sheet, and it holds the sheet at the density of the window. It does not hold a

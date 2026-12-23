@@ -14,6 +14,8 @@ env:
   CARGO_TERM_COLOR: never
   LC_ALL: C.UTF-8
   AZCI_PLACE: check
+  # no Linux has an encoder of the system for H.264 or Opus; every other tool that a test asks for is installed below
+  AZ_MAY_LEAVE_OUT: encoder
 
 # a failure inside of a pipeline fails the step
 defaults:
@@ -28,8 +30,11 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
       - name: What the crates and their tests need
-        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+        run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
         run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
@@ -48,8 +53,11 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
       - name: What the crates and their tests need
-        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+        run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
         run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
@@ -68,8 +76,11 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
       - name: What the crates and their tests need
-        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+        run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
         run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
@@ -90,8 +101,11 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
       - name: What the crates and their tests need
-        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+        run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
         run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
@@ -104,9 +118,45 @@ jobs:
         if: ${{ always() }}
         run: python3 scripts/ci/own_ci.py clean
 
+  apart:
+    name: Tests of iso, azctl and the other workspaces of their own
+    needs: app-tests-2
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --apart --without e2e_json $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
+
+  scenarios:
+    name: Every scenario of the engine
+    needs: apart
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
+      - name: The one test that plays them all, when a file that it reads changed since it passed
+        run: python3 scripts/ci/own_ci.py tests --apart e2e_json $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
+
   site:
     name: The website builds
-    needs: app-tests-2
+    needs: scenarios
     if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120

@@ -150,3 +150,28 @@ fn a_text_is_read_without_its_styles_as_the_same_text() {
     }
     assert!(plain_runs >= 8, "the runs carry the one style, only the kept text in other letters its own: {plain_runs}");
 }
+
+/// Of a new text only the paragraphs that read otherwise are written again: at least one, and every one of its lines.
+#[cfg(feature = "a11y")]
+#[test]
+fn a_new_text_changes_the_paragraphs_that_read_otherwise() {
+    use super::{changed_paragraphs, ChangedParagraphs};
+
+    let cases: [(&[&str], &str, core::ops::Range<usize>, &str); 10] = [
+        (&["one", "two", "three"], "one\nTWO\nthree", 1..2, "TWO"),
+        (&["one", "two", "three"], "ONE\ntwo\nthree", 0..1, "ONE"),
+        (&["one", "two", "three"], "one\ntwo\nTHREE", 2..3, "THREE"),
+        (&["one", "two"], "one\nand\ntwo", 1..2, "and\ntwo"),
+        (&["one", "two", "three"], "one\nthree", 1..3, "three"),
+        (&["one", "two"], "", 0..2, ""),
+        (&["", "two"], "one\ntwo", 0..1, "one"),
+        // A line break inside a paragraph is a part of it.
+        (&["a\nb", "c"], "a\nb\nd", 1..2, "d"),
+        // The beginning of a paragraph is not the paragraph.
+        (&["one", "two"], "ones\ntwo", 0..1, "ones"),
+        (&[], "one", 0..0, "one"),
+    ];
+    for (paragraphs, whole, which, text) in cases {
+        assert_eq!(changed_paragraphs(paragraphs, whole), ChangedParagraphs { which, text }, "{paragraphs:?} -> {whole:?}");
+    }
+}

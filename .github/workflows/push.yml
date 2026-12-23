@@ -1,5 +1,5 @@
-# What every push to master starts on our own machine: the gates, the Worker tests, and whether every crate still compiles with its tests. The tests
-# themselves run at night (nightly.yml). `azci run ci:push --on-push --native --let-finish --file push.yml`.
+# What every push to master starts on our own machine: the gates, the Worker tests, whether every crate still compiles with its tests, and the tests of
+# the workspaces with a lock file of their own when their crates changed. All other tests run at night (nightly.yml). `azci run ci:push --on-push --native --let-finish --file push.yml`.
 #
 # azci sets vars.CI_HOME. GitHub has no such variable and gives a job whose `if` is false to no runner. The jobs of one AZCI_PLACE take turns in one
 # checkout and share its build folder; the others run beside them. A job waits for the ones before it and runs whether they are red or not: each says
@@ -76,3 +76,18 @@ jobs:
         run: cargo run --locked -r -p azul-doc -- codegen all
       - name: The workspace
         run: cargo check --locked --keep-going --workspace --all-targets --message-format short
+
+  apart:
+    name: The tests of iso, azctl and the other workspaces of their own
+    needs: check
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      AZCI_PLACE: check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: The commands whose own crates changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --apart --near --without e2e_json
