@@ -2,7 +2,7 @@
 
 ## What it is
 
-Most sites are static files. A site of the kind `php` runs a PHP app, such as WordPress or Laravel, on the app runner of the proxy. A site of the kind `wasix` runs another program there. The app runs in a sandbox with the loopback network and no other. Around the sandbox the kernel keeps walls of its own (Landlock and seccomp): the process of an app reads its version, its runtime and the system libraries, writes to its own folders and to the cache of compiled code that all apps share, and opens no unix socket. From Linux 6.7 on it uses its own port and the one of its database. `azproxy status` says which walls a server has. The proxy answers the files of the site itself, sends every other request to the app, and keeps answers of the app for visitors who are not logged in.
+Most sites are static files. A site of the kind `php` runs a PHP app, such as WordPress or Laravel, on the app runner of the proxy. A site of the kind `wasix` runs another program there. The app runs in a sandbox with the loopback network and no other. Its mails go through your mail server, and it reaches the hosts that its `azproxy.json` names. Around the sandbox the kernel keeps walls of its own (Landlock and seccomp): the process of an app reads its version, its runtime and the system libraries, writes to its own folders and to the cache of compiled code that all apps share, and opens no unix socket. From Linux 6.7 on it uses its own port and the one of its database. `azproxy status` says which walls a server has. The proxy answers the files of the site itself, sends every other request to the app, and keeps answers of the app for visitors who are not logged in.
 
 ## How it works
 
@@ -63,6 +63,17 @@ azproxy deploy --percent 100
 
 Update the site: package the folder again and deploy it. The database and the uploads stay. One version of a WordPress site runs at a time, because two versions would write to one database file. The proxy takes a snapshot of the database before it switches versions.
 
+Send mail: name your mail server once, and the app sends through it from the next mail on. WordPress needs no plugin for it. The password comes on standard input:
+
+```bash
+azproxy mail set --site blog.example.org --host mail.example.org --user blog --from blog@example.org --proxy pages < password.txt
+azproxy mail test --site blog.example.org --to me@example.org --proxy pages
+```
+
+AzWorkspace has the same form under Advanced on the Health page of the site.
+
+Reach a host, such as the one of a payment provider: add `"reach": ["https://api.stripe.com"]` to `run`, and confirm the host when you deploy. `azproxy hosts --site blog.example.org --proxy pages` shows the hosts of each version, and the ones that the app asked for and did not get to.
+
 ## Reference
 
 The keys of `azproxy.json` for an app, as the WordPress template sets them:
@@ -72,7 +83,7 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 - `package`: `root`, `exclude`: the folder of the app and the files that stay on the proxy.
 - `routes`: `deny`: paths that answer 403. `preview_only`: paths that only a browser with an active preview link reaches; every other visitor gets 403. `static`: prefixes that the proxy answers itself, `"from": "tree"` (the files of the version) or `"from": "mount:NAME"` (a folder that stays).
 - `limits`: rate limits per address and per site.
-- `run`: `runtime` (tool, version, sha256), `command`, `port`, `workdir`, `network`, `overlap`, `secrets`.
+- `run`: `runtime` (tool, version, sha256), `command`, `port`, `workdir`, `network`, `reach` (hosts as `https://NAME`, at most 32), `overlap`, `secrets`.
 - `run.limits`: `memory_mb`, `site_memory_mb`, `request_seconds`, `body_mb`, `concurrency`, `queue`, `queue_seconds`, `start_seconds`, `drain_seconds`.
 - `run.env`: environment variables of the app. `${HOST}` is the host of the site and `${secret:NAME}` a secret.
 - `run.mounts`: `guest`, `from` or `persist`, `quota_mb`, `exclusive`, `preview` (`copy`, `ro` or `empty`).
@@ -83,6 +94,10 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 What the cache of answers keeps: an answer 200 to a `GET` of a visitor who is not logged in (no `Authorization`, no cookies but the ones of counting scripts, of WooCommerce's and Stripe's scripts and of `allow_cookies`, no path of `bypass`, no name of `bypass_query` in the address) that sets no cookie, is not `private`, `no-store` or `no-cache`, and fits in `max_entry_kb`. A search, a preview and an address that does something (`add-to-cart`, `remove_item`, `action`) are never kept, also when `bypass_query` does not name them. An address with a query is kept when `warm` names it, or when a page of the site links to the same path with the same names; a link with `rel="nofollow"` does not count. Every other address with a query goes to the app for each visitor, with his cookies. A name that changes nothing on the page, as the ones of a campaign, belongs into `ignore_query`. The next visitors get it from memory with an `Age` header for `ttl`. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every kept page of the site, and so does a new version. After a version is live for everybody, the proxy fetches each path of `warm` (at most 32) once.
 
 What the proxy keeps of the database: the answers to the questions that a WordPress asks for its pages, from the second time on, up to 64 MB for a site and a tenth of the memory of the server for all sites. A write to a table makes the answers from it old, on every server of the network, and the proxy asks for them again in the background. A change by another way, such as the console of your database provider, shows after ten minutes at most, or at once with [Show changes now](/pages/proxy/docs/database). A visitor with a cart gets a page of his own that is made from these answers, and his cart itself always comes from the database. Visitors who are signed in, forms and jobs always ask the database. `azproxy status` shows how many answers are kept and how many questions they answered.
+
+What the app finds for its mails: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD`, a login that is good for this app on this server and nowhere else. The login of your mail server stays with the proxy. Every mail has the sender that you set; another address that the app names becomes the address for answers. A mail has at most 25 MB and 50 recipients, and a site has a limit for one hour on each server (`--per-hour`, 200 recipients by default). `azproxy mail status` shows what became of the last mails. A mail whose end the mail server did not answer is named unknown, and the proxy sends it no second time.
+
+What the app finds for its hosts: `HTTPS_PROXY`, which curl and most libraries read by themselves, and `AZL_HOSTS` with the list. The proxy connects at port 443 to a host of the list and to no other, and only for HTTPS with that name. A name that leads to a private address or to the server itself is refused.
 
 While the app starts, a request waits up to ten seconds for it, unless another server of the network can answer. The proxy asks `health.path` every ten seconds, and an app that does not answer three times in a row is started again. After a start of azproxy itself its ports open when the sites are loaded, after 20 seconds at the latest: until then a browser goes to the next address of the name. azproxy and azrun tell systemd that they answer, and one that hangs for 90 seconds is started again.
 
