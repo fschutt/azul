@@ -95,30 +95,77 @@ pub struct Prepared {
     pub seconds: u64,
 }
 
-/// What `setup.json` says: names and texts, `database` apart.
-fn read_values(text: &[u8], path: &str) -> Result<(Vec<(String, String)>, bool), Failure> {
-    let bad = |why: &str| Failure::usage(format!("{path}: {why}"));
-    let value: Value = serde_json::from_slice(text).map_err(|error| bad(&format!("not JSON (line {})", error.line())))?;
-    let map = value.as_object().ok_or_else(|| bad("it is an object of names and texts, such as { \"title\": \"My shop\", \"admin\": \"ada\" }"))?;
+/// What is wrong with a `setup.json`.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadSetup {
+    /// It is no JSON, from this line on.
+    NoJson { line: usize },
+    /// It is JSON, and no list of names.
+    NoNames,
+    /// The list with this name holds something that is no text, or a text with a comma.
+    List(String),
+    /// The value with this name is a number, or a list of its own.
+    Kind(String),
+    /// It holds the password of the admin.
+    Password,
+    /// It names a place of the database that is not known.
+    Database,
+    /// The step of the site takes no value with this name; it takes `known`.
+    NotTaken { name: String, known: Vec<String> },
+}
+
+impl BadSetup {
+    /// The sentence for a terminal.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            BadSetup::NoJson { line } => format!("not JSON (line {line})"),
+            BadSetup::NoNames => "it is an object of names and texts, such as { \"title\": \"My shop\", \"admin\": \"ada\" }".to_string(),
+            BadSetup::List(name) => format!("{name} is a list of texts without a comma"),
+            BadSetup::Kind(name) => format!("{name} is a text, a list of texts, true or false"),
+            BadSetup::Password => "a password does not belong in this file: give it on the standard input, in AZPROXY_SETUP_PASSWORD, or let --generate-password make it".to_string(),
+            BadSetup::Database => "database is \"outside\" (the setup waits for the database that you connect) or \"small\" (the file of the app)".to_string(),
+            BadSetup::NotTaken { name, known } => format!("the setup of this site has no {name:?}; it has {}", if known.is_empty() { "none".to_string() } else { known.join(", ") }),
+        }
+    }
+}
+
+/// Whether the setup `step` takes what `text`, a `setup.json`, says. Asked before anything goes to a server.
+///
+/// # Errors
+///
+/// What is wrong with it.
+pub fn check_values(text: &[u8], step: &Setup) -> Result<(), BadSetup> {
+    read_values(text, Some(step)).map(|_| ())
+}
+
+/// What `setup.json` says: names and texts, `database` apart. `step` is the step of the site, when it is at hand.
+fn read_values(text: &[u8], step: Option<&Setup>) -> Result<(Vec<(String, String)>, bool), BadSetup> {
+    let value: Value = serde_json::from_slice(text).map_err(|error| BadSetup::NoJson { line: error.line() })?;
+    let map = value.as_object().ok_or(BadSetup::NoNames)?;
     let mut outside = false;
     let mut values = Vec::new();
     for (name, value) in map {
+        if name == PASSWORD {
+            return Err(BadSetup::Password);
+        }
         let text = match value {
             Value::String(text) => text.clone(),
             Value::Bool(on) => if *on { "1" } else { "0" }.to_string(),
-            Value::Array(list) => list.iter().map(|one| one.as_str().filter(|one| !one.contains(',')).ok_or_else(|| bad(&format!("{name} is a list of texts without a comma")))).collect::<Result<Vec<_>, _>>()?.join(","),
-            _ => return Err(bad(&format!("{name} is a text, a list of texts, true or false"))),
+            Value::Array(list) => list.iter().map(|one| one.as_str().filter(|one| !one.contains(',')).ok_or_else(|| BadSetup::List(name.clone()))).collect::<Result<Vec<_>, _>>()?.join(","),
+            Value::Null | Value::Number(_) | Value::Object(_) => return Err(BadSetup::Kind(name.clone())),
         };
-        if name == PASSWORD {
-            return Err(bad("a password does not belong in this file: give it on the standard input, in AZPROXY_SETUP_PASSWORD, or let --generate-password make it"));
-        }
         if name == "database" {
             outside = match text.as_str() {
                 "outside" => true,
                 "small" => false,
-                _ => return Err(bad("database is \"outside\" (the setup waits for the database that you connect) or \"small\" (the file of the app)")),
+                _ => return Err(BadSetup::Database),
             };
             continue;
+        }
+        if let Some(step) = step.filter(|step| !step.values.contains(name)) {
+            return Err(BadSetup::NotTaken { name: name.clone(), known: step.values.clone() });
         }
         values.push((name.clone(), text));
     }
@@ -187,12 +234,7 @@ fn new_id() -> Result<Id, Failure> {
 ///
 /// A usage failure (64) for a file or a flag that is wrong, an IO failure (74).
 pub fn setup(parsed: &Parsed, env: &Env, path: &str, step: Option<&Setup>, err: &mut dyn Write) -> Result<Prepared, Failure> {
-    let (values, outside) = read_values(&perm::read_capped(Path::new(path), 64 * 1024)?, path)?;
-    if let Some(step) = step {
-        if let Some((name, _)) = values.iter().find(|(name, _)| !step.values.contains(name)) {
-            return Err(Failure::usage(format!("{path}: the setup of this site has no {name:?}; it has {}", if step.values.is_empty() { "none".to_string() } else { step.values.join(", ") })));
-        }
-    }
+    let (values, outside) = read_values(&perm::read_capped(Path::new(path), 64 * 1024)?, step).map_err(|bad| Failure::usage(format!("{path}: {}", bad.sentence())))?;
     let names = step.map_or_else(|| vec![PASSWORD.to_string()], |step| step.secrets.clone());
     let (secrets, made) = read_secrets(parsed, env, &names, err)?;
     Ok(Prepared { what: Do::Setup, id: new_id()?, wish: Wish { outside, values, secrets }, made, seconds: step.map_or(300, |step| step.timeout_seconds) + MARGIN_SECONDS })

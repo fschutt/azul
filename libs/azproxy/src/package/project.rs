@@ -16,6 +16,7 @@ use azlin_sdt::{
     sitefile,
     sitefill::{self, ProjectFacts},
     sitemeta::SiteMeta,
+    sitemeta_run::Setup,
     templates::{self, Template},
 };
 use azul_crypto::Rng;
@@ -461,6 +462,15 @@ pub fn setup_text(folder: &Path) -> Result<Option<Vec<u8>>, Failure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Ok(_) | Err(_) => azlin_sdt::source::read_plain_file(&path, None, MAX_SETUP).map(Some).map_err(|error| failure(&error)),
     }
+}
+
+/// The setup step of the site in `folder`; `None` when it has none.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn setup_step(folder: &Path, limits: &SdtLimits) -> Result<Option<Setup>, Failure> {
+    Ok(site_of(folder, limits)?.meta.run.and_then(|run| run.setup))
 }
 
 /// The values in the `setup.json` of `folder`. A file that is missing or broken says nothing: the person types them.

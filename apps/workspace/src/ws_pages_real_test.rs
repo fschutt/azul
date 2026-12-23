@@ -524,6 +524,17 @@ fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
     assert_eq!((values["title"].as_str(), values["public"].as_bool()), (Some("My shop"), Some(false)));
     std::fs::write(own.join("setup.json"), "{").unwrap();
     assert!(matches!(AzproxyPages::setup_of(&plan), Err(PagesError::Refused(words)) if words.key == "azworkspace-newsite-setup-broken"));
+    // what the step would refuse at the end is said before anything is sent, and a password is written nowhere
+    for (text, key, name) in [
+        (r#"{"password": "Kestrel-Lagoon-7"}"#, "azworkspace-newsite-setup-password", None),
+        (r#"{"timezone": 2}"#, "azworkspace-newsite-setup-value", Some("timezone")),
+        (r#"{"colour": "red"}"#, "azworkspace-newsite-setup-value", Some("colour")),
+    ] {
+        std::fs::write(own.join("setup.json"), text).unwrap();
+        let wanted = name.iter().fold(Words::new(key), |words, name| words.arg("name", name));
+        assert_eq!(pages.make_site(&plan, &secrets, &|_| {}).unwrap_err(), PagesError::Refused(wanted));
+        assert!(!sites.join("shop.kestrel.test.setup.json").exists());
+    }
     // an earlier try made the folder itself, and the person put a theme into it
     let fetched = sites.join("shop.kestrel.test");
     for file in ["azproxy.json", "setup.json"] {

@@ -40,11 +40,21 @@ use azworkspace_core::{
 };
 use azproxy::{
     firstrun::{Do, For, Silence, Stage, Why},
-    firstrun_order::{new_password, End},
+    firstrun_order::{check_values, new_password, BadSetup, End},
 };
 use serde_json::Value;
 
 use crate::ws_connect_real::{notes_of, said_of, AzproxyConnect, Ran, LATER};
+
+/// The words for a `setup.json` that the setup of its site does not take.
+fn bad_setup(bad: &BadSetup) -> Words {
+    match bad {
+        BadSetup::NoJson { .. } | BadSetup::NoNames => Words::new("azworkspace-newsite-setup-broken"),
+        BadSetup::Password => Words::new("azworkspace-newsite-setup-password"),
+        BadSetup::Database => Words::new("azworkspace-newsite-setup-value").arg("name", "database"),
+        BadSetup::List(name) | BadSetup::Kind(name) | BadSetup::NotTaken { name, .. } => Words::new("azworkspace-newsite-setup-value").arg("name", name),
+    }
+}
 
 /// The words for a project that gets no workflow.
 fn no_workflow(why: &Cannot) -> PagesError {
@@ -125,16 +135,23 @@ impl AzproxyPages {
         project::set_host(own, host, &limits).map_err(|failure| PagesError::Failed(failure.message))
     }
 
-    /// The values of the setup of `plan`: what the form says, over what its folder says already.
+    /// The values of the setup of `plan`: what the form says, over what its folder says already. A value that the step of the site does not
+    /// take is said here: it would be refused at the end, when the site has its version and its database.
     fn setup_of(plan: &MakePlan) -> Result<String, PagesError> {
-        let own = match &plan.files {
+        let folder = match &plan.files {
             SiteFiles::Fetched => return Ok(plan.setup_json()),
-            SiteFiles::Folder(own) => project::setup_text(Path::new(own)).map_err(|failure| PagesError::Failed(failure.message))?,
+            SiteFiles::Folder(own) => Path::new(own),
         };
-        match own {
-            Some(own) => plan.setup_json_over(&own).ok_or_else(|| PagesError::Refused(Words::new("azworkspace-newsite-setup-broken"))),
-            None => Ok(plan.setup_json()),
+        let refused = |bad: &BadSetup| PagesError::Refused(bad_setup(bad));
+        let values = match project::setup_text(folder).map_err(|failure| PagesError::Failed(failure.message))? {
+            Some(own) => plan.setup_json_over(&own).ok_or_else(|| refused(&BadSetup::NoNames))?,
+            None => plan.setup_json(),
+        };
+        let step = project::setup_step(folder, &azproxy::limits::Limits::default().sdt).map_err(|failure| PagesError::Failed(failure.message))?;
+        if let Some(step) = step {
+            check_values(values.as_bytes(), &step).map_err(|bad| refused(&bad))?;
         }
+        Ok(values)
     }
 
     /// A strong password, made here.

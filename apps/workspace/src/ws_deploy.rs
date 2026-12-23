@@ -1438,6 +1438,8 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
                 let name_of = |proxy: &str| model.proxy_label(proxy);
                 delivery.words(&name_of)
             };
+            // a folder that comes from another program next opens its form over the sentence
+            cmds.extend(missed.iter().map(|words| Cmd::Log(answer.at, words.clone())));
             let learned = answer.learned.as_ref().and_then(|(network, learned)| model.learn(NetworkKind::Pages, network, learned, f.limits));
             // after a change that no machine knows, a machine that was taken out is shown again: no other computer put it in
             let waits = answer.learned.as_ref().and_then(|(network, _)| answer.sent.iter().find(|(name, _)| name == network)).and_then(|(_, sent)| sent.words());

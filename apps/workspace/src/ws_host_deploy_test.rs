@@ -166,6 +166,7 @@ fn a_machine_that_is_behind_is_named_and_a_new_send_brings_it_up() {
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-delivery-missed"));
     assert_eq!(ws.notice.as_ref().and_then(|w| w.get("done")), Some("1"));
     assert_eq!(ws.notice.as_ref().and_then(|w| w.get("total")), Some("2"));
+    assert_eq!(ws.activity.first().map(|line| &line.words), ws.notice.as_ref(), "it can be read again when a form has opened over it");
     let found = ws.workspace.page(&company).expect("the page");
     assert!(matches!(ws.workspace.page_agreement(found), Agreement::Differs { .. }));
     machines.set_health("pages-vm-2", Health::Up);

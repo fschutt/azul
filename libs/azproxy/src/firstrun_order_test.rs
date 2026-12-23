@@ -25,13 +25,25 @@ fn a_password_that_is_refused_is_not_in_the_words() {
 
 #[test]
 fn the_file_holds_values_and_no_password() {
-    let (values, outside) = read_values(br#"{"title":"Mein Laden","plugins":["a/a.php","b.php"],"public":false,"database":"outside"}"#, "setup.json").unwrap();
+    let (values, outside) = read_values(br#"{"title":"Mein Laden","plugins":["a/a.php","b.php"],"public":false,"database":"outside"}"#, None).unwrap();
     assert!(outside);
     let get = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
     assert_eq!((get("title"), get("plugins"), get("public"), get("database")), (Some("Mein Laden"), Some("a/a.php,b.php"), Some("0"), None));
-    for bad in [r#"{"password":"Kestrel-9-lagoon"}"#, r#"{"database":"elsewhere"}"#, r#"{"title":5}"#, "[]", "{"] {
-        let failure = read_values(bad.as_bytes(), "setup.json").unwrap_err();
-        assert!(!failure.message.contains("Kestrel"), "{}", failure.message);
+    let (title, admin) = ("title".to_string(), "admin".to_string());
+    let step = Setup { command: vec!["php".to_string()], timeout_seconds: 60, values: vec![title.clone()], secrets: vec![PASSWORD.to_string()] };
+    check_values(br#"{"title":"Mein Laden","database":"outside"}"#, &step).unwrap();
+    for (text, bad) in [
+        (r#"{"password":"Kestrel-9-lagoon"}"#, BadSetup::Password),
+        (r#"{"password":987654321012}"#, BadSetup::Password),
+        (r#"{"database":"elsewhere"}"#, BadSetup::Database),
+        (r#"{"title":5}"#, BadSetup::Kind(title.clone())),
+        (r#"{"title":["a,b"]}"#, BadSetup::List(title.clone())),
+        (r#"{"admin":"ada"}"#, BadSetup::NotTaken { name: admin, known: vec![title.clone()] }),
+        ("[]", BadSetup::NoNames),
+        ("{", BadSetup::NoJson { line: 1 }),
+    ] {
+        assert_eq!(check_values(text.as_bytes(), &step), Err(bad.clone()));
+        assert!(!bad.sentence().contains("Kestrel") && !bad.sentence().contains("987"), "{}", bad.sentence());
     }
 }
 
