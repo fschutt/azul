@@ -37,6 +37,7 @@ use azrun::{
 
 use crate::{
     answers::Answers,
+    app_jobs::{self, JobState},
     config::{Config, DEFAULT_ROOT},
     http,
     kept::{
@@ -312,6 +313,8 @@ struct Known {
     relay: Option<String>,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
+    /// How its jobs stand; `None` from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 /// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
@@ -412,6 +415,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
             dir: entry["dir"].as_str().map(PathBuf::from),
+            jobs: entry["jobs"].as_array().cloned(),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -457,11 +461,13 @@ struct Done {
     failed: Option<(u64, String)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
+    /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new() }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new(), jobs: None }
     }
 }
 
@@ -558,6 +564,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
                     done.live_ready = Some(version);
+                    done.jobs = have.and_then(|known| known.jobs.clone());
                 }
                 continue;
             }
@@ -660,6 +667,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             _ => Ok(()),
         },
     };
+    let written = written.and(note_jobs(store, &result, list.is_empty(), live, now));
     let starting = match result {
         Ok(done) => {
             // A state that still cannot be written was said; everything else is over.
@@ -691,6 +699,20 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         log(&note);
     }
     starting
+}
+
+/// Writes how the jobs of the live version stand to `state/jobs.txt`. A look that brought no word of them (the runner is silent, the version
+/// starts) leaves the file as it is: a failed job stays named. A site that runs no app here has no file.
+fn note_jobs(store: &Store, result: &Result<Done, String>, nothing_here: bool, live: u64, now: u64) -> Result<(), String> {
+    let file = store.jobs_state_file();
+    let rows = match result {
+        Ok(_) if nothing_here && live == 0 => return Ok(()),
+        Ok(_) if nothing_here => Vec::new(),
+        // A damaged file is written anew, from what the runner says.
+        Ok(Done { jobs: Some(rows), .. }) => app_jobs::after_look(app_jobs::load(&file).as_deref().unwrap_or(&[]), rows.iter().filter_map(|row| JobState::of_runner(row, now)).collect()),
+        Ok(Done { jobs: None, .. }) | Err(_) => return Ok(()),
+    };
+    app_jobs::note_in(&rows, &file).map_err(|failure| failure.message)
 }
 
 /// How long the proxy waits for one answer of the app of `site`.

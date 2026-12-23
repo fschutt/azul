@@ -405,6 +405,43 @@ pub fn held(site: &Store, now: u64) -> Result<Option<Keys>, Failure> {
     Ok(Some(keys))
 }
 
+/// The keys that the list of the site still names and that this server saw stopped: the owner's computer that signed the list did not know of the
+/// stop.
+///
+/// # Errors
+///
+/// As [`held`].
+pub fn over(site: &Store, now: u64) -> Result<Vec<[u8; 32]>, Failure> {
+    let Some(keys) = as_signed(site, now)? else { return Ok(Vec::new()) };
+    let stopped = stopped_here(site)?;
+    Ok(keys.keys.iter().map(|key| key.id).filter(|id| stopped.contains(id)).collect())
+}
+
+/// Another server of the site saw the keys `ids` stopped: the ones that the list of this server names are over here too, and their names are the
+/// answer. The others are passed by, so that no server fills what this one remembers.
+///
+/// # Errors
+///
+/// As [`held`]; an IO failure (74).
+pub fn stop_too(site: &Store, ids: &[[u8; 32]], now: u64) -> Result<Vec<String>, Failure> {
+    let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&file(site))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
+    let Some(keys) = as_signed(site, now)? else { return Ok(Vec::new()) };
+    let mut stopped = stopped_here(site)?;
+    let new: Vec<&Key> = keys.keys.iter().filter(|key| ids.contains(&key.id) && !stopped.contains(&key.id)).collect();
+    if new.is_empty() {
+        return Ok(Vec::new());
+    }
+    stopped.extend(new.iter().map(|key| key.id));
+    remember(site, &stopped)?;
+    Ok(new.into_iter().map(|key| key.name.clone()).collect())
+}
+
+/// Writes the keys that are over, the newest [`MOST_REMEMBERED`] of them.
+fn remember(site: &Store, stopped: &[[u8; 32]]) -> Result<(), Failure> {
+    let lines: String = stopped.iter().skip(stopped.len().saturating_sub(MOST_REMEMBERED)).map(|id| format!("{}\n", hex(id))).collect();
+    perm::write_file(&stopped_file(site), lines.as_bytes(), 0o600, true)
+}
+
 /// The list as the owner signed it.
 fn as_signed(site: &Store, now: u64) -> Result<Option<Keys>, Failure> {
     let Some(text) = held_text(site)? else { return Ok(None) };
@@ -477,8 +514,7 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
             stopped.push(id);
         }
     }
-    let lines: Vec<String> = stopped.iter().skip(stopped.len().saturating_sub(MOST_REMEMBERED)).map(|id| hex(id)).collect();
-    perm::write_file(&stopped_file(&site), lines.iter().map(|line| format!("{line}\n")).collect::<String>().as_bytes(), 0o600, true)?;
+    remember(&site, &stopped)?;
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     let names: Vec<&str> = keys.keys.iter().map(|key| key.name.as_str()).collect();
     let more = if names.is_empty() { "none".to_string() } else { names.join(", ") };

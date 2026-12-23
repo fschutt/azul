@@ -263,6 +263,12 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
             say(out, &format!("{name}         {}{version}, since {}{note}", state.word.text(), ago(now, state.since)))?;
         }
     }
+    for job in &services.jobs {
+        say(out, &format!("job           {}, since {}: {}", job.name, ago(now, job.since), job.sentence()))?;
+    }
+    for sentence in &services.site {
+        say(out, &format!("problem       {sentence}"))?;
+    }
     say(out, &format!("versions      {} on disk", store.versions().len()))
 }
 

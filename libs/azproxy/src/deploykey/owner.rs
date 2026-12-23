@@ -373,6 +373,34 @@ mod remote {
         home.dir().join("deploy-keys").join(format!("{site}.over"))
     }
 
+    /// The keys that were stopped from this computer, a line `ID NAME` for each: the lists keep the ids alone, and the owner says the name again
+    /// when a server missed the stop.
+    fn stops_file(home: &Home, site: &str) -> std::path::PathBuf {
+        home.dir().join("deploy-keys").join(format!("{site}.stops"))
+    }
+
+    /// The most stops that are remembered for a site, the newest.
+    const MOST_STOPS: usize = 256;
+
+    /// The stops that this computer remembers, the oldest first.
+    fn stops_before(home: &Home, site: &str) -> Result<Vec<(String, String)>, Failure> {
+        let path = stops_file(home, site);
+        if is_missing(&path) {
+            return Ok(Vec::new());
+        }
+        let odd = || Failure::config("deploy-note", format!("{} is not a list of stopped keys", path.display()));
+        let text = String::from_utf8(perm::read_capped(&path, 1024 * 1024)?).map_err(|_| odd())?;
+        let read = |line: &str| line.split_once(' ').filter(|(id, _)| unhex::<32>(id).is_some()).map(|(id, name)| (id.to_string(), name.to_string()));
+        text.lines().map(|line| read(line).ok_or_else(odd)).collect()
+    }
+
+    fn remember_stop(home: &Home, site: &str, key: &list::Key) -> Result<(), Failure> {
+        let mut stops = stops_before(home, site)?;
+        stops.push((hex(&key.id), key.name.clone()));
+        let text: String = stops.iter().skip(stops.len().saturating_sub(MOST_STOPS)).map(|(id, name)| format!("{id} {name}\n")).collect();
+        perm::write_file(&stops_file(home, site), text.as_bytes(), 0o600, true)
+    }
+
     fn is_missing(path: &std::path::Path) -> bool {
         std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     }
@@ -540,12 +568,12 @@ mod remote {
     }
 
     /// How the key `word` is stopped. The owner says it again when a server did not hear of it the first time: then the key is on no newest list any
-    /// more, and still opens that server.
+    /// more, and still opens that server. `stops` are the ones that this computer remembers.
     ///
     /// # Errors
     ///
     /// `deploy-unsure` (75) when nobody who answered has the key and a server is silent.
-    fn stop_of(read: &Read, word: &str, site: &str) -> Result<Signs, Failure> {
+    fn stop_of(read: &Read, word: &str, site: &str, stops: &[(String, String)]) -> Result<Signs, Failure> {
         // A key that is over and still on a list is signed off by any change.
         if read.over.iter().any(|(name, _)| name == word) {
             return Ok(Signs::ListAgain);
@@ -556,6 +584,10 @@ mod remote {
         }
         let split = read.servers.split();
         if split.done.iter().any(|(_, holding)| has(&holding.keys)) {
+            return Ok(Signs::ListAgain);
+        }
+        // Stopped before: every server gets the list again, and the rows say who has it.
+        if stops.iter().any(|(id, name)| name == word || (word.len() >= 8 && id.starts_with(word))) {
             return Ok(Signs::ListAgain);
         }
         let silent: Vec<&str> = split.others.iter().copied().chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();
@@ -595,7 +627,7 @@ mod remote {
             let _ = writeln!(err, "azproxy: the server {} was taken out of this computer and gets no list any more. If it still runs, the deploy keys of before work there: stop azproxy on it", id.get(..12).unwrap_or(id));
         }
         let signs = match change {
-            Change::Stop(word) => stop_of(&read, word, site)?,
+            Change::Stop(word) => stop_of(&read, word, site, &stops_before(home, site)?)?,
             Change::Add { .. } | Change::Rotate { .. } | Change::Yes(_) | Change::Servers => Signs::Asked,
         };
         let next_change = match signs {
@@ -608,6 +640,9 @@ mod remote {
         let path = note_file(home, site);
         let before = std::fs::read(&path).ok();
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+        if let (Change::Stop(word), Signs::Asked, Some(held)) = (change, signs, &read.held) {
+            remember_stop(home, site, held.find(word).map_err(refused)?)?;
+        }
         let given = match outcome::somebody(Answers::ask(&names, |name| hand_one(ssh, home, name, &text, rng, err)), "deploy-not-given", "the deploy keys") {
             Ok(given) => given,
             Err(failure) => {
