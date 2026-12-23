@@ -35,6 +35,68 @@ pub fn is_in_a_file(meta: &SiteMeta) -> bool {
     run.env.iter().any(|(_, value)| names_one(value)) || run.mounts.iter().any(is_folder)
 }
 
+/// What a site does with its database, as its own file says it. Of two versions the greater one is what suits both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// Nothing in it uses a database.
+    Nothing,
+    /// It only reads.
+    Reads,
+    /// It has a part that may use one, and the file does not say whether that part writes.
+    #[default]
+    NotSaid,
+    Writes,
+}
+
+impl Need {
+    /// Its word in the list of the sites.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Need::Nothing => "nothing",
+            Need::Reads => "reads",
+            Need::NotSaid => "not-said",
+            Need::Writes => "writes",
+        }
+    }
+
+    /// From its word. A proxy of an earlier version has none, and another word is not known here: both are not said.
+    #[must_use]
+    pub fn of_word(word: Option<&str>) -> Need {
+        [Need::Nothing, Need::Reads, Need::Writes].into_iter().find(|need| Some(need.word()) == word).unwrap_or_default()
+    }
+
+    /// What the file `meta` says. An app that has its database in a file writes to it. The table `[relay]` speaks for the pages in the
+    /// browser alone, so beside an app or a server function "only reads" is not the word of the whole site.
+    #[must_use]
+    pub fn of(meta: &SiteMeta) -> Need {
+        let on_the_server = meta.run.is_some() || !meta.web.functions.is_empty();
+        match &meta.relay {
+            _ if is_in_a_file(meta) => Need::Writes,
+            Some(relay) if relay.allow_write => Need::Writes,
+            Some(_) | None if on_the_server => Need::NotSaid,
+            Some(_) => Need::Reads,
+            None => Need::Nothing,
+        }
+    }
+
+    fn of_version(dir: &std::path::Path) -> Need {
+        // a version that cannot be read says nothing, one of the first form has files and no program
+        crate::site::meta_if_any(dir).map_or(Need::NotSaid, |meta| meta.as_ref().map_or(Need::Nothing, Need::of))
+    }
+
+    /// What the site does: the version that is live, and the newest one, because a new site stays a preview until it has its database.
+    #[must_use]
+    pub fn of_site(site: &Store, now: u64) -> Need {
+        let live = match site.current() {
+            Ok(dir) => dir.map(|dir| Need::of_version(&dir)),
+            Err(_) => Some(Need::NotSaid),
+        };
+        let newest = crate::deploykey::take::versions_of_the_site(site, now).into_iter().max().map(|name| Need::of_version(&site.versions_dir().join(name)));
+        live.into_iter().chain(newest).max().unwrap_or_default()
+    }
+}
+
 fn address(site: &Store) -> Address {
     site.site_name().map_or(Address::Missing, |host| crate::app::address_of(site, &host))
 }
