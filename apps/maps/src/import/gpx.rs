@@ -2,9 +2,9 @@
 //! OsmAnd keeps its favourites as GPX with a `type` per waypoint, the favourite's category:
 //! each category becomes a list of its own.
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::Imported;
+use super::{parse_xml, Imported};
 use crate::saved::{slug, ListKind, PlaceList, SavedPlace, SavedRoute};
 
 /// The text of `node`'s child element `name`, trimmed.
@@ -36,7 +36,7 @@ pub(super) fn escape(text: &str) -> String {
 ///
 /// The file is no XML, or no GPX.
 pub fn parse_gpx(text: &str, name: &str) -> Result<Imported, String> {
-    let doc = Document::parse(text).map_err(|e| format!("not XML: {e}"))?;
+    let doc = parse_xml(text)?;
     let root = doc.root_element();
     if !root.has_tag_name("gpx") {
         return Err("not a GPX file".to_string());

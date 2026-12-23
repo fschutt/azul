@@ -23,7 +23,30 @@ pub mod review;
 pub mod table;
 pub mod takeout;
 
+use std::collections::BTreeSet;
+
+use roxmltree::Document;
+
 use crate::saved::PlaceList;
+
+/// The most references to a namespace that the XML of a file may lead to, two bytes each.
+const MAX_NAMESPACE_REFERENCES: usize = 25_000_000;
+
+/// The XML of a file of places. An element that declares a namespace keeps a list of every one that holds
+/// inside it, so ten thousand names at the top and a million elements with one each are gigabytes. An
+/// honest file declares a handful of names, on as many elements as it likes.
+fn parse_xml(text: &str) -> Result<Document<'_>, String> {
+    let mut declarations = 0_usize;
+    let mut names = BTreeSet::new();
+    for after in text.split("xmlns").skip(1) {
+        declarations += 1;
+        names.extend(after.split(|c: char| c == '=' || c.is_whitespace()).next());
+    }
+    if declarations.saturating_mul(names.len()) > MAX_NAMESPACE_REFERENCES {
+        return Err("it declares too many XML namespaces".to_string());
+    }
+    Document::parse(text).map_err(|e| format!("not XML: {e}"))
+}
 
 /// A place an import found without coordinates: its title is looked up.
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -141,6 +141,19 @@ fn many_folders_cost_no_more_than_the_file() {
     assert!(kml::parse_kml(&named(10_000), "x").is_err());
 }
 
+/// Every element that declares a namespace keeps all that hold inside it: many names, on many elements,
+/// are refused before the XML is read. A program that writes the same one on every element is not.
+#[test]
+fn many_namespaces_are_refused_before_the_xml_is_read() {
+    let names = |count| (0..count).map(|i| format!(" xmlns:a{i}=\"u\"")).collect::<String>();
+    let made_for_it = format!("<kml{}>{}</kml>", names(5_000), "<a xmlns:b=\"u\"/>".repeat(5_000));
+    assert!(kml::parse_kml(&made_for_it, "x").is_err());
+    assert!(gpx::parse_gpx(&made_for_it.replace("kml", "gpx"), "x").is_err());
+
+    let honest = format!("<kml{}>{}</kml>", names(20), "<a xmlns=\"\"/>".repeat(100_000));
+    assert!(kml::parse_kml(&honest, "x").is_ok());
+}
+
 /// A KMZ of a few kilobytes that unpacks to gigabytes is refused at the limit, not after them.
 #[test]
 fn the_kml_of_a_kmz_has_a_limit() {
