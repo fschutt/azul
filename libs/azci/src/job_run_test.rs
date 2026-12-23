@@ -193,6 +193,20 @@ fn an_assumed_artifact_is_copied_where_the_step_wants_it_and_the_job_is_never_ca
 }
 
 #[test]
+fn a_job_whose_programs_took_too_much_memory_before_the_first_step_is_red_with_that_reason_and_runs_nothing() {
+    let flow = of("on: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - continue-on-error: true\n        run: echo one\n      - run: echo two\n      - if: always()\n        run: echo three\n");
+    let job = job_of(&flow, "j");
+    let plan = plan(&flow, job, Unknown::Block, Path::new("/there-is-no-such-checkout")).unwrap();
+    let mut exec = Fake::new("unready", Place::Guest, Vec::new());
+    let options = Options { unready: Some((end::Full::Memory(1024), runner::Preparing("bash, coreutils, python/python".to_string()))), ..Options::default() };
+    let report = run(&plan, job, &[], &mut exec, &options, &[]);
+    assert!(exec.commands.is_empty(), "{:?}", exec.commands);
+    assert_eq!(report.steps.iter().map(|step| step.end).collect::<Vec<_>>(), [StepEnd::OutOfMemory, StepEnd::Held, StepEnd::OutOfMemory]);
+    assert_eq!(report.steps[0].reason, "it used more than 1 GB of memory and was ended, while preparing bash, coreutils, python/python");
+    assert_eq!(ended(&report), is("failed", 1));
+}
+
+#[test]
 fn whoever_follows_the_job_is_told_of_each_step_as_it_ends_and_of_the_failure() {
     let (workflow, plan) = planned(Unknown::Skip);
     let mut exec = Fake::new("told-work", Place::Guest, vec![(0, Vec::new())]);

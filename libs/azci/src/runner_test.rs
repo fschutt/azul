@@ -332,7 +332,7 @@ fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() 
         "echo \"thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:\" >&2\n\
          echo \"wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at lib/wasix/src/a.rs:1:2: boom\" >&2\nexit 0",
     );
-    let why = run_engine(&mut Command::new(&*engine)).unwrap_err();
+    let why = String::from(started(&engine, None).unwrap_err());
     assert!(why.ends_with("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"), "{why}");
 }
 
@@ -344,7 +344,27 @@ fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
         "echo out\necho \"thread 'main' panicked at src/lib.rs:3:5:\" >&2\n\
          echo 'wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y' >&2\nexit 0",
     );
-    assert_eq!(run_engine(&mut Command::new(&*engine)).unwrap(), b"out\n");
+    assert_eq!(started(&engine, None).unwrap(), b"out\n");
     let failing = fake_engine("exit3", "exit 3");
-    assert!(run_engine(&mut Command::new(&*failing)).unwrap_err().contains("failed"));
+    assert!(String::from(started(&failing, None).unwrap_err()).contains("failed"));
+}
+
+/// The engine of a test, as [`warm_up`] runs one.
+#[cfg(unix)]
+fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
+    run_engine(&|| Command::new(engine), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compiler_that_takes_more_memory_than_the_job_may_have_is_ended_and_the_reason_names_what_it_compiled() {
+    // awk holds 400 MB and counts for a while: the limit is 64
+    let eats = fake_engine("eats", "exec awk 'BEGIN { x = sprintf(\"%1000000s\", \"\"); for (i = 0; i < 400; i++) a[i] = x i; for (i = 0; i < 1000000000; i++) n += i; print n }'");
+    let began = Instant::now();
+    let why = started(&eats, Some(64)).unwrap_err();
+    assert!(matches!(&why, Unready::Full(Full::Memory(64), _)), "{why:?}");
+    assert_eq!(String::from(why), "it used more than 64 MB of memory and was ended, while preparing bash, coreutils, python/python");
+    assert!(began.elapsed() < Duration::from_secs(20), "it went on for {:?}", began.elapsed());
+    let calm = fake_engine("calm", "echo fits");
+    assert_eq!(started(&calm, Some(64)).unwrap(), b"fits\n");
 }

@@ -1560,6 +1560,8 @@ pub struct Options {
     pub ran: Vec<String>,
     /// The steps that this job passes without, by their names, as azci.json says and the owner of this machine approved.
     pub pass_without: Vec<String>,
+    /// The engine took too much memory before the first step: no step runs, and the first one that would says why.
+    pub unready: Option<(crate::end::Full, runner::Preparing)>,
     /// Where `upload-artifact` steps put what they would send.
     pub collect: Option<PathBuf>,
     pub keep_going: bool,
@@ -1826,6 +1828,11 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         };
         match (&planned.act, &held) {
             (_, Some(hold)) => report.set(hold.end(), hold.why().to_string()),
+            (act, None) if act.needs_run() && options.unready.is_some() => {
+                if let Some((full, preparing)) = &options.unready {
+                    report.set(full.end(), preparing.text(*full));
+                }
+            }
             (act, None) if act.needs_run() && limit_s == 0 => report.set(StepEnd::JobTimedOut, format!("the {} minutes of the job were over", time_of_job.as_secs() / 60)),
             (Act::Run { .. }, _) if cut.is_some() => {
                 let program = cut.as_deref().unwrap_or("");
@@ -2860,7 +2867,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             tool_files
         };
-        runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
+        options.unready = match runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like) {
+            Ok(()) => None,
+            Err(runner::Unready::Full(full, preparing)) => Some((full, preparing)),
+            Err(runner::Unready::Failed(why)) => return Err(why),
+        };
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
         // `ci run` reads the code of the job from here while the job runs
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
@@ -2876,9 +2887,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             // in this order: the servers end, and then their network goes
             Ok((running, loopback))
         };
-        let joined = match keeper.as_mut().filter(|keeper| keeper.has_a_door() && crate::door_guest::engine_has_loopback(&*engine)) {
+        let joined = match keeper.as_mut().filter(|_| options.unready.is_none()).filter(|keeper| keeper.has_a_door() && crate::door_guest::engine_has_loopback(&*engine)) {
             Some(keeper) => join(keeper).map(Some),
-            None if job.services.is_empty() => Ok(None),
+            None if job.services.is_empty() || options.unready.is_some() => Ok(None),
             None => Err(format!("it has services:, and {}", crate::services::NO_NETWORK)),
         };
         let services = match joined {
