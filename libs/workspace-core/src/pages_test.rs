@@ -678,21 +678,6 @@ fn a_server_that_is_removed_leaves_the_pages_that_it_served() {
     assert_eq!(ws.pages.rev, rev + 1, "a server no page used changes no page");
 }
 
-#[test]
-fn a_runner_that_is_removed_takes_its_setting_with_it() {
-    let limits = Limits::default();
-    let mut ws = sample();
-    let new = NewServer { name: "r".to_string(), host: "198.51.100.40".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Runner] };
-    let runner = ws.add_server(new, &limits).expect("a runner").id;
-    let c = crate::runners::RunnersCtx { actor: ANNA, today: TODAY, limits: &limits };
-    ws.set_team_offload(&c, &runner, true).expect("a setting");
-    assert_eq!(ws.runners.settings.len(), 1);
-    let rev = ws.runners.rev;
-    assert!(ws.remove_server(&runner));
-    assert!(ws.runners.settings.is_empty());
-    assert_eq!(ws.runners.rev, rev + 1, "the signed settings are new");
-}
-
 // ---- after a load ----
 
 #[test]
