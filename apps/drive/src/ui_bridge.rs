@@ -241,7 +241,7 @@ pub(crate) fn still_in_text(name: &str, leaving: &Leaving) -> Text {
     let ended = Text::from(Phrase::new("azdrive-bridge-still-in").arg("name", name));
     match leaving {
         Leaving::NotAsked => ended,
-        Leaving::NotEnded(why) => ended.then(" ").then(Phrase::new("azdrive-bridge-still-in-why").arg("why", why.as_str())),
+        Leaving::NotEnded(why) => ended.then(" ").then(Phrase::new("azdrive-bridge-still-in-reason").arg("why", why.as_str())),
     }
 }
 
