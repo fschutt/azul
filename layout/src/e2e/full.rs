@@ -305,7 +305,7 @@ impl DebugHub {
     }
 
     /// Registers a window's debug timer under a new slot.
-    fn register_window(&self, window_id: &str) -> u64 {
+    pub(super) fn register_window(&self, window_id: &str) -> u64 {
         let slot = self.next_slot.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut windows) = self.windows.lock() {
             windows.push((slot, window_id.to_string()));
@@ -315,7 +315,7 @@ impl DebugHub {
 
     /// A window's debug timer is gone (the window closed): its slot leaves the registry, and the
     /// requests still waiting for it are answered.
-    fn unregister_window(&self, slot: u64) {
+    pub(super) fn unregister_window(&self, slot: u64) {
         if let Ok(mut windows) = self.windows.lock() {
             windows.retain(|(s, _)| *s != slot);
         }
@@ -336,6 +336,15 @@ impl DebugHub {
         if let Ok(mut forwarded) = self.forwarded.lock() {
             forwarded.entry(slot).or_default().push_back(request);
         }
+    }
+
+    /// Whether the window under `slot` has not looked at a request handed to it yet.
+    pub(super) fn has_forwarded_requests(&self, slot: u64) -> bool {
+        self.forwarded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&slot)
+            .is_some_and(|requests| !requests.is_empty())
     }
 
     /// The requests other windows handed to the window registered under `slot`, oldest first.
@@ -3526,6 +3535,7 @@ pub enum DebugEvent {
     /// other one - a dialog, a second editor, a menu the app opened
     /// (`azul-menu`, `azul-menu-2` while a submenu is open) - takes the
     /// envelope's `window_id`. This op is how a script learns those ids.
+    /// A scenario file has the step `in_window` for it.
     ListWindows,
     /// List every popup, dialog, drop-down list and popover that is open in the window, the
     /// same on every host.
@@ -7011,17 +7021,21 @@ mod engine_clock {
     pub(super) const fn reset() {}
 }
 
-/// Whether a test has a `wait` on the wall clock (`"real": true`).
+/// Whether a test has a `wait` on the wall clock (`"real": true`), in its own window or in another.
 #[cfg(feature = "std")]
 fn test_waits_on_real_time(test: &E2eTest) -> bool {
-    test.steps.iter().any(|step| {
-        step.op == "wait"
-            && step
-                .params
-                .get("real")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-    })
+    test.steps.iter().any(step_waits_on_real_time)
+}
+
+#[cfg(feature = "std")]
+fn step_waits_on_real_time(step: &E2eStep) -> bool {
+    let is_real = step.op == "wait"
+        && step
+            .params
+            .get("real")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    is_real || super::in_window::steps_inside(step).iter().any(step_waits_on_real_time)
 }
 
 /// Saved state for resuming E2E test execution across timer ticks.
@@ -7106,6 +7120,8 @@ struct E2eContinuation {
     /// The `assert_idle_frames` step in progress: the frames it has judged so far
     /// and the picture each frame is held to. `None` between steps.
     idle_frames: Option<IdleFramesRun>,
+    /// The `in_window` step in progress. `None` between steps.
+    in_window: Option<super::in_window::InWindowRun>,
     /// Whether what the test before left pressed has been let go for the
     /// current test ([`e2e_input_released`]): once, before its setup and its
     /// first step.
@@ -7216,14 +7232,20 @@ pub fn e2e_run_budget(tests: &[E2eTest]) -> std::time::Duration {
     let steps = tests
         .iter()
         .flat_map(|test| test.steps.iter())
-        .map(|step| {
-            step.params
-                .get("timeout_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(E2E_PENDING_TIMEOUT_MS)
-        })
+        .map(step_budget_ms)
         .fold(0u64, u64::saturating_add);
     std::time::Duration::from_millis(steps.max(600_000))
+}
+
+/// A step's own limit, and those of the steps it runs in another window.
+#[cfg(feature = "std")]
+fn step_budget_ms(step: &E2eStep) -> u64 {
+    let own = step
+        .params
+        .get("timeout_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(E2E_PENDING_TIMEOUT_MS);
+    super::in_window::steps_inside(step).iter().map(step_budget_ms).fold(own, u64::saturating_add)
 }
 
 // ==================== Debug Server Handle ====================
@@ -17675,6 +17697,7 @@ fn resume_e2e_continuation_inner(
                 .target_wait
                 .map(|waiting| waiting.since)
                 .or(cont.settle_since)
+                .or_else(|| cont.in_window.as_ref().map(|run| run.began))
                 .unwrap_or_else(wall_clock_now);
             let op = step.op.as_str();
 
@@ -17963,6 +17986,60 @@ fn resume_e2e_continuation_inner(
                     assertion_step_result(step_index, op, step_start, result);
                 cont.current_step_results.push(step_result);
                 cont.current_test_failed |= failed;
+                cont.step_idx = step_index + 1;
+                if cont.current_test_failed && !continue_on_failure {
+                    break;
+                }
+                continue;
+            }
+
+            // `in_window`: the steps inside it run in another window of the app, whose debug timer serves them
+            // ([`super::in_window`]). This one turns its loop until they are over.
+            if op == "in_window" {
+                let run = match cont.in_window.take() {
+                    Some(run) => Ok(run),
+                    None => super::in_window::InWindowRun::read(&step.params, &test.name, wall_clock_now()),
+                };
+                let verdict = match run {
+                    Err(why) => Err(why),
+                    Ok(mut run) => {
+                        match run.turn(process_debug_hub(), wall_clock_now()) {
+                            super::in_window::InWindowTurn::Over(verdict) => {
+                                // The run in the other window took the name of the scenario away when it ended.
+                                azul_core::diagnostics::set_scope(Some(test.name.clone()));
+                                verdict
+                            }
+                            waits @ (super::in_window::InWindowTurn::WaitsForTheWindow
+                            | super::in_window::InWindowTurn::WaitsForItsSteps) => {
+                                if waits == super::in_window::InWindowTurn::WaitsForTheWindow {
+                                    advance_engine_time(callback_info, PENDING_STEP_MS);
+                                    nap_for_workers();
+                                }
+                                cont.in_window = Some(run);
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
+                        }
+                    }
+                };
+                let (status, logs, error, response) = match verdict {
+                    Ok(pass) => ("pass", vec![pass.log], None, pass.response),
+                    Err(why) => {
+                        cont.current_test_failed = true;
+                        ("fail", Vec::new(), Some(why), None)
+                    }
+                };
+                cont.current_step_results.push(E2eStepResult {
+                    step_index,
+                    op: op.to_string(),
+                    status: status.into(),
+                    duration_ms: step_start.elapsed().as_millis() as u64,
+                    logs,
+                    screenshot: None,
+                    error,
+                    response,
+                });
                 cont.step_idx = step_index + 1;
                 if cont.current_test_failed && !continue_on_failure {
                     break;
@@ -26038,6 +26115,7 @@ fn serve_debug_event(
                 target_waited_note: None,
                 target_gave_up: None,
                 idle_frames: None,
+                in_window: None,
                 artifact_bytes: 0,
                 response_tx: request.response_tx.clone(),
                 window_id: request.window_id.clone(),
