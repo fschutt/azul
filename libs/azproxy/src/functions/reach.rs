@@ -5,6 +5,9 @@
 //! proxy looks into the signed file of that version itself, resolves the name once, refuses an address that is not public, connects to the
 //! address it has looked at, and answers `ok`. From there it passes bytes: the function speaks TLS with the host itself, so the proxy sees
 //! neither its key nor its answers. A redirect to another host is another connection, which has to be on the list like the first.
+//!
+//! Many hosts can stand behind one server, which answers for the name in the first message of TLS. For an `https://` host that name has to be the
+//! one of the list, too ([`hello_for`]). The name inside of the TLS (`Host:`) is the one thing that nobody sees here.
 
 use std::{
     fmt,
@@ -17,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustls::server::Acceptor;
 use serde_json::Value;
 
 use crate::door::{Door, Entered, Most};
@@ -33,6 +37,9 @@ const LAST_WORDS: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long a host may take no bytes before the connection ends.
 const WRITE_WAIT: Duration = Duration::from_secs(30);
+/// The most bytes until the first message of TLS is whole, and the time that a program has for it.
+const HELLO_BYTES: usize = 64 * 1024;
+const HELLO_WAIT: Duration = Duration::from_secs(15);
 
 /// Where a function wants to go.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +62,18 @@ impl Asked {
     }
 }
 
-/// Whether the function of the signed file may go there: `Ok`, or the sentence for the log.
-pub type May = Arc<dyn Fn(&Asked) -> Result<(), String> + Send + Sync>;
+/// What a program may say to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Speaks {
+    /// TLS for the name of the host, and nothing else.
+    Tls,
+    /// What it likes: a `tcp://` host of the list.
+    Anything,
+}
+
+/// Whether the function of the signed file may go there, or the sentence for the log.
+pub type May = Arc<dyn Fn(&Asked) -> Result<Speaks, String> + Send + Sync>;
 /// Makes the connection to a host that is on the list.
 pub type Connect = Arc<dyn Fn(&str, u16, Duration) -> Result<TcpStream, NoWay> + Send + Sync>;
 
@@ -106,8 +123,9 @@ pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream
         return Err(NoWay::NotPublic { host: name(), address: address.ip(), what });
     }
     let until = Instant::now() + wait;
-    for address in &found {
-        let left = until.saturating_duration_since(Instant::now());
+    for (address, others) in found.iter().zip((1..=found.len()).rev()) {
+        // An address that is silent leaves the others their part of the time.
+        let left = until.saturating_duration_since(Instant::now()) / u32::try_from(others).unwrap_or(u32::MAX);
         if left.is_zero() {
             break;
         }
@@ -145,17 +163,89 @@ fn serve(mut sandbox: UnixStream, may: &May, connect: &Connect, say: &Arc<dyn Fn
         let _ = sandbox.write_all(b"no: not understood\n");
         return;
     };
-    let made = may(&asked).and_then(|()| connect(&asked.host, asked.port, CONNECT_WAIT).map_err(|no| no.to_string()));
-    let host = match made {
-        Ok(host) => host,
+    let made = may(&asked).and_then(|speaks| connect(&asked.host, asked.port, CONNECT_WAIT).map(|host| (speaks, host)).map_err(|no| no.to_string()));
+    let (speaks, host) = match made {
+        Ok(made) => made,
         Err(why) => {
             say(&format!("function {}: {why}", asked.function));
             let _ = sandbox.write_all(format!("no: {}\n", why.replace(['\r', '\n'], " ")).as_bytes());
             return;
         }
     };
-    if sandbox.write_all(b"ok\n").is_ok() {
-        pass(&sandbox, &host);
+    if sandbox.write_all(b"ok\n").is_err() {
+        return;
+    }
+    let first = match speaks {
+        Speaks::Tls => hello_for(&sandbox, &[], &asked.host),
+        Speaks::Anything => Ok(Vec::new()),
+    };
+    match first {
+        Ok(first) if (&host).write_all(&first).is_ok() => pass(&sandbox, &host),
+        Ok(_) | Err(NoHello::Gone) => {}
+        Err(no @ (NoHello::NotTls | NoHello::OtherName { .. })) => say(&format!("function {}: {}: {no}", asked.function, asked.host)),
+    }
+}
+
+/// Why nothing of a program goes to the host that it is connected to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NoHello {
+    /// It left, or did not say its first message in time.
+    Gone,
+    NotTls,
+    /// The name in its first message is another one than the one it asked for; `None` when there is no name.
+    OtherName { name: Option<String> },
+}
+
+impl fmt::Display for NoHello {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoHello::Gone => out.write_str("nothing was said"),
+            NoHello::NotTls => out.write_str("what was said is not TLS"),
+            NoHello::OtherName { name: Some(name) } => write!(out, "the TLS is for {name}"),
+            NoHello::OtherName { name: None } => out.write_str("the TLS names no host"),
+        }
+    }
+}
+
+/// Reads the first message of TLS of a program (`inside`) and gives all bytes that were read, for the host, when the message is for the name `host`.
+/// `ahead` is what the program said before it was asked to.
+///
+/// # Errors
+///
+/// Why nothing goes to the host.
+pub fn hello_for(mut inside: &UnixStream, ahead: &[u8], host: &str) -> Result<Vec<u8>, NoHello> {
+    let until = Instant::now() + HELLO_WAIT;
+    let (mut said, mut read) = (ahead.to_vec(), 0);
+    let mut acceptor = Acceptor::default();
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        while read < said.len() {
+            let mut rest = &said[read..];
+            let taken = acceptor.read_tls(&mut rest).map_err(|_| NoHello::NotTls)?;
+            read += taken;
+            match acceptor.accept() {
+                Ok(None) if taken > 0 => {}
+                Ok(None) | Err(_) => return Err(NoHello::NotTls),
+                Ok(Some(accepted)) => {
+                    let name = accepted.client_hello().server_name().map(str::to_ascii_lowercase);
+                    return if name.as_deref() == Some(host) { Ok(said) } else { Err(NoHello::OtherName { name }) };
+                }
+            }
+        }
+        if said.len() >= HELLO_BYTES {
+            return Err(NoHello::NotTls);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || inside.set_read_timeout(Some(left)).is_err() {
+            return Err(NoHello::Gone);
+        }
+        match inside.read(&mut buffer) {
+            Ok(0) => return Err(NoHello::Gone),
+            Ok(count) => said.extend_from_slice(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(NoHello::Gone),
+        }
     }
 }
 
@@ -196,4 +286,4 @@ fn copy(mut from: impl Read, mut to: impl Write, over: &dyn Fn() -> bool) {
 
 #[cfg(test)]
 #[path = "reach_test.rs"]
-mod tests;
+pub(crate) mod tests;

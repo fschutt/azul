@@ -20,7 +20,7 @@ pub mod smtp;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, PoisonError, RwLock,
@@ -62,7 +62,7 @@ static KEY: &str = "AZL_DOORS";
 const MOST_MAIL: Most = Most { connections: 16, full: b"421 4.3.2 Too many connections\r\n" };
 /// The apps of one site have so many connections to hosts at once.
 const MOST_HOSTS: Most = Most { connections: 32, full: b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" };
-/// A host that was refused is written down once in this time, and no more than so many of them.
+/// A host that was refused is written down once in this time, and no more than so many of them for one version.
 const REFUSED_EVERY: u64 = 3_600;
 const MOST_REFUSED: usize = 64;
 /// The log of the mails of a site, and the one of its hosts: the bytes of one file, and the files that are kept.
@@ -228,11 +228,12 @@ impl Service {
         let Some(host) = shown.first().and_then(|site| app::host_of(site)) else {
             // A site that is still being loaded has no version yet: nothing is taken away from it.
             if shared.get().is_some() {
-                if !self.host.is_empty() {
-                    self.versions = Versions::default();
-                    self.note(store, log);
+                // The list of the owner may be the one of an app that was here before.
+                *self = Service { host: std::mem::take(&mut self.host), noted: self.noted.take(), said: std::mem::take(&mut self.said), ..Service::default() };
+                match self.note(store) {
+                    Ok(()) => self.said.clear(),
+                    Err(why) => self.say(why, log),
                 }
-                *self = Service::default();
             }
             return;
         };
@@ -253,7 +254,7 @@ impl Service {
         }
         self.versions.answering = Arc::clone(&shared.answering);
         self.versions.note(&shown.iter().map(|site| (site.version, hosts_of(site).to_vec())).collect::<Vec<_>>(), now, &|version| hosts_on_disk(store, version));
-        self.note(store, log);
+        why.extend(self.note(store).err());
         if !self.mail.as_ref().is_some_and(Door::in_place) {
             // The one before closes first: it may be the same socket.
             self.mail = None;
@@ -278,15 +279,16 @@ impl Service {
     }
 
     /// Writes down which hosts each version reaches, for the owner who asks ([`hosts_command`]). The door does not read it.
-    fn note(&mut self, store: &Store, log: &mut dyn FnMut(&str)) {
+    /// One that could not be written is tried again at the next look.
+    fn note(&mut self, store: &Store) -> Result<(), String> {
         let lists = self.lists();
         if self.noted.as_ref() == Some(&lists) {
-            return;
+            return Ok(());
         }
-        if let Err(why) = hosts_command::note(store, &lists) {
-            log(&format!("hosts: the list for the owner is not written: {}", why.message));
-        }
+        self.noted = None;
+        hosts_command::note(store, &lists).map_err(|why| format!("hosts: the list for the owner is not written: {}", why.message))?;
         self.noted = Some(lists);
+        Ok(())
     }
 
     fn say(&mut self, text: String, log: &mut dyn FnMut(&str)) {
@@ -310,9 +312,20 @@ impl Service {
         })
     }
 
+    /// A log for the owner. A damaged one keeps no app from its mail or its hosts: each line of it stands in the log of the proxy as well.
+    fn journal(&self, of: &str, file: PathBuf) -> Option<AuditLog> {
+        match AuditLog::open(file, LOG_BYTES, LOG_FILES) {
+            Ok(journal) => Some(journal),
+            Err(why) => {
+                eprintln!("azproxy: {}: the log of the {of} is not written: {why}", self.host);
+                None
+            }
+        }
+    }
+
     /// Opens the mail door of the site.
     fn open_mail(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
-        let journal = AuditLog::open(store.mail_log_file(), LOG_BYTES, LOG_FILES)?;
+        let journal = self.journal("mails", store.mail_log_file());
         let counts = Arc::new(Counts::default());
         // What went out in this hour before a new start of the proxy counts, too.
         for (at, recipients) in sent_lately(store, crate::clock::now()) {
@@ -332,7 +345,7 @@ impl Service {
                     return;
                 }
                 eprintln!("azproxy: {}", line_of(&of_over, over));
-                if let Err(why) = journal.append(&event_of(&of_over, over), crate::clock::now()) {
+                if let Some(Err(why)) = journal.as_ref().map(|journal| journal.append(&event_of(&of_over, over), crate::clock::now())) {
                     eprintln!("azproxy: {of_over}: the log of the mails: {why}");
                 }
             }),
@@ -346,20 +359,29 @@ impl Service {
 impl Service {
     /// Opens the host door of the site.
     fn open_hosts(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
-        let journal = AuditLog::open(store.hosts_log_file(), LOG_BYTES, LOG_FILES)?;
+        let journal = self.journal("hosts", store.hosts_log_file());
         let (site, versions, lately) = (self.host.clone(), self.versions.clone(), Mutex::new(Lately::default()));
         let desk = hosts::Desk {
             login: self.login("hosts"),
             listed: Arc::new(move |version, name| versions.listed(version, name)),
             connect: Arc::new(|name: &str, port: u16, wait: Duration| connect_public(name, port, wait)),
             refused: Arc::new(move |refused| {
-                let now = crate::clock::now();
-                if !lately.lock().unwrap_or_else(PoisonError::into_inner).is_new(refused, now) {
+                // An app that asks for its own pages is no news for the owner.
+                if refused.host == site && refused.no == hosts::No::NotListed {
                     return;
+                }
+                let now = crate::clock::now();
+                match lately.lock().unwrap_or_else(PoisonError::into_inner).look(refused, now) {
+                    Seen::First => {}
+                    Seen::Before | Seen::LeftOut => return,
+                    Seen::FirstLeftOut => {
+                        eprintln!("azproxy: {site}: version {} asked for more than {MOST_REFUSED} hosts in this hour that it does not get to: the others of them have no line", refused.version);
+                        return;
+                    }
                 }
                 eprintln!("azproxy: {site}: version {} asked for {:?}: {}", refused.version, refused.host, refused.no);
                 let event = AuditEvent { site: site.clone(), alias: "hosts".to_string(), stmt: refused.host.clone(), kind: refused.no.kind().word().to_string(), decision: Decision::Deny, reason: refused.no.to_string(), count: 1, rows: 0 };
-                if let Err(why) = journal.append(&event, now) {
+                if let Some(Err(why)) = journal.as_ref().map(|journal| journal.append(&event, now)) {
                     eprintln!("azproxy: {site}: the log of the hosts: {why}");
                 }
             }),
@@ -372,16 +394,42 @@ impl Service {
 #[derive(Default)]
 struct Lately {
     since: u64,
-    told: BTreeSet<(u64, String, &'static str)>,
+    /// The hosts of each version, so that a preview uses up no line of the live one.
+    told: BTreeMap<u64, Told>,
+}
+
+#[derive(Default)]
+struct Told {
+    hosts: BTreeSet<(String, hosts::Kind)>,
+    has_left_out: bool,
+}
+
+/// How often a host was refused in this hour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+enum Seen {
+    First,
+    Before,
+    /// There is no room for more of them: the first time, and every other one.
+    FirstLeftOut,
+    LeftOut,
 }
 
 impl Lately {
-    /// Whether this one is new.
-    fn is_new(&mut self, refused: &hosts::Refused, now: u64) -> bool {
+    fn look(&mut self, refused: &hosts::Refused, now: u64) -> Seen {
         if now.saturating_sub(self.since) >= REFUSED_EVERY {
-            (self.since, self.told) = (now, BTreeSet::new());
+            (self.since, self.told) = (now, BTreeMap::new());
         }
-        self.told.len() < MOST_REFUSED && self.told.insert((refused.version, refused.host.clone(), refused.no.kind().word()))
+        let told = self.told.entry(refused.version).or_default();
+        let one = (refused.host.clone(), refused.no.kind());
+        if told.hosts.contains(&one) {
+            return Seen::Before;
+        }
+        if told.hosts.len() < MOST_REFUSED {
+            told.hosts.insert(one);
+            return Seen::First;
+        }
+        if std::mem::replace(&mut told.has_left_out, true) { Seen::LeftOut } else { Seen::FirstLeftOut }
     }
 }
 

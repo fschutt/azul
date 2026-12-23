@@ -109,7 +109,8 @@ fn script(instance: &Instance, words: &[&str], input: Option<&[u8]>) -> Result<Z
 ///
 /// # Errors
 ///
-/// The failure of the connection, or of the program on the server. An answer that cannot be read is one of which nobody knows what it means (75).
+/// The failure of the connection, or of the program on the server. An answer that cannot be read is one of which nobody knows what it means (75),
+/// and so is a program that was ended in the middle of its work.
 pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>) -> Result<Value, Failure> {
     let record = home.record(name)?;
     let (user, host) = split_login(&record.login)?;
@@ -131,6 +132,8 @@ pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str
         (_, Ok(value)) if explains(&value) => Ok(value),
         // This program made the words, so a server that refuses them without an answer is one that does not know them.
         (exit::USAGE, Err(_)) => Err(Failure::new(exit::REFUSED, outcome::TOO_OLD, format!("the azproxy on {name} is older than this command: update it first (azproxy update {name})"))),
+        // A panic, or a signal.
+        (101 | 128.., Err(_)) => Err(unread(&format!("azproxy was ended with status {code} before it answered"))),
         (_, _) => {
             let said = values(&output.stdout, "AZ-ERR", 2000).first().map_or("", |text| text.trim()).to_string();
             Err(Failure::new(code, "relay-on-server", if said.is_empty() { format!("azproxy on {name} ended with status {code}") } else { said }))

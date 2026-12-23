@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::*;
+use crate::functions::reach::tests::hello;
 
 /// `v3:door` in base64.
 const LOGIN: &str = "Proxy-Authorization: Basic djM6ZG9vcg==";
@@ -49,9 +50,9 @@ fn open(desk: &Desk) -> (UnixStream, thread::JoinHandle<()>) {
 }
 
 /// The answer to one request, to the end of the connection.
-fn ask(desk: &Desk, request: &str) -> String {
+fn ask(desk: &Desk, request: &[u8]) -> String {
     let (mut stream, serving) = open(desk);
-    stream.write_all(request.as_bytes()).unwrap();
+    stream.write_all(request).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = Vec::new();
     if let Err(error) = stream.read_to_end(&mut answer) {
@@ -72,14 +73,33 @@ fn bytes_go_both_ways_to_a_host_of_the_list_also_the_ones_that_came_with_the_req
     let rig = rig(listener.local_addr().unwrap().port());
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut got = String::new();
-        stream.read_to_string(&mut got).unwrap();
-        stream.write_all(format!("thanks for {got}").as_bytes()).unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).unwrap();
+        stream.write_all(b"thanks").unwrap();
+        got
     });
-    assert_eq!(ask(&rig.desk, &format!("{}hello", connect("API.Example.org.:443"))), "HTTP/1.1 200 Connection established\r\n\r\nthanks for hello");
-    server.join().unwrap();
+    let said = [hello(Some("api.example.org")), b"and more".to_vec()].concat();
+    assert_eq!(ask(&rig.desk, &[connect("API.Example.org.:443").as_bytes(), &said].concat()), "HTTP/1.1 200 Connection established\r\n\r\nthanks");
+    assert_eq!(server.join().unwrap(), said);
     assert_eq!(*rig.asked.lock().unwrap(), ["api.example.org:443"]);
     assert!(rig.refused.lock().unwrap().is_empty());
+}
+
+/// A server can answer for many names: the one in the TLS has to be the one of the list.
+#[test]
+fn nothing_goes_to_the_host_when_the_tls_is_for_another_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let rig = rig(listener.local_addr().unwrap().port());
+    for (said, no) in [
+        (hello(Some("evil.example.org")), No::OtherName(Some("evil.example.org".to_string()))),
+        (hello(None), No::OtherName(None)),
+        (b"GET / HTTP/1.1\r\nHost: evil.example.org\r\n\r\n".to_vec(), No::NotTls),
+    ] {
+        assert_eq!(ask(&rig.desk, &[connect("api.example.org:443").as_bytes(), &said].concat()), "HTTP/1.1 200 Connection established\r\n\r\n");
+        let (mut host, _) = listener.accept().unwrap();
+        assert_eq!(host.read(&mut [0u8; 8]).unwrap(), 0, "the host hears nothing");
+        assert_eq!(*rig.refused.lock().unwrap().last().unwrap(), Refused { version: 3, host: "api.example.org".to_string(), no });
+    }
 }
 
 #[test]
@@ -102,13 +122,13 @@ fn everything_else_is_refused_and_named() {
         (format!("GET http://api.example.org/ HTTP/1.1\r\n{LOGIN}\r\n\r\n"), "405 ", Kind::NotConnect),
         (connect("api.example.org:443").replace("djM6ZG9vcg==", "djQ6ZG9vcg=="), "403 ", Kind::OldVersion),
     ] {
-        let answer = ask(&rig.desk, &request);
+        let answer = ask(&rig.desk, request.as_bytes());
         assert!(answer.starts_with(&format!("HTTP/1.1 {status}")) && answer.contains("\r\nConnection: close\r\n"), "{request:?}: {answer}");
         assert_eq!(rig.refused.lock().unwrap().last().unwrap().no.kind(), kind, "{request:?}");
     }
     // Only the names of the list were looked up, and an address of the inside is not told to the app.
     assert_eq!(*rig.asked.lock().unwrap(), ["inside.example.org:443", "gone.example.org:443"]);
-    assert!(!ask(&rig.desk, &connect("inside.example.org:443")).contains("169.254"));
+    assert!(!ask(&rig.desk, connect("inside.example.org:443").as_bytes()).contains("169.254"));
     assert!(listener.accept().is_err(), "nobody was connected");
 }
 
@@ -147,13 +167,13 @@ fn a_program_that_waits_to_be_asked_signs_in_on_the_same_connection() {
 fn who_never_signs_in_and_who_never_ends_is_sent_away() {
     let rig = rig(1);
     let without = "CONNECT api.example.org:443 HTTP/1.1\r\n\r\n";
-    let answer = ask(&rig.desk, &without.repeat(MOST_ASKED + 2));
+    let answer = ask(&rig.desk, without.repeat(MOST_ASKED + 2).as_bytes());
     assert_eq!(answer.matches("HTTP/1.1 407 ").count(), MOST_ASKED);
     for login in ["Basic djM6d3Jvbmc=", "Basic %%%", "Basic", "Bearer djM6ZG9vcg=="] {
-        assert!(ask(&rig.desk, &connect("api.example.org:443").replace("Basic djM6ZG9vcg==", login)).starts_with("HTTP/1.1 407 "), "{login}");
+        assert!(ask(&rig.desk, connect("api.example.org:443").replace("Basic djM6ZG9vcg==", login).as_bytes()).starts_with("HTTP/1.1 407 "), "{login}");
     }
-    assert!(ask(&rig.desk, &format!("CONNECT api.example.org:443 HTTP/1.1\r\nX: {}", "a".repeat(MOST_HEAD))).starts_with("HTTP/1.1 400 "));
-    assert_eq!(ask(&rig.desk, "CONNECT api.exa"), "", "it left in the middle");
+    assert!(ask(&rig.desk, format!("CONNECT api.example.org:443 HTTP/1.1\r\nX: {}", "a".repeat(MOST_HEAD)).as_bytes()).starts_with("HTTP/1.1 400 "));
+    assert_eq!(ask(&rig.desk, b"CONNECT api.exa"), "", "it left in the middle");
     assert!(rig.asked.lock().unwrap().is_empty() && rig.refused.lock().unwrap().is_empty());
 }
 

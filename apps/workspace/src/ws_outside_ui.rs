@@ -51,6 +51,7 @@ fn trouble(why: &Trouble) -> String {
     match why {
         Trouble::Server(words) => words.clone(),
         Trouble::Network(words) => say(words),
+        Trouble::Unread => t("azworkspace-outside-not-known"),
     }
 }
 
@@ -130,6 +131,8 @@ fn why_not_reached(why: Why) -> &'static str {
         Why::Known(hosts::Kind::NotUnderstood) => "azworkspace-outside-hosts-not-understood",
         Why::Known(hosts::Kind::OldVersion) => "azworkspace-outside-hosts-old-version",
         Why::Known(hosts::Kind::SignIn) => "azworkspace-outside-hosts-sign-in",
+        Why::Known(hosts::Kind::NotTls) => "azworkspace-outside-hosts-not-tls",
+        Why::Known(hosts::Kind::OtherName) => "azworkspace-outside-hosts-other-name",
         Why::NotKnown => "azworkspace-outside-not-known",
     }
 }
@@ -138,11 +141,12 @@ fn why_not_reached(why: Why) -> &'static str {
 fn reach(reach: &Reach, now: u64) -> Dom {
     let lines = match reach {
         Reach::NotKnown => vec![muted(&t("azworkspace-advdb-unknown"))],
-        Reach::Known { names, refused } => {
+        Reach::Known { names, refused, silent } => {
             let mut lines: Vec<Dom> = names.iter().map(|name| line(Level::Ok, name)).collect();
             if lines.is_empty() {
                 lines.push(muted(&t("azworkspace-outside-hosts-none")));
             }
+            lines.extend(silent.iter().map(|(server, why)| line(Level::Fail, &format!("{server}: {}", trouble(why)))));
             lines.extend(refused.iter().map(|one| line(Level::Warn, &format!("{}, {}", with_words(&one.host, &t(why_not_reached(one.why))), ago_seconds(now.saturating_sub(one.at))))));
             lines
         }

@@ -101,8 +101,8 @@ pub(crate) enum Reach {
     /// No server said.
     #[default]
     NotKnown,
-    /// The hosts of the versions on all servers, each once, and the newest ones that were refused.
-    Known { names: BTreeSet<String>, refused: Vec<NotReached> },
+    /// The hosts of the versions on the servers that answered, each once, the newest ones that were refused, and the servers that said nothing.
+    Known { names: BTreeSet<String>, refused: Vec<NotReached>, silent: Vec<(String, Trouble)> },
 }
 
 /// What the servers hold.
@@ -203,6 +203,8 @@ pub(crate) enum Trouble {
     Server(String),
     /// Its whole network could not be asked.
     Network(Words),
+    /// Its answer is not the one of this question.
+    Unread,
 }
 
 /// The test mail of one server.
@@ -403,14 +405,23 @@ fn stand_of(answer: &Value) -> Stand {
 }
 
 /// The hosts of the app, from the answers of the servers.
-fn reach_of(said: &[Said]) -> Reach {
-    let answers: Vec<&Value> = said.iter().filter_map(|one| self::said(&one.answer).ok()).collect();
+fn reach_of(heard: &Heard) -> Reach {
+    let (mut answers, mut silent) = (Vec::new(), Vec::new());
+    for one in &heard.said {
+        match said(&one.answer) {
+            Ok(answer) if answer["versions"].is_array() => answers.push(answer),
+            Ok(_) => silent.push((one.server.clone(), Trouble::Unread)),
+            Err(why) => silent.push((one.server.clone(), why)),
+        }
+    }
     if answers.is_empty() {
         return Reach::NotKnown;
     }
+    silent.extend(heard.silent.iter().map(|(network, words)| (network.clone(), Trouble::Network(words.clone()))));
     let short = |value: &Value| value.as_str().unwrap_or("").chars().take(253).collect::<String>();
     let list = |answer: &Value, name: &str| answer[name].as_array().cloned().unwrap_or_default();
-    let names = answers.iter().flat_map(|answer| list(answer, "versions")).flat_map(|version| list(&version, "hosts")).map(|name| short(&name)).take(MOST_NAMES).collect();
+    let names: BTreeSet<String> = answers.iter().flat_map(|answer| list(answer, "versions")).flat_map(|version| list(&version, "hosts")).map(|name| short(&name)).collect();
+    let names = names.into_iter().take(MOST_NAMES).collect();
     let mut refused: Vec<NotReached> = answers
         .iter()
         .flat_map(|answer| list(answer, "refused"))
@@ -418,7 +429,7 @@ fn reach_of(said: &[Said]) -> Reach {
         .collect();
     refused.sort_by(|a, b| b.at.cmp(&a.at));
     refused.truncate(LAST);
-    Reach::Known { names, refused }
+    Reach::Known { names, refused, silent }
 }
 
 /// What a server said, or why there is nothing.
@@ -449,7 +460,7 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
     held.stands.extend(heard.silent.into_iter().map(|(network, words)| (network, Stand::Silent { why: Trouble::Network(words) })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
-    held.reach = reach_of(&ask_each(networks, &|network| backend.hosts(network, host)).said);
+    held.reach = reach_of(&ask_each(networks, &|network| backend.hosts(network, host)));
     Ok(held)
 }
 

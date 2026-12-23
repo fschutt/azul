@@ -4718,7 +4718,7 @@ azworkspace-outside-given-up = Von der App abgebrochen
 azworkspace-outside-not-known = Unbekannte Antwort
 azworkspace-outside-line-refused = { $count } abgelehnt
 azworkspace-outside-hosts = Hosts
-azworkspace-outside-hosts-none = Die App erreicht keinen Host.
+azworkspace-outside-hosts-none = Keine
 azworkspace-outside-hosts-not-listed = Nicht in azproxy.json
 azworkspace-outside-hosts-not-public = Private Adresse
 azworkspace-outside-hosts-here = Führt zu diesem Server
@@ -4729,6 +4729,8 @@ azworkspace-outside-hosts-not-https = Nur HTTPS ist möglich
 azworkspace-outside-hosts-not-understood = Anfrage nicht lesbar
 azworkspace-outside-hosts-old-version = Alte Version
 azworkspace-outside-hosts-sign-in = Keine Anmeldung
+azworkspace-outside-hosts-not-tls = Kein HTTPS
+azworkspace-outside-hosts-other-name = HTTPS für einen anderen Host
 azworkspace-ask-outside-title = Mailserver entfernen?
 azworkspace-ask-outside = { $site } sendet keine E-Mails mehr.
 

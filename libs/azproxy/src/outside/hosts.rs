@@ -1,6 +1,7 @@
 //! The host door: a proxy for HTTPS, as every program for the web can use one (`HTTPS_PROXY`). It knows one request, `CONNECT NAME:443`, and
 //! connects to the hosts that the signed file of the version names in `run.reach`, and to no other. What goes through is the app's own TLS:
-//! this program sees neither its key nor its answers.
+//! this program sees neither its key nor its answers, and it lets nothing through before the first message of the TLS names the same host
+//! ([`crate::functions::reach::hello_for`]).
 //!
 //! The name is looked up once, here. One address that is not public refuses it, and the connection goes to an address that was looked at
 //! ([`crate::functions::reach::connect_public`]), so a name that changes between the look and the connection leads nowhere else.
@@ -20,7 +21,7 @@ use super::smtp::Login;
 use crate::{
     acme::unbase64,
     door::{hear, Entered, Guest, Heard},
-    functions::reach::{pass, Connect, NoWay, CONNECT_WAIT},
+    functions::reach::{hello_for, pass, Connect, NoHello, NoWay, CONNECT_WAIT},
 };
 
 /// The bytes of the head of a request, and how long an app may take to send it.
@@ -57,10 +58,14 @@ pub enum No {
     NotListed,
     OldVersion,
     Way(NoWay),
+    /// What the app said on its connection is not TLS.
+    NotTls,
+    /// The TLS is for another host than the one that the app asked for.
+    OtherName(Option<String>),
 }
 
 /// The kinds of [`No`], for a file and for another program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     NotUnderstood,
     NotConnect,
@@ -72,10 +77,12 @@ pub enum Kind {
     NotPublic,
     Here,
     Silent,
+    NotTls,
+    OtherName,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [Kind::NotUnderstood, Kind::NotConnect, Kind::SignIn, Kind::Port, Kind::NotListed, Kind::OldVersion, Kind::NoAddress, Kind::NotPublic, Kind::Here, Kind::Silent];
+    pub const ALL: [Kind; 12] = [Kind::NotUnderstood, Kind::NotConnect, Kind::SignIn, Kind::Port, Kind::NotListed, Kind::OldVersion, Kind::NoAddress, Kind::NotPublic, Kind::Here, Kind::Silent, Kind::NotTls, Kind::OtherName];
 
     #[must_use]
     pub const fn word(self) -> &'static str {
@@ -90,6 +97,8 @@ impl Kind {
             Kind::NotPublic => "not-public",
             Kind::Here => "here",
             Kind::Silent => "silent",
+            Kind::NotTls => "not-tls",
+            Kind::OtherName => "other-name",
         }
     }
 
@@ -114,6 +123,8 @@ impl No {
             No::Way(NoWay::NotPublic { .. }) => Kind::NotPublic,
             No::Way(NoWay::Here { .. }) => Kind::Here,
             No::Way(NoWay::Silent { .. }) => Kind::Silent,
+            No::NotTls => Kind::NotTls,
+            No::OtherName(_) => Kind::OtherName,
         }
     }
 
@@ -123,7 +134,7 @@ impl No {
             No::NotUnderstood => "400 Bad Request",
             No::NotConnect => "405 Method Not Allowed",
             No::SignIn => "407 Proxy Authentication Required",
-            No::Port(_) | No::NotListed | No::OldVersion | No::Way(NoWay::NotPublic { .. } | NoWay::Here { .. }) => "403 Forbidden",
+            No::Port(_) | No::NotListed | No::OldVersion | No::NotTls | No::OtherName(_) | No::Way(NoWay::NotPublic { .. } | NoWay::Here { .. }) => "403 Forbidden",
             No::Way(NoWay::NoAddress { .. }) => "502 Bad Gateway",
             No::Way(NoWay::Silent { .. }) => "504 Gateway Timeout",
         }
@@ -133,7 +144,7 @@ impl No {
     fn for_app(&self) -> String {
         match self {
             No::Way(NoWay::NotPublic { host, .. } | NoWay::Here { host }) => format!("{host} leads to no public address"),
-            No::NotUnderstood | No::NotConnect | No::SignIn | No::Port(_) | No::NotListed | No::OldVersion | No::Way(NoWay::NoAddress { .. } | NoWay::Silent { .. }) => self.to_string(),
+            No::NotUnderstood | No::NotConnect | No::SignIn | No::Port(_) | No::NotListed | No::OldVersion | No::NotTls | No::OtherName(_) | No::Way(NoWay::NoAddress { .. } | NoWay::Silent { .. }) => self.to_string(),
         }
     }
 }
@@ -148,6 +159,8 @@ impl fmt::Display for No {
             No::NotListed => out.write_str("the host is not in run.reach of azproxy.json"),
             No::OldVersion => out.write_str("the version is not on the site any more"),
             No::Way(way) => way.fmt(out),
+            No::NotTls => NoHello::NotTls.fmt(out),
+            No::OtherName(name) => NoHello::OtherName { name: name.clone() }.fmt(out),
         }
     }
 }
@@ -211,13 +224,13 @@ fn target_of(line: &str) -> Result<(String, u16), No> {
     Ok((host, port))
 }
 
-/// The connection for a request, or why there is none.
-fn way(lines: &[String], version: u64, desk: &Desk) -> Result<TcpStream, (String, No)> {
+/// The host of a request and the connection to it, or why there is none.
+fn way(lines: &[String], version: u64, desk: &Desk) -> Result<(String, TcpStream), (String, No)> {
     let (host, port) = target_of(lines.first().map_or("", String::as_str)).map_err(|no| (String::new(), no))?;
     let no = if port == PORT {
         match (desk.listed)(version, &host) {
             Listed::Yes => match (desk.connect)(&host, PORT, CONNECT_WAIT) {
-                Ok(stream) => return Ok(stream),
+                Ok(stream) => return Ok((host, stream)),
                 Err(way) => No::Way(way),
             },
             Listed::No => No::NotListed,
@@ -235,7 +248,7 @@ fn answer(mut out: &UnixStream, no: &No) -> io::Result<()> {
         // The connection stays: the program asks again on it, with its login.
         Kind::SignIn => "Proxy-Authenticate: Basic realm=\"azproxy\"\r\nProxy-Connection: keep-alive\r\n",
         Kind::NotConnect => "Allow: CONNECT\r\nConnection: close\r\n",
-        Kind::NotUnderstood | Kind::Port | Kind::NotListed | Kind::OldVersion | Kind::NoAddress | Kind::NotPublic | Kind::Here | Kind::Silent => "Connection: close\r\n",
+        Kind::NotUnderstood | Kind::Port | Kind::NotListed | Kind::OldVersion | Kind::NoAddress | Kind::NotPublic | Kind::Here | Kind::Silent | Kind::NotTls | Kind::OtherName => "Connection: close\r\n",
     };
     out.write_all(format!("HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{more}\r\n{body}", no.status(), body.len()).as_bytes())
 }
@@ -269,12 +282,24 @@ pub fn serve(stream: &UnixStream, guest: &Guest, desk: &Desk) {
             Entered::Full => return,
         }
         match way(&lines, version, desk) {
-            Ok(mut host) => {
-                // What the app sent behind its request without waiting belongs to the host.
+            Ok((name, host)) => {
                 let mut out = stream;
-                if out.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").is_ok() && host.write_all(reader.buffer()).is_ok() {
-                    pass(stream, &host);
+                if out.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").is_err() {
+                    return;
                 }
+                // The app may have sent the beginning of its TLS behind its request without waiting. From here on it hears no reason, only the end.
+                let no = match hello_for(stream, reader.buffer(), &name) {
+                    Ok(first) => {
+                        if (&host).write_all(&first).is_ok() {
+                            pass(stream, &host);
+                        }
+                        return;
+                    }
+                    Err(NoHello::Gone) => return,
+                    Err(NoHello::NotTls) => No::NotTls,
+                    Err(NoHello::OtherName { name }) => No::OtherName(name),
+                };
+                (desk.refused)(&Refused { version, host: name, no });
             }
             Err((host, no)) => {
                 (desk.refused)(&Refused { version, host, no: no.clone() });

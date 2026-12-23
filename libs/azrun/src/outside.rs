@@ -14,10 +14,9 @@ pub static SMTP_PORT_ENV: &str = "SMTP_PORT";
 pub static SMTP_USER_ENV: &str = "SMTP_USER";
 pub static SMTP_PASSWORD_ENV: &str = "SMTP_PASSWORD";
 
-/// The names under which an app finds the way to its hosts. Programs for the web know the first three; the last one is the list, with commas.
-pub static HTTPS_PROXY_ENV: &str = "HTTPS_PROXY";
-pub static HTTP_PROXY_ENV: &str = "HTTP_PROXY";
-pub static NO_PROXY_ENV: &str = "NO_PROXY";
+/// The names under which an app finds the way to its hosts, as the programs for the web know them, and the list itself, with commas.
+static PROXY_ENVS: [&str; 4] = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
+static NO_PROXY_ENVS: [&str; 2] = ["NO_PROXY", "no_proxy"];
 pub static HOSTS_ENV: &str = "AZL_HOSTS";
 /// The certificate authorities, in the folder of the secrets: a package of PHP brings none.
 pub static AUTHORITIES_FILE: &str = "azl-authorities.pem";
@@ -127,9 +126,11 @@ impl Outside {
         self.mail.port.into_iter().chain(self.hosts.iter().filter_map(|hosts| hosts.door.port)).collect()
     }
 
-    /// The passwords, for the lines of a log to be cleaned of them.
+    /// The passwords, for the lines of a log to be cleaned of them, also as a program sends them (`Basic`, `AUTH PLAIN`).
     pub(crate) fn passwords(&self) -> Vec<String> {
-        std::iter::once(&self.mail).chain(self.hosts.iter().map(|hosts| &hosts.door)).map(|door| door.password.clone()).collect()
+        let plain = |door: &DoorLink, begin: &str, between: &str| azlin_sdt::text::base64_std(format!("{begin}{}{between}{}", door.user, door.password).as_bytes());
+        let mail = [self.mail.password.clone(), azlin_sdt::text::base64_std(self.mail.password.as_bytes()), plain(&self.mail, "\0", "\0")];
+        mail.into_iter().chain(self.hosts.iter().flat_map(|hosts| [hosts.door.password.clone(), plain(&hosts.door, "", ":")])).collect()
     }
 
     /// The files beside the secrets of the version.
@@ -164,13 +165,13 @@ pub(crate) fn names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String,
     hidden.push((SMTP_PASSWORD_ENV.to_string(), mail.password.clone()));
     let Some(hosts) = &outside.hosts else { return Ok(()) };
     let port = hosts.door.port.ok_or("the port to the hosts is not open")?;
-    for name in [HTTPS_PROXY_ENV, HTTP_PROXY_ENV, NO_PROXY_ENV, HOSTS_ENV] {
-        plain.retain(|(have, _)| have != name);
-        hidden.retain(|(have, _)| have != name);
-    }
-    plain.extend([(NO_PROXY_ENV.to_string(), "127.0.0.1,localhost".to_string()), (HOSTS_ENV.to_string(), hosts.names.join(","))]);
-    // The login is in the address, so both stay out of the command line.
-    hidden.extend([HTTPS_PROXY_ENV, HTTP_PROXY_ENV].map(|name| (name.to_string(), hosts.address(port))));
+    let is_new = |name: &str| name == HOSTS_ENV || PROXY_ENVS.iter().chain(&NO_PROXY_ENVS).any(|new| *new == name);
+    plain.retain(|(name, _)| !is_new(name));
+    hidden.retain(|(name, _)| !is_new(name));
+    plain.extend(NO_PROXY_ENVS.map(|name| (name.to_string(), "127.0.0.1,localhost".to_string())));
+    plain.push((HOSTS_ENV.to_string(), hosts.names.join(",")));
+    // The login is in the address, so it stays out of the command line.
+    hidden.extend(PROXY_ENVS.map(|name| (name.to_string(), hosts.address(port))));
     Ok(())
 }
 

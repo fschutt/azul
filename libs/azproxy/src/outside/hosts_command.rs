@@ -67,28 +67,41 @@ fn here(parsed: &Parsed, host: &str, out: &mut dyn Write) -> Result<i32, Failure
     Ok(exit::OK)
 }
 
+/// The list that [`note`] wrote; `None` for a text that is none.
+fn read(text: &[u8]) -> Option<BTreeMap<u64, Vec<String>>> {
+    let value: Value = serde_json::from_slice(text).ok()?;
+    let names = |one: &Value| one["hosts"].as_array()?.iter().map(|name| name.as_str().map(str::to_string)).collect::<Option<Vec<_>>>();
+    value.as_array()?.iter().map(|one| Some((one["version"].as_u64()?, names(one)?))).collect()
+}
+
+/// The hosts of each version that has some.
+fn versions(site: &Store) -> Result<BTreeMap<u64, Vec<String>>, Failure> {
+    let failed = |why: String| Failure::new(exit::FAILED, "hosts-list", why);
+    let file = site.hosts_file();
+    if file.is_file() {
+        return read(&perm::read_capped(&file, MOST_BYTES)?).ok_or_else(|| failed(format!("{} is no list of hosts", file.display())));
+    }
+    // Nothing is written for a site that never had a host. One whose live version names some has a list that is not written yet.
+    let Some(live) = site.current()? else { return Ok(BTreeMap::new()) };
+    match crate::site::meta_in(&live)?.run {
+        Some(run) if !run.reach.is_empty() => Err(failed("the list is not written yet: azproxy writes it when it runs, and its log says why it could not".to_string())),
+        Some(_) | None => Ok(BTreeMap::new()),
+    }
+}
+
 fn status(site: &Store, host: &str) -> Result<Value, Failure> {
-    let (file, log) = (site.hosts_file(), site.hosts_log_file());
-    let versions: Value = if file.is_file() {
-        serde_json::from_slice(&perm::read_capped(&file, MOST_BYTES)?).map_err(|error| Failure::new(exit::FAILED, "hosts-list", format!("{}: {error}", file.display())))?
-    } else {
-        json!([])
-    };
-    let refused = if log.is_file() { audit::newest(&log, LAST).map_err(|why| Failure::new(exit::FAILED, "hosts-log", why))? } else { Vec::new() };
-    let mut lines: Vec<String> = versions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|one| {
-            let names: Vec<&str> = one["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            format!("version {} reaches {}", one["version"], names.join(", "))
-        })
-        .collect();
+    let log = site.hosts_log_file();
+    let versions = versions(site)?;
+    let mut refused = if log.is_file() { audit::newest(&log, LAST).map_err(|why| Failure::new(exit::FAILED, "hosts-log", why))? } else { Vec::new() };
+    // The log has lines about itself, too.
+    refused.retain(|line| line.alias == "hosts");
+    let mut lines: Vec<String> = versions.iter().map(|(version, hosts)| format!("version {version} reaches {}", hosts.join(", "))).collect();
     if lines.is_empty() {
         lines.push(format!("the app of {host} reaches no host"));
     }
     lines.extend(refused.iter().map(|line| format!("{} refused {}: {}", crate::http::http_date(line.ts), if line.stmt.is_empty() { "a request" } else { &line.stmt }, line.reason)));
     let refused: Vec<Value> = refused.iter().map(|line| json!({ "at": line.ts, "host": line.stmt, "is": line.kind, "words": line.reason })).collect();
+    let versions: Vec<Value> = versions.iter().map(|(version, hosts)| json!({ "version": version, "hosts": hosts })).collect();
     Ok(json!({ "ok": true, "versions": versions, "refused": refused, "message": lines.join("\n") }))
 }
 

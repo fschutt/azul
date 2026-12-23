@@ -132,7 +132,7 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
     service.versions.note(&[(4, names.to_vec()), (5, Vec::new())], 1, &|_| Vec::new());
-    service.note(&store, &mut |line| panic!("{line}"));
+    service.note(&store).unwrap();
     let _door = service.open_hosts(&store, None).unwrap();
     let ask = |version: u64, target: &str| {
         let door = link(&store, HOST, version, &names).unwrap().hosts.unwrap().door;
@@ -145,7 +145,7 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
         line
     };
     // A name of the list that leads to this computer, another name, a version whose list does not have it, and one that is not on the site.
-    for (version, target) in [(4, "localhost:443"), (4, "example.org:443"), (4, "example.org:443"), (5, "localhost:443"), (4, "localhost:25")] {
+    for (version, target) in [(4, "localhost:443"), (4, "example.org:443"), (4, "example.org:443"), (4, "blog.example.org:443"), (5, "localhost:443"), (4, "localhost:25")] {
         assert_eq!(ask(version, target), "HTTP/1.1 403 Forbidden\r\n", "{version} {target}");
     }
     assert_eq!(ask(6, "localhost:443"), "HTTP/1.1 407 Proxy Authentication Required\r\n");
@@ -156,13 +156,36 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
     assert_eq!(written, serde_json::json!([{ "version": 4, "hosts": ["localhost"] }]));
 }
 
+/// The list and the log are for the owner: neither of them keeps an app from its hosts, and a list that is not written yet is tried again.
+#[test]
+fn a_disk_that_takes_nothing_keeps_the_door_open() {
+    let dir = TempDir::new("outside");
+    let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
+    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
+    service.versions.note(&[(4, vec!["api.example.org".to_string()])], 1, &|_| Vec::new());
+    for file in [store.hosts_file(), store.hosts_log_file(), store.mail_log_file()] {
+        // A folder where the file should be.
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+    }
+    assert!(service.note(&store).is_err() && service.note(&store).is_err());
+    for door in [service.open_hosts(&store, None).unwrap(), service.open_mail(&store, None).unwrap()] {
+        assert!(UnixStream::connect(door.socket()).is_ok());
+    }
+    std::fs::remove_dir(store.hosts_file().join("in-the-way")).and_then(|()| std::fs::remove_dir(store.hosts_file())).unwrap();
+    service.note(&store).unwrap();
+    assert!(store.hosts_file().is_file());
+}
+
 #[test]
 fn an_app_that_asks_for_ever_new_hosts_fills_no_log() {
     let mut lately = Lately::default();
-    let mut new = |name: u64, now: u64| lately.is_new(&hosts::Refused { version: 1, host: format!("h{name}.example.org"), no: hosts::No::NotListed }, now);
+    let mut look = |version: u64, name: usize, now: u64| lately.look(&hosts::Refused { version, host: format!("h{name}.example.org"), no: hosts::No::NotListed }, now);
     let now = 1_800_000_000;
-    assert_eq!((0..500).filter(|name| new(*name, now)).count(), MOST_REFUSED);
-    assert!(!new(1, now + REFUSED_EVERY - 1) && new(1, now + REFUSED_EVERY) && !new(1, now + REFUSED_EVERY));
+    let seen: Vec<Seen> = (0..500).map(|name| look(1, name, now)).collect();
+    assert!(seen[..MOST_REFUSED].iter().all(|one| *one == Seen::First) && seen[MOST_REFUSED] == Seen::FirstLeftOut && seen[MOST_REFUSED + 1..].iter().all(|one| *one == Seen::LeftOut));
+    assert_eq!(look(2, 1, now), Seen::First, "another version has its own lines");
+    assert_eq!([now + REFUSED_EVERY - 1, now + REFUSED_EVERY, now + REFUSED_EVERY].map(|now| look(1, 1, now)), [Seen::Before, Seen::First, Seen::Before]);
 }
 
 #[test]

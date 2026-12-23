@@ -143,11 +143,16 @@ fn servers_that_differ_are_shown_one_by_one_and_the_one_that_missed_a_change_is_
 fn the_hosts_of_the_app_are_the_ones_of_every_version_and_server() {
     let said = |versions: Value, refused: Value| Said { server: "pages-1".to_string(), answer: Answer::Done(json!({ "ok": true, "versions": versions, "refused": refused })) };
     let silent = Said { server: "pages-2".to_string(), answer: Answer::Failed(Reason::new(Cause::NoServer, "no route")) };
-    assert_eq!(reach_of(std::slice::from_ref(&silent)), Reach::NotKnown);
+    let heard = |said: Vec<Said>| Heard { said, silent: Vec::new() };
+    assert_eq!(reach_of(&heard(vec![silent.clone()])), Reach::NotKnown);
     let one = said(json!([{ "version": 3, "hosts": ["api.example.org"] }, { "version": 4, "hosts": ["api.example.org", "pay.example.org"] }]), json!([{ "at": 5, "host": "a.example.org", "is": "not-listed" }]));
     let two = said(json!([]), json!([{ "at": 9, "host": "b.example.org", "is": "moved" }]));
     let refused = vec![NotReached { at: 9, host: "b.example.org".to_string(), why: Why::NotKnown }, NotReached { at: 5, host: "a.example.org".to_string(), why: Why::Known(hosts::Kind::NotListed) }];
-    assert_eq!(reach_of(&[one, two, silent]), Reach::Known { names: ["api.example.org", "pay.example.org"].map(str::to_string).into(), refused });
+    // The answer to another question is no list without hosts.
+    let odd = Said { server: "pages-3".to_string(), answer: Answer::Done(json!({ "ok": true })) };
+    assert_eq!(reach_of(&heard(vec![odd.clone()])), Reach::NotKnown);
+    let missing = vec![("pages-2".to_string(), Trouble::Server("failed: no route".to_string())), ("pages-3".to_string(), Trouble::Unread)];
+    assert_eq!(reach_of(&heard(vec![one, two, silent, odd])), Reach::Known { names: ["api.example.org", "pay.example.org"].map(str::to_string).into(), refused, silent: missing });
     let st = opened(&SampleSite::new(1_800_000_000, false));
     assert!(matches!(&st.held.unwrap().reach, Reach::Known { names, .. } if names.contains("api.example.org")));
 }
