@@ -28,6 +28,9 @@ use crate::{
     store::Store,
 };
 
+/// The problem of a site whose certificate status cannot be read. Its row has no certificate then, although the server may hold one.
+pub const CERTIFICATE_UNREADABLE: &str = "the certificate status is damaged";
+
 /// The number of days left at which a certificate is called near its end: one number for every command and screen.
 pub const CERT_WARN_DAYS: u64 = 30;
 
@@ -418,7 +421,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         }
         Ok(None) => None,
         Err(failure) => {
-            problems.push(format!("the certificate status is damaged: {}", failure.message));
+            problems.push(format!("{CERTIFICATE_UNREADABLE}: {}", failure.message));
             None
         }
     };
