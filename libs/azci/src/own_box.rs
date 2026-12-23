@@ -548,11 +548,6 @@ fn sweep(folder: &Path) {
     }
 }
 
-/// The bytes of the images, for the line about the disk.
-pub fn bytes(store: &Path) -> u64 {
-    own_limits::taken(&[store.join(FOLDER).join(LAYERS)], u64::MAX).map_or(0, |(megabytes, _)| megabytes << 20)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // the box
 
@@ -764,10 +759,6 @@ impl Sealed {
     /// The time that the job still has.
     pub fn left(&self) -> Duration {
         Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed())
-    }
-
-    pub fn limits(&self) -> Limits {
-        self.limits
     }
 
     /// The command that runs `script` in bash in the folder where the steps begin. The box has to be awake.

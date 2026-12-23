@@ -266,7 +266,7 @@ fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_ru
         fs::write(place.dir.join("src/target/lib"), vec![0u8; 99]).unwrap();
     };
     let (old, busy, own) = (named("old"), named("busy"), named("own"));
-    [&old, &busy, &own].map(|place| fill(place, 999));
+    [&old, &busy, &own].into_iter().for_each(|place| fill(place, 999));
     let target = |place: &PathBuf| place.join("target/debug/lib").is_file();
     let (old_dir, busy_dir, own_dir) = (old.dir.clone(), busy.dir.clone(), own.dir.clone());
     drop(old);
