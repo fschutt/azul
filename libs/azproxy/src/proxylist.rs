@@ -778,7 +778,7 @@ mod owner {
     /// What became of the signed list of a network after servers of it were updated ([`after_update`]).
     #[derive(Clone, Debug)]
     pub enum AfterUpdate {
-        /// Every server holds the list that says how the servers are now, or the network never had one.
+        /// Every server holds the list that says how the servers are now, or this computer has no key to sign one.
         Same,
         /// A new one was signed. [`Published::failed`] names the servers that do not have it.
         Signed(Published),
@@ -787,14 +787,15 @@ mod owner {
         NotSigned(Failure),
     }
 
-    /// Signs the list of `network` anew when it is of another version of azproxy, when a server has another key now, or when a server did not take the last
-    /// one, and gives it to all of them.
+    /// Signs the list of `network` anew when there is none, when it is of another version of azproxy, when a server has another key now, or when a server did
+    /// not take the last one, and gives it to all of them.
     #[allow(clippy::too_many_arguments)]
     pub fn after_update(ssh: &dyn SshTransport, home: &Home, network: &Network, resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> AfterUpdate {
         let mut look = || -> Result<AfterUpdate, Failure> {
             let is_same = match saved(home, &network.name)? {
-                Kept::Nothing => return Ok(AfterUpdate::Same),
-                Kept::OtherForm => false,
+                // Without the key of the owner this computer never signs one.
+                Kept::Nothing if home.control_keys(false).is_err() => return Ok(AfterUpdate::Same),
+                Kept::Nothing | Kept::OtherForm => false,
                 Kept::List(list) => {
                     let mut same = undelivered(home, &network.name).is_empty();
                     for member in &list.members {

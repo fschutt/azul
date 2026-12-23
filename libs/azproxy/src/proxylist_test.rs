@@ -292,7 +292,6 @@ fn the_list_is_signed_anew_when_the_last_server_is_updated_and_not_before() {
     };
     record("one", 1, None);
     record("two", 2, None);
-    home.control_keys(true).unwrap();
     let mut network = Network::new("main").unwrap();
     network.add("one").unwrap();
     network.add("two").unwrap();
@@ -306,7 +305,9 @@ fn the_list_is_signed_anew_when_the_last_server_is_updated_and_not_before() {
     };
     let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
     let (done, scripts) = update(Vec::new());
-    assert!(matches!(done, AfterUpdate::Same) && scripts.is_empty(), "a network that never had a list gets none here: {done:?}");
+    assert!(matches!(done, AfterUpdate::Same) && scripts.is_empty(), "this computer cannot sign: {done:?}");
+    home.control_keys(true).unwrap();
+    assert!(matches!(update(Vec::new()).0, AfterUpdate::WaitsFor(servers) if servers == ["one", "two"]), "there is none yet, and nobody could read it");
     let path = home.dir().join("lists/main.txt");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let old = old_form(&list(5, vec![member("one", 1), member("two", 2)]));
