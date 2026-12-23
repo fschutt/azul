@@ -4496,10 +4496,10 @@ azworkspace-site-app-memory-ended = { $memory }, ended { $count ->
     [one] once
    *[other] { $count } times
 }: not enough memory
-azworkspace-site-app-memory-no-process = No process runs
+azworkspace-site-app-memory-no-process = Not running
 azworkspace-site-app-memory-not-started = Not started on this server
 azworkspace-site-app-memory-no-answer = The app runner does not answer
-azworkspace-site-app-memory-not-known = Not known
+azworkspace-site-app-memory-not-known = Unknown
 azworkspace-site-free = Kept free
 azworkspace-site-certificate = Certificate
 azworkspace-site-days = { $days } days
