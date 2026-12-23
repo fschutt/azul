@@ -272,6 +272,13 @@ impl DatabasesBackend for AzproxyDatabases {
         delivery_of(self.on_each(&plan.host, &plan.args(), None)?)
     }
 
+    fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError> {
+        if !valid_site_host(host) {
+            return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
+        }
+        delivery_of(self.on_each(host, &BindPlan::unbind_args(host), None)?)
+    }
+
     fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));

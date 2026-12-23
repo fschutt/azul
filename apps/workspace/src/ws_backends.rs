@@ -224,6 +224,10 @@ impl DatabasesBackend for Unbuilt {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
+    fn unbind(&self, _host: &str) -> Result<DbDelivery, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
     fn set_secret(&self, _host: &str, _name: &str, _value: &Secret) -> Result<(), DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }

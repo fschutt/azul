@@ -4,7 +4,7 @@ use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
     admin_model::{sample, ServerRole, Workspace},
     databases::DbAccess,
-    databases_backend::{AuditFormat, AuditVerify, DatabasesError},
+    databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError},
     databases_backend_fake::FakeDatabases,
     groups::day_of,
     limits::Limits,
@@ -386,4 +386,51 @@ fn nothing_runs_any_more_when_a_statement_is_approved() {
     crate::ws_e2e::press(&mut m.ws, Act::Databases(DatabasesAct::ApproveStatement { host: "wp.azlin.io".to_string(), statement: "stmt-1".to_string() }));
     assert!(m.ws.databases_ui.statements.contains_key("wp.azlin.io"), "read again");
     assert_eq!(m.ws.running, 0);
+}
+
+#[test]
+fn unbind_asks_tells_the_servers_and_only_then_the_page_leaves_the_list() {
+    let _words = crate::l10n::in_english();
+    let (mut m, fake, id) = bound_to(&["a.example.org", "b.example.org"]);
+    assert_ids(&page(&m, &app()), &["workspace-database-unbind-0-0", "workspace-database-unbind-0-1"], &["workspace-database-remove-0"]);
+    let ask = DatabaseSheet::Unbind { id: id.clone(), host: "a.example.org".to_string(), alias: "main".to_string() };
+    let mut out = Vec::new();
+    reduce(&mut m.ws, DatabasesAct::Sheet(ask.clone()), &mut out);
+    let (_, dom) = sheet(&m.ws, &app(), &ask);
+    assert_ids(&dom, &["workspace-database-unbind-go"], &[]);
+    assert!(said_on(&dom).contains("goes back to its own SQLite file"));
+    reduce(&mut m.ws, DatabasesAct::Unbind { id: id.clone(), host: "a.example.org".to_string(), alias: "main".to_string() }, &mut out);
+    assert_eq!(m.ws.workspace.databases.list[0].bindings.len(), 2, "the servers were not told yet");
+    run_jobs(&mut m.ws, &mut out);
+    let left: Vec<_> = m.ws.workspace.databases.list[0].bindings.iter().map(|b| b.host.as_str()).collect();
+    assert_eq!((left, key_of(&m.ws)), (vec!["b.example.org"], Some("azworkspace-databases-done-unbind")));
+    assert!(fake.calls().iter().any(|call| call == "unbind a.example.org") && !fake.calls().iter().any(|call| call == "unbind b.example.org"));
+}
+
+#[test]
+fn the_audit_log_is_filtered_by_word_result_and_time_the_newest_first() {
+    let _words = crate::l10n::in_english();
+    let (mut m, _fake, id) = bound_to(&["a.example.org"]);
+    let now = crate::ws_actions::now();
+    let entry = |seq: u64, ago: u64, statement: &str, outcome: &str, reason: Option<&str>| AuditEntry { seq, at: now - ago, action: "read".to_string(), alias: None, statement_id: Some(statement.to_string()), actor: None, outcome: outcome.to_string(), reason: reason.map(str::to_string), prev_hash: String::new(), hash: format!("{seq:064}") };
+    let entries = vec![entry(1, 900_000, "posts", "allow", None), entry(2, 7_200, "users", "deny", Some("not approved")), entry(3, 60, "posts", "allow", None)];
+    let host = "a.example.org";
+    m.ws.databases_ui.audit.insert(host.to_string(), AuditSummary { chain_intact_up_to: Some(3), broken_at: None, entries });
+    let seen = |ws: &Ws| ws.databases_ui.audit_shown(host, now).iter().map(|entry| entry.seq).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    assert_eq!(seen(&m.ws), [3, 2, 1]);
+    reduce(&mut m.ws, DatabasesAct::AuditSince(Some(86_400)), &mut out);
+    assert_eq!(seen(&m.ws), [3, 2]);
+    reduce(&mut m.ws, DatabasesAct::AuditResult(Some(false)), &mut out);
+    assert_eq!(seen(&m.ws), [2]);
+    reduce(&mut m.ws, DatabasesAct::AuditResult(None), &mut out);
+    m.ws.keep_draft(&Field::Databases(DatabaseField::AuditFilter), "APPROVED");
+    assert_eq!(seen(&m.ws), [2]);
+    let audit = DatabaseSheet::Audit { id, host: host.to_string() };
+    let dom = sheet(&m.ws, &app(), &audit).1;
+    assert_ids(&dom, &["workspace-database-audit-filter", "workspace-database-audit-result-stopped", "workspace-database-audit-since-week", "workspace-database-audit-entry-0"], &["workspace-database-audit-entry-1"]);
+    assert!(said_on(&dom).contains("1 of the newest 3 entries") && said_on(&dom).contains("users") && said_on(&dom).contains("not approved"), "{}", said_on(&dom));
+    // another log begins without a filter
+    reduce(&mut m.ws, DatabasesAct::Sheet(audit), &mut out);
+    assert_eq!(seen(&m.ws).len(), 3);
 }

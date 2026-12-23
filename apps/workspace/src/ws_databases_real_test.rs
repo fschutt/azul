@@ -54,7 +54,7 @@ fn failed(name: &str, status: i32, error: &str) -> (String, Result<serde_json::V
 #[test]
 fn every_command_names_its_server_and_asks_for_json() {
     let plan = BindPlan { host: HOST.to_string(), alias: "main".to_string(), engine: Engine::MySql, url: "mysql://wp@db.example.net/wp".to_string(), access: DbAccess::ReadWrite, secret_name: None };
-    for args in [plan.args(), BindPlan::set_secret_args(HOST, "DB_URL"), BindPlan::check_args(HOST, "main"), BindPlan::statements_args(HOST), BindPlan::approve_args(HOST, "s1"), BindPlan::disable_args(HOST, "s1"), BindPlan::audit_args(HOST, 5), BindPlan::audit_verify_args(HOST)] {
+    for args in [plan.args(), BindPlan::set_secret_args(HOST, "DB_URL"), BindPlan::unbind_args(HOST), BindPlan::check_args(HOST, "main"), BindPlan::statements_args(HOST), BindPlan::approve_args(HOST, "s1"), BindPlan::disable_args(HOST, "s1"), BindPlan::audit_args(HOST, 5), BindPlan::audit_verify_args(HOST)] {
         let words = on_server(&args, "web1");
         assert_eq!(words[words.len() - 2..], ["--proxy".to_string(), "web1".to_string()], "{words:?}");
         assert_eq!(words.iter().filter(|word| *word == "--json").count(), 1, "{words:?}");
