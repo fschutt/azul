@@ -106,7 +106,7 @@ class CountedTests(unittest.TestCase):
     def test_the_list_of_the_repository_has_the_crates_of_storage_and_sync_with_their_features(self):
         text = (ROOT / "scripts/ci/counted_tests.txt").read_text()
         rows = {parts[0].strip(): [part.strip() for part in parts[1:]] for parts in (line.split("|") for line in text.splitlines() if line.strip() and not line.startswith("#"))}
-        self.assertEqual(sorted(rows), ["app-identity", "bridge", "cloud-kit", "content", "dav-core", "dav-ui", "drive", "drive-cli", "linkkit", "linkpass", "metrics", "sim", "space-kit", "storage", "storage-azul", "storage-sdk"])
+        self.assertEqual(sorted(rows), ["app-identity", "bridge", "cloud-kit", "content", "dav-core", "dav-ui", "drive", "drive-cli", "linkkit", "linkpass", "metrics", "secrets", "sim", "space-kit", "storage", "storage-azul", "storage-sdk"])
         self.assertIn("--features encryption,sealed-stream,index-cache", rows["storage"][2])
         self.assertIn("--features encryption,state-db", rows["cloud-kit"][2])
 
