@@ -19,6 +19,10 @@ fn answers(most: usize) -> Answers {
     answers
 }
 
+fn is_kept(answers: &Answers, text: &str) -> bool {
+    matches!(answers.get(&key(text)), Found::Kept(_))
+}
+
 /// Asks `text` twice, as two pages do.
 fn keep(answers: &Answers, text: &str, bytes: usize, took_ms: u64) {
     for _ in 0..2 {
@@ -32,21 +36,21 @@ fn an_answer_is_good_until_one_of_its_tables_is_written() {
     let answers = answers(1 << 20);
     let tick = answers.written.now();
     answers.put(key("a"), question("a"), said(10), &["posts".to_string()], tick, Duration::ZERO);
-    assert_eq!(answers.get(&key("a")), None, "asked once is not kept");
+    assert_eq!(answers.get(&key("a")), Found::Missing, "asked once is not kept");
     keep(&answers, "a", 10, 1);
-    assert_eq!(answers.get(&key("a")), Some(said(10)));
+    assert_eq!(answers.get(&key("a")), Found::Kept(said(10)));
     answers.ran("UPDATE options SET a = 1");
-    assert!(answers.get(&key("a")).is_some());
+    assert!(is_kept(&answers, "a"));
     answers.ran("UPDATE posts SET a = 1");
-    assert_eq!(answers.get(&key("a")), None);
+    assert_eq!(answers.get(&key("a")), Found::Written);
     keep(&answers, "a", 10, 1);
     answers.ran("SET autocommit = 1");
-    assert_eq!(answers.get(&key("a")), None, "what a transaction wrote is seen from now on");
+    assert_eq!(answers.get(&key("a")), Found::Written, "what a transaction wrote is seen from now on");
     // One that was asked before the write came is no answer from after it.
     let tick = answers.written.now();
     answers.ran("UPDATE posts SET a = 2");
     answers.put(key("a"), question("a"), said(11), &["posts".to_string()], tick, Duration::ZERO);
-    assert_eq!(answers.get(&key("a")), None);
+    assert_eq!(answers.get(&key("a")), Found::Written);
 }
 
 #[test]
@@ -55,7 +59,7 @@ fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
         let answers = answers(1 << 20);
         keep(&answers, "a", 10, 1);
         answers.ran(sql);
-        assert_eq!(answers.get(&key("a")), None, "{sql}");
+        assert_eq!(answers.get(&key("a")), Found::Written, "{sql}");
         assert_eq!(answers.take_untold(), Some(Tables::Unknown), "{sql}");
     }
     let answers = answers(1 << 20);
@@ -80,16 +84,16 @@ fn an_old_answer_is_asked_again_once_and_the_page_that_waits_for_it_gets_it() {
     std::thread::scope(|scope| {
         let waits = scope.spawn(|| answers.get(&key("a")));
         std::thread::sleep(Duration::from_millis(50));
-        assert!(!answers.came(&key("a"), tick, Some(said(10))), "the same");
-        assert_eq!(waits.join().unwrap(), Some(said(10)));
+        assert_eq!(answers.came(&key("a"), tick, Again::Said(said(10))), Turn::Same);
+        assert_eq!(waits.join().unwrap(), Found::Kept(said(10)));
     });
     answers.ran("UPDATE posts SET a = 2");
     assert!(answers.take_old(10).is_empty(), "once a second");
     let counts = answers.counts();
     assert_eq!((counts.again, counts.same), (1, 1));
     // One that failed is nobody's answer, and a page does not wait for it.
-    assert!(!answers.came(&key("a"), answers.written.now(), None));
-    assert_eq!(answers.get(&key("a")), None);
+    assert_eq!(answers.came(&key("a"), answers.written.now(), Again::NoAnswer), Turn::Left);
+    assert_eq!(answers.get(&key("a")), Found::Written);
 }
 
 #[test]
@@ -100,9 +104,10 @@ fn the_cap_holds_and_what_saves_the_least_time_goes_first() {
         keep(&answers, &format!("quick {at}"), 1_000, 1);
         assert!(answers.counts().bytes <= 20_000, "{:?}", answers.counts());
     }
-    assert!(answers.get(&key("slow")).is_some());
+    assert!(is_kept(&answers, "slow"));
     keep(&answers, "a whole table", MOST_ANSWER + 1, 900);
-    assert!(answers.get(&key("a whole table")).is_none() && answers.get(&key("slow")).is_some());
+    assert_eq!(answers.get(&key("a whole table")), Found::Missing);
+    assert!(is_kept(&answers, "slow"));
     assert_eq!((cap(4 << 30, 1), cap(1 << 30, 10), cap(0, 0)), (64 << 20, (1 << 30) / 100, 0));
 }
 
@@ -115,13 +120,13 @@ fn a_count_belongs_to_its_rows() {
         tick = answers.written.now();
         answers.put(key("a"), counting.clone(), said(10), &[], tick, Duration::ZERO);
     }
-    assert_eq!(answers.get(&key("a")), Some(said(10)), "nobody may ask for the count");
+    assert_eq!(answers.get(&key("a")), Found::Kept(said(10)), "nobody may ask for the count");
     let count: Arc<[u8]> = Arc::from([1u8, 2].as_slice());
     answers.put_count(&key("a"), tick - 1, Arc::clone(&count));
-    assert_eq!(answers.get(&key("a")), Some(said(10)), "a count of rows of another moment");
+    assert_eq!(answers.get(&key("a")), Found::Kept(said(10)), "a count of rows of another moment");
     let before = answers.counts().bytes;
     answers.put_count(&key("a"), tick, Arc::clone(&count));
-    assert_eq!((answers.get(&key("a")).unwrap().count, answers.counts().bytes), (Some(count), before + 2));
+    assert_eq!((answers.get(&key("a")), answers.counts().bytes), (Found::Kept(Said { count: Some(count), ..said(10) }), before + 2));
 }
 
 #[test]
@@ -132,16 +137,16 @@ fn what_a_cascade_wrote_in_a_transaction_is_old_after_the_commit() {
         for sql in ["START TRANSACTION", "START TRANSACTION", write, write] {
             answers.ran(sql);
         }
-        assert_eq!(answers.get(&key("a")), None);
+        assert_eq!(answers.get(&key("a")), Found::Written);
         // The thread of the background asks it again before the transaction ends, and sees what was there before it.
         let old = answers.take_old(10);
         assert_eq!(old.len(), 1);
         let tick = answers.written.now();
-        answers.came(&key("a"), tick, Some(said(10)));
-        assert!(answers.get(&key("a")).is_some());
+        assert_eq!(answers.came(&key("a"), tick, Again::Said(said(10))), Turn::Same);
+        assert!(is_kept(&answers, "a"));
         answers.ran("COMMIT");
         answers.ran("COMMIT");
-        assert_eq!(answers.get(&key("a")), None, "{write}: given after the COMMIT, from before it");
+        assert_eq!(answers.get(&key("a")), Found::Written, "{write}: given after the COMMIT, from before it");
     }
 }
 
@@ -151,7 +156,7 @@ fn an_answer_over_a_view_that_is_known_later_goes() {
     answers.set_behind(Some(Behind::default()));
     keep(&answers, "a", 10, 1);
     answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), ..Behind::default() }));
-    assert_eq!(answers.get(&key("a")), None);
+    assert_eq!(answers.get(&key("a")), Found::Missing);
 }
 
 #[test]
@@ -172,15 +177,15 @@ fn what_was_written_after_an_answer_is_not_given_without_the_database_either() {
         answers.ran(&format!("UPDATE posts SET a = {number}"));
         let old = answers.take_old(10);
         assert_eq!(old.len(), 1);
-        answers.came(&old[0].0, answers.written.now(), Some(said(10)));
+        assert_eq!(answers.came(&old[0].0, answers.written.now(), Again::Said(said(10))), Turn::Same);
         std::thread::sleep(PAUSES[1] + Duration::from_millis(100));
     }
     // Now it is this one: nobody asks for the answer again.
     answers.ran("DELETE FROM posts WHERE id = 17");
     assert!(answers.take_old(10).is_empty());
-    assert_eq!(answers.get(&key("the post")), None);
+    assert_eq!(answers.get(&key("the post")), Found::Written);
     answers.set_down(true);
-    assert_eq!(answers.get_any(&key("the post")), None, "a post that was deleted is shown again while the database is away");
+    assert_eq!(answers.get_any(&key("the post")), Found::Written, "a post that was deleted is shown again while the database is away");
 }
 
 #[test]
@@ -190,10 +195,10 @@ fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_anot
     answers.set_down(true);
     answers.ran("UPDATE posts SET a = 1");
     answers.wrote(&Tables::Known(vec!["posts".to_string()]));
-    assert_eq!(answers.get_any(&key("the post")), Some(said(10)), "WordPress tries to write all the time");
+    assert_eq!(answers.get_any(&key("the post")), Found::Kept(said(10)), "WordPress tries to write all the time");
     // The other server still reaches the database.
     answers.heard(&Tables::Known(vec!["posts".to_string()]));
-    assert_eq!(answers.get_any(&key("the post")), None);
+    assert_eq!(answers.get_any(&key("the post")), Found::Written);
 }
 
 /// An answer that is asked again and is another one, though no app wrote its table, says that somebody writes past every proxy.
@@ -201,11 +206,11 @@ fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_anot
 fn an_answer_that_changed_without_a_write_says_that_somebody_else_wrote() {
     let answers = answers(1 << 20);
     let is_foreign = || answers.is_foreign_after(Duration::ZERO);
-    assert_eq!(answers.longest_now(), LONGEST);
+    assert_eq!(answers.watched().longest(), LONGEST);
     answers.set_watched(Watched::InTurn);
-    assert_eq!(answers.longest_now(), Duration::from_secs(600), "a change of somebody else is seen after this time at most");
+    assert_eq!(answers.watched().longest(), Duration::from_secs(600), "a change of somebody else is seen after this time at most");
     keep(&answers, "the post", 10, 1);
-    let again = |bytes: usize| answers.came_again(&key("the post"), answers.written.now(), Some(said(bytes)));
+    let again = |bytes: usize| answers.came_again(&key("the post"), answers.written.now(), Again::Said(said(bytes)));
     again(10);
     assert!(!is_foreign());
     // An app wrote: here, or on another server whose word comes a moment later.
@@ -271,7 +276,7 @@ fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
             answers.put(key(text), question(text), said(10), &["options".to_string()], answers.written.now(), Duration::ZERO);
         }
     };
-    let good = || texts.map(|text| answers.get(&key(text)).is_some());
+    let good = || texts.map(|text| is_kept(&answers, text));
     ask_all();
     answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
     assert_eq!(good(), [true, false, false]);
@@ -297,7 +302,7 @@ fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
     let answers = answers(1 << 20);
     answers.set_watched(Watched::Ours);
     assert!(answers.is_only_ours());
-    assert_eq!(answers.longest_now(), Duration::from_secs(86_400));
+    assert_eq!(answers.watched().longest(), Duration::from_secs(86_400));
 }
 
 /// The count of all rows is asked for each time an answer is asked again, also when the page never wanted it.
@@ -307,10 +312,23 @@ fn a_count_that_nobody_had_is_no_change_and_an_answer_that_fails_waits_for_its_t
     answers.set_watched(Watched::InTurn);
     keep(&answers, "the post", 10, 1);
     let with_count = Said { count: Some(Arc::from(&b"3"[..])), ..said(10) };
-    assert!(!answers.came(&key("the post"), answers.written.now(), Some(with_count.clone())));
-    assert!(answers.came(&key("the post"), answers.written.now(), Some(Said { count: Some(Arc::from(&b"4"[..])), ..with_count })));
+    assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::Said(with_count.clone())), Turn::Same);
+    assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::Said(Said { count: Some(Arc::from(&b"4"[..])), ..with_count })), Turn::Another);
     answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(Duration::from_secs(500)).unwrap();
     assert_eq!(answers.take_old(10).len(), 1);
-    answers.came(&key("the post"), answers.written.now(), None);
+    assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::NoAnswer), Turn::Left);
     assert!(answers.take_old(10).is_empty(), "not at once again");
+    // An answer that is not one to keep now takes the kept one away; no answer does not.
+    assert!(is_kept(&answers, "the post"));
+    assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::NotToKeep), Turn::Gone);
+    assert_eq!((answers.get(&key("the post")), answers.counts().bytes), (Found::Missing, 0));
+}
+
+#[test]
+fn an_answer_that_is_too_old_is_told_apart_from_one_that_a_write_made_old() {
+    let answers = answers(1 << 20);
+    keep(&answers, "the post", 10, 1);
+    answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(LONGEST).unwrap();
+    assert_eq!(answers.get(&key("the post")), Found::TooOld);
+    assert_eq!(answers.get_any(&key("the post")), Found::Kept(said(10)), "good enough while the database is away");
 }

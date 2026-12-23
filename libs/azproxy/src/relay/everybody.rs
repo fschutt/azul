@@ -27,7 +27,7 @@ use super::{
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -46,6 +46,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
 static COUNT: &str = "SELECT FOUND_ROWS()";
+static AWAY: &str = "the database of this site does not answer";
 
 /// Writes on, and keeps a copy of up to [`MOST_ANSWER`] bytes.
 struct Copying<'a, W: Write> {
@@ -199,6 +200,41 @@ enum Before {
     Counts(Key, u64),
 }
 
+/// Where the answer to a question of the app comes from.
+#[must_use]
+enum Source {
+    /// It is kept, from a page for everybody.
+    Kept(Said),
+    /// It was asked ahead for this request alone.
+    Ahead(Arc<[u8]>),
+    /// It has to be asked now.
+    Database,
+    /// The database does not answer, and nothing is kept that may be given.
+    Nowhere,
+}
+
+/// Finds where the answer for `key` comes from; `is_away`: the database does not answer.
+fn source(answers: &Answers, key: &Key, (tables, counts): (&[String], bool), visit: Option<&Arc<Visit>>, is_away: bool) -> Source {
+    if is_away {
+        return match answers.get_any(key) {
+            Found::Kept(said) => Source::Kept(said),
+            Found::Missing | Found::Written | Found::TooOld => Source::Nowhere,
+        };
+    }
+    match visit {
+        // A question about the server and the settings alone has one answer for all.
+        Some(visit) if !tables.is_empty() => {
+            // Of a view nobody knows which writes change it.
+            let ahead = if counts || !answers.may_keep(tables) { None } else { visit.take(key) };
+            ahead.map_or(Source::Database, Source::Ahead)
+        }
+        Some(_) | None => match answers.get(key) {
+            Found::Kept(said) => Source::Kept(said),
+            Found::Missing | Found::Written | Found::TooOld => Source::Database,
+        },
+    }
+}
+
 /// Whether a page may lack something without the answer to `text`. What it cannot write or set is missing in none, and WordPress asks for the columns of a
 /// table before it writes to it.
 fn asks(text: &str) -> bool {
@@ -288,31 +324,55 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             },
             does => does,
         };
+        // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out.
+        let is_away = visit.is_none() && within.is_none() && answers.is_down();
         match &does {
+            Does::Reads { tables, counts } if within.is_none() => match source(answers, &key, (tables, *counts), visit, is_away) {
+                Source::Kept(said) => {
+                    count_it();
+                    out.write_all(&said.rows)?;
+                    out.flush()?;
+                    before = Before::Given(said.count, text);
+                    continue;
+                }
+                Source::Ahead(rows) => {
+                    count_it();
+                    out.write_all(&rows)?;
+                    out.flush()?;
+                    before = Before::Given(None, text);
+                    more_ahead(target, visit);
+                    continue;
+                }
+                Source::Nowhere => {
+                    count_it();
+                    answers.miss();
+                    before = Before::There;
+                    say(out, &error_packet(1105, "HY000", AWAY))?;
+                    continue;
+                }
+                Source::Database => {}
+            },
+            Does::Sets if is_away && answers.knows_set(&key) && sets.len() < MOST_SETS => {
+                count_it();
+                before = Before::There;
+                sets.push(text);
+                say(out, &ok_packet())?;
+                continue;
+            }
             // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
             // WordPress without settings offers its installation.
-            // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out.
-            _ if visit.is_none() && within.is_none() && answers.is_down() => {
+            _ if is_away => {
                 count_it();
-                let is_set = matches!(does, Does::Sets) && answers.knows_set(&key) && sets.len() < MOST_SETS;
-                let said = match (&does, &before) {
-                    (Does::Reads { .. }, _) => answers.get_any(&key),
-                    (Does::FoundRows, Before::Given(Some(count), _)) => Some(Said { rows: Arc::clone(count), count: None }),
-                    _ => None,
-                };
-                before = Before::Given(said.as_ref().and_then(|said| said.count.clone()), String::new());
-                if is_set {
-                    sets.push(text);
-                    say(out, &ok_packet())?;
-                } else if let Some(said) = said {
-                    out.write_all(&said.rows)?;
+                if let (Does::FoundRows, Before::Given(Some(count), _)) = (&does, &before) {
+                    out.write_all(count)?;
                     out.flush()?;
                 } else {
                     if asks(&text) {
                         answers.miss();
                     }
-                    say(out, &error_packet(1105, "HY000", "the database of this site does not answer"))?;
+                    say(out, &error_packet(1105, "HY000", AWAY))?;
                 }
+                before = Before::There;
                 continue;
             }
             Does::Own => break (last, message),
@@ -325,27 +385,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 say(out, &ok_packet())?;
                 continue;
             }
-            Does::Reads { .. } if within.is_some() => {}
-            Does::Reads { tables, counts } => {
-                // A question about the server and the settings alone has one answer for all.
-                let ahead = visit.filter(|_| !tables.is_empty());
-                // Of a view nobody knows which writes change it.
-                if let Some(rows) = ahead.filter(|_| !counts && answers.may_keep(tables)).and_then(|visit| visit.take(&key)) {
-                    count_it();
-                    out.write_all(&rows)?;
-                    out.flush()?;
-                    before = Before::Given(None, text);
-                    more_ahead(target, visit);
-                    continue;
-                }
-                if let Some(said) = if ahead.is_none() { answers.get(&key) } else { None } {
-                    count_it();
-                    out.write_all(&said.rows)?;
-                    out.flush()?;
-                    before = Before::Given(said.count, text);
-                    continue;
-                }
-            }
+            Does::Reads { .. } => {}
             Does::FoundRows => match &before {
                 Before::Given(Some(count), _) => {
                     count_it();
@@ -648,10 +688,10 @@ fn round(target: &Arc<Target>, answers: &Answers) {
         loop {
             let Some((key, question)) = queue.lock().unwrap_or_else(PoisonError::into_inner).next() else { break };
             let tick = answers.written.now();
-            let said = if is_down { Ok(None) } else { again(target, &question, &mut line) };
-            // The others are given back unasked.
-            is_down |= said.is_err();
-            answers.came_again(&key, tick, said.unwrap_or_default());
+            // After one without an answer the others are given back unasked.
+            let again = if is_down { Again::NoAnswer } else { again(target, &question, &mut line) };
+            is_down |= again == Again::NoAnswer;
+            answers.came_again(&key, tick, again);
         }
         if let Some((line, _)) = line.filter(|_| !is_down) {
             line.rest(target);
@@ -667,27 +707,35 @@ fn round(target: &Arc<Target>, answers: &Answers) {
     });
 }
 
-/// The answer to `question` as it is now; `None` when it is one that is not kept.
-fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec<String>)>) -> Result<Option<Said>, RelayError> {
+/// Asks `question` as it is now, on the connection in `kept` when it has the same settings.
+fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec<String>)>) -> Again {
     let login = Login { flags: question.flags, charset: question.charset, deprecate_eof: false };
-    if kept.as_ref().is_none_or(|(line, sets)| line.login != login || *sets != question.sets) {
-        if let Some((line, _)) = kept.take() {
-            line.rest(target);
+    let mut line = match kept.take() {
+        Some((line, sets)) if line.login == login && sets == question.sets => line,
+        other => {
+            if let Some((line, _)) = other {
+                line.rest(target);
+            }
+            let mut line = Line::new(login, REST_AS_IT_IS);
+            if line.ready(target, &question.sets).is_err() {
+                return Again::NoAnswer;
+            }
+            line
         }
-        let mut line = Line::new(login, REST_AS_IT_IS);
-        line.ready(target, &question.sets)?;
-        *kept = Some((line, question.sets.clone()));
-    }
-    let Some((line, _)) = kept.as_mut() else { return Ok(None) };
-    let mut wait = patient(Instant::now() + PATIENCE, || false);
-    let mut ask = |text: &str| match line.ask(target, text, &mut io::sink(), &mut wait) {
-        Ok(copy) => Ok(copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from)),
-        Err(Passed::Nothing(why)) => Err(why),
-        Err(Passed::Cut) => Err(RelayError::Io("the answer was cut".to_string())),
     };
-    let Some(rows) = ask(&question.text)? else { return Ok(None) };
-    let count = if question.counts { ask(COUNT)? } else { None };
-    Ok(Some(Said { rows, count }))
+    let mut wait = patient(Instant::now() + PATIENCE, || false);
+    let mut ask = |text: &str| line.ask(target, text, &mut io::sink(), &mut wait).map(|copy| copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from));
+    let said = match ask(&question.text) {
+        Ok(Some(rows)) if question.counts => match ask(COUNT) {
+            Ok(count) => Again::Said(Said { rows, count }),
+            Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
+        },
+        Ok(Some(rows)) => Again::Said(Said { rows, count: None }),
+        Ok(None) => Again::NotToKeep,
+        Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
+    };
+    *kept = Some((line, question.sets.clone()));
+    said
 }
 
 #[cfg(test)]

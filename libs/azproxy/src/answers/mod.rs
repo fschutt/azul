@@ -19,7 +19,7 @@ pub mod written;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant},
@@ -99,6 +99,43 @@ impl Said {
     }
 }
 
+/// What is kept for a question.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The answer, and nothing that it shows has changed.
+    Kept(Said),
+    /// Nothing.
+    Missing,
+    /// An answer that a write has made old since.
+    Written,
+    /// An answer that nobody vouches for any more, because of its age.
+    TooOld,
+}
+
+/// What came of asking a kept answer again.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Again {
+    Said(Said),
+    /// The database answered with something that is not kept: an error of the statement, or more than is kept.
+    NotToKeep,
+    /// The database did not answer, or was not asked because it did not answer the question before.
+    NoAnswer,
+}
+
+/// What an answer that was asked again did to the kept one.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Same,
+    Another,
+    /// There is none any more: it went meanwhile, or the question is not one to keep now.
+    Gone,
+    /// The kept one stays as it was, and as old: nothing came, or something from before it.
+    Left,
+}
+
 struct Entry {
     question: Arc<Question>,
     said: Said,
@@ -124,14 +161,33 @@ struct Entry {
 /// How writes that go past every proxy are noticed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Watched {
-    /// By nothing: everything goes by its age.
-    No = 0,
+    /// Nobody has looked yet: everything goes by its age.
+    NotYet,
     /// Every answer is asked again in turn while the site has visitors.
-    InTurn = 1,
+    InTurn,
     /// That too, and the database says when a table was written ([`crate::relay::watch`]): most writes are seen within half a minute.
-    Told = 2,
+    Told,
     /// There are none: the owner says that only the apps of the network write.
-    Ours = 3,
+    Ours,
+}
+
+impl Watched {
+    /// How old an answer may be.
+    fn longest(self) -> Duration {
+        match self {
+            Watched::NotYet => LONGEST,
+            Watched::InTurn | Watched::Told => LONGEST_IN_TURN,
+            Watched::Ours => LONGEST_OURS,
+        }
+    }
+
+    /// Whether every answer is asked again in turn.
+    fn is_in_turn(self) -> bool {
+        match self {
+            Watched::InTurn | Watched::Told => true,
+            Watched::NotYet | Watched::Ours => false,
+        }
+    }
 }
 
 impl Entry {
@@ -214,7 +270,7 @@ pub struct Answers {
     /// The database does not answer.
     down: AtomicBool,
     /// A [`Watched`].
-    watched: AtomicU8,
+    watched: RwLock<Watched>,
     visited: AtomicBool,
     /// How many questions of pages got no answer.
     missed: AtomicU64,
@@ -269,7 +325,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: AtomicU8::new(0), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: RwLock::new(Watched::NotYet), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -288,25 +344,20 @@ impl Answers {
     }
 
     fn longest(&self, entry: &Entry) -> Duration {
-        if entry.is_odd { LONGEST } else { self.longest_now() }
+        if entry.is_odd { LONGEST } else { self.watched().longest() }
     }
 
-    /// How old an answer may be now.
-    fn longest_now(&self) -> Duration {
-        match self.watched.load(Ordering::Relaxed) {
-            1 | 2 => LONGEST_IN_TURN,
-            3 => LONGEST_OURS,
-            _ => LONGEST,
-        }
+    fn watched(&self) -> Watched {
+        *self.watched.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
     pub fn is_only_ours(&self) -> bool {
-        self.watched.load(Ordering::Relaxed) == Watched::Ours as u8
+        self.watched() == Watched::Ours
     }
 
     pub fn set_watched(&self, watched: Watched) {
-        self.watched.store(watched as u8, Ordering::Relaxed);
+        *self.watched.write().unwrap_or_else(PoisonError::into_inner) = watched;
     }
 
     /// Whether somebody looked at a page of the site in the last minutes: only then the database is asked for the sake of time. Who comes after a quiet
@@ -322,15 +373,16 @@ impl Answers {
 
     /// The new answer to a question of [`Answers::take_old`]. One that changed though nobody wrote its tables is remembered for
     /// [`Answers::is_foreign`].
-    pub fn came_again(&self, key: &Key, tick: u64, said: Option<Said>) {
+    pub fn came_again(&self, key: &Key, tick: u64, again: Again) {
         let before = self.lock().entries.get(key).filter(|entry| !entry.is_odd && !entry.tables.is_empty()).map(|entry| entry.tick);
-        if self.came(key, tick, said) {
-            if let Some(before) = before {
+        match (self.came(key, tick, again), before) {
+            (Turn::Another, Some(before)) => {
                 let mut inner = self.lock();
                 if inner.doubts.len() < MOST_UNTOLD {
                     inner.doubts.push((*key, before, Instant::now()));
                 }
             }
+            (Turn::Another, None) | (Turn::Same | Turn::Gone | Turn::Left, _) => {}
         }
     }
 
@@ -354,44 +406,48 @@ impl Answers {
         found
     }
 
-    fn is_good(&self, entry: &Entry, now: Instant) -> bool {
-        !self.is_written(entry, entry.tick) && now.duration_since(entry.at) < self.longest(entry)
-    }
-
-    /// The answer for `key`, when it is good. One that is asked again at this moment is waited for.
-    #[must_use]
-    pub fn get(&self, key: &Key) -> Option<Said> {
+    /// What is kept for `key`. An answer that is asked again at this moment is waited for.
+    pub fn get(&self, key: &Key) -> Found {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.lock();
         let mut until: Option<Instant> = None;
         loop {
             let now = Instant::now();
-            let entry = inner.entries.get_mut(key)?;
+            let Some(entry) = inner.entries.get_mut(key) else { return Found::Missing };
             if until.is_none() {
                 (entry.asked, entry.rounds) = (entry.asked.saturating_add(1), 0);
             }
-            if self.is_good(entry, now) {
+            let bad = if self.is_written(entry, entry.tick) {
+                Found::Written
+            } else if now.duration_since(entry.at) >= self.longest(entry) {
+                Found::TooOld
+            } else {
                 let said = entry.said.clone();
                 drop(inner);
                 self.given.fetch_add(1, Ordering::Relaxed);
-                return Some(said);
-            }
+                return Found::Kept(said);
+            };
             // The one that is on its way was asked after the last write: it is the answer that this one would get too.
-            entry.asking.filter(|tick| !self.is_written(entry, *tick))?;
+            if entry.asking.is_none_or(|tick| self.is_written(entry, tick)) {
+                return bad;
+            }
             let end = *until.get_or_insert(now + (entry.took * 2 + Duration::from_millis(100)).min(MOST_WAIT));
-            let left = end.checked_duration_since(now).filter(|left| !left.is_zero())?;
+            let Some(left) = end.checked_duration_since(now).filter(|left| !left.is_zero()) else { return bad };
             inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
-    /// The answer for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
+    /// What is kept for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
     /// another server: it may show what was deleted. What visitors look at is asked again right after a write, so it is there.
-    #[must_use]
-    pub fn get_any(&self, key: &Key) -> Option<Said> {
+    pub fn get_any(&self, key: &Key) -> Found {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        let said = self.lock().entries.get(key).filter(|entry| !self.is_written(entry, entry.tick)).map(|entry| entry.said.clone())?;
+        let inner = self.lock();
+        let Some(entry) = inner.entries.get(key) else { return Found::Missing };
+        if self.is_written(entry, entry.tick) {
+            return Found::Written;
+        }
         self.given.fetch_add(1, Ordering::Relaxed);
-        Some(said)
+        Found::Kept(entry.said.clone())
     }
 
     /// Whether the database does not answer.
@@ -666,7 +722,7 @@ impl Answers {
         let now = Instant::now();
         let tick = self.written.now();
         let is_visited = self.is_visited();
-        let in_turn = [Watched::InTurn as u8, Watched::Told as u8].contains(&self.watched.load(Ordering::Relaxed));
+        let in_turn = self.watched().is_in_turn();
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
@@ -692,33 +748,46 @@ impl Answers {
             .collect()
     }
 
-    /// The answer that was asked again, `None` when there was none. `tick` is the moment before it was asked. Returns whether it is another one.
-    pub fn came(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
+    /// Takes what came of asking `key` again. `tick` is the moment before it was asked.
+    pub fn came(&self, key: &Key, tick: u64, again: Again) -> Turn {
         let mut inner = self.lock();
-        let mut is_new = false;
-        let mut grown = (0, 0);
-        if let Some(entry) = inner.entries.get_mut(key) {
-            entry.asking = None;
-            if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER) {
-                self.again.fetch_add(1, Ordering::Relaxed);
-                // The count is asked for every time, and the page may never have wanted it.
-                is_new = said.rows != entry.said.rows || said.count.as_ref().zip(entry.said.count.as_ref()).is_some_and(|(now, before)| now != before);
-                let has_more = said.count.is_some() && entry.said.count.is_none();
-                let before = entry.size();
-                if is_new || has_more {
-                    entry.said = said;
-                }
-                if !is_new {
-                    self.same.fetch_add(1, Ordering::Relaxed);
-                }
-                (entry.tick, entry.at) = (tick, Instant::now());
-                grown = (entry.size(), before);
-            }
-        }
-        inner.bytes = (inner.bytes + grown.0).saturating_sub(grown.1);
+        let turn = self.take(&mut inner, key, tick, again);
         drop(inner);
         self.turned.notify_all();
-        is_new
+        turn
+    }
+
+    fn take(&self, inner: &mut Inner, key: &Key, tick: u64, again: Again) -> Turn {
+        let Some(entry) = inner.entries.get_mut(key) else { return Turn::Gone };
+        entry.asking = None;
+        let said = match again {
+            Again::NoAnswer => return Turn::Left,
+            // What the visitor asked meanwhile is newer.
+            Again::Said(_) | Again::NotToKeep if tick < entry.tick => return Turn::Left,
+            Again::Said(said) if said.bytes() <= MOST_ANSWER => said,
+            Again::Said(_) | Again::NotToKeep => {
+                let size = entry.size();
+                inner.entries.remove(key);
+                inner.bytes = inner.bytes.saturating_sub(size);
+                return Turn::Gone;
+            }
+        };
+        self.again.fetch_add(1, Ordering::Relaxed);
+        // The count is asked for every time, and the page may never have wanted it.
+        let is_new = said.rows != entry.said.rows || said.count.as_ref().zip(entry.said.count.as_ref()).is_some_and(|(now, before)| now != before);
+        let has_more = said.count.is_some() && entry.said.count.is_none();
+        let before = entry.size();
+        if is_new || has_more {
+            entry.said = said;
+        }
+        (entry.tick, entry.at) = (tick, Instant::now());
+        inner.bytes = (inner.bytes + entry.size()).saturating_sub(before);
+        if is_new {
+            Turn::Another
+        } else {
+            self.same.fetch_add(1, Ordering::Relaxed);
+            Turn::Same
+        }
     }
 
     #[must_use]

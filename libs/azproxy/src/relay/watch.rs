@@ -28,6 +28,20 @@ static FRESH: &str = "SET SESSION information_schema_stats_expiry = 0";
 /// The most tables that are looked at.
 const MOST_TABLES: usize = 5_000;
 
+/// What a look at the times of the tables gave.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+enum Looked {
+    /// When each table was written last, by its name.
+    Times(HashMap<String, String>),
+    /// This server has no times for the user of one database.
+    NoTimes,
+    /// It keeps the times for a day and does not give newer ones to this user.
+    OldTimes,
+    /// Too many tables. Which ones are missing may be others the next time.
+    TooMany,
+}
+
 /// The times of the tables at one moment.
 struct Seen {
     /// The moment before the question, on the clock of the writes.
@@ -59,6 +73,34 @@ fn word_of(tables: &[String]) -> Vec<String> {
     tables.iter().filter(|name| !name.contains('`')).map(|name| format!("UPDATE `{name}` SET written_past_the_proxy = 1")).collect()
 }
 
+/// Whether a server of this version keeps the times: MySQL from 8 on. MariaDB, whose versions are higher, does not.
+fn keeps_times(version: &str) -> bool {
+    !version.to_ascii_lowercase().contains("mariadb") && version.split('.').next().and_then(|first| first.parse::<u32>().ok()).is_none_or(|first| first >= 8)
+}
+
+/// Asks for the times. The second part of the answer: the connection is as it was.
+fn times_of(conn: &mut MySqlConn) -> Result<(Looked, bool), RelayError> {
+    if Server::of(conn.version()) == Server::TiDb {
+        return Ok((Looked::NoTimes, true));
+    }
+    let keeps = keeps_times(conn.version());
+    if keeps {
+        match conn.com_query(FRESH, 1) {
+            Ok(_) => {}
+            Err(RelayError::Backend(_)) => return Ok((Looked::OldTimes, true)),
+            Err(why) => return Err(why),
+        }
+    }
+    let all = conn.com_query(TIMES, MOST_TABLES)?;
+    if all.truncated {
+        // The rest of them is still on the connection, which goes.
+        return Ok((Looked::TooMany, false));
+    }
+    let times = times(dialect::lines(&all.rows)?);
+    // A server that was started a moment ago knows of no write yet.
+    Ok((if times.values().any(|time| time != "-") { Looked::Times(times) } else { Looked::NoTimes }, !keeps))
+}
+
 impl Watch {
     /// Looks when it is time, and only while the site has visitors: what was written in a quiet time is found at the first look after it.
     pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers) {
@@ -67,24 +109,9 @@ impl Watch {
         }
         self.next = Some(Instant::now() + LOOK_EVERY);
         let tick = answers.written.now();
-        let asked = if target.is_tidb() { Ok(None) } else { target.ask_plain(&mut |conn: &mut MySqlConn| {
-            if Server::of(conn.version()) == Server::TiDb {
-                return Ok((None, true));
-            }
-            let is_clean = conn.version().to_ascii_lowercase().contains("mariadb");
-            if !is_clean {
-                let _ = conn.com_query(FRESH, 1);
-            }
-            let all = conn.com_query(TIMES, MOST_TABLES)?;
-            if all.truncated {
-                // Which ones are missing may be others the next time, and the connection still has them.
-                return Err(RelayError::BadConfig("more tables than are looked at".to_string()));
-            }
-            Ok((Some(times(dialect::lines(&all.rows)?)), is_clean))
-        }) };
-        match asked {
-            Err(RelayError::Busy { .. } | RelayError::Io(_) | RelayError::Timeout(_)) => {}
-            Ok(Some(now)) if now.values().any(|time| time != "-") => {
+        let looked = if target.is_tidb() { Ok(Looked::NoTimes) } else { target.ask_plain(&mut times_of) };
+        match looked {
+            Ok(Looked::Times(now)) => {
                 if let Some(before) = &self.seen {
                     let found = foreign(before, &now, |name| answers.written.last(&[Arc::from(name)]) > before.tick);
                     target.wrote_past(&word_of(&found));
@@ -92,12 +119,18 @@ impl Watch {
                 self.seen = Some(Seen { tick, times: now });
                 answers.set_watched(Watched::Told);
             }
-            Ok(None) => answers.set_watched(Watched::InTurn),
-            Ok(Some(_)) | Err(_) => {
-                self.seen = None;
-                answers.set_watched(Watched::No);
-            }
+            Ok(Looked::NoTimes | Looked::OldTimes | Looked::TooMany) => self.goes_in_turn(answers),
+            // No answer this time: what was seen before stays, and the next look finds what was written since.
+            Err(RelayError::Busy { .. } | RelayError::Io(_) | RelayError::Timeout(_)) => {}
+            // This user may not ask, or the server says it in another way.
+            Err(RelayError::BadConfig(_) | RelayError::BadRequest(_) | RelayError::Denied { .. } | RelayError::RateLimited { .. } | RelayError::Auth(_) | RelayError::Tls(_) | RelayError::Protocol(_) | RelayError::Backend(_)) => self.goes_in_turn(answers),
         }
+    }
+
+    /// The database does not say when a table was written: each answer is asked again in turn.
+    fn goes_in_turn(&mut self, answers: &Answers) {
+        self.seen = None;
+        answers.set_watched(Watched::InTurn);
     }
 }
 

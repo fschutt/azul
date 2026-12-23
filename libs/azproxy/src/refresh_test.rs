@@ -42,3 +42,14 @@ fn the_command_makes_every_page_old_once_and_a_start_of_the_proxy_does_not() {
     assert!(is_old());
     assert_eq!(lines.len(), 1);
 }
+
+#[test]
+fn a_disk_that_does_not_say_is_not_the_same_as_nobody_asked() {
+    let dir = TempDir::new("refresh-seen");
+    let file = file_of(dir.path());
+    assert_eq!(Seen::of(&file), Seen::Never);
+    ask(dir.path(), 7).unwrap();
+    assert!(matches!(Seen::of(&file), Seen::At(_)));
+    // A file where the folder should be.
+    assert_eq!(Seen::of(&file_of(&file)), Seen::Unreadable);
+}

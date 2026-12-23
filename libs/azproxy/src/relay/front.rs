@@ -525,7 +525,10 @@ impl Target {
         let mut used = self.take(login)?;
         let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
         let (said, is_clean) = ask(&mut conn)?;
-        if is_clean {
+        if conn.is_dirty() {
+            // A part of the answer was not read: it closes.
+            drop(conn);
+        } else if is_clean {
             self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
         } else {
             self.rest(login, conn);

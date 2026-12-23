@@ -41,21 +41,46 @@ pub fn ask(site: &Path, now: u64) -> Result<(), Failure> {
 }
 
 /// What the proxy saw of the file of one site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Seen {
+    /// Nobody has looked yet: what was asked for before the proxy started was asked of the one before.
+    #[default]
+    NotYet,
+    /// Nobody ever asked.
+    Never,
+    /// Somebody asked at this time.
+    At(SystemTime),
+    /// The disk does not say.
+    Unreadable,
+}
+
+impl Seen {
+    fn of(file: &Path) -> Seen {
+        match std::fs::metadata(file).and_then(|meta| meta.modified()) {
+            Ok(at) => Seen::At(at),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Seen::Never,
+            Err(_) => Seen::Unreadable,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Refresh {
-    /// `None` before the first look: what was asked for before the proxy started was asked of the one before.
-    seen: Option<Option<SystemTime>>,
+    seen: Seen,
 }
 
 impl Refresh {
     /// Makes everything old when somebody asked for it since the last look.
     pub fn look(&mut self, site: &Path, shared: &Shared, log: &mut dyn FnMut(&str)) {
-        let at = std::fs::metadata(file_of(site)).and_then(|meta| meta.modified()).ok();
-        let is_new = self.seen.is_some_and(|seen| seen != at) && at.is_some();
-        self.seen = Some(at);
-        if is_new {
-            make_old(shared);
-            log("pages: everything that is kept is made again, as the owner asked");
+        let now = Seen::of(&file_of(site));
+        match (std::mem::replace(&mut self.seen, now), now) {
+            // After a time in which the disk did not say, it is made again once too often and not once too few.
+            (before @ (Seen::Never | Seen::At(_) | Seen::Unreadable), Seen::At(_)) if before != now => {
+                make_old(shared);
+                log("pages: everything that is kept is made again, as the owner asked");
+            }
+            (Seen::NotYet | Seen::Never | Seen::At(_), Seen::Unreadable) => log("pages: the disk does not say whether the owner asked for new pages"),
+            (_, Seen::NotYet | Seen::Never | Seen::At(_) | Seen::Unreadable) => {}
         }
     }
 }

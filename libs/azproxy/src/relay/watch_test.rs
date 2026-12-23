@@ -20,3 +20,11 @@ fn the_word_of_it_names_the_table_for_everybody_who_listens() {
     assert_eq!(tables_of(&words[0]), Tables::Known(vec!["wp_posts".to_string()]));
     assert_eq!(crate::kept::marks::effect(crate::refresh::SOMETHING), crate::kept::marks::Effect::Writes(Tables::Unknown));
 }
+
+/// MySQL 8 keeps the times for a day: they count only when it took the word to give the ones of now.
+#[test]
+fn only_mysql_from_8_on_keeps_the_times() {
+    for (version, keeps) in [("8.4.6", true), ("9.1.0", true), ("5.7.44-log", false), ("5.5.5-10.11.6-MariaDB-1", false), ("11.4.2-MariaDB", false), ("gateway", true)] {
+        assert_eq!(keeps_times(version), keeps, "{version}");
+    }
+}
