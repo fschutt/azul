@@ -30,7 +30,7 @@ pub(crate) struct Offer {
 }
 
 /// The templates, in the order the menu lists them (the order of the shared table).
-pub(crate) static OFFERS: [Offer; 9] = [
+pub(crate) static OFFERS: [Offer; 19] = [
     Offer { template: "static", name_key: "azdrive-template-static", folder_key: "azdrive-template-static-folder" },
     Offer { template: "spa", name_key: "azdrive-template-spa", folder_key: "azdrive-template-spa-folder" },
     Offer { template: "astro", name_key: "azdrive-template-astro", folder_key: "azdrive-template-astro-folder" },
@@ -39,6 +39,16 @@ pub(crate) static OFFERS: [Offer; 9] = [
     Offer { template: "remix", name_key: "azdrive-template-remix", folder_key: "azdrive-template-remix-folder" },
     Offer { template: "gatsby", name_key: "azdrive-template-gatsby", folder_key: "azdrive-template-gatsby-folder" },
     Offer { template: "angular", name_key: "azdrive-template-angular", folder_key: "azdrive-template-angular-folder" },
+    Offer { template: "docusaurus", name_key: "azdrive-template-docusaurus", folder_key: "azdrive-template-docusaurus-folder" },
+    Offer { template: "eleventy", name_key: "azdrive-template-eleventy", folder_key: "azdrive-template-eleventy-folder" },
+    Offer { template: "hexo", name_key: "azdrive-template-hexo", folder_key: "azdrive-template-hexo-folder" },
+    Offer { template: "hugo", name_key: "azdrive-template-hugo", folder_key: "azdrive-template-hugo-folder" },
+    Offer { template: "jekyll", name_key: "azdrive-template-jekyll", folder_key: "azdrive-template-jekyll-folder" },
+    Offer { template: "mkdocs", name_key: "azdrive-template-mkdocs", folder_key: "azdrive-template-mkdocs-folder" },
+    Offer { template: "pelican", name_key: "azdrive-template-pelican", folder_key: "azdrive-template-pelican-folder" },
+    Offer { template: "sphinx", name_key: "azdrive-template-sphinx", folder_key: "azdrive-template-sphinx-folder" },
+    Offer { template: "vitepress", name_key: "azdrive-template-vitepress", folder_key: "azdrive-template-vitepress-folder" },
+    Offer { template: "zola", name_key: "azdrive-template-zola", folder_key: "azdrive-template-zola-folder" },
     Offer { template: "az-app", name_key: "azdrive-template-az-app", folder_key: "azdrive-template-az-app-folder" },
 ];
 
