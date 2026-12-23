@@ -68,6 +68,10 @@ const REFUSED_SECONDS_CHANGED: u64 = 20;
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
 const MOST_LINKED_NAMES: usize = 16;
+/// How long a page that rests is there for the next visitor. What WordPress puts into a page for its forms is good for twelve hours for sure.
+pub const RESTS_SECONDS: u64 = 11 * 3_600;
+/// How long it rests while the site has visitors and others may write to its database: what they changed is on it within ten minutes.
+pub const RESTS_IN_TURN_SECONDS: u64 = 540;
 /// The wait after a render that failed: this, and twice as long each time.
 const BACK_OFF_SECONDS: u64 = 30;
 const LONGEST_BACK_OFF_SECONDS: u64 = 3_600;
@@ -312,6 +316,31 @@ fn path_of(text: &str) -> &str {
     text.split('?').next().unwrap_or("")
 }
 
+/// Whether a page that is made from tables stays as it is while nobody asks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rests {
+    /// It goes by its time: nobody tells what the app writes.
+    No,
+    /// What the app writes is known. A page whose render began after this second has seen the last write, and stays for so many seconds. One from before it
+    /// goes by its time: a write in the middle of a render is not in the page for sure.
+    Known { after: u64, seconds: u64 },
+}
+
+impl Rests {
+    /// The seconds since 1970 at which a page is made again, and after which it is not given any more.
+    fn times_of(self, copy: &Copy, now: u64) -> (u64, u64) {
+        let made = &copy.made;
+        match self {
+            Rests::Known { after, seconds } if made.on_write => {
+                // One from later than now was made before the clock was set back.
+                let due = if made.at > after && made.at <= now && !copy.is_wanted() { made.due.max(made.at.saturating_add(seconds)) } else { made.due };
+                (due, made.gone.max(made.at.saturating_add(RESTS_SECONDS)))
+            }
+            Rests::Known { .. } | Rests::No => (made.due, made.gone),
+        }
+    }
+}
+
 /// The pages of one site.
 pub struct Kept {
     inner: Mutex<Inner>,
@@ -327,6 +356,7 @@ pub struct Kept {
     down: AtomicBool,
     /// The owner paused the site: nothing is given from memory ([`crate::pause`]).
     paused: AtomicBool,
+    rests: RwLock<Rests>,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -348,6 +378,7 @@ impl Default for Kept {
             by_itself: AtomicBool::new(false),
             down: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            rests: RwLock::new(Rests::No),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -464,6 +495,18 @@ impl Kept {
             self.marks.all_changed();
         }
         Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
+    }
+
+    /// The app of the site has its database behind the relay, so what it writes is known. A page is then made again because of a write, and because of its
+    /// age only when somebody asked for it since it was made: a site that nobody visits asks its database nothing.
+    pub fn set_rests(&self, rests: Rests) {
+        *self.rests.write().unwrap_or_else(PoisonError::into_inner) = rests;
+    }
+
+    /// Whether somebody got a page since `since` (seconds since 1970).
+    #[must_use]
+    pub fn is_visited_since(&self, since: u64) -> bool {
+        self.lock().sets.iter().flat_map(|set| set.pages.iter()).any(|(_, page)| page.copies.iter().any(|copy| copy.asked() >= since))
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.
@@ -907,6 +950,7 @@ impl Kept {
         }
         // The gate belongs to somebody else: it is asked outside the lock.
         let closed: HashSet<Arc<str>> = self.gate().map(|gate| self.texts().into_iter().filter(|text| !gate(path_of(text))).collect()).unwrap_or_default();
+        let rests = *self.rests.read().unwrap_or_else(PoisonError::into_inner);
         let mut inner = self.lock();
         let next = inner.next.as_ref().map(|next| next.site.root);
         let (mut found, mut gone) = (Vec::new(), Vec::new());
@@ -922,12 +966,13 @@ impl Kept {
                     }
                     let state = set.states.get(&(Arc::clone(text), copy.class));
                     let (failures, not_before, started, rush) = state.map_or((0, 0, 0, 0), |state| (state.failures, state.not_before_ms, state.started_ms, state.rush));
-                    if now >= copy.made.gone && failures == 0 {
+                    let (due_at, gone_at) = rests.times_of(copy, now);
+                    if now >= gone_at && failures == 0 {
                         gone.push((id, copy.class));
                         continue;
                     }
                     let bits = if copy.made.on_write { self.marks.written_since(copy.made.reads, copy.made.tick) } else { 0 };
-                    let over = now >= copy.made.due || copy.is_old();
+                    let over = now >= due_at || copy.is_old();
                     if !over && bits == 0 {
                         continue;
                     }

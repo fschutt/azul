@@ -53,7 +53,7 @@ impl Bench {
         let (bytes, _) = container(&self.keys, SITE, version, &[("index.html", format!("<h1>{version}</h1>").as_bytes())]);
         let path = self.dir.path().join(format!("{version}.sdt"));
         fs::write(&path, bytes).unwrap();
-        crate::push::accept(&self.site(), &Limits::default(), NOW, &path, false).unwrap();
+        crate::push::accept(&self.site(), &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
         let name = self.site().versions().into_iter().find(|name| name.starts_with(&format!("{version:020}-"))).unwrap();
         unhex::<32>(name.split_once('-').unwrap().1).unwrap()
     }

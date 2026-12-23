@@ -57,6 +57,8 @@ pub(crate) enum SiteAct {
     Pick(String),
     /// Asks the servers now.
     Look,
+    /// Makes every page of the site again, for a change that no server saw.
+    Refresh,
     /// Something on the Visitors or the Load screen.
     Numbers(NumbersAct),
     /// Something on the Changes screen.
@@ -115,6 +117,7 @@ pub(crate) struct Job {
 #[derive(Clone)]
 pub(crate) enum Call {
     Day,
+    Refresh,
     /// The numbers of the last days, this many.
     Numbers(u32),
     /// The changes of the servers: of this site, or of all.
@@ -133,6 +136,8 @@ impl Job {
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     Day { host: String, result: Result<SiteDay, Words> },
+    /// What to tell when every page is made again.
+    Refresh(Words),
     Numbers { host: String, days: u32, result: Box<Result<View, Words>> },
     Changes { scope: Scope, result: Result<Seen, Words> },
     Keys { host: String, answer: Box<KeysAnswer> },
@@ -217,11 +222,24 @@ fn changes(backend: &dyn SiteBackend, (networks, host): &Scope) -> Result<Seen, 
     }
 }
 
+/// Makes every page again on the servers of all networks, and says how that ended.
+fn refresh(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Words {
+    let (mut all, mut why) = (Vec::new(), None);
+    for network in networks {
+        match backend.refresh(network, host) {
+            Ok(said) => all.extend(said),
+            Err(words) => why = why.or(Some(words)),
+        }
+    }
+    why.or_else(|| crate::ws_advdb::missed(&all)).unwrap_or_else(|| Words::new("azworkspace-site-refreshed").arg("site", host))
+}
+
 /// Runs a call. Blocking: on a worker.
 pub(crate) fn run(job: Job) -> Answer {
     let host = job.site.host.clone();
     match job.call {
         Call::Day => Answer::Day { result: day(&*job.backend, &job.site.networks, &host), host },
+        Call::Refresh => Answer::Refresh(refresh(&*job.backend, &job.site.networks, &host)),
         Call::Numbers(days) => Answer::Numbers { result: Box::new(numbers(&*job.backend, &job.site.networks, &host, days)), host, days },
         Call::Changes(scope) => Answer::Changes { result: changes(&*job.backend, &scope), scope },
         // A change goes to a page with one network only (`update`), and a look asks the first one.
@@ -280,6 +298,13 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             }
         }
         SiteAct::Look => ask(st, model, f, &mut cmds),
+        SiteAct::Refresh if !f.may_manage_servers(model) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed")))),
+        SiteAct::Refresh => {
+            if let Some(site) = st.shown(model) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-refresh", job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Refresh } }));
+            }
+        }
         SiteAct::Numbers(act) => {
             let Some(site) = st.shown(model) else { return cmds };
             match act {
@@ -374,6 +399,7 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
             }
             Vec::new()
         }
+        Answer::Refresh(words) => vec![Cmd::Notice(Some(words))],
         Answer::Numbers { host, days, result } => {
             st.numbers.take(host, days, *result);
             Vec::new()

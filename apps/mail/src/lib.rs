@@ -76,7 +76,7 @@
 // The mail logic without azul types lives in azlin-mail-core, so a headless process (the Azlin
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
-    account, args, auth, azlin, categories, dkim, emlheader, folders, head, jmap, jmap_submit, mail_drive, managesieve,
+    account, args, auth, azlin, categories, dkim, emlheader, folders, head, jmap, jmap_submit, kept, mail_drive, managesieve,
     message, mutf7, oauth, pending_code, phish, pop3, relay, rules, search, send, server_settings, spam, store, submit,
     thread, vouch,
 };

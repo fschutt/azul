@@ -280,6 +280,21 @@ same(html(root), before, 'English restores the page');
   same(imprint.getAttribute('href'), '/legal/imprint', 'English has its address back');
 }
 
+// a picture with a file in the language is shown in it, every other one in English
+{
+  const shot = h('img', { src: '/apps/docs/desktop-1.webp', 'data-src-de': '/apps/docs/desktop-1.de.webp' });
+  const plain = h('img', { src: '/apps/docs/desktop-2.webp' });
+  const pictures = fakeDocument(h('html', { 'data-i18n-areas': 'shell' }, shot, plain));
+  api.apply(pictures, {}, 'de');
+  same(shot.getAttribute('src'), '/apps/docs/desktop-1.de.webp', 'a picture follows the language');
+  same(plain.getAttribute('src'), '/apps/docs/desktop-2.webp', 'a picture with no German file stays');
+  api.apply(pictures, {}, 'fr');
+  same(shot.getAttribute('src'), '/apps/docs/desktop-1.webp', 'a language with no file of its own shows the English picture');
+  api.apply(pictures, {}, 'de');
+  api.apply(pictures, {}, 'en');
+  same(shot.getAttribute('src'), '/apps/docs/desktop-1.webp', 'English has its picture back');
+}
+
 // ---- a whole start: the switcher, the dictionaries, the choice of the reader ----
 async function whole() {
   const root2 = page();

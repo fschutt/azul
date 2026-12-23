@@ -30,7 +30,7 @@ fn deploy(dir: &TempDir, proxy: &Store, keys: &Keyset, version: u64, front: &[u8
     let (bytes, _) = container(keys, SITE, version, &[("index.html", front)]);
     let path = dir.path().join(format!("push-{version}.sdt"));
     std::fs::write(&path, bytes).unwrap();
-    crate::push::accept(&site, &Limits::default(), NOW, &path, false).unwrap();
+    crate::push::accept(&site, &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
 }
 
 /// The network: the servers by address, each answering as its redirect listener does; `from` is the address the questions come from.

@@ -26,7 +26,9 @@ use azul_appkit::{
 };
 
 use crate::{
-    ids, nav,
+    ids,
+    mic_state::MicState,
+    nav,
     tiles::{self, TileKind},
     ui_parts::{Ground, PAGE_GROUND},
 };
@@ -258,6 +260,8 @@ pub(crate) struct WaitingView {
 pub(crate) struct SettingsView {
     pub mics: Vec<String>,
     pub mic_choice: usize,
+    /// The microphone that is captured, by name; empty: the system's own.
+    pub mic_name: String,
     pub speakers: Vec<String>,
     pub speaker_choice: usize,
     pub cameras: Vec<String>,
@@ -345,8 +349,8 @@ pub(crate) struct CallView {
     pub pattern_video: bool,
     /// The system refused the camera: the camera tile says so (and mounts no capture widget).
     pub camera_denied: bool,
-    /// The system refused the microphone: the level meter says so.
-    pub mic_denied: bool,
+    /// What this device's microphone does: a refusal is told on the level meter, every trouble on its button and in its menu.
+    pub microphone: crate::mic_state::MicState,
     /// A still of the test pattern: this side's own camera tile and the waiting room's preview
     /// show it where a camera would show its picture.
     pub pattern_still: Option<ImageRef>,
@@ -370,8 +374,6 @@ pub(crate) struct CallView {
     pub frame: FrameView,
     /// What the call's window keeps besides the call: the menu that is open, the pin, the hand, the reactions.
     pub call: StageView,
-    /// The microphones were listed and there is none.
-    pub no_microphone: bool,
     pub room_title: Option<String>,
     /// How strong the link is (the status slot's pie).
     pub link_strength: nav::Strength,
@@ -639,7 +641,7 @@ pub(crate) fn camera_refused(view: &CallView) -> bool {
 
 /// The microphone whose level the screen shows is refused by the system (the meter says so).
 pub(crate) fn mic_refused(view: &CallView) -> bool {
-    view.mic_denied && !view.tone_mic && (view.mic || view.sound_check.records())
+    view.microphone == MicState::NotAllowed && !view.tone_mic && (view.mic || view.sound_check.records())
 }
 
 /// The line over the screen: what the meeting server said, why nothing can be reached; a refusal of
@@ -1055,14 +1057,18 @@ pub(crate) fn security(page: &RoomPage) -> Dom {
 }
 
 /// The microphone: a capture widget with no picture, 1 px.
-pub(crate) fn microphone(data: &RefAny) -> Dom {
+pub(crate) fn microphone(view: &CallView, data: &RefAny) -> Dom {
+    let device = view.settings.mic_name.as_str();
     MicrophoneWidget::create(AudioConfig {
         sample_rate: crate::MIC_RATE,
         channels: 1,
     })
+    .with_device(AzString::from(device))
     .with_on_frame(data.clone(), crate::mic_on_frame)
     .dom()
     .with_css("width: 1px; height: 1px; overflow: hidden;")
+    // another microphone is another node: the capture of the one before ends with its node
+    .with_key(AzString::from(format!("azmeet-microphone-{device}")))
 }
 
 /// The capture widgets of the call that goes on behind the settings, 1 px and unseen: the widgets of the call's own screen are not
@@ -1074,7 +1080,7 @@ pub(crate) fn media_behind(view: &CallView, data: &RefAny) -> Vec<Dom> {
     }
     let mut media = Vec::new();
     if view.mic && !view.tone_mic && !view.sound_check.records() {
-        media.push(microphone(data));
+        media.push(microphone(view, data));
     }
     let mut hidden = |kind: TileKind| {
         let tile = TileView {
@@ -1515,7 +1521,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
     // mounted while the settings show), and the meter shows that it hears something.
     if view.sound_check.records() {
         if !view.tone_mic {
-            audio_video = audio_video.with_child(microphone(data));
+            audio_video = audio_video.with_child(microphone(view, data));
         }
         audio_video = audio_video.with_child(kit::row("", level_meter(view, data)));
     }

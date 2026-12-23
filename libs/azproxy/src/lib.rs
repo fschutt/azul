@@ -33,6 +33,7 @@ pub mod acme_site;
 pub mod adopt;
 pub mod answers;
 pub mod app;
+pub mod app_database;
 pub mod autoback;
 pub mod approval;
 pub mod args;
@@ -118,6 +119,7 @@ pub mod pull;
 pub mod push;
 pub mod random;
 pub mod records;
+pub mod refresh;
 pub mod relay;
 pub mod released;
 #[cfg(feature = "install")]

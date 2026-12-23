@@ -16,15 +16,30 @@ const READS_WITHOUT_TEXT: usize = 4;
 /// thousand connections.
 const MOST_SEALED: usize = 16 * 1024;
 
+/// The least room that the TLS layer gives the socket in one read. Less than that came: the socket had no more.
+const READ_ROOM: usize = 4096;
+
 /// What a read that does not wait gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
 pub enum Came {
-    /// So many bytes; 0 is the end of the other side.
-    Bytes(usize),
+    /// So many bytes, one at least.
+    Text(usize, Left),
+    /// The other side sends nothing more.
+    End,
     /// Nothing is there now.
     Nothing,
     /// The client sent something, and nothing in it is text. There may be more of it.
     NoText,
+}
+
+/// What a read has left behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Neither the socket nor the TLS layer had more: what comes from now on makes the socket readable.
+    Nothing,
+    /// More may be there, or the end of the client, and the socket need not say so: only the next read tells.
+    Perhaps,
 }
 
 impl TlsStream {
@@ -35,33 +50,31 @@ impl TlsStream {
     ///
     /// The error of the socket or of the TLS layer.
     pub fn read_now(&mut self, buf: &mut [u8]) -> io::Result<Came> {
+        // Text that is there before the socket is asked came with something else, and so may the goodbye of the client.
+        let mut left = Left::Perhaps;
         for turn in 0..=READS_WITHOUT_TEXT {
             match self.conn.reader().read(buf) {
-                Ok(count) => return Ok(Came::Bytes(count)),
+                Ok(0) => return Ok(Came::End),
+                Ok(count) => return Ok(Came::Text(count, if count < buf.len() { left } else { Left::Perhaps })),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 // The client closed the socket without the closing message: the end of what it said.
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(Came::Bytes(0)),
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(Came::End),
                 Err(error) => return Err(error),
             }
             if turn == READS_WITHOUT_TEXT {
                 break;
             }
-            match self.conn.read_tls(&mut self.sock) {
-                Ok(0) => return Ok(Came::Bytes(0)),
-                Ok(_) => {}
+            let taken = match self.conn.read_tls(&mut self.sock) {
+                Ok(0) => return Ok(Came::End),
+                Ok(taken) => taken,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(Came::Nothing),
                 Err(error) => return Err(error),
-            }
-            self.conn.process_new_packets().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            };
+            let state = self.conn.process_new_packets().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            left = if taken < READ_ROOM && !state.peer_has_closed() { Left::Nothing } else { Left::Perhaps };
         }
         Ok(Came::NoText)
-    }
-
-    /// Whether the client has said that it sends nothing more. The word may come in the same packet as its last request, and then the socket has
-    /// nothing more to tell.
-    pub fn has_ended(&mut self) -> bool {
-        self.conn.process_new_packets().map_or(true, |state| state.peer_has_closed())
     }
 
     /// Takes as much of `parts` as fits into the buffer of the TLS layer, in as few records as they fit in. Returns how many bytes it took;

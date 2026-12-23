@@ -283,6 +283,8 @@ pub(crate) extern "C" fn mic_on_frame(mut data: RefAny, info: CallbackInfo, fram
             return Update::DoNothing;
         };
         let s = &mut *guard;
+        let now = now_ms(s);
+        s.mic_clock.heard(now);
         send_audio(s, frame.sample_rate, frame.channels, samples);
         s.sound_check.feed(frame.sample_rate, frame.channels, samples);
         meter_change(s, samples)

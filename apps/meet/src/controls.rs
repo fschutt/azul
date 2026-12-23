@@ -229,9 +229,8 @@ pub(crate) extern "C" fn on_unlock_key(mut data: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
-/// The microphone picked (the waiting room, the settings), remembered by its name.
-/// (`MicrophoneWidget` and `AudioSink` open the system's default device on every platform
-/// today; the pick is kept for when they take one.)
+/// The microphone picked (the waiting room, the settings), remembered by its name: the capture starts anew on it
+/// (`ui::microphone`). A phone lists none, its system chooses.
 pub(crate) extern "C" fn on_mic_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     if let Some(mut guard) = data.downcast_mut::<MeetState>() {
         let s = &mut *guard;
@@ -250,6 +249,9 @@ pub(crate) extern "C" fn on_speaker_choice(mut data: RefAny, mut info: CallbackI
         let s = &mut *guard;
         s.speaker_choice = index;
         s.speaker_name = device_name(&s.speakers, index);
+        if let Some(playout) = s.playout.as_ref() {
+            lock(playout).speaker.clone_from(&s.speaker_name);
+        }
         let name = s.speaker_name.clone();
         remember(s, |prefs| prefs.speaker = name);
         save_prefs(s, &mut info);

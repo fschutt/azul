@@ -62,8 +62,9 @@ struct Job {
     remote: Option<Remote>,
     /// The keyring the provider's key is read from: it never asks the person, and it waits while the gate is closed.
     keyring: Arc<dyn KeyringStore>,
-    /// The models folder of this computer, and what the device has free in memory now, read on the window's thread.
-    models: PathBuf,
+    /// The models folder of this computer (`None` in a `--sample` run: its model files are made up, nothing can be loaded from them),
+    /// and what the device has free in memory now, read on the window's thread.
+    models: Option<PathBuf>,
     free_mb: Option<u64>,
     /// The writer model, kept between two notes for the idle time of the settings.
     kept: KeptWriter,
@@ -334,7 +335,7 @@ pub(crate) fn write_notes_here(
     )
 }
 
-/// [`write_notes_here`] with the model in hand, or with none.
+/// [`write_notes_here`] with the model in hand, or with none (the key sentences, and no word of a model).
 fn write_with(
     mut local: Option<&mut azul_localai::local::LocalWriter>,
     title: &str,
@@ -414,17 +415,27 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
         // The person allowed a provider for meeting notes: the transcript goes there.
         Some(remote) => (write_notes_at(remote, job.keyring.as_ref(), &job.title, &transcript, chat.as_deref(), &stopped), None),
         // The person lets a model work on the charger only, and this device runs on its battery: the key sentences, and why.
-        None if job.waits && azul_localai::local::LocalWriter::of(&azul_localai::store::ModelStore::at(&job.models), job.free_mb).is_some() => {
+        None if job.waits
+            && job.models.as_deref().is_some_and(|models| {
+                azul_localai::local::LocalWriter::of(&azul_localai::store::ModelStore::at(models), job.free_mb).is_some()
+            }) =>
+        {
             match write_notes_checked(&job.title, &transcript, chat.as_deref(), None, &stopped) {
                 Ok((output, _)) => (Ok(output), Some(t("azmeet-notes-on-battery"))),
                 Err(failure) => (Err(failure), None),
             }
         }
         // This computer: the writer model installed here, else the key sentences, in the language of the thread.
-        None => match write_notes_here((job.models.as_path(), job.free_mb, &job.kept), &job.title, &transcript, chat.as_deref(), &stopped) {
-            Ok((output, problem)) => (Ok(output), problem),
-            Err(failure) => (Err(failure), None),
-        },
+        None => {
+            let written = match job.models.as_deref() {
+                Some(models) => write_notes_here((models, job.free_mb, &job.kept), &job.title, &transcript, chat.as_deref(), &stopped),
+                None => write_with(None, &job.title, &transcript, chat.as_deref(), &stopped),
+            };
+            match written {
+                Ok((output, problem)) => (Ok(output), problem),
+                Err(failure) => (Err(failure), None),
+            }
+        }
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
@@ -468,7 +479,8 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());
-    let models = azul_appkit::ai_page::models_root_of(&s.kit);
+    let sample = s.kit.clone().downcast_ref::<azul_appkit::ui::Kit>().is_some_and(|kit| kit.args.sample);
+    let models = (!sample).then(|| azul_appkit::ai_page::models_root_of(&s.kit));
     let free_mb = azul_appkit::ai_page::free_ram_mb();
     let keyring = s.keyrings.background();
     let power = azul::sensor::BatteryState::query();

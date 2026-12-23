@@ -492,6 +492,8 @@ struct Job<'a> {
     build: [u8; 32],
     percent: Option<u8>,
     first_staged: bool,
+    /// The app would keep its database in a file on the server ([`crate::app_database`]).
+    on_a_file: bool,
     folder: Option<PathBuf>,
 }
 
@@ -599,7 +601,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             (PathBuf::from(path), None, generated.version, opened.build_id)
         }
     };
-    let job = Job { parsed, env, home: &home, limits: &limits, file: &file, version, build, percent, first_staged, folder };
+    let job = Job { parsed, env, home: &home, limits: &limits, file: &file, version, build, percent, first_staged, on_a_file: crate::app_database::is_in_a_file(meta), folder };
     // The sites of one file: what is not known of one of them wins, then what is not done.
     let mut whole = exit::OK;
     for target in &targets {
@@ -618,7 +620,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
 /// # Errors
 ///
 /// What is wrong before a server is asked, and every failure of a folder of this computer (`--root`).
-fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
+fn push_all(job: &Job<'_>, target: &Target, put: push::Put, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
     let host = target.host.as_str();
     let scoped = &target.scoped;
     let file = job.file.display().to_string();
@@ -626,10 +628,10 @@ fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, e
     if let Some(root) = scoped.value("root") {
         let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
         let store = pick_site(&proxy, Some(host), true, job.limits)?;
-        push::accept_report(&store, job.limits, job.env.now, job.file, staged, out)?;
+        push::accept_report(&store, job.limits, job.env.now, job.file, put, out)?;
         return Ok(Answers::ask(&[proxy.root().display().to_string()], |_| Answer::Done(())));
     }
-    let push = |name: &str, out: &mut dyn Write, err: &mut dyn Write| outcome::of(push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err));
+    let push = |name: &str, out: &mut dyn Write, err: &mut dyn Write| outcome::of(push_proxy(name, Some(host), &file, job.limits, &limit_args, put, job.env, out, err));
     if let Some(name) = scoped.value("proxy") {
         job.home.record(name)?;
         let answers = Answers::ask(&[name], |name| push(name, out, err));
@@ -759,16 +761,20 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     // A rollout record with a share counts as live: the servers apply it on their next look, so the version is live from then on.
     let nothing_live = !target.held.as_ref().is_some_and(|row| row.live.is_some() || row.rollout.as_ref().is_some_and(|rollout| rollout.percent > 0));
     let staged_first = job.first_staged && (target.standing == folders::Staging::New || (target.standing == folders::Staging::Staged && nothing_live));
+    // The servers hold it back as well. It is said here, so that nobody reads that the version is live.
+    let is_new = target.standing == folders::Staging::New || target.held.is_some();
+    let waits = job.on_a_file && is_new && nothing_live && !target.held.as_ref().is_some_and(|row| row.services.relay.is_some());
+    let kept = staged_first || waits;
     // The records that come after the file need the control key and the servers: what cannot be read here is said before anything is sent.
     let (keys, mut aims) = match target.standing {
-        folders::Staging::New | folders::Staging::Staged if !staged_first => (Some(control_keys(job.home, err)?), aims_of("deploy", scoped, job.home)?),
+        folders::Staging::New | folders::Staging::Staged if !kept => (Some(control_keys(job.home, err)?), aims_of("deploy", scoped, job.home)?),
         folders::Staging::New | folders::Staging::Staged | folders::Staging::Auto => (None, Vec::new()),
     };
-    let pushed = push_all(job, target, staged_first, out, err)?;
+    let pushed = push_all(job, target, if kept { push::Put::Staged } else { push::Put::AsSet }, out, err)?;
     let took: Vec<String> = pushed.split().done.into_iter().map(|(server, ())| server.to_string()).collect();
     // A server that is off does not hold a new version back from the visitors of the others: it hears of the release when it is there again
     // ([`crate::released`]). Only for a site that has been live: a first version waits until every server has it.
-    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !staged_first;
+    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !kept;
     if pushed.all_done().is_none() && !goes_on {
         job.env.heard.note(&pushed);
         next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
@@ -785,7 +791,23 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     };
     let mut standing = target.standing;
     let seen = match target.standing {
-        folders::Staging::New | folders::Staging::Staged if staged_first => {
+        _ if waits => {
+            standing = folders::Staging::Staged;
+            let (seen, _) = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
+            match seen.all_done() {
+                Some(_proof) => say(out, &format!("{host}: {version} is on every server and stays a preview: its app keeps its database in a file on one server, which is for trying out, and the site has no database address\n"))?,
+                None => say(out, &shows::words_of(host, &seen))?,
+            }
+            next_line(out, &format!("azproxy set --site {host} --secret DB_PASSWORD{scope} < FILE"))?;
+            next_line(out, &crate::app_database::advice(host, &scope))?;
+            next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
+            if staged_first {
+                seen
+            } else {
+                seen.then(|_, ()| Answer::Partly { did: (), left: vec![Left::Undone(Reason::new(Cause::NeedsDatabase, "the version stays a preview there: its app keeps its database in a file, and the site has no database address"))] })
+            }
+        }
+        _ if staged_first => {
             standing = folders::Staging::Staged;
             let (seen, _) = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
             match seen.all_done() {
@@ -1786,7 +1808,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 // A control key that cannot be read is said before the file goes over, not after it.
                 let keys = given.and_then(|_| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
                 let pushed = keys.and_then(|keys| {
-                    push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)?;
+                    push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], push::Put::Known, env, &mut quiet, err)?;
                     let Some(keys) = keys else { return Ok(false) };
                     // The site is there either way: what is left is a line of its own.
                     let answers = stage_site(env, home, &keys, &aims, host, err);
@@ -2123,16 +2145,16 @@ fn follow_proxy(_name: &str, _site: Option<&str>, _bundle: &connect::Bundle, _en
 
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], staged: bool, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], put: push::Put, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
     let home = home_of(env)?;
     let ssh = CliSsh::of(env);
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
-    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, staged, &mut azul_crypto::rng::OsRng, out, err).map(|_pushed| ())
+    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, put, &mut azul_crypto::rng::OsRng, out, err).map(|_pushed| ())
 }
 
 #[cfg(not(feature = "install"))]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _staged: bool, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), Failure> {
+fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _put: push::Put, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), Failure> {
     Err(no_ssh())
 }
 
@@ -2141,7 +2163,12 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     let (config, proxy) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
     let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
-    push::accept_report(&store, &limits, env.now, Path::new(file), parsed.has("staged"), out)?;
+    let put = match (parsed.has("staged"), parsed.has("live-elsewhere")) {
+        (true, _) => push::Put::Staged,
+        (false, true) => push::Put::Known,
+        (false, false) => push::Put::AsSet,
+    };
+    push::accept_report(&store, &limits, env.now, Path::new(file), put, out)?;
     Ok(exit::OK)
 }
 
@@ -3571,6 +3598,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "deploy-key" => crate::deploykey::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
+        "refresh" => crate::refresh::run(&parsed, env, out),
         "numbers" => crate::numbers::command::run(&parsed, env, out),
         "changes" => changes::run(&parsed, env, out),
         "package" => packager::package_command(&parsed, env, out, err),

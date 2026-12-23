@@ -45,6 +45,38 @@ fn a_page_is_made_again_when_its_time_is_up_and_the_old_one_is_there_until_then(
     assert!(due(&kept, T + 150).is_empty());
 }
 
+/// The pages of a site that nobody looks at ask the database nothing.
+#[test]
+fn a_page_whose_writes_are_known_waits_for_a_visitor_or_a_write_when_its_time_is_up() {
+    let dir = dir();
+    let site = app_version(&dir, 1);
+    let kept = kept(&site, rules(Again::Every(100)));
+    let app = told(|_, _| html("page"));
+    let a = id(&site, "/a");
+    make(&kept, &app, &a, T);
+    assert_eq!(due(&kept, T + 200), ["/a idle"], "nobody tells what the app writes");
+    kept.rested(0, 0);
+    kept.set_rests(Rests::Known { after: T, seconds: RESTS_SECONDS });
+    assert_eq!(due(&kept, T + 200), ["/a idle"], "a write may have come while it was made");
+    kept.rested(0, 0);
+    kept.set_rests(Rests::Known { after: T - 1, seconds: 540 });
+    let copy = kept.before(&a, Class::default()).unwrap();
+    assert_eq!(Rests::Known { after: T - 600, seconds: 540 }.times_of(&copy, T - 500).0, copy.made.due, "the clock was set back");
+    assert!(due(&kept, T + 539).is_empty());
+    assert_eq!(due(&kept, T + 540), ["/a idle"], "somebody else may have written");
+    kept.rested(0, 0);
+    kept.set_rests(Rests::Known { after: T - 1, seconds: RESTS_SECONDS });
+    let gone = kept.before(&a, Class::default()).unwrap().made.gone;
+    assert!(due(&kept, T + 200).is_empty() && due(&kept, gone.min(T + RESTS_SECONDS - 1)).is_empty());
+    assert!(body(&kept, &a).is_some(), "it is there for the next visitor");
+    kept.before(&a, Class::default()).unwrap().touch(T + 210);
+    assert_eq!(due(&kept, T + 211), ["/a"]);
+    make(&kept, &app, &a, T + 211);
+    assert!(due(&kept, T + 500).is_empty());
+    kept.changed();
+    assert_eq!(due(&kept, T + 501), ["/a idle"], "a write is no matter of the clock");
+}
+
 #[test]
 fn a_render_that_fails_takes_nothing_away_and_waits_longer_each_time() {
     let dir = dir();

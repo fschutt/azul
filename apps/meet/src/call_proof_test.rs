@@ -92,6 +92,7 @@ fn the_pitch_and_the_level_are_those_of_the_audio_the_playout_took() {
         check: std::collections::VecDeque::new(),
         check_rate: MIC_RATE,
         probes: BTreeMap::new(),
+        speaker: None,
     };
     playout
         .peers

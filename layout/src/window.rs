@@ -17060,6 +17060,72 @@ impl LayoutWindow {
         ))
     }
 
+    /// The first line of an inline element (`<a>`, `<span>`, `<b>`), or of a text in one, in CONTENT coordinates like
+    /// [`Self::get_node_position`]: such a node has no box, its text is laid out in the lines of the block around it.
+    /// `None` for a text that stands straight in its block, whose place is the block's, and for a node that shows no text.
+    pub fn get_inline_line(&self, node_id: DomNodeId) -> Option<LogicalRect> {
+        use azul_core::hit_test::TAG_TYPE_CURSOR;
+        use azul_css::props::layout::LayoutDisplay;
+
+        use crate::solver3::{display_list::DisplayListItem, getters::get_display_property};
+
+        let layout_result = self.layout_results.get(&node_id.dom)?;
+        let styled_dom = &layout_result.styled_dom;
+        let nid = node_id.node.into_crate_internal()?;
+        let hierarchy = styled_dom.node_hierarchy.as_container();
+        let is_text = matches!(
+            styled_dom.node_data.as_container().get(nid)?.get_node_type(),
+            NodeType::Text(_)
+        );
+        let element = if is_text { hierarchy.get(nid)?.parent_id()? } else { nid };
+        if get_display_property(styled_dom, Some(element)).unwrap_or_default() != LayoutDisplay::Inline {
+            return None;
+        }
+        let last = nid.index() + hierarchy.subtree_len(nid);
+        // The areas the display list has for the cursor, one per line and style of a text, named by the text's node
+        // (`headless::push_inline_fragment_entries` makes a link clickable of the same ones).
+        layout_result.display_list.items.iter().find_map(|item| {
+            let DisplayListItem::HitTestArea { bounds, tag } = item else {
+                return None;
+            };
+            let text = (tag.0 & 0xFFFF_FFFF) as usize;
+            let is_ours = tag.1 & 0xFF00 == TAG_TYPE_CURSOR
+                && (tag.0 >> 32) as usize == node_id.dom.inner
+                && (nid.index()..=last).contains(&text);
+            (is_ours && bounds.0.size.width > 0.0 && bounds.0.size.height > 0.0).then_some(bounds.0)
+        })
+    }
+
+    /// [`Self::get_inline_line`] where it is on the screen right now, as [`Self::get_node_laid_out_bounds_on_screen`]
+    /// says it for a box.
+    pub fn get_inline_line_on_screen(&self, node_id: DomNodeId) -> Option<LogicalRect> {
+        let line = self.get_inline_line(node_id)?;
+        let layout_result = self.layout_results.get(&node_id.dom)?;
+        let boxes = &layout_result.layout_tree.dom_to_layout;
+        // The node's own entry in the layout tree, or the nearest one above it: the line is content there, moved by its
+        // scrolling and by all around it.
+        let mut node = Some(node_id);
+        while let Some(at) = node {
+            if let Some(&idx) = at
+                .node
+                .into_crate_internal()
+                .and_then(|nid| boxes.get(&nid))
+                .and_then(|indices| indices.first())
+            {
+                return Some(crate::headless::content_rect_to_screen(
+                    layout_result,
+                    node_id.dom,
+                    idx.index(),
+                    line,
+                    &|d, n| self.scroll_manager.get_current_offset(d, n),
+                    &|d, n| self.painted_transform_of(d, n),
+                ));
+            }
+            node = self.get_parent(at);
+        }
+        Some(line)
+    }
+
     /// Get the parent of a node
     pub fn get_parent(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_result = self.layout_results.get(&node_id.dom)?;

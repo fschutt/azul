@@ -88,6 +88,7 @@ impl Reason {
                 Sign::PrivateMailbox => "azmail-spam-reason-private-mailbox",
                 Sign::UnclearSender => "azmail-spam-reason-unclear-sender",
                 Sign::TooMuch => "azmail-spam-reason-too-much",
+                Sign::Unreadable => "azmail-spam-reason-unreadable",
                 Sign::ReplyElsewhere => "azmail-spam-reason-reply-elsewhere",
                 Sign::HiddenTarget | Sign::BareLink | Sign::FreePage => "azmail-spam-reason-link",
                 Sign::Wants | Sign::Presses => "azmail-spam-reason-wants",

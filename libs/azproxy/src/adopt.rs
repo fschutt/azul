@@ -44,6 +44,7 @@ use azlin_sdt::{
 };
 
 use crate::{
+    app_database::Holds,
     approval::{self, Approval},
     deploykey::{
         self,
@@ -66,6 +67,15 @@ pub(crate) fn first_form(path: &Path) -> bool {
     fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && head == azlin_sdt::prelude::MAGIC
 }
 
+/// Whether a site is known to live somewhere before its file is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Already {
+    NotKnown,
+    /// Another server of the network has this version live, or the author serves it to himself. Then a database in a file ([`crate::app_database`])
+    /// holds nothing back.
+    Lives,
+}
+
 /// Everything taking a file needs.
 pub struct Adopter<'a> {
     pub store: &'a Store,
@@ -82,6 +92,7 @@ pub struct Adopter<'a> {
     pub stage: bool,
     /// The time now, in seconds since 1970: the signed end of a file is held against it.
     pub now: u64,
+    pub already: Already,
     /// The checked ticket of a file that a deploy key signed ([`crate::deploykey`]). Its key stands in for the publisher of the site and never
     /// becomes that one, and only a ticket for live makes the version live.
     pub key: Option<&'a Signed>,
@@ -388,6 +399,15 @@ impl Adopter<'_> {
             let _ = fs::remove_dir_all(&partial);
             return self.refuse(seen, why);
         }
+        let holds = match self.already {
+            Already::Lives => Holds::Nothing,
+            Already::NotKnown => crate::app_database::holds(self.store, Some(&file.meta)),
+        };
+        if holds != Holds::Nothing && self.key.is_some_and(|signed| signed.ticket.what == Do::Live) {
+            // drop: what stays of it is cleared by the store once this process is gone
+            let _ = fs::remove_dir_all(&partial);
+            return self.refuse(seen, format!("{holds} ({})", crate::app_database::NEEDS_ONE));
+        }
         if self.key.is_none() {
             deploykey::take::make_room(self.store, generated.version, &file.build_id)?;
         }
@@ -401,7 +421,8 @@ impl Adopter<'_> {
         if self.key.is_none() && (pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher))) {
             save_publisher(self.store, &file.sig.publisher)?;
         }
-        if self.stage {
+        // A version that waits for a database goes live by a rollout, which only a site in the mode staged takes.
+        if self.stage || (holds != Holds::Nothing && self.key.is_none()) {
             Plan::update(self.store, |plan| {
                 plan.mode = Mode::Staged;
                 Ok(())

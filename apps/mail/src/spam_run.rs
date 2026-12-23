@@ -76,11 +76,11 @@ pub fn write_learned(root: &DriveFolder, account_id: &str, json: &str) -> Result
 ///
 /// # Errors
 ///
-/// An index cannot be read.
+/// An index cannot be read, or the list of what the model took for a fraud is there and cannot be used.
 pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server: &str) -> Result<Vec<Row>, String> {
     let has_junk = store.folders().iter().any(|f| f == JUNK);
     let mut rows = Vec::new();
-    let suspects = crate::ai_run::suspects(store);
+    let suspects = crate::ai_run::suspects(store).or_empty()?.mails;
     for (folder, in_junk) in [(INBOX, false), (JUNK, true)] {
         if rows.len() >= MOST_SUGGESTIONS {
             break;
@@ -138,8 +138,9 @@ pub fn look(root: &DriveFolder, account: &account::Account, own: &[String], cont
     let rows = match &learned {
         Ok(learned) => {
             let store = MailStore::new(account::mail_root(root, account));
-            let answers = fraud_run::Answers::read(root, &account.id).unwrap_or_default();
-            scan(&store, learned, &fraud_run::surroundings(&store, own, contacts, &answers), if account.is_azlin() { "" } else { &account.imap.host })
+            fraud_run::Answers::read(root, &account.id).or_empty().map_err(String::from).and_then(|answers| {
+                scan(&store, learned, &fraud_run::surroundings(&store, own, contacts, &answers), if account.is_azlin() { "" } else { &account.imap.host })
+            })
         }
         Err(_) => Ok(Vec::new()),
     };
