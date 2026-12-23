@@ -40,6 +40,8 @@ pub type Duplex = tokio::io::Join<RecvStream, SendStream>;
 pub const NOT_A_MEMBER: u32 = 2;
 /// The close code for a machine that comes when all places are taken.
 pub const BUSY: u32 = 3;
+/// The close code for a member that left: it is out of the list, so no record goes to it any more, and this is the answer.
+pub const LEFT: u32 = 4;
 /// The close code at the end of a talk.
 const DONE: u32 = 0;
 
@@ -110,11 +112,7 @@ impl Link {
         match proving.await {
             Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
             Err(error) => {
-                let none = match closed_with(&conn) {
-                    Some(NOT_A_MEMBER) => NoAnswer::never("not-a-member", "it does not have this machine in its list of members"),
-                    Some(BUSY) => NoAnswer::never("busy", "all its places are taken now"),
-                    _ => NoAnswer::never("not-proven", error),
-                };
+                let none = broke_off(&conn, Sent::No, "not-proven", error);
                 conn.close(VarInt::from_u32(DONE), b"no proof");
                 Err(none)
             }
@@ -152,7 +150,16 @@ impl Link {
 
     /// Whether another connection is to be made before the next question.
     pub fn is_due(&self) -> bool {
-        self.proven.is_due() || self.conn.close_reason().is_some()
+        self.proven.is_due() || self.is_gone()
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.conn.close_reason().is_some()
+    }
+
+    /// Whether the other machine ended the connection with [`LEFT`].
+    pub fn ended_as_left(&self) -> bool {
+        closed_with(&self.conn) == Some(LEFT)
     }
 
     pub fn close(&self) {
@@ -161,14 +168,14 @@ impl Link {
 
     /// A stream for a question of this machine.
     pub async fn talk(&self) -> Result<Talk, NoAnswer> {
-        let (send, recv) = self.conn.open_bi().await.map_err(|error| NoAnswer::never("not-reached", error))?;
-        Ok(Talk { open: self.proven.on(tokio::io::join(recv, send)) })
+        let (send, recv) = self.conn.open_bi().await.map_err(|error| broke_off(&self.conn, Sent::No, "not-reached", error))?;
+        Ok(Talk { open: self.proven.on(tokio::io::join(recv, send)), conn: self.conn.clone() })
     }
 
     /// The next question of the other machine.
     pub async fn next(&self) -> Result<Talk, ConnectionError> {
         let (send, recv) = self.conn.accept_bi().await?;
-        Ok(Talk { open: self.proven.on(tokio::io::join(recv, send)) })
+        Ok(Talk { open: self.proven.on(tokio::io::join(recv, send)), conn: self.conn.clone() })
     }
 
     /// Puts a question and takes the whole answer: its message and its body, which has at most `most` bytes.
@@ -181,7 +188,17 @@ impl Link {
     /// Puts one of the questions of `azlin-mesh` itself.
     pub async fn ask_mesh(&self, question: &[u8], most: usize, wait: Duration) -> Result<Reply, NoAnswer> {
         let mut talk = self.talk().await?;
-        talk.open.ask(question, most, wait).await.map_err(|error| NoAnswer::maybe("no-answer", error))
+        talk.open.ask(question, most, wait).await.map_err(|error| broke_off(&self.conn, Sent::Maybe, "no-answer", error))
+    }
+}
+
+/// Why there is no answer: the words of the other side when it closed the connection, else what went wrong here.
+fn broke_off(conn: &Connection, sent: Sent, code: &str, why: impl ToString) -> NoAnswer {
+    match closed_with(conn) {
+        Some(NOT_A_MEMBER) => NoAnswer { sent, why: Why::new("not-a-member", "it does not have this machine in its list of members") },
+        // a machine without a free place reads no question
+        Some(BUSY) => NoAnswer::never("busy", "all its places are taken now"),
+        Some(_) | None => NoAnswer { sent, why: Why::new(code, why.to_string()) },
     }
 }
 
@@ -213,6 +230,8 @@ pub enum Question {
 #[derive(Debug)]
 pub struct Talk {
     open: Open<Duplex>,
+    /// It knows why the connection ended.
+    conn: Connection,
 }
 
 fn soon() -> Instant {
@@ -228,16 +247,19 @@ impl Talk {
     /// Sends a question whole. Until its last record nobody acts on it; from then on it may have come.
     pub async fn put(&mut self, ask: &Ask, body: &[u8]) -> Result<(), NoAnswer> {
         let words = serde_json::to_vec(ask).map_err(|error| NoAnswer::never("not-written", error))?;
-        self.open.send(Kind::Ask, &words, soon()).await.map_err(|error| NoAnswer::never("not-sent", error))?;
+        let mut sent = self.open.send(Kind::Ask, &words, soon()).await;
         for piece in body.chunks(PIECE) {
-            self.open.send(Kind::Data, piece, soon()).await.map_err(|error| NoAnswer::never("not-sent", error))?;
+            if sent.is_ok() {
+                sent = self.open.send(Kind::Data, piece, soon()).await;
+            }
         }
-        self.open.send(Kind::End, &[], soon()).await.map_err(|error| NoAnswer::maybe("not-sent-whole", error))
+        sent.map_err(|error| broke_off(&self.conn, Sent::No, "not-sent", error))?;
+        self.open.send(Kind::End, &[], soon()).await.map_err(|error| broke_off(&self.conn, Sent::Maybe, "not-sent-whole", error))
     }
 
-    /// The question that starts this stream, with its body of at most `most` bytes.
-    pub async fn question(&mut self, most: usize) -> io::Result<Question> {
-        let words = self.open.question(soon()).await?;
+    /// The next question of this stream, which begins within `wait`, with its body of at most `most` bytes.
+    pub async fn question(&mut self, most: usize, wait: Duration) -> io::Result<Question> {
+        let words = self.open.question(Instant::now() + wait).await?;
         if words.starts_with(b"mesh-") {
             return Ok(Question::Mesh(words));
         }
@@ -300,7 +322,7 @@ impl Talk {
             Ok((Kind::End, _)) => Ok(Heard::End),
             Ok((Kind::Ask, _)) => Err(NoAnswer::maybe("not-readable", "a question where an answer was expected")),
             Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(NoAnswer::maybe("silent", format!("it was silent for {} seconds", wait.as_secs()))),
-            Err(error) => Err(NoAnswer::maybe("broke-off", error)),
+            Err(error) => Err(broke_off(&self.conn, Sent::Maybe, "broke-off", error)),
         }
     }
 

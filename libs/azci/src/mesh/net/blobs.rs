@@ -538,9 +538,10 @@ impl Giving {
         self.files().insert(id, path);
     }
 
-    /// Gives nothing any more.
-    pub fn forget(&self) {
-        self.files().clear();
+    /// Gives these files no more.
+    pub fn withdraw(&self, ids: &[String]) {
+        let mut files = self.files();
+        ids.iter().for_each(|id| drop(files.remove(id)));
     }
 
     /// The size of each asked file, and the ones that are not given.
@@ -618,7 +619,7 @@ pub async fn give_on(link: Link, giving: Arc<Giving>) {
         let giving = Arc::clone(&giving);
         tokio::spawn(async move {
             // a question that breaks off has nobody who waits for the answer
-            let Ok(question) = talk.question(MAX_CONTROL).await else { return };
+            let Ok(question) = talk.question(MAX_CONTROL, Duration::from_secs(60)).await else { return };
             let answered = match question {
                 Question::Mesh(words) => giving.piece(&mut talk, words).await,
                 Question::Ask(Ask::Files, body) => giving.give(&mut talk, &body).await,

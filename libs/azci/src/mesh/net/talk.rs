@@ -22,7 +22,8 @@ pub enum Ask {
     Release { target: String },
     /// A machine that wants to join asked this member, which passes it on to the machine with the owner key.
     JoinRelay { ask: Value, code: String, fp: String, hint: Option<String> },
-    /// The signed message of a machine that leaves, and its public keys.
+    /// The signed message of a machine that leaves, and its public keys. The answer is the end of the connection (`link::LEFT`): nothing goes to a machine
+    /// that is out of the list.
     Leave { leave: Value, keys: String },
     /// A question about the sums of the jobs.
     Stats { ask: String },
@@ -139,8 +140,6 @@ pub enum Said {
     RelaySeen { handle: String },
     /// It was accepted. The body is the signed list.
     RelayAccepted { hints: Value },
-    /// The machine that left is out of the list.
-    Left { serial: u64 },
     Stats { first: String },
     SealKey { key: String, sig: String },
     /// The job is taken: its files are fetched now.
@@ -179,7 +178,6 @@ impl Said {
             | Said::Release { .. }
             | Said::RelaySeen { .. }
             | Said::RelayAccepted { .. }
-            | Said::Left { .. }
             | Said::Stats { .. }
             | Said::SealKey { .. }
             | Said::Accepted

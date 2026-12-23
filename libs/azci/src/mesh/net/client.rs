@@ -40,7 +40,7 @@ use super::{
     pair::{self, Joined},
     release, rights, seal, signed, stranger,
     talk::{Ask, Begun, JobStatus, ListNews, Outputs, Said},
-    util::{hex, s, Home},
+    util::{s, Home},
 };
 
 /// How long a machine has for the answer to a short question.
@@ -675,10 +675,12 @@ impl Caller {
             Err(none) => return Answer::NoAnswer { sent: none.sent, why: none.why },
         };
         let answer = link.ask(&Ask::Leave { leave, keys: self.keys.clone() }, &[], 0, ANSWER_TIME).await;
+        // a machine that is out of the list gets no record any more: the end of the connection says it
+        let left = link.ended_as_left();
         link.close();
         match answer {
-            Ok((Said::Left { .. }, _)) => Answer::Done(()),
             Ok((other, _)) => Answer::Refused(Why::new("refused", other.instead_of("a receipt for the leaving"))),
+            Err(_) if left => Answer::Done(()),
             Err(none) => Answer::NoAnswer { sent: none.sent, why: none.why },
         }
     }
@@ -888,7 +890,7 @@ impl End {
         }
         let taken = match out {
             None => Taken::default(),
-            Some(dir) => take_outputs(link, store, &self.outputs, &list, dir).await.map_err(|why| if link.is_due() { Follow::Broken(why) } else { Follow::Refused(why) })?,
+            Some(dir) => take_outputs(link, store, &self.outputs, &list, dir).await.map_err(|why| if link.is_gone() { Follow::Broken(why) } else { Follow::Refused(why) })?,
         };
         // a box that is not told keeps the files, so that they can be asked for again
         if taken.missing.is_empty() && talk.put(&Ask::Fetched, &[]).await.is_ok() {
