@@ -504,6 +504,10 @@ kit-bar-announce-results = { $count ->
    *[other] { $count } Ergebnisse
  }
 kit-help = Hilfe
+kit-this-mac = Dieser Mac
+kit-this-pc = Dieser PC
+kit-this-device = Dieses Gerät
+kit-this-computer = Dieser Computer
 kit-bar-help-title = Befehle auflisten
 kit-bar-shortcuts-title = Tastenkombinationen anzeigen
 kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)

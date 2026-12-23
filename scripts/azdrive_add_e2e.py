@@ -644,7 +644,7 @@ def signed_by_code(code, drive_id, what):
 
 def sheet_check_step(popup):
     """The recovery sheet's second step (AZ-K12): the first page - the code, Copy, the kit - is left
-    with "Hide the code and check it"; the page that asks for the groups does not show the code and
+    with "Hide code and check"; the page that asks for the groups does not show the code and
     names the groups to type from the user's own copy. Returns the numbers (1-based) of the groups
     asked."""
     popup.click(selector="#__azdrive_sheet_next", frames=3)
@@ -682,7 +682,7 @@ def finish_new_drive_sheet(app, drive_id, out=None, thorough=False, stack=None, 
         # Item 7: the code as text with a Copy (cleared again in a minute), the kit, the groups.
         if not popup.has("#__azdrive_sheet_code"):
             raise Failure("the sheet shows its code as no selectable text")
-        if not popup.shows("Your new drive's recovery code") and not popup.shows(
+        if not popup.shows("Recovery code of your new drive") and not popup.shows(
                 "Your new drive is encrypted"):
             raise Failure("the sheet is not the purchase's (a new drive's)")
         app.after("the code copied", "AZDRIVE_CODE_COPIED", re.escape(drive_id),
@@ -1063,7 +1063,7 @@ def recovery_steps(app, stack, args, logs, out, binary, switches, env, drives_fi
         # saved the drive at once, as the lockdown before it did).
         third.key("escape")
         third.until("its row in CLOUD", lambda: third.has(side_drive(drive_id)))
-        drive_menu(third, drive_id, "Unlock with the recovery code…")
+        drive_menu(third, drive_id, "Unlock with recovery code…")
         popup = e2e.modal_window(third)
         popup.until("the code's box", lambda: popup.has("#__azdrive_unlock_code"))
         popup.text_input("#__azdrive_unlock_code", code)
@@ -1495,7 +1495,7 @@ def cash_steps(app, stack, args, logs, out, binary, switches, env, keyring_file)
         picker.click("cancel")
         wait_closed(second)
         # It opens here with the recovery code of the buyer's sheet.
-        drive_menu(second, drive_id, "Unlock with the recovery code…")
+        drive_menu(second, drive_id, "Unlock with recovery code…")
         popup = e2e.modal_window(second)
         popup.until("the code's box", lambda: popup.has("#__azdrive_unlock_code"))
         popup.text_input("#__azdrive_unlock_code", recovery)
@@ -1732,7 +1732,7 @@ def run(args, logs):
             % s3_id)
 
         # 3. This PC's ribbon -> a folder on this computer.
-        app.after("This PC", "AZDRIVE_PLACE", r"this-pc",
+        app.after("the overview", "AZDRIVE_PLACE", r"this-pc",
                   lambda: app.click(selector="#" + I("side-this-pc")))
         # The tab content is closed at rest (hover reveals it, a double click locks it).
         app.tab("Computer")
@@ -1784,7 +1784,7 @@ def run(args, logs):
             "its CSV, schema and rows/, rows/ a JSON file per row" % db_id)
 
         # 5. Buy storage against the mock token server (a development server).
-        app.after("This PC", "AZDRIVE_PLACE", r"this-pc",
+        app.after("the overview", "AZDRIVE_PLACE", r"this-pc",
                   lambda: app.click(selector="#" + I("side-this-pc")))
         dialog = open_dialog(app, "the source list",
                              lambda: app.click(selector="#" + I("side-add-drive")))
@@ -2023,7 +2023,7 @@ def run(args, logs):
             "showed it with Cancel; Cancel asked for the recovery code - another code was "
             "refused, the drive's own (typed with spaces, lower case) signed the cancel" % paid)
 
-        # 6f. Vouchers: one buys a new drive in Add drive > Buy storage ("I have a voucher"),
+        # 6f. Vouchers: one buys a new drive in Add drive > Buy storage ("Redeem voucher"),
         # one adds days to a drive in Options > Drives.
         stack.token.state.add_voucher("AZ-E2E-NEW", months=1)
         dialog = open_dialog(app, "the source list",
@@ -2278,7 +2278,7 @@ def run(args, logs):
         # The login left for the browser: the dialog waits, the popover closes.
         app.until("the dialog waiting", lambda: app.last("AZDRIVE_PAY") == "waiting")
         app.until("the popover closed", lambda: popover.window_id not in app.window_ids())
-        dialog.win.until("Open the page again", lambda: dialog.win.has(add_id("open_again")))
+        dialog.win.until("Open page again", lambda: dialog.win.has(add_id("open_again")))
         stack.token.state.provider_pays(jumped, True)
         by_browser = new_drive(app, payment)
         new_drive_encrypted(app, by_browser)
@@ -2352,7 +2352,7 @@ def run(args, logs):
 
         # 12. A consumer cloud's sign-in. Dropbox has no client id in this run: the form says
         # which setting is missing.
-        app.after("This PC", "AZDRIVE_PLACE", r"this-pc",
+        app.after("the overview", "AZDRIVE_PLACE", r"this-pc",
                   lambda: app.click(selector="#" + I("side-this-pc")))
         dialog = open_dialog(app, "the source list",
                              lambda: app.click(selector="#" + I("side-add-drive")))

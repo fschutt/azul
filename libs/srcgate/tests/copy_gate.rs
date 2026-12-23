@@ -54,7 +54,7 @@ static KNOWN: &[Known] = &[
     known("apps/companion", 6, 5),
     known("apps/contacts", 2, 1),
     known("apps/dashboard", 0, 0),
-    known("apps/drive", 22, 92),
+    known("apps/drive", 21, 3),
     known("apps/erp", 5, 3),
     known("apps/mail", 27, 5),
     known("apps/maps", 4, 3),

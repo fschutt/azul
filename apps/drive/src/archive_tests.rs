@@ -561,7 +561,7 @@ fn a_read_only_drive_is_copied_whole_and_a_second_run_skips_what_is_there() {
     assert_eq!(again.kept, vec![String::from("a.txt")]);
 }
 
-/// AZ-U6: the user edits a rescued file ("Open the copy" is offered for exactly that); the daily
+/// AZ-U6: the user edits a rescued file ("Open copy" is offered for exactly that); the daily
 /// rerun used to find another size and copy the drive's file over the edit - the only copy of
 /// the edit gone. A file the copy wrote and that has another length or time now is the user's:
 /// never touched, whatever the drive's file is, however often the copy runs.
