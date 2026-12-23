@@ -78,7 +78,7 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 # What came of a command that several servers got: one row for each, and none can be left out.
 azlin-mesh = { path = "../mesh" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
-azlin-optimize = { path = "../optimize", optional = true }
+azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with

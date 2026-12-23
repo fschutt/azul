@@ -6,8 +6,7 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     Makes the files of a website smaller, once, when it is packed: the pictures as AVIF and WebP where nobody sees a
-    difference. Bytes in, bytes out: no file, no clock, no network. The decoders read files of strangers, so they run
-    behind azlin-contain.
+    difference. The decoders read files of strangers, so they run behind azlin-contain.
 """
 publish = false
 
@@ -23,6 +22,17 @@ ssimulacra2 = { version = "0.5.1", default-features = false }
 image-webp = "0.2.4"
 zune-jpeg = { version = "0.5.8", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
+
+# What the feature `site` works for: the packager, and the digest that names a kept result.
+azlin-sdt = { path = "../sdt", optional = true }
+azlin-crypto = { path = "../crypto", default-features = false, optional = true }
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[features]
+# The optimizer of the packager (`site::Smaller`): it reads the files of a site and keeps the results in a folder.
+site = ["dep:azlin-sdt", "dep:azlin-crypto"]
 
 [lib]
 name = "azlin_optimize"

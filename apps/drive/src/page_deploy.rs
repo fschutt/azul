@@ -31,6 +31,7 @@ use std::{
     sync::Arc,
 };
 
+use azlin_optimize::site::Smaller;
 use azlin_sdt::{
     builds::{self, Build, LocalLedger},
     custody::{self, Custody, KeyShelf, ShelfError, Zeroizing, OWNER_ITEM},
@@ -293,9 +294,17 @@ impl Made {
         said
     }
 
+    /// What a visitor loads: the bytes of the folder, and the ones that go out. Nothing for a page where nothing got smaller.
+    fn sent(&self) -> Option<Phrase> {
+        let size = |bytes| crate::browse::format_size(Some(bytes));
+        let all = &self.packaged.sent.all;
+        (all.after < all.before).then(|| Phrase::new("azdrive-page-sent").arg("before", size(all.before)).arg("after", size(all.after)))
+    }
+
     /// The first line, the next step and the notes, as one text.
     pub(crate) fn text(&self) -> Text {
-        self.notes().into_iter().fold(self.said().then(" ").then(self.next()), |text, note| text.then(" ").then(note))
+        let made = self.sent().into_iter().fold(Text::from(self.said()), |text, sent| text.then(" ").then(sent));
+        self.notes().into_iter().fold(made.then(" ").then(self.next()), |text, note| text.then(" ").then(note))
     }
 }
 
@@ -398,7 +407,7 @@ pub(crate) fn package_folder(home: &Path, folder: &Path, out: &Path, owner: &dyn
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
     let request = pack::Request { folder, out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION, browser: None };
-    let packaged = pack::pack(&request, &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
+    let packaged = pack::pack_smaller(&request, &[], Some(&Smaller::new(Some(home))), &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
     let mut notes = Vec::new();
     for host in &packaged.hosts {
         let build = Build { version: packaged.version, root: packaged.build_id, time: now };

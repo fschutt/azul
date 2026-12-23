@@ -60,6 +60,9 @@ azlin-termkit = { path = "../../libs/termkit" }
 # line runs (AzDrive depends on the library, not on the azproxy program).
 azlin-sdt = { path = "../../libs/sdt" }
 azlin-page-approval = { path = "../../libs/page-approval" }
+# The pictures, styles and scripts of a page made smaller when it is packaged, as the command line does; the results are kept in the
+# folder that both share.
+azlin-optimize = { path = "../../libs/optimize", features = ["site"] }
 # The same features azul-layout and AzCalendar build chrono with (the local time of a date).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The settings file (already in the tree through azlin-storage and azul-layout).
