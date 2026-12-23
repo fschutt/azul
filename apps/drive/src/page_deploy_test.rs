@@ -422,7 +422,7 @@ fn a_job_says_what_it_needs_and_runs_on_its_own() {
     assert!(package.cuts_data());
     match package.run(&keyring) {
         PageDone::Page(made) => assert!(made.is_ok(), "{made:?}"),
-        other @ (PageDone::Website(_) | PageDone::Send(_)) => panic!("{other:?}"),
+        other @ (PageDone::Website(_) | PageDone::Send(_) | PageDone::Looked(..) | PageDone::AzWorkspace(_)) => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), [OWNER_ITEM]);
 }
@@ -517,7 +517,7 @@ fn a_page_for_a_bucket_is_uploaded_at_its_object_and_the_words_name_the_drive() 
     let job = PageJob::Package { plan: Box::new(planned), upload: Some(Arc::new(LocalDrive::new(bench.dir.path().join("bucket2")))), now: 1_800_000_000 };
     match job.run(&keyring) {
         PageDone::Page(made) => assert!(made.is_ok(), "{made:?}"),
-        other @ (PageDone::Website(_) | PageDone::Send(_)) => panic!("{other:?}"),
+        other @ (PageDone::Website(_) | PageDone::Send(_) | PageDone::Looked(..) | PageDone::AzWorkspace(_)) => panic!("{other:?}"),
     }
     assert!(bench.dir.path().join("bucket2/pages/site.sdt").is_file());
     // A drive that refuses has words with its name.
