@@ -26,7 +26,7 @@ What a picture takes stays under the memory of a site, and a process does not gr
    if (memory_info == (MemoryInfo *) NULL)
 --- a/MagickCore/cache.c
 +++ b/MagickCore/cache.c
-@@ -1091,6 +1091,98 @@
+@@ -1091,6 +1091,108 @@
    return(status == -1 ? MagickFalse : MagickTrue);
  }
  
@@ -35,6 +35,9 @@ What a picture takes stays under the memory of a site, and a process does not gr
 +  "memory" of the policy. A WebAssembly program cannot give memory back: with
 +  malloc() alone, the holes that the picture before left are a little too small
 +  for the next one, and the process grows with each picture. One thread.
++
++  What is handed out is cleared, large or small: rows that a reader does not
++  write (a file that is cut off) must not show the picture of somebody else.
 +*/
 +#define PixelArenaThreshold  (1024*1024)
 +#define PixelArenaPieces  1024
@@ -56,6 +59,13 @@ What a picture takes stays under the memory of a site, and a process does not gr
 +static PixelArenaPiece
 +  pixel_arena_piece[PixelArenaPieces];  /* in use, in the order of start */
 +
++static void *ClearPixelMemory(void *pixels,const size_t length)
++{
++  if (pixels != (void *) NULL)
++    (void) memset(pixels,0,length);
++  return(pixels);
++}
++
 +static void *AcquirePixelMemory(const size_t length)
 +{
 +  size_t
@@ -64,13 +74,13 @@ What a picture takes stays under the memory of a site, and a process does not gr
 +    start;
 +
 +  if (length < PixelArenaThreshold)
-+    return(AcquireAlignedMemory(1,length));
++    return(ClearPixelMemory(AcquireAlignedMemory(1,length),length));
 +  if (pixel_arena == (unsigned char *) NULL)
 +    {
 +      pixel_arena_length=GetMaxMemoryRequest();
 +      pixel_arena=(unsigned char *) AcquireAlignedMemory(1,pixel_arena_length);
 +      if (pixel_arena == (unsigned char *) NULL)
-+        return(AcquireAlignedMemory(1,length));
++        return(ClearPixelMemory(AcquireAlignedMemory(1,length),length));
 +    }
 +  if ((length > pixel_arena_length) || (pixel_arena_pieces == PixelArenaPieces))
 +    return(NULL);
@@ -97,7 +107,7 @@ What a picture takes stays under the memory of a site, and a process does not gr
 +  pixel_arena_piece[i].start=start;
 +  pixel_arena_piece[i].end=end;
 +  pixel_arena_pieces++;
-+  return(pixel_arena+start);
++  return(ClearPixelMemory(pixel_arena+start,length));
 +}
 +
 +static void *RelinquishPixelMemory(void *pixels)
@@ -125,7 +135,7 @@ What a picture takes stays under the memory of a site, and a process does not gr
  static inline void RelinquishPixelCachePixels(CacheInfo *cache_info)
  {
    switch (cache_info->type)
-@@ -1108,7 +1200,7 @@
+@@ -1108,7 +1210,7 @@
          }
  #endif
        if (cache_info->mapped == MagickFalse)
@@ -134,7 +144,7 @@ What a picture takes stays under the memory of a site, and a process does not gr
            cache_info->pixels);
        else
          {
-@@ -4062,7 +4154,7 @@
+@@ -4062,7 +4164,7 @@
              {
                cache_info->mapped=MagickFalse;
                cache_info->pixels=(Quantum *) MagickAssumeAligned(
