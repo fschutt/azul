@@ -439,7 +439,8 @@ mod remote {
                 return Err(Failure::new(exit::TRY_LATER, "access-unsure", format!("{name} did not say whether it holds settings of {site}: {why}")));
             }
         }
-        let nobody = read.servers.all_done().is_some() && read.servers.split().done.iter().all(|(_, holding)| !holding.site);
+        // Whoever begins again does not wait for a server that says nothing.
+        let nobody = (trust == Trust::Nothing || read.servers.all_done().is_some()) && read.servers.split().done.iter().all(|(_, holding)| !holding.site);
         let mut names = Vec::new();
         let mut ids = Vec::new();
         for (name, holding) in read.servers.rows() {

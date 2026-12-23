@@ -452,10 +452,19 @@ pub fn take_in(site: &Store, limits: &Limits, now: u64, file: &Path, signed: &Si
 /// Brings the files of the keys in line with the list: takes away the tickets that are over, writes the previews, and makes a version live that
 /// waited for the yes of the owner. One line for each version that went live or could not.
 pub fn settle(site: &Store, limits: &Limits, now: u64) -> Vec<String> {
+    settle_now(site, limits, now).unwrap_or_else(|failure| vec![format!("the deploy keys are not looked at: {}", failure.message)])
+}
+
+/// [`settle`] for a command of the owner, which says that the previews of a stopped key are closed.
+///
+/// # Errors
+///
+/// The files were not brought in line: the loop of the site tries it again.
+pub fn settle_now(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
     if !list::dir(site).is_dir() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    settle_all(site, limits, now).unwrap_or_else(|failure| vec![format!("the deploy keys are not looked at: {}", failure.message)])
+    settle_all(site, limits, now)
 }
 
 fn settle_all(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {

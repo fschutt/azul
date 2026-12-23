@@ -45,6 +45,8 @@ pub enum Cause {
     NotForIt,
     /// Another command works on this server.
     Busy,
+    /// This computer has no record of the server and cannot ask it.
+    Stranger,
     /// A failure that ends a command and that no reader of a row acts on. Its word goes to scripts as it is, and a program that finds it treats
     /// the row by its variant alone.
     Unlisted(String),
@@ -88,6 +90,7 @@ impl answer::Cause for Cause {
             Cause::NotHeldBack => "not-held-back",
             Cause::NotForIt => "not-for-it",
             Cause::Busy => "server-busy",
+            Cause::Stranger => "unknown-server",
             Cause::Unlisted(code) => code,
         }
     }
@@ -193,6 +196,26 @@ pub fn summary<T>(answers: &Answers<T>, done: &str) -> String {
     }
     let rest: String = groups.iter().map(|(words, names)| format!("; {words}: {}", names.join(", "))).collect();
     format!("{} of {} {done}{rest}", answers.split().done.len(), answers.rows().len())
+}
+
+/// `WHAT on a, b`, and the servers where it is not so by name, with `else_there`: what that means there. For a sentence that somebody trusts, such
+/// as that a key is stopped.
+#[must_use]
+pub fn sentence<T>(answers: &Answers<T>, what: &str, else_there: &str) -> String {
+    let split = answers.split();
+    let done: Vec<&str> = split.done.iter().map(|(server, _)| *server).collect();
+    match (done.is_empty(), split.others.is_empty()) {
+        (false, true) => format!("{what} on {}", done.join(", ")),
+        (false, false) => format!("{what} on {}, and NOT on {}: {else_there}", done.join(", "), split.others.join(", ")),
+        (true, _) => format!("no server said that {what}. Not sure of {}: {else_there}", split.others.join(", ")),
+    }
+}
+
+/// The rows as a JSON object ([`azlin_mesh::answer::Answers::to_json`]), for a command that has more to say in the same object. What a server did
+/// is `null`: the command says it for all of them.
+#[must_use]
+pub fn to_value<T>(answers: &Answers<T>) -> serde_json::Value {
+    serde_json::from_str(&answers.to_json(|_| "null".to_string())).unwrap_or_default()
 }
 
 /// Writes the reason of every row that is not done, one line for each.

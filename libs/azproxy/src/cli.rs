@@ -2162,7 +2162,8 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     if bundle.starts_with(crate::deploykey::list::HEADER) {
         let taken = crate::deploykey::list::accept(&store, &bundle, env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
-        for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
+        let settled = crate::deploykey::take::settle_now(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now);
+        for line in settled.map_err(|failure| Failure { message: format!("the list of the deploy keys is taken, and the previews are not in line with it yet: {}", failure.message), ..failure })? {
             say(out, &format!("{line}\n"))?;
         }
         return Ok(exit::OK);
