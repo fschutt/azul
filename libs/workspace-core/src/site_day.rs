@@ -215,6 +215,18 @@ impl SiteDay {
         Some(SiteDay { host: host.to_string(), servers })
     }
 
+    /// The same for every site that a server in the answer has, in the order of the names.
+    #[must_use]
+    pub fn parse_all(json: &[u8]) -> Option<Vec<SiteDay>> {
+        let value: Value = serde_json::from_slice(json).ok()?;
+        let proxies: Vec<&Value> = value.get("proxies")?.as_array()?.iter().take(MAX_SERVERS).collect();
+        let hosts: std::collections::BTreeSet<&str> = proxies.iter().flat_map(|proxy| list(proxy, "sites")).filter_map(|site| site.get("host")?.as_str()).collect();
+        let has = |proxy: &Value, host: &str| list(proxy, "sites").iter().any(|site| site.get("host").and_then(Value::as_str) == Some(host));
+        // a server that answers and does not have the site is no server of this site
+        let of = |host: &str| proxies.iter().filter(|proxy| has(proxy, host)).map(|proxy| server(proxy, host)).collect();
+        Some(hosts.into_iter().map(|host| SiteDay { host: host.to_string(), servers: of(host) }).collect())
+    }
+
     /// The steps of all servers put together, the oldest first.
     #[must_use]
     pub fn merged(&self) -> Vec<Step> {

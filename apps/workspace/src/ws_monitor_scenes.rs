@@ -161,6 +161,19 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
             out.put(&limits, "mail.dns.drift", &[("domain", domain.as_str()), ("check", check)], Kind::State, 0.0);
         }
     }
+    for (salt, page) in ["shop.example.org", "www.example.org"].iter().enumerate() {
+        let one = &[("page", *page)];
+        let busy = 0.6 + 0.4 * (hours / 24.0 * std::f64::consts::TAU).cos();
+        out.put(&limits, "pages.down", one, Kind::State, 0.0);
+        out.put(&limits, "pages.cert.days", one, Kind::Gauge, 61.0 + (age / DAY) as f64);
+        out.put(&limits, "pages.response.ms", one, Kind::Gauge, 28.0 + 9.0 * noise(index, 90 + salt as u64));
+        out.put(&limits, "pages.requests.minute", one, Kind::Gauge, busy * (40.0 + 12.0 * noise(index, 93 + salt as u64)) / (1 + salt) as f64);
+    }
+    let one = &[("runner", "build-1")];
+    out.put(&limits, "runner.offline", one, Kind::State, 0.0);
+    out.put(&limits, "runner.queue.length", one, Kind::Gauge, (3.0 * noise(index, 96)).floor());
+    out.put(&limits, "runner.job.seconds", one, Kind::Gauge, 240.0 + 90.0 * noise(index, 97));
+    out.put(&limits, "runner.job.failed.day", one, Kind::Gauge, (2.0 * noise(index / 96, 98)).floor());
     out.put(&limits, "workspace.members.count", &[], Kind::Gauge, shape.members as f64);
     out.put(&limits, "workspace.servers.count", &[], Kind::Gauge, shape.hosts.len() as f64);
     out.put(&limits, "workspace.domains.count", &[], Kind::Gauge, shape.domains.len() as f64);
@@ -219,9 +232,7 @@ fn seed(ws: &mut Ws) {
             engine.gaps.extend(source_drive::app_only_gaps(&host.id));
         }
     }
-    for (part, source, why) in [(Part::Pages, "pages", "azworkspace-gap-pages-none"), (Part::Runners, "runners", "azworkspace-gap-runners-none"), (Part::Storage, "storage", "azworkspace-gap-storage-none")] {
-        engine.gaps.push(Gap::not_available(part, source, "all", Words::new(why)));
-    }
+    engine.gaps.push(Gap::not_available(Part::Storage, "storage", "all", Words::new("azworkspace-gap-storage-none")));
     ws.monitor.redrawn = end;
 }
 
