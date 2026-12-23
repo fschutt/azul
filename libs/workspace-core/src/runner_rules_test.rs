@@ -34,8 +34,8 @@ fn a_secret_is_found_at_the_runners_whose_settings_name_it() {
         agent: false,
         rules: Rules { names, ..Rules::default() },
         follows: Follows::Silent,
-        heavy: None,
-        compute_why: None,
+        heavy: Heavy::NotSaid,
+        compute: Hardware::NotSaid,
     };
     let list = RunnerList { version: 3, may_sign: true, list: vec![runner("a", some(&["NPM_TOKEN"])), runner("b", None), runner("c", some(&["npm_token"]))] };
     assert_eq!(list.naming("NPM_TOKEN"), vec!["A".to_string()], "azci compares the exact name");

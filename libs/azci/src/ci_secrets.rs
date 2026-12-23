@@ -13,8 +13,9 @@ use std::{collections::BTreeSet, rc::Rc};
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    ci_run::Entry,
+    ci_run::{Entry, NotHere},
     expr,
+    refusal::Refusal,
     secrets::{self, Got, Values},
     shell::quote,
     workflow::{Job, What, Workflow},
@@ -39,19 +40,17 @@ impl Held {
     }
 
     /// Whether the job can have its secrets on this machine.
-    pub fn serves(&self, entry: &Entry) -> Result<(), String> {
-        match entry.secrets.iter().find_map(|name| self.why_not(name)) {
-            Some(why) => Err(why.to_string()),
-            None => Ok(()),
-        }
+    pub fn serves(&self, entry: &Entry) -> Result<(), NotHere> {
+        entry.secrets.iter().find_map(|name| self.why_not(name)).map_or(Ok(()), Err)
     }
 
-    fn why_not(&self, name: &str) -> Option<&str> {
-        self.refused.as_deref().or_else(|| self.got.denied.get(name).map(String::as_str))
+    fn why_not(&self, name: &str) -> Option<NotHere> {
+        let refused = self.refused.as_deref().map(|why| NotHere::NoSecrets(why.to_string()));
+        refused.or_else(|| self.got.denied.get(name).cloned().map(NotHere::Refused))
     }
 
     /// The names that the settings of the machine keep from its jobs.
-    pub fn denied(&self) -> impl Iterator<Item = (&String, &String)> {
+    pub fn denied(&self) -> impl Iterator<Item = (&String, &Refusal)> {
         self.got.denied.iter()
     }
 

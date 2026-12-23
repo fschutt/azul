@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! envelope  {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}
-//! body      {"v":1,"name":"home","epoch":N,"issued":T,"owner":{"suite":3,"keys":"<hex>"},
+//! body      {"v":1,"name":"home","epoch":N,"issued":T,"settings":N,"owner":{"suite":3,"keys":"<hex>"},
 //!            "devices":[{"id":"<64 hex>","name":"pc","role":"founder","suite":3,"keys":"<hex>"}]}
 //! ```
 //!
@@ -21,7 +21,7 @@
 //! `add`, `remove`, `sign`, `open`), `Signed`, `load`, `found`, `accept` and `commit`. No code here opens a connection.
 
 use crate::clock::now_s;
-use crate::fsio::{read_capped, write_private};
+use crate::fsio::{locked, read_capped, write_private};
 use azul_crypto::{
     hash::{hash_role, HashRole},
     sig::VerifyKeys,
@@ -33,7 +33,7 @@ use azlin_mesh_requests::MACHINE_NAME_MAX;
 use super::{
     keys::{self, Identity, Owner, DOMAIN_LIST, MAX_KEYS_BYTES, MAX_SIG_BYTES},
     limits::MAX_DEVICES,
-    names,
+    names, rights,
     util::{hex, s, unhex, unhex32, Home},
 };
 
@@ -127,6 +127,9 @@ pub struct List {
     pub name: String,
     pub epoch: u64,
     pub issued: u64,
+    /// The number that the settings of the machines had when this list was signed, 0 for none: a machine that has the list has to have
+    /// them from this number on (`rights.rs`).
+    pub settings: u64,
     /// The keys of the owner: suite and the hex of the bundle.
     pub owner_suite: u16,
     pub owner_keys: String,
@@ -148,6 +151,7 @@ impl List {
             name: names::DEFAULT_NAME.to_string(),
             epoch: 1,
             issued: now_s(),
+            settings: 0,
             owner_suite: owner.verify.suite.0,
             owner_keys: hex(&owner.verify.to_bytes()),
             devices: vec![Device::of(founder, name, ROLE_FOUNDER)],
@@ -230,7 +234,7 @@ impl List {
     fn body(&self) -> Vec<u8> {
         let devices: Vec<Value> = self.devices.iter().map(Device::json).collect();
         serde_json::to_vec(&json!({
-            "v": 1, "name": self.name, "epoch": self.epoch, "issued": self.issued,
+            "v": 1, "name": self.name, "epoch": self.epoch, "issued": self.issued, "settings": self.settings,
             "owner": {"suite": self.owner_suite, "keys": self.owner_keys}, "devices": devices,
         }))
         .unwrap_or_default()
@@ -272,6 +276,7 @@ impl List {
         keys::verify(&owner_verify, DOMAIN_LIST, &body, &signature)?;
         let epoch = value.get("epoch").and_then(Value::as_u64).ok_or("the list has no epoch")?;
         let issued = value.get("issued").and_then(Value::as_u64).ok_or("the list has no date")?;
+        let settings = value.get("settings").and_then(Value::as_u64).unwrap_or(0);
         let devices = value.get("devices").and_then(Value::as_array).ok_or("the list has no members")?;
         if devices.len() > MAX_DEVICES {
             return Err(format!("the list has {} members; the most is {MAX_DEVICES}", devices.len()));
@@ -288,7 +293,7 @@ impl List {
                 checked
             }
         };
-        let list = List { name, epoch, issued, owner_suite, owner_keys, devices: devices? };
+        let list = List { name, epoch, issued, settings, owner_suite, owner_keys, devices: devices? };
         if list.devices.iter().filter(|d| d.role == ROLE_FOUNDER).count() != 1 {
             return Err("the list has not exactly one founder".to_string());
         }
@@ -344,16 +349,20 @@ pub fn found_named(home: &Home, owner: &Owner, founder: &Identity, machine: &str
     Ok(Signed { list, envelope })
 }
 
-/// Signs and keeps a changed list. The epoch must be higher than the one on disk.
+/// Signs and keeps a changed list. The epoch must be higher than the one on disk. Whoever changes the list is alone with it, here and in
+/// [`offer`]: a list that was checked against the kept one is not overtaken by another.
 pub fn commit(home: &Home, owner: &Owner, list: &List) -> Result<Signed, String> {
-    if let Some(current) = load(home)? {
-        if list.epoch <= current.list.epoch {
-            return Err(format!("the epoch {} is not above the epoch {} that this machine has", list.epoch, current.list.epoch));
+    locked(&home.members_file(), || {
+        if let Some(current) = load(home)? {
+            if list.epoch <= current.list.epoch {
+                return Err(format!("the epoch {} is not above the epoch {} that this machine has", list.epoch, current.list.epoch));
+            }
         }
-    }
-    let envelope = list.sign(owner)?;
-    save(home, &envelope)?;
-    Ok(Signed { list: list.clone(), envelope })
+        let list = List { settings: list.settings.max(rights::seen(home)), ..list.clone() };
+        let envelope = list.sign(owner)?;
+        save(home, &envelope)?;
+        Ok(Signed { list, envelope })
+    })
 }
 
 /// Offers a list from the network to this machine: its signature must be the owner's, and it is kept only when its
@@ -361,16 +370,18 @@ pub fn commit(home: &Home, owner: &Owner, list: &List) -> Result<Signed, String>
 /// joining) takes the first one it is given, once: the person compared the fingerprints before this was asked. Returns the
 /// list that was offered and whether it was kept.
 pub fn offer(home: &Home, envelope: &Value) -> Result<(List, bool), String> {
-    let current = load(home)?;
-    let pinned = current.as_ref().map(|c| c.list.owner_keys.as_str());
-    let list = List::open(envelope, pinned)?;
-    match &current {
-        Some(current) if list.epoch <= current.list.epoch => Ok((list, false)),
-        _ => {
-            save(home, envelope)?;
-            Ok((list, true))
+    locked(&home.members_file(), || {
+        let current = load(home)?;
+        let pinned = current.as_ref().map(|c| c.list.owner_keys.as_str());
+        let list = List::open(envelope, pinned)?;
+        match &current {
+            Some(current) if list.epoch <= current.list.epoch => Ok((list, false)),
+            _ => {
+                save(home, envelope)?;
+                Ok((list, true))
+            }
         }
-    }
+    })
 }
 
 /// Like [`offer`], but a list that is not newer is an error.

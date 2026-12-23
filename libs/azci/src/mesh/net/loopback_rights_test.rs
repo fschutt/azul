@@ -139,7 +139,7 @@ async fn a_sender_that_is_not_ticked_is_refused_before_anything_is_fetched() {
     assert_eq!((net.started(), net.fetched()), (1, fetched), "nothing of a refused job came here");
     // the machine says so to whoever asks, and only about the one that asks
     let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
-    assert!(client::ping(&conn).await.unwrap()["rights"]["refuses"].as_str().is_some());
+    assert!(client::ping(&conn).await.unwrap()["rights"]["refuses"]["no"] == "sender");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

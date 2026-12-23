@@ -24,6 +24,7 @@ use azlin_secrets::{
 
 use crate::{
     keychain::{self, Dialogs},
+    refusal::Refusal,
     rights::Applied,
     shell::quote,
 };
@@ -256,7 +257,7 @@ pub struct Source<'a> {
     pub has_keyring: bool,
     pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
     /// The rule that the owner of the network made for a machine (`rights.rs`).
-    pub rule: &'a dyn Fn(&str) -> Result<Option<Applied>, String>,
+    pub rule: &'a dyn Fn(&str) -> Result<Option<Applied>, Refusal>,
 }
 
 /// What a run holds for its jobs on one machine.
@@ -264,7 +265,7 @@ pub struct Source<'a> {
 pub struct Got {
     pub values: Values,
     /// The names, as the jobs read them, that the settings of the machine keep from it, each with the reason.
-    pub denied: BTreeMap<String, String>,
+    pub denied: BTreeMap<String, Refusal>,
 }
 
 impl Source<'_> {
@@ -296,7 +297,7 @@ impl Source<'_> {
 
     /// The secrets that the machine may have, and the names of the others. Those are not read.
     fn read_open(&self, wanted: &Wanted, runner: &str) -> Result<Got, String> {
-        let denied: BTreeMap<String, String> = match (self.rule)(runner)? {
+        let denied: BTreeMap<String, Refusal> = match (self.rule)(runner)? {
             Some(rule) => rule.denied(wanted.names.iter().map(String::as_str)).into_iter().collect(),
             None => BTreeMap::new(),
         };
@@ -407,7 +408,7 @@ pub fn for_run_from(wanted: &Wanted, from: &[(String, String, String)], machines
 
 /// Puts the values of one store under the names that the job reads, those that `may_see` allows. A store that does not give them leaves the
 /// machine without secrets.
-fn put_from(have: &mut Result<Got, String>, more: Result<Got, String>, list: &[(&str, &str)], may_see: &dyn Fn(&str) -> Result<(), String>) {
+fn put_from(have: &mut Result<Got, String>, more: Result<Got, String>, list: &[(&str, &str)], may_see: &dyn Fn(&str) -> Result<(), Refusal>) {
     match (&mut *have, more) {
         (Ok(have), Ok(more)) => {
             for (name, there) in list {

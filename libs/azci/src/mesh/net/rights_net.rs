@@ -5,7 +5,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{job::Store, rights::Rule};
+use crate::{
+    job::Store,
+    refusal::{Fault, Refusal},
+    rights::{Compute, HeavyRuns, Rule},
+};
 
 use super::{
     cli::runtime,
@@ -24,9 +28,9 @@ const ANSWER_TIME: Duration = Duration::from_secs(12);
 pub enum Follows {
     /// It said so itself. Version 0 are the defaults; `since` counts from 1970.
     Version { epoch: u64, since: u64 },
-    /// It answers and takes no job: why.
-    Stopped(String),
-    /// It did not answer: why.
+    /// It answers and takes no job, because its settings cannot be read.
+    Stopped(Fault),
+    /// It did not answer: what the connection said.
     Silent(String),
 }
 
@@ -43,9 +47,9 @@ pub struct Row {
     pub rule: Rule,
     pub follows: Follows,
     /// Whether it takes heavy runs of others as it is now; `None` when it did not say.
-    pub heavy: Option<bool>,
-    /// Why its hardware has no confidential compute; `None` when it has, or did not say.
-    pub compute_why: Option<String>,
+    pub heavy: Option<HeavyRuns>,
+    /// Whether its hardware has confidential compute; `None` when it did not say.
+    pub compute: Option<Compute>,
     pub jobs: Option<u64>,
 }
 
@@ -91,7 +95,7 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
     said.push((me.clone(), Ok(serde_json::json!({"rights": rights::pong_part(home, &me)}))));
     // both may have come with the answers
     let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let held = rights::load(home)?;
+    let held = rights::load(home).map_err(Refusal::Unreadable)?;
     let rows = signed.list.devices.iter().map(|device| {
         let answer = said.iter().find(|(id, _)| *id == device.id).map_or_else(|| Err("no answer".to_string()), |(_, answer)| answer.clone());
         let part = answer.as_ref().ok().map(|pong| pong["rights"].clone());
@@ -103,8 +107,8 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
             agent: device.role == devices::ROLE_AGENT,
             rule: held.as_ref().map(|held| held.record.rule_of(&device.id)).unwrap_or_default(),
             follows: follows_of(&answer),
-            heavy: part.as_ref().and_then(|part| part["heavy"].as_bool()),
-            compute_why: part.as_ref().and_then(|part| part["compute_why"].as_str().map(|why| crate::textfmt::one_line(why, 200))),
+            heavy: part.as_ref().and_then(|part| HeavyRuns::of_tag(part["heavy"].as_str()?)),
+            compute: part.as_ref().and_then(|part| Compute::of_tag(part["compute"].as_str()?)),
             jobs: answer.as_ref().ok().and_then(|pong| pong["jobs"].as_u64()),
         }
     });
@@ -116,10 +120,9 @@ fn follows_of(answer: &Result<Value, String>) -> Follows {
         Err(why) => return Follows::Silent(crate::textfmt::one_line(why, 200)),
         Ok(pong) => &pong["rights"],
     };
-    match (part["epoch"].as_u64(), part["why"].as_str()) {
-        (Some(epoch), None) => Follows::Version { epoch, since: part["since"].as_u64().unwrap_or(0) },
-        (_, Some(why)) => Follows::Stopped(crate::textfmt::one_line(why, 200)),
-        (None, None) => Follows::Stopped("it does not say which settings it follows".to_string()),
+    match (part["epoch"].as_u64(), &part["fault"]) {
+        (Some(epoch), Value::Null) => Follows::Version { epoch, since: part["since"].as_u64().unwrap_or(0) },
+        (_, fault) => Follows::Stopped(Fault::from_json(fault)),
     }
 }
 

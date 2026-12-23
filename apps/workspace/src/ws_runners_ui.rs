@@ -16,7 +16,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     mesh::{Machine, MachineKind},
     networks::NetworkKind,
-    runner_rules::{Follows, Rules, Runner, RunnerList},
+    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList},
     runners::RunnerRow,
 };
 
@@ -101,7 +101,7 @@ fn runners(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app:
 fn follows_line(runner: &Runner, newest: u64) -> String {
     let (version, since) = match &runner.follows {
         Follows::Silent => return t("azworkspace-runner-not-reached"),
-        Follows::Stopped(why) => return t_args("azworkspace-runner-stopped", &[("why", Arg::from(why.as_str()))]),
+        Follows::Stopped(why) => return t_args("azworkspace-runner-stopped", &[("why", Arg::from(t(why.key())))]),
         Follows::Version { version: 0, .. } if newest == 0 => return t("azworkspace-runner-follows-defaults"),
         Follows::Version { version, since } => (*version, *since),
     };
@@ -179,12 +179,15 @@ fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace
     rows.push(line("builds", &t("azworkspace-runner-builds"), rules.builds, Rules { builds: !rules.builds, ..rules.clone() }, may));
     rows.push(line("tests", &t("azworkspace-runner-tests"), rules.tests, Rules { tests: !rules.tests, ..rules.clone() }, may));
     // what the size of the machine decides is known while nobody decided for it
-    let by_size = if runner.rules.heavy.is_none() { runner.heavy } else { None };
+    let by_size = match (runner.rules.heavy, runner.heavy) {
+        (None, Heavy::Taken) => Some(true),
+        (None, Heavy::Small) => Some(false),
+        (None, Heavy::Off | Heavy::NotSaid) | (Some(_), _) => None,
+    };
     let heavy = rules.heavy.or(by_size).unwrap_or(false);
     rows.push(line("heavy", &t("azworkspace-runner-heavy"), heavy, Rules { heavy: Some(!heavy).filter(|on| Some(*on) != by_size), ..rules.clone() }, may));
-    let can_compute = runner.compute_why.is_none() && matches!(runner.follows, Follows::Version { .. });
-    rows.push(line("compute", &t("azworkspace-runner-compute"), rules.compute, Rules { compute: !rules.compute, compute_idle: true, ..rules.clone() }, may && (can_compute || rules.compute)));
-    if runner.compute_why.is_some() {
+    rows.push(line("compute", &t("azworkspace-runner-compute"), rules.compute, Rules { compute: !rules.compute, compute_idle: true, ..rules.clone() }, may && (runner.compute == Hardware::Possible || rules.compute)));
+    if runner.compute == Hardware::Missing {
         rows.push(muted(&t("azworkspace-runner-compute-no-hardware")).with_id("workspace-runner-compute-why"));
     }
     if rules.compute {

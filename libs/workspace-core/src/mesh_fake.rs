@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
     mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
-    runner_rules::{Follows, Rules, Runner, RunnerList},
+    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList},
     words::Words,
 };
 
@@ -77,8 +77,8 @@ impl FakeMesh {
             agent: false,
             rules: Rules::default(),
             follows: Follows::Version { version, since },
-            heavy: Some(true),
-            compute_why: Some("this processor has no confidential virtual machines".to_string()),
+            heavy: Heavy::Taken,
+            compute: Hardware::Missing,
         }
     }
 

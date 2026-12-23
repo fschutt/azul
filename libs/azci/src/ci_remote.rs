@@ -27,7 +27,7 @@ use crate::{
     ci_ask::{self, Answer, Ask, Need},
     ci_cache,
     ci_ref::{self, RunRef},
-    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, Running},
+    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running},
     ci_secrets,
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
@@ -95,23 +95,21 @@ impl Member {
     }
 
     /// Whether the machine can take jobs of this azci at all. A machine that never answered may.
-    pub fn fits(&self) -> Result<(), String> {
+    pub fn fits(&self) -> Result<(), NotHere> {
         if matches!(self.name.as_str(), "here" | "local") {
-            return Err("its name is the word for this machine: it has to join under another name".to_string());
+            return Err(NotHere::Name);
         }
         let facts = self.now();
         if facts.seen.is_none() {
             return Ok(());
         }
         if facts.protocol != ci_ask::PROTOCOL {
-            return Err("its azci takes no jobs of a workflow run (another version: azci update)".to_string());
+            return Err(NotHere::OtherAzci);
         }
-        if !facts.takes.refuses.is_empty() {
-            return Err(facts.takes.refuses);
-        }
+        facts.takes.any()?;
         let mine = ci_cache::engine_mark();
         if facts.engine != mine {
-            return Err(format!("it runs {:?} and this machine {mine:?}", facts.engine));
+            return Err(NotHere::OtherEngine { theirs: facts.engine, mine });
         }
         Ok(())
     }
@@ -322,16 +320,16 @@ impl Away {
 }
 
 impl Launcher for Away {
-    fn takes(&self, entry: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.member.fits()?;
         if let Some(why) = &entry.stays {
-            return Err(why.clone());
+            return Err(NotHere::Stays(why.clone()));
         }
         self.member.now().takes.takes(&self.judge.kinds(&entry.file, &entry.key, &self.snapshot.root)?)?;
         self.secrets.serves(entry)?;
         let file = self.file_of(entry);
         if !self.snapshot.names.contains(&file) {
-            return Err(format!("{file} is not a file that git tracks here, so it does not go to another machine"));
+            return Err(NotHere::NotTracked(file));
         }
         Ok(())
     }
