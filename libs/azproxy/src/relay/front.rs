@@ -69,6 +69,8 @@ const LONG_TIME: Duration = Duration::from_secs(60);
 const MAX_HELD: usize = 128 * 1024 * 1024;
 /// How long a connection of the app may be silent between two commands.
 const SILENT_MOST: Duration = Duration::from_secs(600);
+/// How long after a connection failed an app that signs in needs one that answers ([`super::everybody::line_for`]).
+const DOUBT: Duration = Duration::from_secs(30);
 /// The shortest time a packet of the database may take from its first byte to its last, and the time the app has to take one.
 pub(super) const ANSWER_LEAST: Duration = Duration::from_secs(60);
 
@@ -181,6 +183,8 @@ pub struct Target {
     version: Mutex<Option<String>>,
     /// A connection to the database failed since somebody looked: the owner is told soon and not at the next round.
     failed: AtomicBool,
+    /// When a connection failed the last time.
+    last_failure: Mutex<Option<Instant>>,
     /// Called with the text of each statement that writes.
     wrote: Box<dyn Fn(&str) + Send + Sync>,
     /// Called when somebody wrote past every proxy.
@@ -232,7 +236,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, foreign: None, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -339,6 +343,13 @@ impl Target {
     /// The database went away in the middle of something.
     pub(super) fn has_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
+        *self.last_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Whether a connection failed a moment ago. One that works says nothing about the next: a database that is full, or one of several behind one address
+    /// that is down, takes some and not others.
+    pub(super) fn is_in_doubt(&self) -> bool {
+        self.last_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|at| at.elapsed() < DOUBT)
     }
 
     /// Whether a connection failed since the last call.
@@ -347,7 +358,7 @@ impl Target {
     }
 
     pub(super) fn dial(&self, login: Login) -> Result<MySqlConn, RelayError> {
-        let mut conn = self.dialer.dial(login).inspect_err(|_| self.failed.store(true, Ordering::Relaxed))?;
+        let mut conn = self.dialer.dial(login).inspect_err(|_| self.has_failed())?;
         *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(conn.version().to_string());
         self.keep_read_only(&mut conn)?;
         Ok(conn)
@@ -966,9 +977,13 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         (Some(_) | None, None) | (None, Some(_)) => None,
     };
     if let Some(reader) = reader {
+        let line = match super::everybody::line_for(&target, login, &reader) {
+            Ok(line) => line,
+            Err(error) => return send(&mut out, seq, &failed(&error)),
+        };
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader);
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader, line);
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
@@ -1119,7 +1134,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             // The database went away, or said something that is no answer: the app gets the error that its driver knows as "connect again".
             // It is sent only when nothing of an answer was, else the app would read it as a row.
             shared.failed.fetch_add(1, Ordering::Relaxed);
-            target.failed.store(true, Ordering::Relaxed);
+            target.has_failed();
             shared.missed();
             // The answer is lost, and the write may be done.
             wrote();

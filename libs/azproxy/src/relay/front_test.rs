@@ -18,6 +18,8 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
     pub(in crate::relay) gone: Arc<AtomicUsize>,
+    /// It takes no connection, and ends the ones it has.
+    pub(in crate::relay) away: Arc<AtomicBool>,
     /// Rows for a text that begins like this, before every other answer.
     pub(in crate::relay) says: Says,
     pub(in crate::relay) open: Arc<AtomicUsize>,
@@ -148,10 +150,16 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let kept = Arc::clone(&says);
     let (open, slow) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
     let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
+    let away = Arc::new(AtomicBool::new(false));
+    let is_away = Arc::clone(&away);
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
             let (opens, slows) = (Arc::clone(&opens), Arc::clone(&slows));
+            let is_away = Arc::clone(&is_away);
+            if is_away.load(Ordering::SeqCst) {
+                continue;
+            }
             thread::spawn(move || {
                 opens.fetch_add(1, Ordering::SeqCst);
                 let _opened = Opened(opens);
@@ -161,7 +169,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
                 let Some(_) = read_message(&mut sock, 1 << 16)? else { return Ok(()) };
                 sock.write_all(&frame(2, &ok_packet()))?;
                 while let Some((last, message)) = read_message(&mut sock, 1 << 26)? {
-                    if closes.load(Ordering::SeqCst) == id {
+                    if closes.load(Ordering::SeqCst) == id || is_away.load(Ordering::SeqCst) {
                         break;
                     }
                     let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(400)])));
@@ -182,7 +190,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, says: kept, open, slow }
+    Db { port, seen, gone, away, says: kept, open, slow }
 }
 
 struct Rig {

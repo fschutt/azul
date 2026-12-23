@@ -570,3 +570,28 @@ fn a_transaction_is_done_as_a_whole_or_not_at_all() {
     let has = |start: &str| texts.iter().any(|text| text.starts_with(start));
     assert!(has("INSERT") || !has("COMMIT"), "the INSERT got {:02x} and never came to the database; it saw {texts:?}", said[0][0]);
 }
+
+/// WordPress signs in again after a question without an answer, and takes a yes for a database that is there. A shop would then take the cart that it
+/// does not get for an empty one, and write that down when the database is back.
+#[test]
+fn an_app_that_lost_its_database_signs_in_again_only_when_it_is_back() {
+    use std::sync::atomic::Ordering::SeqCst;
+    static CART: &str = "SELECT session_value FROM wp_woocommerce_sessions WHERE session_key = 't_1'";
+    let bed = bed();
+    let person = "0a1b2c3d4e5f60718293";
+    let _ann = open_as_ann(&bed, person);
+    for name in [super::super::front::VISITOR, person] {
+        let user = format!("{APP_USER}.{name}");
+        let mut app = bed.app(&user);
+        bed.db.away.store(true, SeqCst);
+        let lost = app.query(CART, 1);
+        assert_eq!((lost[0][0], u16::from_le_bytes([lost[0][1], lost[0][2]])), (0xFF, 2006), "{}", text_of(&lost));
+        let again = || App::login(&bed.front, &user, PASSWORD, Some("wp"), "mysql_native_password").1;
+        assert_eq!((again()[0], again()[0]), (0xFF, 0xFF), "{user}");
+        // The page of everybody is thrown away when something is missing in it, so it is made as far as the kept answers go.
+        bed.app(EVERYBODY);
+        bed.db.away.store(false, SeqCst);
+        let there = bed.app(&user).query(CART, 5);
+        assert_ne!(there[0][0], 0xFF, "{}", text_of(&there));
+    }
+}

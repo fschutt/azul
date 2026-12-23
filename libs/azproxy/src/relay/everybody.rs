@@ -95,7 +95,7 @@ fn is_done(bytes: &[u8]) -> bool {
 }
 
 /// A connection to the database that says the settings of its question first.
-struct Line {
+pub(super) struct Line {
     login: Login,
     used: Option<InUse>,
     words: Translator,
@@ -211,6 +211,31 @@ pub(super) enum Reader {
     Person(Arc<Visit>),
 }
 
+/// The way to the database for a reader. It takes a connection with the first question that needs one. After a connection failed the app of a visitor or
+/// a person has to have one before it hears that it is signed in: WordPress signs in again after a question without an answer, and takes a yes for a
+/// database that is there. What it asks then and does not get it takes for empty, a cart above all, and it would write that down.
+///
+/// # Errors
+///
+/// The database does not answer.
+pub(super) fn line_for(target: &Arc<Target>, login: Login, reader: &Reader) -> Result<Line, RelayError> {
+    let rests = match reader {
+        Reader::Everybody | Reader::Visitor => REST_AS_IT_IS,
+        Reader::Person(_) => REST_FOR_PERSONS,
+    };
+    let mut line = Line::new(login, rests);
+    match reader {
+        // A page of which a question got no answer is thrown away.
+        Reader::Everybody => {}
+        Reader::Visitor | Reader::Person(_) if target.is_in_doubt() => {
+            line.ready(target, &[])?;
+            line.make_sure(target, &[])?;
+        }
+        Reader::Visitor | Reader::Person(_) => {}
+    }
+    Ok(line)
+}
+
 /// Where the answer to a question of the app comes from.
 #[must_use]
 enum Source {
@@ -225,21 +250,21 @@ enum Source {
 }
 
 /// Finds where the answer for `key` comes from; `is_away`: the database does not answer.
-fn source(answers: &Answers, key: &Key, (tables, counts): (&[String], bool), visit: Option<&Arc<Visit>>, is_away: bool) -> Source {
+fn source(answers: &Answers, key: &Key, (tables, counts): (&[String], bool), reader: &Reader, is_away: bool) -> Source {
     if is_away {
         return match answers.get_any(key) {
             Found::Kept(said) => Source::Kept(said),
             Found::Missing | Found::Written | Found::TooOld => Source::Nowhere,
         };
     }
-    match visit {
+    match reader {
         // A question about the server and the settings alone has one answer for all.
-        Some(visit) if !tables.is_empty() => {
+        Reader::Person(visit) if !tables.is_empty() => {
             // Of a view nobody knows which writes change it.
             let ahead = if counts || !answers.may_keep(tables) { None } else { visit.take(key) };
             ahead.map_or(Source::Database, Source::Ahead)
         }
-        Some(_) | None => match answers.get(key) {
+        Reader::Person(_) | Reader::Everybody | Reader::Visitor => match answers.get(key) {
             Found::Kept(said) => Source::Kept(said),
             Found::Missing | Found::Written | Found::TooOld => Source::Database,
         },
@@ -258,7 +283,7 @@ fn asks(text: &str) -> bool {
 }
 
 /// Serves a connection until the app leaves.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader) -> io::Result<()> {
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
@@ -266,7 +291,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         Reader::Everybody | Reader::Visitor => None,
         Reader::Person(visit) => Some(visit),
     };
-    let mut line = Line::new(login, if visit.is_some() { REST_FOR_PERSONS } else { REST_AS_IT_IS });
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
@@ -339,10 +363,11 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             },
             does => does,
         };
-        // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out.
-        let is_away = visit.is_none() && within.is_none() && answers.is_down();
+        // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out. The page of a
+        // visitor or a person is not made of old answers: his app hears that the database is gone.
+        let is_away = matches!(reader, Reader::Everybody) && within.is_none() && answers.is_down();
         match &does {
-            Does::Reads { tables, counts } if within.is_none() => match source(answers, &key, (tables, *counts), visit, is_away) {
+            Does::Reads { tables, counts } if within.is_none() => match source(answers, &key, (tables, *counts), reader, is_away) {
                 Source::Kept(said) => {
                     count_it();
                     out.write_all(&said.rows)?;
