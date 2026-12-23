@@ -468,7 +468,7 @@ const TOOLS_USED: &str = "tools: this run uses ";
 const TOOLS_COPIED: &str = "tools: copied ";
 const MODULE_CACHED: &str = "the cache of Wasmer has it";
 const MODULE_FROM_STORE: &str = "is in the cache of Wasmer";
-const MODULE_COMPILED: &str = "it is compiled here";
+const MODULE_COMPILED: &str = crate::compiled::COMPILED;
 
 /// The lines of a job's log that [`cache_note`] counts.
 pub static LOG_NEEDLES: [&str; 5] = [TOOLS_USED, TOOLS_COPIED, MODULE_CACHED, MODULE_FROM_STORE, MODULE_COMPILED];
