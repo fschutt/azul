@@ -67,7 +67,7 @@ impl AzproxyDatabases {
             found.add(&name, serving(&ran.out, host, &name));
             match reach {
                 Reach::Look if !found.servers.is_empty() => break,
-                Reach::Look | Reach::Change => {}
+                Reach::Look | Reach::Change | Reach::TakeBack => {}
             }
         }
         found.or_nobody(host)
@@ -82,8 +82,8 @@ impl AzproxyDatabases {
             answers.push((server, answer_of(&ran)));
         }
         match reach {
-            Reach::Look => {}
-            Reach::Change => answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable)))),
+            Reach::Look | Reach::Change => {}
+            Reach::TakeBack => answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable)))),
         }
         Ok(answers)
     }
@@ -99,8 +99,10 @@ impl AzproxyDatabases {
 enum Reach {
     /// The servers of the first network that has the website: each of them can tell.
     Look,
-    /// The servers of every network that has it, and the ones that say nothing: they may have it, so they missed the change.
+    /// The servers of every network that has it. A network that says nothing may have nothing to do with the website: it stops no change.
     Change,
+    /// The same, and a network that says nothing missed it: it may still have what is taken back.
+    TakeBack,
 }
 
 /// What the networks and the single servers said about a website.
@@ -323,7 +325,7 @@ impl DatabasesBackend for AzproxyDatabases {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        delivery_of(self.on_each(host, Reach::Change, &BindPlan::unbind_args(host), None)?)
+        delivery_of(self.on_each(host, Reach::TakeBack, &BindPlan::unbind_args(host), None)?)
     }
 
     fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
