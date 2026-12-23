@@ -283,7 +283,8 @@ impl RealSystems {
         let site = SitePlan { page: String::new(), network: network.to_string(), host: host.to_string() };
         let delivery = self.pages.revoke_previews(&site).map_err(|e| match e {
             PagesError::Unreachable | PagesError::Failed(_) => Off::unreachable(e.words()),
-            PagesError::Refused(_) | PagesError::NotBuilt(_) => Off::refused(e.words()),
+            // azproxy says nothing beside a call for the access
+            PagesError::Refused(_) | PagesError::NotBuilt(_) | PagesError::Beside { .. } => Off::refused(e.words()),
         })?;
         Ok(Taken { gone: vec![Ref::new(RefKind::PreviewLinks, "", "")], missed: delivery.unconfirmed(), ..Taken::default() })
     }
