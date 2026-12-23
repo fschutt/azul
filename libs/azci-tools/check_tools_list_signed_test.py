@@ -118,6 +118,26 @@ class CheckToolsListSignedTest(unittest.TestCase):
         self.assertFalse(rep["ok"])
         self.assertEqual(rep["artifact_differences"], [{"key": MODULE, "index_digest": "sha384:swapped", "list_digest": "sha384:999"}])
 
+    def test_a_module_of_an_engine_that_is_not_pinned_may_be_off_the_list(self) -> None:
+        held = {
+            "objects": [
+                {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
+                {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:999"},
+            ]
+        }
+        without = "".join(line for line in SAMPLE_LIST.splitlines(keepends=True) if not line.startswith("module "))
+        rep = mod.compare_store_and_list(held, without, patch_sets={"sha384:new"})
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(rep["retired_artifacts_in_store"], 1)
+        self.assertFalse(mod.compare_store_and_list(held, without, patch_sets={"sha384:222"})["ok"], "the module of the pinned engine is missing")
+        self.assertFalse(mod.compare_store_and_list(held, without)["ok"])
+        # one that is on the list has to be in the store with the same bytes, whatever engine it is for
+        held["objects"][2]["digest"] = "sha384:swapped"
+        self.assertFalse(mod.compare_store_and_list(held, SAMPLE_LIST, patch_sets={"sha384:new"})["ok"])
+        del held["objects"][2]
+        self.assertFalse(mod.compare_store_and_list(held, SAMPLE_LIST, patch_sets={"sha384:new"})["ok"])
+
     def test_a_list_without_a_good_signature_fails(self) -> None:
         held = {
             "objects": [
