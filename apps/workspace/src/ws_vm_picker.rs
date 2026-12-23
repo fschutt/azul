@@ -467,9 +467,6 @@ fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef
             entry.order = order;
             let (host, port) = (entry.host.clone(), entry.port);
             ws.server_open = Some(added.id.clone());
-            if role == ServerRole::Runner {
-                ws.runners_ui.runner = Some(added.id.clone());
-            }
             ws.notice = Some(Words::new("azworkspace-vmp-server-added").arg("name", name));
             ws.vm.key = None;
             let first = match host_key {

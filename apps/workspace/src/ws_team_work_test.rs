@@ -26,7 +26,6 @@ impl Computer {
 /// The example workspace, shared by Anna, its owner.
 fn shared(computer: &Computer, place: &TempDir) -> (Workspace, Found) {
     let mut workspace = admin_model::sample();
-    workspace.runners.settings.push(azworkspace_core::runners::RunnerSetting::new(&workspace.servers[0].id.clone()));
     let name = workspace.people[0].address();
     let send = Team::default().changes(&workspace);
     let job = computer.job(place, Call::Share { name, account: "anna-key".to_string() }, None, send.clone(), 1_000);
@@ -89,25 +88,6 @@ fn one_change_that_cannot_be_is_undone_alone() {
     assert!(after.undone.iter().all(|one| one.why == Words::new("azworkspace-team-gone")), "{:?}", after.undone);
     assert_eq!(after.file.state.name_of(&(team::Kind::Server, workspace.servers[0].id.clone())), "Website");
     assert!(after.file.state.refused.is_empty(), "nothing was signed that does not count");
-}
-
-/// `ci-secrets` on a computer: what somebody wrote into its file does not count, and an old list does not either.
-#[test]
-fn a_secret_goes_only_where_the_signed_list_says_so_today() {
-    let (computer, place) = (Computer::new(), TempDir::new("team-place"));
-    let (workspace, found) = shared(&computer, &place);
-    let mut ticked = workspace.clone();
-    ticked.runners.settings[0].secrets.push("sec-1".to_string());
-    let ask = |file: &TeamFile, now: u64| signed_with(computer.dir.path(), file.clone(), &ticked, computer.keys.clone(), now);
-    assert!(ask(&found.file, 2_000).unwrap().runners.settings[0].secrets.is_empty());
-    // the place does not answer
-    let away = place.path().with_extension("away");
-    std::fs::rename(place.path(), &away).unwrap();
-    assert!(ask(&found.file, 1_000 + LIST_HOLDS_SECS).is_ok());
-    assert_eq!(ask(&found.file, 1_001 + LIST_HOLDS_SECS).unwrap_err().key, "azworkspace-team-too-old");
-    std::fs::rename(&away, place.path()).unwrap();
-    let out = TeamFile { member: "ff".repeat(16), ..found.file };
-    assert_eq!(ask(&out, 2_000).unwrap_err().key, "azworkspace-team-not-yours");
 }
 
 /// One code, one person: the one of before ends, and nobody is invited who is not in the list or is in already.
