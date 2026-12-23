@@ -120,6 +120,7 @@ mod ws_lines;
 mod ws_login;
 mod ws_accounts;
 mod ws_login_art;
+mod ws_login_log;
 mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
@@ -828,6 +829,11 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         match key {
             Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
             Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            Some(VirtualKeyCode::Escape) if m.ws.login.is_busy() || m.ws.accounts_ui.removes() => {
+                drop(guard);
+                info.prevent_default();
+                return ws_actions::run(&mut data, &mut info, ws_actions::Act::Login(ws_login::LoginAct::Cancel));
+            }
             // the button that leads: a second press while it works is not taken
             Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if !m.about_open && info.get_focused_node().into_option().is_none() => {
                 let act = match m.ws.login.leads() {

@@ -1491,7 +1491,7 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
-        if signed_out_by_time(ws) {
+        if signed_out_by_time(ws) || crate::ws_host_login::tick(ws, std::time::Instant::now()) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
         if nobody_acts(ws) {

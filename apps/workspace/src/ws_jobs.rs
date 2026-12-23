@@ -1332,24 +1332,32 @@ pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
 struct JobInit {
     job: Option<WsJob>,
     limits: Limits,
+    turn: Option<u64>,
+}
+
+/// What a job sends back, and for the workspace of which account it was started ([`Ws::turn`]).
+struct Said {
+    turn: Option<u64>,
+    result: WsResult,
 }
 
 /// Starts `job` on a thread; its answer arrives at [`on_result`].
 pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, job: WsJob, limits: Limits) {
+    let turn = app.clone().downcast_ref::<crate::Manager>().map(|m| m.ws.turn);
     info.add_thread(
         ThreadId::unique(),
-        Thread::create(RefAny::new(JobInit { job: Some(job), limits }), app.clone(), worker),
+        Thread::create(RefAny::new(JobInit { job: Some(job), limits, turn }), app.clone(), worker),
     );
 }
 
 extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((job, limits)) = init.downcast_mut::<JobInit>().and_then(|mut i| Some((i.job.take()?, i.limits.clone()))) else {
+    let Some((job, limits, turn)) = init.downcast_mut::<JobInit>().and_then(|mut i| Some((i.job.take()?, i.limits.clone(), i.turn))) else {
         return;
     };
     let result = run_with(job, &limits, &mut |said| {
-        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(said))));
+        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Said { turn, result: said }))));
     });
-    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(result))));
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Said { turn, result }))));
 }
 
 /// Somebody signed out while the work ran: what it found is kept and written down, and nothing else follows it.
@@ -1377,7 +1385,7 @@ pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
 /// An answer came back from the worker.
 pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some(result) = msg.downcast_ref::<WsResult>().map(|r| WsResult::clone(&r)) else {
+    let Some((result, turn)) = msg.downcast_ref::<Said>().map(|said| (said.result.clone(), said.turn)) else {
         return Update::DoNothing;
     };
     let Some(mut guard) = data.downcast_mut::<crate::Manager>() else {
@@ -1391,11 +1399,15 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
         || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
-        || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
+        || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer))
+        // the window went on without it already
+        || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
+        || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
-    let next = settle(&mut m.ws, result);
+    // what was found for the workspace of another account is not put into this one
+    let next = if turn.is_none_or(|turn| turn == m.ws.turn) { settle(&mut m.ws, result) } else { Next::nothing() };
     m.ws.running += next.jobs.len();
     m.ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
     if m.ws.running == 0 {

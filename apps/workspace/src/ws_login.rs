@@ -153,12 +153,14 @@ pub(crate) struct LoginUi {
     pub(crate) wait: Wait,
     /// What went wrong, for "Details": which step, and what the system said.
     pub(crate) detail: Option<String>,
+    /// The press before was the one with the recovery code.
+    pub(crate) is_by_code: bool,
 }
 
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, accounts: AccountsHere::default(), wait: Wait::default(), detail: None }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, accounts: AccountsHere::default(), wait: Wait::default(), detail: None, is_by_code: false }
     }
 }
 
@@ -185,12 +187,13 @@ impl LoginUi {
             accounts,
             wait: Wait::default(),
             detail: None,
+            is_by_code: false,
         }
     }
 
     /// The same screen with the account `file` chosen, and nothing going on.
     pub(crate) fn with_chosen(&self, file: AccountFile, accounts: AccountsHere) -> LoginUi {
-        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, wait: Wait::default(), detail: None, ..self.clone() }
+        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, wait: Wait::default(), detail: None, is_by_code: false, ..self.clone() }
     }
 
     /// The folder of the workspace of the account that is chosen; without one, the home folder.
@@ -336,7 +339,8 @@ pub(crate) enum LoginAct {
 /// person's action), then gives the job the key store of the device and the folder of the workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
-    Job { doing: Doing, file: Option<AccountFile> },
+    /// `is_sure`: the person wants a new account although there is a key.
+    Job { doing: Doing, file: Option<AccountFile>, is_sure: bool },
     /// The file that remembers the sign-in is deleted.
     SignOut,
 }
@@ -363,9 +367,11 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
         LoginAct::Create => Doing::Create,
         _ => Doing::LogIn,
     };
+    let is_sure = st.is_refused("azworkspace-login-exists");
     st.step = Step::Working(doing);
     st.detail = None;
-    vec![Cmd::Notice(None), Cmd::Out(Out::Job { doing, file: st.file.clone() })]
+    st.is_by_code = false;
+    vec![Cmd::Notice(None), Cmd::Out(Out::Job { doing, file: st.file.clone(), is_sure })]
 }
 
 /// A place where a recovery code may bring an account back: the folder with the file of the code, and the keyrings of its account.

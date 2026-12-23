@@ -6,18 +6,17 @@
 //! |                      |######################|  |######################|
 //! |  Azlin Workspace     |######################|  |###### picture #######|
 //! |  --                  |######################|  |######################|
-//! |  [ Create Account ]  |###### picture #######|  +----------------------+
-//! |  [ Sign in        ]  |######################|  | Azlin Workspace      |
+//! |  [ Work  v][ Log in ]|###### picture #######|  +----------------------+
+//! |  last used today     |######################|  | Azlin Workspace      |
 //! |                      |######################|  | --                   |
-//! |                      |######################|  | [ Create Account ]   |
-//! +----------------------+----------------------+  | [ Sign in        ]   |
+//! |  [Create new account]|######################|  | [ Work  v][ Log in ] |
+//! +----------------------+----------------------+  | [Create new account] |
 //!                                                  +----------------------+
 //! ```
 //!
 //! The picture is the calendar miniature of the month from the Tres Riches Heures (`ws_login_art`). It fills its
-//! side; what does not fit is cut at the edges, around the point the miniature names. The form is the two
-//! buttons; a computer that knows accounts names them before the system asks anything (`ws_accounts`), and a refusal
-//! says its reason. Every id starts with `workspace-login`.
+//! side; what does not fit is cut at the edges, around the point the miniature names. The form names the account that is
+//! chosen, a list of them when there are several (`ws_accounts`), and has the two buttons. A refusal says its reason. Every id starts with `workspace-login`.
 
 use azul::{
     dom::{AccessibilityInfo, AccessibilityRole},
@@ -37,7 +36,7 @@ use crate::{
     ws_actions::Act,
     ws_login::{self, Doing, LoginAct, Step},
     ws_login_art::{self, Miniature},
-    ws_look::{button, dot, idle_button, muted, plain, primary, primary_text, say},
+    ws_look::{button, dot, idle_button, muted, plain, primary, say},
 };
 
 /// The ground of the form: the window's.
@@ -151,44 +150,64 @@ fn picture(image: &ImageRef, miniature: &Miniature) -> Dom {
         .with_id("workspace-login-art")
 }
 
-/// The form of a computer that knows an account: which one, then the one button that signs it in. The form of any other: the two buttons.
+/// The form: the account and "Log in" beside it, "Create new account" below it. While something runs or waits, that and "Cancel" have the page.
 /// What went wrong is one sentence above the buttons.
 fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    if let Some(rows) = ws_accounts::removal(ws, app) {
+        return rows;
+    }
     let st = &ws.login;
-    let mut rows = ws_accounts::on_login(ws, app);
-    match &st.step {
-        Step::Asking(_) => rows.push(plain(&say(&ws_accounts::question())).with_id("workspace-login-asks")),
-        Step::Refused(words) => rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem")),
-        _ => {}
+    if let Step::Working(doing) | Step::Asking(doing) = &st.step {
+        let is_asking = matches!(st.step, Step::Asking(_));
+        let words = match doing {
+            _ if is_asking => say(&ws_accounts::question()),
+            Doing::Create => t("azworkspace-login-creating"),
+            Doing::LogIn => t("azworkspace-busy-login"),
+        };
+        let mut rows: Vec<Dom> = Vec::new();
+        if let Some(file) = st.file.as_ref().filter(|_| *doing == Doing::LogIn && !st.is_by_code) {
+            rows.push(pieces::block("font-size: 18px; font-weight: bold; min-width: 0px;", pieces::text(ws_accounts::title(&st.accounts, file.key_id()))).with_id("workspace-login-account"));
+        }
+        rows.extend(ws_accounts::waiting(app, &words, is_asking, st.wait.is_late, true));
+        return rows;
     }
-    rows.push(buttons(ws, app));
-    if ws.recovery.is_there && !st.is_busy() {
+    let mut rows = Vec::new();
+    if let Step::Refused(words) = &st.step {
+        rows.extend(ws_accounts::problem(ws, app, words));
+    }
+    if let Some(words) = ws.notice.as_ref().filter(|_| !matches!(st.step, Step::Refused(_))) {
+        // that somebody signed out, or that an account went from this computer
+        rows.push(muted(&say(words)).with_id("workspace-login-said"));
+    }
+    rows.extend(buttons(ws, app));
+    if ws.recovery.is_there {
         rows.extend(with_code(ws, app));
-    }
-    if !st.is_busy() {
-        rows.extend(ws_accounts::others(ws, app));
     }
     rows
 }
 
-/// The buttons. While a press works, they wait.
-fn buttons(ws: &Ws, app: &RefAny) -> Dom {
+/// "Log in" leads where an account or a key is known; "Create new account" is always there, the quieter one.
+fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let st = &ws.login;
     let (create, log_in) = (("workspace-login-create", Act::Login(LoginAct::Create)), ("workspace-login-log-in", Act::Login(LoginAct::LogIn)));
-    let failed = |key: &str| matches!(&st.step, Step::Refused(words) if words.key == key);
-    let row = if st.is_busy() {
-        vec![idle_button(app, ws_login::label(Doing::LogIn), log_in.0, log_in.1, "azworkspace-busy-login")]
-    } else if failed("azworkspace-login-not-read") {
-        vec![primary(app, "azworkspace-login-again", log_in.0, log_in.1)]
-    } else if failed("azworkspace-login-key-gone") {
-        // the code brings the key back; without one a new account is the person's own decision, never the window's
-        if ws.recovery.is_there { Vec::new() } else { vec![muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"), button(app, "azworkspace-login-create-new", create.0, create.1)] }
-    } else if let Some(words) = ws_accounts::button_words(ws) {
-        vec![primary_text(app, &words, log_in.0, log_in.1)]
+    let is_tried = matches!(&st.step, Step::Refused(words) if words.key != "azworkspace-login-session-expired" && words.key != "azworkspace-login-exists");
+    let label = if is_tried && st.file.is_some() { "azworkspace-login-again" } else { ws_login::label(Doing::LogIn) };
+    let mut rows = Vec::new();
+    if let Some(chooser) = ws_accounts::chooser(ws, app) {
+        rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![chooser, primary(app, label, log_in.0, log_in.1)]));
+        rows.extend(ws_accounts::about_chosen(ws));
+        if st.is_refused("azworkspace-login-key-gone") && !ws.recovery.is_there {
+            rows.push(muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"));
+        }
+        rows.push(pieces::column("padding-top: 12px; align-items: flex-start;", vec![button(app, ws_login::label(Doing::Create), create.0, create.1)]));
+    } else if st.leads() == Doing::LogIn {
+        rows.push(primary(app, label, log_in.0, log_in.1));
+        rows.push(button(app, ws_login::label(Doing::Create), create.0, create.1));
     } else {
-        vec![primary(app, ws_login::label(Doing::Create), create.0, create.1), button(app, ws_login::label(Doing::LogIn), log_in.0, log_in.1)]
-    };
-    pieces::column("gap: 8px; align-items: stretch;", row).with_id("workspace-login-buttons")
+        rows.push(primary(app, ws_login::label(Doing::Create), create.0, create.1));
+        rows.push(button(app, label, log_in.0, log_in.1));
+    }
+    vec![pieces::column("gap: 8px; align-items: stretch;", rows).with_id("workspace-login-buttons")]
 }
 
 #[cfg(test)]

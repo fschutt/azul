@@ -901,6 +901,7 @@ impl Ws {
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             Sheet::Recovery => crate::ws_recovery::closed(self),
+            Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
@@ -953,7 +954,8 @@ impl Ws {
         self.drafts = Drafts::default();
         self.field = Field::None;
         self.pending_key = None;
-        self.proving = None;
+        crate::ws_host_login::nobody_waits(self);
+        crate::ws_accounts::closed(self);
         self.connect_ui.forget();
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
@@ -966,7 +968,6 @@ impl Ws {
         let gate = self.services.gate.clone();
         gate.close();
         self.services.proven.set(None);
-        self.accounts_ui = crate::ws_accounts::AccountsUi::default();
         if self.services.is_real() {
             self.services = self.services.at(&self.dir, &self.login.entry());
         }

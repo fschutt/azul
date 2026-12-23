@@ -336,20 +336,24 @@ fn newest_is(file: &RecoveryFile, shared: &Arc<dyn KeyringStore>, proven: &Prove
     Ok(())
 }
 
-/// Whether the recovery file in `dir` is the one of the newest code of `id`, and brings the account back: asked, with the keyring that may ask the
-/// person, before this computer forgets the account. Blocking.
-pub(crate) fn brings_back(dir: &std::path::Path, id: &str, shared: &dyn KeyringStore) -> bool {
+/// Whether the recovery file in `dir` brings the account back with the newest code: looked up before this computer forgets the account. The
+/// keyring asks the person nothing; when it does not say which code is the newest, the file counts. Blocking.
+pub(crate) fn brings_back(dir: &std::path::Path, account: &account::AccountFile, quiet: &dyn KeyringStore) -> bool {
     let Ok(Some(file)) = recovery::load(dir) else { return false };
-    let Ok(Some(account)) = account::load_file(dir) else { return false };
-    let Ok(newest) = shared.get(NEWEST) else { return false };
-    let is_newest = newest.and_then(|made| made.trim().parse::<u64>().ok()).is_none_or(|made| made == file.made);
-    account.key_id() == id && file.is_of(&account.public) && is_newest && file.has(SHARED, ACCOUNT_KEY_NAME)
+    let newest = quiet.get(NEWEST).ok().flatten().and_then(|made| made.trim().parse::<u64>().ok());
+    file.is_of(&account.public) && newest.is_none_or(|made| made == file.made) && file.has(SHARED, ACCOUNT_KEY_NAME)
+}
+
+/// Whether `code` is the one of the recovery file of `account` in `dir`: who has it is whom the account belongs to.
+pub(crate) fn proves(dir: &std::path::Path, account: &account::AccountFile, code: &str) -> Outcome<()> {
+    let file = recovery::load(dir)?.filter(|file| file.is_of(&account.public)).ok_or_else(|| Words::new("azworkspace-recovery-none-here"))?;
+    file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map(|_| ())
 }
 
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
 /// Blocking.
-pub(crate) fn restore(dir: &std::path::Path, code: &str, keyrings: &Keyrings) -> Result<Option<Words>, Words> {
+pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str, keyrings: &Keyrings) -> Result<Option<Words>, Words> {
     let file = recovery::load(dir)?.ok_or_else(|| Words::new("azworkspace-recovery-none-here"))?;
     let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME))?;
     let mut left = opened.broken;
@@ -371,15 +375,15 @@ pub(crate) fn restore(dir: &std::path::Path, code: &str, keyrings: &Keyrings) ->
         let entry = format!("{ACCOUNT_KEY_NAME}-{aside}");
         keyrings.shared.set(&entry, &other).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
         // the page that signs in lists it under its name
-        let mut here = AccountsHere::load(dir);
+        let mut here = AccountsHere::load(home);
         if let Some(keys) = &keys {
             // one that never signed in since the list exists is noted now, or nobody would find its key again
             if here.get(&aside).is_none() {
-                here.know(&account::file_of_keys(keys, file.made), &entry, false);
+                here.know(&account::file_of_keys(keys, file.made), &entry, false, true);
             }
         }
         here.put_aside(&aside, &entry);
-        let _unlisted = here.save(dir, &azworkspace_core::limits::Limits::default());
+        let _unlisted = here.save(home, &azworkspace_core::limits::Limits::default());
     }
     keyrings.shared.set(NEWEST, &file.made.to_string()).map_err(|_| failed(NEWEST))?;
     keyrings.shared.set(ACCOUNT_KEY_NAME, opened.account.expose()).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
@@ -433,7 +437,7 @@ impl Ws {
     /// Looks whether the recovery file is the one of the account that is signed in, and of its newest code as far as that is known.
     pub(crate) fn look_recovery(&mut self) {
         let file = recovery::load(&self.dir);
-        self.recovery.is_there = !matches!(file, Ok(None));
+        self.recovery.is_there = !matches!(file, Ok(None)) || (self.login.shown() && !azworkspace_core::account_remove::left_behind(&self.home, &self.login.accounts).is_empty());
         let newest = self.services.proven.get().and_then(|(_, proof)| proof.newest);
         let account = self.login.file.as_ref().filter(|file| self.login.signed_in_id() == Some(file.key_id()));
         let is_mine = |file: RecoveryFile| account.is_some_and(|account| file.is_of(&account.public)) && newest.is_none_or(|made| made == file.made);
