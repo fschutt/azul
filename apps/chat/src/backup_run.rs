@@ -486,7 +486,7 @@ fn fold_restored(s: &mut ChatApp, found: Found) -> Restored {
         if !fresh.is_empty() {
             match s.write_down(&room, &fresh) {
                 Kept::Whole => {}
-                Kept::NoList(why) | Kept::Not(why) => {
+                Kept::Not(why) => {
                     not_kept = Some(why);
                     continue;
                 }
@@ -501,10 +501,8 @@ fn fold_restored(s: &mut ChatApp, found: Found) -> Restored {
             log.apply(record);
         }
         records += fresh.len();
-        if let Some(newest) = fresh.iter().map(|r| r.entry.ts).max() {
-            if let Some(sp) = s.index.find_mut(&room) {
-                sp.active = sp.active.max(newest);
-            }
+        if let Some(sp) = s.index.find_mut(&room) {
+            sp.heard(&fresh);
         }
     }
     if let Some(Err(e)) = s.store.as_ref().map(|store| store.write_index(&s.index)) {

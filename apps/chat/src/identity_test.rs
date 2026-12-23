@@ -52,3 +52,25 @@ fn a_list_that_does_not_read_is_put_aside_and_never_written_over() {
     assert_eq!(std::fs::read(root.join("chat").join("spaces-1.unread")).expect("put aside"), kept);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A message is one file: the list of the conversations is not written for it, and the next start puts them in the same order.
+#[test]
+fn a_message_writes_no_list_and_the_next_start_knows_when_it_was() {
+    let _words = crate::l10n::in_english();
+    let root = folder("one-file");
+    let kept = with_a_list(&root);
+    let started = || {
+        let mut app = app_at(&root);
+        app.store = Store::open(&root, key("the device's"), "dev-a").ok();
+        read_store(&mut app);
+        app
+    };
+    let room = azul_chat_core::sample::room_id(1);
+    let mut app = started();
+    assert!(app.write_in(&room, azul_room_core::entry::Entry::message("Hello", None, 0)).is_some());
+    let active = app.index.find(&room).expect("the conversation").active;
+    assert!(active > 0);
+    assert_eq!(std::fs::read(root.join("chat").join("spaces.sealed")).expect("the list"), kept);
+    assert_eq!(started().index.find(&room).expect("the conversation").active, active);
+    let _ = std::fs::remove_dir_all(&root);
+}

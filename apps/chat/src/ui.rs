@@ -43,7 +43,7 @@ use azul_chat_core::{
     record::Record,
     sample::{self, Sample},
     space::{read_chat_link, Index, Space, SpaceKind, SpaceState, Team},
-    store::{Store, StoreError},
+    store::Store,
 };
 use azul_directory::{Directory, EmptyDirectory};
 use azul_pim::write_queue::{CloseHold, MainClose};
@@ -360,10 +360,8 @@ pub(crate) struct Unkept {
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kept {
-    /// They are, and so is the list of the conversations.
+    /// They are.
     Whole,
-    /// They are, and the list of the conversations could not be written; why.
-    NoList(String),
     /// They are not; why.
     Not(String),
     /// This run keeps nothing (the sample, a device without a key).
@@ -828,8 +826,8 @@ impl ChatApp {
         }
         self.logs.entry(room.clone()).or_default().apply(&record);
         let said = matches!(record.entry.kind, azul_room_core::entry::Kind::Msg | azul_room_core::entry::Kind::Call);
-        if let Some(sp) = self.index.find_mut(&room).filter(|_| said) {
-            sp.active = sp.active.max(record.entry.ts);
+        if let Some(sp) = self.index.find_mut(&room) {
+            sp.heard([&record]);
         }
         // what it could not write waits in `unkept`, and the window says why
         let _kept = self.keep(&room, std::slice::from_ref(&record));
@@ -887,7 +885,6 @@ impl ChatApp {
         let kept = self.write_down(room, &all);
         let left = match &kept {
             Kept::Whole | Kept::NoStore => None,
-            Kept::NoList(why) => Some(Unkept { records: Vec::new(), why: why.clone() }),
             Kept::Not(why) => Some(Unkept { records: all, why: why.clone() }),
         };
         if let Some(left) = left {
@@ -905,15 +902,17 @@ impl ChatApp {
         }
     }
 
-    /// Writes `records` and the list of the conversations.
+    /// Writes `records`. The window waits for it, so it is one file: what a message changes in the list of the conversations comes from
+    /// the messages again at the next start ([`Space::heard`]).
     pub(crate) fn write_down(&mut self, room: &str, records: &[Record]) -> Kept {
         let Some(store) = self.store.as_mut() else { return Kept::NoStore };
-        let failed = |e: StoreError| t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
         match store.append(room, records) {
-            Ok(segments) => self.backup.waiting += segments,
-            Err(e) => return Kept::Not(failed(e)),
+            Ok(segments) => {
+                self.backup.waiting += segments;
+                Kept::Whole
+            }
+            Err(e) => Kept::Not(t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))])),
         }
-        store.write_index(&self.index).map_or_else(|e| Kept::NoList(failed(e)), |()| Kept::Whole)
     }
 
     /// What could not be written is tried again.
