@@ -315,7 +315,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: The signing service of AzWorkspace
         working-directory: apps/workspace-signer/worker
@@ -1383,7 +1383,7 @@ jobs:
       - name: Setup Node (the mail Worker's tests)
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
 
       # The page behind a link of an encrypted drive (libs/link-page): the module that opens the files in the browser
       # must build for it and import nothing. test/run.mjs is the same page in Chromium and Firefox, by hand.
@@ -5052,7 +5052,7 @@ jobs:
         continue-on-error: true
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Set up Python
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-b'
         continue-on-error: true
@@ -5476,7 +5476,7 @@ jobs:
         continue-on-error: true
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Set up Python
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-b'
         continue-on-error: true
@@ -8819,7 +8819,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       - name: Download shared libazul + codegen

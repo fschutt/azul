@@ -359,7 +359,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         if: matrix.lang == 'node'
         with:
-          node-version: "22"
+          node-version: "24"
       - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1 branch, 2026-09-07
         if: matrix.lang == 'ruby'
         with:
