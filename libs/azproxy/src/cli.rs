@@ -1798,6 +1798,16 @@ fn announce_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     Ok(exit::OK)
 }
 
+/// What to type while the servers `missing`, `first` among them, do not have the list of `network`. A server that another computer put in has no login here, and
+/// `network add` knows no such server.
+#[cfg(feature = "install")]
+fn to_give_the_list(home: &Home, network: &str, first: &str, missing: &[String]) -> String {
+    match missing.iter().find(|member| home.record(member).is_ok()) {
+        Some(member) => format!("azproxy network add {network} {member}   (until this command ends with 0)"),
+        None => format!("azproxy install --ssh USER@SERVER --name {first} --network {network}"),
+    }
+}
+
 #[cfg(feature = "install")]
 fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let [name] = parsed.positionals.as_slice() else {
@@ -1873,8 +1883,9 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
         // The members are saved already, so the command that gives the list again is another one.
         let missing = crate::proxylist::undelivered(&home, network);
-        if let Some(member) = missing.first().filter(|_| count > 0) {
-            let _ = writeln!(err, "azproxy: the new list of {network} is not on {}: {name} keeps its access there\nNext: azproxy network add {network} {member}   (until this command ends with 0)", missing.join(", "));
+        if let Some(first) = missing.first().filter(|_| count > 0) {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: the new list of {network} is not on {}: {name} keeps its access there\nNext: {}", missing.join(", "), to_give_the_list(&home, network, first, &missing));
         }
     }
     let words = format!("{}{}", if how == machines::How::Uninstall { " --uninstall" } else { "" }, if token.is_some() { " --yes --token - < TOKEN-FILE" } else { "" });

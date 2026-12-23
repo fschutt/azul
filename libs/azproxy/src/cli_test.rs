@@ -2595,6 +2595,17 @@ mod deploy_acme {
         }
     }
 
+    /// The command to type next names a server that it can be typed with.
+    #[cfg(feature = "install")]
+    #[test]
+    fn the_server_to_type_next_is_one_that_this_computer_has_a_login_for() {
+        let (servers, first) = crate::scripted::Servers::new(&["four", "one"], NOW);
+        let second = servers.computer("second", &first, &["one"]);
+        let missing = ["four".to_string(), "one".to_string()];
+        assert_eq!(to_give_the_list(&second, "main", "four", &missing), "azproxy network add main one   (until this command ends with 0)");
+        assert_eq!(to_give_the_list(&second, "main", "four", &missing[..1]), "azproxy install --ssh USER@SERVER --name four --network main");
+    }
+
     /// The last server that this computer has a login for is taken out: none of those that stay hears of it from here.
     #[cfg(feature = "install")]
     #[test]
