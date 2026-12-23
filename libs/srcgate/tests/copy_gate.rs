@@ -69,7 +69,7 @@ static KNOWN: &[Known] = &[
     known("apps/photo", 3, 0),
     known("apps/player", 12, 3),
     known("apps/reader", 2, 1),
-    known("apps/review", 14, 16),
+    known("apps/review", 13, 2),
     known("apps/setup", 11, 3),
     known("apps/sheets", 1, 0),
     known("apps/show", 3, 0),
