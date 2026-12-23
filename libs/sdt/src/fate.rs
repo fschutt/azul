@@ -156,6 +156,27 @@ impl Fates {
         }
     }
 
+    /// Writes down that `step` did something else with the file at `path` than what it said before.
+    pub fn change(&mut self, step: Step, path: &str, fate: Fate) {
+        let before = self.files.get_mut(path).map_or_else(Vec::new, |fates| {
+            let (out, stay) = std::mem::take(fates).into_iter().partition(|(of, _)| *of == step);
+            *fates = stay;
+            out
+        });
+        for key in before {
+            if let Some(count) = self.counts.get_mut(&key) {
+                *count -= 1;
+                if *count == 0 {
+                    self.counts.remove(&key);
+                }
+            }
+        }
+        if let Some(files) = self.named.get_mut(&step) {
+            files.retain(|(have, _)| have != path);
+        }
+        self.add(step, path, fate);
+    }
+
     /// Takes over what another list says.
     pub fn extend(&mut self, other: Fates) {
         for (key, count) in other.counts {
