@@ -315,7 +315,7 @@ pub fn store_grant(state: &StateDir, grant: &Grant) -> CloudResult<()> {
 }
 
 /// URL-safe base64 without padding (RFC 4648 section 5).
-fn b64url(bytes: &[u8]) -> String {
+pub(crate) fn b64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -331,7 +331,7 @@ fn b64url(bytes: &[u8]) -> String {
 }
 
 /// [`b64url`] read back (padding accepted); `None` for anything that is not it.
-fn b64url_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64url_decode(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     if text.len() % 4 == 1 {
         return None;
