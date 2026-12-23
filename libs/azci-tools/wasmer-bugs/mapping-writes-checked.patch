@@ -1,0 +1,187 @@
+fix(vm, wasix): a write of the engine into a read-only mapping fails, and a range of any numbers is checked
+
+A read into a mapping without the right to write and munmap of a range that has no end
+ended the engine with all programs of the run, and a mapping of 1 TiB let it grow until
+the system killed it. The first one does not end it, the others give EINVAL and ENOMEM.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 77232af.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after epoll-asks-the-socket.patch.
+
+diff --git a/lib/api/src/backend/sys/entities/memory/guarded_test.rs b/lib/api/src/backend/sys/entities/memory/guarded_test.rs
+index 19f8859..2e5e83a 100644
+--- a/lib/api/src/backend/sys/entities/memory/guarded_test.rs
++++ b/lib/api/src/backend/sys/entities/memory/guarded_test.rs
+@@ -65,6 +65,36 @@ fn accesses_past_the_end_of_a_truncated_file_fail() {
+     assert_eq!(b, [1, 0x5a, 0x5a, 0x5a]);
+ }
+ 
++/// A file of the engine never shrinks, and still its pages fault where it is
++/// mapped without the right to write.
++#[test]
++fn a_write_into_a_read_only_object_fails() {
++    let mut store = Store::default();
++    let memory = Memory::new(&mut store, MemoryType::new(2, None, false)).unwrap();
++    let mut file = tempfile::tempfile().unwrap();
++    std::io::Write::write_all(&mut file, &vec![0x5a; PAGE as usize]).unwrap();
++    let object = MemoryObject::from_fd(OwnedFd::from(file), false).unwrap();
++    object.set_may_shrink(false);
++    memory
++        .map_object(
++            &mut store,
++            PAGE,
++            PAGE,
++            &object,
++            0,
++            ObjectSharing::Shared,
++        )
++        .unwrap();
++    let view = memory.view(&store);
++    assert!(matches!(
++        view.write(PAGE, &[1]),
++        Err(MemoryAccessError::Fault)
++    ));
++    let mut b = [0u8; 1];
++    view.read(PAGE, &mut b).unwrap();
++    assert_eq!(b, [0x5a]);
++}
++
+ #[test]
+ fn a_memory_without_file_mappings_is_not_guarded() {
+     let mut store = Store::default();
+diff --git a/lib/vm/src/memory.rs b/lib/vm/src/memory.rs
+index 4c70279..6c5619c 100644
+--- a/lib/vm/src/memory.rs
++++ b/lib/vm/src/memory.rs
+@@ -47,9 +47,10 @@ struct WasmMmap {
+     /// Whether pagemap finds the written pages on this host: probed at the
+     /// first fork that wants it, then kept (and inherited by copies).
+     scan: Option<bool>,
+-    /// An object that may shrink was mapped into this memory once (a host
+-    /// file): its pages can fault, so the engine copies this memory's
+-    /// bytes with `guarded_copy`. Kept for good, and by copies.
++    /// An object whose pages can fault was mapped into this memory once: one
++    /// that may shrink (a host file), or one that is read-only. So the engine
++    /// copies this memory's bytes with `guarded_copy`. Kept for good, and by
++    /// copies.
+     may_fault: bool,
+ }
+ 
+@@ -466,8 +467,11 @@ impl WasmMmap {
+                 "this memory would hold more than {MAX_SEGMENTS} segments"
+             )));
+         }
+-        // A page behind the end of the object faults, now or when it shrinks.
+-        let may_fault = object.may_shrink() || object_offset.saturating_add(len) > object.len();
++        // A page behind the end of the object faults, now or when it shrinks, and
++        // one of a read-only object at a write.
++        let may_fault = object.may_shrink()
++            || object_offset.saturating_add(len) > object.len()
++            || (sharing == Sharing::Shared && object.read_only());
+         if may_fault && !crate::guarded_copy::SUPPORTED {
+             return Err(MemoryError::UnsupportedOperation {
+                 message: "mapping a file needs a guarded copy, which this host lacks".to_string(),
+diff --git a/lib/wasix/src/state/mmap.rs b/lib/wasix/src/state/mmap.rs
+index 70b6c47..b7fd223 100644
+--- a/lib/wasix/src/state/mmap.rs
++++ b/lib/wasix/src/state/mmap.rs
+@@ -91,7 +91,7 @@ impl MmapTable {
+ 
+     /// The mappings that overlap `start..start + len`, clipped to it.
+     pub fn overlapping(&self, start: u64, len: u64) -> Vec<Region> {
+-        let end = start + len;
++        let end = start.saturating_add(len);
+         let first = self
+             .regions
+             .range(..start)
+diff --git a/lib/wasix/src/syscalls/wasix/mmap.rs b/lib/wasix/src/syscalls/wasix/mmap.rs
+index 122d073..2d381d7 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap.rs
+@@ -79,6 +79,7 @@ pub(crate) fn check_map(addr: u64, len: u64, prot: u32, flags: u32) -> Result<Ma
+         if addr % MAP_PAGE != 0 {
+             return Err(Errno::Inval);
+         }
++        addr.checked_add(len).ok_or(Errno::Nomem)?;
+         Some(addr)
+     } else {
+         None
+@@ -281,12 +282,15 @@ fn host_object(
+ }
+ 
+ /// Check an address range of `munmap`, `mprotect`, `msync` or `madvise`:
+-/// `addr` page-aligned, `len` rounded up to whole pages.
++/// `addr` page-aligned, `len` rounded up to whole pages, and the end of the
++/// range an address too (the calls of 64-bit memories take any number).
+ pub(crate) fn check_range(addr: u64, len: u64) -> Result<u64, Errno> {
+     if addr % MAP_PAGE != 0 {
+         return Err(Errno::Inval);
+     }
+-    round_up(len).ok_or(Errno::Nomem)
++    let len = round_up(len).ok_or(Errno::Nomem)?;
++    addr.checked_add(len).ok_or(Errno::Nomem)?;
++    Ok(len)
+ }
+ 
+ fn round_up(len: u64) -> Option<u64> {
+@@ -419,6 +423,14 @@ pub fn mmap<M: MemorySize>(
+         Ok(req) => req,
+         Err(errno) => return Ok(errno),
+     };
++    {
++        // Before anything is made for it: no memory holds more than its maximum.
++        let (env, store) = ctx.data_and_store_mut();
++        let most = unsafe { env.memory() }.ty(&store).maximum;
++        if req.len > most.unwrap_or(Pages::max_value()).bytes().0 as u64 {
++            return Ok(Errno::Nomem);
++        }
++    }
+     let file = if req.file {
+         match file_object(ctx.data(), fd, &req, offset)? {
+             Ok(file) => Some(file),
+@@ -502,9 +514,8 @@ pub fn munmap<M: MemorySize>(
+     WasiEnv::do_pending_operations(&mut ctx)?;
+     let addr: u64 = addr.into();
+     let len = match check_range(addr, len.into()) {
+-        Ok(0) => return Ok(Errno::Inval),
++        Ok(0) | Err(_) => return Ok(Errno::Inval),
+         Ok(len) => len,
+-        Err(errno) => return Ok(errno),
+     };
+     let (env, mut store) = ctx.data_and_store_mut();
+     let memory = unsafe { env.memory() };
+diff --git a/lib/wasix/src/syscalls/wasix/mmap_test.rs b/lib/wasix/src/syscalls/wasix/mmap_test.rs
+index 46d5fdb..e63a076 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap_test.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap_test.rs
+@@ -161,3 +161,17 @@ fn a_shared_snapshot_cannot_become_writable() {
+     let file = [r(MapKind::Shared, MapSource::File)];
+     assert_eq!(check_protect(&file, RW), Ok(()));
+ }
++
++#[test]
++fn a_range_ends_at_an_address() {
++    let high = u64::MAX - MAP_PAGE + 1;
++    assert_eq!(check_range(MAP_PAGE, 1), Ok(MAP_PAGE));
++    assert_eq!(check_range(high, 2 * MAP_PAGE), Err(Errno::Nomem));
++    assert_eq!(check_range(high, MAP_PAGE), Err(Errno::Nomem));
++    for fixed in [MAP_FIXED, MAP_FIXED_NOREPLACE] {
++        let flags = MAP_SHARED | MAP_ANONYMOUS | fixed;
++        assert_eq!(check_map(high, MAP_PAGE, RW, flags), Err(Errno::Nomem));
++    }
++    // the table of mappings stands it too
++    assert!(!MmapTable::default().is_mapped(high, 2 * MAP_PAGE));
++}
+diff --git a/lib/wasix/src/syscalls/wasix/shm.rs b/lib/wasix/src/syscalls/wasix/shm.rs
+index 5f371e3..23c0574 100644
+--- a/lib/wasix/src/syscalls/wasix/shm.rs
++++ b/lib/wasix/src/syscalls/wasix/shm.rs
+@@ -153,6 +153,9 @@ pub fn shm_at<M: MemorySize>(
+     };
+     let seg = attachment.segment().clone();
+     let len = seg.mapped_len();
++    if fixed.is_some_and(|at| at.checked_add(len).is_none()) {
++        return Ok(Errno::Inval);
++    }
+     let memory = unsafe { env.memory() };
+     let mut table = env.state.mmaps.lock().unwrap();
+     if let Some(at) = fixed

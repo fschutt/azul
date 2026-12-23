@@ -595,6 +595,114 @@
           "sha384": "6fa596eb0ad4b5a537f93d1beea02297984af0d1546213f3ea0149919f36fb67b6cda442021dfb89309002ffcccb463b",
           "upstream": null,
           "why": "A program that turns in a loop and was ended by `timeout` had crashed instead, one time in ten: the stop was named after the instruction it hit."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/file-mappings.patch",
+          "sha384": "610607a4ff19f3a4cdfcafb60724a1956eb0c643a119c13cee31425235fd9393e7ef0561c828dfdf217714603975ae5e",
+          "upstream": null,
+          "why": "A file that two programs mapped shared was a copy in each: a server with several processes (PostgreSQL) did not see what the other one wrote, and after fork parent and child had memory of their own."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fork-live-stack.patch",
+          "sha384": "48368cd7eb4cb94300c41c725a74ff557d68cabd7e109457c1803d905853fbefa928e7c732395da0256d9f6116961283",
+          "upstream": null,
+          "why": "A program that calls fork had to be built with asyncify, which makes it larger and slower. The engine copies the live stack of a module that imports proc_fork and has no asyncify exports."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/job-loopback.patch",
+          "sha384": "47b8a27508dd952ace997a2fe30d58bc4eb0d1f861d8fbb2c883bee08252aacb33cd3abd572fbdc5753e214ff0d71dc4",
+          "upstream": null,
+          "why": "A database that a job starts as a service was not to be reached from its steps without the host's network. --net-loopback gives the guests of a job a loopback of their own; a guest whose job is over ends."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fsync-reaches-the-disk.patch",
+          "sha384": "aa4a1096c95d6f3832c856620ec4c011c784229c5d5e9717ebc10ba5ac472cbbe47deae1ad8c8fd05c268043a437e21e",
+          "upstream": null,
+          "why": "fsync and fdatasync said 0 and did nothing for a file of the host, and O_SYNC was lost: what a database had called written was gone after a loss of power."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/thousands-of-open-files.patch",
+          "sha384": "4f5f0f701aabeea5aed6bd62fecb0c6668a6358b8c1bb3411307b3619e34c5436b557d66a6d44ba13164e745fecd3579",
+          "upstream": null,
+          "why": "A server with thousands of open files ended the engine or got a wrong error. An open file takes one descriptor, the engine raises its limit to what the system allows, and beyond it the program gets ENFILE."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/stack-left.patch",
+          "sha384": "2d78fc17158fb112cbacc07babc96ba64b5cd349278a25189018f8499cc4681beb95e945e0cf03698abb8a0ae29c794f",
+          "upstream": null,
+          "why": "A deep recursion ended the program where Linux gives an error: PostgreSQL measures its stack and could not, because the call stack of the engine is not in the memory of the program."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/socket-in-a-new-epoll.patch",
+          "sha384": "43d32c0661cb745dde0af3524fcf95b873a67a1c26ae92aba205d290eb55496dc05149d1fdc7d309482e6e002950bb09",
+          "upstream": null,
+          "why": "A socket that was put into a second epoll was never told again, so a child of a server waited for ever for its client."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/refused-connection-is-told.patch",
+          "sha384": "d890f84c7be9318a2f23d4061cf07f5ac8504a641e9f891ac53b9e63ec654ed116eff48234d59ba5c65836cf22387133",
+          "upstream": null,
+          "why": "A program that connects without waiting and then asks SO_ERROR was told 0 for a refused connection, and took it for made."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/mapped-memory-files.patch",
+          "sha384": "59d1176bd44cfc94b4b89856111695aa42f4c0b47bf32f76f9aac7afd1d79630e4797fe8058dd3076cc2e89219ab449a",
+          "upstream": null,
+          "why": "A program that had mapped a file in memory was slower in every later call, because the pages were treated as if they could disappear. Such a file never takes a mapped page away."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/epoll-after-accept.patch",
+          "sha384": "36ce09cc3b9386b9526cf61e4e6f8d6ab6b7598077e7bbb42fe94087ede67dc9289156db1c40414422431323f6fd08a6",
+          "upstream": null,
+          "why": "epoll said that a connection waits when the last accept had taken it already: a server that waits in accept stood still."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/child-ends-in-order.patch",
+          "sha384": "339f357c9a6269d5fce1b0ab713e3fdcb05978f45e91cfb885da2cbb36cfa86ca02990b46635aa9ffe0c82a53afde9c1",
+          "upstream": null,
+          "why": "waitpid told of a killed child while its files were still open, so who waited for it found them busy, and it told of an end before the handler of a signal from that child had run."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/epoll-asks-the-socket.patch",
+          "sha384": "28dedfed197d55c83fd71adc5a343e058fc1fab460888473e7030a91d1fb72ece5e6a40b8bbe0aee19a0f25531ba3ffc",
+          "upstream": null,
+          "why": "Each wait of a server registered its socket with the host again, two system calls and one more event for each question of each client."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/mapping-writes-checked.patch",
+          "sha384": "ef5ed4fd1eb94531a62f8ca9041f483f91ba796bf3db0662df754d3116f42a7cdd80cf1853a7a18cbba039638750c616",
+          "upstream": null,
+          "why": "A read into a mapping without the right to write and munmap of a range that has no end ended the engine with all programs of the run, and a mapping of 1 TiB let it grow until the system killed it. The first one does not end it, the others give EINVAL and ENOMEM."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/umask-test-by-its-name.patch",
+          "sha384": "3060f476cf867a9102dd7a1797cb994736add6d60d71ff98db4df53e0c6e0256a53bff2c8d3e712b6a69e52402508739",
+          "upstream": null,
+          "why": "Only a test: it looked for its own program at a place that is there in one of the two ways to run it."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/run-ends-at-once.patch",
+          "sha384": "6c212f6c1f81543b74030963b94d74d7b63ea2e0b024134c88d972bfc1bccae653ce2253acfcde50e99374d472d95173",
+          "upstream": null,
+          "why": "At the end of a run exit() destroyed the tables of V8 and N-API while threads of the program still used them: node ended with a double free or a segfault instead of its own exit code, seen once in 7,780 runs."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unmapped-file-is-gone.patch",
+          "sha384": "f392d4efc7b25add2cc717491c0ab9efa5671b0bf210637a38919294692589f906e52d4731e37138594aa865a85789c2",
+          "upstream": null,
+          "why": "New memory from mmap could show the bytes of a file that had been mapped at that place, where a program counts on zeros, so its results could be wrong without a word. A read into memory that refuses the bytes said that they had arrived; it gives EFAULT now."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/path-without-a-name.patch",
+          "sha384": "a362cdeac36e5f960609a455aa56577f8a2f315665dafe8fa25422d8af1b6e6da269ad010ee2ff47354957814fea86aa",
+          "upstream": null,
+          "why": "rmdir(\"folder/.\") never came back, and every program that then came to the folder waited too. rmdir(\"link/\") removed the folder that the link leads to, and link() gave a folder a second name. The errors are those of Linux now."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
+          "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
+          "upstream": null,
+          "why": "The same end of a run, for a program that has the engine as a library and calls exit(): the tables of N-API are never destroyed."
         }
       ],
       "wasixcc": true,
@@ -602,7 +710,7 @@
         "cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"
       ],
       "binary": "release/wasmer",
-      "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
+      "cache_subdir": "compiled/cranelift-opts-rkyv-v26",
       "engines": {
         "x86_64-unknown-linux-gnu": {
           "size": 134721400,

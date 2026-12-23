@@ -1,0 +1,21 @@
+test(wasix): the umask test starts itself by its own name
+
+Only a test: it looked for its own program at a place that is there in one of the two ways
+to run it.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits ed803bb.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after mapping-writes-checked.patch.
+
+diff --git a/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c b/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c
+index 3956bd1..ba5cdf3 100644
+--- a/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c
++++ b/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c
+@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
+   if (swap(077) != 022 || swap(~0u) != 077) return printf("it was not set\n"), 1;
+   if (fork() == 0) {
+     if (swap(027) != 077) _exit(4);
+-    execl("/proc/self/exe", argv[0], "27", (char *)NULL);
++    execl(argv[0], argv[0], "27", (char *)NULL);
+     _exit(5);
+   }
+   wait(&status);
