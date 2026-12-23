@@ -64,16 +64,46 @@ fn uses_secret(text: &str) -> bool {
     text.contains("${secret:")
 }
 
+/// Why there is no line that starts an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NoLine {
+    /// Another try comes to the same end.
+    Wrong(String),
+    /// The disk did not take the file of the variables: there may be room at the next try.
+    Unwritten(String),
+}
+
+impl std::fmt::Display for NoLine {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoLine::Wrong(why) | NoLine::Unwritten(why) => out.write_str(why),
+        }
+    }
+}
+
+impl From<String> for NoLine {
+    fn from(why: String) -> NoLine {
+        NoLine::Wrong(why)
+    }
+}
+
+impl From<&str> for NoLine {
+    fn from(why: &str) -> NoLine {
+        NoLine::Wrong(why.to_string())
+    }
+}
+
 /// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `port` is `None` for a job. `secrets_dir` is
 /// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
 ///
 /// # Errors
 ///
 /// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, a mount that is not usable, or a
-/// system that gives no random bytes for the tag of the engine.
-pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, String> {
+/// system that gives no random bytes for the tag of the engine; [`NoLine::Unwritten`] when the disk takes no file.
+pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, NoLine> {
     if command.is_empty() {
-        return Err("the command is empty".to_string());
+        return Err("the command is empty".into());
     }
     let mut words = Vec::new();
     for word in command {
@@ -130,13 +160,13 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             if !hidden.is_empty() {
                 argv.push("--env-file".to_string());
-                argv.push(env_file(run_dir, &hidden, port)?.display().to_string());
+                argv.push(env_file(run_dir, &hidden, port).map_err(NoLine::Unwritten)?.display().to_string());
             }
             match &plan.run.program {
                 Program::Package { sha256, .. } => {
                     let file = package_file(tools, sha256);
                     if !file.is_file() {
-                        return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", sha256, file.display()));
+                        return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", sha256, file.display()).into());
                     }
                     argv.push(file.display().to_string());
                     argv.push("--entrypoint".to_string());
@@ -147,7 +177,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Module(path) => {
                     let file = plan.tree.join(path.strip_prefix("files/").unwrap_or(path));
                     if !file.is_file() {
-                        return Err(format!("the program {path} is not in the tree of the version"));
+                        return Err(format!("the program {path} is not in the tree of the version").into());
                     }
                     argv.push(file.display().to_string());
                     argv.push("--".to_string());
@@ -165,6 +195,17 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
     }
 }
 
+/// The files of [`env_file`]: the one of the server and the one of the jobs.
+static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
+
+/// Takes the files with the secrets of an ended version away; its next start writes them again.
+pub fn forget_env(run_dir: &Path) {
+    for name in ENV_FILES {
+        // drop: a version without secrets has none of them, and one that stays is as closed as it was before
+        let _ = std::fs::remove_file(run_dir.join(name));
+    }
+}
+
 /// Writes the variables that hold a secret into a file of the run folder, for the engine to give them to the guest. The server and a job have
 /// a file each: the variables with the port of the server are not in the one of a job.
 fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
@@ -173,7 +214,11 @@ fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> R
     for (name, value) in hidden {
         text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
     }
-    let file = run_dir.join(if port.is_some() { "env-server" } else { "env-job" });
+    let file = run_dir.join(ENV_FILES[usize::from(port.is_none())]);
+    // The next start of an app that ended needs no room on the disk.
+    if std::fs::read(&file).is_ok_and(|have| have == text.as_bytes()) {
+        return Ok(file);
+    }
     // Jobs start side by side: each writes a file of its own, and the last one to take the name has the same text as the others.
     let fresh = run_dir.join(format!("env-{}", new_tag()?));
     let say = |error: std::io::Error| format!("{}: {error}", file.display());

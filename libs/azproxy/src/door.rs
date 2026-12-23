@@ -3,8 +3,9 @@
 //! an app each have one; what is spoken there is theirs.
 
 use std::{
+    collections::VecDeque,
     fs,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead},
     os::unix::{
         fs::{chown, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -12,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -57,13 +58,80 @@ pub fn is_there(socket: &Path, made: Mark) -> bool {
 }
 
 /// What is done with a connection. It runs in a thread of its own.
-pub type Serve = Arc<dyn Fn(UnixStream) + Send + Sync>;
+pub type Serve = Arc<dyn Fn(UnixStream, &Guest) + Send + Sync>;
 
-/// How many connections a door takes at once, and what one more is told before it is closed.
+/// How many connections a door takes at once, and what one more is told before it is closed. As many others may be there that have not said
+/// who they are; when there are more, the oldest of them goes. So a program that is let in finds a place, whoever else calls at the door.
 #[derive(Clone, Copy, Debug)]
 pub struct Most {
     pub connections: usize,
     pub full: &'static [u8],
+}
+
+#[derive(Default)]
+struct Places {
+    /// The connections of nobody known, the oldest first.
+    waiting: Mutex<VecDeque<(u64, UnixStream)>>,
+    /// The ones that are let in.
+    taken: AtomicUsize,
+}
+
+impl Places {
+    fn waiting(&self) -> MutexGuard<'_, VecDeque<(u64, UnixStream)>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A connection at the door, until it ends.
+pub struct Guest {
+    number: u64,
+    most: Most,
+    places: Arc<Places>,
+    is_in: AtomicBool,
+}
+
+/// Whether a connection got one of the places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Entered {
+    In,
+    /// All are taken. The program was told so.
+    Full,
+}
+
+impl Guest {
+    /// One that is alone at a door with one place.
+    #[cfg(test)]
+    pub(crate) fn alone() -> Guest {
+        Guest { number: 0, most: Most { connections: 1, full: b"" }, places: Arc::default(), is_in: AtomicBool::new(false) }
+    }
+
+    /// The program has said who it is: from now on it has one of the places.
+    pub fn enter(&self, stream: &UnixStream) -> Entered {
+        if self.is_in.load(Ordering::SeqCst) {
+            return Entered::In;
+        }
+        self.places.waiting().retain(|(number, _)| *number != self.number);
+        if self.places.taken.fetch_add(1, Ordering::SeqCst) < self.most.connections {
+            self.is_in.store(true, Ordering::SeqCst);
+            return Entered::In;
+        }
+        self.places.taken.fetch_sub(1, Ordering::SeqCst);
+        let mut stream = stream;
+        // drop: a program that has left already needs no answer, and the connection closes either way
+        let _ = io::Write::write_all(&mut stream, self.most.full);
+        Entered::Full
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        if self.is_in.load(Ordering::SeqCst) {
+            self.places.taken.fetch_sub(1, Ordering::SeqCst);
+        } else {
+            self.places.waiting().retain(|(number, _)| *number != self.number);
+        }
+    }
 }
 
 /// An open door; it closes when this is dropped. Connections that run go on to their end.
@@ -132,7 +200,7 @@ pub enum Heard {
 /// # Errors
 ///
 /// The ones of the connection, also when nothing came in the time that it waits for a read.
-pub fn hear(reader: &mut BufReader<&UnixStream>, most: usize, until: Instant, is_end: fn(&[u8]) -> bool) -> io::Result<Heard> {
+pub fn hear<R: BufRead>(reader: &mut R, most: usize, until: Instant, is_end: fn(&[u8]) -> bool) -> io::Result<Heard> {
     let mut said = Vec::new();
     loop {
         let piece = reader.fill_buf()?;
@@ -158,37 +226,29 @@ pub fn hear(reader: &mut BufReader<&UnixStream>, most: usize, until: Instant, is
     }
 }
 
-struct Open(Arc<AtomicUsize>);
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 fn accept(listener: &UnixListener, stop: &AtomicBool, name: &'static str, most: Most, serve: &Serve) {
-    use std::io::Write;
-    let count = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
+    let places = Arc::new(Places::default());
+    for (number, stream) in (0u64..).zip(listener.incoming()) {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(mut stream) = stream else {
+        let Ok((stream, other)) = stream.and_then(|stream| stream.try_clone().map(|other| (stream, other))) else {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        let before = count.fetch_add(1, Ordering::SeqCst);
-        let open = Open(Arc::clone(&count));
-        if before >= most.connections {
-            // drop: a client that has left already needs no answer, and the connection closes either way
-            let _ = stream.write_all(most.full);
-            continue;
+        let guest = Guest { number, most, places: Arc::clone(&places), is_in: AtomicBool::new(false) };
+        {
+            let mut waiting = places.waiting();
+            waiting.push_back((number, other));
+            if waiting.len() > most.connections {
+                if let Some((_, oldest)) = waiting.pop_front() {
+                    // drop: one that is closed already cannot be closed again
+                    let _ = oldest.shutdown(std::net::Shutdown::Both);
+                }
+            }
         }
         let serve = Arc::clone(serve);
-        let started = thread::Builder::new().name(name.to_string()).spawn(move || {
-            let _open = open;
-            serve(stream);
-        });
+        let started = thread::Builder::new().name(name.to_string()).spawn(move || serve(stream, &guest));
         if let Err(error) = started {
             eprintln!("azproxy: {name}: no thread for a connection: {error}");
         }

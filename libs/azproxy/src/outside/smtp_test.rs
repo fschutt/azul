@@ -127,9 +127,9 @@ impl App {
         let (stream, other) = UnixStream::pair().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let desk = desk.clone();
-        let serving = Some(thread::spawn(move || serve(&other, &desk)));
+        let serving = Some(thread::spawn(move || serve(&other, &Guest::alone(), &desk)));
         let mut app = App { reader: BufReader::new(stream.try_clone().unwrap()), stream, serving };
-        assert!(app.hear().starts_with("220 blog.example.org ESMTP azl-mail="));
+        assert!(app.hear().starts_with("220 azproxy ESMTP azl-mail="));
         app
     }
 
@@ -199,7 +199,7 @@ fn a_mail_goes_out_with_the_sender_of_the_owner() {
     let mail = heard.split_once("DATA\r\n").unwrap().1;
     assert_eq!(mail, "To: bob@example.net\r\nSubject: hello\r\nFrom: \"Anna Muster\" <blog@example.org>\r\nReply-To: <anna@shop.example.org>\r\n\r\nfirst\r\n..second\r\n.\r\nQUIT\r\n");
     let over = over.lock().unwrap();
-    assert_eq!(over.as_slice(), [Over { version: 3, domains: vec!["example.net".to_string()], recipients: 1, outcome: Outcome::Sent { answer: "250 2.0.0 Ok: queued as 4XYZ".to_string() } }]);
+    assert_eq!(over.as_slice(), [Over { version: 3, domains: vec!["example.net".to_string()], recipients: 1, refused: 0, outcome: Outcome::Sent { answer: "250 2.0.0 Ok: queued as 4XYZ".to_string() } }]);
 }
 
 #[test]
@@ -211,10 +211,10 @@ fn a_site_without_a_mail_server_says_so_and_sends_nothing() {
         let (desk, over) = desk(stand);
         let (stream, other) = UnixStream::pair().unwrap();
         let asked = desk.clone();
-        let serving = thread::spawn(move || serve(&other, &asked));
+        let serving = thread::spawn(move || serve(&other, &Guest::alone(), &asked));
         let mut first = String::new();
         BufReader::new(&stream).read_line(&mut first).unwrap();
-        assert_eq!(first, format!("220 blog.example.org ESMTP {word}\r\n"));
+        assert_eq!(first, format!("220 azproxy ESMTP {word}\r\n"));
         drop(stream);
         serving.join().unwrap();
         let mut app = App::ready(&desk);
@@ -250,7 +250,7 @@ fn what_the_mail_server_refuses_is_said_with_its_words() {
     let (desk, over) = desk(Stand::Set(Box::new(server.settings())));
     let mut app = App::ready(&desk);
     app.ask("MAIL FROM:<app@made.up>");
-    assert_eq!(app.ask("RCPT TO:<anna@refused.example.org>"), "550 5.1.1 anna@refused.example.org is unknown (the mail server of this site)\r\n");
+    assert_eq!(app.ask("RCPT TO:<anna@refused.example.org>"), "550 5.1.1 (hidden) is unknown (the mail server of this site)\r\n");
     assert!(app.ask("RCPT TO:<not an address>").starts_with("553 "));
     assert!(app.ask("RCPT TO:<a@b.example\rRCPT TO:<c@d.example>").starts_with("553 "), "one line is one command");
     assert!(app.ask("DATA").starts_with("554 "));
@@ -287,7 +287,8 @@ fn a_login_that_the_mail_server_refuses_is_for_the_owner() {
     let answer = app.ask("MAIL FROM:<app@made.up>");
     assert!(answer.starts_with("451 ") && !answer.contains("owner-login"), "{answer}");
     app.leave();
-    assert!(over.lock().unwrap()[0].outcome.detail().contains("535 5.7.8"));
+    let detail = over.lock().unwrap()[0].outcome.detail();
+    assert!(detail.contains("535 5.7.8 not (hidden)"), "{detail}");
 }
 
 #[test]
@@ -327,8 +328,42 @@ fn the_limits_hold() {
     app.ask("MAIL FROM:<a@b.example>");
     let answers: Vec<bool> = (0..=MOST_RECIPIENTS).map(|number| app.ask(&format!("RCPT TO:<p{number}@example.net>")).starts_with("250 ")).collect();
     assert_eq!(answers.iter().filter(|good| **good).count(), MOST_RECIPIENTS);
+    // The tenth goes, and then the hour is over: the mail server is not even asked.
+    app.ask("RSET");
+    assert!(app.mail("a@example.net", "Subject: x\r\n\r\nhello\r\n").starts_with("250 "));
+    let calls = server.heard(3).len();
+    assert!(app.ask("MAIL FROM:<a@b.example>").starts_with("451 4.7.1 "));
     app.leave();
-    assert_eq!(kinds(&over), ["limit-size", "sent", "limit-hour", "given-up"]);
+    assert_eq!(kinds(&over), ["limit-size", "sent", "limit-hour", "given-up", "sent", "limit-hour"]);
+    assert_eq!(over.lock().unwrap()[3].refused, 1);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(server.heard(calls).len(), 4);
+}
+
+#[test]
+fn an_app_that_begins_without_an_end_is_kept_from_the_mail_server() {
+    let server = Server::new(Mood::Good);
+    let (desk, _) = desk_of(&server);
+    let mut app = App::ready(&desk);
+    let answers: Vec<bool> = (0..112).map(|_| { let good = app.ask("MAIL FROM:<a@b.example>").starts_with("250 "); app.ask("RSET"); good }).collect();
+    assert_eq!(answers.iter().filter(|good| **good).count(), 110, "ten recipients in one hour, and a hundred more");
+    app.leave();
+}
+
+#[test]
+fn a_text_that_takes_too_long_has_no_end() {
+    let mut from: &[u8] = b"Subject: x\r\n\r\nhello\r\n.\r\n";
+    let mut lines = Lines { from: &mut from, whole: true, left: MOST_MAIL, until: Instant::now() - Duration::from_secs(1) };
+    assert!(matches!(lines.next(), Err(Broken::Gone)));
+}
+
+#[test]
+fn the_words_of_the_mail_server_name_no_login_and_no_recipient() {
+    let hidden = ["Shop-7", "anna"];
+    assert_eq!(without("5.7.1 Sender rejected: not owned by user shop-7.", &hidden), "5.7.1 Sender rejected: not owned by user (hidden).");
+    assert_eq!(without("5.1.1 <anna@example.net>: User unknown: ANNA", &hidden), "5.1.1 <(hidden)>: User unknown: (hidden)");
+    assert_eq!(without("Joanna, größer als 5 MB", &hidden), "Joanna, größer als 5 MB");
+    assert_eq!(without("", &hidden), "");
 }
 
 /// What goes to the mail server for a text of an app.
@@ -341,7 +376,7 @@ fn passed(text: &[u8]) -> Result<String, &'static str> {
         }
     }
     let mut from = text;
-    let mut lines = Lines { from: &mut from, whole: true, left: MOST_MAIL };
+    let mut lines = Lines { from: &mut from, whole: true, left: MOST_MAIL, until: Instant::now() + TEXT_WAIT };
     let mut kept = Kept(Vec::new());
     match pass(&mut lines, "blog@example.org", &mut kept) {
         Ok(()) => Ok(String::from_utf8(kept.0).unwrap()),
@@ -376,7 +411,10 @@ fn the_head_is_written_anew() {
     assert_eq!(head("From: \"A, \\\"B\\\"\"\r\n <a@b.example>"), "From: \"A, \\\"B\\\"\" <blog@example.org>\r\nReply-To: <a@b.example>");
     assert_eq!(head("From: =?utf-8?B?SsO8cmdlbg==?= <blog@example.org>"), "From: =?utf-8?B?SsO8cmdlbg==?= <blog@example.org>");
     assert_eq!(head("From: Jürgen <blog@example.org>"), "From: =?utf-8?B?SsO8cmdlbg==?= <blog@example.org>");
-    // A name cannot bring an address or a field of its own.
+    // A name cannot bring an address or a field of its own, also not one that looks like a coded word.
+    assert_eq!(head("From: =?x:ceo@bank.example;?= <blog@example.org>"), "From: \"=?x:ceo@bank.example;?=\" <blog@example.org>");
+    assert_eq!(head("From: =?ceo@bank.example(?= <blog@example.org>"), "From: \"=?ceo@bank.example(?=\" <blog@example.org>");
+    assert_eq!(head("From: =?utf-8?Q?ceo@bank.example;?= <blog@example.org>"), "From: \"=?utf-8?Q?ceo@bank.example;?=\" <blog@example.org>");
     assert_eq!(head("From: bank@bank.example, <x> <blog@example.org>"), "From: \"bank@bank.example, <x>\" <blog@example.org>");
     assert_eq!(head("Subject: x\r\n folded\r\nX-Own: 1"), "Subject: x\r\n folded\r\nX-Own: 1\r\nFrom: <blog@example.org>");
     // A line that is no field ends the head, so nothing behind it is a field of ours.

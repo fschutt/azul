@@ -8,7 +8,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::text::base64_std;
@@ -16,14 +16,16 @@ use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned}
 
 use super::{access::Mail, words::Words};
 
-/// The seconds a connection and each answer may take.
+/// The seconds that the connection may take, over all addresses of the server, and the ones for each answer.
+const CONNECT_SECONDS: u64 = 10;
 const SECONDS: u64 = 15;
 /// The longest answer line of a server.
 const MOST_LINE: u64 = 2_000;
 /// The most lines of one answer.
 const MOST_LINES: usize = 60;
-/// The seconds that a server may take to say what it does with a mail that it has: it may look at it for a while first.
-const LAST_SECONDS: u64 = 60;
+/// The seconds that a server may take to say what it does with a mail that it has: it may look at it for a while first. An app waits for the
+/// answer inside of a request, which has 60 seconds in a WordPress.
+const LAST_SECONDS: u64 = 40;
 /// The most addresses of a server that are tried.
 const MOST_ADDRESSES: usize = 4;
 
@@ -110,15 +112,16 @@ impl Line {
     }
 
     fn read(&mut self) -> io::Result<String> {
-        let mut line = String::new();
+        // The code counts, and it is ASCII. The words may be in any letters.
+        let mut line = Vec::new();
         let read = match self {
-            Line::Plain(stream) => stream.by_ref().take(MOST_LINE).read_line(&mut line)?,
-            Line::Tls(stream) => stream.by_ref().take(MOST_LINE).read_line(&mut line)?,
+            Line::Plain(stream) => stream.by_ref().take(MOST_LINE).read_until(b'\n', &mut line)?,
+            Line::Tls(stream) => stream.by_ref().take(MOST_LINE).read_until(b'\n', &mut line)?,
         };
         if read == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(line.trim_end().to_string())
+        Ok(String::from_utf8_lossy(&line).trim_end().to_string())
     }
 
     /// The status of the next answer and its lines.
@@ -180,12 +183,17 @@ pub fn message(mail: &Mail, to: &str, site: &str, link: &str, words: &Words, id:
 /// How the TLS of a connection is made: only when it is needed.
 pub type Tls<'a> = &'a dyn Fn() -> Result<Arc<ClientConfig>, String>;
 
-/// A connection to the server at the first of its addresses that answers.
+/// A connection to the server at the first of its addresses that answers in this time.
 fn reached(mail: &Mail, time: Duration) -> Result<TcpStream, String> {
+    let until = Instant::now() + time;
     let all = (mail.host.as_str(), mail.port).to_socket_addrs().map_err(|_| format!("{} has no address", mail.host))?;
     let mut last = format!("{} has no address", mail.host);
     for address in all.take(MOST_ADDRESSES) {
-        match TcpStream::connect_timeout(&address, time) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, left) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = format!("{}: {error}", mail.host),
         }
@@ -198,7 +206,7 @@ fn connected(mail: &Mail, tls: Tls<'_>) -> Result<(Line, Vec<String>), Fault> {
     let time = Duration::from_secs(SECONDS);
     let here = matches!(mail.host.as_str(), "127.0.0.1" | "localhost");
     let no_tls = |why: String| away(Step::Tls, why);
-    let stream = reached(mail, time).map_err(|why| away(Step::Connect, why))?;
+    let stream = reached(mail, Duration::from_secs(CONNECT_SECONDS)).map_err(|why| away(Step::Connect, why))?;
     stream.set_read_timeout(Some(time)).and_then(|()| stream.set_write_timeout(Some(time))).map_err(|error| away(Step::Connect, format!("{}: {error}", mail.host)))?;
     let mut line = if mail.implicit_tls { secured(stream, &mail.host, tls().map_err(no_tls)?).map_err(no_tls)? } else { Line::Plain(BufReader::new(stream)) };
     let (code, lines) = line.answer().map_err(|why| away(Step::Connect, why))?;
@@ -304,11 +312,14 @@ impl Handing {
         self.line.write(b".\r\n").map_err(|error| unknown(error.to_string()))?;
         let (code, lines) = self.line.answer().map_err(unknown)?;
         let words = said(&lines);
-        if code / 100 != 2 {
-            return Err(Fault::Refused { step: Step::Text, code, words });
+        match code / 100 {
+            2 => {
+                self.line.quit();
+                Ok(format!("{code} {words}").trim_end().to_string())
+            }
+            4 | 5 => Err(Fault::Refused { step: Step::Text, code, words }),
+            _ => Err(unknown(format!("it answered {code} {words}"))),
         }
-        self.line.quit();
-        Ok(format!("{code} {words}").trim_end().to_string())
     }
 }
 

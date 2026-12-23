@@ -57,6 +57,7 @@ fn stand(stand: &Stand) -> (Level, String) {
         Stand::Set(server) => (Level::Ok, format!("{}:{}, {}", server.host, server.port, server.from)),
         Stand::Unreadable { why } => (Level::Fail, with_words(&t("azworkspace-outside-unreadable"), why)),
         Stand::NotKnown => (Level::Warn, t("azworkspace-outside-not-known")),
+        Stand::Silent { why } => (Level::Fail, with_words(&t("azworkspace-outside-silent"), why)),
     }
 }
 
@@ -89,7 +90,7 @@ fn told(told: &Told) -> Dom {
                     let (level, key) = became(*what);
                     line(level, &format!("{server}: {}", with_words(&t(key), words)))
                 }
-                Tried::NotAsked(why) => line(Level::Fail, &format!("{server}: {why}")),
+                Tried::NotAsked(why) => line(Level::Fail, &format!("{server}: {}", with_words(&t("azworkspace-outside-silent"), why))),
             })
             .collect(),
     };
@@ -102,6 +103,7 @@ fn last(lines: &[Line], now: u64) -> Dom {
         .map(|one| {
             let (level, key) = became(one.became);
             let what = if one.to.is_empty() { t(key) } else { t_args("azworkspace-outside-line", &[("what", Arg::from(t(key))), ("to", Arg::from(one.to.as_str()))]) };
+            let what = if one.refused == 0 { what } else { format!("{what}, {}", t_args("azworkspace-outside-line-refused", &[("count", Arg::from(one.refused.to_string()))])) };
             line(level, &format!("{what}, {}", ago_seconds(now.saturating_sub(one.at))))
         })
         .collect();

@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 
 use super::*;
 
@@ -9,9 +9,9 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn echo() -> Serve {
-    Arc::new(|mut stream: UnixStream| {
+    Arc::new(|mut stream: UnixStream, guest: &Guest| {
         let mut word = [0u8; 4];
-        if stream.read_exact(&mut word).is_ok() {
+        if stream.read_exact(&mut word).is_ok() && guest.enter(&stream) == Entered::In {
             stream.write_all(&word).unwrap();
         }
     })
@@ -20,27 +20,70 @@ fn echo() -> Serve {
 const MOST: Most = Most { connections: 1, full: b"full" };
 
 #[test]
-fn a_door_answers_says_when_it_is_full_and_closes() {
+fn a_door_answers_and_closes() {
     let socket = folder("one").join("a.sock");
     let door = Door::open(&socket, None, "try", MOST, echo()).unwrap();
     assert_eq!(fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600, "nobody else without a group");
     let mut first = UnixStream::connect(&socket).unwrap();
-    // The first one holds the only place until it has written its word.
-    let mut word = [0u8; 4];
-    for _ in 0..200 {
-        let mut second = UnixStream::connect(&socket).unwrap();
-        second.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        if second.read_exact(&mut word).is_ok() {
-            break;
-        }
-    }
-    assert_eq!(&word, b"full");
     first.write_all(b"word").unwrap();
+    let mut word = [0u8; 4];
     first.read_exact(&mut word).unwrap();
     assert_eq!(&word, b"word");
     assert!(door.in_place());
     drop(door);
     assert!(!socket.exists());
+}
+
+/// Serves until the program leaves: `in` lets it in.
+fn stay() -> Serve {
+    Arc::new(|mut stream: UnixStream, guest: &Guest| {
+        let mut word = [0u8; 2];
+        while stream.read_exact(&mut word).is_ok() {
+            if &word == b"in" && guest.enter(&stream) == Entered::Full {
+                return;
+            }
+            if stream.write_all(&word).is_err() {
+                return;
+            }
+        }
+    })
+}
+
+fn say(stream: &mut UnixStream, word: &[u8; 2]) -> Vec<u8> {
+    let mut answer = vec![0u8; 2];
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    // A door that closed the connection may be gone before the word arrives.
+    if stream.write_all(word).is_err() || stream.read_exact(&mut answer).is_err() {
+        return Vec::new();
+    }
+    answer
+}
+
+#[test]
+fn who_is_let_in_keeps_its_place_and_of_the_others_the_oldest_goes() {
+    let socket = folder("guests").join("a.sock");
+    let _door = Door::open(&socket, None, "try", Most { connections: 2, full: b"no" }, stay()).unwrap();
+    let call = || UnixStream::connect(&socket).unwrap();
+    let mut known = call();
+    assert_eq!(say(&mut known, b"in"), b"in");
+    // Four strangers: two places for them, so the first two are gone.
+    let mut strangers: Vec<UnixStream> = (0..4).map(|_| { let mut one = call(); assert_eq!(say(&mut one, b"hi"), b"hi"); one }).collect();
+    assert!(say(&mut strangers[0], b"hi").is_empty() && say(&mut strangers[1], b"hi").is_empty());
+    assert_eq!(say(&mut known, b"hi"), b"hi", "the one that is let in stays");
+    assert_eq!(say(&mut strangers[2], b"in"), b"in");
+    // Both places are taken now, and the next one is told.
+    assert_eq!(say(&mut strangers[3], b"in"), b"no");
+    drop(known);
+    // Its place is free as soon as its thread has seen the end.
+    let mut last = Vec::new();
+    for _ in 0..500 {
+        last = say(&mut call(), b"in");
+        if last == b"in" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(last, b"in");
 }
 
 #[test]

@@ -499,8 +499,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
             continue;
         }
-        let outside = crate::outside::link(store, &host, version).map_err(|why| format!("app: {why}"))?;
-        let other_ways = have.is_some_and(|known| known.outside.as_ref().is_some_and(|had| *had != outside.id()));
+        // An app whose door has no key (the disk is full) runs without it.
+        let outside = crate::outside::link(store, &host, version);
+        let other_ways = have.is_some_and(|known| known.outside.as_ref().is_some_and(|had| outside.as_ref().is_ok_and(|now| *had != now.id())));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let other = other_database || other_ways;
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
@@ -559,7 +560,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: Some(outside) };
+        if let Err(why) = &outside {
+            done.lines.push(format!("app: version {version} of {host} starts without a way to its mail: {why}"));
+        }
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);

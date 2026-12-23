@@ -62,6 +62,44 @@ pub enum Stand {
     Unreadable { why: String },
 }
 
+/// The kinds of [`Stand`], for another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Is {
+    NotSetUp,
+    Set,
+    Unreadable,
+}
+
+impl Is {
+    pub const ALL: [Is; 3] = [Is::NotSetUp, Is::Set, Is::Unreadable];
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Is::NotSetUp => "not-set-up",
+            Is::Set => "set",
+            Is::Unreadable => "unreadable",
+        }
+    }
+
+    /// The one with this word; `None` is a word that this version does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Is> {
+        Is::ALL.into_iter().find(|is| is.word() == word)
+    }
+}
+
+impl Stand {
+    #[must_use]
+    pub const fn is(&self) -> Is {
+        match self {
+            Stand::NotSetUp => Is::NotSetUp,
+            Stand::Set(_) => Is::Set,
+            Stand::Unreadable { .. } => Is::Unreadable,
+        }
+    }
+}
+
 /// How the mail of `host` stands, in the folder `root` of a proxy.
 pub fn stand(root: &Path, host: &str) -> Stand {
     let secrets = root.join("secrets");

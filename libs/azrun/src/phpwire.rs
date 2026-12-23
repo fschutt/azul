@@ -163,6 +163,13 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
         return words;
     }
+    // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
+    // file: its mail is not set up for it, and its pages are there.
+    let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
+    let has_own = words.iter().zip(words.iter().skip(1)).any(|(word, setting)| word == "-d" && names(setting));
+    if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
+        return words;
+    }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
     if let Some(basedir) = settings(&words, plan).unwrap_or_default().basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
         own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);

@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::{
     child::{self, Spawned},
     dbdoor::DbDoor,
-    engine::{self, Engine, Line},
+    engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
     limits::Limits,
@@ -436,7 +436,7 @@ impl Instance {
     /// # Errors
     ///
     /// A sentence from the engine line.
-    pub fn job_line(&self, command: &[String]) -> Result<Line, String> {
+    pub fn job_line(&self, command: &[String]) -> Result<Line, NoLine> {
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, None, command)
     }
 
@@ -528,16 +528,21 @@ impl Instance {
             };
             let port = lease.port();
             let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &self.plan.run.command) {
-                Ok(line) => line,
-                Err(error) => {
-                    self.fail(format!("cannot start: {error}"));
+                Ok(line) => Ok(line),
+                Err(NoLine::Wrong(why)) => {
+                    self.fail(format!("cannot start: {why}"));
                     return;
                 }
+                // A full disk is a failed start like another one: it is tried again.
+                Err(NoLine::Unwritten(why)) => Err(format!("cannot start: {why}")),
             };
             self.clear_stale_locks();
-            self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+            if let Ok(line) = &line {
+                self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+            }
             let started = Instant::now();
-            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {
+            let spawned = line.and_then(|line| child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes).map_err(|error| format!("the engine cannot be started: {error}")));
+            let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
                     {
@@ -559,7 +564,7 @@ impl Instance {
                         Outcome::Restart(text) => text,
                     }
                 }
-                Err(error) => format!("the engine cannot be started: {error}"),
+                Err(why) => why,
             };
             drop(lease);
             let was_ready_long = started.elapsed() > Duration::from_secs(limits.ran_well_seconds);

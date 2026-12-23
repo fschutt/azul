@@ -214,6 +214,20 @@ fn wordpress_sends_its_mail_through_the_door_without_a_database_too() {
     assert_eq!(prepend_for(&other), None);
 }
 
+/// PHP takes the last word for a setting: with the list of the command it could not read the file of the runner, and no page would come.
+#[test]
+fn a_wordpress_whose_command_names_its_own_folders_or_file_runs_without_ours() {
+    let scratch = Scratch::new("wp-own");
+    let plan = with_mail(scratch.path(), true);
+    for own in ["open_basedir=/app:/data", "auto_prepend_file=/app/first.php"] {
+        let command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string);
+        let (words, _) = argv(&plan, scratch.path(), &command);
+        assert!(words.contains(&format!("-d {own}")) && !words.contains("azl-prepend.php"), "{words}");
+    }
+    let (words, _) = argv(&plan, scratch.path(), &["php", "-c", "/etc/php.ini", "x.php"].map(str::to_string));
+    assert!(!words.contains("azl-prepend.php"), "nobody knows what that file says: {words}");
+}
+
 /// Where the site keeps its plugins, WordPress may write them.
 #[test]
 fn a_site_that_keeps_its_plugins_goes_on_changing_them() {

@@ -6,7 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azproxy::outside::{outcome::Kind, settings::MOST_PER_HOUR};
+use azproxy::outside::{
+    outcome::Kind,
+    settings::{Is, MOST_PER_HOUR},
+};
 use azworkspace_core::{stalwart_plan::Secret, words::Words};
 use serde_json::Value;
 
@@ -41,6 +44,8 @@ pub(crate) enum Stand {
     Unreadable { why: String },
     /// Its azproxy says it with a word that this program does not know.
     NotKnown,
+    /// The server, or the network with this name, did not say.
+    Silent { why: String },
 }
 
 /// What became of a mail, as the word of a server says it.
@@ -64,6 +69,8 @@ pub(crate) struct Line {
     pub(crate) became: Became,
     /// The domains of the recipients.
     pub(crate) to: String,
+    /// The recipients that were not taken.
+    pub(crate) refused: u64,
 }
 
 /// What the servers hold.
@@ -85,14 +92,14 @@ impl Held {
     pub(crate) fn server(&self) -> Option<&MailServer> {
         self.stands.iter().find_map(|(_, stand)| match stand {
             Stand::Set(server) => Some(server),
-            Stand::NotSetUp | Stand::Unreadable { .. } | Stand::NotKnown => None,
+            Stand::NotSetUp | Stand::Unreadable { .. } | Stand::NotKnown | Stand::Silent { .. } => None,
         })
     }
 
     /// Whether there is something to take away.
     pub(crate) fn has_any(&self) -> bool {
         self.stands.iter().any(|(_, stand)| match stand {
-            Stand::Set(_) | Stand::Unreadable { .. } | Stand::NotKnown => true,
+            Stand::Set(_) | Stand::Unreadable { .. } | Stand::NotKnown | Stand::Silent { .. } => true,
             Stand::NotSetUp => false,
         })
     }
@@ -161,7 +168,7 @@ pub(crate) enum Told {
 pub(crate) enum Tried {
     /// What became of it, with the words of the mail server.
     Became(Became, String),
-    /// The server did not take the call.
+    /// The server, or the network with this name, did not take the call.
     NotAsked(String),
 }
 
@@ -311,54 +318,81 @@ pub(crate) fn update(st: &mut OutUi, act: OutAct, may: bool) -> Result<Option<Ou
     }
 }
 
-/// Asks the servers of all networks. The reason is the one of a network of which nothing was heard.
-fn ask(backend: &dyn SiteBackend, networks: &[String], host: &str, words: &[&str], password: Option<&Secret>) -> (Vec<Said>, Option<Words>) {
-    let (mut all, mut why) = (Vec::new(), None);
+/// What was heard of the servers of all networks.
+#[derive(Default)]
+struct Heard {
+    said: Vec<Said>,
+    /// The networks of which nothing was heard, with the reason.
+    silent: Vec<(String, Words)>,
+}
+
+impl Heard {
+    /// Why not every server did it; `None` when all did.
+    fn why(&self) -> Option<Words> {
+        self.silent.first().map(|(_, words)| words.clone()).or_else(|| missed(&self.said))
+    }
+}
+
+/// Asks the servers of all networks.
+fn ask(backend: &dyn SiteBackend, networks: &[String], host: &str, words: &[&str], password: Option<&Secret>) -> Heard {
+    let mut heard = Heard::default();
     for network in networks {
         match backend.mail(network, host, words, password) {
-            Ok(said) => all.extend(said),
-            Err(words) => {
-                why.get_or_insert(words);
-            }
+            Ok(said) => heard.said.extend(said),
+            Err(words) => heard.silent.push((network.clone(), words)),
         }
     }
-    (all, why)
+    heard
 }
 
 fn stand_of(answer: &Value) -> Stand {
     let server = &answer["settings"]["server"];
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-    match answer["is"].as_str() {
-        Some("not-set-up") => Stand::NotSetUp,
-        Some("set") if server.is_object() => Stand::Set(MailServer { host: text(&server["host"]), port: server["port"].as_u64().unwrap_or(0), user: text(&server["user"]), from: text(&server["from"]), per_hour: answer["settings"]["per_hour"].as_u64().unwrap_or(0) }),
-        Some("unreadable") => Stand::Unreadable { why: text(&answer["message"]) },
-        _ => Stand::NotKnown,
+    match answer["is"].as_str().and_then(Is::of_word) {
+        Some(Is::NotSetUp) => Stand::NotSetUp,
+        Some(Is::Set) if server.is_object() => Stand::Set(MailServer { host: text(&server["host"]), port: server["port"].as_u64().unwrap_or(0), user: text(&server["user"]), from: text(&server["from"]), per_hour: answer["settings"]["per_hour"].as_u64().unwrap_or(0) }),
+        Some(Is::Unreadable) => Stand::Unreadable { why: text(&answer["message"]) },
+        Some(Is::Set) | None => Stand::NotKnown,
     }
 }
 
 fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<Held, Words> {
-    let (said, why) = ask(backend, networks, host, &["status"], None);
-    let mut held = Held::default();
-    for one in &said {
-        let Ok(answer) = &one.result else { continue };
-        held.stands.push((one.server.clone(), stand_of(answer)));
-        held.last.extend(answer["last"].as_array().into_iter().flatten().take(64).map(|line| Line { at: line["at"].as_u64().unwrap_or(0), became: Became::of(&line["is"]), to: line["to"].as_str().unwrap_or("").chars().take(200).collect() }));
+    let heard = ask(backend, networks, host, &["status"], None);
+    if heard.said.iter().all(|one| one.result.is_err()) {
+        return Err(heard.why().unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")));
     }
+    let mut held = Held::default();
+    for one in &heard.said {
+        let answer = match &one.result {
+            Ok(answer) => answer,
+            Err(why) => {
+                held.stands.push((one.server.clone(), Stand::Silent { why: why.clone() }));
+                continue;
+            }
+        };
+        held.stands.push((one.server.clone(), stand_of(answer)));
+        held.last.extend(answer["last"].as_array().into_iter().flatten().take(64).map(|line| Line { at: line["at"].as_u64().unwrap_or(0), became: Became::of(&line["is"]), to: line["to"].as_str().unwrap_or("").chars().take(200).collect(), refused: line["refused"].as_u64().unwrap_or(0) }));
+    }
+    held.stands.extend(heard.silent.into_iter().map(|(network, _)| (network, Stand::Silent { why: String::new() })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
-    if held.stands.is_empty() {
-        return Err(why.or_else(|| missed(&said)).unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")));
-    }
     Ok(held)
 }
 
-fn changed((said, why): (Vec<Said>, Option<Words>), done: &str) -> End {
-    let some = said.iter().any(|one| one.result.is_ok());
-    let words = why.or_else(|| missed(&said));
-    match (some, words) {
+fn changed(heard: &Heard, done: &str) -> End {
+    let some = heard.said.iter().any(|one| one.result.is_ok());
+    match (some, heard.why()) {
         (true, words) => End::Changed(words.unwrap_or_else(|| Words::new(done))),
         (false, words) => End::Refused(words.unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable"))),
     }
+}
+
+fn tried(one: Said) -> (String, Tried) {
+    let tried = match one.result {
+        Ok(answer) => Tried::Became(Became::of(&answer["outcome"]["is"]), answer["outcome"]["words"].as_str().unwrap_or("").chars().take(300).collect()),
+        Err(why) => Tried::NotAsked(why),
+    };
+    (one.server, tried)
 }
 
 /// Runs a call and looks again. Blocking: on a worker.
@@ -367,23 +401,19 @@ pub(crate) fn run(backend: &dyn SiteBackend, networks: &[String], host: &str, ca
         OutCall::Look => End::Looked,
         OutCall::Set(words, password) => {
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
-            changed(ask(backend, networks, host, &words, password.as_ref()), "azworkspace-outside-saved")
+            changed(&ask(backend, networks, host, &words, password.as_ref()), "azworkspace-outside-saved")
         }
-        OutCall::Off => changed(ask(backend, networks, host, &["off"], None), "azworkspace-outside-off-done"),
-        OutCall::Test(to) => match ask(backend, networks, host, &["test", &format!("--to={to}")], None) {
-            (said, Some(why)) if said.is_empty() => End::Refused(why),
-            (said, _) => End::Tried(
-                said.into_iter()
-                    .map(|one| {
-                        let tried = match one.result {
-                            Ok(answer) => Tried::Became(Became::of(&answer["outcome"]["is"]), answer["outcome"]["words"].as_str().unwrap_or("").chars().take(300).collect()),
-                            Err(why) => Tried::NotAsked(why),
-                        };
-                        (one.server, tried)
-                    })
-                    .collect(),
-            ),
-        },
+        OutCall::Off => changed(&ask(backend, networks, host, &["off"], None), "azworkspace-outside-off-done"),
+        OutCall::Test(to) => {
+            let heard = ask(backend, networks, host, &["test", &format!("--to={to}")], None);
+            match (heard.said.is_empty(), heard.why()) {
+                (true, Some(why)) => End::Refused(why),
+                (true, None) | (false, _) => {
+                    let silent = heard.silent.into_iter().map(|(network, _)| (network, Tried::NotAsked(String::new())));
+                    End::Tried(heard.said.into_iter().map(tried).chain(silent).collect())
+                }
+            }
+        }
     };
     OutAnswer { end, held: look(backend, networks, host) }
 }

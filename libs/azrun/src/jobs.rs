@@ -68,7 +68,7 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
         Ok(line) => line,
         Err(error) => {
             logs.line("job", &format!("{name}: cannot start: {error}"));
-            return JobResult { name, code: None, timed_out: false, skipped: true, note: error };
+            return JobResult { name, code: None, timed_out: false, skipped: true, note: error.to_string() };
         }
     };
     let started = Instant::now();

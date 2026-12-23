@@ -10,7 +10,7 @@
 //! half of it. After it nothing is tried a second time ([`Outcome::Unknown`]).
 
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     sync::Arc,
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     acme::unbase64,
-    door::{self, Heard},
+    door::{self, Entered, Guest, Heard},
     line::{
         counts::{Counts, Rate, Who},
         mail::{coded_words, is_address},
@@ -53,9 +53,15 @@ const SIGN_IN: Duration = Duration::from_secs(15);
 /// How long an app that is signed in may be silent, and how long its connection lives.
 const SILENT: Duration = Duration::from_secs(120);
 const LIFE: Duration = Duration::from_secs(1_800);
+/// How long the text of one mail may take.
+const TEXT_WAIT: Duration = Duration::from_secs(600);
+/// So many more times than the recipients of its hour a site may begin a mail in one hour: each one is a login at the owner's mail server.
+const MORE_BEGUN: u64 = 100;
 /// The parts in which a text goes to the mail server.
 const PART: usize = 32 * 1024;
-const HOUR: u64 = 3_600;
+
+/// How the door names itself.
+static NAME: &str = "azproxy";
 
 /// The text that says how the mail of the site stands, in the first line of the door: a program can ask without sending anything.
 pub static READY: &str = "azl-mail=ready";
@@ -70,6 +76,8 @@ pub struct Over {
     /// The domains of the recipients that the mail server took, each once; the addresses are nobody's business here.
     pub domains: Vec<String>,
     pub recipients: usize,
+    /// The recipients that were not taken.
+    pub refused: usize,
     pub outcome: Outcome,
 }
 
@@ -91,6 +99,7 @@ pub struct Desk {
 
 /// A mail between its sender and its text.
 struct Begun {
+    version: u64,
     settings: Box<MailSettings>,
     handing: Handing,
     domains: Vec<String>,
@@ -102,6 +111,7 @@ struct Begun {
 
 struct Session<'a> {
     desk: &'a Desk,
+    guest: &'a Guest,
     reader: BufReader<&'a UnixStream>,
     out: &'a UnixStream,
     began: Instant,
@@ -116,12 +126,18 @@ enum Go {
     End,
 }
 
+/// So much in one hour.
+#[must_use]
+pub const fn hour_of(most: u64) -> Rate {
+    Rate::new(most, 3_600)
+}
+
 /// Speaks with one app until it leaves.
-pub fn serve(stream: &UnixStream, desk: &Desk) {
+pub fn serve(stream: &UnixStream, guest: &Guest, desk: &Desk) {
     if stream.set_read_timeout(Some(SIGN_IN)).and_then(|()| stream.set_write_timeout(Some(SILENT))).is_err() {
         return;
     }
-    let mut session = Session { desk, reader: BufReader::new(stream), out: stream, began: Instant::now(), version: None, begun: None };
+    let mut session = Session { desk, guest, reader: BufReader::new(stream), out: stream, began: Instant::now(), version: None, begun: None };
     // A connection that broke ends the session, wherever it was.
     let talked = session.talk();
     if session.begun.is_some() {
@@ -147,6 +163,45 @@ fn path<'a>(rest: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
     }
 }
 
+fn is_line(said: &[u8]) -> bool {
+    said.last() == Some(&b'\n')
+}
+
+/// What a fault of the mail server means, for the app and for the log. Servers repeat the login of the owner and the name before the `@` of a
+/// recipient in their words: neither is in the outcome.
+fn outcome_of(fault: Fault, settings: &MailSettings, to: Option<&str>) -> Outcome {
+    let name = to.and_then(|to| to.rsplit_once('@')).map(|(name, _)| name);
+    let hidden: Vec<&str> = settings.server.user.as_deref().into_iter().chain(name).filter(|text| !text.is_empty()).collect();
+    match fault {
+        Fault::Refused { step, code, words } => Outcome::Refused(No::Server { step, code, words: without(&words, &hidden) }),
+        other @ (Fault::Away { .. } | Fault::Unknown { .. }) => other.into(),
+    }
+}
+
+/// The words without the ones that are for nobody, whatever the size of their letters.
+fn without(words: &str, hidden: &[&str]) -> String {
+    let is_name = |letter: char| letter.is_alphanumeric() || matches!(letter, '@' | '.' | '-' | '_' | '+' | '=');
+    let is_hidden = |word: &str| hidden.iter().any(|one| word.eq_ignore_ascii_case(one) || word.rsplit_once('@').is_some_and(|(name, _)| name.eq_ignore_ascii_case(one)));
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while !rest.is_empty() {
+        let end = rest.find(|letter| !is_name(letter)).unwrap_or(rest.len());
+        let (word, more) = rest.split_at(end);
+        // A point at the end belongs to the sentence.
+        let bare = word.trim_end_matches('.');
+        if is_hidden(bare) || is_hidden(word) {
+            out.push_str("(hidden)");
+            out.push_str(&word[bare.len()..]);
+        } else {
+            out.push_str(word);
+        }
+        let next = more.find(is_name).unwrap_or(more.len());
+        out.push_str(&more[..next]);
+        rest = &more[next..];
+    }
+    out
+}
+
 fn text_of(line: &[u8]) -> String {
     String::from_utf8_lossy(line).trim_end().to_string()
 }
@@ -157,7 +212,7 @@ impl Session<'_> {
     }
 
     fn hear(&mut self) -> io::Result<Heard> {
-        door::hear(&mut self.reader, MOST_COMMAND, self.until(), |said| said.last() == Some(&b'\n'))
+        door::hear(&mut self.reader, MOST_COMMAND, self.until(), is_line)
     }
 
     /// The end of this connection.
@@ -171,7 +226,8 @@ impl Session<'_> {
             Stand::NotSetUp => NOT_SET_UP,
             Stand::Unreadable { .. } => UNREADABLE,
         };
-        self.say(&format!("220 {} ESMTP {word}", self.desk.site))?;
+        // Another app on this computer may read this line: it does not say whose door this is.
+        self.say(&format!("220 {NAME} ESMTP {word}"))?;
         let (mut wrong, mut bad) = (0, 0);
         loop {
             let line = match self.hear()? {
@@ -184,18 +240,21 @@ impl Session<'_> {
             let go = match verb.to_ascii_uppercase().as_str() {
                 "EHLO" => {
                     self.drop_mail();
-                    let text = format!("250-{}\r\n250-SIZE {MOST_MAIL}\r\n250-8BITMIME\r\n250 AUTH PLAIN LOGIN", self.desk.site);
+                    let text = format!("250-{NAME}\r\n250-SIZE {MOST_MAIL}\r\n250-8BITMIME\r\n250 AUTH PLAIN LOGIN");
                     self.say(&text)?;
                     Go::On
                 }
                 "HELO" => {
                     self.drop_mail();
-                    let text = format!("250 {}", self.desk.site);
-                    self.say(&text)?;
+                    self.say(&format!("250 {NAME}"))?;
                     Go::On
                 }
                 "AUTH" => {
                     if self.sign_in(rest)? {
+                        match self.guest.enter(self.out) {
+                            Entered::In => {}
+                            Entered::Full => return Ok(()),
+                        }
                         self.say("235 2.7.0 Signed in")?;
                         Go::On
                     } else {
@@ -273,8 +332,16 @@ impl Session<'_> {
 
     /// Ends the mail that is on the way, with what became of it.
     fn close(&mut self, outcome: Outcome) {
-        let (domains, recipients) = self.begun.take().map_or((Vec::new(), 0), |begun| (begun.domains, begun.taken));
-        (self.desk.over)(&Over { version: self.version.unwrap_or(0), domains, recipients, outcome });
+        let Some(begun) = self.begun.take() else { return };
+        (self.desk.over)(&Over { version: begun.version, domains: begun.domains, recipients: begun.taken, refused: begun.asked - begun.taken, outcome });
+    }
+
+    /// Ends a mail that did not begin, and tells the app why.
+    fn no_mail(&mut self, version: u64, outcome: Outcome) -> io::Result<Go> {
+        let reply = outcome.reply();
+        (self.desk.over)(&Over { version, domains: Vec::new(), recipients: 0, refused: 0, outcome });
+        self.say(&reply)?;
+        Ok(Go::On)
     }
 
     /// The app forgets the mail before its text: one that no recipient was taken for ends with the reason of the last of them.
@@ -293,10 +360,10 @@ impl Session<'_> {
     }
 
     fn sender(&mut self, rest: &str) -> io::Result<Go> {
-        if self.version.is_none() {
+        let Some(version) = self.version else {
             self.say("530 5.7.0 Sign in first")?;
             return Ok(Go::On);
-        }
+        };
         if self.begun.is_some() {
             self.say("503 5.5.1 One mail after the other")?;
             return Ok(Go::On);
@@ -307,20 +374,26 @@ impl Session<'_> {
         };
         let size = parameters.split_whitespace().find_map(|word| word.get(..5).filter(|head| head.eq_ignore_ascii_case("SIZE=")).and(word.get(5..)?.parse::<u64>().ok()));
         if size.is_some_and(|size| size > MOST_MAIL as u64) {
-            return self.over(Outcome::LimitReached(Limit::Size));
+            return self.no_mail(version, Outcome::LimitReached(Limit::Size));
         }
         let settings = match (self.desk.stand)() {
             Stand::Set(settings) => settings,
-            Stand::NotSetUp => return self.over(Outcome::NotSetUp),
-            Stand::Unreadable { why } => return self.over(Outcome::Unreadable { why }),
+            Stand::NotSetUp => return self.no_mail(version, Outcome::NotSetUp),
+            Stand::Unreadable { why } => return self.no_mail(version, Outcome::Unreadable { why }),
         };
+        // A site whose hour is used up, and an app that begins one mail after the other, do not reach the mail server.
+        let (hour, begins) = (hour_of(settings.per_hour), hour_of(settings.per_hour.saturating_add(MORE_BEGUN)));
+        let now = (self.desk.now_ms)();
+        if self.desk.counts.is_full("mail", &Who::Site, hour, now) || self.desk.counts.spend("begun", 1, &[(Who::Site, begins)], now).is_err() {
+            return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
+        }
         match (self.desk.open)(&settings.server) {
             Ok(handing) => {
-                self.begun = Some(Begun { settings, handing, domains: Vec::new(), taken: 0, asked: 0, no: None });
+                self.begun = Some(Begun { version, settings, handing, domains: Vec::new(), taken: 0, asked: 0, no: None });
                 self.say("250 2.1.0 The sender is the one of this site")?;
                 Ok(Go::On)
             }
-            Err(fault) => self.over(fault.into()),
+            Err(fault) => self.no_mail(version, outcome_of(fault, &settings, None)),
         }
     }
 
@@ -339,7 +412,7 @@ impl Session<'_> {
         } else if !mail_address(address) {
             Err(Outcome::Refused(No::Door(Reason::Address)))
         } else {
-            begun.handing.recipient(address).map_err(Outcome::from)
+            begun.handing.recipient(address).map_err(|fault| outcome_of(fault, &begun.settings, Some(address)))
         };
         match taken {
             Ok(()) => {
@@ -373,10 +446,9 @@ impl Session<'_> {
             self.say("554 5.5.1 No recipient was taken")?;
             return Ok(Go::On);
         }
-        let Begun { settings, mut handing, domains, taken, .. } = begun;
-        let version = self.version.unwrap_or(0);
-        let over = |desk: &Desk, outcome: Outcome| (desk.over)(&Over { version, domains: domains.clone(), recipients: taken, outcome });
-        if self.desk.counts.spend("mail", taken as u64, &[(Who::Site, Rate::new(settings.per_hour, HOUR))], (self.desk.now_ms)()).is_err() {
+        let Begun { version, settings, mut handing, domains, taken, asked, .. } = begun;
+        let over = |desk: &Desk, outcome: Outcome| (desk.over)(&Over { version, domains: domains.clone(), recipients: taken, refused: asked - taken, outcome });
+        if self.desk.counts.spend("mail", taken as u64, &[(Who::Site, hour_of(settings.per_hour))], (self.desk.now_ms)()).is_err() {
             let outcome = Outcome::LimitReached(Limit::Hour);
             let reply = outcome.reply();
             over(self.desk, outcome);
@@ -384,7 +456,7 @@ impl Session<'_> {
             return Ok(Go::On);
         }
         if let Err(fault) = handing.text() {
-            let outcome = Outcome::from(fault);
+            let outcome = outcome_of(fault, &settings, None);
             let reply = outcome.reply();
             over(self.desk, outcome);
             self.say(&reply)?;
@@ -394,10 +466,10 @@ impl Session<'_> {
             over(self.desk, Outcome::GivenUp);
             return Err(error);
         }
-        let mut lines = Lines { from: &mut self.reader, whole: true, left: MOST_MAIL };
+        let mut lines = Lines { from: &mut self.reader, whole: true, left: MOST_MAIL, until: Instant::now() + TEXT_WAIT };
         let passed = pass(&mut lines, &settings.server.from, &mut handing);
         let (outcome, go) = match passed {
-            Ok(()) => (handing.end().map_or_else(Outcome::from, |answer| Outcome::Sent { answer }), Go::On),
+            Ok(()) => (handing.end().map_or_else(|fault| outcome_of(fault, &settings, None), |answer| Outcome::Sent { answer }), Go::On),
             Err(why) => {
                 // The mail server gets no end of this mail, so it throws it away.
                 drop(handing);
@@ -405,7 +477,7 @@ impl Session<'_> {
                     Broken::Gone => Outcome::GivenUp,
                     Broken::TooLarge => Outcome::LimitReached(Limit::Size),
                     Broken::Form => Outcome::Refused(No::Door(Reason::Form)),
-                    Broken::Server(fault) => fault.into(),
+                    Broken::Server(fault) => outcome_of(fault, &settings, None),
                 };
                 // The app hears the answer only after its own last line, so the rest is read and thrown away, up to a size.
                 let go = if matches!(outcome, Outcome::GivenUp) { Go::End } else { lines.skip() };
@@ -426,6 +498,8 @@ struct Lines<'a, R> {
     whole: bool,
     /// The bytes that the mail may still have.
     left: usize,
+    /// The end of the time that it may take.
+    until: Instant,
 }
 
 enum Got {
@@ -447,16 +521,16 @@ impl<R: BufRead> Lines<'_, R> {
     /// The next line. A program that writes only LF gets its lines ended as mail has them, and a CR or a zero byte inside a line is a space:
     /// two programs that see the end of a line at different places would see two mails where there is one.
     fn next(&mut self) -> Result<Got, Broken> {
-        let mut line = Vec::new();
-        match (&mut *self.from).take(MOST_LINE as u64).read_until(b'\n', &mut line) {
-            Ok(read) if read > 0 => {}
-            Ok(_) | Err(_) => return Err(Broken::Gone),
-        }
-        if line.pop() != Some(b'\n') {
-            // What is left of the line is no line of its own, and no end.
-            self.whole = false;
-            return Err(if line.len() + 1 >= MOST_LINE { Broken::Form } else { Broken::Gone });
-        }
+        let mut line = match door::hear(self.from, MOST_LINE, self.until, is_line) {
+            Ok(Heard::Said(line)) => line,
+            Ok(Heard::TooLong) => {
+                // What is left of the line is no line of its own, and no end.
+                self.whole = false;
+                return Err(Broken::Form);
+            }
+            Ok(Heard::Gone) | Err(_) => return Err(Broken::Gone),
+        };
+        line.pop();
         let ended = line.last() == Some(&b'\r');
         if ended {
             line.pop();
@@ -598,11 +672,19 @@ fn parts_of(value: &str) -> (String, String) {
     (shown(name), address.trim().to_string())
 }
 
+/// Whether this is a coded word of RFC 2047, `=?CHARSET?B?TEXT?=`, with nothing in it that means something in a list of addresses.
+fn is_coded(word: &str) -> bool {
+    let Some(inside) = word.strip_prefix("=?").and_then(|word| word.strip_suffix("?=")) else { return false };
+    let mut parts = inside.split('?');
+    let (Some(charset), Some(way), Some(text), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+    let good = |part: &str, more: &[u8]| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || more.contains(&byte));
+    good(charset, b"-_") && matches!(way, "B" | "b" | "Q" | "q") && good(text, b"!*+-/=_")
+}
+
 /// A name as a field takes it: in quotes, or coded when it has other letters than ASCII.
 fn shown(name: &str) -> String {
     let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
-    let coded = !quoted && !name.is_empty() && name.split(' ').all(|word| word.len() > 6 && word.starts_with("=?") && word.ends_with("?=") && word.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b'"' | b',')));
-    if coded || name.is_empty() {
+    if name.is_empty() || (!quoted && name.split(' ').all(is_coded)) {
         return name.to_string();
     }
     let mut plain = String::with_capacity(name.len());

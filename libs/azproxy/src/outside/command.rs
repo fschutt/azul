@@ -29,6 +29,28 @@ use crate::{
 const LAST: usize = 20;
 const MOST_LAST: usize = 500;
 
+/// What the command does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    Set,
+    Test,
+    Status,
+    Off,
+}
+
+impl Verb {
+    const ALL: [Verb; 4] = [Verb::Set, Verb::Test, Verb::Status, Verb::Off];
+
+    const fn word(self) -> &'static str {
+        match self {
+            Verb::Set => "set",
+            Verb::Test => "test",
+            Verb::Status => "status",
+            Verb::Off => "off",
+        }
+    }
+}
+
 /// Runs the command, here with `--root DIR` or on the servers that are named.
 ///
 /// # Errors
@@ -36,13 +58,14 @@ const MOST_LAST: usize = 500;
 /// A usage failure (64), a refusal for settings that cannot be right, the failures of the disk or of the connection.
 pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let host = site_of(parsed, "mail")?;
-    let word = match parsed.positionals.as_slice() {
-        [word] if ["set", "test", "status", "off"].contains(&word.as_str()) => word.as_str(),
-        _ => return Err(Failure::usage("mail: say set, test, status or off")),
+    let said = match parsed.positionals.as_slice() {
+        [word] => Verb::ALL.into_iter().find(|verb| verb.word() == word),
+        _ => None,
     };
-    let words = words_of(parsed, word, host)?;
+    let Some(verb) = said else { return Err(Failure::usage("mail: say set, test, status or off")) };
+    let words = words_of(parsed, verb, host)?;
     // A user on the command line has a password, unless the one that is kept is meant.
-    let password = if word == "set" && parsed.has("user") && !parsed.has("keep-password") { Some(secret_input(parsed, env, "mail set")?) } else { None };
+    let password = if verb == Verb::Set && parsed.has("user") && !parsed.has("keep-password") { Some(secret_input(parsed, env, "mail set")?) } else { None };
     #[cfg(feature = "install")]
     if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
         let home = crate::cli::home_of(env)?;
@@ -50,7 +73,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let done = crate::relay::remote::each(&home, &servers, host, |proxy| match crate::relay::remote::ask(&ssh, &home, proxy, &words, password.as_ref().map(|password| password.as_slice()), None) {
             // The server was asked for the mail, and its answer was lost: it may be sent.
-            Err(failure) if word == "test" && failure.code == crate::outcome::SSH_LOST => Ok(tested(&Outcome::Unknown { why: failure.message })),
+            Err(failure) if verb == Verb::Test && failure.code == crate::outcome::SSH_LOST => Ok(tested(&Outcome::Unknown { why: failure.message })),
             other => other,
         })?;
         if parsed.has("json") {
@@ -75,20 +98,20 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         say(out, &format!("{text}\n"))
     };
     let note = |name: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more: "" });
-    match word {
-        "set" => {
+    match verb {
+        Verb::Set => {
             let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(zeroize::Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
             let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
             settings::keep(root, host, &settings)?;
             note(&settings.server.host);
             done(json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}", settings.server.host, settings.server.from) }), out)?;
         }
-        "off" => {
+        Verb::Off => {
             settings::forget(root, host)?;
             note("off");
             done(json!({ "ok": true, "message": format!("{host} has no mail server") }), out)?;
         }
-        "test" => {
+        Verb::Test => {
             let to = parsed.value("to").ok_or_else(|| Failure::usage("mail test: say who gets it: --to ADDRESS"))?;
             let outcome = test(&settings::stand(root, host), host, to, env.now)?;
             done(tested(&outcome), out)?;
@@ -97,7 +120,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
                 return Ok(exit::FAILED);
             }
         }
-        _ => done(status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?, out)?,
+        Verb::Status => done(status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?, out)?,
     }
     Ok(exit::OK)
 }
@@ -116,12 +139,13 @@ fn limit_of(parsed: &Parsed) -> Result<usize, Failure> {
 }
 
 /// The words of the command for a server. The flags that belong to another one of the four commands are refused.
-fn words_of(parsed: &Parsed, word: &str, host: &str) -> Result<Vec<String>, Failure> {
+fn words_of(parsed: &Parsed, verb: Verb, host: &str) -> Result<Vec<String>, Failure> {
+    let word = verb.word();
     let mut words = vec!["mail".to_string(), word.to_string(), "--site".to_string(), host.to_string(), "--json".to_string()];
-    for (flag, of) in [("host", "set"), ("port", "set"), ("user", "set"), ("from", "set"), ("per-hour", "set"), ("to", "test"), ("limit", "status")] {
+    for (flag, of) in [("host", Verb::Set), ("port", Verb::Set), ("user", Verb::Set), ("from", Verb::Set), ("per-hour", Verb::Set), ("to", Verb::Test), ("limit", Verb::Status)] {
         let Some(value) = parsed.value(flag) else { continue };
-        if of != word {
-            return Err(Failure::usage(format!("mail {word}: --{flag} belongs to mail {of}")));
+        if of != verb {
+            return Err(Failure::usage(format!("mail {word}: --{flag} belongs to mail {}", of.word())));
         }
         // One word: a value that begins with a dash is a value on the server, too.
         words.push(format!("--{flag}={value}"));
@@ -130,7 +154,7 @@ fn words_of(parsed: &Parsed, word: &str, host: &str) -> Result<Vec<String>, Fail
         if !parsed.has(flag) {
             continue;
         }
-        if word != "set" {
+        if verb != Verb::Set {
             return Err(Failure::usage(format!("mail {word}: --{flag} belongs to mail set")));
         }
         // The password of a file goes on the standard input.
@@ -199,14 +223,14 @@ pub fn test(stand: &Stand, host: &str, to: &str, now: u64) -> Result<Outcome, Fa
 fn status(site: &Store, stand: &Stand, host: &str, limit: usize) -> Result<Value, Failure> {
     let file = site.mail_log_file();
     let last = if file.is_file() { audit::newest(&file, limit).map_err(|why| Failure::new(exit::FAILED, "mail-log", why))? } else { Vec::new() };
-    let rows: Vec<Value> = last.iter().filter(|line| line.alias == "mail").map(|line| json!({ "at": line.ts, "is": line.kind, "to": line.stmt, "recipients": line.count, "words": line.reason })).collect();
-    let (is, settings, words) = match stand {
-        Stand::NotSetUp => ("not-set-up", Value::Null, format!("{host} has no mail server")),
-        Stand::Set(settings) => ("set", settings.to_json(false), format!("{host} sends its mails through {}:{} as {}, to at most {} recipients in one hour", settings.server.host, settings.server.port, settings.server.from, settings.per_hour)),
-        Stand::Unreadable { why } => ("unreadable", Value::Null, format!("the mail settings of {host} cannot be read: {why}")),
+    let rows: Vec<Value> = last.iter().filter(|line| line.alias == "mail").map(|line| json!({ "at": line.ts, "is": line.kind, "to": line.stmt, "recipients": line.count, "refused": line.rows, "words": line.reason })).collect();
+    let (settings, words) = match stand {
+        Stand::NotSetUp => (Value::Null, format!("{host} has no mail server")),
+        Stand::Set(settings) => (settings.to_json(false), format!("{host} sends its mails through {}:{} as {}, to at most {} recipients in one hour on this server", settings.server.host, settings.server.port, settings.server.from, settings.per_hour)),
+        Stand::Unreadable { why } => (Value::Null, format!("the mail settings of {host} cannot be read: {why}")),
     };
     let lines: Vec<String> = last.iter().filter(|line| line.alias == "mail").map(|line| format!("\n{} {} to {} ({}) {}", crate::http::http_date(line.ts), line.kind, if line.stmt.is_empty() { "nobody" } else { &line.stmt }, line.count, line.reason)).collect();
-    Ok(json!({ "ok": true, "is": is, "settings": settings, "last": rows, "message": format!("{words}{}", lines.concat()) }))
+    Ok(json!({ "ok": true, "is": stand.is().word(), "settings": settings, "last": rows, "message": format!("{words}{}", lines.concat()) }))
 }
 
 #[cfg(test)]

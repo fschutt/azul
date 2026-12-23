@@ -62,7 +62,9 @@ fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
 fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_address() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let door = open_mail(&store, HOST, None).unwrap();
+    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let service = Service { host: HOST.to_string(), key, ..Service::default() };
+    let door = service.open_mail(&store, None).unwrap();
     let way = link(&store, HOST, 4).unwrap().mail;
     assert_eq!(way.socket, door.socket());
     let mut stream = UnixStream::connect(&way.socket).unwrap();
@@ -70,6 +72,8 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     assert!(hear(&mut reader).ends_with("azl-mail=not-set-up\r\n"));
     let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
+    assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("535 "), "the version is not on the site");
+    service.versions.write().unwrap().insert(4, 1_800_000_000);
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("235 "));
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("554 5.3.5 "));
     // The owner sets the server: the next mail goes out, on the same connection.
@@ -88,12 +92,41 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(last.iter().all(|line| !line.reason.contains('@') && !line.stmt.contains('@')), "{last:?}");
     drop(door);
     assert!(UnixStream::connect(&way.socket).is_err(), "the door is closed");
+    // The hour goes on after a new start: one recipient got a mail.
+    let at = last[0].ts;
+    assert_eq!((sent_lately(&store, at), sent_lately(&store, at + 3_600)), (1, 0));
+}
+
+#[test]
+fn a_mail_that_somebody_may_have_always_has_its_line() {
+    let lines = Counts::default();
+    let written = |outcome: &Outcome, count: u64| (0..count).filter(|_| is_written(&lines, outcome, 1_800_000_000_000)).count() as u64;
+    assert_eq!(written(&Outcome::LimitReached(Limit::Size), LINES.most + 5), LINES.most);
+    for outcome in [Outcome::Sent { answer: String::new() }, Outcome::Unknown { why: String::new() }] {
+        assert_eq!(written(&outcome, 3), 3);
+    }
+}
+
+#[test]
+fn a_mail_server_that_is_away_is_not_waited_for_by_every_app() {
+    let away = Mutex::new(None);
+    let server = |port: u16| Mail { host: "mail.example.org".to_string(), port, implicit_tls: false, user: None, password: None, from: "blog@example.org".to_string() };
+    let calls = std::cell::Cell::new(0);
+    let gone = || {
+        calls.set(calls.get() + 1);
+        Err(Fault::Away { step: Step::Connect, why: "no route".to_string() })
+    };
+    let now = Instant::now();
+    for (port, at, expected) in [(25, now, 1), (25, now, 1), (587, now, 2), (587, now + STAYS_AWAY + Duration::from_secs(5), 3)] {
+        assert!(matches!(open_or_away(&away, &server(port), at, &gone), Err(Fault::Away { step: Step::Connect, .. })));
+        assert_eq!(calls.get(), expected, "port {port}");
+    }
 }
 
 #[test]
 fn the_line_for_the_log_names_no_address_and_no_login() {
-    let over = Over { version: 2, domains: vec!["example.net".to_string(), "example.com".to_string()], recipients: 3, outcome: Outcome::Refused(No::Server { step: Step::Text, code: 550, words: "anna@example.net is over quota".to_string() }) };
-    assert_eq!(line_of(HOST, &over), "blog.example.org: mail of version 2 to 3 at example.net, example.com: refused-by-server: the text: the mail server answered 550 (an address) is over quota");
-    let over = Over { version: 2, domains: Vec::new(), recipients: 0, outcome: Outcome::NotSetUp };
+    let over = Over { version: 2, domains: vec!["example.net".to_string(), "example.com".to_string()], recipients: 3, refused: 1, outcome: Outcome::Refused(No::Server { step: Step::Text, code: 550, words: "anna@example.net is over quota".to_string() }) };
+    assert_eq!(line_of(HOST, &over), "blog.example.org: mail of version 2 to 3 at example.net, example.com, 1 refused: refused-by-server: the text: the mail server answered 550 (an address) is over quota");
+    let over = Over { version: 2, domains: Vec::new(), recipients: 0, refused: 0, outcome: Outcome::NotSetUp };
     assert_eq!(line_of(HOST, &over), "blog.example.org: mail of version 2 to nobody: not-set-up");
 }

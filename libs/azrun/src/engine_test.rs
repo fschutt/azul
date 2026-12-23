@@ -98,7 +98,7 @@ fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let mut plan = plan_in(scratch.path(), "");
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
-    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &["php".to_string()]).unwrap_err();
+    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &["php".to_string()]).unwrap_err().to_string();
     assert!(error.contains("not in the tools folder") && error.contains(&"ab".repeat(32)), "{error}");
 }
 
@@ -109,7 +109,7 @@ fn a_job_has_no_port_and_an_empty_command_is_refused() {
     let job = line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["x".to_string()]).unwrap();
     assert!(job.env.iter().all(|(name, _)| name != "AZRUN_FAKE_APP_PORT"), "the variable that holds the port of the server is left out of a job");
     assert!(job.env.iter().any(|(name, _)| name == "HOST_SEEN"));
-    let error = line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["x".to_string(), "${PORT}".to_string()]).unwrap_err();
+    let error = line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["x".to_string(), "${PORT}".to_string()]).unwrap_err().to_string();
     assert!(error.contains("PORT"), "{error}");
     assert!(line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &[]).is_err());
 }
@@ -147,4 +147,25 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!(env_file(&run, &[("A".to_string(), "2".to_string())], None).unwrap(), job);
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(&run).unwrap().count(), 2, "nothing else is left");
+    forget_env(&run);
+    assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+}
+
+#[test]
+fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_version() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("engine-full");
+    let run = scratch.path().join("run");
+    let pair = [("A".to_string(), "1".to_string())];
+    let file = env_file(&run, &pair, Some(1)).unwrap();
+    let before = std::fs::metadata(&file).unwrap().ino();
+    assert_eq!(env_file(&run, &pair, Some(1)).unwrap(), file);
+    assert_eq!(std::fs::metadata(&file).unwrap().ino(), before, "the same file, and not another one with its name");
+    // A file stands where the folder is to be: nothing can be written there.
+    let plan = plan_in(scratch.path(), "");
+    let blocked = scratch.path().join("blocked");
+    std::fs::write(&blocked, "").unwrap();
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
+    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(1), &["php".to_string()]).unwrap_err();
+    assert!(matches!(error, NoLine::Unwritten(_)), "{error:?}");
 }

@@ -15,16 +15,18 @@ pub mod settings;
 pub mod smtp;
 
 use std::{
+    collections::BTreeMap,
     path::Path,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex, PoisonError, RwLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azlin_sdt::Suite;
 use azrun::outside::{DoorLink, Outside};
+use zeroize::Zeroizing;
 
 use self::{
-    outcome::{Limit, No, Outcome},
+    outcome::{Kind, Limit, No, Outcome},
     smtp::{Desk, Over},
 };
 use crate::{
@@ -32,12 +34,16 @@ use crate::{
     door::{Door, Most},
     line::counts::{Counts, Rate, Who},
     relay::{
-        audit::{AuditEvent, AuditLog, Decision},
+        audit::{self, AuditEvent, AuditLog, Decision},
         service::made_secret,
     },
     server::Shared,
     store::Store,
-    visitor::{mail::Handing, mail_tls},
+    visitor::{
+        access::Mail,
+        mail::{Fault, Handing, Step},
+        mail_tls,
+    },
 };
 
 /// The secret from which the passwords of the doors are made; it never leaves the proxy.
@@ -47,8 +53,14 @@ const MOST_MAIL: Most = Most { connections: 16, full: b"421 4.3.2 Too many conne
 /// The log of the mails of a site: the bytes of one file, and the files that are kept.
 const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const LOG_FILES: usize = 4;
-/// The lines of the log in one hour. An app that tries without an end fills no disk with them.
-const LINES: Rate = Rate::new(2_000, 3_600);
+/// A version that is not on the site any more may use the doors for so many seconds: the one before answers until the new one is ready.
+const STAYS: u64 = 3_600;
+/// A mail server that was not reached is not tried again for this time.
+const STAYS_AWAY: Duration = Duration::from_secs(60);
+/// The lines that are read to know the mails of the last hour.
+const MOST_LATELY: usize = 20_000;
+/// The lines of the log in one hour for mails that were not sent.
+const LINES: Rate = smtp::hour_of(2_000);
 
 /// The user name with which version `version` signs in at a door.
 fn user_of(version: u64) -> String {
@@ -102,7 +114,8 @@ fn event_of(host: &str, over: &Over) -> AuditEvent {
         decision,
         reason: detail,
         count: over.recipients as u64,
-        rows: 0,
+        // The recipients that were not taken.
+        rows: over.refused as u64,
     }
 }
 
@@ -110,13 +123,25 @@ fn event_of(host: &str, over: &Over) -> AuditEvent {
 fn line_of(host: &str, over: &Over) -> String {
     let to = if over.domains.is_empty() { "nobody".to_string() } else { format!("{} at {}", over.recipients, over.domains.join(", ")) };
     let detail = without_addresses(&over.outcome.detail());
+    let to = if over.refused == 0 { to } else { format!("{to}, {} refused", over.refused) };
     format!("{host}: mail of version {} to {to}: {}{}{detail}", over.version, over.outcome.kind().word(), if detail.is_empty() { "" } else { ": " })
+}
+
+/// The versions whose app may use the doors, and when each of them was on the site last.
+type Versions = Arc<RwLock<BTreeMap<u64, u64>>>;
+
+/// Whether this version may use the doors.
+fn is_on(versions: &Versions, version: u64) -> bool {
+    versions.read().unwrap_or_else(PoisonError::into_inner).contains_key(&version)
 }
 
 /// The doors of the app of one site, held by its loop.
 #[derive(Default)]
 pub struct Service {
     host: String,
+    /// The key that the doors were opened with.
+    key: Zeroizing<String>,
+    versions: Versions,
     mail: Option<Door>,
     /// What was said last, so that a fault that stays is said once.
     said: String,
@@ -129,59 +154,139 @@ impl Service {
         if shared.get().is_none() {
             return;
         }
-        let Some(host) = app::shown(shared, now).first().and_then(|site| app::host_of(site)) else {
+        let shown = app::shown(shared, now);
+        let Some(host) = shown.first().and_then(|site| app::host_of(site)) else {
             *self = Service::default();
             return;
         };
-        if self.host == host && self.mail.as_ref().is_some_and(Door::in_place) {
+        if self.host != host {
+            *self = Service { host, ..Service::default() };
+        }
+        match made_secret(store.proxy_root(), &self.host, KEY) {
+            Ok(key) if self.key == key => {}
+            // Another key, with which the apps are started again: the doors before close first.
+            Ok(key) => *self = Service { host: std::mem::take(&mut self.host), key, ..Service::default() },
+            // The doors that are open stay so.
+            Err(why) => self.say(format!("the key of the doors is not there: {why}"), log),
+        }
+        if self.key.is_empty() {
+            return;
+        }
+        {
+            let mut versions = self.versions.write().unwrap_or_else(PoisonError::into_inner);
+            versions.extend(shown.iter().map(|site| (site.version, now)));
+            versions.retain(|_, last| now.saturating_sub(*last) <= STAYS);
+        }
+        if self.mail.as_ref().is_some_and(Door::in_place) {
             return;
         }
         // The one before closes first: it may be the same socket.
         self.mail = None;
-        self.host.clone_from(&host);
-        match open_mail(store, &host, group) {
+        match self.open_mail(store, group) {
             Ok(door) => {
                 self.mail = Some(door);
                 self.said.clear();
             }
-            Err(why) if why != self.said => {
-                log(&format!("mail: the door for the app is not open: {why}"));
-                self.said = why;
+            Err(why) => self.say(format!("mail: the door for the app is not open: {why}"), log),
+        }
+    }
+
+    fn say(&mut self, text: String, log: &mut dyn FnMut(&str)) {
+        if text != self.said {
+            log(&text);
+            self.said = text;
+        }
+    }
+
+    /// Who signs in at a door: a version of this site that is on it.
+    fn login(&self, door: &'static str) -> smtp::Login {
+        let (key, host, versions) = (self.key.clone(), self.host.clone(), Arc::clone(&self.versions));
+        Arc::new(move |user, password| version_of(&key, door, &host, user, password).filter(|version| is_on(&versions, *version)))
+    }
+
+    /// Opens the mail door of the site.
+    fn open_mail(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
+        let journal = AuditLog::open(store.mail_log_file(), LOG_BYTES, LOG_FILES)?;
+        let counts = Arc::new(Counts::default());
+        // What went out in this hour before a new start of the proxy counts, too.
+        counts.add("mail", sent_lately(store, crate::clock::now()), &[(Who::Site, smtp::hour_of(u64::MAX))], now_ms());
+        let (root, of_stand, of_over, lines) = (store.proxy_root().to_path_buf(), self.host.clone(), self.host.clone(), Arc::clone(&counts));
+        let away = Mutex::new(None);
+        let desk = Desk {
+            site: self.host.clone(),
+            login: self.login("mail"),
+            stand: Arc::new(move || settings::stand(&root, &of_stand)),
+            open: Arc::new(move |server| open_or_away(&away, server, Instant::now(), &|| Handing::open(server, &|| mail_tls(&server.host)))),
+            over: Arc::new(move |over| {
+                if !is_written(&lines, &over.outcome, now_ms()) {
+                    return;
+                }
+                eprintln!("azproxy: {}", line_of(&of_over, over));
+                if let Err(why) = journal.append(&event_of(&of_over, over), crate::clock::now()) {
+                    eprintln!("azproxy: {of_over}: the log of the mails: {why}");
+                }
+            }),
+            counts,
+            now_ms: Arc::new(now_ms),
+        };
+        open_with(&store.mail_socket(&self.host), group, desk)
+    }
+}
+
+/// Whether a mail gets its line in the log. One that somebody may have got always does, and the hour of the site is its limit. The others
+/// have a limit of their own, so that an app that tries without an end fills no disk.
+fn is_written(lines: &Counts, outcome: &Outcome, now_ms: u64) -> bool {
+    match outcome {
+        Outcome::Sent { .. } | Outcome::Unknown { .. } => true,
+        Outcome::Refused(_) | Outcome::Away { .. } | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::GivenUp => {
+            let fits = lines.spend("line", 1, &[(Who::Site, LINES)], now_ms).is_ok();
+            if !fits && lines.spend("left out", 1, &[(Who::Site, smtp::hour_of(1))], now_ms).is_ok() {
+                eprintln!("azproxy: more than {} mails of one site were not sent in this hour: the others of them have no line", LINES.most);
             }
-            Err(_) => {}
+            fits
         }
     }
 }
 
-/// Opens the mail door of a site.
-fn open_mail(store: &Store, host: &str, group: Option<u32>) -> Result<Door, String> {
-    let key = made_secret(store.proxy_root(), host, KEY)?;
-    let journal = AuditLog::open(store.mail_log_file(), LOG_BYTES, LOG_FILES)?;
-    let (root, site, counts) = (store.proxy_root().to_path_buf(), host.to_string(), Arc::new(Counts::default()));
-    let lines = Arc::clone(&counts);
-    let (of_login, of_stand, of_over) = (site.clone(), site.clone(), site.clone());
-    let desk = Desk {
-        site,
-        login: Arc::new(move |user, password| version_of(&key, "mail", &of_login, user, password)),
-        stand: Arc::new(move || settings::stand(&root, &of_stand)),
-        open: Arc::new(|server| Handing::open(server, &|| mail_tls(&server.host))),
-        over: Arc::new(move |over| {
-            if lines.spend("line", 1, &[(Who::Site, LINES)], now_ms()).is_err() {
-                return;
-            }
-            eprintln!("azproxy: {}", line_of(&of_over, over));
-            if let Err(why) = journal.append(&event_of(&of_over, over), crate::clock::now()) {
-                eprintln!("azproxy: {of_over}: the log of the mails: {why}");
-            }
-        }),
-        counts,
-        now_ms: Arc::new(now_ms),
-    };
-    open_with(&store.mail_socket(host), group, desk)
+/// The recipients of the last hour, from the log.
+fn sent_lately(store: &Store, now: u64) -> u64 {
+    let file = store.mail_log_file();
+    if !file.is_file() {
+        return 0;
+    }
+    match audit::newest(&file, MOST_LATELY) {
+        Ok(lines) => lines.iter().filter(|line| now.saturating_sub(line.ts) < 3_600 && matches!(Kind::of_word(&line.kind), Some(Kind::Sent | Kind::Unknown))).map(|line| line.count).sum(),
+        Err(why) => {
+            eprintln!("azproxy: the mails of the last hour are not known: {why}");
+            0
+        }
+    }
+}
+
+/// A mail server that was not reached a moment ago.
+struct Away {
+    at: Instant,
+    host: String,
+    port: u16,
+    why: String,
+}
+
+/// Opens the way to the mail server, or says at once that it is away when it was not reached a moment ago: each app that waits for it holds
+/// one of the places of its site.
+fn open_or_away(away: &Mutex<Option<Away>>, server: &Mail, now: Instant, open: &dyn Fn() -> Result<Handing, Fault>) -> Result<Handing, Fault> {
+    let lately = || away.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(one) = lately().as_ref().filter(|one| one.host == server.host && one.port == server.port && now.saturating_duration_since(one.at) < STAYS_AWAY) {
+        return Err(Fault::Away { step: Step::Connect, why: one.why.clone() });
+    }
+    let opened = open();
+    if let Err(Fault::Away { step: Step::Connect, why }) = &opened {
+        *lately() = Some(Away { at: Instant::now(), host: server.host.clone(), port: server.port, why: why.clone() });
+    }
+    opened
 }
 
 fn open_with(socket: &Path, group: Option<u32>, desk: Desk) -> Result<Door, String> {
-    Door::open(socket, group, "azl-mail", MOST_MAIL, Arc::new(move |stream| smtp::serve(&stream, &desk)))
+    Door::open(socket, group, "azl-mail", MOST_MAIL, Arc::new(move |stream, guest| smtp::serve(&stream, guest, &desk)))
 }
 
 #[cfg(test)]

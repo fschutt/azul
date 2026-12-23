@@ -18,7 +18,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::door::{Door, Most};
+use crate::door::{Door, Entered, Most};
 
 /// The connections of the functions of one site at once.
 const MOST: usize = 64;
@@ -98,7 +98,13 @@ pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream
 ///
 /// A sentence when the socket cannot be made.
 pub fn open(socket: &Path, group: Option<u32>, may: May, connect: Connect, say: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Door, String> {
-    Door::open(socket, group, "azl-reach", Most { connections: MOST, full: b"no: too many connections\n" }, Arc::new(move |stream| serve(stream, &may, &connect, &say)))
+    Door::open(socket, group, "azl-reach", Most { connections: MOST, full: b"no: too many connections\n" }, Arc::new(move |stream, guest| {
+        // Whoever reaches this socket is a sandbox of the site.
+        match guest.enter(&stream) {
+            Entered::In => serve(stream, &may, &connect, &say),
+            Entered::Full => {}
+        }
+    }))
 }
 
 /// One connection: the question, the answer, then the bytes both ways until one side ends.

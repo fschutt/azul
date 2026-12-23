@@ -4604,7 +4604,7 @@ azworkspace-outside-password-ph = Password
 azworkspace-outside-password-kept = Kept
 azworkspace-outside-from = Sender
 azworkspace-outside-from-ph = shop@example.org
-azworkspace-outside-per-hour = Recipients per hour
+azworkspace-outside-per-hour = Recipients per hour and server
 azworkspace-outside-per-hour-ph = 200
 azworkspace-outside-per-hour-range = Recipients per hour are a number from 1 to { $most }.
 azworkspace-outside-save = Save
@@ -4633,6 +4633,8 @@ azworkspace-outside-limit-size = Mail too large
 azworkspace-outside-unknown = Not known whether it was sent
 azworkspace-outside-given-up = Broken off by the app
 azworkspace-outside-not-known = Unknown answer
+azworkspace-outside-silent = No answer
+azworkspace-outside-line-refused = { $count } refused
 azworkspace-ask-outside-title = Remove the mail server?
 azworkspace-ask-outside = { $site } sends no mails any more.
 

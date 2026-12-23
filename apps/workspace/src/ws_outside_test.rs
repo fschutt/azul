@@ -132,6 +132,24 @@ fn servers_that_differ_are_shown_one_by_one_and_the_one_that_missed_a_change_is_
     assert_eq!((words.key.as_str(), words.args[0].1.as_str()), ("azworkspace-advdb-missed", "pages-2"));
 }
 
+/// One server answers and the other does not: the good one does not stand for both.
+#[test]
+fn a_server_that_does_not_answer_is_shown() {
+    let backend = Two(|words, at| match (words[0], at) {
+        (_, 1) => Err("no route".to_string()),
+        ("test", _) => Ok(json!({ "ok": true, "outcome": { "is": "sent", "words": "" } })),
+        _ => Ok(json!({ "is": "set", "settings": set_on("smtp.example.org")["settings"], "last": [{ "at": 5, "is": "sent", "to": "example.net", "recipients": 2, "refused": 1, "words": "" }] })),
+    });
+    let mut st = opened(&backend);
+    let held = st.held.clone().unwrap();
+    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: "no route".to_string() }), 1));
+    st.set(OutField::To, "me@example.org");
+    let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
+    let Told::Tried(all) = &st.told[HOST] else { panic!() };
+    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked("no route".to_string())));
+}
+
 #[test]
 fn what_no_server_took_stays_in_the_form() {
     let backend = Two(|words, _| if words[0] == "set" { Err("no space".to_string()) } else { Ok(json!({ "is": "not-set-up", "last": [] })) });
