@@ -118,7 +118,7 @@ fn the_runner_scenes_have_the_machines_and_the_request_that_waits() {
     scene(&mut ws, "net-runners").expect("a scene");
     assert_eq!(state(&ws)["section"], "runners");
     assert_eq!(state(&ws)["mesh_requests"], 1);
-    assert_eq!(ws.mesh_ui.machines.len(), 3);
+    assert_eq!(ws.mesh_ui.machines.len(), 5);
     let mut ws = window();
     scene(&mut ws, "net-sheet-request").expect("a scene");
     assert_eq!(ws.sheet, crate::ws::Sheet::Mesh(crate::ws_mesh::MeshSheet::Request { id: "req-1".to_string() }));

@@ -179,6 +179,11 @@ pub(crate) static SCENES: &[&str] = &[
     "runners-empty",
     "runners-limited",
     "runner-detail",
+    "runner-advanced",
+    "runner-changed",
+    "runner-saved",
+    "runner-not-reached",
+    "runner-no-owner-key",
     "runs",
     "ci-jobs",
     "ci-jobs-file",
@@ -187,23 +192,12 @@ pub(crate) static SCENES: &[&str] = &[
     "ci-jobs-here",
     "secrets",
     "agents",
-    "compute",
     "times",
     "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
-    "sheet-agent-new",
-    "sheet-agent-remove",
-    "sheet-compute-on",
-    "sheet-compute-understood",
     "sheet-add-runner",
-    "runners-publish-folder",
-    "runners-publish",
-    "runners-published",
-    "runners-publish-changed",
-    "runners-publish-failed",
-    "runners-publish-limited",
     "pages",
     "pages-empty",
     "pages-limited",
@@ -1569,9 +1563,9 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "runners": ws.workspace.runner_servers().len(),
         "networks": ws.workspace.networks.list.len(),
         "mesh_requests": ws.mesh_ui.requests.len(),
-        "runner_open": crate::ws_host_runners::open_runner(ws),
+        "runner_open": ws.runners_ui.runner,
         "secrets": ws.workspace.runners.secrets.len(),
-        "agents": ws.workspace.runners.agents.len(),
+        "runner_changes": ws.runners_ui.draft.as_ref().map(|draft| draft.rules.changed()),
         "pages": ws.workspace.pages.list.len(),
         "page_open": crate::ws_host_pages::open_page(ws),
         "pages_vms": ws.workspace.pages_vm_servers().len(),
@@ -1580,7 +1574,6 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
-    crate::ws_publish::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();

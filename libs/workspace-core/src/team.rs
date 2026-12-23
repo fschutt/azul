@@ -1,5 +1,5 @@
-//! What the people of a workspace share, as signed entries: who is in it, the groups, the servers, the pages, the rules of the runners, and which
-//! machine may see which secret.
+//! What the people of a workspace share, as signed entries: who is in it, the groups, the servers, the pages, and the names of the secrets. What a
+//! runner may do is no entry: the owner of its network signs that, and azci holds it.
 //!
 //! The entries are the lines of one log of a space ([`SPACE`], [`LOG`]) of `azlin-space-kit`: it has the members, their keys, the join codes and
 //! the removal, and it says of each line which member signed it and that this member could write then. This module has no drive and no key. It
@@ -27,7 +27,7 @@
 //! **Two changes at once.** Of an entry that two people changed, each field that only one of them changed is as he says. A list of ids has what either
 //! added and not what either took away. Whoever takes something away or gives a lower role is right in any case. The rest is as the first line says, and
 //! the other person is told ([`Merged::overtaken`]). What gives a right only together is one thing, so that nobody gets one that neither gave: the role
-//! in a group and its end (the lower one and the earlier one hold), and what a runner may do, see and take.
+//! in a group and its end (the lower one and the earlier one hold).
 //!
 //! **What cannot be any more.** Before a line is signed each change is judged as the others will judge it ([`Team::sort_out`]): one that somebody else
 //! made impossible meanwhile does not take the others with it.
@@ -48,7 +48,7 @@ use crate::{
     limits::Limits,
     networks::Network,
     pages::{Page, PageMode},
-    runners::{AgentRef, RunnerSetting, SecretRef},
+    runners::SecretRef,
     ssh::HostKeyRecord,
     words::Words,
 };
@@ -84,11 +84,8 @@ pub enum Kind {
     Domain,
     Network,
     Page,
-    /// The name of a secret that machines may see. Never its value.
+    /// The name of a secret. Never its value.
     Secret,
-    Agent,
-    /// What the company decided about one runner, the secrets it may see among it. By the id of the server.
-    Runner,
 }
 
 /// An entry by its kind and id.
@@ -303,12 +300,6 @@ pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
     for secret in &workspace.runners.secrets {
         put(Kind::Secret, secret.id.clone(), value_of(secret));
     }
-    for agent in &workspace.runners.agents {
-        put(Kind::Agent, agent.id.clone(), value_of(agent));
-    }
-    for setting in &workspace.runners.settings {
-        put(Kind::Runner, setting.runner.clone(), value_of(setting));
-    }
     all
 }
 
@@ -426,9 +417,7 @@ fn together(kind: Kind) -> &'static [&'static str] {
         Kind::Server => &["host", "port", "user", "host_key"],
         // An administrator until a day, and somebody without an end, are not an administrator without an end.
         Kind::Membership => &["role", "expires_on"],
-        // One lets it see a secret, the other one lets more people send runs to it.
-        Kind::Runner => &["duties", "sees", "agents", "team_offload"],
-        Kind::About | Kind::Person | Kind::GroupRules | Kind::Group | Kind::Domain | Kind::Network | Kind::Page | Kind::Secret | Kind::Agent => &[],
+        Kind::About | Kind::Person | Kind::GroupRules | Kind::Group | Kind::Domain | Kind::Network | Kind::Page | Kind::Secret => &[],
     }
 }
 
@@ -436,12 +425,7 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
     let place = together(kind);
     let names: std::collections::BTreeSet<&str> = [base, mine, theirs].into_iter().flat_map(|fields| fields.keys().map(String::as_str)).filter(|name| !place.contains(name)).collect();
     let mut units: Vec<Vec<&str>> = names.into_iter().map(|name| vec![name]).collect();
-    // Of a runner only one field was changed, by both: then they come together as any other.
-    let is_changed = |fields: &Fields, name: &str| fields.get(name) != base.get(name);
-    let changed: Vec<&str> = place.iter().copied().filter(|name| is_changed(mine, name) || is_changed(theirs, name)).collect();
-    if kind == Kind::Runner && changed.len() < 2 {
-        units.extend(place.iter().map(|name| vec![*name]));
-    } else if !place.is_empty() {
+    if !place.is_empty() {
         units.push(place.to_vec());
     }
     let (mut out, mut is_lost) = (theirs.clone(), false);
@@ -460,11 +444,6 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
         } else if let Some(less) = less_of(&here, &there).filter(|_| kind == Kind::Membership && unit.len() == 2) {
             is_lost |= less != here;
             less
-        } else if kind == Kind::Runner && unit.len() > 1 {
-            // Theirs, but for what she took away.
-            let holds: Vec<Option<Value>> = was.iter().zip(&here).zip(there).map(|((was, here), there)| without_what_was_taken(was.as_ref(), here.as_ref(), there)).collect();
-            is_lost |= holds != here;
-            holds
         } else {
             is_lost = true;
             there
@@ -487,15 +466,6 @@ fn less_of(mine: &[Option<Value>], theirs: &[Option<Value>]) -> Option<Vec<Optio
     let lower = if role(mine)? <= role(theirs)? { mine } else { theirs };
     let earlier = if end(mine) <= end(theirs) { mine } else { theirs };
     Some(vec![lower.first()?.clone(), earlier.get(1)?.clone()])
-}
-
-/// What `theirs` says of a right, without what `mine` took from it since `base`.
-fn without_what_was_taken(base: Option<&Value>, mine: Option<&Value>, theirs: Option<Value>) -> Option<Value> {
-    match (base, mine, theirs) {
-        (Some(Value::Array(base)), Some(Value::Array(mine)), Some(Value::Array(theirs))) => Some(Value::Array(theirs.into_iter().filter(|one| !base.contains(one) || mine.contains(one)).collect())),
-        (Some(Value::Bool(true)), Some(Value::Bool(false)), Some(_)) => Some(Value::Bool(false)),
-        (_, _, theirs) => theirs,
-    }
 }
 
 /// One field that both changed, when there is more to say than that one of them holds.
@@ -575,7 +545,6 @@ impl Team {
         match kind {
             Kind::About | Kind::GroupRules => String::new(),
             Kind::Membership => id.split_once('|').map_or(id.as_str(), |(_, person)| person).to_string(),
-            Kind::Runner => self.name_of(&(Kind::Server, id.clone())),
             _ => self.entry(*kind, id).and_then(|held| held.value.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(id).to_string(),
         }
     }
@@ -688,8 +657,6 @@ impl Team {
                     (Kind::Network, Some(value)) => exact::<Network>(value).is_some_and(|network| network.id == change.id),
                     (Kind::Page, Some(value)) => exact::<SharedPage>(value).is_some(),
                     (Kind::Secret, Some(value)) => exact::<SecretRef>(value).is_some_and(|secret| secret.id == change.id),
-                    (Kind::Agent, Some(value)) => exact::<AgentRef>(value).is_some_and(|agent| agent.id == change.id),
-                    (Kind::Runner, Some(value)) => exact::<RunnerSetting>(value).is_some_and(|setting| setting.runner == change.id),
                     (Kind::Person | Kind::Group | Kind::Membership, Some(_)) => false,
                 };
                 if !is_one {
@@ -1013,7 +980,7 @@ impl Team {
 pub fn has_nothing(workspace: &Workspace) -> bool {
     Team::default().changes(workspace).iter().all(|change| match change.kind {
         Kind::About | Kind::GroupRules => true,
-        Kind::Person | Kind::Group | Kind::Membership | Kind::Server | Kind::Domain | Kind::Network | Kind::Page | Kind::Secret | Kind::Agent | Kind::Runner => false,
+        Kind::Person | Kind::Group | Kind::Membership | Kind::Server | Kind::Domain | Kind::Network | Kind::Page | Kind::Secret => false,
     })
 }
 
@@ -1126,8 +1093,6 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
     }
     let runners = &mut workspace.runners;
     runners.secrets = in_order(runners.secrets.iter().map(|one| one.id.clone()).collect(), whole.of_kind::<SecretRef>(Kind::Secret));
-    runners.agents = in_order(runners.agents.iter().map(|one| one.id.clone()).collect(), whole.of_kind::<AgentRef>(Kind::Agent));
-    runners.settings = in_order(runners.settings.iter().map(|one| one.runner.clone()).collect(), whole.of_kind::<RunnerSetting>(Kind::Runner));
     (asks, other_keys)
 }
 
