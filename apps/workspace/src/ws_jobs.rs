@@ -170,6 +170,7 @@ pub(crate) enum WsJob {
     Times(Box<crate::ws_times::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
     Account(Box<crate::ws_accounts::Job>),
+    Team(Box<crate::ws_team_work::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -242,6 +243,7 @@ impl WsJob {
             WsJob::Times(_) => "times",
             WsJob::Recovery(_) => "recovery",
             WsJob::Account(_) => "account",
+            WsJob::Team(_) => "team",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -348,6 +350,7 @@ pub(crate) enum WsResult {
     Times(Box<crate::ws_times::Answer>),
     Recovery(crate::ws_recovery::Answer),
     Account(Box<crate::ws_accounts::Answer>),
+    Team(crate::ws_team_work::Answer),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -627,7 +630,8 @@ fn keep_releases(path: &std::path::Path, cache: &ReleaseCache) {
 #[allow(clippy::too_many_lines)] // one match: a job, its work
 pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> WsResult {
     match job {
-        WsJob::Save { dir, workspace } => WsResult::Saved(admin_model::save(&dir, &workspace, limits)),
+        // The workspace first: it has the state of the other file (`team_file`).
+        WsJob::Save { dir, workspace, team } => WsResult::Saved(admin_model::save(&dir, &workspace, limits).and_then(|()| team.map_or(Ok(()), |team| azworkspace_core::team_file::save(&dir, &team)))),
         WsJob::Discover { domain, services } => {
             let dns = services.discovery_dns();
             let result = domain_connect::discover(dns.as_ref(), services.http.as_ref(), &domain, Service::MailStalwart, limits);
@@ -797,6 +801,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
+        WsJob::Team(job) => WsResult::Team(crate::ws_team_work::run(*job)),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -1127,6 +1132,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
+        WsResult::Team(answer) => crate::ws_team::apply(ws, answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
@@ -1382,10 +1388,13 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
         || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
         || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_) | WsResult::Team(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
+    let is_list = matches!(result, WsResult::Team(_));
     let mut next = apply(&mut m.ws, result);
+    // What other work changed goes to the others too. What came from them does not go back.
+    m.ws.team.changed |= next.save && !is_list;
     if m.ws.login.shown() {
         hold_back(&mut m.ws, &mut next);
     }

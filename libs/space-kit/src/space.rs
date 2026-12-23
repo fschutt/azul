@@ -1378,6 +1378,15 @@ impl Space {
             .collect()
     }
 
+    /// The id of the member who made the space, as the first signed entry of its chain says.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` without a role.
+    pub fn maker(&self) -> Result<String> {
+        self.with_chain(|chain, _| chain.done.first().map(|first| hex(first.by.as_bytes())).ok_or_else(|| missing(format!("the maker of the space {}", self.name))))
+    }
+
     /// Gives the member called `name` a role, in place of the one it has.
     ///
     /// # Errors

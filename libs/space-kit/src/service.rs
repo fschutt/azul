@@ -398,6 +398,23 @@ impl Service {
         }
     }
 
+    /// Connects this device to the account that it is in, and makes none.
+    ///
+    /// # Errors
+    ///
+    /// `Locked` for a device that has not joined, `Corrupt` when the drive does not hold the account this device knows, and what the
+    /// drive or the keyring says.
+    pub fn open(host: Host) -> Result<Service> {
+        check_drive(&host)?;
+        let Some(stored) = load_stored(&host)?.filter(|stored| !stored.account.is_empty()) else {
+            return Err(DriveError::Locked { drive: host.service });
+        };
+        let Some(people) = People::load(host.drive.as_ref(), kept(&host, &stored)?)? else {
+            return Err(corrupt(&host.service, "the account this device knows is not there any more"));
+        };
+        Service::known(host, &stored, people)
+    }
+
     /// The connection of a device that has the keys `stored`.
     fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
         if stored.account != hex(people.account.as_bytes()) {
