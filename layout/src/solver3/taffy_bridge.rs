@@ -3591,6 +3591,8 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         if px <= 0.0 {
             return run(self, inputs);
         }
+        // `scrollbar-gutter: stable`: the room at the side is taken whether or not the content is found to be too tall
+        let kept = Bars::of(crate::solver3::scrollbar::keeps_its_gutter(self.ctx, dom_id), false);
         let side = crate::solver3::scrollbar::scrollbar_reservation(self.ctx, self.tree, node_idx, dom_id) > 0.0;
         // (on paper there is none)
         let always_at_the_foot = self.ctx.fragmentation_context.is_none()
@@ -3621,7 +3623,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             if output.content_size.width <= 0.0 && output.content_size.height <= 0.0 {
                 return output;
             }
-            let found = self.bars_of(node_idx, &output, bars);
+            let found = self.bars_of(node_idx, &output, bars).and(kept);
             let found = match side_bar {
                 SideBar::Found => found,
                 SideBar::AsLastLaidOut => Bars::of(side, found.foot()),
