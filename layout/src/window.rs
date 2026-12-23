@@ -192,12 +192,13 @@ extern "C" fn virtual_view_measure_dom_trampoline(
     let lw = unsafe { &*measure.window };
     let mut dom = unsafe { core::ptr::read(dom) };
     LayoutWindow::carry_text_scale_cap(&mut dom, measure.text_scale_cap);
-    let styled_dom = lw.style_user_dom_inheriting(
+    let mut styled_dom = lw.style_user_dom_inheriting(
         dom,
         &lw.current_window_state,
         FORM_SCOPE_MEASURE,
         measure.inherited_from_host.clone(),
     );
+    styled_dom.set_document_size(available);
     match mode {
         azul_core::callbacks::MeasureDomMode::Extent => {
             lw.measure_styled_dom(&styled_dom, available)
@@ -8639,8 +8640,9 @@ impl LayoutWindow {
         // size and measured without it. Its form controls are replaced in a
         // scope of their own: a throwaway DOM must neither read nor evict
         // what the user gave the window's real controls.
-        let styled_dom =
+        let mut styled_dom =
             self.style_user_dom_in_scope(dom, &self.current_window_state, FORM_SCOPE_MEASURE);
+        styled_dom.set_document_size(available);
         self.measure_styled_dom(&styled_dom, available)
     }
 
@@ -8661,8 +8663,9 @@ impl LayoutWindow {
     /// its materialized rect. A failed layout measures as zero.
     #[cfg(feature = "std")]
     pub fn measure_dom_shrink_to_fit(&self, dom: Dom, bound: LogicalSize) -> LogicalSize {
-        let styled_dom =
+        let mut styled_dom =
             self.style_user_dom_in_scope(dom, &self.current_window_state, FORM_SCOPE_MEASURE);
+        styled_dom.set_document_size(bound);
         self.measure_styled_dom_shrink_to_fit(&styled_dom, bound)
             .unwrap_or_else(LogicalSize::zero)
     }
@@ -9880,10 +9883,11 @@ impl LayoutWindow {
         azul_core::transient::fit_root_to(&mut dom, room);
         let mut styled = StyledDom::create_from_dom(dom);
         styled.dom_id = content_dom;
-        styled.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
         let window = window_state.size.dimensions;
         let side = |room: f32, window: f32| if room.is_finite() { room } else { window };
         let bound = LogicalSize::new(side(room.width, window.width), side(room.height, window.height));
+        styled.set_document_size(bound);
+        styled.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
         let measured = self.measure_styled_dom_shrink_to_fit(&styled, bound)?;
         Some(LogicalSize::new(
             measured.width.min(room.width),
@@ -10265,6 +10269,56 @@ impl LayoutWindow {
         }
     }
 
+    /// Where the root document is laid out: the window without what [`Self::root_insets`] takes
+    /// from it, the on-screen keyboard of a window that resizes by it included.
+    fn root_viewport(&self, window_state: &FullWindowState) -> LogicalRect {
+        let full = LogicalRect {
+            origin: LogicalPosition::zero(),
+            size: window_state.size.dimensions,
+        };
+        Self::inset_by_px(&full, self.root_insets(window_state))
+    }
+
+    /// The size the document `dom_id` was laid out in last.
+    fn document_size_of(&self, dom_id: DomId) -> Option<LogicalSize> {
+        self.layout_results
+            .get(&dom_id)?
+            .styled_dom
+            .get_css_property_cache()
+            .document_size
+    }
+
+    /// Tells `styled_dom` the size it is laid out in, and stages the nodes whose text has another
+    /// size by it for the pass that comes now.
+    ///
+    /// The declaration, the node and its state are what they were, and those are what the
+    /// reconcile compares: it would hand back the old boxes. A resize keeps the whole tree
+    /// without any comparison, which is no way for a document whose text grows with it.
+    fn tell_the_document_its_size(&mut self, styled_dom: &mut StyledDom, size: LogicalSize) {
+        let resized = styled_dom.set_document_size(size);
+        if resized.is_empty() {
+            return;
+        }
+        let dom_id = styled_dom.dom_id;
+        let cache = if dom_id == DomId::ROOT_ID {
+            Some(&mut self.layout_cache)
+        } else {
+            self.child_layout_caches.get_mut(&dom_id)
+        };
+        // Nothing laid out yet: the pass builds every box.
+        let Some(cache) = cache.filter(|cache| cache.tree.is_some()) else {
+            return;
+        };
+        cache.resize_only_hint = false;
+        self.hold_css_dirt(
+            dom_id,
+            resized
+                .into_iter()
+                .map(|node| (node, azul_css::props::property::RelayoutScope::Full))
+                .collect(),
+        );
+    }
+
     /// [`layout_dom_recursive`](Self::layout_dom_recursive) with an explicit
     /// CHILD viewport. A nested DOM (`VirtualView` content) is laid out
     /// against ITS OWN box, not the window: the returned root fills the view
@@ -10290,6 +10344,11 @@ impl LayoutWindow {
         // frames), so a resize that crosses a breakpoint re-evaluates the
         // conditions on its natural relayout — no extra invalidation
         // machinery. A DOM without such conditions pays one bool read.
+        //
+        // Before the context the size the document is laid out in: a context that runs the
+        // cascade again then computes the sizes in `vw` with it.
+        let size = child_viewport.unwrap_or_else(|| self.root_viewport(window_state)).size;
+        self.tell_the_document_its_size(&mut styled_dom, size);
         styled_dom.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
 
         // Child DOMs (VirtualView / iframe) must NOT lay out into the root's
@@ -10707,14 +10766,8 @@ impl LayoutWindow {
         let viewport = if let Some(child) = child_viewport {
             child
         } else {
-            let root_insets = self.root_insets(window_state);
-            self.laid_out_insets = root_insets;
-            let full = LogicalRect {
-                origin: LogicalPosition::zero(),
-                size: window_state.size.dimensions,
-            };
-            // Exactly what `root_insets` says, the on-screen keyboard of a window that resizes by it included.
-            Self::inset_by_px(&full, root_insets)
+            self.laid_out_insets = self.root_insets(window_state);
+            self.root_viewport(window_state)
         };
         // The canvas background is painted under the WHOLE window, safe area
         // included (CSS 2.2 §14.2 - the inset moves where the root is laid
@@ -10791,16 +10844,10 @@ impl LayoutWindow {
                 // new key no chain had shaped to nothing (SYSUI8).
                 //
                 // A specified size in viewport units (`5vw`) is a different
-                // used size in every window: when the document has one, the
-                // viewport is a font requirement too (a resize re-collects
-                // the chains at the new optical size). The compact cache's
-                // font-size word cannot say so - the builder resolves every
-                // size to px (`resolve_font_size_to_px`; a `5vw` reads back
-                // as `5px` in any window) - so the gate is the document's
-                // viewport-unit flag, set from the declared values (font
-                // sizes included) at compact-build time: the one gate every
-                // viewport-keyed cache uses (`layout_ifc`, layout_document's
-                // Step 1.2).
+                // used size in every window: a resize re-collects the chains
+                // at the new optical size. The compact cache's font-size word
+                // says so by itself, since the document knows its size
+                // (`tell_the_document_its_size`) and holds the px of `5vw`.
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
                 let mut mix = |v: u64| {
                     h = h.rotate_left(13) ^ v;
@@ -10840,10 +10887,6 @@ impl LayoutWindow {
                     if i < cc.tier2_dims.len() {
                         mix(u64::from(cc.get_font_size_raw(i)));
                     }
-                }
-                if cc.uses_viewport_units {
-                    mix(u64::from(viewport.size.width.to_bits()));
-                    mix(u64::from(viewport.size.height.to_bits()));
                 }
                 // A face the embedded-font GC dropped that this DOM still
                 // names (its text hidden) must be registered again.
@@ -21415,6 +21458,11 @@ impl LayoutWindow {
         // mode-dependent value "changed" on every rebuild and `animation:
         // all` walked it toward its light value. The layout funnel's own
         // install later finds the same context and returns at once.
+        // The same goes for the size the old tree was laid out in, which its text may be
+        // measured by; the funnel says the new one.
+        if let Some(size) = self.document_size_of(dom_id) {
+            styled_dom.set_document_size(size);
+        }
         let context = self.dynamic_selector_context(&self.current_window_state);
         styled_dom.set_dynamic_selector_context(context);
 
@@ -22029,6 +22077,10 @@ impl LayoutWindow {
         now: Instant,
     ) -> Option<PendingReconciliation> {
         let span_reconcile_dom = crate::probe::Probe::span("reconcile_dom");
+        // As in `begin_reconciliation`; nothing is styled yet, so this only notes it.
+        if let Some(size) = self.document_size_of(dom_id) {
+            styled_dom.set_document_size(size);
+        }
         let (diff, mounted, unmounted, unmatched_new, mut old_node_data, copied) = {
             let old = &self.layout_results.get(&dom_id)?.styled_dom;
             if !old

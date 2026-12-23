@@ -17,6 +17,7 @@ use azul_css::{
                 StyleTextRendering, StyleTextWrap,
             },
             length::SizeMetric,
+            pixel::{PixelValue, DEFAULT_FONT_SIZE},
         },
         layout::{
             dimensions::{LayoutHeight, LayoutWidth},
@@ -39,7 +40,8 @@ use azul_css::{
 use crate::hash::DefaultHasher;
 use crate::{
     dom::{NodeData, NodeId},
-    prop_cache::CssPropertyCache,
+    geom::LogicalSize,
+    prop_cache::{CssPropertyCache, FontSizeUnits},
     styled_dom::StyledNodeState,
 };
 
@@ -408,7 +410,7 @@ impl CssPropertyCache {
                         .filter(|pv| pv.metric == SizeMetric::Px)
                         .map(|pv| pv.number.get());
                     result.tier2b_text[i].line_height =
-                        encode_line_height(lh, font_size_px, DEFAULT_LINE_HEIGHT_ROOT_PX);
+                        encode_line_height(lh, font_size_px, DEFAULT_FONT_SIZE);
                 }
             }
 
@@ -476,7 +478,7 @@ impl CssPropertyCache {
             text,
             &mut cc.font_hash_to_families,
         );
-        cc.uses_viewport_units |= css_property_uses_viewport_units(prop);
+        note_viewport_units(prop, cc);
         update_dom_declared_flags(prop, &mut cc.dom_declared_flags);
         true
     }
@@ -589,12 +591,15 @@ impl CssPropertyCache {
 
         // A style that only a pseudo-state gives (`:hover { outline: .. }`, `:focus`) is in no
         // resting row below, yet some box may paint it: the flag of the outline says so for every
-        // declaration of the cascade, whatever its state.
+        // declaration of the cascade, whatever its state. The same goes for a `font-size` in `vw`.
         if only.is_none() {
             for node in 0..self.css_props.len() {
                 for declared in self.css_props.get_slice(node) {
                     if declared.prop_type == azul_css::props::property::CssPropertyType::OutlineStyle {
                         update_dom_declared_flags(&declared.property, &mut result.dom_declared_flags);
+                    }
+                    if declared.prop_type == azul_css::props::property::CssPropertyType::FontSize {
+                        note_viewport_units(&declared.property, &mut result);
                     }
                 }
             }
@@ -642,7 +647,7 @@ impl CssPropertyCache {
             use azul_css::props::property::CssProperty;
 
             for prop in &self.global_css_props {
-                result.uses_viewport_units |= css_property_uses_viewport_units(prop);
+                note_viewport_units(prop, &mut result);
                 // Apply each global property to the pre-encoded compact values
                 macro_rules! global_tier1_enum {
                     ($variant:ident, $shift:ident, $mask:ident, $encoder:ident) => {
@@ -1039,7 +1044,7 @@ impl CssPropertyCache {
                 ) else {
                     continue;
                 };
-                result.uses_viewport_units |= css_property_uses_viewport_units(prop);
+                note_viewport_units(prop, &mut result);
                 apply_css_property_to_compact(
                     prop,
                     &mut result.tier1_enums[i],
@@ -1078,6 +1083,10 @@ impl CssPropertyCache {
                 &mut inline_in_order,
             );
             for &(prop, conds) in &inline_in_order {
+                if matches!(prop, CssProperty::FontSize(_)) {
+                    // (whatever its state: see the head of the pass)
+                    note_viewport_units(prop, &mut result);
+                }
                 // Apply only when conditions hold for the resting state (Normal pseudo-state plus
                 // dynamic `@media`/theme/OS evaluation matching `get_property_slow`), and record
                 // non-pseudo conditions so context changes trigger a rebuild.
@@ -1133,7 +1142,7 @@ impl CssPropertyCache {
                 ) else {
                     continue;
                 };
-                result.uses_viewport_units |= css_property_uses_viewport_units(prop);
+                note_viewport_units(prop, &mut result);
                 // Dispatch layout-critical properties via direct `if let` discriminant comparisons
                 // (avoiding a large jump table that remill mis-lifts); remaining props use the full matcher.
                 if let CssProperty::Width(v) = prop {
@@ -1211,7 +1220,7 @@ impl CssPropertyCache {
                     ) else {
                         continue;
                     };
-                    result.uses_viewport_units |= css_property_uses_viewport_units(prop);
+                    note_viewport_units(prop, &mut result);
                     if let CssProperty::Width(v) = prop {
                         result.tier2_dims[i].width = encode_layout_width(v);
                     } else if let CssProperty::Height(v) = prop {
@@ -1250,6 +1259,7 @@ impl CssPropertyCache {
                 i,
                 parent_id,
                 root_parent_font_px,
+                self.document_size,
             );
 
             // Resolve `bolder` / `lighter` against the parent's weight so descendants inherit the
@@ -1444,16 +1454,18 @@ fn resolve_font_size_to_px(
     node_idx: usize,
     parent_id: Option<NodeId>,
 ) {
-    resolve_font_size_to_px_against(tier2_dims, node_idx, parent_id, 16.0);
+    resolve_font_size_to_px_against(tier2_dims, node_idx, parent_id, 16.0, None);
 }
 
 /// Like [`resolve_font_size_to_px`], resolving root `em`/`%` against `root_parent_px`
-/// (`16.0` for a document root, or the host's computed font size for a hosted root).
+/// (`16.0` for a document root, or the host's computed font size for a hosted root) and
+/// `vw` and its kin against `document_size`. While that is unknown such a size stays as declared.
 fn resolve_font_size_to_px_against(
     tier2_dims: &mut [CompactNodeProps],
     node_idx: usize,
     parent_id: Option<NodeId>,
     root_parent_px: f32,
+    document_size: Option<LogicalSize>,
 ) {
     let raw_fs = tier2_dims[node_idx].font_size;
     if raw_fs == U32_SENTINEL || raw_fs >= U32_SENTINEL_THRESHOLD {
@@ -1476,43 +1488,26 @@ fn resolve_font_size_to_px_against(
         if pi < node_idx {
             tier2_dims
                 .get(pi)
-                .and_then(|p| decode_pixel_value_u32(p.font_size))
-                .map_or(16.0, |ppv| ppv.number.get())
+                .map_or(DEFAULT_FONT_SIZE, compact_font_size_px)
         } else {
-            16.0
+            DEFAULT_FONT_SIZE
         }
     });
 
-    let resolved_px = match pv.metric {
-        SizeMetric::Em => pv.number.get() * parent_font_size_px,
-        SizeMetric::Percent => pv.number.get() / 100.0 * parent_font_size_px,
-        SizeMetric::Rem => {
-            // `rem` on the root element resolves against the 16px initial value rather than
-            // `tier2_dims[0]`, which still holds the root's unresolved `rem` factor.
-            let rem_base = if parent_id.is_none() {
-                16.0
-            } else {
-                tier2_dims
-                    .first()
-                    .and_then(|r| decode_pixel_value_u32(r.font_size))
-                    .map_or(16.0, |rpv| rpv.number.get())
-            };
-            rem_base * pv.number.get()
-        }
-        // Convert all absolute units via `PixelValue::absolute_px` to match the slow cascade;
-        // kept exhaustive (no catch-all arm) so new `SizeMetric` variants must be handled explicitly.
-        SizeMetric::Px | SizeMetric::Pt | SizeMetric::In | SizeMetric::Cm | SizeMetric::Mm => {
-            let Some(px) = pv.absolute_px() else {
-                return;
-            };
-            px
-        }
-        // Viewport units cannot be resolved without viewport dimensions; kept as raw numbers
-        // (`vw_font_size_sets_the_viewport_units_flag` in `tests/resize_relayout_bug.rs`).
-        SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => pv.number.get(),
+    let units = FontSizeUnits {
+        parent_px: parent_font_size_px,
+        // `rem` on the root element is measured by the initial size, not by its own slot, which
+        // still holds what it declares.
+        root_px: if parent_id.is_none() {
+            DEFAULT_FONT_SIZE
+        } else {
+            tier2_dims.first().map_or(DEFAULT_FONT_SIZE, compact_font_size_px)
+        },
+        document_size,
     };
-    tier2_dims[node_idx].font_size =
-        encode_pixel_value_u32(&azul_css::props::basic::pixel::PixelValue::px(resolved_px));
+    if let Some(px) = units.px_of(pv) {
+        tier2_dims[node_idx].font_size = encode_pixel_value_u32(&PixelValue::px(px));
+    }
 }
 
 /// Regression tests for [`resolve_font_size_to_px_against`] unit resolution.
@@ -1534,7 +1529,7 @@ mod audit_a8_tests {
         let mut dims = vec![CompactNodeProps::default(); 2];
         dims[0].font_size = encode_pixel_value_u32(&PixelValue::px(20.0));
         dims[1].font_size = encode_pixel_value_u32(&declared);
-        resolve_font_size_to_px_against(&mut dims, 1, Some(NodeId::new(0)), 16.0);
+        resolve_font_size_to_px_against(&mut dims, 1, Some(NodeId::new(0)), 16.0, None);
         decode_pixel_value_u32(dims[1].font_size).expect("a length, not a sentinel")
     }
 
@@ -1593,10 +1588,6 @@ mod audit_a8_tests {
     }
 }
 
-/// The font size `rem` and an unknown font size fall back to: the CSS
-/// initial `medium`, 16px.
-const DEFAULT_LINE_HEIGHT_ROOT_PX: f32 = 16.0;
-
 /// Encodes `line-height` into its compact slot ([`decode_line_height`]).
 ///
 /// When `font_size_px` is `Some`, `em`/`%` values compute to an inheritable `px` length;
@@ -1643,7 +1634,7 @@ fn encode_line_height(
 fn compact_font_size_px(dims: &CompactNodeProps) -> f32 {
     decode_pixel_value_u32(dims.font_size)
         .filter(|pv| pv.metric == SizeMetric::Px)
-        .map_or(DEFAULT_LINE_HEIGHT_ROOT_PX, |pv| pv.number.get())
+        .map_or(DEFAULT_FONT_SIZE, |pv| pv.number.get())
 }
 
 /// Track a node's own winning `line-height` declaration while the builder
@@ -1657,6 +1648,14 @@ const fn note_line_height(
         if let Some(lh) = v.get_property() {
             *own = Some(*lh);
         }
+    }
+}
+
+/// Marks `cache` where `prop` is measured by the size the document is laid out in.
+fn note_viewport_units(prop: &CssProperty, cache: &mut CompactLayoutCache) {
+    if css_property_uses_viewport_units(prop) {
+        cache.uses_viewport_units = true;
+        cache.viewport_font_sizes |= matches!(prop, CssProperty::FontSize(_));
     }
 }
 
@@ -2164,7 +2163,7 @@ fn apply_css_property_to_compact(
             if let Some(lh) = v.get_property() {
                 // Store `em`/`%` as a factor here; the inheritance builder re-encodes it once this
                 // node's font size is resolved.
-                text.line_height = encode_line_height(lh, None, DEFAULT_LINE_HEIGHT_ROOT_PX);
+                text.line_height = encode_line_height(lh, None, DEFAULT_FONT_SIZE);
             }
         }
         CssProperty::LetterSpacing(v) => {

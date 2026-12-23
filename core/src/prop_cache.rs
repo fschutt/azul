@@ -37,12 +37,16 @@ pub struct CssPropertyWithOrigin {
 pub type InheritedFromHost = Vec<(CssPropertyType, CssPropertyWithOrigin)>;
 
 use azul_css::{
-    css::{Css, CssPath},
+    css::{Css, CssPath, CssPropertyValue},
     dynamic_selector::{
         CssPropertyWithConditions, CssPropertyWithConditionsVec, DynamicSelectorContext,
     },
     props::{
-        basic::{StyleFontFamily, StyleFontFamilyVec, StyleFontSize},
+        basic::{
+            length::SizeMetric,
+            pixel::{PhysicalSize, PixelValue, PropertyContext, ResolutionContext, DEFAULT_FONT_SIZE},
+            StyleFontFamily, StyleFontFamilyVec, StyleFontSize,
+        },
         layout::{LayoutDisplay, LayoutHeight, LayoutWidth},
         property::{
             BoxDecorationBreakValue, BreakInsideValue, CaretAnimationDurationValue,
@@ -1412,6 +1416,12 @@ pub struct CssPropertyCache {
     /// window adopts the `StyledDom` (when `None`, non-pseudo conditions do not match;
     /// pseudo-state conditions do not depend on this field).
     pub dynamic_context: Option<Box<DynamicSelectorContext>>,
+    /// The size this document is laid out in: the window's page, or the box of the view that
+    /// hosts it. A `font-size` in `vw`, `vh`, `vmin` or `vmax` is computed against it.
+    ///
+    /// `None` until [`crate::styled_dom::StyledDom::set_document_size`] says it; such a size
+    /// stays as it is declared until then.
+    pub document_size: Option<crate::geom::LogicalSize>,
 
     /// `true` once [`Self::apply_ua_css`] has run on this cache.
     ///
@@ -1646,14 +1656,28 @@ impl CssPropertyCache {
     /// Whether the cascade made under this cache's context stands under `other`'s as far as any node can tell.
     ///
     /// Equal contexts, or contexts [`Self::context_moves_the_cascade`] says change nothing here.
-    /// Two caches without a context are alike; one without and one with are not.
+    /// Two caches without a context are alike; one without and one with are not. Neither are two
+    /// that stand for documents of another size, when a `font-size` is measured by it.
     #[must_use]
     pub fn context_is_alike_to(&self, other: &Self) -> bool {
+        if self.document_size != other.document_size
+            && (self.has_viewport_font_sizes() || other.has_viewport_font_sizes())
+        {
+            return false;
+        }
         match (self.dynamic_context.as_deref(), other.dynamic_context.as_deref()) {
             (None, None) => true,
             (Some(_), Some(other)) => !self.context_moves_the_cascade(other),
             _ => false,
         }
+    }
+
+    /// Whether a `font-size` of this document is measured by the size it is laid out in.
+    #[must_use]
+    pub fn has_viewport_font_sizes(&self) -> bool {
+        self.compact_cache
+            .as_ref()
+            .is_some_and(|cc| cc.viewport_font_sizes)
     }
 
     /// Whether a resize from `old` to `new` can change a condition's answer in this cascade.
@@ -3231,6 +3255,7 @@ impl CssPropertyCache {
             text_color_override_seen: false,
             composed_since_recompute: false,
             dynamic_context: None,
+            document_size: None,
             ua_applied: false,
             cascade_epoch: 0,
 
@@ -3279,6 +3304,9 @@ impl CssPropertyCache {
         // composition has no window context of its own worth keeping.
         if self.dynamic_context.is_none() {
             self.dynamic_context = other.dynamic_context.take();
+        }
+        if self.document_size.is_none() {
+            self.document_size = other.document_size;
         }
         // The merged store carries UA entries as soon as either half did.
         self.ua_applied |= other.ua_applied;
@@ -6164,6 +6192,8 @@ impl CssPropertyCache {
         // order, avoiding full `InheritedValues::values_for` scans per child.
         let mut ancestors: Vec<(usize, Vec<(CssPropertyType, CssPropertyWithOrigin)>, Vec<u32>)> =
             Vec::new();
+        // The root's font size, which `rem` counts: the first node's, once it is known.
+        let mut root_px = DEFAULT_FONT_SIZE;
         node_hierarchy
             .iter()
             .enumerate()
@@ -6230,6 +6260,11 @@ impl CssPropertyCache {
                         None => None,
                     };
 
+                let units = FontSizeUnits {
+                    parent_px: parent_computed.map_or(DEFAULT_FONT_SIZE, |p| font_px_in(p)),
+                    root_px: if parent_id.is_none() { DEFAULT_FONT_SIZE } else { root_px },
+                    document_size: self.document_size,
+                };
                 let mut ctx = InheritanceContext {
                     node_id,
                     parent_id,
@@ -6258,6 +6293,7 @@ impl CssPropertyCache {
                     node_data,
                     node_index,
                     &held_above,
+                    units,
                 );
                 // Step 5b: what a state the node is in declares, for its
                 // children to inherit (`state_inherited_values`). Kept out of
@@ -6265,7 +6301,11 @@ impl CssPropertyCache {
                 // restyle that ends the state compares against those.
                 let mut hands_on: Vec<CssPropertyType> = Vec::new();
                 if let Some(state) = node_states.get(node_index) {
-                    let held = self.state_inherited_values(&node_data[node_index], node_index, state);
+                    let held = units.computed_in(self.state_inherited_values(
+                        &node_data[node_index],
+                        node_index,
+                        state,
+                    ));
                     if !held.is_empty() {
                         hands_on.extend(held.iter().map(CssProperty::get_type));
                         state_overlays.push((node_index, held));
@@ -6285,6 +6325,9 @@ impl CssPropertyCache {
                 // Step 6: a `line-height` in `em` / `%` computes to a length
                 // against the node's own font size, final only now.
                 Self::compute_font_relative_line_height(&mut ctx);
+                if node_index == 0 {
+                    root_px = font_px_in(&ctx.computed_values);
+                }
 
                 // Check for changes and store
                 let near = if parent_on_top {
@@ -6483,6 +6526,7 @@ impl CssPropertyCache {
         node_data: &[NodeData],
         node_index: usize,
         from_a_state: &[CssPropertyType],
+        units: FontSizeUnits,
     ) {
         // Step 2: Cascaded properties (UA CSS)
         {
@@ -6497,6 +6541,7 @@ impl CssPropertyCache {
                         self.css_wide_value_of(node_index, &p.property)
                             .unwrap_or(&p.property),
                         parent_computed,
+                        units,
                     );
                 }
             }
@@ -6509,6 +6554,7 @@ impl CssPropertyCache {
                     ctx,
                     self.css_wide_value_of(node_index, p).unwrap_or(p),
                     parent_computed,
+                    units,
                 );
             }
         }
@@ -6523,6 +6569,7 @@ impl CssPropertyCache {
                         self.css_wide_value_of(node_index, &p.property)
                             .unwrap_or(&p.property),
                         parent_computed,
+                        units,
                     );
                 }
             }
@@ -6550,6 +6597,7 @@ impl CssPropertyCache {
                     ctx,
                     self.css_wide_value_of(node_index, prop).unwrap_or(prop),
                     parent_computed,
+                    units,
                 );
             }
         }
@@ -6561,6 +6609,7 @@ impl CssPropertyCache {
                     ctx,
                     self.css_wide_value_of(node_index, prop).unwrap_or(prop),
                     parent_computed,
+                    units,
                 );
             }
         }
@@ -6587,11 +6636,12 @@ impl CssPropertyCache {
         ctx: &mut InheritanceContext,
         prop: &CssProperty,
         parent_computed: Option<&Vec<(CssPropertyType, CssPropertyWithOrigin)>>,
+        units: FontSizeUnits,
     ) {
         let prop_type = prop.get_type();
 
         let resolved = if prop_type == CssPropertyType::FontSize {
-            Self::resolve_font_size_property(prop, parent_computed)
+            units.computed(prop)
         } else if prop_type == CssPropertyType::FontWeight {
             Self::resolve_font_weight_property(prop, parent_computed)
         } else {
@@ -6678,35 +6728,6 @@ impl CssPropertyCache {
         CssProperty::FontWeight(CssPropertyValue::Exact(weight.computed(parent_weight)))
     }
 
-    /// Resolve font-size property (uses parent's font-size as reference)
-    fn resolve_font_size_property(
-        prop: &CssProperty,
-        parent_computed: Option<&Vec<(CssPropertyType, CssPropertyWithOrigin)>>,
-    ) -> CssProperty {
-        let parent_font_size = parent_computed.and_then(|p| {
-            p.binary_search_by_key(&CssPropertyType::FontSize, |(k, _)| *k)
-                .ok()
-                .map(|idx| &p[idx].1)
-        });
-
-        parent_font_size.map_or_else(
-            || {
-                Self::resolve_font_size_to_pixels(
-                    prop,
-                    azul_css::props::basic::pixel::DEFAULT_FONT_SIZE,
-                )
-            },
-            |pfs| {
-                Self::resolve_property_dependency(prop, &pfs.property).unwrap_or_else(|| {
-                    Self::resolve_font_size_to_pixels(
-                        prop,
-                        azul_css::props::basic::pixel::DEFAULT_FONT_SIZE,
-                    )
-                })
-            },
-        )
-    }
-
     /// Resolve other properties (uses current node's font-size as reference)
     fn resolve_other_property(
         prop: &CssProperty,
@@ -6717,45 +6738,6 @@ impl CssPropertyCache {
             .ok()
             .and_then(|idx| Self::resolve_property_dependency(prop, &computed[idx].1.property))
             .unwrap_or_else(|| prop.clone())
-    }
-
-    /// Convert font-size to absolute pixels
-    fn resolve_font_size_to_pixels(prop: &CssProperty, reference_px: f32) -> CssProperty {
-        use azul_css::{
-            css::CssPropertyValue,
-            props::basic::{font::StyleFontSize, length::SizeMetric, pixel::PixelValue},
-        };
-
-        let CssProperty::FontSize(css_val) = prop else {
-            return prop.clone();
-        };
-
-        let Some(font_size) = css_val.get_property() else {
-            return prop.clone();
-        };
-
-        let resolved_px = match font_size.inner.metric {
-            // The absolute units, by the one conversion the compact cache
-            // uses too (`PixelValue::absolute_px`): `1in` is 96 px in both.
-            SizeMetric::Px | SizeMetric::Pt | SizeMetric::In | SizeMetric::Cm | SizeMetric::Mm => {
-                let Some(px) = font_size.inner.absolute_px() else {
-                    return prop.clone();
-                };
-                px
-            }
-            SizeMetric::Em => font_size.inner.number.get() * reference_px,
-            SizeMetric::Rem => {
-                font_size.inner.number.get() * azul_css::props::basic::pixel::DEFAULT_FONT_SIZE
-            }
-            SizeMetric::Percent => font_size.inner.number.get() / 100.0 * reference_px,
-            SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => {
-                return prop.clone();
-            }
-        };
-
-        CssProperty::FontSize(CssPropertyValue::Exact(StyleFontSize {
-            inner: PixelValue::px(resolved_px),
-        }))
     }
 
     /// Check if font-size has relative unit (em, rem, %)
@@ -6795,6 +6777,85 @@ impl CssPropertyCache {
             .set_node_near(ctx.node_id.index(), &inheritable, near);
         (changed, inheritable, buckets)
     }
+}
+
+/// What the lengths of a `font-size` are measured by.
+///
+/// The one conversion of a font size to pixels in the cascade: the inherited values and the
+/// compact rows both ask it, so that they cannot differ.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FontSizeUnits {
+    /// The parent's font size: `em` and `%`.
+    pub(crate) parent_px: f32,
+    /// The root's font size: `rem`. On the root itself the initial size.
+    pub(crate) root_px: f32,
+    /// The size the document is laid out in: `vw`, `vh`, `vmin` and `vmax`.
+    pub(crate) document_size: Option<crate::geom::LogicalSize>,
+}
+
+impl FontSizeUnits {
+    /// The pixels `size` comes to. `None` for a share of the document's size while that is
+    /// unknown.
+    pub(crate) fn px_of(self, size: PixelValue) -> Option<f32> {
+        let measured_in = |document: crate::geom::LogicalSize| {
+            size.resolve_with_context(
+                &ResolutionContext {
+                    parent_font_size: self.parent_px,
+                    root_font_size: self.root_px,
+                    viewport_size: PhysicalSize::new(document.width, document.height),
+                    ..ResolutionContext::default()
+                },
+                PropertyContext::FontSize,
+            )
+        };
+        match size.metric {
+            SizeMetric::Px | SizeMetric::Pt | SizeMetric::In | SizeMetric::Cm | SizeMetric::Mm => {
+                size.absolute_px()
+            }
+            SizeMetric::Em | SizeMetric::Rem | SizeMetric::Percent => {
+                Some(measured_in(crate::geom::LogicalSize::zero()))
+            }
+            SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => {
+                self.document_size.map(measured_in)
+            }
+        }
+    }
+
+    /// `prop` with its `font-size` in pixels; any other property, a keyword and a size nothing
+    /// is known about yet as they are.
+    pub(crate) fn computed(self, prop: &CssProperty) -> CssProperty {
+        let CssProperty::FontSize(CssPropertyValue::Exact(size)) = prop else {
+            return prop.clone();
+        };
+        self.px_of(size.inner).map_or_else(
+            || prop.clone(),
+            |px| {
+                CssProperty::FontSize(CssPropertyValue::Exact(StyleFontSize {
+                    inner: PixelValue::px(px),
+                }))
+            },
+        )
+    }
+
+    /// [`Self::computed`] of each of `props`: what a node in a state hands its children.
+    fn computed_in(self, mut props: Vec<CssProperty>) -> Vec<CssProperty> {
+        for prop in &mut props {
+            if matches!(prop, CssProperty::FontSize(_)) {
+                *prop = self.computed(prop);
+            }
+        }
+        props
+    }
+}
+
+/// The font size in pixels among `values` (sorted by type), the initial size when they hold none.
+fn font_px_in(values: &[(CssPropertyType, CssPropertyWithOrigin)]) -> f32 {
+    values
+        .binary_search_by_key(&CssPropertyType::FontSize, |(ty, _)| *ty)
+        .ok()
+        .and_then(|at| pixel_value_of(&values[at].1.property))
+        .and_then(|size| size.absolute_px())
+        .unwrap_or(DEFAULT_FONT_SIZE)
 }
 
 /// Context for computing inherited values for a single node
@@ -7537,6 +7598,8 @@ impl CssPropertyCache {
             alloc::collections::BTreeMap::new();
         let mut ancestors: Vec<(usize, Vec<(CssPropertyType, CssPropertyWithOrigin)>, Vec<u32>)> =
             Vec::new();
+        // The root's font size, which `rem` counts: the kept one, or the new one of a named root.
+        let mut root_px = font_px_in(&self.computed_values.values_for(0));
         for node_index in 0..node_count {
             if !dirty[node_index] {
                 continue;
@@ -7585,7 +7648,16 @@ impl CssPropertyCache {
                         pid.index(),
                         state,
                     );
-                    (!held.is_empty()).then_some(held)
+                    let grandparent = items[pid.index()].parent_id();
+                    let units = FontSizeUnits {
+                        parent_px: grandparent.map_or_else(
+                            || font_px_in(&self.inherited_from_host),
+                            |g| font_px_in(&self.computed_values.values_for(g.index())),
+                        ),
+                        root_px: if grandparent.is_none() { DEFAULT_FONT_SIZE } else { root_px },
+                        document_size: self.document_size,
+                    };
+                    (!held.is_empty()).then(|| units.computed_in(held))
                 }
             });
             let parent_owned: Option<Vec<(CssPropertyType, CssPropertyWithOrigin)>> =
@@ -7629,6 +7701,11 @@ impl CssPropertyCache {
                     None => None,
                 };
 
+            let units = FontSizeUnits {
+                parent_px: parent_computed.map_or(DEFAULT_FONT_SIZE, |p| font_px_in(p)),
+                root_px: if parent_id.is_none() { DEFAULT_FONT_SIZE } else { root_px },
+                document_size: self.document_size,
+            };
             let mut ctx_node = InheritanceContext {
                 node_id,
                 parent_id,
@@ -7647,11 +7724,15 @@ impl CssPropertyCache {
                 node_data.internal,
                 node_index,
                 &held_above,
+                units,
             );
             let mut hands_on: Vec<CssPropertyType> = Vec::new();
             if let Some(state) = node_states.get(node_index) {
-                let held =
-                    self.state_inherited_values(&node_data.internal[node_index], node_index, state);
+                let held = units.computed_in(self.state_inherited_values(
+                    &node_data.internal[node_index],
+                    node_index,
+                    state,
+                ));
                 if !held.is_empty() {
                     hands_on.extend(held.iter().map(CssProperty::get_type));
                     state_overlays.push((node_index, held));
@@ -7666,6 +7747,9 @@ impl CssPropertyCache {
                 from_a_state.insert(node_index, hands_on);
             }
             Self::compute_font_relative_line_height(&mut ctx_node);
+            if node_index == 0 {
+                root_px = font_px_in(&ctx_node.computed_values);
+            }
 
             let inheritable: Vec<(CssPropertyType, CssPropertyWithOrigin)> = ctx_node
                 .computed_values
@@ -7765,6 +7849,7 @@ impl CssPropertyCache {
 
         let mut compact = azul_css::compact_cache::CompactLayoutCache::with_capacity(new_count);
         compact.uses_viewport_units = old_compact.uses_viewport_units;
+        compact.viewport_font_sizes = old_compact.viewport_font_sizes;
         compact.font_hash_to_families = old_compact.font_hash_to_families.clone();
         compact.has_dynamic_conditions = old_compact.has_dynamic_conditions;
         compact.dom_declared_flags = old_compact.dom_declared_flags;
@@ -7811,6 +7896,7 @@ impl CssPropertyCache {
         Some(Self {
             node_count: new_count,
             dynamic_context: self.dynamic_context.clone(),
+            document_size: self.document_size,
             ua_applied: true,
             cascade_epoch: self.cascade_epoch.wrapping_add(1),
             cascaded_props: self.cascaded_props.gathered(source)?,

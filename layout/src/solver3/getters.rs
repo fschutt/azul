@@ -152,10 +152,13 @@ fn memoised_font_size(
         return None;
     }
     let cache = &styled_dom.css_property_cache.ptr;
+    // A size in `vw` is in pixels as soon as the document knows what it is laid out in
+    // (`StyledDom::set_document_size`). A caller who lays out one that was not told walks: the
+    // walk resolves it against the viewport the reader names.
     if cache
         .compact_cache
         .as_ref()
-        .is_none_or(|cc| cc.uses_viewport_units)
+        .is_none_or(|cc| cc.viewport_font_sizes && cache.document_size.is_none())
     {
         return None;
     }
@@ -178,8 +181,9 @@ fn memoised_font_size(
 
 /// [`get_element_font_size`] with the viewport units (`vw` / `vh` / `vmin` /
 /// `vmax`) of the node's and its ancestors' `font-size` resolved against
-/// `viewport` - the size the text is laid out in. (The plain getter resolves
-/// them against a zero viewport, to 0.)
+/// `viewport`, for a document that was not told the size it is laid out in
+/// (`StyledDom::set_document_size`; the plain getter resolves them to 0 there). One that was
+/// has them in pixels already, and both getters agree.
 #[must_use]
 pub fn get_element_font_size_in_viewport(
     styled_dom: &StyledDom,
@@ -724,7 +728,7 @@ fn compute_all_font_sizes_px(styled_dom: &StyledDom) -> Vec<f32> {
                             root_font_size,
                             containing_block_size: PhysicalSize::new(0.0, 0.0),
                             element_size: None,
-                            viewport_size: PhysicalSize::new(0.0, 0.0),
+                            viewport_size: document_size_of(styled_dom),
                         };
                         fast_fs =
                             Some(pv.resolve_with_context(&context, PropertyContext::FontSize));
@@ -752,7 +756,7 @@ fn compute_all_font_sizes_px(styled_dom: &StyledDom) -> Vec<f32> {
                     root_font_size,
                     containing_block_size: PhysicalSize::new(0.0, 0.0),
                     element_size: None,
-                    viewport_size: PhysicalSize::new(0.0, 0.0),
+                    viewport_size: document_size_of(styled_dom),
                 };
                 v.inner
                     .resolve_with_context(&context, PropertyContext::FontSize)
@@ -773,7 +777,18 @@ fn resolve_font_size_slow(
     dom_id: NodeId,
     node_state: &StyledNodeState,
 ) -> f32 {
-    resolve_font_size_slow_in_viewport(styled_dom, dom_id, node_state, PhysicalSize::new(0.0, 0.0))
+    resolve_font_size_slow_in_viewport(styled_dom, dom_id, node_state, document_size_of(styled_dom))
+}
+
+/// The size `styled_dom` is laid out in (`StyledDom::set_document_size`), zero for a document that
+/// was not told: what a `font-size` in `vw` is resolved against where the cascade did not (one a
+/// pseudo-state gives).
+fn document_size_of(styled_dom: &StyledDom) -> PhysicalSize {
+    styled_dom
+        .css_property_cache
+        .ptr
+        .document_size
+        .map_or(PhysicalSize::new(0.0, 0.0), |size| PhysicalSize::new(size.width, size.height))
 }
 
 /// How often a font size was resolved by the walk up the ancestor chain on
@@ -13228,7 +13243,7 @@ mod autotest_generated {
     /// The memoised font sizes (one top-down pass, restored for native
     /// builds) agree with the walk up the ancestor chain for every node of a
     /// page that nests px, em, rem and % sizes; a page with a viewport unit in
-    /// a font size takes the walk, against the viewport it is laid out in.
+    /// a font size takes the walk until it knows the size it is laid out in.
     #[test]
     fn memoised_font_sizes_agree_with_the_ancestor_walk() {
         let mut dom = Dom::create_body().with_children(
@@ -13273,6 +13288,12 @@ mod autotest_generated {
         };
         let b = by_class(&sd, "b");
         assert_eq!(get_element_font_size(&sd, b, &state_of(&sd, b)), 15.0, "50% of 1.5em of 20px");
+        let c = by_class(&sd, "c");
+        assert_eq!(
+            get_element_font_size(&sd, c, &state_of(&sd, c)),
+            40.0,
+            "2rem of the root's 20px, whatever the parent's size"
+        );
 
         let mut vw = Dom::create_body()
             .with_children(vec![Dom::create_div().with_class("v".into())].into());
@@ -13283,6 +13304,17 @@ mod autotest_generated {
             get_element_font_size_in_viewport(&sd, v, &state_of(&sd, v), viewport),
             20.0,
             "2vw of a 1000 px viewport, not the memo's zero viewport"
+        );
+        // ... and one that knows its size has it in pixels, for every reader.
+        let mut sized = sd.clone();
+        let named = sized.set_document_size(azul_core::geom::LogicalSize::new(1000.0, 500.0));
+        assert!(named.contains(&v), "the node whose text has another size is named: {named:?}");
+        assert_eq!(get_element_font_size(&sized, v, &state_of(&sized, v)), 20.0);
+        assert!(
+            sized
+                .set_document_size(azul_core::geom::LogicalSize::new(1000.0, 900.0))
+                .is_empty(),
+            "no text of it is measured by the height"
         );
     }
 
