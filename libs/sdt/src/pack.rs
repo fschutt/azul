@@ -25,6 +25,7 @@ use crate::{
     hashed::{self, Keep, Years},
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
+    pack_room::{Room, Taken},
     pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
     pack_walk::{check_old_declaration, walk, Excludes},
     partfile::PartFile,
