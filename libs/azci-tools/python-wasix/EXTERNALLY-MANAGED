@@ -1,0 +1,5 @@
+[externally-managed]
+Error=This Python is a read-only package. Install into a virtual environment:
+
+    python3 -m venv .venv
+    .venv/bin/python -m pip install NAME

@@ -41,6 +41,20 @@ libs)
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-module no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
+  cd "$(folder bzip2-)"; run bzip2 make -j"$J" libbz2.a CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_FILE_OFFSET_BITS=64"; cp libbz2.a "$L/lib/"; cp bzlib.h "$L/include/"
+  # the part of libffi for wasm is JavaScript for Emscripten: ffi_wasix.c stands in its place, and configure only makes the headers
+  cd "$(folder libffi-)"; run libffi ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-docs CFLAGS="$OPT"
+  cp "$HERE/ffi_wasix.c" src/wasm/
+  I="$(dirname "$(find . -name ffi.h -path '*include*' | head -n 1)")"
+  for f in src/prep_cif.c src/types.c src/wasm/ffi_wasix.c; do run "libffi-$(basename "$f" .c)" wasixcc $OPT -I"$I" -Iinclude -Isrc/wasm -I"$(dirname "$(find . -name fficonfig.h | head -n 1)")" -c "$f" -o "$(basename "$f" .c).o"; done
+  rm -f "$L/lib/libffi.a"; wasixar rcs "$L/lib/libffi.a" prep_cif.o types.o ffi_wasix.o; cp "$I/ffi.h" "$I/ffitarget.h" "$L/include/"
+  # ncurses for this machine first: its tic writes the terminals that the package brings
+  N="$(folder ncurses-)"; mkdir -p "$TOP/host-ncurses"
+  (cd "$TOP/host-ncurses"; unset AR RANLIB NM; CC=gcc run host-ncurses "$N/configure" --without-shared --without-cxx --without-cxx-binding --without-ada --without-manpages --without-tests --without-debug
+    run host-ncurses-libs make -j"$J" libs; run host-ncurses-tic make -C progs tic)
+  cd "$N"; run ncurses ./configure "${HOST[@]}" --prefix="$L" --without-shared --without-cxx --without-cxx-binding --without-ada --without-manpages --without-tests --without-debug --without-progs --enable-widec \
+    --with-build-cc=gcc --disable-db-install --with-default-terminfo-dir=/python/share/terminfo --with-terminfo-dirs=/python/share/terminfo:/etc/terminfo:/usr/share/terminfo CFLAGS="$OPT"
+  run ncurses-make make -j"$J" libs; run ncurses-install make install.libs install.includes
   ;;
 configure)
   mkdir -p "$TOP/build"; cd "$TOP/build"
@@ -57,6 +71,8 @@ configure)
   for m in _dbm _gdbm _tkinter _scproxy _interpreters _interpchannels _interpqueues resource syslog; do SITE+=("py_cv_module_$m=n/a"); done
   run configure env "${SITE[@]}" LINKFORSHARED="-sMODULE_KIND=dynamic-main -sINCLUDE_CPP_SYMBOLS=yes" CCSHARED=-fPIC LDSHARED="wasixcc -shared" LDCXXSHARED="wasix++ -shared" \
     LIBSQLITE3_CFLAGS="-I$L/include" LIBSQLITE3_LIBS="-L$L/lib -lsqlite3" ZLIB_CFLAGS="-I$L/include" ZLIB_LIBS="-L$L/lib -lz" LIBLZMA_CFLAGS="-I$L/include" LIBLZMA_LIBS="-L$L/lib -llzma" \
+    BZIP2_CFLAGS="-I$L/include" BZIP2_LIBS="-L$L/lib -lbz2" LIBFFI_CFLAGS="-I$L/include" LIBFFI_LIBS="-L$L/lib -lffi" \
+    CURSES_CFLAGS="-I$L/include -I$L/include/ncursesw" CURSES_LIBS="-L$L/lib -lncursesw" PANEL_CFLAGS="-I$L/include -I$L/include/ncursesw" PANEL_LIBS="-L$L/lib -lpanelw -lncursesw" \
     "$SRC/configure" "${HOST[@]}" --prefix=/python --with-build-python="$TOP/host/python" --with-openssl="$L" --with-openssl-rpath=no --with-system-expat --without-system-libmpdec \
     --with-tzpath=/python/share/zoneinfo:/usr/share/zoneinfo --with-pymalloc --without-static-libpython --without-ensurepip --disable-test-modules --disable-shared --enable-ipv6 \
     --enable-loadable-sqlite-extensions PKG_CONFIG=false CC=wasixcc CXX=wasix++ CPP="wasixcc -E" OPT="-DNDEBUG $OPT" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib -Wl,-z,stack-size=16777216"
@@ -65,6 +81,41 @@ make)
   cd "$TOP/build"
   run make make -j"$J" PLATFORM_OBJS=Python/wasix_trampoline.o
   [ "$(head -c 4 python | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "python: build/python is no wasm file" >&2; exit 5; }
+  ;;
+install)
+  : "${AZCI_STAGE:?}"
+  cd "$TOP/build"; rm -rf "${TOP:?}/dest"
+  run install make install DESTDIR="$TOP/dest" PLATFORM_OBJS=Python/wasix_trampoline.o
+  S="$AZCI_STAGE"; B="$S/lib/python$V"; H="$TOP/host/python"
+  mkdir -p "$S/bin" "$S/share"
+  cp "$TOP/dest/python/bin/python$V" "$S/bin/python$V"; chmod 0755 "$S/bin/python$V"
+  cp -R "$TOP/dest/python/lib" "$TOP/dest/python/include" "$S/"
+  # pip from the wheel in the release, as ensurepip would install it
+  "$H" -I -m zipfile -e "$SRC"/Lib/ensurepip/_bundled/pip-*.whl "$B/site-packages"
+  # an empty folder is lost on the way into a package, and without this one Python complains when it starts
+  mkdir -p "$B/lib-dynload"; echo "The extension modules of the standard library are part of the program." > "$B/lib-dynload/README.txt"
+  cp "$HERE/EXTERNALLY-MANAGED" "$B/EXTERNALLY-MANAGED"
+  # a package has one time for all files, so the compiled files are not compared with it
+  find "$S" -name __pycache__ -prune -exec rm -r {} +
+  run compile "$H" -I -m compileall -q -j "$J" --invalidation-mode unchecked-hash -s "$S" -p /python "$B"
+  # the time zones, for a job without those of /usr/share/zoneinfo
+  Z="$TOP/file"; mkdir -p "$TOP/tz" "$S/share/zoneinfo"
+  (cd "$TOP/tz"; tar -xzf "$Z"/tzcode*.tar.gz; tar -xzf "$Z"/tzdata*.tar.gz; unset AR RANLIB NM; run zic make zic CC=gcc
+    ./zic -b slim -d "$S/share/zoneinfo" africa antarctica asia australasia europe northamerica southamerica etcetera factory backward; cp tzdata.zi zone.tab zone1970.tab iso3166.tab leapseconds "$S/share/zoneinfo/")
+  # the terminals that curses knows
+  mkdir -p "$S/share/terminfo"
+  "$TOP/host-ncurses/progs/tic" -x -o "$S/share/terminfo" -e ansi,dumb,linux,vt100,vt102,vt220,xterm,xterm-color,xterm-256color,xterm-direct,xterm-kitty,alacritty,foot,wezterm,iterm2,rxvt,rxvt-256color,rxvt-unicode-256color,screen,screen-256color,tmux,tmux-256color,cygwin,konsole-256color,vte-256color,st-256color "$(folder ncurses-)/misc/terminfo.src"
+  # the licences
+  D="$S/share/licenses"; mkdir -p "$D"; cp "$SRC/LICENSE" "$D/python"
+  while read -r name file; do cp "$(folder "$name-")/$file" "$D/$name"; done <<< "openssl LICENSE.txt
+zlib LICENSE
+xz COPYING.0BSD
+expat COPYING
+bzip2 LICENSE
+libffi LICENSE
+ncurses COPYING"
+  sed -n '/^libmpdec$/,/^W3C C14N/p' "$SRC/Doc/license.rst" | sed '$d' > "$D/mpdecimal"; [ -s "$D/mpdecimal" ]
+  echo "python-wasix/build.sh: $(find "$S" -type f | wc -l) files, $(du -sm "$S" | cut -f 1) MB, bin/python$V $(stat -c %s "$S/bin/python$V") bytes"
   ;;
 *) echo "usage: build.sh host|libs|configure|make|install" >&2; exit 2 ;;
 esac

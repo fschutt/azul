@@ -775,19 +775,137 @@
     },
     {
       "name": "python",
-      "version": "3.13.20",
-      "needed_by": "scripts/*.py",
-      "get": "package",
-      "package": "python/python (pulls wasmer/bash at run time)",
-      "url": "https://cdn.wasmer.io/webcimages/a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7.webc",
-      "sha256": "a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7",
+      "version": "3.13.18",
+      "needs_engine": "7.6.0-p104",
+      "license": {
+        "spdx": "Python-2.0 AND Apache-2.0 AND BSD-2-Clause AND MIT AND Zlib AND 0BSD AND bzip2-1.0.6 AND X11-distribute-modifications-variant AND blessing",
+        "files": "LICENSE of the release; the package holds it and the licences of the libraries in /python/share/licenses",
+        "sha256": {
+          "LICENSE": "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb"
+        }
+      },
+      "needed_by": "scripts/*.py, and the python, pip and venv steps of CI jobs: CPython 3.13.18 with sockets, OpenSSL, SQLite, threads and child processes, built by libs/azci-tools/python-wasix/build.sh into a tree that the package mounts at /python. It loads the .so files of wheels (tag cp313-wasm32-wasi). os.fork, readline and preexec_fn are missing",
+      "get": "build",
+      "source": {
+        "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+        "sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        },
+        {
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+        },
+        {
+          "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz",
+          "sha256": "753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2"
+        },
+        {
+          "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+          "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa"
+        },
+        {
+          "url": "https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz",
+          "sha256": "1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8"
+        },
+        {
+          "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+          "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+        },
+        {
+          "url": "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz",
+          "sha256": "ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2"
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz",
+          "sha256": "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11"
+        },
+        {
+          "url": "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz",
+          "sha256": "5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6",
+          "unpack": false
+        },
+        {
+          "url": "https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz",
+          "sha256": "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d",
+          "unpack": false
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/python-wasix/patches/0001-wasix.patch",
+          "sha384": "1128c9601cf38234c87648ca2c07ea1bf03f7141cc0d88980ac265a194ebffdb680dff034665984786a25131956cd8cc",
+          "upstream": null,
+          "why": "CPython does not know WASIX. Extensions cast a function of one parameter to one of two, which ends a wasm program: the number of parameters is asked from the runtime. Children are started with vfork, the only way there is, and preexec_fn is refused. The names of extension modules are those of the wheels for WASIX. multiprocessing starts with spawn, ctypes finds wasm libraries, and there is no home directory"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/python-wasix/build.sh\" host",
+        "bash \"$AZCI_TOOLS_DIR/python-wasix/build.sh\" libs",
+        "bash \"$AZCI_TOOLS_DIR/python-wasix/build.sh\" configure",
+        "bash \"$AZCI_TOOLS_DIR/python-wasix/build.sh\" make",
+        "bash \"$AZCI_TOOLS_DIR/python-wasix/build.sh\" install"
+      ],
+      "build_timeout": 7200,
+      "wasixcc_pin": "azlin10",
+      "tree": {
+        "top": "python"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/python\"",
+        "version = \"3.13.18\"",
+        "description = \"CPython 3.13.18 as WebAssembly (WASIX), built from the release of python.org with wasixcc 0.4.7, with OpenSSL 3.5.10, SQLite 3.55.0, expat 2.11.0, zlib 1.4, xz 5.8.5, bzip2 1.0.8, libffi 3.8.3 and ncurses 6.6\"",
+        "entrypoint = \"python3.13\"",
+        "",
+        "[fs]",
+        "\"/python/lib\" = \"python/lib\"",
+        "\"/python/include\" = \"python/include\"",
+        "\"/python/share\" = \"python/share\"",
+        "",
+        "[[module]]",
+        "name = \"python\"",
+        "source = \"python/bin/python3.13\"",
+        "",
+        "[[command]]",
+        "name = \"python\"",
+        "module = \"python\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"python3\"",
+        "module = \"python\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"python3.13\"",
+        "module = \"python\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"pip\"",
+        "module = \"python\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-m\", \"pip\"]"
+      ],
+      "commands": [
+        "python",
+        "python3",
+        "python3.13",
+        "pip"
+      ],
       "smoke": {
         "entrypoint": "python",
         "args": [
           "-c",
-          "import hashlib, json; print('ok', 6 * 7)"
+          "import bz2, ctypes, curses, decimal, hashlib, json, lzma, sqlite3, ssl, threading, zlib; from xml.parsers import expat; print('ok', 6 * 7, ssl.OPENSSL_VERSION.split()[1], sqlite3.sqlite_version, expat.EXPAT_VERSION)"
         ],
-        "expect": "ok 42"
+        "expect": "ok 42 3.5.10 3.55.0 expat_2.11.0"
       }
     },
     {
