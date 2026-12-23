@@ -303,6 +303,16 @@ impl ClientCertVerifier for PinnedVerifier {
     }
 }
 
+/// What the cluster port lets in: its TLS ([`server_config`]), which checks a key against the pins in the
+/// handshake, and the same pins, against which every request on the open connection is checked again.
+#[derive(Clone)]
+pub struct Door {
+    /// Made with `pins`.
+    pub tls: Arc<rustls::ServerConfig>,
+    /// The nodes of the block now.
+    pub pins: Arc<Pins>,
+}
+
 /// The cluster listener's TLS: a client certificate is required and checked against `pins`.
 pub fn server_config(
     cert: CertificateDer<'static>,

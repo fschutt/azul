@@ -12,6 +12,8 @@
 //! use the helpers here for what does not: [`tls_accept`] (a handshake within a time) and
 //! [`Permits`] (a cap on open connections that tells once a minute that it refused).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,6 +49,9 @@ pub struct ConnLimits {
     pub send: Duration,
     /// HTTP/2 is spoken too, with these limits; none: HTTP/1 only.
     pub h2: Option<H2Limits>,
+    /// After this long the connection takes no further request: the ones that run are answered,
+    /// then it is closed, and the peer proves itself anew on the next one. None: no such end.
+    pub life: Option<Duration>,
 }
 
 impl ConnLimits {
@@ -56,6 +61,7 @@ impl ConnLimits {
             head,
             send,
             h2: None,
+            life: None,
         }
     }
 
@@ -67,6 +73,32 @@ impl ConnLimits {
             ..self
         }
     }
+
+    /// The same, and a connection takes requests for `life` at most.
+    #[must_use]
+    pub const fn with_life(self, life: Duration) -> ConnLimits {
+        ConnLimits {
+            life: Some(life),
+            ..self
+        }
+    }
+}
+
+/// Runs the connection `conn` to its end. When `life` is over, `wind_down` tells it to take no
+/// further request, and it ends when the ones that run are answered.
+async fn run_for<C: Future>(
+    conn: C,
+    life: Option<Duration>,
+    wind_down: fn(Pin<&mut C>),
+) -> C::Output {
+    let mut conn = std::pin::pin!(conn);
+    if let Some(life) = life {
+        match tokio::time::timeout(life, conn.as_mut()).await {
+            Ok(ended) => return ended,
+            Err(_) => wind_down(conn.as_mut()),
+        }
+    }
+    conn.await
 }
 
 /// Serves `service` on `io` until the connection ends, held to `limits`:
@@ -77,6 +109,7 @@ impl ConnLimits {
 ///   one the head could take for ever),
 /// - writes that move within `limits.send` ([`WriteDeadline`]),
 /// - HTTP/2 when `limits.h2` says so, its tasks guarded, else HTTP/1 only,
+/// - no request taken after `limits.life`, where there is one ([`run_for`]),
 /// - a request that panics answers what `on_panic` makes (a 500) and the connection goes on, and a
 ///   panic of the connection itself ends it and is logged, not the node (M05).
 ///
@@ -123,12 +156,14 @@ where
                     .keep_alive_interval(h2.ping)
                     .keep_alive_timeout(h2.ping_timeout)
                     .max_concurrent_streams(h2.streams);
-                b.serve_connection_with_upgrades(io, service).await
+                let conn = b.serve_connection_with_upgrades(io, service);
+                run_for(conn, limits.life, |c| c.graceful_shutdown()).await
             }
             None => {
                 let mut b = hyper::server::conn::http1::Builder::new();
                 b.timer(TokioTimer::new()).header_read_timeout(limits.head);
-                b.serve_connection(io, service)
+                let conn = b.serve_connection(io, service);
+                run_for(conn, limits.life, |c| c.graceful_shutdown())
                     .await
                     .map_err(BoxError::from)
             }
@@ -386,6 +421,7 @@ mod tests {
                 h2,
                 head: Duration::from_secs(5),
                 send: Duration::from_secs(5),
+                life: None,
             };
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
@@ -411,6 +447,47 @@ mod tests {
                 (status, body.as_str()),
                 (200, "fine"),
                 "h2 {h2:?}: the same connection"
+            );
+        }
+    }
+
+    /// A connection takes no request after its life: the one that runs at that moment is answered
+    /// whole, then the connection is closed, although the peer would go on. One without a life goes on.
+    #[tokio::test]
+    async fn a_connection_ends_after_its_life_and_the_request_that_runs_is_answered() {
+        for (h2, life) in [
+            (None, Some(Duration::from_millis(300))),
+            (Some(h2()), Some(Duration::from_millis(300))),
+            (None, None),
+        ] {
+            let limits = ConnLimits {
+                h2,
+                head: Duration::from_secs(5),
+                send: Duration::from_secs(5),
+                life,
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("a connection");
+                let svc = hyper::service::service_fn(|_: Request<Incoming>| async move {
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"fine"))))
+                });
+                serve_conn(stream, svc, panicked, limits).await
+            });
+            let mut c = TcpStream::connect(addr).await.expect("connect");
+            let (status, body) = exchange(&mut c, "/slow").await;
+            assert_eq!(
+                (status, body.as_str()),
+                (200, "fine"),
+                "the request that ran past the life of its connection, h2 {h2:?}"
+            );
+            let ended = tokio::time::timeout(Duration::from_secs(2), server).await;
+            assert_eq!(
+                ended.is_ok(),
+                life.is_some(),
+                "h2 {h2:?}, life {life:?}: whether the server ended the connection"
             );
         }
     }

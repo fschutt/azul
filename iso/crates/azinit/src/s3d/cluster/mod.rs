@@ -33,12 +33,13 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 use super::control::Control;
 pub use crate::util::budget::{capped, collect_metered, BodyError};
 use crate::util::serve::{self, serve_conn, ConnLimits, Permits};
 pub use caller::Peer;
-pub use tls::Pins;
+pub use tls::{Door, Pins};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
@@ -138,7 +139,16 @@ const CONN: ConnLimits = ConnLimits::http1(
     Duration::from_secs(HEADER_READ_SECS),
     super::datapath::GET_SEND_DEADLINE,
 )
-.with_h2(super::H2);
+.with_h2(super::H2)
+.with_life(CONNECTION_LIFE);
+
+/// How long a cluster connection takes requests. After it the peer connects again and proves its key
+/// again, so no session key and no check of a handshake is older than this. The requests that run are
+/// answered first; a peer that was taken out of the block does not wait for it ([`RpcService`]).
+const CONNECTION_LIFE: Duration = Duration::from_secs(3600);
+
+/// How long the connection of a peer that was taken out stays open for the refusal to reach it.
+const GOODBYE: Duration = Duration::from_secs(1);
 
 /// The slowest a peer may send an RPC body once it is under way: 1 MiB/s, 8 Mbit/s. The peers of a
 /// block sit on one vSwitch or on public links of 100 Mbit/s and more, and a peer below this cannot
@@ -215,25 +225,21 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     r
 }
 
-/// Serves RPCs on `addr` (mutual TLS when `tls` is given; plain for the turmoil simulation). At
+/// Serves RPCs on `addr` (mutual TLS when `door` is given; plain for the turmoil simulation). At
 /// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies within
 /// [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow nor long).
-pub async fn serve(
-    listener: TcpListener,
-    tls: Option<Arc<rustls::ServerConfig>>,
-    handler: Arc<dyn RpcHandler>,
-) {
-    serve_within(listener, tls, handler, RPC_BODY).await;
+pub async fn serve(listener: TcpListener, door: Option<Door>, handler: Arc<dyn RpcHandler>) {
+    serve_within(listener, door, handler, RPC_BODY).await;
 }
 
 /// [`serve`] with the body budget `body` (a test's own, short one).
 pub async fn serve_within(
     listener: TcpListener,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    door: Option<Door>,
     handler: Arc<dyn RpcHandler>,
     body: Budget,
 ) {
-    let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
+    let door = door.map(|d| (tokio_rustls::TlsAcceptor::from(d.tls), d.pins));
     let permits = Permits::new(MAX_CONNECTIONS);
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -255,17 +261,20 @@ pub async fn serve_within(
             }
         };
         let handler = handler.clone();
-        let acceptor = acceptor.clone();
+        let door = door.clone();
         // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
         tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
-            let service = |who: Peer| RpcService {
+            let out = Arc::new(Notify::new());
+            let service = |who: Peer, pins: Option<Arc<Pins>>| RpcService {
                 handler: handler.clone(),
                 who,
+                pins,
+                out: out.clone(),
                 body,
             };
-            let result = match acceptor {
-                Some(acc) => {
+            let result = match door {
+                Some((acc, pins)) => {
                     let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
                     match serve::tls_accept(&acc, stream, handshake).await {
                         Ok(tls_stream) => {
@@ -276,8 +285,14 @@ pub async fn serve_within(
                                 log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
                                 return;
                             };
-                            serve_conn(tls_stream, service(Peer::Key(key)), rpc_panicked, CONN)
-                                .await
+                            let service = service(Peer::Key(key), Some(pins));
+                            tokio::select! {
+                                ended = serve_conn(tls_stream, service, rpc_panicked, CONN) => ended,
+                                () = turned_out(&out) => {
+                                    log::warn!(target: "azlin::cluster", "cluster port: closed the connection of {peer}: its key is no node of this block any more");
+                                    return;
+                                }
+                            }
                         }
                         Err(e) => {
                             log::debug!("cluster tls from {peer}: {e}");
@@ -285,13 +300,20 @@ pub async fn serve_within(
                         }
                     }
                 }
-                None => serve_conn(stream, service(Peer::Plain), rpc_panicked, CONN).await,
+                None => serve_conn(stream, service(Peer::Plain, None), rpc_panicked, CONN).await,
             };
             if let Err(e) = result {
                 log::debug!("cluster conn {peer}: {e}");
             }
         }));
     }
+}
+
+/// Ends when a request of the connection was refused because its peer is no node of the block any more,
+/// and [`GOODBYE`] has passed.
+async fn turned_out(out: &Notify) {
+    out.notified().await;
+    tokio::time::sleep(GOODBYE).await;
 }
 
 /// The cluster port's service on one connection. A named type, not a closure: inside the guarded
@@ -303,6 +325,12 @@ struct RpcService {
     /// What the connection proved about the client: the handler checks every node a request
     /// names against it.
     who: Peer,
+    /// The nodes of the block now; none on a connection without TLS. The handshake checked the
+    /// client's key against them, and every request checks it again: a node that was taken out loses
+    /// what it could do on a connection it opened before, not only the next connection.
+    pins: Option<Arc<Pins>>,
+    /// Told when a request was refused for that: the connection ends ([`turned_out`]).
+    out: Arc<Notify>,
     /// What a request's body may do ([`RPC_BODY`]).
     body: Budget,
 }
@@ -316,6 +344,16 @@ impl hyper::service::Service<Request<Incoming>> for RpcService {
         let handler = self.handler.clone();
         let who = self.who;
         let budget = self.body;
+        // before the body is read, and before any handler: each of them would have to remember it
+        if let (Peer::Key(key), Some(pins)) = (who, &self.pins) {
+            if !pins.allows(&key) {
+                self.out.notify_one();
+                return Box::pin(std::future::ready(Ok(reply(
+                    StatusCode::FORBIDDEN,
+                    Bytes::from_static(b"the caller's key is no node of this block"),
+                ))));
+            }
+        }
         Box::pin(async move {
             let method = req.method().to_string();
             let path = req.uri().path().to_string();
@@ -585,7 +623,11 @@ mod tests {
         let server_cfg = tls::server_config(cert, key, pins.clone()).unwrap();
         let seen = Arc::new(Recorder::default());
         let handler: Arc<dyn RpcHandler> = seen.clone();
-        tokio::spawn(serve(listener, Some(server_cfg), handler));
+        let door = Door {
+            tls: server_cfg,
+            pins: pins.clone(),
+        };
+        tokio::spawn(serve(listener, Some(door), handler));
         let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
         let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
         let http = reqwest::Client::builder()
@@ -601,6 +643,68 @@ mod tests {
         let peers = seen.0.lock().unwrap().clone();
         assert_eq!(peers, vec![Peer::Key(caller_key)], "the handshake's key");
         assert_eq!(pins.node_of(&caller_key), Some(2), "and its node");
+    }
+
+    /// A node that is taken out of the block while it is connected gets nothing more on that
+    /// connection, whatever it asks for: its key was checked in the handshake only, and the RPCs that
+    /// name no sender (a piece, a name, a ping) never looked at it again. The 403 shows that it is the
+    /// old connection: a new one ends in the handshake. The connection is closed after it, and a node
+    /// that is put back is served again.
+    #[tokio::test]
+    async fn a_node_taken_out_while_it_is_connected_is_refused_on_that_connection() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let seed = || azlin_proto::keys::Seed::generate().identity();
+        let (server_id, caller_id) = (seed(), seed());
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_row = (1, addr.to_string(), server_id.verifying_key().to_bytes());
+        let caller_row = (
+            2,
+            "127.0.0.2:7000".to_string(),
+            caller_id.verifying_key().to_bytes(),
+        );
+        let pins = Arc::new(Pins::default());
+        pins.set_nodes(vec![server_row.clone(), caller_row.clone()]);
+        let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
+        let door = Door {
+            tls: tls::server_config(cert, key, pins.clone()).unwrap(),
+            pins: pins.clone(),
+        };
+        let seen = Arc::new(Recorder::default());
+        let handler: Arc<dyn RpcHandler> = seen.clone();
+        tokio::spawn(serve(listener, Some(door), handler));
+        // the caller's own pins do not change: what refuses it is the server
+        let callers = Arc::new(Pins::default());
+        callers.set_nodes(vec![server_row.clone()]);
+        let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
+        let client_cfg = tls::client_config(cert, key, callers).unwrap();
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls((*client_cfg).clone())
+            .build()
+            .unwrap();
+        let get = || http.get(format!("https://{addr}/rpc/ping")).send();
+        let put = || {
+            http.put(format!("https://{addr}/rpc/piece"))
+                .body(vec![7u8; 1 << 20])
+                .send()
+        };
+        assert_eq!(get().await.unwrap().status(), 200, "a node of the block");
+
+        pins.set_nodes(vec![server_row.clone()]);
+        assert_eq!(get().await.unwrap().status(), 403, "taken out: a question");
+        // the refusal of a large body may come before all of it was sent
+        if let Ok(answer) = put().await {
+            assert_eq!(answer.status(), 403, "taken out: a piece");
+        }
+        assert_eq!(seen.0.lock().unwrap().len(), 1, "the handler saw nothing of it");
+
+        tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
+        assert!(get().await.is_err(), "the connection is closed, and no new one opens");
+
+        pins.set_nodes(vec![server_row, caller_row]);
+        assert_eq!(get().await.unwrap().status(), 200, "put back");
+        assert_eq!(seen.0.lock().unwrap().len(), 2);
+        assert_eq!(CONN.life, Some(CONNECTION_LIFE), "and no connection is for ever");
     }
 
     #[tokio::test]
