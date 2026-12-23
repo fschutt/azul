@@ -221,7 +221,7 @@ fn a_piece_that_does_not_read_here_is_said_and_the_rest_is_copied() {
     let outcome = copy(&s).unwrap();
     assert!(matches!(outcome, Outcome::Pushed { segments: 2, unread: 1 }));
     ends(&mut s, Work::Push, outcome);
-    let words = "Backed up, but for 1 piece that cannot be read on this device";
+    let words = "Copied to the team drive folder, but for 1 piece that cannot be read on this device";
     assert_eq!((s.backup.standing(), storage(&s).as_str(), s.notice.as_str()), (Standing::Unread(1), words, words));
     // it is so with every copy from now on: said once, and the last copy is this one
     s.notice.clear();

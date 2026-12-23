@@ -73,7 +73,7 @@ fn mail_that_waits_in_the_outbox_or_failed_is_a_problem_and_sent_mail_is_news() 
 /// A mail whose next try is later, and one that failed before, are in no result of the pass: the window said "up to date" beside them.
 #[test]
 fn mail_that_this_pass_did_not_try_is_counted_too() {
-    use crate::send::{OutboxEntry, OutboxState, SendStatus, OUTBOX_FORMAT};
+    use crate::send::{OutboxEntry, OutboxState, RecipientProgress, RecipientState, SendStatus, OUTBOX_FORMAT};
     let entry = |id: &str, state: OutboxState| OutboxEntry {
         format: String::from(OUTBOX_FORMAT),
         version: 1,
@@ -90,7 +90,10 @@ fn mail_that_this_pass_did_not_try_is_counted_too() {
         reported: false,
         replaces: None,
     };
-    let left = [entry("later", OutboxState::Queued), entry("tried", OutboxState::Queued), entry("old", OutboxState::Failed)];
+    // everyone has this one, only its copy is not in Sent
+    let has_it = RecipientState { address: String::from("ben@example.org"), state: RecipientProgress::Sent, reason: String::new(), code: None, server: String::new() };
+    let unfiled = OutboxEntry { recipients: vec![has_it], ..entry("unfiled", OutboxState::Failed) };
+    let left = [entry("later", OutboxState::Queued), entry("tried", OutboxState::Queued), entry("old", OutboxState::Failed), unfiled];
     assert_eq!(crate::outbox_counts(&[], &left), (0, 2, 1), "a pass that tried nothing");
     let results = [
         (String::from("gone"), SendStatus::Sent { message_id: String::from("gone@example.org") }),

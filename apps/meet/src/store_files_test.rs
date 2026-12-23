@@ -211,6 +211,25 @@ fn a_close_that_hears_nothing_speaks_up_by_itself() {
     assert_eq!(files.close(HANGS_MS + 2, HeldBack::Reading), MainClose::Close);
 }
 
+/// The engine asks the app once more when it shuts its window: that close found a write on its way and began to wait anew.
+#[test]
+fn a_close_that_was_let_go_is_not_held_again() {
+    let dir = TempDir::new("meet-files-second-ask");
+    let full = blocked(&dir);
+    let mut files = Files::default();
+    files.put(vec![file("meet/a/chat.jsonl", "1")]);
+    let _said = round(&mut files, &full);
+    assert_eq!(files.close(0, HeldBack::Nothing), MainClose::Wait);
+    let _said = round(&mut files, &full);
+    assert_eq!(files.held(0, HeldBack::Nothing), Some(MainClose::Tell));
+    files.put(vec![file("meet/a/transcript.jsonl", "2")]);
+    let _hangs = files.take().expect("a batch");
+    assert_eq!(files.close(5, HeldBack::Nothing), MainClose::Wait);
+    let then = 5 + HANGS_MS;
+    assert_eq!(files.held(then, HeldBack::Nothing), Some(MainClose::Close));
+    assert_eq!(files.close(then, HeldBack::Nothing), MainClose::Close);
+}
+
 /// A chat that another program held shut was written over with the first new message.
 #[test]
 fn a_file_that_does_not_read_and_does_not_move_is_not_written_over() {
@@ -220,9 +239,17 @@ fn a_file_that_does_not_read_and_does_not_move_is_not_written_over() {
     assert!(!held.has_room("a"), "it moved: its place is free");
     held.read("a", &[&unread(Aside::InPlace), &Read::New]);
     assert!(held.has_room("a") && !held.has_room("b"));
-    assert_eq!((held.again(RETRY_MS), held.again(RETRY_MS + 1)), (vec!["a".to_string()], Vec::new()));
+    let again = Again { index: false, rooms: vec!["a".to_string()] };
+    assert_eq!((held.again(RETRY_MS), held.again(RETRY_MS + 1)), (again, Again::default()));
     held.read("a", &[&Read::Here("1".to_string()), &Read::New]);
     assert!(!held.has_room("a"));
+
+    held.read_index(&Read::Unread(Unread { key: index_key(), why: "in use".to_string(), aside: Aside::InPlace }));
+    assert!(held.has_index() && held.first().is_some());
+    assert!(held.again(2 * RETRY_MS).index);
+    assert!(!held.again(3 * RETRY_MS).index, "it is being read");
+    held.read_index(&Read::Here(RoomIndex::default()));
+    assert!(!held.has_index() && held.first().is_none());
 
     // the close says so at once: nothing is on its way
     let mut files = Files::default();

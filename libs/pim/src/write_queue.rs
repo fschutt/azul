@@ -202,7 +202,7 @@ impl CloseHold {
         let step = main_close(waiting, failures, self.told);
         match step {
             MainClose::Wait => self.closing = true,
-            MainClose::Tell => self.told = true,
+            MainClose::Tell => *self = CloseHold { closing: false, told: true },
             MainClose::Close => {}
         }
         step
@@ -326,6 +326,10 @@ mod tests {
         assert_eq!(hold.request(true, 0), MainClose::Wait);
         assert_eq!(hold.landed(false, 1), Some(MainClose::Tell), "the window says what is lost");
         assert!(!hold.closing && hold.told);
+        // the same when the second request finds it out: the window does not go by itself after it said so
+        let mut again = CloseHold::default();
+        assert_eq!((again.request(true, 0), again.request(false, 1)), (MainClose::Wait, MainClose::Tell));
+        assert_eq!(again.landed(false, 1), None);
         assert_eq!(hold.request(false, 1), MainClose::Close, "told: the next close passes");
 
         let mut hold = CloseHold::default();

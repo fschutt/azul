@@ -178,8 +178,8 @@ azchat-backup-why-drive = the team drive folder: { $detail }
 azchat-backup-why-no-folder = the team drive folder does not exist
 azchat-backup-why-store = the chats on this device: { $detail }
 azchat-backup-unread = { $count ->
-    [one] Backed up, but for 1 piece that cannot be read on this device
-   *[other] Backed up, but for { $count } pieces that cannot be read on this device
+    [one] Copied to the team drive folder, but for 1 piece that cannot be read on this device
+   *[other] Copied to the team drive folder, but for { $count } pieces that cannot be read on this device
  }
 azchat-backup-unkept = Not all chats are saved on this device
 azchat-close-without = Close the window again to quit anyway.
