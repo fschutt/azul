@@ -2884,6 +2884,7 @@ azdrive-page-made = { $files ->
         [one] „{ $name }“ ist eine Seite aus einer Datei ({ $size }), Version { $version }, für den Proxy { $proxy }.
        *[other] „{ $name }“ ist eine Seite aus { $files } Dateien ({ $size }), Version { $version }, für den Proxy { $proxy }.
     }
+azdrive-page-sent = An Besucher gehen { $after } statt { $before }.
 azdrive-page-next-place = Die Seite ist die Datei { $file } im Laufwerk „{ $drive }“. Der Proxy { $proxy } folgt „{ $object }“ in diesem Laufwerk und holt die Seite dort ab. Er antwortet unter { $address }.
 azdrive-page-next-link = Die Seite ist die Datei { $file }. Veröffentlichen Sie sie unter { $link }, dort folgt ihr der Proxy { $proxy }.
 azdrive-page-next-upload = Die Seite wurde als { $file } gemacht und im Laufwerk „{ $drive }“ unter „{ $object }“ hochgeladen. Der Proxy { $proxy } folgt ihr dort und holt sie ab. Er antwortet unter { $address }.
