@@ -427,7 +427,7 @@ mod media_foundation {
             let current = reader
                 .GetCurrentMediaType(STREAM)
                 .map_err(|e| describe(e.code()))?;
-            let (w, h) = packed_pair(&current, &MF_MT_FRAME_SIZE).ok_or("no frame size")?;
+            let (w, h) = packed_pair(&current, &MF_MT_FRAME_SIZE).ok_or_else(|| DeviceClosed::refused("no frame size"))?;
             let stride = current
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map(|s| s as i32)
