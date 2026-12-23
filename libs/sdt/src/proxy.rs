@@ -271,6 +271,8 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;
     let bridge_public = crate::keys::public_from_text(lines.line("bridge-public")?).map_err(|_| bad("bridge-public"))?;
     lines.line("version")?;
+    // The id of the server on the links between the servers of a network: `azproxy` reads it; here it is only checked.
+    lines.optional("link")?.map(|text| unhex::<48>(text).ok_or_else(|| bad("link"))).transpose()?;
     let object = lines.optional("object")?.map(str::to_string);
     if let Some(object) = &object {
         // What the proxy follows: the address of a public link, or a plain name in a drive. A caller puts the second one under a
