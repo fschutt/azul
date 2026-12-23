@@ -207,12 +207,12 @@ fn button(
     b.dom().with_id(id).with_css("margin-left: 6px; margin-top: 4px;")
 }
 
-/// "< Back" at the top of a page.
 /// Back, and beside it the (?) that says the words of `help`.
 fn back_with_help(app: &RefAny, help: &str) -> Dom {
     back(app).with_child(help_mark(&t(help)))
 }
 
+/// "< Back" at the top of a page.
 fn back(app: &RefAny) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; margin-bottom: 6px;")

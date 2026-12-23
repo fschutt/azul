@@ -20,7 +20,7 @@ for it.
 | What your seller does | Registrar | Registrar |
 | The code of the server | Fingerprint of server | Fingerabdruck des Servers |
 | The way back | Rollback | Rollback |
-| Take the key away | Remove access | Zugang entfernen |
+| Take the key away | Remove key | Schlüssel entfernen |
 
 **B. A button, a menu entry, a tab and a title are a verb and a thing.** No article, no full stop,
 no "it" or "them". German the same, without "der", "die", "das". Where a person is spoken to, it is
@@ -39,8 +39,8 @@ An article that a German preposition asks for stays: "Zurück zu den Domains".
 warning or a question: a wrong password, a server that does not answer, what will be deleted.
 Everything else is deleted, or stands behind the small (?) beside the title
 (`azul_appkit::help::with_help`, its text has a key that ends in `-info`). The pointer or the
-keyboard focus on it shows the text, a tap does on a phone, and a screen reader reads it as the
-description.
+keyboard focus on it shows the text, a press opens it in a small panel (a phone shows no tooltips),
+and a screen reader reads it as the description.
 
 **D. What will happen to data is said before the click.** A text about something that cannot be
 taken back never stands behind the (?).

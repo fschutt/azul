@@ -123,19 +123,20 @@ static EXPLAINER_ENDS: &[&str] = &[
     "why",
 ];
 
-/// The articles no button and no title says, in lower case.
-static EN_ARTICLES: &[&str] = &["the", "a", "an"];
+/// The words no button and no title says, in lower case: the articles, and what stands for a thing instead of its name.
+static EN_ARTICLES: &[&str] = &["the", "a", "an", "it", "them"];
 
 /// The German articles, in lower case. "des" is none here: it only joins two nouns ("Adresse des
-/// Servers").
+/// Servers"), as "der" and "einer" do between two of them ("Adresse der Seite").
 static DE_ARTICLES: &[&str] = &[
     "der", "die", "das", "den", "dem", "ein", "eine", "einen", "einem", "einer",
 ];
 
 /// The German words after which an article belongs to the phrase ("Aus der Liste entfernen").
 static DE_BEFORE_ARTICLE: &[&str] = &[
-    "ab", "an", "auf", "aus", "bei", "durch", "für", "gegen", "hinter", "in", "mit", "nach",
-    "neben", "ohne", "über", "um", "unter", "von", "vor", "zu", "zwischen",
+    "ab", "an", "auf", "aus", "bei", "durch", "für", "gegen", "gegenüber", "hinter", "in", "mit",
+    "nach", "neben", "ohne", "seit", "statt", "trotz", "über", "um", "unter", "von", "vor",
+    "während", "wegen", "zu", "zwischen",
 ];
 
 /// The calls that make a button from a key: the key is the first key in their first two arguments.
@@ -285,25 +286,41 @@ pub fn explainers(entries: &[Entry]) -> usize {
     entries.iter().filter(|e| is_explainer_key(&e.key)).count()
 }
 
-/// Whether a text of `value` says an article where a label has none. In German an article after a
+/// Whether a text of `value` says an article where a label has none, or "it" for the thing. In German an article after a
 /// preposition ("Zurück zu den Domains") and after a comma ("Regeln, die gelten") is none of these.
 #[must_use]
 pub fn has_article(value: &str, lang: Lang) -> bool {
     shown(value).iter().any(|text| {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<&str> = text.split_whitespace().collect();
         words.iter().enumerate().any(|(i, word)| {
-            let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
-            let before = i.checked_sub(1).map_or("", |b| words[b].as_str());
+            let word = bare(word);
+            let before = i.checked_sub(1).map_or("", |b| words[b]);
+            let after = words.get(i + 1).map_or("", |w| bare(w));
             match lang {
-                Lang::En => EN_ARTICLES.contains(&bare),
+                // "Add A record": the letter is the kind of the DNS record
+                Lang::En if word == "A" && matches!(after, "record" | "records") => false,
+                Lang::En => EN_ARTICLES.contains(&word.to_lowercase().as_str()),
                 Lang::De => {
-                    DE_ARTICLES.contains(&bare)
+                    let word = word.to_lowercase();
+                    let joins = matches!(word.as_str(), "der" | "einer") && is_noun(bare(before)) && is_noun(after);
+                    DE_ARTICLES.contains(&word.as_str())
+                        && !joins
                         && !before.ends_with(',')
-                        && !DE_BEFORE_ARTICLE.contains(&before)
+                        && !DE_BEFORE_ARTICLE.contains(&bare(before).to_lowercase().as_str())
                 }
             }
         })
     })
+}
+
+/// `word` without the signs around it.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// German writes a noun with a capital.
+fn is_noun(word: &str) -> bool {
+    word.starts_with(char::is_uppercase)
 }
 
 /// The keys of `entries` that name a button, a title or another label and say an article.

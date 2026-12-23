@@ -104,9 +104,8 @@ pub(crate) enum Beside {
 #[must_use]
 pub(crate) const fn beside(page: Page) -> Beside {
     match page {
-        Page::Goal | Page::WebAddress | Page::Server | Page::Key | Page::HostCheck | Page::DnsLines | Page::FirstAddress | Page::Done => Beside::Nothing,
+        Page::Goal | Page::Storage | Page::WebAddress | Page::Server | Page::Key | Page::HostCheck | Page::DnsLines | Page::FirstAddress | Page::Done => Beside::Nothing,
         Page::Welcome => Beside::Help("azworkspace-ob-welcome-info"),
-        Page::Storage => Beside::Help("azworkspace-ob-storage-info"),
         Page::Fingerprint => Beside::Shown("azworkspace-ob-fingerprint-lead"),
         Page::Install => Beside::Shown("azworkspace-ob-install-lead"),
         Page::Waiting => Beside::Shown("azworkspace-ob-waiting-lead"),

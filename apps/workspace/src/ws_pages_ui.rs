@@ -178,7 +178,7 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     if !chips_are_one {
         rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
-    if chips_are_one {
+    if chips_are_one || !may {
         rows.push(muted(&ws_look::say(&page.mode.label())));
     }
     match page.mode {

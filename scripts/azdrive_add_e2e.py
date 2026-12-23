@@ -98,7 +98,7 @@ sheet of `--dialogs inline`:
        look finds it waiting (AZDRIVE_CASH_WAITING) and the drive list shows the order; the
        operator activates it through the mock's switch and the next daily look
        (AZDRIVE_PERIOD_CHECK_SECS) brings the drive; on a second AzDrive profile (its own drives
-       file and keyring) "Pick up a paid drive with a claim code" takes the code as typed (lower
+       file and keyring) "Enter code" takes the code as typed (lower
        case, blanks) and the drive arrives there too - as a device of its own: it claimed a token
        family with the sealed sign-up's ticket (POST /v1/drives/<id>/claim), never the buyer's.
        The buyer's computer encrypted the drive as it arrived (its recovery sheet done), so the
@@ -1188,8 +1188,8 @@ def country_steps(app, stack, args, logs, out, binary, switches, env, keyring_fi
                              lambda: fresh.click(selector="#" + I("side-add-drive")))
         dialog.page("country", lambda: dialog.click("choice_buy"))
         # The page's title, "Where do you live?", is its dialog window's title (the window
-        # chrome, not the page); the page says why it asks.
-        for text in ("saves it only on this computer", "United States"):
+        # chrome, not the page); why it asks is behind the (?).
+        for text in ("United States",):
             dialog.win.until("the picker's %r" % text, lambda: dialog.shows(text))
         guess = add_id("country_option_us")
         dialog.win.until("the guess in the list", lambda: dialog.win.has(guess))
@@ -1456,8 +1456,8 @@ def cash_steps(app, stack, args, logs, out, binary, switches, env, keyring_file)
         picker = open_dialog(second, "the source list",
                              lambda: second.click(selector="#" + I("side-add-drive")))
         picker.page("claim-code", lambda: picker.click("choice_claim"))
-        picker.win.until("the page says each computer gets its own key",
-                         lambda: picker.shows("gets a key of its own"))
+        picker.win.until("the field of the code",
+                         lambda: picker.shows("Claim code or join code"))
         picker.type_into("claim_code", code.lower().replace("-", " "))
         picker.type_into("name", "Picked up", clear=len("Azlin Storage"))
         second.after("the code picked up", "AZDRIVE_PICKED_UP", re.escape(checkout),

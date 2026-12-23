@@ -317,11 +317,11 @@ fn every_key_of_the_section_is_in_both_languages() {
 fn the_english_words_say_what_each_button_does() {
     let _words = crate::l10n::in_english();
     let with = |key: &str| t_args(key, &[("domain", Arg::from("shop.example")), ("count", Arg::from(6_usize))]);
-    assert!(with("azworkspace-move-confirm-what").contains("adds 6 lines"));
+    assert!(with("azworkspace-move-confirm-what").contains("adds 6 DNS records"));
     assert!(with("azworkspace-move-confirm-what").contains("shop.example"));
-    assert!(with("azworkspace-move-confirm-go").contains("6 lines"));
+    assert!(with("azworkspace-move-confirm-go").contains("6 DNS records"));
     assert!(with("azworkspace-move-confirm-no-change").contains("old name servers still answer"));
-    assert!(with("azworkspace-move-does-zone").contains("Creates a pending Cloudflare DNS zone for shop.example"));
+    assert!(with("azworkspace-move-does-zone").contains("Creates the zone shop.example"));
     assert!(t("azworkspace-move-start").contains("zone"), "the button says that it makes the zone");
     assert!(t("azworkspace-move-switched").contains("changed"));
 }

@@ -362,7 +362,7 @@ fn guided_path(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     ];
     let places = guided::BUYVM_REGIONS.iter().map(|r| toggle_text(app, &format!("{} ({})", r.city, r.country), &format!("workspace-order-region-{}", r.id), VmAct::Region(r.id.to_string()), ws.vm.region == r.id)).collect();
     rows.push(controls(places));
-    rows.push(heading_help(&t("azworkspace-vmp-guided-step-key"), &t("azworkspace-vmp-guided-key-info")));
+    rows.push(heading(&t("azworkspace-vmp-guided-step-key")));
     match ws.vm.key.as_ref().and_then(|p| p.key.public_line.clone()) {
         Some(line) => {
             rows.push(code(&line).with_id("workspace-order-public-key"));
@@ -371,6 +371,7 @@ fn guided_path(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         None => rows.push(muted(&t("azworkspace-vmp-guided-key-wait"))),
     }
     rows.push(heading(&t("azworkspace-vmp-guided-step-order")));
+    rows.push(muted(&t("azworkspace-vmp-guided-key-paste")));
     rows.extend(guided::BUYVM_PLANS.iter().filter(|p| p.region == ws.vm.region).map(|plan| plan_row(ws, app, plan)));
     rows.push(heading(&t("azworkspace-vmp-guided-step-address")));
     rows.push(field(app, Field::VmAddress, &ws.drafts.vm_address, "azworkspace-vmp-address-label", "azworkspace-vmp-address-placeholder", "workspace-order-address", "gap: 3px; max-width: 360px;"));

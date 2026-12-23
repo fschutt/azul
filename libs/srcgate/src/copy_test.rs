@@ -242,14 +242,15 @@ fn an_article_in_a_button_or_a_title_is_seen() {
         "Add the lines",
         "Pick up a paid drive",
         "The Azlin apps are installed",
+        "Take it out",
         "Send\n    { $n ->\n        [one] One ticket\n       *[other] All the tickets\n    }",
     ] {
         assert!(has_article(text, Lang::En), "{text}");
     }
-    for text in ["Add DNS records", "Thereafter", "Plan A-1", "Remove { $the }"] {
+    for text in ["Add DNS records", "Thereafter", "Plan A-1", "Remove { $the }", "Add A record", "Edit items"] {
         assert!(!has_article(text, Lang::En), "{text}");
     }
-    for text in ["Den Server löschen", "Ein Ticket senden", "Jetzt die Einträge prüfen"] {
+    for text in ["Den Server löschen", "Ein Ticket senden", "Jetzt die Einträge prüfen", "Der Server"] {
         assert!(has_article(text, Lang::De), "{text}");
     }
     // what a preposition or a comma asks for, and what joins two nouns, is no such article
@@ -258,6 +259,9 @@ fn an_article_in_a_button_or_a_title_is_seen() {
         "Aus der Liste entfernen",
         "Agenten, die Läufe senden dürfen",
         "Adresse des Servers",
+        "Adresse der Seite",
+        "Seit dem Update",
+        "Entfernen (aus der Liste)",
         "Server löschen",
     ] {
         assert!(!has_article(text, Lang::De), "{text}");
