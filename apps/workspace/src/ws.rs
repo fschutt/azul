@@ -981,6 +981,8 @@ impl Ws {
         }
         ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
         ws.mail_ui = crate::ws_mail_work::MailUi::open(&ws.dir);
+        // a relay of a version that did not plan the line
+        let _changed = crate::ws_mail_relay::plan_spf(&mut ws);
         ws.notice = notice;
         // A real run starts on the login screen. It reads `account.json` (a file) and asks the keyring nothing: the
         // keyring is reached after a press of the screen.

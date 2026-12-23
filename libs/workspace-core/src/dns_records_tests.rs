@@ -172,6 +172,18 @@ fn an_spf_record_that_lets_the_mail_server_send_is_right_in_every_usual_form() {
 }
 
 #[test]
+fn the_part_of_a_relay_has_to_be_in_the_spf_record_too() {
+    let mut records = mail_records(&spec());
+    crate::mail_relay::with_relay_spf(&mut records, &["mailgun.org"]);
+    let mut dns = dns_with_everything(&records);
+    for (found, right) in [("v=spf1 mx ~all", false), ("v=spf1 mx include:notmailgun.org ~all", false), ("v=spf1 a +include:Mailgun.org -all", true)] {
+        dns.set("example.org", Kind::Txt, &[found]);
+        verify(&dns, &mut records);
+        assert_eq!(state_of(&records, Role::Spf), if right { State::Found } else { State::Wrong(found.to_string()) }, "{found}");
+    }
+}
+
+#[test]
 fn an_spf_record_that_does_not_let_us_send_or_a_second_one_is_wrong() {
     let mut records = mail_records(&spec());
     let mut dns = dns_with_everything(&records);

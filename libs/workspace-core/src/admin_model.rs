@@ -251,6 +251,9 @@ pub struct Domain {
     /// The records the domain has to hold, with what the last look found.
     pub records: Vec<Expected>,
     pub checked_at: u64,
+    /// What the relay that sends the mail of the domain wants in the SPF line (`mailgun.org`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spf_include: Option<String>,
 }
 
 /// What stands before the id of an account that is none of the people.
@@ -787,6 +790,7 @@ impl Workspace {
             dkim: Vec::new(),
             records: Vec::new(),
             checked_at: 0,
+            spf_include: None,
         });
         Ok(Added { id: name, notes: Vec::new() })
     }
@@ -822,6 +826,7 @@ impl Workspace {
         entry.mail_server = Some(server.to_string());
         let spec = MailSpec { domain: entry.name.clone(), server_ip: ipv4, dkim: entry.dkim.clone(), dmarc: entry.dmarc };
         let mut next = mail_records(&spec);
+        crate::mail_relay::with_relay_spf(&mut next, &entry.spf_include.as_deref().into_iter().collect::<Vec<_>>());
         for record in &mut next {
             if let Some(old) = entry.records.iter().find(|o| o.fqdn == record.fqdn && o.kind == record.kind && o.value == record.value) {
                 record.state = old.state.clone();
@@ -829,6 +834,17 @@ impl Workspace {
         }
         entry.records = next;
         Ok(())
+    }
+
+    /// The mail of `domain` goes through a relay that wants `include` in the SPF line, or (`None`) through none that wants one: the line is
+    /// planned anew. Answers whether something changed.
+    pub fn set_spf_include(&mut self, domain: &str, include: Option<&str>) -> bool {
+        let Some(entry) = self.domain_mut(domain).filter(|entry| entry.spf_include.as_deref() != include) else { return false };
+        entry.spf_include = include.map(str::to_string);
+        if let Some(server) = entry.mail_server.clone() {
+            let _no_server = self.plan_mail_records(domain, &server);
+        }
+        true
     }
 
     /// Adds a person (and so a mailbox to be made).
