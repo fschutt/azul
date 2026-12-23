@@ -1425,7 +1425,6 @@ azdrive-contacts-key-what = Diesen öffentlichen Schlüssel als Datei speichern 
 azdrive-contacts-key-file = { $name } ({ $size } Byte)
 azdrive-contacts-key-save = Schlüsseldatei speichern…
 azdrive-contacts-key-saved = { $name } gespeichert: Die Datei an diese Person schicken.
-azdrive-contacts-key-not-saved = Die Schlüsseldatei wurde nicht gespeichert.
 azdrive-contacts-text-cut = { $start } … ({ $total } Zeichen: „Kopieren“ übernimmt alle)
 azdrive-contacts-help-title = Bei einer Wiederherstellung helfen
 azdrive-contacts-help-what = Die Anfrage einfügen, die der Kontakt geschickt hat (sie beginnt mit azlin-recover:).

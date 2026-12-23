@@ -1427,7 +1427,6 @@ azdrive-contacts-key-what = Save this public key as a file and send the file to 
 azdrive-contacts-key-file = { $name } ({ $size } bytes)
 azdrive-contacts-key-save = Save the key file…
 azdrive-contacts-key-saved = Saved { $name }: send the file to that person.
-azdrive-contacts-key-not-saved = The key file was not saved.
 azdrive-contacts-text-cut = { $start } … ({ $total } characters: Copy takes all of them)
 azdrive-contacts-help-title = Help with a recovery
 azdrive-contacts-help-what = Paste the request your contact sent you (it starts with azlin-recover:).
