@@ -1623,7 +1623,7 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
     let file = home.dir().join("lists").join("main.txt");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("{}sig 00\n", list.body())).unwrap();
-    assert!(crate::proxylist::saved(&home, "main").unwrap().is_some(), "the file of the list is where this test puts it");
+    assert!(crate::proxylist::saved(&home, "main").unwrap().list().is_some(), "the file of the list is where this test puts it");
     for _ in 0..2 {
         let (code, _, err) = go(&env, "remove web --yes");
         assert_ne!(code, 0);
@@ -2388,7 +2388,7 @@ mod deploy_acme {
         let bed = bed(HOST, "--proxy web1");
         // Each server has a key of its own: the list refuses two servers with one id.
         bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], link: Some(crate::fixtures::link(5)), ..record("web2", "deploy@192.0.2.20") }).unwrap();
-        let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
+        let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().list().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
         // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
         let ssh = Scripted::on("192.0.2.10", 22, 1).answering((0..3).map(|_| output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")).collect());
         azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
