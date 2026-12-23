@@ -252,8 +252,15 @@ impl Getting {
     }
 
     /// Throws away what came: nobody wants the file any more.
-    pub fn drop_part(&self) {
-        let _ = fs::remove_file(&self.part);
+    ///
+    /// # Errors
+    ///
+    /// The error of the disk.
+    pub fn drop_part(&self) -> io::Result<()> {
+        match fs::remove_file(&self.part) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 

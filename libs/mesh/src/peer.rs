@@ -105,7 +105,7 @@ pub struct Peer {
     pub addresses: Vec<SocketAddr>,
     standing: Mutex<Standing>,
     /// Why the last question about its health failed.
-    problem: Mutex<String>,
+    problem: Mutex<Option<String>>,
     /// The links that wait: number, link, since when.
     idle: Mutex<Vec<(u64, Link, Instant)>>,
     /// The link of the health question.
@@ -194,8 +194,9 @@ impl Peer {
         lock(&self.standing).clone()
     }
 
+    /// Why it did not answer the last question about its health; `None` when it did, or was not asked yet.
     #[must_use]
-    pub fn problem(&self) -> String {
+    pub fn problem(&self) -> Option<String> {
         lock(&self.problem).clone()
     }
 
@@ -203,7 +204,7 @@ impl Peer {
     /// a question that waits on one ends now and can be put elsewhere.
     pub fn note(&self, result: Result<(), String>, now: u64) -> Option<bool> {
         let changed = lock(&self.standing).note(result.is_ok(), now);
-        *lock(&self.problem) = result.err().unwrap_or_default();
+        *lock(&self.problem) = result.err();
         if changed == Some(false) {
             self.cut();
         }
@@ -243,6 +244,7 @@ impl Peer {
     pub fn cut(&self) {
         lock(&self.idle).clear();
         for (_, socket) in lock(&self.open).drain() {
+            // drop: it fails when the other side has closed the link already, and closed is what it shall be
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
