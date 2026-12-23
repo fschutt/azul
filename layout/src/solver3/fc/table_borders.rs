@@ -247,7 +247,8 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
     // cascade", `getters::compact_border_width_needs_cascade`). Decoded as 0
     // here, a cell's `border-top: 1in` was no collapsed edge at all (WPT
     // collapsing-border-model-003: the table 48px short).
-    let compact = cache.compact_cache.as_ref().filter(|cc| {
+    // (A cell under the pointer has the border of its state, not the row's.)
+    let compact = cache.compact_cache.as_ref().filter(|_| node_state.is_normal()).filter(|cc| {
         let idx = dom_id.index();
         [
             cc.get_border_top_width_raw(idx),

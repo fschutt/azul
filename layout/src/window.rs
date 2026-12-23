@@ -14317,6 +14317,15 @@ impl LayoutWindow {
                         })
                 })
             };
+            // The animation of the new state governs: a fade it does not declare ends here, and the node snaps. (It ran
+            // on to the end the old state had named, and the picture stayed there.)
+            if new_state != old_state || moved_by_restyle {
+                let declared = |ty: CssPropertyType| {
+                    anims.as_ref().is_some_and(|anims| declared_animation_for(anims, ty).is_some())
+                };
+                let ended = self.css_transitions.iter().filter(|t| t.node == node && !t.keeps_target);
+                settled.extend(ended.filter(|t| !declared(t.prop_type)).map(|t| (node, t.prop_type)));
+            }
             let Some(anims) = anims else {
                 continue;
             };
