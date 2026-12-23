@@ -1025,6 +1025,42 @@ async fn x_delta_testfix_2_a_chunk_that_loses_two_homes_of_a_datacenter_breaks_n
     }
 }
 
+/// Every disk says the same to a put.
+struct Same(Wrote<Receipt>);
+
+impl Shards for Same {
+    async fn put(&self, _: ServerId, _: PutShard, _: Bytes) -> Wrote<Receipt> {
+        self.0.clone()
+    }
+
+    async fn get(&self, _: ServerId, _: GetShard) -> Result<(GetReply, Bytes), String> {
+        Err("these disks are only written".into())
+    }
+}
+
+/// A chunk without its receipts is not saved, whether the disks refused it or did not say. The refusal tells the two apart: of the second
+/// kind something may lie on the disks.
+#[tokio::test(start_paused = true)]
+async fn a_chunk_that_no_disk_confirms_is_not_saved_and_says_how_much_is_not_known() {
+    let view = Arc::new(Placed::new(three_dcs(), &OutSet::default()));
+    let silent = Wrote::NotKnown(NotKnown::NoAnswer("nothing came".into()));
+    for (say, count) in [
+        (silent, "only 0 of 6 shards saved, 0 refused, 6 not known"),
+        (
+            Wrote::NotStored(NotStored::Full),
+            "only 0 of 6 shards saved, 6 refused, 0 not known",
+        ),
+    ] {
+        let disks = Arc::new(Same(say));
+        let data = Bytes::from(body(CHUNK_LEN));
+        let id = chunk_id(&NONCE, 0, 0);
+        match write_chunk(&disks, &view, bucket_id(BUCKET), id, data).await {
+            Err(NodeError::Unavailable(why)) => assert!(why.starts_with(count), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// X-DELTA-TESTFIX-2, through `write_chunk`: the datacenter of position 0's home is skipped (the
 /// overlay's skip set, as a datacenter that is down past its five minutes), so the positions with a
 /// home in it choose their substitutes at once. Every chunk is saved with a receipt for each
