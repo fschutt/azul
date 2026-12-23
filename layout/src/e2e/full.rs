@@ -20814,7 +20814,11 @@ fn serve_debug_event(
                 dpi: size.dpi,
                 hidpi_factor: hidpi.inner.get(),
                 focused: window_state.flags.has_focus,
-                dom_node_count: 0,
+                dom_node_count: callback_info
+                    .get_layout_window()
+                    .layout_results
+                    .get(&azul_core::dom::DomId::ROOT_ID)
+                    .map_or(0, |result| result.styled_dom.node_data.as_container().len()),
                 focused_node,
             };
 
