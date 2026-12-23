@@ -790,11 +790,11 @@ fn every_sheet_has_a_name_for_the_state_op() {
 struct Held(Result<Option<Applied>, Refusal>, bool);
 
 impl Rights for Held {
-    fn of(&self, _runner: &str) -> Result<Option<Applied>, String> {
+    fn of(&self, _runner: &str) -> Result<Option<Applied>, Refusal> {
         self.0.clone()
     }
 
-    fn in_network(&self) -> Result<bool, String> {
+    fn in_network(&self) -> Result<bool, Refusal> {
         Ok(self.1)
     }
 }

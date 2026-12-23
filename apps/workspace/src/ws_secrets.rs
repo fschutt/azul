@@ -414,10 +414,10 @@ fn refusal(rights: &dyn Rights, dir: &Path, runner: &str, name: &str) -> Option<
     if runner == secrets_flow::LOCAL_RUNNER {
         return None;
     }
-    let unread = |why: String| Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}"));
+    let unread = |why: Refusal| Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}"));
     let outside = || Some(format!("{runner} is not in the network of this computer, so it does not get the secret {name}"));
     match rights.of(runner) {
-        Ok(Some(applied)) => return applied.may_see(name).err(),
+        Ok(Some(applied)) => return applied.may_see(name).err().map(|why| why.to_string()),
         Ok(None) => {}
         Err(why) => return unread(why),
     }
