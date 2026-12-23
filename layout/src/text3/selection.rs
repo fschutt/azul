@@ -104,7 +104,7 @@ pub fn select_paragraph_at_cursor(
     for cluster in layout
         .items
         .iter()
-        .filter_map(|item| item.item.as_cluster())
+        .filter_map(|item| item.item.as_text_cluster())
     {
         let id = cluster.source_cluster_id;
         if before.is_some_and(|b| id.source_run <= b) || after.is_some_and(|a| id.source_run >= a) {
@@ -149,7 +149,7 @@ fn behind_cluster(id: GraphemeClusterId, layout: &UnifiedLayout) -> Option<TextC
     layout
         .items
         .iter()
-        .filter_map(|item| item.item.as_cluster())
+        .filter_map(|item| item.item.as_text_cluster())
         .find(|cluster| cluster.source_cluster_id == id)
         .map(|cluster| cluster.letters().end())
 }
@@ -173,7 +173,7 @@ fn extract_line_text_and_clusters(
 ) -> (String, Vec<(GraphemeClusterId, usize)>) {
     let Some(source_run) = layout.items[item_idx]
         .item
-        .as_cluster()
+        .as_text_cluster()
         .map(|c| c.source_cluster_id.source_run)
     else {
         return (String::new(), Vec::new());
@@ -184,7 +184,7 @@ fn extract_line_text_and_clusters(
     let mut clusters: Vec<&ShapedCluster> = layout
         .items
         .iter()
-        .filter_map(|item| item.item.as_cluster())
+        .filter_map(|item| item.item.as_text_cluster())
         .filter(|c| c.source_cluster_id.source_run == source_run)
         .collect();
     clusters.sort_by_key(|c| c.source_cluster_id.start_byte_in_run);
