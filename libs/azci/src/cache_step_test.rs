@@ -1,6 +1,8 @@
 //! The step cache against a fixture project in a folder of the test run: two jobs, a changed file, the scopes, the trust rules,
 //! the refusals of a save and the command.
 
+use std::process::Command;
+
 use super::*;
 use crate::scratch::Scratch;
 

@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use super::*;
 use crate::scratch::Scratch;
 use crate::{ci_run::{CacheUse, Fate}, dircache::DirCache};

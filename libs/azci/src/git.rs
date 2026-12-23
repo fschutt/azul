@@ -205,7 +205,7 @@ pub fn line(command: &mut Command) -> Result<String, Trouble> {
 }
 
 /// What git is asked to do: the first word that is no option and no value of one.
-fn word_of(command: &Command) -> String {
+pub fn word_of(command: &Command) -> String {
     let mut words = command.get_args();
     while let Some(word) = words.next() {
         match word.to_str() {

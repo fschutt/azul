@@ -327,11 +327,11 @@ impl GitRepo {
     fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
         // git begins in the folder of the files, where a way that is no whole one leads elsewhere
         let index = std::path::absolute(&self.index).map_err(|e| format!("{}: {e}", self.index.display()))?;
-        run_git(self.repository.command().env("GIT_INDEX_FILE", index).args(args), args, stdin)
+        run_git(self.repository.command().env("GIT_INDEX_FILE", index).args(args), stdin)
     }
 }
 
-fn run_git(command: &mut Command, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
+fn run_git(command: &mut Command, stdin: Option<&[u8]>) -> Result<String, String> {
     command.stderr(Stdio::piped()).stdout(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
     if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -342,7 +342,7 @@ fn run_git(command: &mut Command, args: &[&str], stdin: Option<&[u8]>) -> Result
         Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
     } else {
         let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("git {}: {}", args.first().copied().unwrap_or(""), said.lines().next().unwrap_or("failed")))
+        Err(format!("git {}: {}", crate::git::word_of(command), said.lines().next().unwrap_or("failed")))
     }
 }
 
@@ -374,11 +374,11 @@ impl Repo for GitRepo {
         // the new commit is in the folder of the repository that is open
         let reached = self.repository.reach_address(&self.remote)?;
         let args = ["push", "--quiet", "--no-verify", "--recurse-submodules=no", "--", &self.remote, &format!("{commit}:refs/heads/{branch}")];
-        run_git(reached.command().args(args), &args, None).map(|_| ()).map_err(|why| why + &reached.note())
+        run_git(reached.command().args(args), None).map(|_| ()).map_err(|why| why + &reached.note())
     }
 
     fn changes(&self) -> Result<Vec<String>, String> {
-        let said = run_git(self.repository.command().args(["diff", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES, "HEAD"]), &["diff"], None)?;
+        let said = run_git(self.repository.command().args(["diff", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES, "HEAD"]), None)?;
         Ok(said.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect())
     }
 }

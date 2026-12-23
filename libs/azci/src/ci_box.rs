@@ -147,6 +147,7 @@ fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
 /// machine are left out, and no content goes into the git folder.
 fn make_checkout(src: &Path) -> Result<(), String> {
     crate::git::init(src, crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
+    // git: files without a repository among them, which are looked for before
     crate::git::out(crate::git::own(&src.join(".git"), Some(src)).args(["add", "-f", "-N", "."]))?;
     // on no branch: the name of the branch that `git init` picks would pass for the ref of a run whose ref is not known
     fs::write(src.join(".git/HEAD"), format!("{}\n", "0".repeat(40))).map_err(|e| format!("the checkout of the job: {e}"))

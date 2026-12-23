@@ -1,6 +1,8 @@
 //! The own lane: who may use it, the place of a job from one commit to the next, a command and what ends it.
 #![cfg(unix)]
 
+use std::process::Stdio;
+
 use super::*;
 use crate::scratch::{Held as HeldJob, Scratch};
 
@@ -767,7 +769,7 @@ fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
     let login = concat!("https://x:", "ghp_made0up@github.com/", "alice/shop.git");
     in_git(&repo, &["remote", "set-url", "origin", login]);
     in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
-    assert_eq!(address_of(&repo).unwrap(), "https://github.com/alice/shop");
+    assert_eq!(address_of(&git::Repository::at(&repo).unwrap()).unwrap(), "https://github.com/alice/shop");
     let settings = plain_settings(&repo);
     assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
 }
