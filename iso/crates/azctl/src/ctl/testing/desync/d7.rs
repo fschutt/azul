@@ -48,7 +48,7 @@ pub(super) fn history_with(
         dc: 1,
         name: "s1".into(),
         sign_pubkey: sign_pubkey.into(),
-        mesh_id: String::new(),
+        state: Default::default(),
         cluster_addr: "10.0.0.1:9001".into(),
         public_url: String::new(),
     });

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use azlin_proto::node_toml::MetaToml;
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, ServerState};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::{pg_of, Placer};
 use azlin_proto::raft::{ChunkRef, ObjectMeta, PartMeta, QuotaCheck, RaftRequest};
@@ -28,7 +28,7 @@ fn map(servers: u32) -> ClusterMap {
             dc: 1,
             name: format!("s{s}"),
             sign_pubkey: String::new(),
-            mesh_id: String::new(),
+            state: Default::default(),
             cluster_addr: format!("10.0.0.{s}:9001"),
             public_url: String::new(),
         });
@@ -352,14 +352,6 @@ fn each_map_server_is_trusted_with_its_own_keys() {
         vec![(1, k.verifying_key().to_bytes())],
         "a server without a usable key is not trusted"
     );
-    let id = crate::s3d::cluster::net::id_of(&azlin_proto::keys::Seed::generate());
-    m.servers[0].mesh_id = String::new();
-    m.servers[1].mesh_id = id.to_string();
-    assert_eq!(
-        map_members(&m),
-        vec![(2, id)],
-        "and one without an id has no links"
-    );
 }
 
 #[test]
@@ -441,12 +433,11 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
     );
 }
 
-/// A server the operator retired (every disk `Out`, as `server remove` and `server add --replace`
-/// leave the lost server) is no longer trusted at its map address, so a lost server that comes
-/// back cannot dial its peers. A server whose disks are not confirmed yet (none in the map) still
-/// is.
+/// A server the operator removed (`server remove`, `server add --replace`) is no server of the map any
+/// more, so a lost server that comes back cannot dial its peers. One whose disks are not confirmed yet
+/// (none in the map) is, and so is one whose disks are all out (its only one is being replaced).
 #[test]
-fn a_retired_map_server_is_not_trusted_any_more() {
+fn a_removed_map_server_is_not_trusted_any_more() {
     let mut m = map(2);
     let key = |n: u8| {
         let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
@@ -465,21 +456,24 @@ fn a_retired_map_server_is_not_trusted_any_more() {
         dc: 1,
         name: "s3".into(),
         sign_pubkey: k3,
-        mesh_id: String::new(),
+        state: Default::default(),
         cluster_addr: "10.0.0.3:9001".into(),
         public_url: String::new(),
     });
-    for s in &mut m.servers {
-        let seed = azlin_proto::keys::Seed::generate();
-        s.mesh_id = crate::s3d::cluster::net::id_of(&seed).to_string();
-    }
-    for d in m.disks.iter_mut().filter(|d| d.server == 2) {
+    for d in m.disks.iter_mut().filter(|d| d.server != 3) {
         d.state = DiskState::Out;
     }
-    // server 2 is retired; server 3 has no disks yet and is still trusted
+    m.servers[1].state = ServerState::Removed;
     assert_eq!(map_keys(&m), vec![(1, b1), (3, b3)]);
-    let members: Vec<u64> = map_members(&m).iter().map(|(server, _)| *server).collect();
-    assert_eq!(members, vec![1, 3], "nor does it get a link");
+    let removed: Vec<u64> = (0..5).filter(|node| map_removed(&m, *node)).collect();
+    assert_eq!(
+        removed,
+        vec![2],
+        "and one that the map does not list was not removed"
+    );
+    m.meta_voters.clear();
+    let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
+    assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
 }
 
 /// The map gives a server disks after its placed storage opened (the free bays filled, a

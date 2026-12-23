@@ -1,9 +1,20 @@
-use azlin_proto::keys::Seed;
-use azlin_proto::placement::map::{Rule, Server};
+use std::sync::Arc;
+use std::time::Duration;
 
-use super::super::net::id_of;
-use super::*;
 use azlin_mesh::Member;
+use azlin_proto::control::Block;
+use azlin_proto::keys::Seed;
+use azlin_proto::placement::map::{Dc, Rule, Server, ServerState};
+use azlin_proto::placement::sign::MapKey;
+use azlin_proto::raft::Locator;
+
+use super::super::links_tests::{stored, three, Does};
+use super::super::net::id_of;
+use super::super::{NotStored, Wrote, GOODBYE};
+use super::*;
+use crate::s3d::map::MapState;
+
+const T: i64 = 1_760_000_000;
 
 fn row(id: i64, mesh_id: String) -> Node {
     Node {
@@ -26,54 +37,91 @@ fn row(id: i64, mesh_id: String) -> Node {
     }
 }
 
-fn server(id: u32, mesh_id: String) -> Server {
-    Server {
-        id,
-        dc: 1,
-        name: format!("s{id}"),
-        sign_pubkey: String::new(),
-        mesh_id,
-        cluster_addr: format!("10.0.0.{id}:7000"),
-        public_url: String::new(),
+/// A map of the servers with these ids and states. None of them has a disk.
+fn map(servers: &[(u32, ServerState)]) -> ClusterMap {
+    let mut map = ClusterMap::first("test", Rule::ONE_SERVER, T);
+    map.dcs.push(Dc {
+        id: 1,
+        name: "d1".into(),
+        metro: "d".into(),
+    });
+    map.servers = servers
+        .iter()
+        .map(|(id, state)| Server {
+            id: *id,
+            dc: 1,
+            name: format!("s{id}"),
+            sign_pubkey: String::new(),
+            state: *state,
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: String::new(),
+        })
+        .collect();
+    map
+}
+
+fn rows(own: &[Node], others: &[Node]) -> ControlSnapshot {
+    ControlSnapshot {
+        nodes: own.to_vec(),
+        cluster_nodes: others.to_vec(),
+        ..Default::default()
     }
+}
+
+fn control(node: i64, seed: &Seed) -> Control {
+    let poll = Duration::from_secs(10);
+    Control::new(node, None, None, seed.box_key(), poll, 86_400)
 }
 
 fn new_id() -> Id {
     id_of(&Seed::generate())
 }
 
-/// The rows say who is in, the map adds the servers that no row names, and a row that names no id is not filled in from the map.
+/// The rows of this block and of the cluster's others say who is in. The map puts nobody in: a server whose row is gone is out although the
+/// map still lists it.
 #[test]
-fn the_list_is_the_rows_and_the_servers_that_only_the_map_names() {
-    let (one, two, three, old) = (new_id(), new_id(), new_id(), new_id());
-    let rows = [
+fn the_list_is_the_signed_rows_and_the_map_puts_nobody_in() {
+    let (one, two, three) = (new_id(), new_id(), new_id());
+    let own = [
         row(1, one.to_string()),
         row(2, two.to_string()),
         row(4, String::new()),
     ];
-    let mut map = ClusterMap::first("test", Rule::ONE_SERVER, 0);
-    map.servers = vec![
-        server(2, old.to_string()),
-        server(3, three.to_string()),
-        server(4, old.to_string()),
-        server(5, "no id".into()),
-    ];
-    let got = listed(&rows, Some(&map), 1, &one);
+    let others = [row(3, three.to_string())];
+    let all = map(&[1, 2, 3, 4, 5].map(|id| (id, ServerState::Member)));
+    let got = listed(&rows(&own, &others), Some(&all), 1, &one);
     assert_eq!(got.servers, vec![(1, one), (2, two), (3, three)]);
     assert_eq!(got.without, vec![4]);
     assert_eq!(got.own, OwnRow::Right);
-    let gone = listed(&rows[..1], None, 1, &one);
+    let without_map = listed(&rows(&own, &others), None, 1, &one);
+    assert_eq!(without_map, got, "a block store has no map");
+    let gone = listed(&rows(&own[..1], &[]), Some(&all), 1, &one);
     assert_eq!(
         gone.servers,
         vec![(1, one)],
-        "a row that goes takes its server out"
+        "a row that goes takes its server out, whatever the map still says"
     );
+}
+
+/// `server remove` leaves the row: the map alone says that the server is out. One that the map does not list is in by its row.
+#[test]
+fn a_server_that_the_map_says_was_removed_is_out_with_or_without_its_row() {
+    let ids = [new_id(), new_id(), new_id(), new_id()];
+    let named = |n: usize| row(i64::try_from(n + 1).unwrap(), ids[n].to_string());
+    let rows = rows(&[named(0), named(1), named(3)], &[named(2)]);
+    let map = map(&[
+        (1, ServerState::Member),
+        (2, ServerState::Removed),
+        (3, ServerState::Removed),
+    ]);
+    let got = listed(&rows, Some(&map), 1, &ids[0]);
+    assert_eq!(got.servers, vec![(1, ids[0]), (4, ids[3])]);
 }
 
 #[test]
 fn a_node_whose_own_row_is_not_right_is_told_apart() {
     let (one, other) = (new_id(), new_id());
-    let own = |rows: &[Node]| listed(rows, None, 1, &one).own;
+    let own = |of: &[Node]| listed(&rows(of, &[]), None, 1, &one).own;
     assert_eq!(own(&[row(1, one.to_string())]), OwnRow::Right);
     assert_eq!(own(&[row(1, other.to_string())]), OwnRow::Another);
     assert_eq!(own(&[row(1, String::new())]), OwnRow::NoId);
@@ -85,14 +133,7 @@ fn a_node_whose_own_row_is_not_right_is_told_apart() {
 #[test]
 fn a_node_that_has_read_nothing_gives_the_links_no_list() {
     let seed = Seed::generate();
-    let control = Control::new(
-        1,
-        None,
-        None,
-        seed.box_key(),
-        std::time::Duration::from_secs(10),
-        86_400,
-    );
+    let control = control(1, &seed);
     let net = Net::new(&seed).unwrap();
     let mut roster = Roster::default();
     roster.refresh(&control, &net);
@@ -102,4 +143,67 @@ fn a_node_that_has_read_nothing_gives_the_links_no_list() {
     roster.list = Given::Yes;
     roster.refresh(&control, &net);
     assert_eq!(net.member(&new_id()), Member::No);
+}
+
+/// From what the rows and the map say to the request on a link that is open: when the row of server 1 goes, or the map says that it was
+/// removed, server 2 refuses what comes next on it. Before, both left it in.
+#[tokio::test]
+async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_link() {
+    let [one, two, _three] = three(Does::Stores).await;
+    let key = MapKey::generate(0);
+    let state = Arc::new(MapState::load("test", vec![key.pin(0)], false, None));
+    let control = control(2, &Seed::generate()).with_map(Arc::clone(&state));
+    let publish = |map: &ClusterMap| {
+        let row = key.sign(map).unwrap();
+        let took = state.judge(&[key.root_row(T)], &[row], T).took;
+        assert_eq!(took, Some(map.epoch));
+    };
+    let block = Block {
+        id: 1,
+        name: "b1".into(),
+        endpoint: "http://b1.test".into(),
+        box_pubkey: String::new(),
+        k: 2,
+        m: 1,
+        created_at: 0,
+        backend: "local".into(),
+    };
+    let poll = |nodes: &[Node]| {
+        control.install_snapshot(ControlSnapshot {
+            block: Some(block.clone()),
+            ..rows(nodes, &[])
+        });
+    };
+    let both = [row(1, one.id.to_string()), row(2, two.id.to_string())];
+    let members = map(&[(1, ServerState::Member), (2, ServerState::Member)]);
+    let mut roster = Roster::default();
+    publish(&members);
+    poll(&both);
+    roster.refresh(&control, &two.net);
+    assert!(stored(&one.write(2, b"a member").await));
+    let refused = |wrote: Wrote<Locator>| {
+        assert!(
+            matches!(
+                wrote,
+                Wrote::NotStored(NotStored::Refused { status: 403, .. })
+            ),
+            "{wrote:?}"
+        );
+    };
+    // its row went, and the map still lists it
+    poll(&both[1..]);
+    roster.refresh(&control, &two.net);
+    refused(one.write(2, b"no row").await);
+    // that link is closed after its refusal: the next one is new
+    tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
+    poll(&both);
+    roster.refresh(&control, &two.net);
+    assert!(stored(&one.write(2, b"a member again").await));
+    // the map says it was removed, and its row is still there
+    let mut without = members.successor(T);
+    without.servers[0].state = ServerState::Removed;
+    publish(&without);
+    roster.refresh(&control, &two.net);
+    refused(one.write(2, b"removed").await);
+    assert_eq!(two.got().len(), 2, "server 2 took what the member sent");
 }

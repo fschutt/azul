@@ -429,6 +429,31 @@ impl Ctl {
             .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node named {name}")))
     }
 
+    /// The `nodes` row of `id`, for a step that signs what the row says once more (a map names the
+    /// server's keys): only a row that one of ours signed, or that is in a database from before
+    /// signatures.
+    ///
+    /// # Errors
+    ///
+    /// There is no such row, nobody of ours signed it, or the rows or the keys could not be read.
+    pub async fn signed_node(&self, id: i64) -> anyhow::Result<Node> {
+        let found = self
+            .client
+            .query("select * from nodes where id = ?", args![id])
+            .await?;
+        let row = found
+            .first()
+            .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node {id}")))?;
+        let node = row_node(row);
+        if ours(self.row_signers().await?.as_deref(), &node, row) {
+            return Ok(node);
+        }
+        Err(super::out::err(
+            super::out::REFUSED,
+            format!("the row of node {id} carries no signature of this keychain's token master, so nothing is signed from it (`azctl secrets status`)"),
+        ))
+    }
+
     /// The `nodes` row named `name`: none when there is no such row, and only then. A read that
     /// failed is the error: whether the row is there is not known, and a step that makes the node
     /// when there is none (a seed, a row) must not make it then (X-DELTA-OPS-CMD-6: a failed read

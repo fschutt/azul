@@ -26,6 +26,10 @@ fn an_id_names_its_node_and_none_when_two_rows_have_it() {
     );
     nodes.set(vec![(1, a), (2, b), (3, b)]);
     assert_eq!((nodes.node_of(&a), nodes.id_of(1)), (Some(1), Named::Is(a)));
+    assert_eq!(
+        (nodes.member(&a), nodes.member(&b)),
+        (Member::Yes, Member::No)
+    );
     assert_eq!(nodes.node_of(&b), None, "which of the two is it?");
     assert_eq!(
         (nodes.id_of(2), nodes.id_of(3)),

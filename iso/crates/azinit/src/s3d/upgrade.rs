@@ -1176,7 +1176,7 @@ mod tests {
             dc: 1,
             name: format!("s{id}"),
             sign_pubkey: String::new(),
-            mesh_id: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         };

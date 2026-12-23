@@ -15,7 +15,7 @@ use super::*;
 
 /// What a server does with a piece that reaches it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Does {
+pub(super) enum Does {
     Stores,
     /// Takes it and says nothing before it is told to.
     Waits,
@@ -63,11 +63,11 @@ impl RpcHandler for Disk {
     }
 }
 
-struct Server {
+pub(super) struct Server {
     node: u64,
-    id: Id,
+    pub(super) id: Id,
     addr: String,
-    net: Net,
+    pub(super) net: Net,
     client: Client,
     disk: Arc<Disk>,
 }
@@ -112,19 +112,19 @@ impl Server {
         *addrs = servers.iter().map(|s| (s.node, s.addr.clone())).collect();
     }
 
-    async fn write(&self, to: u64, data: &'static [u8]) -> Wrote<Locator> {
+    pub(super) async fn write(&self, to: u64, data: &'static [u8]) -> Wrote<Locator> {
         self.client
             .put_piece(to, [1; 16], Bytes::from_static(data), false)
             .await
     }
 
-    fn got(&self) -> Vec<(Option<u64>, Bytes)> {
+    pub(super) fn got(&self) -> Vec<(Option<u64>, Bytes)> {
         self.disk.got.lock().unwrap().clone()
     }
 }
 
 /// Servers 1, 2 and 3 that know each other; `third` is what the third one does with a piece.
-async fn three(third: Does) -> [Server; 3] {
+pub(super) async fn three(third: Does) -> [Server; 3] {
     let seeds = [Seed::generate(), Seed::generate(), Seed::generate()];
     let one = Server::start(1, &seeds[0], Does::Stores).await;
     let two = Server::start(2, &seeds[1], Does::Stores).await;
@@ -135,7 +135,7 @@ async fn three(third: Does) -> [Server; 3] {
     [one, two, three]
 }
 
-fn stored(wrote: &Wrote<Locator>) -> bool {
+pub(super) fn stored(wrote: &Wrote<Locator>) -> bool {
     matches!(wrote, Wrote::Stored(_))
 }
 

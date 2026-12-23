@@ -1,5 +1,5 @@
 //! Which servers may talk to each other on the cluster port, and as whom. A server is known there by the id of its signing keys
-//! (`mesh_id` in its signed `nodes` row, and in the signed map), and both ends of a link prove theirs ([`azlin_mesh`]). [`Nodes`] is the
+//! (`mesh_id` in its signed `nodes` row), and both ends of a link prove theirs ([`azlin_mesh`]). [`Nodes`] is the
 //! list that holds now; a link asks it when it is made, and every request on the link asks it again.
 
 use std::sync::{Arc, PoisonError, RwLock};
@@ -49,12 +49,14 @@ impl Nodes {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = List::Is(nodes);
     }
 
-    /// Whether a server with this id is one of them.
+    /// Whether a server with this id is one of them, and one only: an id that two nodes have proves neither.
     pub fn member(&self, id: &Id) -> Member {
         match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
             List::NotRead => Member::NotKnown,
-            List::Is(nodes) if nodes.iter().any(|(_, of)| of == id) => Member::Yes,
-            List::Is(_) => Member::No,
+            List::Is(nodes) => match only_node(nodes, id) {
+                Some(_) => Member::Yes,
+                None => Member::No,
+            },
         }
     }
 

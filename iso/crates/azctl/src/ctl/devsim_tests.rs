@@ -395,7 +395,7 @@ fn server(id: u32, dc: DcId) -> Server {
         dc,
         name: format!("n{id}"),
         sign_pubkey: format!("key-{id}"),
-        mesh_id: String::new(),
+        state: Default::default(),
         cluster_addr: format!("127.0.0.1:{}", 17_000 + id),
         public_url: String::new(),
     }

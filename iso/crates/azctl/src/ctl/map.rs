@@ -21,7 +21,7 @@ use azlin_proto::master::{GenerationRow, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId, ServerState,
 };
 use azlin_proto::placement::sign::{self, MapKey, MapRow};
 use azlin_proto::units::Secs;
@@ -332,6 +332,9 @@ pub fn remove_server(
         k.state = DiskState::Out;
         n += 1;
     }
+    if let Some(s) = map.servers.iter_mut().find(|s| s.id == server) {
+        s.state = ServerState::Removed;
+    }
     map.meta_voters.retain(|v| *v != server);
     Ok(n)
 }
@@ -611,8 +614,18 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
         }
     }
     for s in &new.servers {
-        if old.server(s.id).is_none() {
-            out.push(format!("server {} ({}) joins", s.name, s.id));
+        match (old.server(s.id).map(|o| o.state), s.state) {
+            (Some(ServerState::Member), ServerState::Member)
+            | (Some(ServerState::Removed), ServerState::Removed)
+            | (None, ServerState::Removed) => {}
+            (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
+            (Some(ServerState::Member), ServerState::Removed) => out.push(format!(
+                "server {} ({}) is removed: the others let it in no more",
+                s.name, s.id
+            )),
+            (Some(ServerState::Removed), ServerState::Member) => {
+                out.push(format!("server {} ({}) is taken in again", s.name, s.id));
+            }
         }
     }
     for k in &new.disks {
@@ -1971,7 +1984,7 @@ pub fn server_from_node(n: &azlin_proto::control::Node, dc: DcId) -> Server {
         dc,
         name: n.name.clone(),
         sign_pubkey: n.sign_pubkey.clone(),
-        mesh_id: n.mesh_id.clone(),
+        state: ServerState::Member,
         cluster_addr: n.cluster_addr.clone(),
         public_url: n.public_url.clone(),
     }

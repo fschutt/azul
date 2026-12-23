@@ -34,7 +34,7 @@ fn with_server(m: &ClusterMap, dc: u32) -> ClusterMap {
         dc,
         name: format!("s{sid}"),
         sign_pubkey: String::new(),
-        mesh_id: String::new(),
+        state: Default::default(),
         cluster_addr: String::new(),
         public_url: String::new(),
     });

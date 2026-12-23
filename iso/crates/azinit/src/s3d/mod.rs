@@ -3104,10 +3104,13 @@ async fn membership_loop(node: Arc<Node>) {
     }
 }
 
-/// Which servers this node lets in and calls, from the rows and the map of every poll.
+/// Which servers this node lets in and calls: looked up as soon as another copy of the rows or of the
+/// map was taken in, and once in a poll's time whatever happens.
 async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster) {
     loop {
-        tokio::time::sleep(node.control.poll_interval).await;
+        // drop: both ends mean the same, look now
+        let _ = tokio::time::timeout(node.control.poll_interval, node.control.taken_in.notified())
+            .await;
         roster.refresh(&node.control, &node.net);
     }
 }

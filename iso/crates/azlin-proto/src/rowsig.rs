@@ -408,6 +408,10 @@ pub struct Sticky {
     /// the older row put back.
     #[serde(default)]
     pub retired_block_keys: BTreeMap<String, i64>,
+    /// The nodes that a signed removal named ([`node_removed_stmt`]). Their ids are never used again,
+    /// so none of them comes back, whatever becomes of the row of the removal.
+    #[serde(default)]
+    pub removed_nodes: BTreeSet<i64>,
 }
 
 impl Sticky {
@@ -456,6 +460,7 @@ impl Sticky {
         for (key, block) in &older.retired_block_keys {
             self.retired_block_keys.entry(key.clone()).or_insert(*block);
         }
+        self.removed_nodes.extend(&older.removed_nodes);
         for (block, key) in &older.block_keys {
             match self.block_keys.get(block) {
                 Some(mine) if mine != key => {
@@ -611,13 +616,9 @@ pub fn verify_snapshot(
             snap.cluster_blocks.push(c);
         }
     }
-    for n in std::mem::take(&mut snap.nodes) {
-        let key = node_key(n.id);
-        let msg = node_msg(&n, j.version(&key));
-        if j.grant(&key, &msg, true, &format!("node {}", n.id)) {
-            snap.nodes.push(n);
-        }
-    }
+    j.removed_nodes(&snap.node_config);
+    snap.nodes = j.nodes(std::mem::take(&mut snap.nodes));
+    snap.cluster_nodes = j.nodes(std::mem::take(&mut snap.cluster_nodes));
     for b in std::mem::take(&mut snap.buckets) {
         let key = bucket_key(&b.name);
         let unsigned_ok = j.sig(&key).is_none() && (policy.unsigned_bucket)(&b.name);
@@ -788,6 +789,43 @@ impl Judge<'_> {
             self.sticky.versions.insert(key.to_string(), version);
         }
         Judged::Taken
+    }
+
+    /// Takes in the removals of nodes that a live generation signed. Each counts for ever.
+    fn removed_nodes(&mut self, config: &BTreeMap<String, String>) {
+        for (knob, value) in config {
+            let Some(id) = knob
+                .strip_prefix(NODE_REMOVED)
+                .and_then(|id| id.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let key = config_key(knob);
+            let msg = config_msg(knob, value, self.version(&key));
+            // one that nobody signed is refused, and told of, with the other settings
+            if self.signed(&key, &msg).is_ok() {
+                self.sticky.removed_nodes.insert(id);
+            }
+        }
+    }
+
+    /// The `nodes` rows that count: signed, no replay, and of a node that was not removed. The row of
+    /// a removed node carries the version it had, so its version alone would let it in again.
+    fn nodes(&mut self, rows: Vec<Node>) -> Vec<Node> {
+        let mut count = Vec::with_capacity(rows.len());
+        for n in rows {
+            if self.sticky.removed_nodes.contains(&n.id) {
+                let why = format!("node {}: it was removed (a signed row put back)", n.id);
+                self.refused.push(why);
+                continue;
+            }
+            let key = node_key(n.id);
+            let msg = node_msg(&n, self.version(&key));
+            if self.grant(&key, &msg, true, &format!("node {}", n.id)) {
+                count.push(n);
+            }
+        }
+        count
     }
 
     /// The value the node took for `knob` (row key `key`) at the newest version, while it still verifies under a live generation:
@@ -1457,6 +1495,18 @@ pub fn config_stmt(master: &MasterKey, key: &str, value: &str, version: i64, now
         "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)",
         args![key, value, next, sig],
     )
+}
+
+/// The settings that name a removed node: the prefix, then its id.
+pub const NODE_REMOVED: &str = "node_removed:";
+
+/// The signed word that node `id` is removed for good, written in the transaction that deletes its row:
+/// without it, whoever can write the database puts the signed row back and the node with it. The nodes
+/// remember it ([`Sticky::removed_nodes`]). Node ids are never used again (`nodes.id` autoincrement);
+/// a database restored from before the removal may give the id out once more, and that new server is
+/// refused until it is added again under the next id.
+pub fn node_removed_stmt(master: &MasterKey, id: i64, now: i64) -> Stmt {
+    config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now)
 }
 
 /// A new `revocations` row, signed.
@@ -3476,6 +3526,63 @@ mod tests {
             crate::nodesig::NodeSignKey::of(&as_it_is, 1).is_none(),
             "a key from rows nobody signed"
         );
+    }
+
+    /// The rows of the cluster's other blocks are judged as this block's are: signed, and no replay. A node that a signed setting
+    /// removed does not come back, neither with its old row put back at the same version nor when the setting is deleted.
+    #[test]
+    fn a_removed_node_does_not_come_back_with_its_signed_row() {
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let t = trust(&m0);
+        let poll = |settings: &[(&str, &MasterKey)]| {
+            let mut snap = ControlSnapshot {
+                nodes: vec![node(1), node(2)],
+                cluster_nodes: vec![node(3), node(4)],
+                ..Default::default()
+            };
+            for (id, by) in [(1, &m0), (2, &m0), (3, &m0), (4, &evil)] {
+                snap.sigs
+                    .insert(node_key(id), sig(by, node_msg(&node(id), 5), 5));
+            }
+            for (knob, by) in settings {
+                snap.node_config
+                    .insert(knob.to_string(), "removed".to_string());
+                let row = sig(by, config_msg(knob, "removed", T0), T0);
+                snap.sigs.insert(config_key(knob), row);
+            }
+            snap
+        };
+        let ids = |v: &Verified| -> (Vec<i64>, Vec<i64>) {
+            let of = |rows: &[Node]| rows.iter().map(|n| n.id).collect();
+            (of(&v.snap.nodes), of(&v.snap.cluster_nodes))
+        };
+        let first = verify_snapshot(poll(&[]), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(ids(&first), (vec![1, 2], vec![3]), "4 is forged");
+        let forged = verify_snapshot(
+            poll(&[("node_removed:1", &evil)]),
+            &t,
+            &first.sticky,
+            &policy(T0),
+        );
+        assert_eq!(ids(&forged), (vec![1, 2], vec![3]), "nobody signed that");
+        let removed = [("node_removed:2", &m0), ("node_removed:3", &m0)];
+        let gone = verify_snapshot(poll(&removed), &t, &first.sticky, &policy(T0));
+        assert_eq!(ids(&gone), (vec![1], vec![]), "{:?}", gone.refused);
+        let undone = verify_snapshot(poll(&[]), &t, &gone.sticky, &policy(T0));
+        assert_eq!(ids(&undone), (vec![1], vec![]), "remembered for good");
+        // the memory moves with the node's state
+        let mut moved = Sticky::default();
+        moved.merge_older(&undone.sticky);
+        assert_eq!(moved.removed_nodes, BTreeSet::from([2, 3]));
+    }
+
+    /// The setting that a removal writes is one that the nodes read as such.
+    #[test]
+    fn the_statement_of_a_removal_is_the_setting_that_the_nodes_read() {
+        let stmt = node_removed_stmt(&master(0, 1), 7, T0);
+        assert!(stmt.sql.contains("node_config"), "{}", stmt.sql);
+        let knob = format!("{NODE_REMOVED}7");
+        assert_eq!(stmt.args.first(), Some(&Value::from(knob)));
     }
 
     /// TESTREVIEW27 (K12): a `blocks` row has no version, so the decision is pinned by its box

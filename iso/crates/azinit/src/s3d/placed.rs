@@ -33,7 +33,7 @@ use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
 use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
-use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Server};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Server, ServerState};
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -150,13 +150,13 @@ fn first_holding<'a>(
 }
 
 /// The metadata group's voters as the map names them, at their servers' cluster addresses; when
-/// it names none, every server it lists. So a server added after the first map waits for the
+/// it names none, every server it lists that is not removed. So a server added after the first map waits for the
 /// group's leader to add it, and never forms a group of its own from its one-node block. None
 /// when the map lists no server (the block's rows decide then) or names a voter it does not
 /// list: a voter set with a member nobody can reach would never elect a leader.
 pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
     let named: Vec<u32> = if map.meta_voters.is_empty() {
-        map.servers.iter().map(|s| s.id).collect()
+        members(map).map(|s| s.id).collect()
     } else {
         map.meta_voters.clone()
     };
@@ -185,33 +185,34 @@ pub fn map_dial(map: &ClusterMap, node: u64) -> Option<String> {
         .filter(|a| !a.is_empty())
 }
 
-/// The servers of the map that are trusted: the map is signed with the operator's map key, so it
-/// vouches for a server's keys as the node rows do. A retired server (it has disks, and every one is
-/// out: `server remove`, a replace) is not trusted any more, so a lost server that comes back cannot
-/// dial its peers. A server whose disks are not confirmed yet has none and stays trusted.
-fn trusted(map: &ClusterMap) -> impl Iterator<Item = &Server> {
-    let retired = move |id: u32| {
-        let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
-        disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
-    };
-    map.servers.iter().filter(move |s| !retired(s.id))
+/// The servers of the map that are servers of the cluster. One that the operator removed (`server remove`,
+/// a replace) is none any more, so a lost server that comes back has no way to the others. The map's
+/// disks do not say it: a server whose only disk is being replaced goes on.
+fn members(map: &ClusterMap) -> impl Iterator<Item = &Server> {
+    map.servers.iter().filter(|s| match s.state {
+        ServerState::Member => true,
+        ServerState::Removed => false,
+    })
 }
 
-/// The signing keys of the map's trusted servers, by server. One whose key does not parse is left out.
+/// Whether the map says that a server was removed. One that it does not list was not: the block's rows
+/// speak for it.
+pub fn map_removed(map: &ClusterMap, node: u64) -> bool {
+    let id = u32::try_from(node).ok();
+    match id.and_then(|id| map.server(id)).map(|s| s.state) {
+        Some(ServerState::Removed) => true,
+        Some(ServerState::Member) | None => false,
+    }
+}
+
+/// The signing keys of the map's servers, by server: the map is signed with the operator's map key, so
+/// it vouches for them as the node rows do. One whose key does not parse is left out.
 pub fn map_keys(map: &ClusterMap) -> Vec<(u64, [u8; 32])> {
-    trusted(map)
+    members(map)
         .filter_map(|s| {
             let key = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
             Some((u64::from(s.id), key.to_bytes()))
         })
-        .collect()
-}
-
-/// The ids that the map's trusted servers prove on the links, by server. One without an id is left out:
-/// nobody could tell who it is.
-pub fn map_members(map: &ClusterMap) -> Vec<(u64, azlin_mesh::Id)> {
-    trusted(map)
-        .filter_map(|s| Some((u64::from(s.id), azlin_mesh::Id::parse(&s.mesh_id)?)))
         .collect()
 }
 

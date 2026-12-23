@@ -88,7 +88,7 @@ fn draft_with_server(seed: &Seed) -> Draft {
             dc,
             name: "ams1-s1".into(),
             sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
-            mesh_id: String::new(),
+            state: Default::default(),
             cluster_addr: "10.0.0.7:9001".into(),
             public_url: String::new(),
         },
@@ -221,6 +221,19 @@ fn a_server_is_removed_only_after_a_published_drain() {
         map::remove_server(Some(&published), &mut dead.map, 7, true).unwrap(),
         6
     );
+    // the map says that the server is out, not only its disks: that takes it off the links
+    for removed in [&after.map, &dead.map] {
+        use azlin_proto::placement::ServerState;
+        assert_eq!(removed.server(7).unwrap().state, ServerState::Removed);
+        assert!(!removed.meta_voters.contains(&7));
+        removed.validate().expect("a map that can be published");
+        let mut still_in = removed.clone();
+        still_in.disks[0].state = DiskState::In;
+        assert!(still_in.validate().is_err(), "a removed server with a disk");
+        let mut votes = removed.clone();
+        votes.meta_voters.push(7);
+        assert!(votes.validate().is_err(), "a removed server that votes");
+    }
 }
 
 /// TESTREVIEW27 (map_tests.rs:190): a removal was allowed as soon as the drain was published.
@@ -1423,7 +1436,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
                 dc,
                 name: format!("ams1-s{id}"),
                 sign_pubkey: String::new(),
-                mesh_id: String::new(),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
                 public_url: String::new(),
             });

@@ -236,7 +236,7 @@ impl Conns {
         };
         let id = proof.as_ref().map(|(_, id)| *id);
         let mut lines = self.lines();
-        lines.retain(|of, line| *of == node || self.stays(line, now));
+        lines.retain(|of, line| *of == node || self.stays(*of, line, now));
         if let Some(line) = lines.get_mut(&node) {
             if line.fit(addr, id, now) == Fit::Good {
                 line.used = now;
@@ -254,18 +254,23 @@ impl Conns {
         Ok(line)
     }
 
-    /// Whether the server of a connection is still one of the cluster.
-    fn member(&self, line: &Line) -> Member {
+    /// Whether the server at the other end of the connection to `node` is still that node of the cluster: an id that names another node
+    /// by now does not answer for this one.
+    fn member(&self, node: u64, line: &Line) -> Member {
         match (&self.net, &line.id) {
-            (Some(net), Some(id)) => net.member(id),
+            (Some(net), Some(id)) => match net.nodes().id_of(node) {
+                Named::Is(now) if now == *id => Member::Yes,
+                Named::Is(_) | Named::NotListed | Named::Unclear => Member::No,
+                Named::NotRead => Member::NotKnown,
+            },
             (None, None) => Member::Yes,
             (Some(_), None) | (None, Some(_)) => Member::No,
         }
     }
 
     /// Whether a connection that is not asked for now stays open: it was used a moment ago.
-    fn stays(&self, line: &Line, now: Instant) -> bool {
-        match self.member(line) {
+    fn stays(&self, node: u64, line: &Line, now: Instant) -> bool {
+        match self.member(node, line) {
             Member::Yes | Member::NotKnown => now.saturating_duration_since(line.used) < IDLE,
             Member::No => false,
         }
@@ -373,7 +378,7 @@ impl Conns {
                 }
             };
             // a server that was taken out while it answered says nothing any more that counts
-            match self.member(&line) {
+            match self.member(node, &line) {
                 Member::Yes => {}
                 Member::No => {
                     self.drop_line(node, line.opened);

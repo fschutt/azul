@@ -979,6 +979,10 @@ pub struct ControlSnapshot {
     /// in a cache from before.
     #[serde(default)]
     pub cluster_blocks: Vec<ClusterBlock>,
+    /// The signed `nodes` rows of the map's servers in other blocks than this node's: with
+    /// [`Self::nodes`] all the servers it has links to.
+    #[serde(default)]
+    pub cluster_nodes: Vec<Node>,
     /// The held buckets' stored bytes when they turned read-only, as their blocks' leader
     /// recorded them (`bucket_frozen`, sealed); none in a cache from before.
     #[serde(default)]

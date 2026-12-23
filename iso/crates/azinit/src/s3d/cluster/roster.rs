@@ -1,13 +1,14 @@
-//! Which servers this node links to: the ones that the block's signed `nodes` rows name, and the servers of the signed map that no row
-//! names. Read again with every poll of the control plane; a server that is in neither any more is refused from then on.
+//! Which servers this node links to: the ones that a signed `nodes` row names, of its own block and of the cluster's others, less the
+//! ones that the signed map says were removed. The map takes servers out and puts none in. Looked up again whenever the node takes in
+//! another copy of the rows or of the map; a server that is not among them any more is refused from then on.
 
 use azlin_mesh::Id;
-use azlin_proto::control::Node;
+use azlin_proto::control::{ControlSnapshot, Node};
 use azlin_proto::placement::ClusterMap;
 
 use super::Net;
 use crate::s3d::control::Control;
-use crate::s3d::placed::map_members;
+use crate::s3d::placed::map_removed;
 
 /// What this node's own row says of its id. The others let it in by that id and by no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,17 +32,21 @@ struct Listed {
     own: OwnRow,
 }
 
-fn listed(rows: &[Node], map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Listed {
+fn listed(rows: &ControlSnapshot, map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Listed {
     let mut listed = Listed {
         servers: Vec::new(),
         without: Vec::new(),
         own: OwnRow::NoRow,
     };
-    for row in rows {
+    let rows: [&[Node]; 2] = [&rows.nodes, &rows.cluster_nodes];
+    for row in rows.into_iter().flatten() {
         // the database counts from one: a row below zero names no server
         let Ok(node) = u64::try_from(row.id) else {
             continue;
         };
+        if map.is_some_and(|map| map_removed(map, node)) {
+            continue;
+        }
         let id = Id::parse(&row.mesh_id);
         match id {
             Some(id) => listed.servers.push((node, id)),
@@ -55,12 +60,6 @@ fn listed(rows: &[Node], map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Liste
             };
         }
     }
-    // a row says more than the map: what it lacks is not filled in from there
-    let named = |node: u64| rows.iter().any(|row| u64::try_from(row.id) == Ok(node));
-    let more = map.map(map_members).unwrap_or_default();
-    listed
-        .servers
-        .extend(more.into_iter().filter(|(node, _)| !named(*node)));
     listed
 }
 
@@ -85,21 +84,21 @@ pub struct Roster {
 }
 
 impl Roster {
-    /// Gives `net` the servers that hold now. Before anything was read of the control plane there is no list to give; from the first one on
-    /// every reading counts, also one that names nobody.
+    /// Gives `net` the servers that hold now. Before the rows were read, from the control plane or this node's copy of it, there is no
+    /// list to give; from the first one on every reading counts, also one that names nobody.
     pub fn refresh(&mut self, control: &Control, net: &Net) {
         let state = control.get();
         let map = control.map().and_then(|map| map.current());
         let map = map.as_ref().map(|current| &current.map);
-        if self.list != Given::Yes && !control.is_loaded() && map.is_none() {
+        if self.list != Given::Yes && !control.is_loaded() {
             if self.list == Given::NotYet {
-                log::warn!(target: "azlin::cluster", "nothing was read of the control plane yet, so no other server is let in or called");
+                log::warn!(target: "azlin::cluster", "the rows of the control plane were not read yet, so no other server is let in or called");
                 self.list = Given::Missing;
             }
             return;
         }
         self.list = Given::Yes;
-        let now = listed(&state.snap.nodes, map, control.node_id, net.me().id());
+        let now = listed(&state.snap, map, control.node_id, net.me().id());
         net.nodes().set(now.servers);
         if self.own != Some(now.own) {
             match now.own {

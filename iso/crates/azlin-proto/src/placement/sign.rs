@@ -74,7 +74,7 @@ pub fn canonical(map: &ClusterMap) -> Vec<u8> {
             .int(i64::from(s.dc))
             .text(&s.name)
             .text(&s.sign_pubkey)
-            .text(&s.mesh_id)
+            .text(s.state.as_str())
             .text(&s.cluster_addr)
             .text(&s.public_url);
     }
