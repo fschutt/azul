@@ -1,0 +1,4347 @@
+feat(compiler, wasix): fork unwinds the live stack, a program needs no asyncify for it
+
+A program that calls fork had to be built with asyncify, which makes it larger and slower.
+The engine copies the live stack of a module that imports proc_fork and has no asyncify
+exports.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 65b2876.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after file-mappings.patch.
+
+diff --git a/lib/api/src/entities/store/obj.rs b/lib/api/src/entities/store/obj.rs
+index 2c42f6f..b996473 100644
+--- a/lib/api/src/entities/store/obj.rs
++++ b/lib/api/src/entities/store/obj.rs
+@@ -1,4 +1,4 @@
+-use wasmer_types::StoreId;
++use wasmer_types::{StoreId, UnwindError, UnwindPhase, UnwindSnapshot};
+ 
+ use crate::{BackendStore, macros::backend::match_rt};
+ 
+@@ -77,6 +77,84 @@ impl StoreObjects {
+         })
+     }
+ 
++    /// What the wasm stack of this store is doing.
++    ///
++    /// A host function that calls into wasm reads this when the call
++    /// returns. While the stack unwinds, the results of the call mean nothing.
++    #[inline]
++    pub fn unwind_phase(&self) -> UnwindPhase {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.unwind_phase(),
++            _ => UnwindPhase::Normal,
++        }
++    }
++
++    /// Starts an unwind of the wasm stack.
++    ///
++    /// Call it in a host function that the module imports and that the
++    /// compiler knows as an unwind import, then return. Every wasm function
++    /// on the stack saves its frame and returns to its caller. When the call
++    /// into wasm is back in the host, [`Self::unwind_finish`] ends the
++    /// unwind.
++    ///
++    /// The values that the host function and the call into wasm return
++    /// during an unwind are not used.
++    pub fn unwind_start(&mut self) -> Result<(), UnwindError> {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.unwind_start(),
++            _ => Err(UnwindError::Unsupported),
++        }
++    }
++
++    /// Ends an unwind and returns the saved wasm stack.
++    pub fn unwind_finish(&mut self) -> Result<UnwindSnapshot, UnwindError> {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.unwind_finish(),
++            _ => Err(UnwindError::Unsupported),
++        }
++    }
++
++    /// Starts a rewind of a saved wasm stack.
++    ///
++    /// Then call the wasm function again that was called when the unwind
++    /// began. Its arguments are not used. Every saved function takes its
++    /// frame back and calls on, until the host function that started the
++    /// unwind runs again. That function sees [`UnwindPhase::Rewinding`], ends
++    /// the rewind with [`Self::rewind_finish`], and returns its real results.
++    ///
++    /// The snapshot may come from another store that runs the same module.
++    /// The linear memory, the globals and the tables are not part of a
++    /// snapshot. A snapshot that holds a `funcref` or an `externref` is bound
++    /// to its store, see [`UnwindSnapshot::is_store_bound`].
++    pub fn rewind_start(&mut self, snapshot: &UnwindSnapshot) -> Result<(), UnwindError> {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.rewind_start(snapshot),
++            _ => Err(UnwindError::Unsupported),
++        }
++    }
++
++    /// Ends a rewind. The wasm stack runs normally again.
++    pub fn rewind_finish(&mut self) -> Result<(), UnwindError> {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.rewind_finish(),
++            _ => Err(UnwindError::Unsupported),
++        }
++    }
++
++    /// Gives up an unwind or a rewind and drops the saved frames.
++    pub fn unwind_reset(&mut self) {
++        match self {
++            #[cfg(feature = "sys")]
++            Self::Sys(s) => s.unwind_reset(),
++            _ => {}
++        }
++    }
++
+     #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+     /// Builds an [`Interrupter`] for this store
+     pub fn interrupter(&self) -> Interrupter {
+@@ -122,3 +200,7 @@ impl InterrupterInner {
+         }
+     }
+ }
++
++#[cfg(all(test, feature = "sys", feature = "cranelift", feature = "wat"))]
++#[path = "obj_test.rs"]
++mod tests;
+diff --git a/lib/api/src/entities/store/obj_test.rs b/lib/api/src/entities/store/obj_test.rs
+new file mode 100644
+index 0000000..51a022a
+--- /dev/null
++++ b/lib/api/src/entities/store/obj_test.rs
+@@ -0,0 +1,448 @@
++use super::*;
++use crate::sys::{CompilerConfig, Cranelift, EngineBuilder, Features};
++use crate::{
++    AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, UnwindImport,
++    Value, imports,
++};
++
++/// What `host.suspend` adds to its argument when it returns after a rewind.
++const RESUME: i32 = 100;
++
++#[derive(Default)]
++struct Host {
++    /// How often a host function started an unwind.
++    unwinds: u32,
++}
++
++/// Starts an unwind on the first call. Ends the rewind on the second call and
++/// returns `RESUME + arg`.
++fn suspend(mut env: FunctionEnvMut<Host>, arg: i32) -> i32 {
++    let (host, mut store) = env.data_and_store_mut();
++    let objects = store.objects_mut();
++    if objects.unwind_phase() == UnwindPhase::Rewinding {
++        objects.rewind_finish().unwrap();
++        return RESUME + arg;
++    }
++    host.unwinds += 1;
++    objects.unwind_start().unwrap();
++    0
++}
++
++/// A store whose compiler knows `host.suspend` as an unwind import.
++fn new_store() -> Store {
++    let mut compiler = Cranelift::default();
++    compiler.unwind_imports(vec![UnwindImport::new("host", "suspend")]);
++    // The verifier names a mistake in the code around a site.
++    compiler.enable_verifier();
++    let mut features = Features::default();
++    features.exceptions(true);
++    let engine = EngineBuilder::new(compiler)
++        .set_features(Some(features))
++        .engine();
++    Store::new(engine)
++}
++
++fn instantiate(store: &mut Store, module: &Module) -> Instance {
++    let env = FunctionEnv::new(store, Host::default());
++    let imports = imports! {
++        "host" => {
++            "suspend" => Function::new_typed_with_env(store, &env, suspend),
++            // The same function under a name the compiler does not know.
++            "plain" => Function::new_typed_with_env(store, &env, suspend),
++        }
++    };
++    Instance::new(store, module, &imports).unwrap()
++}
++
++/// Calls `run(arg)` and saves the wasm stack that the call unwinds.
++fn unwind(store: &mut Store, instance: &Instance, arg: i32) -> UnwindSnapshot {
++    let run = instance.exports.get_function("run").unwrap();
++    run.call(store, &[Value::I32(arg)]).unwrap();
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Unwinding);
++    let snapshot = store.objects_mut().unwind_finish().unwrap();
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Normal);
++    snapshot
++}
++
++/// Rewinds `snapshot` and returns what `run` then returns.
++fn rewind(store: &mut Store, instance: &Instance, snapshot: &UnwindSnapshot) -> i32 {
++    store.objects_mut().rewind_start(snapshot).unwrap();
++    let run = instance.exports.get_function("run").unwrap();
++    // The argument is not used: the frame of `run` holds its parameter.
++    let results = run.call(store, &[Value::I32(-1)]).unwrap();
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Normal);
++    results[0].unwrap_i32()
++}
++
++/// Runs `wat` with one unwind and one rewind in the same store.
++fn run_suspended(wat: &str, arg: i32) -> i32 {
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    assert!(!module.info().unwind_imports.is_empty());
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, arg);
++    assert!(!snapshot.frames().is_empty());
++    rewind(&mut store, &instance, &snapshot)
++}
++
++const DIRECT_CALL: &str = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func $leaf (param $x i32) (result i32)
++    (local $twice i32)
++    (local.set $twice (i32.mul (local.get $x) (i32.const 2)))
++    ;; The left operand is on the operand stack during the call.
++    (i32.add
++      (i32.add (local.get $twice) (i32.const 1000))
++      (call $suspend (local.get $x))))
++  (func (export "run") (param $x i32) (result i32)
++    (local $y i64)
++    (local.set $y (i64.const 0x100000001))
++    (i32.add
++      (call $leaf (i32.add (local.get $x) (i32.const 1)))
++      (i32.wrap_i64 (i64.shr_u (local.get $y) (i64.const 32))))))
++"#;
++
++#[test]
++fn a_direct_call_keeps_locals_and_operand_stack() {
++    // leaf(6) = 12 + 1000 + (RESUME + 6), and run adds 1.
++    assert_eq!(run_suspended(DIRECT_CALL, 5), 1119);
++}
++
++#[test]
++fn one_snapshot_rewinds_more_than_once() {
++    let mut store = new_store();
++    let module = Module::new(&store, DIRECT_CALL).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++    assert_eq!(snapshot.frames().len(), 2);
++    assert!(!snapshot.is_store_bound());
++    assert_eq!(rewind(&mut store, &instance, &snapshot), 1119);
++    assert_eq!(rewind(&mut store, &instance, &snapshot), 1119);
++}
++
++#[test]
++fn a_snapshot_rewinds_in_another_store() {
++    let mut store = new_store();
++    let module = Module::new(&store, DIRECT_CALL).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++
++    let mut other = Store::new(store.engine().clone());
++    let other_instance = instantiate(&mut other, &module);
++    assert_eq!(rewind(&mut other, &other_instance, &snapshot), 1119);
++    assert_eq!(rewind(&mut store, &instance, &snapshot), 1119);
++}
++
++#[test]
++fn an_indirect_call_is_a_site() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (type $t (func (param i32) (result i32)))
++  (table 2 funcref)
++  (elem (i32.const 0) $double $leaf)
++  (func $double (type $t) (i32.mul (local.get 0) (i32.const 2)))
++  (func $leaf (type $t) (i32.add (call $suspend (local.get 0)) (i32.const 1)))
++  (func (export "run") (param $x i32) (result i32)
++    (i32.add
++      (call_indirect (type $t) (local.get $x) (i32.const 0))
++      (call_indirect (type $t) (local.get $x) (i32.const 1)))))
++"#;
++    // double(5) + (RESUME + 5) + 1
++    assert_eq!(run_suspended(wat, 5), 116);
++}
++
++#[test]
++fn a_site_in_a_loop_and_an_if_keeps_the_values_below() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func (export "run") (param $n i32) (result i32)
++    (local $i i32) (local $sum i32)
++    i32.const 1000            ;; lies below the loop
++    i32.const 7               ;; the parameter of the loop
++    loop $again (param i32) (result i32)
++      local.get $i
++      i32.const 1
++      i32.add
++      local.set $i
++      local.get $sum
++      local.get $i
++      i32.const 3
++      i32.eq
++      if (result i32)
++        local.get $i
++        call $suspend
++      else
++        local.get $i
++      end
++      i32.add
++      local.set $sum
++      local.get $i
++      local.get $n
++      i32.lt_u
++      br_if $again
++    end
++    i32.add
++    local.get $sum
++    i32.add))
++"#;
++    // sum = 1 + 2 + (RESUME + 3) + 4 + 5
++    assert_eq!(run_suspended(wat, 5), 1000 + 7 + 115);
++}
++
++#[test]
++fn a_branch_out_of_a_block_behind_a_site_keeps_the_values_below() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func (export "run") (param $x i32) (result i32)
++    i32.const 1000            ;; lies below the block
++    block $out (result i32)
++      local.get $x
++      call $suspend
++      local.get $x
++      i32.const 5
++      i32.eq
++      br_if $out
++      drop
++      i32.const -1
++    end
++    i32.add))
++"#;
++    assert_eq!(run_suspended(wat, 5), 1000 + RESUME + 5);
++    assert_eq!(run_suspended(wat, 6), 999);
++}
++
++#[test]
++fn deep_recursion_rewinds_frame_by_frame() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func $down (param $n i32) (result i32)
++    (if (result i32) (i32.eqz (local.get $n))
++      (then (call $suspend (i32.const 0)))
++      (else
++        (i32.add
++          (i32.const 1)
++          (call $down (i32.sub (local.get $n) (i32.const 1)))))))
++  (func (export "run") (param $x i32) (result i32)
++    (call $down (local.get $x))))
++"#;
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 1000);
++    // `run`, and `down` for 1000 down to 0.
++    assert_eq!(snapshot.frames().len(), 1002);
++    assert_eq!(rewind(&mut store, &instance, &snapshot), 1000 + RESUME);
++}
++
++#[test]
++fn floats_vectors_and_two_results_are_kept() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func $pair (param $x i32) (result i32 i64)
++    (call $suspend (local.get $x))
++    (i64.const 5))
++  (func (export "run") (param $x i32) (result i32)
++    (local $f f32) (local $d f64) (local $v v128) (local $a i32) (local $b i64)
++    (local.set $f (f32.const 1.5))
++    (local.set $d (f64.const 2.25))
++    (local.set $v (v128.const i32x4 1 2 3 4))
++    f64.const 10              ;; on the operand stack during the call
++    local.get $x
++    call $pair
++    local.set $b
++    local.set $a
++    local.get $f
++    f64.promote_f32
++    f64.add
++    local.get $d
++    f64.add
++    local.get $v
++    i32x4.extract_lane 3
++    f64.convert_i32_s
++    f64.add
++    i32.trunc_f64_s           ;; trunc(10 + 1.5 + 2.25 + 4) = 17
++    local.get $a
++    i32.add
++    local.get $b
++    i32.wrap_i64
++    i32.add))
++"#;
++    assert_eq!(run_suspended(wat, 1), 17 + RESUME + 1 + 5);
++}
++
++const EXCEPTION: &str = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (tag $e (param i32))
++  (func $thrower (param $x i32)
++    (throw $e (local.get $x)))
++  (func (export "run") (param $x i32) (result i32)
++    (local $caught exnref)
++    ;; Catch an exception and keep the reference in a local.
++    (block $got (result exnref)
++      (try_table (catch_all_ref $got)
++        (call $thrower (i32.const 40)))
++      (unreachable))
++    (local.set $caught)
++    ;; A handler is active around the site, and the reference lives across
++    ;; the unwind.
++    (block $never (result i32)
++      (try_table (catch $e $never)
++        (drop (call $suspend (local.get $x))))
++      (i32.const 0))
++    (drop)
++    ;; Throw the exception again and read its payload.
++    (block $payload (result i32)
++      (try_table (catch $e $payload)
++        (throw_ref (local.get $caught)))
++      (unreachable))
++    (i32.add (local.get $x))))
++"#;
++
++#[test]
++fn an_exception_reference_is_valid_after_a_rewind() {
++    assert_eq!(run_suspended(EXCEPTION, 5), 45);
++}
++
++#[test]
++fn an_exception_object_comes_along_to_another_store() {
++    let mut store = new_store();
++    let module = Module::new(&store, EXCEPTION).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++    assert_eq!(snapshot.exceptions().len(), 1);
++    assert!(!snapshot.is_store_bound());
++
++    let mut other = Store::new(store.engine().clone());
++    let other_instance = instantiate(&mut other, &module);
++    assert_eq!(rewind(&mut other, &other_instance, &snapshot), 45);
++}
++
++#[test]
++fn a_snapshot_with_a_function_reference_stays_in_its_store() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func $f (result i32) (i32.const 1))
++  (elem declare func $f)
++  (func (export "run") (param $x i32) (result i32)
++    (local $r funcref)
++    (local.set $r (ref.func $f))
++    (call $suspend (local.get $x))))
++"#;
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++    assert!(snapshot.is_store_bound());
++
++    let mut other = Store::new(store.engine().clone());
++    let _other_instance = instantiate(&mut other, &module);
++    let refused = other.objects_mut().rewind_start(&snapshot);
++    assert!(matches!(refused, Err(UnwindError::StoreBound)));
++    assert_eq!(other.objects_mut().unwind_phase(), UnwindPhase::Normal);
++
++    assert_eq!(rewind(&mut store, &instance, &snapshot), RESUME + 5);
++}
++
++#[test]
++fn an_unwind_through_another_import_traps() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (import "host" "plain" (func $plain (param i32) (result i32)))
++  (func (export "run") (param $x i32) (result i32)
++    (call $plain (local.get $x)))
++  (func (export "other") (param $x i32) (result i32)
++    (call $suspend (local.get $x))))
++"#;
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let run = instance.exports.get_function("run").unwrap();
++    let err = run.call(&mut store, &[Value::I32(5)]).unwrap_err();
++    let err = err.downcast::<UnwindError>().unwrap();
++    // `run` is the third function of the module.
++    assert!(matches!(
++        err,
++        UnwindError::NotInstrumented { func_index: 2 }
++    ));
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Normal);
++}
++
++#[test]
++fn a_rewind_with_the_frame_of_another_function_traps() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func (export "run") (param $x i32) (result i32)
++    (call $suspend (local.get $x)))
++  (func (export "other") (param $x i32) (result i32)
++    (call $suspend (local.get $x))))
++"#;
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++
++    store.objects_mut().rewind_start(&snapshot).unwrap();
++    let other = instance.exports.get_function("other").unwrap();
++    let err = other.call(&mut store, &[Value::I32(5)]).unwrap_err();
++    let err = err.downcast::<UnwindError>().unwrap();
++    assert!(matches!(
++        err,
++        UnwindError::FrameMismatch {
++            func_index: 2,
++            found_func_index: 1
++        }
++    ));
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Normal);
++}
++
++#[test]
++fn a_module_without_the_import_is_compiled_as_before() {
++    let wat = r#"
++(module
++  (import "host" "plain" (func $plain (param i32) (result i32)))
++  (func (export "run") (param $x i32) (result i32)
++    (call $plain (local.get $x))))
++"#;
++    let mut store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    assert!(module.info().unwind_imports.is_empty());
++
++    // Nothing saves a frame, so the unwind ends with an empty stack.
++    let instance = instantiate(&mut store, &module);
++    let snapshot = unwind(&mut store, &instance, 5);
++    assert!(snapshot.frames().is_empty());
++}
++
++#[test]
++fn a_module_with_asyncify_exports_is_not_instrumented() {
++    let wat = r#"
++(module
++  (import "host" "suspend" (func $suspend (param i32) (result i32)))
++  (func (export "asyncify_start_unwind") (param i32))
++  (func (export "run") (param $x i32) (result i32)
++    (call $suspend (local.get $x))))
++"#;
++    let store = new_store();
++    let module = Module::new(&store, wat).unwrap();
++    assert!(module.info().unwind_imports.is_empty());
++}
++
++#[test]
++fn a_store_without_unwind_imports_reports_the_normal_phase() {
++    let mut store = Store::default();
++    assert_eq!(store.objects_mut().unwind_phase(), UnwindPhase::Normal);
++    assert!(matches!(
++        store.objects_mut().rewind_finish(),
++        Err(UnwindError::WrongPhase { .. })
++    ));
++}
+diff --git a/lib/api/src/lib.rs b/lib/api/src/lib.rs
+index 3123758..8b53ef5 100644
+--- a/lib/api/src/lib.rs
++++ b/lib/api/src/lib.rs
+@@ -470,8 +470,9 @@ pub use wasmer_types::{
+     Bytes, CompileError, DeserializeError, DirtyScan, ExportIndex, ExportType, ExternType,
+     FrameInfo, FunctionType, GlobalInit, GlobalType, ImportType, LocalFunctionIndex, MemoryError,
+     MemoryStyle, MemoryType, ModuleInfo, Mutability, Pages, ParseCpuFeatureError, SerializeError,
+-    TableStyle, TableType, TagKind, TagType, Type, ValueType, WASM_MAX_PAGES, WASM_MIN_PAGES,
+-    WASM_PAGE_SIZE, WasmError, WasmResult, is_wasm,
++    TableStyle, TableType, TagKind, TagType, Type, UnwindError, UnwindImport, UnwindPhase,
++    UnwindSnapshot, ValueType, WASM_MAX_PAGES, WASM_MIN_PAGES, WASM_PAGE_SIZE, WasmError,
++    WasmResult, is_wasm, module_unwinds_through,
+ };
+ 
+ #[cfg(feature = "wasmparser")]
+diff --git a/lib/cli/src/backend.rs b/lib/cli/src/backend.rs
+index 7b9d3a0..609108a 100644
+--- a/lib/cli/src/backend.rs
++++ b/lib/cli/src/backend.rs
+@@ -304,6 +304,17 @@ pub struct RuntimeOptions {
+     #[clap(long = "enable-nan-canonicalization")]
+     enable_nan_canonicalization: bool,
+ 
++    /// Compile WASIX modules without the code that unwinds the wasm stack
++    /// for `fork`.
++    ///
++    /// With that code, a module that was built without asyncify can fork,
++    /// for example a module that uses wasm exceptions. A module that does
++    /// not import `proc_fork` is compiled the same either way.
++    ///
++    /// Available for Cranelift.
++    #[clap(long)]
++    disable_fork_unwind: bool,
++
+     /// Disable LLVM non-volatile memory operations.
+     ///
+     /// Available for LLVM.
+@@ -603,6 +614,9 @@ impl RuntimeOptions {
+             #[cfg(feature = "cranelift")]
+             BackendType::Cranelift => {
+                 let mut config = wasmer_compiler_cranelift::Cranelift::new();
++                if !self.disable_fork_unwind {
++                    config.unwind_imports(wasmer_wasix::engine_unwind_imports());
++                }
+                 if self.enable_experimental_unaligned_memory_accesses {
+                     config.allow_experimental_unaligned_memory_accesses(true);
+                 }
+@@ -764,6 +778,9 @@ impl BackendType {
+             #[cfg(feature = "cranelift")]
+             Self::Cranelift => {
+                 let mut config = wasmer_compiler_cranelift::Cranelift::new();
++                if !runtime_opts.disable_fork_unwind {
++                    config.unwind_imports(wasmer_wasix::engine_unwind_imports());
++                }
+                 if runtime_opts.experimental_artifact {
+                     config.experimental_artifact(true);
+                 }
+diff --git a/lib/compiler-cranelift/src/compiler.rs b/lib/compiler-cranelift/src/compiler.rs
+index 9cde367..4841f6a 100644
+--- a/lib/compiler-cranelift/src/compiler.rs
++++ b/lib/compiler-cranelift/src/compiler.rs
+@@ -22,6 +22,7 @@ use crate::{
+         FuncTranslator, compiled_function_unwind_info, irlibcall_to_libcall,
+         irreloc_to_relocationkind, signature_to_cranelift_ir,
+     },
++    unwind_plan::UnwindPlan,
+ };
+ use cranelift_codegen::{
+     Context, FinalizedMachReloc, FinalizedRelocTarget, MachTrap,
+@@ -69,7 +70,7 @@ use wasmer_types::target::CallingConvention;
+ use wasmer_types::target::Target;
+ use wasmer_types::{
+     CompilationProgressCallback, CompileError, FunctionIndex, LocalFunctionIndex, ModuleInfo,
+-    SignatureIndex, TrapCode, TrapInformation,
++    SignatureIndex, TrapCode, TrapInformation, resolve_unwind_imports,
+ };
+ 
+ pub struct CraneliftCompiledFunction {
+@@ -154,6 +155,11 @@ impl CraneliftCompiler {
+             .collect::<PrimaryMap<SignatureIndex, ir::Signature>>();
+         let signature_hashes = &module.signature_hashes;
+ 
++        // The functions that can be on the wasm stack when an unwind import
++        // unwinds it. Only they are instrumented.
++        let unwind_plan = UnwindPlan::analyze(module, &function_body_inputs)?;
++        let unwind_plan = unwind_plan.as_ref();
++
+         let total_function_call_trampolines = module.signatures.len();
+         let total_dynamic_trampolines = module.num_imported_functions;
+         let total_steps = WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE
+@@ -219,6 +225,9 @@ impl CraneliftCompiler {
+                 table_styles,
+             )?;
+             func_env.direct_calls = direct_calls;
++            if let Some(plan) = unwind_plan {
++                func_env.set_unwind_plan(plan, *i);
++            }
+             context.func.name = match get_function_name(&mut context.func, func_index) {
+                 ExternalName::User(nameref) => {
+                     if context.func.params.user_named_funcs().is_valid(nameref) {
+@@ -753,11 +762,24 @@ impl Compiler for CraneliftCompiler {
+             components.push(Component::ExperimentalUnalignedMemoryAccesses);
+         }
+ 
+-        components
++        let mut id = components
+             .into_iter()
+             .map(|component| component.to_string())
+             .collect_vec()
+-            .join("-")
++            .join("-");
++        if !self.config.unwind_imports.is_empty() {
++            // Code compiled for another set of unwind imports is instrumented
++            // in another way.
++            id.push_str(&format!(
++                "-unwind{:016x}",
++                self.config.unwind_imports_hash()
++            ));
++        }
++        id
++    }
++
++    fn unwind_imports(&self, module: &ModuleInfo) -> Vec<FunctionIndex> {
++        resolve_unwind_imports(module, &self.config.unwind_imports)
+     }
+ 
+     fn artifact_format(&self) -> String {
+diff --git a/lib/compiler-cranelift/src/config.rs b/lib/compiler-cranelift/src/config.rs
+index 03d8c72..f930787 100644
+--- a/lib/compiler-cranelift/src/config.rs
++++ b/lib/compiler-cranelift/src/config.rs
+@@ -18,7 +18,7 @@ use wasmer_compiler::{
+     misc::{CompiledKind, function_kind_to_filename, save_assembly_to_file},
+ };
+ use wasmer_types::{
+-    Features,
++    Features, UnwindImport,
+     target::{Architecture, CpuFeature, Target},
+ };
+ 
+@@ -125,6 +125,8 @@ pub struct Cranelift {
+     /// The middleware chain.
+     pub(crate) middlewares: Vec<Arc<dyn ModuleMiddleware>>,
+     pub(crate) callbacks: Option<CraneliftCallbacks>,
++    /// The imported functions that may start an unwind of the wasm stack.
++    pub(crate) unwind_imports: Vec<UnwindImport>,
+ }
+ 
+ impl Cranelift {
+@@ -144,6 +146,7 @@ impl Cranelift {
+             enable_perfmap: false,
+             debugger: None,
+             callbacks: None,
++            unwind_imports: vec![],
+         }
+     }
+ 
+@@ -326,6 +329,37 @@ impl Cranelift {
+         self.callbacks = callbacks;
+         self
+     }
++
++    /// Name the imported functions that may unwind the wasm stack.
++    ///
++    /// Cranelift adds code to the functions that can be on the stack when
++    /// one of these imports is called. The host can then take the frames of
++    /// these functions off the stack and put them back later. A module that
++    /// imports none of them is compiled as before.
++    pub fn unwind_imports(&mut self, mut imports: Vec<UnwindImport>) -> &mut Self {
++        // The order does not matter, so it must not change the compiler's id.
++        imports.sort();
++        imports.dedup();
++        self.unwind_imports = imports;
++        self
++    }
++
++    /// A hash of the unwind imports, the same for the same set of imports.
++    pub(crate) fn unwind_imports_hash(&self) -> u64 {
++        // FNV-1a.
++        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
++        let mut add = |bytes: &[u8]| {
++            for byte in bytes.iter().chain(&[0u8]) {
++                hash ^= u64::from(*byte);
++                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
++            }
++        };
++        for import in &self.unwind_imports {
++            add(import.module.as_bytes());
++            add(import.name.as_bytes());
++        }
++        hash
++    }
+ }
+ 
+ impl CompilerConfig for Cranelift {
+@@ -361,6 +395,10 @@ impl CompilerConfig for Cranelift {
+         self.enable_nan_canonicalization = enable;
+     }
+ 
++    fn unwind_imports(&mut self, imports: Vec<UnwindImport>) {
++        Self::unwind_imports(self, imports);
++    }
++
+     /// Transform it into the compiler
+     fn compiler(self: Box<Self>) -> Box<dyn Compiler> {
+         Box::new(CraneliftCompiler::new(*self))
+diff --git a/lib/compiler-cranelift/src/func_environ.rs b/lib/compiler-cranelift/src/func_environ.rs
+index 3e69813..19cc6e1 100644
+--- a/lib/compiler-cranelift/src/func_environ.rs
++++ b/lib/compiler-cranelift/src/func_environ.rs
+@@ -34,6 +34,8 @@ use wasmer_types::{
+     vmctx_offset,
+ };
+ 
++mod unwind_sites;
++
+ fn insert_mem_flags(func: &mut Function, flags: ir::MemFlagsData) -> ir::MemFlags {
+     func.dfg.mem_flags.insert(flags).unwrap()
+ }
+@@ -199,6 +201,9 @@ pub struct FuncEnvironment<'module_environment> {
+     tables: SecondaryMap<TableIndex, Option<TableData>>,
+ 
+     table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
++
++    /// State for unwinding and rewinding the wasm stack of the function.
++    unwind: unwind_sites::UnwindCodegen<'module_environment>,
+ }
+ 
+ impl<'module_environment> FuncEnvironment<'module_environment> {
+@@ -252,6 +257,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
+             memory_styles,
+             tables: Default::default(),
+             table_styles,
++            unwind: Default::default(),
+         })
+     }
+ 
+diff --git a/lib/compiler-cranelift/src/func_environ/unwind_sites.rs b/lib/compiler-cranelift/src/func_environ/unwind_sites.rs
+new file mode 100644
+index 0000000..1c09283
+--- /dev/null
++++ b/lib/compiler-cranelift/src/func_environ/unwind_sites.rs
+@@ -0,0 +1,666 @@
++//! Code that lets the wasm stack of a function unwind to the host and rewind.
++//!
++//! The host starts an unwind inside an imported function. From then on the
++//! store's state word is not zero. Every call that may come back in that
++//! state is a *site*. Behind a site, the function checks the state word. When
++//! it is set, the function saves a frame and returns to its caller, which
++//! does the same.
++//!
++//! A frame holds the index of the site, all locals, and the operand stack as
++//! it was before the call, arguments included.
++//!
++//! For a rewind, the host calls the outermost function again. An instrumented
++//! function checks the state word on entry. During a rewind it takes its
++//! frame back, loads the locals and the operand stack, and jumps to the site.
++//! There it makes the real call again, with the real arguments. The callee
++//! rewinds in the same way. The innermost call is the import that started the
++//! unwind. It ends the rewind and returns, and the code behind the site runs
++//! as if the call had just returned.
++//!
++//! Shape of the code at one site:
++//!
++//! ```text
++//!   (operand stack -> stack variables)
++//!   jump call
++//! call:                         ; also entered from the rewind path
++//!   (stack variables -> operand stack)
++//!   results = call callee(args)
++//!   brif state_word, save, next
++//! save:                         ; cold
++//!   frame = unwind_push(vmctx, ident, site | size << 32, flags)
++//!   store locals and operand stack to frame
++//!   return zeros
++//! next:
++//! ```
++//!
++//! The jump from the rewind path into `call` skips the code that defined the
++//! values on the operand stack. So the values are kept in variables around a
++//! site, and the SSA builder merges both paths. A value that lives through a
++//! block, a loop or an `if` is put in its variable when the construct starts,
++//! and read back where control flow joins behind a site.
++
++use super::FuncEnvironment;
++use crate::HashMap;
++use crate::translator::{FuncTranslationState, materialize_global_value};
++use crate::unwind_plan::UnwindPlan;
++use cranelift_codegen::ir::{
++    self, AbiParam, ArgumentPurpose, InstBuilder, JumpTableData, MemFlagsData, Signature,
++    condcodes::IntCC,
++    immediates::{Ieee32, Ieee64},
++    types::{I8X16, I32, I64},
++};
++use cranelift_frontend::{FunctionBuilder, Variable};
++use wasmer_compiler::wasmparser::Operator;
++use wasmer_types::{
++    FunctionIndex, LocalFunctionIndex, UNWIND_FRAME_FLAG_NOT_A_SITE, UNWIND_FRAME_PAYLOAD_OFFSET,
++    UNWIND_FRAME_PAYLOAD_SIZE_OFFSET, UNWIND_FRAME_SITE_OFFSET, UNWIND_STATE_REWINDING,
++    UNWIND_STATE_WORD_OFFSET, VMBuiltinFunctionIndex, WasmResult, vmctx_offset,
++};
++
++/// What the environment knows about unwinding while it translates a function.
++#[derive(Default)]
++pub(crate) struct UnwindCodegen<'module> {
++    /// The plan of the module. `None` when the module has no unwind import.
++    plan: Option<&'module UnwindPlan>,
++    /// The identity that the frames of the function being translated carry.
++    ident: u64,
++    /// Set when the function being translated is instrumented.
++    function: Option<UnwindFunction>,
++    unwind_push_sig: Option<ir::SigRef>,
++    rewind_pop_sig: Option<ir::SigRef>,
++}
++
++/// The state of the instrumentation of one function.
++struct UnwindFunction {
++    /// The `UNWIND_FRAME_FLAG_*` bits of the frames of the function.
++    flags: u32,
++    /// The block that takes the frame back. It is filled in when the body is
++    /// translated and all sites are known.
++    rewind_block: Option<ir::Block>,
++    /// Where each local lies in a frame.
++    locals: Vec<FrameSlot>,
++    /// The size of the locals in a frame, in bytes.
++    locals_size: u32,
++    /// The sites seen so far.
++    sites: Vec<UnwindSite>,
++    /// The variable for an operand stack position and a type.
++    stack_vars: HashMap<(usize, ir::Type), Variable>,
++    /// For each open control frame: the number of sites when it was opened.
++    frame_sites: Vec<usize>,
++}
++
++/// The place of one value in a frame.
++#[derive(Clone, Copy)]
++struct FrameSlot {
++    ty: ir::Type,
++    /// The offset from the start of the frame.
++    offset: i32,
++}
++
++/// One call that may come back with the stack unwinding.
++struct UnwindSite {
++    /// The block that makes the call.
++    call_block: ir::Block,
++    /// The operand stack before the call, from the bottom.
++    stack: Vec<(Variable, FrameSlot)>,
++    /// The size of the payload of a frame saved at this site, in bytes.
++    payload_size: u32,
++}
++
++/// What to do behind a call, see [`FuncEnvironment::unwind_before_call`].
++pub(crate) enum UnwindCall {
++    /// The call cannot come back with the stack unwinding.
++    None,
++    /// The call must not come back with the stack unwinding: this function
++    /// cannot save its frame.
++    Guard,
++    /// The call is a site.
++    Site(PendingSite),
++}
++
++/// A site whose call is being translated.
++pub(crate) struct PendingSite {
++    index: usize,
++    /// The operand stack before the call, as it is known in the call block.
++    stack: Vec<ir::Value>,
++}
++
++/// What [`FuncEnvironment::unwind_before_operator`] saw.
++pub(crate) struct UnwindOperator {
++    /// The number of open control frames.
++    depth: usize,
++    /// For `end`: the size of the operand stack below the frame that ends.
++    stack_size_below: usize,
++}
++
++/// Appends a value of type `ty` to a payload of `size` bytes.
++fn push_slot(size: &mut u32, ty: ir::Type) -> FrameSlot {
++    let bytes = ty.bytes().max(1);
++    let start = size.next_multiple_of(bytes);
++    *size = start + bytes;
++    FrameSlot {
++        ty,
++        offset: UNWIND_FRAME_PAYLOAD_OFFSET + start as i32,
++    }
++}
++
++/// Flags for reading and writing a frame. The VM allocated it, so the access
++/// cannot trap.
++fn frame_flags() -> MemFlagsData {
++    MemFlagsData::new().with_notrap()
++}
++
++fn zero_value(builder: &mut FunctionBuilder, ty: ir::Type) -> ir::Value {
++    if ty.is_vector() {
++        let zeros = builder.func.dfg.constants.insert(vec![0u8; 16].into());
++        let value = builder.ins().vconst(I8X16, zeros);
++        if ty == I8X16 {
++            value
++        } else {
++            builder.ins().bitcast(
++                ty,
++                MemFlagsData::new().with_endianness(ir::Endianness::Little),
++                value,
++            )
++        }
++    } else if ty == ir::types::F32 {
++        builder.ins().f32const(Ieee32::with_bits(0))
++    } else if ty == ir::types::F64 {
++        builder.ins().f64const(Ieee64::with_bits(0))
++    } else {
++        builder.ins().iconst(ty, 0)
++    }
++}
++
++impl UnwindFunction {
++    fn stack_var(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        position: usize,
++        ty: ir::Type,
++    ) -> Variable {
++        *self
++            .stack_vars
++            .entry((position, ty))
++            .or_insert_with(|| builder.declare_var(ty))
++    }
++
++    /// Puts every value of the operand stack in its variable.
++    fn spill_stack(&mut self, builder: &mut FunctionBuilder, stack: &[ir::Value]) {
++        for (position, value) in stack.iter().enumerate() {
++            let ty = builder.func.dfg.value_type(*value);
++            let var = self.stack_var(builder, position, ty);
++            builder.def_var(var, *value);
++        }
++    }
++
++    /// Reads the lowest `count` values of the operand stack back from their
++    /// variables, in the current block.
++    fn reload_stack(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        stack: &mut [ir::Value],
++        count: usize,
++    ) {
++        let count = count.min(stack.len());
++        for (position, value) in stack.iter_mut().enumerate().take(count) {
++            let ty = builder.func.dfg.value_type(*value);
++            let var = self.stack_var(builder, position, ty);
++            *value = builder.use_var(var);
++        }
++    }
++}
++
++impl<'module> FuncEnvironment<'module> {
++    /// Tells the environment how the module unwinds. Call it before the
++    /// function `local_index` is translated.
++    pub(crate) fn set_unwind_plan(
++        &mut self,
++        plan: &'module UnwindPlan,
++        local_index: LocalFunctionIndex,
++    ) {
++        let func_index = self.module.func_index(local_index);
++        self.unwind.plan = Some(plan);
++        self.unwind.ident = plan.frame_ident(func_index);
++        self.unwind.function = plan.instruments(func_index).then(|| UnwindFunction {
++            flags: plan.frame_flags(local_index),
++            rewind_block: None,
++            locals: Vec::new(),
++            locals_size: 0,
++            sites: Vec::new(),
++            stack_vars: HashMap::new(),
++            frame_sites: vec![0],
++        });
++    }
++
++    fn unwind_push_func(
++        &mut self,
++        func: &mut ir::Function,
++    ) -> (ir::SigRef, VMBuiltinFunctionIndex) {
++        let sig = self.unwind.unwind_push_sig.unwrap_or_else(|| {
++            let mut signature = Signature::new(self.target_config.default_call_conv);
++            signature.params.push(AbiParam::special(
++                self.pointer_type(),
++                ArgumentPurpose::VMContext,
++            ));
++            // The identity of the function.
++            signature.params.push(AbiParam::new(I64));
++            // The site, and the size of the payload in the high half.
++            signature.params.push(AbiParam::new(I64));
++            // The flags of the frame.
++            signature.params.push(AbiParam::new(I64));
++            signature.returns.push(AbiParam::new(self.pointer_type()));
++            func.import_signature(signature)
++        });
++        self.unwind.unwind_push_sig = Some(sig);
++        (
++            sig,
++            VMBuiltinFunctionIndex::get_imported_unwind_push_index(),
++        )
++    }
++
++    fn rewind_pop_func(&mut self, func: &mut ir::Function) -> (ir::SigRef, VMBuiltinFunctionIndex) {
++        let sig = self.unwind.rewind_pop_sig.unwrap_or_else(|| {
++            let mut signature = Signature::new(self.target_config.default_call_conv);
++            signature.params.push(AbiParam::special(
++                self.pointer_type(),
++                ArgumentPurpose::VMContext,
++            ));
++            // The identity of the function.
++            signature.params.push(AbiParam::new(I64));
++            signature.returns.push(AbiParam::new(self.pointer_type()));
++            func.import_signature(signature)
++        });
++        self.unwind.rewind_pop_sig = Some(sig);
++        (sig, VMBuiltinFunctionIndex::get_imported_rewind_pop_index())
++    }
++
++    /// Loads the state word of the store. It is zero while the wasm stack
++    /// runs normally.
++    fn unwind_state_word(&mut self, builder: &mut FunctionBuilder) -> WasmResult<ir::Value> {
++        let pointer_type = self.pointer_type();
++        let vmctx = self.vmctx(builder.func);
++        let base = materialize_global_value(&mut builder.cursor(), pointer_type, vmctx);
++        let offset = vmctx_offset(self.offsets.vmctx_unwind_state())?;
++        // The pointer is written once, when the instance is created.
++        let state = builder.ins().load(
++            pointer_type,
++            MemFlagsData::trusted().with_readonly(),
++            base,
++            offset,
++        );
++        Ok(builder.ins().load(
++            I32,
++            MemFlagsData::trusted(),
++            state,
++            UNWIND_STATE_WORD_OFFSET,
++        ))
++    }
++
++    /// Calls `unwind_push` for the function being translated and returns the
++    /// address of the new frame.
++    fn unwind_push(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        site: u32,
++        payload_size: u32,
++        flags: u32,
++    ) -> WasmResult<ir::Value> {
++        let (sig, builtin) = self.unwind_push_func(builder.func);
++        let (vmctx, func_addr) =
++            self.translate_load_builtin_function_address(&mut builder.cursor(), builtin)?;
++        let ident = builder.ins().iconst(I64, self.unwind.ident as i64);
++        let site_and_size = u64::from(site) | (u64::from(payload_size) << 32);
++        let site_and_size = builder.ins().iconst(I64, site_and_size as i64);
++        let flags = builder.ins().iconst(I64, i64::from(flags));
++        let call =
++            builder
++                .ins()
++                .call_indirect(sig, func_addr, &[vmctx, ident, site_and_size, flags]);
++        Ok(builder.inst_results(call)[0])
++    }
++
++    /// Emits the check on entry of an instrumented function. Call it when
++    /// the parameters and locals are declared, before the body is translated.
++    pub(crate) fn unwind_begin_function(
++        &mut self,
++        builder: &mut FunctionBuilder,
++    ) -> WasmResult<()> {
++        if self.unwind.function.is_none() {
++            return Ok(());
++        }
++
++        // The parameters and the declared locals, as the builder knows them.
++        let mut locals = Vec::with_capacity(self.type_stack.len());
++        let mut locals_size = 0;
++        for index in 0..self.type_stack.len() {
++            let value = builder.use_var(Variable::from_u32(index as u32));
++            let ty = builder.func.dfg.value_type(value);
++            locals.push(push_slot(&mut locals_size, ty));
++        }
++
++        let word = self.unwind_state_word(builder)?;
++        let rewinding = builder.ins().iconst(I32, i64::from(UNWIND_STATE_REWINDING));
++        let is_rewinding = builder.ins().icmp(IntCC::Equal, word, rewinding);
++        let rewind_block = builder.create_block();
++        let body_block = builder.create_block();
++        builder.set_cold_block(rewind_block);
++        builder
++            .ins()
++            .brif(is_rewinding, rewind_block, &[], body_block, &[]);
++        builder.seal_block(rewind_block);
++        builder.seal_block(body_block);
++        builder.switch_to_block(body_block);
++
++        let function = self.unwind.function.as_mut().unwrap();
++        function.locals = locals;
++        function.locals_size = locals_size;
++        function.rewind_block = Some(rewind_block);
++        Ok(())
++    }
++
++    /// Emits the code that takes a frame back and jumps to its site. Call it
++    /// when the body is translated.
++    pub(crate) fn unwind_finish_function(
++        &mut self,
++        builder: &mut FunctionBuilder,
++    ) -> WasmResult<()> {
++        let Some(function) = self.unwind.function.as_mut() else {
++            return Ok(());
++        };
++        let Some(rewind_block) = function.rewind_block.take() else {
++            return Ok(());
++        };
++        let locals = std::mem::take(&mut function.locals);
++        let sites = std::mem::take(&mut function.sites);
++
++        builder.switch_to_block(rewind_block);
++        let (sig, builtin) = self.rewind_pop_func(builder.func);
++        let (vmctx, func_addr) =
++            self.translate_load_builtin_function_address(&mut builder.cursor(), builtin)?;
++        let ident = builder.ins().iconst(I64, self.unwind.ident as i64);
++        let call = builder.ins().call_indirect(sig, func_addr, &[vmctx, ident]);
++        let frame = builder.inst_results(call)[0];
++
++        for (index, slot) in locals.iter().enumerate() {
++            let value = builder
++                .ins()
++                .load(slot.ty, frame_flags(), frame, slot.offset);
++            builder.def_var(Variable::from_u32(index as u32), value);
++        }
++        let site = builder
++            .ins()
++            .load(I32, frame_flags(), frame, UNWIND_FRAME_SITE_OFFSET);
++        let payload_size =
++            builder
++                .ins()
++                .load(I32, frame_flags(), frame, UNWIND_FRAME_PAYLOAD_SIZE_OFFSET);
++
++        // A frame that does not fit this function is refused.
++        let refuse_block = builder.create_block();
++        builder.set_cold_block(refuse_block);
++        let restore_blocks: Vec<ir::Block> = sites
++            .iter()
++            .map(|_| {
++                let block = builder.create_block();
++                builder.set_cold_block(block);
++                block
++            })
++            .collect();
++        let refuse = builder.func.dfg.block_call(refuse_block, &[]);
++        let table: Vec<ir::BlockCall> = restore_blocks
++            .iter()
++            .map(|block| builder.func.dfg.block_call(*block, &[]))
++            .collect();
++        let table = builder.create_jump_table(JumpTableData::new(refuse, &table));
++        builder.ins().br_table(site, table);
++        builder.seal_block(refuse_block);
++        for block in &restore_blocks {
++            builder.seal_block(*block);
++        }
++
++        builder.switch_to_block(refuse_block);
++        builder.ins().trap(crate::TRAP_UNREACHABLE);
++
++        for (site, restore_block) in sites.iter().zip(&restore_blocks) {
++            builder.switch_to_block(*restore_block);
++            let expected = builder.ins().iconst(I32, i64::from(site.payload_size));
++            let fits = builder.ins().icmp(IntCC::Equal, payload_size, expected);
++            builder.ins().trapz(fits, crate::TRAP_UNREACHABLE);
++            for (var, slot) in &site.stack {
++                let value = builder
++                    .ins()
++                    .load(slot.ty, frame_flags(), frame, slot.offset);
++                builder.def_var(*var, value);
++            }
++            builder.ins().jump(site.call_block, &[]);
++            // Both ways into the call block are known now.
++            builder.seal_block(site.call_block);
++        }
++        Ok(())
++    }
++
++    /// Call it before a direct call of `callee` is translated, while the
++    /// arguments are on the operand stack.
++    pub(crate) fn unwind_before_call(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        state: &mut FuncTranslationState,
++        callee: FunctionIndex,
++    ) -> UnwindCall {
++        let Some(plan) = self.unwind.plan else {
++            return UnwindCall::None;
++        };
++        if plan.call_may_unwind(callee) {
++            return self.unwind_begin_site(builder, state);
++        }
++        if self.module.is_imported_function(callee) {
++            // The host may call back into wasm from any import. An unwind
++            // that starts there cannot pass through this call.
++            return UnwindCall::Guard;
++        }
++        UnwindCall::None
++    }
++
++    /// Call it before an indirect call is translated, while the callee and
++    /// the arguments are on the operand stack.
++    pub(crate) fn unwind_before_call_indirect(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        state: &mut FuncTranslationState,
++    ) -> UnwindCall {
++        if self.unwind.plan.is_none() {
++            return UnwindCall::None;
++        }
++        self.unwind_begin_site(builder, state)
++    }
++
++    fn unwind_begin_site(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        state: &mut FuncTranslationState,
++    ) -> UnwindCall {
++        let Some(function) = self.unwind.function.as_mut() else {
++            // Only a middleware can put such a call in a function that the
++            // plan did not instrument.
++            return UnwindCall::Guard;
++        };
++
++        function.spill_stack(builder, &state.stack);
++        let mut payload_size = function.locals_size;
++        let mut stack = Vec::with_capacity(state.stack.len());
++        for (position, value) in state.stack.iter().enumerate() {
++            let ty = builder.func.dfg.value_type(*value);
++            let var = function.stack_var(builder, position, ty);
++            stack.push((var, push_slot(&mut payload_size, ty)));
++        }
++
++        // The rewind path jumps to this block too. It stays unsealed until
++        // that jump exists.
++        let call_block = builder.create_block();
++        builder.ins().jump(call_block, &[]);
++        builder.switch_to_block(call_block);
++        let count = state.stack.len();
++        function.reload_stack(builder, &mut state.stack, count);
++
++        let index = function.sites.len();
++        function.sites.push(UnwindSite {
++            call_block,
++            stack,
++            payload_size,
++        });
++        UnwindCall::Site(PendingSite {
++            index,
++            stack: state.stack.clone(),
++        })
++    }
++
++    /// Call it when the call is translated and its results are on the
++    /// operand stack.
++    pub(crate) fn unwind_after_call(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        call: UnwindCall,
++    ) -> WasmResult<()> {
++        if matches!(call, UnwindCall::None) {
++            return Ok(());
++        }
++        let word = self.unwind_state_word(builder)?;
++        let unwind_block = builder.create_block();
++        let next_block = builder.create_block();
++        builder.set_cold_block(unwind_block);
++        builder.ins().brif(word, unwind_block, &[], next_block, &[]);
++        builder.seal_block(unwind_block);
++        builder.seal_block(next_block);
++
++        builder.switch_to_block(unwind_block);
++        match call {
++            UnwindCall::None => unreachable!(),
++            UnwindCall::Guard => {
++                // The VM raises a trap that names the problem.
++                self.unwind_push(builder, 0, 0, UNWIND_FRAME_FLAG_NOT_A_SITE)?;
++                builder.ins().trap(crate::TRAP_UNREACHABLE);
++            }
++            UnwindCall::Site(site) => self.unwind_save_frame(builder, site)?,
++        }
++
++        builder.switch_to_block(next_block);
++        Ok(())
++    }
++
++    /// Saves the frame of the function at `site` and returns to the caller.
++    fn unwind_save_frame(
++        &mut self,
++        builder: &mut FunctionBuilder,
++        site: PendingSite,
++    ) -> WasmResult<()> {
++        let function = self.unwind.function.as_ref().unwrap();
++        let flags = function.flags;
++        let locals = function.locals.clone();
++        let slots: Vec<FrameSlot> = function.sites[site.index]
++            .stack
++            .iter()
++            .map(|(_, slot)| *slot)
++            .collect();
++        let payload_size = function.sites[site.index].payload_size;
++
++        let frame = self.unwind_push(builder, site.index as u32, payload_size, flags)?;
++        for (index, slot) in locals.iter().enumerate() {
++            let value = builder.use_var(Variable::from_u32(index as u32));
++            builder
++                .ins()
++                .store(frame_flags(), value, frame, slot.offset);
++        }
++        for (value, slot) in site.stack.iter().zip(&slots) {
++            builder
++                .ins()
++                .store(frame_flags(), *value, frame, slot.offset);
++        }
++
++        // The caller sees the state word and does not look at the results.
++        let mut zeros = Vec::with_capacity(self.return_types.len());
++        for ty in self.return_types.clone() {
++            let ty = self.map_wasmer_type_to_ir(ty)?;
++            zeros.push(zero_value(builder, ty));
++        }
++        self.emit_wasm_return(builder, &zeros);
++        Ok(())
++    }
++
++    /// Call it before an operator is translated.
++    pub(crate) fn unwind_before_operator(
++        &mut self,
++        op: &Operator,
++        builder: &mut FunctionBuilder,
++        state: &FuncTranslationState,
++    ) -> Option<UnwindOperator> {
++        let function = self.unwind.function.as_mut()?;
++        let opens_frame = matches!(
++            op,
++            Operator::Block { .. }
++                | Operator::Loop { .. }
++                | Operator::If { .. }
++                | Operator::TryTable { .. }
++        );
++        if opens_frame && state.reachable {
++            // A site inside the construct jumps into it from the rewind
++            // path. The values below it must then be found in variables.
++            function.spill_stack(builder, &state.stack);
++        }
++        let stack_size_below = state
++            .control_stack
++            .last()
++            .map_or(0, |frame| frame.value_stack_size_after_end());
++        Some(UnwindOperator {
++            depth: state.control_stack.len(),
++            stack_size_below,
++        })
++    }
++
++    /// Call it when an operator is translated, with what
++    /// [`Self::unwind_before_operator`] returned for it.
++    pub(crate) fn unwind_after_operator(
++        &mut self,
++        op: &Operator,
++        before: Option<UnwindOperator>,
++        builder: &mut FunctionBuilder,
++        state: &mut FuncTranslationState,
++    ) {
++        let (Some(before), Some(function)) = (before, self.unwind.function.as_mut()) else {
++            return;
++        };
++        let depth = state.control_stack.len();
++        let sites = function.sites.len();
++        if depth > before.depth {
++            function.frame_sites.push(sites);
++        }
++        match op {
++            Operator::Loop { .. } if state.reachable => {
++                // The loop header joins the entry and the back edges. A site
++                // in the body is not known yet, so the values below the loop
++                // are always read back.
++                let below = state
++                    .control_stack
++                    .last()
++                    .map_or(0, |frame| frame.value_stack_size_at_start());
++                function.reload_stack(builder, &mut state.stack, below);
++            }
++            Operator::Else if state.reachable => {
++                // The `else` branch is entered from the head of the `if`,
++                // which a site in the consequent does not dominate.
++                let opened_at = function.frame_sites.last().copied().unwrap_or(0);
++                if sites > opened_at {
++                    let count = state.stack.len();
++                    function.reload_stack(builder, &mut state.stack, count);
++                }
++            }
++            Operator::End if depth < before.depth => {
++                let opened_at = function.frame_sites.pop().unwrap_or(0);
++                if state.reachable && sites > opened_at {
++                    function.reload_stack(builder, &mut state.stack, before.stack_size_below);
++                }
++            }
++            _ => {}
++        }
++    }
++}
+diff --git a/lib/compiler-cranelift/src/lib.rs b/lib/compiler-cranelift/src/lib.rs
+index a6913cc..e84951c 100644
+--- a/lib/compiler-cranelift/src/lib.rs
++++ b/lib/compiler-cranelift/src/lib.rs
+@@ -56,6 +56,7 @@ mod heap;
+ mod table;
+ mod trampoline;
+ mod translator;
++mod unwind_plan;
+ 
+ use cranelift_codegen::ir::TrapCode;
+ 
+diff --git a/lib/compiler-cranelift/src/translator/code_translator.rs b/lib/compiler-cranelift/src/translator/code_translator.rs
+index 4b552e5..2770187 100644
+--- a/lib/compiler-cranelift/src/translator/code_translator.rs
++++ b/lib/compiler-cranelift/src/translator/code_translator.rs
+@@ -716,6 +716,11 @@ pub fn translate_operator(
+          * argument referring to an index in the external functions table of the module.
+          ************************************************************************************/
+         Operator::Call { function_index } => {
++            let unwind = environ.unwind_before_call(
++                builder,
++                state,
++                FunctionIndex::from_u32(*function_index),
++            );
+             let (fref, num_args) = state.get_direct_func(builder.func, *function_index, environ)?;
+ 
+             // Bitcast any vector arguments to their default type, I8X16, before calling.
+@@ -738,6 +743,7 @@ pub fn translate_operator(
+             )?;
+             state.popn(num_args);
+             state.pushn(results.as_slice());
++            environ.unwind_after_call(builder, unwind)?;
+         }
+         Operator::CallIndirect {
+             type_index,
+@@ -747,6 +753,7 @@ pub fn translate_operator(
+             // `type_index` is the index of the function's signature and
+             // `table_index` is the index of the table to search the function
+             // in.
++            let unwind = environ.unwind_before_call_indirect(builder, state);
+             let (sigref, num_args) = state.get_indirect_sig(builder.func, *type_index, environ)?;
+             let callee = state.pop1();
+ 
+@@ -767,6 +774,7 @@ pub fn translate_operator(
+             )?;
+             state.popn(num_args);
+             state.pushn(results.as_slice());
++            environ.unwind_after_call(builder, unwind)?;
+         }
+         /******************************* Memory management ***********************************
+          * Memory management is handled by environment. It is usually translated into calls to
+diff --git a/lib/compiler-cranelift/src/translator/func_state.rs b/lib/compiler-cranelift/src/translator/func_state.rs
+index 780bac3..0975077 100644
+--- a/lib/compiler-cranelift/src/translator/func_state.rs
++++ b/lib/compiler-cranelift/src/translator/func_state.rs
+@@ -223,6 +223,24 @@ impl ControlStackFrame {
+         stack.truncate(self.original_stack_size() - num_duplicated_params);
+     }
+ 
++    /// The size of the value stack below this frame: what
++    /// `truncate_value_stack_to_original_size()` leaves.
++    pub(crate) fn value_stack_size_after_end(&self) -> usize {
++        let num_duplicated_params = match self {
++            &Self::If {
++                num_param_values, ..
++            } => num_param_values,
++            _ => 0,
++        };
++        self.original_stack_size()
++            .saturating_sub(num_duplicated_params)
++    }
++
++    /// The size of the value stack below the parameters of this frame.
++    pub(crate) fn value_stack_size_at_start(&self) -> usize {
++        self.original_stack_size()
++    }
++
+     /// Restore exception handler state and seal catch blocks when exiting a
+     /// try-table scope.
+     pub fn restore_catch_handlers(
+diff --git a/lib/compiler-cranelift/src/translator/func_translator.rs b/lib/compiler-cranelift/src/translator/func_translator.rs
+index 1755d25..00e313a 100644
+--- a/lib/compiler-cranelift/src/translator/func_translator.rs
++++ b/lib/compiler-cranelift/src/translator/func_translator.rs
+@@ -123,6 +123,7 @@ impl FuncTranslator {
+         );
+ 
+         parse_local_decls(reader, &mut builder, num_params, environ)?;
++        environ.unwind_begin_function(&mut builder)?;
+         parse_function_body(
+             module_translation_state,
+             reader,
+@@ -131,6 +132,7 @@ impl FuncTranslator {
+             environ,
+             self.allow_unaligned_memory_accesses,
+         )?;
++        environ.unwind_finish_function(&mut builder)?;
+ 
+         builder.finalize(environ.target_config());
+         Ok(())
+@@ -259,6 +261,7 @@ fn parse_function_body(
+     while !state.control_stack.is_empty() {
+         builder.set_srcloc(cur_srcloc(reader));
+         let op = reader.read_operator()?;
++        let unwind = environ.unwind_before_operator(&op, builder, state);
+         translate_operator(
+             module_translation_state,
+             &op,
+@@ -267,6 +270,7 @@ fn parse_function_body(
+             environ,
+             allow_unaligned_memory_accesses,
+         )?;
++        environ.unwind_after_operator(&op, unwind, builder, state);
+     }
+ 
+     // The final `End` operator left us in the exit block where we need to manually add a return
+diff --git a/lib/compiler-cranelift/src/translator/mod.rs b/lib/compiler-cranelift/src/translator/mod.rs
+index bee59b3..2bd7f35 100644
+--- a/lib/compiler-cranelift/src/translator/mod.rs
++++ b/lib/compiler-cranelift/src/translator/mod.rs
+@@ -18,5 +18,5 @@ pub(crate) use self::unwind::compiled_function_unwind_info;
+ pub(crate) use self::code_translator::{MemoryAliasRegion, set_memflags_alias_region};
+ pub(crate) use {
+     self::code_translator::EXN_REF_TYPE, self::code_translator::TAG_TYPE,
+-    self::func_state::LandingPad,
++    self::func_state::FuncTranslationState, self::func_state::LandingPad,
+ };
+diff --git a/lib/compiler-cranelift/src/unwind_plan.rs b/lib/compiler-cranelift/src/unwind_plan.rs
+new file mode 100644
+index 0000000..7fc6499
+--- /dev/null
++++ b/lib/compiler-cranelift/src/unwind_plan.rs
+@@ -0,0 +1,262 @@
++//! Which functions of a module take part in unwinding the wasm stack.
++//!
++//! The host starts an unwind inside an *unwind import*. Every function that
++//! is on the wasm stack at that moment has to save its frame. This module
++//! finds the functions that can be on the stack then, so that only they are
++//! instrumented.
++//!
++//! A call may come back with the stack unwinding when it is
++//!
++//! - a call of an unwind import,
++//! - a call of a local function that makes such a call itself, or
++//! - an indirect call, because its target is not known here.
++
++use wasmer_compiler::wasmparser::{AbstractHeapType, Catch, HeapType, Operator, RefType, ValType};
++use wasmer_compiler::{FunctionBinaryReader, FunctionBodyData, MiddlewareBinaryReader};
++use wasmer_types::entity::{EntityRef, PrimaryMap};
++use wasmer_types::{
++    FunctionIndex, GlobalIndex, LocalFunctionIndex, ModuleInfo, SignatureIndex, TagIndex, Type,
++    UNWIND_FRAME_FLAG_STORE_BOUND, WasmResult, unwind_frame_ident,
++};
++
++/// The result of the analysis of one module.
++#[derive(Debug)]
++pub(crate) struct UnwindPlan {
++    /// Tells the frames of this module from the frames of other modules.
++    module_tag: u32,
++    /// By function index: a call of the function may come back with the stack
++    /// unwinding.
++    may_unwind: Vec<bool>,
++    /// By local function index: a frame of the function may hold a host
++    /// pointer.
++    host_refs: Vec<bool>,
++}
++
++/// What one function body tells the analysis.
++#[derive(Debug, Default, PartialEq, Eq)]
++struct FunctionSummary {
++    /// The functions it calls directly.
++    callees: Vec<FunctionIndex>,
++    /// Whether it makes an indirect call.
++    calls_indirect: bool,
++    /// Whether a local or the operand stack may hold a `funcref` or an
++    /// `externref`.
++    host_refs: bool,
++}
++
++impl UnwindPlan {
++    /// Analyses `module`. Returns `None` when the module has no unwind
++    /// import: it is then compiled as before.
++    pub(crate) fn analyze(
++        module: &ModuleInfo,
++        bodies: &PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
++    ) -> WasmResult<Option<Self>> {
++        if module.unwind_imports.is_empty() {
++            return Ok(None);
++        }
++        let num_functions = module.functions.len();
++        let mut may_unwind = vec![false; num_functions];
++        let mut work = Vec::new();
++        for root in &module.unwind_imports {
++            if let Some(flag) = may_unwind.get_mut(root.index()) {
++                *flag = true;
++                work.push(root.index());
++            }
++        }
++
++        // By callee: the local functions that call it directly.
++        let mut callers: Vec<Vec<usize>> = vec![Vec::new(); num_functions];
++        let mut host_refs = Vec::with_capacity(bodies.len());
++        for (local_index, body) in bodies.iter() {
++            let func_index = module.func_index(local_index);
++            let summary = summarize(module, func_index, body)?;
++            host_refs.push(summary.host_refs);
++            for callee in summary.callees {
++                if let Some(list) = callers.get_mut(callee.index()) {
++                    list.push(func_index.index());
++                }
++            }
++            if summary.calls_indirect && !may_unwind[func_index.index()] {
++                may_unwind[func_index.index()] = true;
++                work.push(func_index.index());
++            }
++        }
++        while let Some(callee) = work.pop() {
++            for &caller in &callers[callee] {
++                if !may_unwind[caller] {
++                    may_unwind[caller] = true;
++                    work.push(caller);
++                }
++            }
++        }
++
++        Ok(Some(Self {
++            module_tag: module_tag(module),
++            may_unwind,
++            host_refs,
++        }))
++    }
++
++    /// Whether a call of `callee` may come back with the stack unwinding.
++    pub(crate) fn call_may_unwind(&self, callee: FunctionIndex) -> bool {
++        self.may_unwind.get(callee.index()).copied().unwrap_or(true)
++    }
++
++    /// Whether the local function `func_index` is instrumented.
++    pub(crate) fn instruments(&self, func_index: FunctionIndex) -> bool {
++        self.call_may_unwind(func_index)
++    }
++
++    /// The `UNWIND_FRAME_FLAG_*` bits of the frames of a local function.
++    pub(crate) fn frame_flags(&self, local_index: LocalFunctionIndex) -> u32 {
++        let host_refs = self
++            .host_refs
++            .get(local_index.index())
++            .copied()
++            .unwrap_or(true);
++        if host_refs {
++            UNWIND_FRAME_FLAG_STORE_BOUND
++        } else {
++            0
++        }
++    }
++
++    /// The identity that the frames of `func_index` carry.
++    pub(crate) fn frame_ident(&self, func_index: FunctionIndex) -> u64 {
++        unwind_frame_ident(self.module_tag, func_index.as_u32())
++    }
++}
++
++/// A tag that differs between modules and between sets of unwind imports.
++///
++/// Two modules with the same tag only confuse the frame check, which then
++/// accepts a frame it should refuse.
++fn module_tag(module: &ModuleInfo) -> u32 {
++    // FNV-1a.
++    let mut hash: u32 = 0x811c_9dc5;
++    let mut add = |bytes: &[u8]| {
++        for byte in bytes {
++            hash ^= u32::from(*byte);
++            hash = hash.wrapping_mul(0x0100_0193);
++        }
++    };
++    match module.hash_string() {
++        Some(module_hash) => add(module_hash.as_bytes()),
++        None => {
++            add(module.name.as_deref().unwrap_or_default().as_bytes());
++            add(&(module.functions.len() as u64).to_le_bytes());
++            add(&(module.signatures.len() as u64).to_le_bytes());
++        }
++    }
++    for root in &module.unwind_imports {
++        add(&root.as_u32().to_le_bytes());
++    }
++    hash
++}
++
++fn is_host_ref(ty: Type) -> bool {
++    matches!(ty, Type::FuncRef | Type::ExternRef)
++}
++
++fn has_host_ref(types: &[Type]) -> bool {
++    types.iter().copied().any(is_host_ref)
++}
++
++/// Whether a value of the reference type `ty` is a host pointer in compiled
++/// code. An `exnref` is an index into the store and is not.
++fn is_host_ref_type(ty: RefType) -> bool {
++    ty != RefType::EXNREF && ty != RefType::EXN
++}
++
++fn summarize(
++    module: &ModuleInfo,
++    func_index: FunctionIndex,
++    body: &FunctionBodyData<'_>,
++) -> WasmResult<FunctionSummary> {
++    let mut summary = FunctionSummary::default();
++    let results_have_host_ref = |sig_index: SignatureIndex| {
++        module
++            .signatures
++            .get(sig_index)
++            .is_none_or(|signature| has_host_ref(signature.results()))
++    };
++
++    // The parameters are locals.
++    summary.host_refs = module
++        .functions
++        .get(func_index)
++        .and_then(|sig_index| module.signatures.get(*sig_index))
++        .is_none_or(|signature| has_host_ref(signature.params()));
++
++    let mut reader = MiddlewareBinaryReader::new_with_offset(body.data, body.module_offset);
++    let local_groups = reader.read_local_count()?;
++    for _ in 0..local_groups {
++        let (_count, ty) = reader.read_local_decl()?;
++        if let ValType::Ref(ty) = ty {
++            summary.host_refs |= is_host_ref_type(ty);
++        }
++    }
++
++    // The function body is one block. It ends with the `end` that closes it.
++    let mut depth = 1usize;
++    while depth > 0 {
++        match reader.read_operator()? {
++            Operator::Block { .. }
++            | Operator::Loop { .. }
++            | Operator::If { .. }
++            | Operator::Try { .. } => depth += 1,
++            Operator::TryTable { try_table } => {
++                depth += 1;
++                for catch in &try_table.catches {
++                    let (Catch::One { tag, .. } | Catch::OneRef { tag, .. }) = catch else {
++                        continue;
++                    };
++                    // The handler gets the payload of the exception.
++                    summary.host_refs |= module
++                        .tags
++                        .get(TagIndex::from_u32(*tag))
++                        .and_then(|sig_index| module.signatures.get(*sig_index))
++                        .is_none_or(|signature| has_host_ref(signature.params()));
++                }
++            }
++            Operator::End => depth -= 1,
++            Operator::Call { function_index } => {
++                let callee = FunctionIndex::from_u32(function_index);
++                if !summary.callees.contains(&callee) {
++                    summary.callees.push(callee);
++                }
++                summary.host_refs |= module
++                    .functions
++                    .get(callee)
++                    .is_none_or(|sig_index| results_have_host_ref(*sig_index));
++            }
++            Operator::CallIndirect { type_index, .. } => {
++                summary.calls_indirect = true;
++                summary.host_refs |= results_have_host_ref(SignatureIndex::from_u32(type_index));
++            }
++            Operator::RefFunc { .. } | Operator::TableGet { .. } => summary.host_refs = true,
++            Operator::RefNull { hty } => {
++                let is_exn = matches!(
++                    hty,
++                    HeapType::Abstract {
++                        ty: AbstractHeapType::Exn | AbstractHeapType::NoExn,
++                        ..
++                    }
++                );
++                summary.host_refs |= !is_exn;
++            }
++            Operator::GlobalGet { global_index } => {
++                summary.host_refs |= module
++                    .globals
++                    .get(GlobalIndex::from_u32(global_index))
++                    .is_none_or(|global| is_host_ref(global.ty));
++            }
++            _ => {}
++        }
++    }
++    Ok(summary)
++}
++
++#[cfg(test)]
++#[path = "unwind_plan_test.rs"]
++mod tests;
+diff --git a/lib/compiler-cranelift/src/unwind_plan_test.rs b/lib/compiler-cranelift/src/unwind_plan_test.rs
+new file mode 100644
+index 0000000..4609e81
+--- /dev/null
++++ b/lib/compiler-cranelift/src/unwind_plan_test.rs
+@@ -0,0 +1,158 @@
++use super::*;
++use wasmer_types::FunctionType;
++
++/// Function bodies as they stand in the code section: the local
++/// declarations, then the operators.
++const EMPTY: &[u8] = &[0x00, 0x0b];
++const CALL_0: &[u8] = &[0x00, 0x10, 0x00, 0x0b];
++const CALL_1: &[u8] = &[0x00, 0x10, 0x01, 0x0b];
++const CALL_2: &[u8] = &[0x00, 0x10, 0x02, 0x0b];
++const CALL_5: &[u8] = &[0x00, 0x10, 0x05, 0x0b];
++/// `block (call 2) end`, then `loop (call 2) end`.
++const CALL_2_IN_BLOCKS: &[u8] = &[
++    0x00, 0x02, 0x40, 0x10, 0x02, 0x0b, 0x03, 0x40, 0x10, 0x02, 0x0b, 0x0b,
++];
++const CALL_INDIRECT: &[u8] = &[0x00, 0x11, 0x00, 0x00, 0x0b];
++const FUNCREF_LOCAL: &[u8] = &[0x01, 0x01, 0x70, 0x0b];
++const EXNREF_LOCAL: &[u8] = &[0x01, 0x01, 0x69, 0x0b];
++const REF_NULL_FUNC: &[u8] = &[0x00, 0xd0, 0x70, 0x1a, 0x0b];
++const REF_NULL_EXN: &[u8] = &[0x00, 0xd0, 0x69, 0x1a, 0x0b];
++const REF_FUNC_2: &[u8] = &[0x00, 0xd2, 0x02, 0x1a, 0x0b];
++
++/// A module with two imported functions and the given local functions. All
++/// functions have the type `() -> ()`.
++fn module(imports: usize, locals: usize) -> ModuleInfo {
++    let mut module = ModuleInfo::new();
++    let signature = module.signatures.push(FunctionType::new(vec![], vec![]));
++    for _ in 0..imports + locals {
++        module.functions.push(signature);
++    }
++    module.num_imported_functions = imports;
++    module
++}
++
++fn bodies(list: &[&'static [u8]]) -> PrimaryMap<LocalFunctionIndex, FunctionBodyData<'static>> {
++    list.iter()
++        .map(|&data| FunctionBodyData {
++            data,
++            module_offset: 0,
++        })
++        .collect()
++}
++
++fn function(index: usize) -> FunctionIndex {
++    FunctionIndex::new(index)
++}
++
++#[test]
++fn a_module_without_unwind_imports_has_no_plan() {
++    let module = module(2, 1);
++    let plan = UnwindPlan::analyze(&module, &bodies(&[CALL_0])).unwrap();
++    assert!(plan.is_none());
++}
++
++#[test]
++fn only_functions_that_reach_an_unwind_import_are_instrumented() {
++    // 0: import, may start an unwind. 1: import, may not.
++    let mut module = module(2, 6);
++    module.unwind_imports = vec![function(0)];
++    let bodies = bodies(&[
++        CALL_0,        // 2 calls the unwind import
++        CALL_2,        // 3 calls 2
++        CALL_1,        // 4 calls the other import
++        CALL_INDIRECT, // 5 calls a target that is not known
++        CALL_5,        // 6 calls 5
++        EMPTY,         // 7 calls nothing
++    ]);
++    let plan = UnwindPlan::analyze(&module, &bodies).unwrap().unwrap();
++
++    assert!(plan.call_may_unwind(function(0)));
++    assert!(!plan.call_may_unwind(function(1)));
++    let instrumented: Vec<bool> = (2..8).map(|i| plan.instruments(function(i))).collect();
++    assert_eq!(instrumented, [true, true, false, true, true, false]);
++}
++
++#[test]
++fn calls_inside_nested_blocks_are_seen() {
++    let mut module = module(2, 2);
++    module.unwind_imports = vec![function(0)];
++    let bodies = bodies(&[CALL_0, CALL_2_IN_BLOCKS]);
++    let plan = UnwindPlan::analyze(&module, &bodies).unwrap().unwrap();
++    assert!(plan.instruments(function(3)));
++}
++
++#[test]
++fn a_cycle_of_callers_is_instrumented_once_one_of_them_unwinds() {
++    // 2 calls 3 and 3 calls 2. Neither reaches the unwind import.
++    let mut module = module(2, 2);
++    module.unwind_imports = vec![function(0)];
++    let cycle: &[u8] = &[0x00, 0x10, 0x03, 0x0b];
++    let plan = UnwindPlan::analyze(&module, &bodies(&[cycle, CALL_2]))
++        .unwrap()
++        .unwrap();
++    assert!(!plan.instruments(function(2)));
++    assert!(!plan.instruments(function(3)));
++
++    // Now 3 also calls the unwind import.
++    let both: &[u8] = &[0x00, 0x10, 0x02, 0x10, 0x00, 0x0b];
++    let plan = UnwindPlan::analyze(&module, &bodies(&[cycle, both]))
++        .unwrap()
++        .unwrap();
++    assert!(plan.instruments(function(2)));
++    assert!(plan.instruments(function(3)));
++}
++
++#[test]
++fn a_function_that_handles_host_references_binds_its_frames() {
++    let mut module = module(2, 6);
++    module.unwind_imports = vec![function(0)];
++    let bodies = bodies(&[
++        CALL_0,
++        FUNCREF_LOCAL,
++        EXNREF_LOCAL,
++        REF_NULL_FUNC,
++        REF_NULL_EXN,
++        REF_FUNC_2,
++    ]);
++    let plan = UnwindPlan::analyze(&module, &bodies).unwrap().unwrap();
++    let flags: Vec<u32> = (0..6)
++        .map(|i| plan.frame_flags(LocalFunctionIndex::new(i)))
++        .collect();
++    let bound = UNWIND_FRAME_FLAG_STORE_BOUND;
++    assert_eq!(flags, [0, bound, 0, bound, 0, bound]);
++}
++
++#[test]
++fn a_call_that_returns_a_host_reference_binds_the_frames_of_its_caller() {
++    let mut module = module(2, 1);
++    module.unwind_imports = vec![function(0)];
++    let returns_funcref = module
++        .signatures
++        .push(FunctionType::new(vec![], vec![Type::FuncRef]));
++    module.functions[function(1)] = returns_funcref;
++    let plan = UnwindPlan::analyze(&module, &bodies(&[CALL_1]))
++        .unwrap()
++        .unwrap();
++    assert_eq!(
++        plan.frame_flags(LocalFunctionIndex::new(0)),
++        UNWIND_FRAME_FLAG_STORE_BOUND
++    );
++}
++
++#[test]
++fn the_frame_ident_differs_between_sets_of_unwind_imports() {
++    let mut module = module(2, 1);
++    module.unwind_imports = vec![function(0)];
++    let first = UnwindPlan::analyze(&module, &bodies(&[EMPTY]))
++        .unwrap()
++        .unwrap();
++    module.unwind_imports = vec![function(0), function(1)];
++    let second = UnwindPlan::analyze(&module, &bodies(&[EMPTY]))
++        .unwrap()
++        .unwrap();
++    assert_ne!(
++        first.frame_ident(function(2)),
++        second.frame_ident(function(2))
++    );
++    assert_eq!((first.frame_ident(function(2)) >> 32) as u32, 2);
++}
+diff --git a/lib/compiler/src/artifact_builders/artifact_builder.rs b/lib/compiler/src/artifact_builders/artifact_builder.rs
+index 9957277..7caa629 100644
+--- a/lib/compiler/src/artifact_builders/artifact_builder.rs
++++ b/lib/compiler/src/artifact_builders/artifact_builder.rs
+@@ -99,6 +99,7 @@ impl ArtifactBuild {
+         }
+ 
+         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
++        module.unwind_imports = compiler.unwind_imports(&module);
+         module.hash = Some(ModuleHash::new(data));
+         let compile_info = CompileModuleInfo {
+             module: Arc::new(module),
+diff --git a/lib/compiler/src/compiler.rs b/lib/compiler/src/compiler.rs
+index e3644bd..a346a71 100644
+--- a/lib/compiler/src/compiler.rs
++++ b/lib/compiler/src/compiler.rs
+@@ -31,7 +31,8 @@ use object::{
+ use std::{boxed::Box, sync::Arc};
+ use target_lexicon::BinaryFormat;
+ use wasmer_types::{
+-    CompilationProgressCallback, Features, FunctionIndex, LocalFunctionIndex,
++    CompilationProgressCallback, Features, FunctionIndex, LocalFunctionIndex, ModuleInfo,
++    UnwindImport,
+     entity::{EntityRef, PrimaryMap},
+     error::CompileError,
+     target::{CpuFeature, Target, UserCompilerOptimizations},
+@@ -160,6 +161,17 @@ pub trait CompilerConfig {
+         // in case they create an IR that they can verify.
+     }
+ 
++    /// Name the imported functions that may unwind the wasm stack.
++    ///
++    /// A backend with this feature adds code to the functions that can be on
++    /// the stack when one of these imports is called. The host can then take
++    /// the frames of these functions off the stack and put them back later.
++    /// A module that imports none of them is compiled as before.
++    fn unwind_imports(&mut self, _imports: Vec<UnwindImport>) {
++        // By default we do nothing, so the modules of this backend cannot be
++        // unwound by the engine.
++    }
++
+     /// For the LLVM compiler, enable m0 optimization that passes pointer to first memory as a hidden argument.
+     fn enable_m0_pass_param(&mut self, _enable: bool) {
+         // By default we do nothing, each backend will need to customize this
+@@ -276,6 +288,14 @@ pub trait Compiler: Send + std::fmt::Debug {
+         false
+     }
+ 
++    /// Get the imported functions of `module` that may unwind the wasm stack.
++    ///
++    /// The result is kept in [`ModuleInfo::unwind_imports`]. It is empty when
++    /// the compiler adds no unwind code to the module.
++    fn unwind_imports(&self, _module: &ModuleInfo) -> Vec<FunctionIndex> {
++        Vec::new()
++    }
++
+     /// Get the CpuFeatures used by the compiler
+     fn get_cpu_features_used(&self, cpu_features: &EnumSet<CpuFeature>) -> EnumSet<CpuFeature> {
+         *cpu_features
+diff --git a/lib/compiler/src/engine/artifact.rs b/lib/compiler/src/engine/artifact.rs
+index 809dbe8..c03dddb 100644
+--- a/lib/compiler/src/engine/artifact.rs
++++ b/lib/compiler/src/engine/artifact.rs
+@@ -1588,6 +1588,7 @@ impl Artifact {
+             .collect();
+ 
+         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
++        module.unwind_imports = compiler.unwind_imports(&module);
+         let compile_info = CompileModuleInfo {
+             module: Arc::new(module),
+             features: features.clone(),
+diff --git a/lib/types/src/lib.rs b/lib/types/src/lib.rs
+index 02184d5..1c97aab 100644
+--- a/lib/types/src/lib.rs
++++ b/lib/types/src/lib.rs
+@@ -36,6 +36,7 @@ pub mod target;
+ mod trapcode;
+ mod types;
+ mod units;
++mod unwind;
+ mod utils;
+ mod value;
+ mod vmoffsets;
+@@ -78,6 +79,14 @@ pub use crate::stack::{FrameInfo, SourceLoc, TrapInformation};
+ pub use crate::store_id::StoreId;
+ pub use crate::table::TableStyle;
+ pub use crate::trapcode::TrapCode;
++pub use crate::unwind::{
++    ASYNCIFY_START_UNWIND_EXPORT, UNWIND_FRAME_FLAG_NOT_A_SITE, UNWIND_FRAME_FLAG_STORE_BOUND,
++    UNWIND_FRAME_MAX_PAYLOAD, UNWIND_FRAME_PAYLOAD_OFFSET, UNWIND_FRAME_PAYLOAD_SIZE_OFFSET,
++    UNWIND_FRAME_SITE_OFFSET, UNWIND_STATE_NORMAL, UNWIND_STATE_REWINDING, UNWIND_STATE_UNWINDING,
++    UNWIND_STATE_WORD_OFFSET, UnwindError, UnwindException, UnwindFrame, UnwindImport,
++    UnwindPhase, UnwindSnapshot, module_unwinds_through, resolve_unwind_imports,
++    unwind_frame_ident,
++};
+ pub use crate::utils::is_wasm;
+ pub use crate::vmoffsets::{VMBuiltinFunctionIndex, VMOffsets, vmctx_offset};
+ pub use serialize::MetadataHeader;
+diff --git a/lib/types/src/module.rs b/lib/types/src/module.rs
+index 3b891c6..a014e56 100644
+--- a/lib/types/src/module.rs
++++ b/lib/types/src/module.rs
+@@ -169,6 +169,13 @@ pub struct ModuleInfo {
+     /// Whether local function entry points take a hidden memory #0 base parameter (used by LLVM).
+     pub m0_pass_param_enabled: bool,
+ 
++    /// The imported functions that may start an unwind of the wasm stack.
++    ///
++    /// The compiler fills this in when it instruments the module for unwind
++    /// and rewind. An empty list means the code is not instrumented, and the
++    /// host must not start an unwind in it.
++    pub unwind_imports: Vec<FunctionIndex>,
++
+     /// WebAssembly functions (imported and local).
+     pub functions: PrimaryMap<FunctionIndex, SignatureIndex>,
+ 
+@@ -223,6 +230,7 @@ pub struct ArchivableModuleInfo {
+     signatures: PrimaryMap<SignatureIndex, FunctionType>,
+     signature_hashes: PrimaryMap<SignatureIndex, SignatureHash>,
+     m0_pass_param_enabled: bool,
++    unwind_imports: Vec<FunctionIndex>,
+     functions: PrimaryMap<FunctionIndex, SignatureIndex>,
+     tables: PrimaryMap<TableIndex, TableType>,
+     memories: PrimaryMap<MemoryIndex, MemoryType>,
+@@ -241,6 +249,7 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
+     fn from(it: ModuleInfo) -> Self {
+         Self {
+             m0_pass_param_enabled: it.m0_pass_param_enabled,
++            unwind_imports: it.unwind_imports,
+             name: it.name,
+             hash: it.hash,
+             imports: it.imports,
+@@ -273,6 +282,7 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
+     fn from(it: ArchivableModuleInfo) -> Self {
+         Self {
+             m0_pass_param_enabled: it.m0_pass_param_enabled,
++            unwind_imports: it.unwind_imports,
+             id: Default::default(),
+             name: it.name,
+             hash: it.hash,
+@@ -343,6 +353,7 @@ impl PartialEq for ModuleInfo {
+     fn eq(&self, other: &Self) -> bool {
+         self.name == other.name
+             && self.m0_pass_param_enabled == other.m0_pass_param_enabled
++            && self.unwind_imports == other.unwind_imports
+             && self.imports == other.imports
+             && self.exports == other.exports
+             && self.start_function == other.start_function
+diff --git a/lib/types/src/serialize.rs b/lib/types/src/serialize.rs
+index 531c639..1a1150b 100644
+--- a/lib/types/src/serialize.rs
++++ b/lib/types/src/serialize.rs
+@@ -14,7 +14,7 @@ pub struct MetadataHeader {
+ impl MetadataHeader {
+     /// Current ABI version. Increment this any time breaking changes are made
+     /// to the format of the serialized data.
+-    pub const CURRENT_VERSION: u32 = 25;
++    pub const CURRENT_VERSION: u32 = 26;
+ 
+     /// Magic number to identify wasmer metadata.
+     const MAGIC: [u8; 8] = *b"WASMER\0\0";
+diff --git a/lib/types/src/unwind.rs b/lib/types/src/unwind.rs
+new file mode 100644
+index 0000000..bdd75f0
+--- /dev/null
++++ b/lib/types/src/unwind.rs
+@@ -0,0 +1,335 @@
++//! Types shared by the compiler and the VM for unwinding and rewinding the
++//! wasm stack.
++//!
++//! A compiler that supports it instruments the functions that can reach an
++//! *unwind import*. The host starts an unwind inside such an import. Every
++//! frame on the wasm stack then saves its locals and operand stack and
++//! returns. A rewind enters the same functions again and each one takes its
++//! frame back.
++//!
++//! The layout below is what instrumented code and the VM agree on.
++
++use crate::{ExportIndex, FunctionIndex, ImportIndex, ModuleInfo, StoreId, Type};
++use std::fmt;
++use std::sync::Arc;
++use thiserror::Error;
++
++/// Value of the state word while the wasm stack runs normally.
++pub const UNWIND_STATE_NORMAL: u32 = 0;
++/// Value of the state word while the wasm stack unwinds to the host.
++pub const UNWIND_STATE_UNWINDING: u32 = 1;
++/// Value of the state word while the wasm stack rewinds.
++pub const UNWIND_STATE_REWINDING: u32 = 2;
++
++/// Offset of the state word in the store's unwind state.
++pub const UNWIND_STATE_WORD_OFFSET: i32 = 0;
++
++/// Offset of the site index (`u32`) in a saved frame.
++pub const UNWIND_FRAME_SITE_OFFSET: i32 = 0;
++/// Offset of the payload size in bytes (`u32`) in a saved frame.
++pub const UNWIND_FRAME_PAYLOAD_SIZE_OFFSET: i32 = 4;
++/// Offset of the payload in a saved frame.
++pub const UNWIND_FRAME_PAYLOAD_OFFSET: i32 = 16;
++
++/// Flag of a saved frame: it may hold a host pointer (a `funcref` or an
++/// `externref`), so it is only valid in the store that saved it.
++pub const UNWIND_FRAME_FLAG_STORE_BOUND: u32 = 1;
++
++/// Flag of a call of `unwind_push`: the caller is not instrumented and cannot
++/// save a frame. The stack was unwinding when a call returned to it.
++pub const UNWIND_FRAME_FLAG_NOT_A_SITE: u32 = 2;
++
++/// The largest payload of one frame, in bytes.
++pub const UNWIND_FRAME_MAX_PAYLOAD: u32 = 1 << 26;
++
++/// Export by which a module instrumented by binaryen's asyncify pass is
++/// recognised. Such a module unwinds itself and is not instrumented again.
++pub const ASYNCIFY_START_UNWIND_EXPORT: &str = "asyncify_start_unwind";
++
++/// An imported function that may start an unwind of the wasm stack.
++#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub struct UnwindImport {
++    /// The module namespace of the import.
++    pub module: String,
++    /// The name of the import.
++    pub name: String,
++}
++
++impl UnwindImport {
++    /// Creates the description of an import that may start an unwind.
++    pub fn new(module: impl Into<String>, name: impl Into<String>) -> Self {
++        Self {
++            module: module.into(),
++            name: name.into(),
++        }
++    }
++}
++
++/// Packs the identity of a function for the frame check.
++///
++/// The low half is a tag of the module, the high half the index of the
++/// function in it.
++pub fn unwind_frame_ident(module_tag: u32, func_index: u32) -> u64 {
++    u64::from(module_tag) | (u64::from(func_index) << 32)
++}
++
++/// The function imports of `module` that are named in `imports`.
++///
++/// The result is empty when the module carries binaryen's asyncify exports:
++/// that module unwinds itself.
++pub fn resolve_unwind_imports(module: &ModuleInfo, imports: &[UnwindImport]) -> Vec<FunctionIndex> {
++    if imports.is_empty() {
++        return Vec::new();
++    }
++    let has_asyncify = matches!(
++        module.exports.get(ASYNCIFY_START_UNWIND_EXPORT),
++        Some(ExportIndex::Function(_))
++    );
++    if has_asyncify {
++        return Vec::new();
++    }
++    let mut roots = Vec::new();
++    for (key, index) in module.imports.iter() {
++        let ImportIndex::Function(func_index) = index else {
++            continue;
++        };
++        let listed = imports
++            .iter()
++            .any(|import| import.module == key.module && import.name == key.field);
++        if listed && !roots.contains(func_index) {
++            roots.push(*func_index);
++        }
++    }
++    roots
++}
++
++/// Whether `module` was instrumented so that its import `namespace.name` can
++/// start an unwind.
++pub fn module_unwinds_through(module: &ModuleInfo, namespace: &str, name: &str) -> bool {
++    if module.unwind_imports.is_empty() {
++        return false;
++    }
++    module.imports.iter().any(|(key, index)| {
++        let ImportIndex::Function(func_index) = index else {
++            return false;
++        };
++        key.module == namespace && key.field == name && module.unwind_imports.contains(func_index)
++    })
++}
++
++/// What the wasm stack of a store is doing.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum UnwindPhase {
++    /// The wasm stack runs normally.
++    Normal,
++    /// The wasm stack unwinds to the host.
++    Unwinding,
++    /// The wasm stack rewinds.
++    Rewinding,
++}
++
++impl UnwindPhase {
++    /// The phase a state word stands for.
++    pub fn from_state_word(word: u32) -> Option<Self> {
++        match word {
++            UNWIND_STATE_NORMAL => Some(Self::Normal),
++            UNWIND_STATE_UNWINDING => Some(Self::Unwinding),
++            UNWIND_STATE_REWINDING => Some(Self::Rewinding),
++            _ => None,
++        }
++    }
++
++    /// The state word of this phase.
++    pub fn state_word(self) -> u32 {
++        match self {
++            Self::Normal => UNWIND_STATE_NORMAL,
++            Self::Unwinding => UNWIND_STATE_UNWINDING,
++            Self::Rewinding => UNWIND_STATE_REWINDING,
++        }
++    }
++}
++
++impl fmt::Display for UnwindPhase {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str(match self {
++            Self::Normal => "running",
++            Self::Unwinding => "unwinding",
++            Self::Rewinding => "rewinding",
++        })
++    }
++}
++
++/// Why an unwind or a rewind of the wasm stack failed.
++#[derive(Error, Debug, Clone, PartialEq, Eq)]
++pub enum UnwindError {
++    /// The store belongs to a backend that cannot unwind the wasm stack.
++    #[error("this store cannot unwind the wasm stack")]
++    Unsupported,
++    /// The wasm stack is in another phase than the operation needs.
++    #[error("the wasm stack is {found}, the operation needs it {expected}")]
++    WrongPhase {
++        /// The phase the operation needs.
++        expected: UnwindPhase,
++        /// The phase the store is in.
++        found: UnwindPhase,
++    },
++    /// A function asked for a frame larger than the limit.
++    #[error("a stack frame of {size} bytes is over the limit")]
++    FrameTooLarge {
++        /// The payload size the function asked for, in bytes.
++        size: u32,
++    },
++    /// The unwind reached code that cannot save its frame.
++    #[error("the unwind passed through function {func_index}, which cannot save its frame there")]
++    NotInstrumented {
++        /// The index of the function in its module.
++        func_index: u32,
++    },
++    /// A function was entered during a rewind, but no saved frame is left.
++    #[error("function {func_index} rewinds, but no saved frame is left")]
++    NoFrame {
++        /// The index of the function in its module.
++        func_index: u32,
++    },
++    /// The next saved frame belongs to another function.
++    #[error("function {func_index} rewinds, but the next frame is of function {found_func_index}")]
++    FrameMismatch {
++        /// The index of the function that asked for its frame.
++        func_index: u32,
++        /// The index of the function that saved the frame.
++        found_func_index: u32,
++    },
++    /// The rewind reached its end, but saved frames are left.
++    #[error("the rewind ended with {count} saved frames left")]
++    FramesLeft {
++        /// The number of frames that were not taken back.
++        count: usize,
++    },
++    /// The snapshot holds host pointers and was saved by another store.
++    #[error("the stack snapshot holds host references of another store")]
++    StoreBound,
++    /// The target store already holds exception objects.
++    #[error("the store already holds exception objects")]
++    ExceptionsPresent,
++    /// An exception of the snapshot has no matching tag in the target store.
++    #[error("exception tag {tag} is missing or differs in this store")]
++    TagMismatch {
++        /// The index of the tag in the store.
++        tag: u32,
++    },
++}
++
++/// One saved frame of the wasm stack.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct UnwindFrame {
++    /// The identity of the function, see [`unwind_frame_ident`].
++    pub ident: u64,
++    /// The `UNWIND_FRAME_FLAG_*` bits of the frame.
++    pub flags: u32,
++    /// The frame as instrumented code reads it: header, then payload.
++    pub data: Box<[u128]>,
++}
++
++/// One exception object of the store that saved a snapshot.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct UnwindException {
++    /// The index of the exception's tag in the store.
++    pub tag: u32,
++    /// The parameter types of the tag.
++    pub params: Box<[Type]>,
++    /// The payload of the exception, one raw value per parameter.
++    pub payload: Box<[u128]>,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++struct UnwindSnapshotInner {
++    store: StoreId,
++    frames: Vec<UnwindFrame>,
++    exceptions: Vec<UnwindException>,
++    store_bound: bool,
++}
++
++/// The wasm stack of a store, as saved by an unwind.
++///
++/// A rewind in the same store continues where the unwind began. A rewind in
++/// another store does the same, when that store was set up like the first
++/// one: the same modules instantiated in the same order, with a copy of the
++/// memories, tables and globals.
++///
++/// Cloning is cheap: the clones share the saved frames.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct UnwindSnapshot {
++    inner: Arc<UnwindSnapshotInner>,
++}
++
++impl UnwindSnapshot {
++    /// Builds a snapshot from its parts.
++    ///
++    /// `frames` are in the order they were saved, the innermost first.
++    /// `exceptions` are all exception objects of the store, in the order of
++    /// their indices.
++    ///
++    /// # Safety
++    ///
++    /// Instrumented code reads the frames back without checking the values in
++    /// them. Each frame must have been saved by instrumented code of the
++    /// function its `ident` names, and it must not have been changed since.
++    pub unsafe fn from_parts(
++        store: StoreId,
++        frames: Vec<UnwindFrame>,
++        exceptions: Vec<UnwindException>,
++    ) -> Self {
++        let frame_bound = frames
++            .iter()
++            .any(|frame| frame.flags & UNWIND_FRAME_FLAG_STORE_BOUND != 0);
++        let exception_bound = exceptions.iter().any(|exception| {
++            exception
++                .params
++                .iter()
++                .any(|ty| matches!(ty, Type::FuncRef | Type::ExternRef))
++        });
++        Self {
++            inner: Arc::new(UnwindSnapshotInner {
++                store,
++                frames,
++                exceptions,
++                store_bound: frame_bound || exception_bound,
++            }),
++        }
++    }
++
++    /// The store that saved this snapshot.
++    pub fn store_id(&self) -> StoreId {
++        self.inner.store
++    }
++
++    /// The saved frames, the innermost first.
++    pub fn frames(&self) -> &[UnwindFrame] {
++        &self.inner.frames
++    }
++
++    /// The exception objects of the store at the time of the unwind.
++    pub fn exceptions(&self) -> &[UnwindException] {
++        &self.inner.exceptions
++    }
++
++    /// Whether the snapshot may hold host pointers.
++    ///
++    /// Such a snapshot only rewinds in the store that saved it.
++    pub fn is_store_bound(&self) -> bool {
++        self.inner.store_bound
++    }
++
++    /// The size of the saved frames in bytes.
++    pub fn frames_size(&self) -> usize {
++        self.inner
++            .frames
++            .iter()
++            .map(|frame| frame.data.len() * size_of::<u128>())
++            .sum()
++    }
++}
++
++#[cfg(test)]
++#[path = "unwind_test.rs"]
++mod tests;
+diff --git a/lib/types/src/unwind_test.rs b/lib/types/src/unwind_test.rs
+new file mode 100644
+index 0000000..5305bfe
+--- /dev/null
++++ b/lib/types/src/unwind_test.rs
+@@ -0,0 +1,108 @@
++use super::*;
++use crate::ImportKey;
++use crate::entity::EntityRef;
++
++fn module_with_imports(imports: &[(&str, &str)]) -> ModuleInfo {
++    let mut module = ModuleInfo::new();
++    for (index, (namespace, name)) in imports.iter().enumerate() {
++        module.imports.insert(
++            ImportKey {
++                module: namespace.to_string(),
++                field: name.to_string(),
++                import_idx: index as u32,
++            },
++            ImportIndex::Function(FunctionIndex::new(index)),
++        );
++    }
++    module
++}
++
++#[test]
++fn an_empty_list_names_no_import() {
++    let module = module_with_imports(&[("wasix_32v1", "proc_fork")]);
++    assert!(resolve_unwind_imports(&module, &[]).is_empty());
++}
++
++#[test]
++fn a_listed_import_is_found_by_namespace_and_name() {
++    let module = module_with_imports(&[
++        ("wasix_32v1", "fd_write"),
++        ("wasix_32v1", "proc_fork"),
++        ("other", "proc_fork"),
++    ]);
++    let list = [UnwindImport::new("wasix_32v1", "proc_fork")];
++    let roots = resolve_unwind_imports(&module, &list);
++    assert_eq!(roots, vec![FunctionIndex::new(1)]);
++}
++
++#[test]
++fn a_module_with_asyncify_exports_is_left_alone() {
++    let mut module = module_with_imports(&[("wasix_32v1", "proc_fork")]);
++    module.exports.insert(
++        ASYNCIFY_START_UNWIND_EXPORT.to_string(),
++        ExportIndex::Function(FunctionIndex::new(7)),
++    );
++    let list = [UnwindImport::new("wasix_32v1", "proc_fork")];
++    assert!(resolve_unwind_imports(&module, &list).is_empty());
++}
++
++#[test]
++fn a_module_reports_the_imports_it_unwinds_through() {
++    let mut module =
++        module_with_imports(&[("wasix_32v1", "fd_write"), ("wasix_32v1", "proc_fork")]);
++    assert!(!module_unwinds_through(&module, "wasix_32v1", "proc_fork"));
++    module.unwind_imports = vec![FunctionIndex::new(1)];
++    assert!(module_unwinds_through(&module, "wasix_32v1", "proc_fork"));
++    assert!(!module_unwinds_through(&module, "wasix_32v1", "fd_write"));
++    assert!(!module_unwinds_through(&module, "other", "proc_fork"));
++}
++
++#[test]
++fn the_frame_ident_keeps_module_tag_and_function_apart() {
++    let ident = unwind_frame_ident(0xdead_beef, 42);
++    assert_eq!(ident as u32, 0xdead_beef);
++    assert_eq!((ident >> 32) as u32, 42);
++}
++
++#[test]
++fn a_frame_with_the_flag_binds_the_snapshot_to_its_store() {
++    let store = StoreId::default();
++    let plain = UnwindFrame {
++        ident: 1,
++        flags: 0,
++        data: vec![0u128; 2].into_boxed_slice(),
++    };
++    let bound = UnwindFrame {
++        ident: 2,
++        flags: UNWIND_FRAME_FLAG_STORE_BOUND,
++        data: vec![0u128; 1].into_boxed_slice(),
++    };
++    // SAFETY: the snapshots are never given to instrumented code.
++    let free = unsafe { UnwindSnapshot::from_parts(store, vec![plain.clone()], Vec::new()) };
++    assert!(!free.is_store_bound());
++    assert_eq!(free.frames_size(), 32);
++    // SAFETY: as above.
++    let tied = unsafe { UnwindSnapshot::from_parts(store, vec![plain, bound], Vec::new()) };
++    assert!(tied.is_store_bound());
++}
++
++#[test]
++fn an_exception_with_a_host_reference_binds_the_snapshot() {
++    let store = StoreId::default();
++    let numbers = UnwindException {
++        tag: 1,
++        params: vec![Type::I32].into_boxed_slice(),
++        payload: vec![5u128].into_boxed_slice(),
++    };
++    let reference = UnwindException {
++        tag: 2,
++        params: vec![Type::FuncRef].into_boxed_slice(),
++        payload: vec![0u128].into_boxed_slice(),
++    };
++    // SAFETY: the snapshots are never given to instrumented code.
++    let free = unsafe { UnwindSnapshot::from_parts(store, Vec::new(), vec![numbers.clone()]) };
++    assert!(!free.is_store_bound());
++    // SAFETY: as above.
++    let tied = unsafe { UnwindSnapshot::from_parts(store, Vec::new(), vec![numbers, reference]) };
++    assert!(tied.is_store_bound());
++}
+diff --git a/lib/types/src/vmoffsets.rs b/lib/types/src/vmoffsets.rs
+index cdd7c91..535432e 100644
+--- a/lib/types/src/vmoffsets.rs
++++ b/lib/types/src/vmoffsets.rs
+@@ -172,9 +172,24 @@ impl VMBuiltinFunctionIndex {
+         Self(35)
+     }
+ 
++    /// Returns an index for the `unwind_push` builtin function.
++    ///
++    /// Instrumented code calls it to save one frame while the stack unwinds.
++    pub const fn get_imported_unwind_push_index() -> Self {
++        Self(36)
++    }
++
++    /// Returns an index for the `rewind_pop` builtin function.
++    ///
++    /// Instrumented code calls it to take one frame back while the stack
++    /// rewinds.
++    pub const fn get_imported_rewind_pop_index() -> Self {
++        Self(37)
++    }
++
+     /// Returns the total number of builtin functions.
+     pub const fn builtin_functions_total_number() -> u32 {
+-        36
++        38
+     }
+ 
+     /// Return the index as an u32 number.
+@@ -240,6 +255,7 @@ pub struct VMOffsets {
+     vmctx_gas_limiter_pointer: u32,
+     vmctx_stack_limit_begin: u32,
+     vmctx_stack_limit_initial_begin: u32,
++    vmctx_unwind_state_begin: u32,
+     size_of_vmctx: u32,
+ }
+ 
+@@ -308,6 +324,7 @@ impl VMOffsets {
+             vmctx_gas_limiter_pointer: 0,
+             vmctx_stack_limit_begin: 0,
+             vmctx_stack_limit_initial_begin: 0,
++            vmctx_unwind_state_begin: 0,
+             size_of_vmctx: 0,
+         };
+         ret.precompute()?;
+@@ -345,6 +362,7 @@ impl VMOffsets {
+             vmctx_gas_limiter_pointer: 0,
+             vmctx_stack_limit_begin: 0,
+             vmctx_stack_limit_initial_begin: 0,
++            vmctx_unwind_state_begin: 0,
+             size_of_vmctx: 0,
+         }
+     }
+@@ -457,9 +475,17 @@ impl VMOffsets {
+             .vmctx_stack_limit_begin
+             .checked_add(4)
+             .ok_or(ERR_MESSAGE)?;
++        // The pointer to the store's unwind state is the last field. It sits
++        // behind every field older code reads, so no older offset moves.
++        self.vmctx_unwind_state_begin = align(
++            self.vmctx_stack_limit_begin
++                .checked_add(8)
++                .ok_or(ERR_MESSAGE)?,
++            pointer_size,
++        );
+         self.size_of_vmctx = self
+-            .vmctx_stack_limit_begin
+-            .checked_add(4)
++            .vmctx_unwind_state_begin
++            .checked_add(pointer_size)
+             .ok_or(ERR_MESSAGE)?;
+ 
+         Ok(())
+@@ -770,6 +796,13 @@ impl VMOffsets {
+         self.vmctx_builtin_functions_begin
+     }
+ 
++    /// The offset of the pointer to the store's unwind state.
++    ///
++    /// Code compiled with unwind support reads the state through it.
++    pub fn vmctx_unwind_state(&self) -> u32 {
++        self.vmctx_unwind_state_begin
++    }
++
+     /// Return the size of the `VMContext` allocation.
+     pub fn size_of_vmctx(&self) -> u32 {
+         self.size_of_vmctx
+diff --git a/lib/vm/src/exception.rs b/lib/vm/src/exception.rs
+index 7eb932e..2259112 100644
+--- a/lib/vm/src/exception.rs
++++ b/lib/vm/src/exception.rs
+@@ -42,6 +42,20 @@ impl VMExceptionObj {
+         }
+     }
+ 
++    /// Creates a new VMExceptionObj from a payload that an unwind of the wasm
++    /// stack saved. It has no backtrace. The tag is assumed to be from the
++    /// same store as the VMExceptionObj itself.
++    pub fn from_saved_payload(tag: InternalStoreHandle<VMTag>, payload: Box<[RawValue]>) -> Self {
++        let payload = Box::into_raw(payload);
++        // SAFETY: [RawValue] and UnsafeCell[RawValue] have the same memory layout, and Box itself
++        // does not enable any niche optimizations (of the kind that break Outer<UnsafeCell<T>>).
++        Self {
++            tag: tag.index() as u32,
++            payload: unsafe { Box::from_raw(payload as *mut UnsafeCell<[RawValue]>) },
++            backtrace: Backtrace::from(Vec::new()),
++        }
++    }
++
+     #[cfg_attr(
+         not(any(
+             all(target_family = "windows", target_env = "gnu"),
+diff --git a/lib/vm/src/instance/mod.rs b/lib/vm/src/instance/mod.rs
+index 7bbc02b..6a8859a 100644
+--- a/lib/vm/src/instance/mod.rs
++++ b/lib/vm/src/instance/mod.rs
+@@ -1228,6 +1228,14 @@ impl VMInstance {
+                 instance.builtin_functions_ptr(),
+                 VMBuiltinFunctionsArray::initialized(),
+             );
++            // Code compiled with unwind support reads the store's unwind
++            // state through this pointer.
++            ptr::write(
++                instance.vmctx_plus_offset::<*mut crate::VMUnwindState>(
++                    instance.offsets.vmctx_unwind_state(),
++                ),
++                (*instance.context).unwind_state_ptr(),
++            );
+ 
+             // Perform infallible initialization in this constructor, while fallible
+             // initialization is deferred to the `initialize` method.
+diff --git a/lib/vm/src/lib.rs b/lib/vm/src/lib.rs
+index 6c0bfa8..230c72a 100644
+--- a/lib/vm/src/lib.rs
++++ b/lib/vm/src/lib.rs
+@@ -33,6 +33,7 @@ mod store;
+ mod table;
+ mod threadconditions;
+ mod trap;
++mod unwind;
+ mod vmcontext;
+ 
+ #[cfg(feature = "experimental-host-interrupt")]
+@@ -63,6 +64,7 @@ pub use crate::threadconditions::{
+     ExpectedValue, ThreadConditions, ThreadConditionsHandle, WaiterError,
+ };
+ pub use crate::trap::*;
++pub use crate::unwind::VMUnwindState;
+ pub use crate::vmcontext::{
+     VMCallerCheckedAnyfunc, VMContext, VMDynamicFunctionContext, VMFunctionContext,
+     VMFunctionImport, VMFunctionKind, VMGlobalDefinition, VMGlobalImport, VMMemoryDefinition,
+diff --git a/lib/vm/src/libcalls.rs b/lib/vm/src/libcalls.rs
+index 74a023a..eff3907 100644
+--- a/lib/vm/src/libcalls.rs
++++ b/lib/vm/src/libcalls.rs
+@@ -40,7 +40,7 @@
+ use std::{ffi::c_void, panic};
+ mod eh;
+ 
+-use crate::trap::{Trap, TrapCode, raise_lib_trap};
++use crate::trap::{Trap, TrapCode, raise_lib_trap, raise_user_trap};
+ use crate::vmcontext::VMContext;
+ use crate::{
+     InternalStoreHandle,
+@@ -724,6 +724,67 @@ pub unsafe extern "C-unwind" fn wasmer_vm_exception_into_exnref(exception: *mut
+     }
+ }
+ 
++/// Saves one frame while the wasm stack unwinds.
++///
++/// `ident` names the function, see `wasmer_types::unwind_frame_ident`. The low
++/// half of `site_and_size` is the index of the call site in the function, the
++/// high half the size of the payload in bytes. `flags` holds the
++/// `UNWIND_FRAME_FLAG_*` bits.
++///
++/// Returns the address of the frame. The caller writes the payload behind the
++/// frame's header.
++///
++/// # Safety
++///
++/// `vmctx` must be dereferenceable.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn wasmer_vm_unwind_push(
++    vmctx: *mut VMContext,
++    ident: u64,
++    site_and_size: u64,
++    flags: u64,
++) -> *mut u8 {
++    unsafe {
++        let instance = (*vmctx).instance_mut();
++        let state = instance.context_mut().unwind_state_mut();
++        let site = site_and_size as u32;
++        let payload_size = (site_and_size >> 32) as u32;
++        match state.push_frame(ident, site, payload_size, flags as u32) {
++            Ok(frame) => frame.as_ptr(),
++            Err(err) => {
++                state.reset();
++                raise_user_trap(Box::new(err))
++            }
++        }
++    }
++}
++
++/// Takes one frame back while the wasm stack rewinds.
++///
++/// `ident` names the function that asks for its frame. The frame on top of
++/// the saved stack must be of that function.
++///
++/// Returns the address of the frame. It stays readable until the next call
++/// of this function or the end of the rewind.
++///
++/// # Safety
++///
++/// `vmctx` must be dereferenceable.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn wasmer_vm_rewind_pop(vmctx: *mut VMContext, ident: u64) -> *mut u8 {
++    unsafe {
++        let instance = (*vmctx).instance_mut();
++        let state = instance.context_mut().unwind_state_mut();
++        match state.pop_frame(ident) {
++            Ok(frame) => frame.as_ptr(),
++            Err(err) => {
++                state.reset();
++                raise_user_trap(Box::new(err))
++            }
++        }
++    }
++}
++
+ /// Probestack check
+ ///
+ /// # Safety
+diff --git a/lib/vm/src/store.rs b/lib/vm/src/store.rs
+index d0a4226..0cf3d27 100644
+--- a/lib/vm/src/store.rs
++++ b/lib/vm/src/store.rs
+@@ -1,3 +1,4 @@
++use crate::unwind::{VMUnwindState, VMUnwindStateBox};
+ use crate::{
+     VMExceptionObj, VMExternObj, VMFunction, VMFunctionEnvironment, VMGlobal, VMInstance, VMMemory,
+     VMTable, VMTag,
+@@ -56,6 +57,8 @@ pub struct StoreObjects {
+     exceptions: Vec<VMExceptionObj>,
+     tags: Vec<VMTag>,
+     function_environments: Vec<VMFunctionEnvironment>,
++    /// State for unwinding and rewinding the wasm stack.
++    unwind: VMUnwindStateBox,
+ }
+ 
+ impl StoreObjects {
+@@ -84,9 +87,36 @@ impl StoreObjects {
+             function_environments,
+             exceptions,
+             tags,
++            unwind: VMUnwindStateBox::default(),
+         }
+     }
+ 
++    /// The state for unwinding and rewinding the wasm stack.
++    pub fn unwind_state(&self) -> &VMUnwindState {
++        self.unwind.get()
++    }
++
++    /// The state for unwinding and rewinding the wasm stack, mutably.
++    pub fn unwind_state_mut(&mut self) -> &mut VMUnwindState {
++        self.unwind.get_mut()
++    }
++
++    /// The address of the unwind state. It does not change while the store
++    /// lives.
++    pub(crate) fn unwind_state_ptr(&self) -> *mut VMUnwindState {
++        self.unwind.as_ptr()
++    }
++
++    /// The exception objects of the store, in the order of their indices.
++    pub(crate) fn exception_objects(&self) -> &[VMExceptionObj] {
++        &self.exceptions
++    }
++
++    /// The tags of the store, in the order of their indices.
++    pub(crate) fn tag_objects(&self) -> &[VMTag] {
++        &self.tags
++    }
++
+     /// Returns the ID of this context.
+     pub fn id(&self) -> StoreId {
+         self.id
+diff --git a/lib/vm/src/unwind.rs b/lib/vm/src/unwind.rs
+new file mode 100644
+index 0000000..e5a8c4e
+--- /dev/null
++++ b/lib/vm/src/unwind.rs
+@@ -0,0 +1,332 @@
++//! The store's state for unwinding and rewinding the wasm stack.
++//!
++//! Code compiled with unwind support saves the frames of the wasm stack
++//! here, one per function, and takes them back during a rewind. The layout
++//! of a frame is described in `wasmer_types`.
++
++use crate::{StoreObjects, VMExceptionObj, VMTag, store::InternalStoreHandle};
++use std::{fmt, ptr::NonNull};
++use wasmer_types::{
++    RawValue, Type, UNWIND_FRAME_FLAG_NOT_A_SITE, UNWIND_FRAME_MAX_PAYLOAD,
++    UNWIND_FRAME_PAYLOAD_OFFSET, UNWIND_FRAME_PAYLOAD_SIZE_OFFSET, UNWIND_FRAME_SITE_OFFSET,
++    UNWIND_STATE_NORMAL, UNWIND_STATE_REWINDING, UNWIND_STATE_UNWINDING, UNWIND_STATE_WORD_OFFSET,
++    UnwindError, UnwindException, UnwindFrame, UnwindPhase, UnwindSnapshot,
++};
++
++/// The unwind state of a store.
++///
++/// Instrumented code reads the state word through a pointer that every
++/// `VMContext` of the store holds.
++#[derive(Debug, Default)]
++#[repr(C)]
++pub struct VMUnwindState {
++    /// One of the `UNWIND_STATE_*` values. Instrumented code reads it, so it
++    /// stays the first field.
++    state: u32,
++    /// The saved frames. An unwind appends them, the innermost first. A
++    /// rewind takes them from the end, the outermost first.
++    frames: Vec<UnwindFrame>,
++    /// The frame instrumented code reads during a rewind.
++    current: Option<Box<[u128]>>,
++}
++
++const _: () = {
++    assert!(std::mem::offset_of!(VMUnwindState, state) == UNWIND_STATE_WORD_OFFSET as usize);
++};
++
++impl VMUnwindState {
++    /// What the wasm stack of the store is doing.
++    pub fn phase(&self) -> UnwindPhase {
++        UnwindPhase::from_state_word(self.state).unwrap_or(UnwindPhase::Normal)
++    }
++
++    /// The number of frames that are saved and not taken back.
++    pub fn saved_frames(&self) -> usize {
++        self.frames.len()
++    }
++
++    fn expect_phase(&self, expected: UnwindPhase) -> Result<(), UnwindError> {
++        let found = self.phase();
++        if found == expected {
++            Ok(())
++        } else {
++            Err(UnwindError::WrongPhase { expected, found })
++        }
++    }
++
++    /// Starts an unwind. Every instrumented function now saves its frame and
++    /// returns.
++    pub fn start_unwind(&mut self) -> Result<(), UnwindError> {
++        self.expect_phase(UnwindPhase::Normal)?;
++        self.frames.clear();
++        self.current = None;
++        self.state = UNWIND_STATE_UNWINDING;
++        Ok(())
++    }
++
++    /// Ends an unwind and hands out the saved frames, the innermost first.
++    pub fn finish_unwind(&mut self) -> Result<Vec<UnwindFrame>, UnwindError> {
++        self.expect_phase(UnwindPhase::Unwinding)?;
++        self.state = UNWIND_STATE_NORMAL;
++        Ok(std::mem::take(&mut self.frames))
++    }
++
++    /// Starts a rewind of `frames`, which are in the order an unwind saved
++    /// them.
++    pub fn start_rewind(&mut self, frames: Vec<UnwindFrame>) -> Result<(), UnwindError> {
++        self.expect_phase(UnwindPhase::Normal)?;
++        self.frames = frames;
++        self.current = None;
++        self.state = UNWIND_STATE_REWINDING;
++        Ok(())
++    }
++
++    /// Ends a rewind. Every saved frame must have been taken back.
++    pub fn finish_rewind(&mut self) -> Result<(), UnwindError> {
++        self.expect_phase(UnwindPhase::Rewinding)?;
++        if !self.frames.is_empty() {
++            return Err(UnwindError::FramesLeft {
++                count: self.frames.len(),
++            });
++        }
++        self.current = None;
++        self.state = UNWIND_STATE_NORMAL;
++        Ok(())
++    }
++
++    /// Drops every saved frame and lets the wasm stack run normally again.
++    pub fn reset(&mut self) {
++        self.frames.clear();
++        self.current = None;
++        self.state = UNWIND_STATE_NORMAL;
++    }
++
++    /// Saves a new frame and returns its address.
++    ///
++    /// The frame holds its header. The caller writes `payload_size` bytes of
++    /// payload behind it.
++    ///
++    /// A caller that cannot save a frame passes the flag
++    /// `UNWIND_FRAME_FLAG_NOT_A_SITE` and gets the error that names it.
++    pub fn push_frame(
++        &mut self,
++        ident: u64,
++        site: u32,
++        payload_size: u32,
++        flags: u32,
++    ) -> Result<NonNull<u8>, UnwindError> {
++        self.expect_phase(UnwindPhase::Unwinding)?;
++        if flags & UNWIND_FRAME_FLAG_NOT_A_SITE != 0 {
++            return Err(UnwindError::NotInstrumented {
++                func_index: (ident >> 32) as u32,
++            });
++        }
++        if payload_size > UNWIND_FRAME_MAX_PAYLOAD {
++            return Err(UnwindError::FrameTooLarge { size: payload_size });
++        }
++        let bytes = UNWIND_FRAME_PAYLOAD_OFFSET as usize + payload_size as usize;
++        let words = bytes.div_ceil(size_of::<u128>());
++        self.frames.push(UnwindFrame {
++            ident,
++            flags,
++            data: vec![0u128; words].into_boxed_slice(),
++        });
++        // The allocation of the box stays where it is when the vector grows.
++        let data = &mut self.frames.last_mut().unwrap().data;
++        let base = data.as_mut_ptr().cast::<u8>();
++        // SAFETY: the header lies in the first word, which was just allocated.
++        unsafe {
++            base.add(UNWIND_FRAME_SITE_OFFSET as usize)
++                .cast::<u32>()
++                .write(site);
++            base.add(UNWIND_FRAME_PAYLOAD_SIZE_OFFSET as usize)
++                .cast::<u32>()
++                .write(payload_size);
++        }
++        Ok(NonNull::new(base).unwrap())
++    }
++
++    /// Takes the next frame back and returns its address.
++    ///
++    /// The frame stays readable until the next call of this function or the
++    /// end of the rewind.
++    pub fn pop_frame(&mut self, ident: u64) -> Result<NonNull<u8>, UnwindError> {
++        self.expect_phase(UnwindPhase::Rewinding)?;
++        let func_index = (ident >> 32) as u32;
++        let Some(frame) = self.frames.pop() else {
++            return Err(UnwindError::NoFrame { func_index });
++        };
++        if frame.ident != ident {
++            let found_func_index = (frame.ident >> 32) as u32;
++            self.frames.push(frame);
++            return Err(UnwindError::FrameMismatch {
++                func_index,
++                found_func_index,
++            });
++        }
++        let data = self.current.insert(frame.data);
++        Ok(NonNull::new(data.as_mut_ptr().cast::<u8>()).unwrap())
++    }
++}
++
++/// Keeps a [`VMUnwindState`] at an address that never changes.
++///
++/// Every `VMContext` of the store holds this address.
++pub(crate) struct VMUnwindStateBox {
++    ptr: NonNull<VMUnwindState>,
++}
++
++// SAFETY: the state is plain data. It is only written through `&mut self` or
++// by instrumented code, which runs while the store is borrowed mutably.
++unsafe impl Send for VMUnwindStateBox {}
++// SAFETY: as above.
++unsafe impl Sync for VMUnwindStateBox {}
++
++impl VMUnwindStateBox {
++    pub(crate) fn as_ptr(&self) -> *mut VMUnwindState {
++        self.ptr.as_ptr()
++    }
++
++    pub(crate) fn get(&self) -> &VMUnwindState {
++        // SAFETY: the pointer is valid for as long as `self` lives.
++        unsafe { self.ptr.as_ref() }
++    }
++
++    pub(crate) fn get_mut(&mut self) -> &mut VMUnwindState {
++        // SAFETY: as above, and `self` is borrowed mutably.
++        unsafe { self.ptr.as_mut() }
++    }
++}
++
++impl Default for VMUnwindStateBox {
++    fn default() -> Self {
++        let ptr = Box::into_raw(Box::<VMUnwindState>::default());
++        Self {
++            // SAFETY: a box is never null.
++            ptr: unsafe { NonNull::new_unchecked(ptr) },
++        }
++    }
++}
++
++impl Drop for VMUnwindStateBox {
++    fn drop(&mut self) {
++        // SAFETY: the pointer came from `Box::into_raw` and is dropped once.
++        drop(unsafe { Box::from_raw(self.ptr.as_ptr()) });
++    }
++}
++
++impl fmt::Debug for VMUnwindStateBox {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        self.get().fmt(f)
++    }
++}
++
++impl StoreObjects {
++    /// What the wasm stack of this store is doing.
++    pub fn unwind_phase(&self) -> UnwindPhase {
++        self.unwind_state().phase()
++    }
++
++    /// Starts an unwind of the wasm stack.
++    ///
++    /// A host function calls this and returns. Every instrumented function on
++    /// the wasm stack then saves its frame and returns to its caller, until
++    /// the host is reached. The host ends the unwind with
++    /// [`Self::unwind_finish`].
++    pub fn unwind_start(&mut self) -> Result<(), UnwindError> {
++        self.unwind_state_mut().start_unwind()
++    }
++
++    /// Ends an unwind and returns the saved wasm stack.
++    pub fn unwind_finish(&mut self) -> Result<UnwindSnapshot, UnwindError> {
++        let frames = self.unwind_state_mut().finish_unwind()?;
++        let exceptions = self
++            .exception_objects()
++            .iter()
++            .map(|exception| {
++                let tag = exception.tag();
++                let params: Box<[Type]> = tag.get(self).signature.params().into();
++                // SAFETY: the payload lives as long as the exception object.
++                // Nothing writes to it while the store is borrowed here.
++                let payload = unsafe { exception.payload().as_ref() }
++                    .iter()
++                    // SAFETY: every bit pattern is a valid `u128`.
++                    .map(|raw| unsafe { raw.u128 })
++                    .collect();
++                UnwindException {
++                    tag: tag.index() as u32,
++                    params,
++                    payload,
++                }
++            })
++            .collect();
++        // SAFETY: the frames were saved by instrumented code through
++        // `wasmer_vm_unwind_push` and were not changed since.
++        Ok(unsafe { UnwindSnapshot::from_parts(self.id(), frames, exceptions) })
++    }
++
++    /// Starts a rewind of `snapshot`.
++    ///
++    /// The host then calls the function again that it called when the unwind
++    /// began. Every instrumented function takes its frame back and calls on,
++    /// until the host function that started the unwind is reached again. That
++    /// function ends the rewind with [`Self::rewind_finish`].
++    ///
++    /// A snapshot of another store brings its exception objects along. They
++    /// keep their indices, so this store must not hold any yet.
++    pub fn rewind_start(&mut self, snapshot: &UnwindSnapshot) -> Result<(), UnwindError> {
++        self.unwind_state().expect_phase(UnwindPhase::Normal)?;
++        if snapshot.store_id() != self.id() {
++            if snapshot.is_store_bound() {
++                return Err(UnwindError::StoreBound);
++            }
++            self.install_exceptions(snapshot.exceptions())?;
++        }
++        self.unwind_state_mut()
++            .start_rewind(snapshot.frames().to_vec())
++    }
++
++    /// Ends a rewind. The wasm stack runs normally again.
++    pub fn rewind_finish(&mut self) -> Result<(), UnwindError> {
++        self.unwind_state_mut().finish_rewind()
++    }
++
++    /// Gives up an unwind or a rewind and drops the saved frames.
++    pub fn unwind_reset(&mut self) {
++        self.unwind_state_mut().reset();
++    }
++
++    fn install_exceptions(&mut self, exceptions: &[UnwindException]) -> Result<(), UnwindError> {
++        if exceptions.is_empty() {
++            return Ok(());
++        }
++        if !self.exception_objects().is_empty() {
++            return Err(UnwindError::ExceptionsPresent);
++        }
++        for exception in exceptions {
++            let index = (exception.tag as usize).wrapping_sub(1);
++            let matches = self
++                .tag_objects()
++                .get(index)
++                .is_some_and(|tag| tag.signature.params() == &*exception.params);
++            if !matches {
++                return Err(UnwindError::TagMismatch { tag: exception.tag });
++            }
++        }
++        for exception in exceptions {
++            let tag = InternalStoreHandle::<VMTag>::from_index(exception.tag as usize).unwrap();
++            let payload: Box<[RawValue]> = exception
++                .payload
++                .iter()
++                .map(|value| RawValue { u128: *value })
++                .collect();
++            let object = VMExceptionObj::from_saved_payload(tag, payload);
++            InternalStoreHandle::new(self, object);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++#[path = "unwind_test.rs"]
++mod tests;
+diff --git a/lib/vm/src/unwind_test.rs b/lib/vm/src/unwind_test.rs
+new file mode 100644
+index 0000000..6eecdbd
+--- /dev/null
++++ b/lib/vm/src/unwind_test.rs
+@@ -0,0 +1,300 @@
++use super::*;
++use wasmer_types::{FunctionType, TagKind, UNWIND_FRAME_FLAG_STORE_BOUND, unwind_frame_ident};
++
++const PAYLOAD: usize = UNWIND_FRAME_PAYLOAD_OFFSET as usize;
++
++fn ident(func_index: u32) -> u64 {
++    unwind_frame_ident(0xabcd_0123, func_index)
++}
++
++/// Reads a `u32` at `offset` of a frame.
++fn read_u32(frame: NonNull<u8>, offset: usize) -> u32 {
++    // SAFETY: the tests only read inside the frames they asked for.
++    unsafe { frame.as_ptr().add(offset).cast::<u32>().read_unaligned() }
++}
++
++/// Writes a `u32` at `offset` of a frame.
++fn write_u32(frame: NonNull<u8>, offset: usize, value: u32) {
++    // SAFETY: the tests only write inside the frames they asked for.
++    unsafe {
++        frame
++            .as_ptr()
++            .add(offset)
++            .cast::<u32>()
++            .write_unaligned(value)
++    }
++}
++
++fn number_tag(store: &mut StoreObjects) -> InternalStoreHandle<VMTag> {
++    let signature = FunctionType::new(vec![Type::I32], vec![]);
++    InternalStoreHandle::new(store, VMTag::new(TagKind::Exception, signature))
++}
++
++#[test]
++fn a_rewind_returns_the_saved_frames_outermost_first() {
++    let mut state = VMUnwindState::default();
++    assert_eq!(state.phase(), UnwindPhase::Normal);
++
++    state.start_unwind().unwrap();
++    assert_eq!(state.phase(), UnwindPhase::Unwinding);
++    let inner = state.push_frame(ident(7), 3, 8, 0).unwrap();
++    write_u32(inner, PAYLOAD, 0x1122_3344);
++    write_u32(inner, PAYLOAD + 4, 0x5566_7788);
++    let outer = state.push_frame(ident(2), 1, 4, 0).unwrap();
++    write_u32(outer, PAYLOAD, 99);
++    let frames = state.finish_unwind().unwrap();
++    assert_eq!(frames.len(), 2);
++    assert_eq!(state.phase(), UnwindPhase::Normal);
++    assert_eq!(state.saved_frames(), 0);
++
++    state.start_rewind(frames).unwrap();
++    assert_eq!(state.phase(), UnwindPhase::Rewinding);
++    let first = state.pop_frame(ident(2)).unwrap();
++    assert_eq!(read_u32(first, UNWIND_FRAME_SITE_OFFSET as usize), 1);
++    assert_eq!(
++        read_u32(first, UNWIND_FRAME_PAYLOAD_SIZE_OFFSET as usize),
++        4
++    );
++    assert_eq!(read_u32(first, PAYLOAD), 99);
++    let second = state.pop_frame(ident(7)).unwrap();
++    assert_eq!(read_u32(second, UNWIND_FRAME_SITE_OFFSET as usize), 3);
++    assert_eq!(
++        read_u32(second, UNWIND_FRAME_PAYLOAD_SIZE_OFFSET as usize),
++        8
++    );
++    assert_eq!(read_u32(second, PAYLOAD), 0x1122_3344);
++    assert_eq!(read_u32(second, PAYLOAD + 4), 0x5566_7788);
++    state.finish_rewind().unwrap();
++    assert_eq!(state.phase(), UnwindPhase::Normal);
++}
++
++#[test]
++fn the_same_frames_rewind_twice() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    let frame = state.push_frame(ident(1), 0, 4, 0).unwrap();
++    write_u32(frame, PAYLOAD, 41);
++    let frames = state.finish_unwind().unwrap();
++
++    for _ in 0..2 {
++        state.start_rewind(frames.clone()).unwrap();
++        let frame = state.pop_frame(ident(1)).unwrap();
++        assert_eq!(read_u32(frame, PAYLOAD), 41);
++        state.finish_rewind().unwrap();
++    }
++}
++
++#[test]
++fn a_frame_of_another_function_is_refused() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    state.push_frame(ident(5), 0, 0, 0).unwrap();
++    let frames = state.finish_unwind().unwrap();
++
++    state.start_rewind(frames).unwrap();
++    assert_eq!(
++        state.pop_frame(ident(6)),
++        Err(UnwindError::FrameMismatch {
++            func_index: 6,
++            found_func_index: 5,
++        })
++    );
++    // The frame is still there for the function that saved it.
++    assert_eq!(state.saved_frames(), 1);
++    state.pop_frame(ident(5)).unwrap();
++    assert_eq!(
++        state.pop_frame(ident(5)),
++        Err(UnwindError::NoFrame { func_index: 5 })
++    );
++}
++
++#[test]
++fn a_frame_of_another_module_is_refused() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    state.push_frame(unwind_frame_ident(1, 5), 0, 0, 0).unwrap();
++    let frames = state.finish_unwind().unwrap();
++
++    state.start_rewind(frames).unwrap();
++    assert!(state.pop_frame(unwind_frame_ident(2, 5)).is_err());
++}
++
++#[test]
++fn a_rewind_with_frames_left_does_not_finish() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    state.push_frame(ident(1), 0, 0, 0).unwrap();
++    state.push_frame(ident(2), 0, 0, 0).unwrap();
++    let frames = state.finish_unwind().unwrap();
++
++    state.start_rewind(frames).unwrap();
++    state.pop_frame(ident(2)).unwrap();
++    assert_eq!(
++        state.finish_rewind(),
++        Err(UnwindError::FramesLeft { count: 1 })
++    );
++    assert_eq!(state.phase(), UnwindPhase::Rewinding);
++    state.reset();
++    assert_eq!(state.phase(), UnwindPhase::Normal);
++    assert_eq!(state.saved_frames(), 0);
++}
++
++#[test]
++fn frames_are_only_saved_while_unwinding() {
++    let mut state = VMUnwindState::default();
++    assert_eq!(
++        state.push_frame(ident(1), 0, 0, 0),
++        Err(UnwindError::WrongPhase {
++            expected: UnwindPhase::Unwinding,
++            found: UnwindPhase::Normal,
++        })
++    );
++    assert_eq!(
++        state.pop_frame(ident(1)),
++        Err(UnwindError::WrongPhase {
++            expected: UnwindPhase::Rewinding,
++            found: UnwindPhase::Normal,
++        })
++    );
++    state.start_unwind().unwrap();
++    assert!(state.start_unwind().is_err());
++    assert!(state.start_rewind(Vec::new()).is_err());
++    assert!(state.finish_rewind().is_err());
++}
++
++#[test]
++fn code_that_cannot_save_a_frame_gets_an_error() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    assert_eq!(
++        state.push_frame(ident(9), 0, 0, UNWIND_FRAME_FLAG_NOT_A_SITE),
++        Err(UnwindError::NotInstrumented { func_index: 9 })
++    );
++    assert_eq!(state.saved_frames(), 0);
++}
++
++#[test]
++fn an_oversized_frame_is_refused() {
++    let mut state = VMUnwindState::default();
++    state.start_unwind().unwrap();
++    let size = UNWIND_FRAME_MAX_PAYLOAD + 1;
++    assert_eq!(
++        state.push_frame(ident(1), 0, size, 0),
++        Err(UnwindError::FrameTooLarge { size })
++    );
++    assert_eq!(state.saved_frames(), 0);
++}
++
++#[test]
++fn the_state_keeps_its_address_when_the_store_moves() {
++    let store = StoreObjects::default();
++    let before = store.unwind_state_ptr();
++    let moved = Box::new(store);
++    assert_eq!(before, moved.unwind_state_ptr());
++}
++
++#[test]
++fn a_snapshot_of_another_store_brings_its_exceptions() {
++    let mut parent = StoreObjects::default();
++    let tag = number_tag(&mut parent);
++    let payload = vec![RawValue { u128: 5 }].into_boxed_slice();
++    let exception = VMExceptionObj::new(tag, payload);
++    InternalStoreHandle::new(&mut parent, exception);
++
++    parent.unwind_start().unwrap();
++    let frame = parent
++        .unwind_state_mut()
++        .push_frame(ident(3), 2, 4, 0)
++        .unwrap();
++    // The frame holds the exnref of the exception: its index in the store.
++    write_u32(frame, PAYLOAD, 1);
++    let snapshot = parent.unwind_finish().unwrap();
++    assert!(!snapshot.is_store_bound());
++    assert_eq!(snapshot.frames().len(), 1);
++    assert_eq!(snapshot.exceptions().len(), 1);
++
++    let mut child = StoreObjects::default();
++    number_tag(&mut child);
++    child.rewind_start(&snapshot).unwrap();
++    assert_eq!(child.unwind_phase(), UnwindPhase::Rewinding);
++    assert_eq!(child.exception_objects().len(), 1);
++    let copied = &child.exception_objects()[0];
++    assert_eq!(copied.tag().index(), tag.index());
++    // SAFETY: the payload lives as long as the exception object.
++    let values = unsafe { copied.payload().as_ref() };
++    // SAFETY: the payload was written as a `u128`.
++    assert_eq!(unsafe { values[0].u128 }, 5);
++    let frame = child.unwind_state_mut().pop_frame(ident(3)).unwrap();
++    assert_eq!(read_u32(frame, PAYLOAD), 1);
++    child.rewind_finish().unwrap();
++
++    // The parent rewinds the same snapshot and keeps its own exceptions.
++    parent.rewind_start(&snapshot).unwrap();
++    assert_eq!(parent.exception_objects().len(), 1);
++    parent.unwind_state_mut().pop_frame(ident(3)).unwrap();
++    parent.rewind_finish().unwrap();
++}
++
++#[test]
++fn a_store_without_the_tag_refuses_the_snapshot() {
++    let mut parent = StoreObjects::default();
++    let tag = number_tag(&mut parent);
++    let payload = vec![RawValue { u128: 5 }].into_boxed_slice();
++    InternalStoreHandle::new(&mut parent, VMExceptionObj::new(tag, payload));
++    parent.unwind_start().unwrap();
++    let snapshot = parent.unwind_finish().unwrap();
++
++    let mut empty = StoreObjects::default();
++    assert_eq!(
++        empty.rewind_start(&snapshot),
++        Err(UnwindError::TagMismatch { tag: 1 })
++    );
++    assert_eq!(empty.unwind_phase(), UnwindPhase::Normal);
++
++    let mut other = StoreObjects::default();
++    let signature = FunctionType::new(vec![Type::I64], vec![]);
++    InternalStoreHandle::new(&mut other, VMTag::new(TagKind::Exception, signature));
++    assert_eq!(
++        other.rewind_start(&snapshot),
++        Err(UnwindError::TagMismatch { tag: 1 })
++    );
++    assert!(other.exception_objects().is_empty());
++}
++
++#[test]
++fn a_store_with_exceptions_refuses_a_snapshot_with_exceptions() {
++    let mut parent = StoreObjects::default();
++    let tag = number_tag(&mut parent);
++    let payload = vec![RawValue { u128: 5 }].into_boxed_slice();
++    InternalStoreHandle::new(&mut parent, VMExceptionObj::new(tag, payload));
++    parent.unwind_start().unwrap();
++    let snapshot = parent.unwind_finish().unwrap();
++
++    let mut busy = StoreObjects::default();
++    let tag = number_tag(&mut busy);
++    let payload = vec![RawValue { u128: 6 }].into_boxed_slice();
++    InternalStoreHandle::new(&mut busy, VMExceptionObj::new(tag, payload));
++    assert_eq!(
++        busy.rewind_start(&snapshot),
++        Err(UnwindError::ExceptionsPresent)
++    );
++}
++
++#[test]
++fn a_frame_with_host_references_stays_in_its_store() {
++    let mut parent = StoreObjects::default();
++    parent.unwind_start().unwrap();
++    parent
++        .unwind_state_mut()
++        .push_frame(ident(1), 0, 8, UNWIND_FRAME_FLAG_STORE_BOUND)
++        .unwrap();
++    let snapshot = parent.unwind_finish().unwrap();
++    assert!(snapshot.is_store_bound());
++
++    let mut child = StoreObjects::default();
++    assert_eq!(child.rewind_start(&snapshot), Err(UnwindError::StoreBound));
++
++    parent.rewind_start(&snapshot).unwrap();
++    parent.unwind_state_mut().pop_frame(ident(1)).unwrap();
++    parent.rewind_finish().unwrap();
++}
+diff --git a/lib/vm/src/vmcontext.rs b/lib/vm/src/vmcontext.rs
+index 7e531b7..eae6634 100644
+--- a/lib/vm/src/vmcontext.rs
++++ b/lib/vm/src/vmcontext.rs
+@@ -805,6 +805,10 @@ impl VMBuiltinFunctionsArray {
+             wasmer_vm_read_exnref as *const () as usize;
+         ptrs[VMBuiltinFunctionIndex::get_imported_exception_into_exnref_index().index() as usize] =
+             wasmer_vm_exception_into_exnref as *const () as usize;
++        ptrs[VMBuiltinFunctionIndex::get_imported_unwind_push_index().index() as usize] =
++            wasmer_vm_unwind_push as *const () as usize;
++        ptrs[VMBuiltinFunctionIndex::get_imported_rewind_pop_index().index() as usize] =
++            wasmer_vm_rewind_pop as *const () as usize;
+ 
+         debug_assert!(ptrs.iter().cloned().all(|p| p != 0));
+ 
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 64a4546..4983d16 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -119,7 +119,10 @@ pub use crate::{
+         ALL_RIGHTS, DEFAULT_GID, DEFAULT_UID, OVERFLOW_ID, WasiEnv, WasiEnvBuilder, WasiEnvInit,
+         WasiFunctionEnv, WasiModuleInstanceHandles, WasiModuleTreeHandles, WasiStateCreationError,
+     },
+-    syscalls::{journal::wait_for_snapshot, rewind, rewind_ext, types, unwind},
++    syscalls::{
++        engine_unwind::engine_unwind_imports, journal::wait_for_snapshot, rewind, rewind_ext,
++        types, unwind,
++    },
+     utils::is_wasix_module,
+     utils::{
+         WasiVersion, get_wasi_version, get_wasi_versions, is_wasi_module,
+diff --git a/lib/wasix/src/syscalls/engine_unwind.rs b/lib/wasix/src/syscalls/engine_unwind.rs
+new file mode 100644
+index 0000000..317a66d
+--- /dev/null
++++ b/lib/wasix/src/syscalls/engine_unwind.rs
+@@ -0,0 +1,156 @@
++//! Unwinding and rewinding the wasm stack with the engine's unwind support.
++//!
++//! A compiler that knows a syscall as an unwind import adds code to the
++//! module. That code saves the frames of the wasm stack in the store when
++//! the syscall starts an unwind, and takes them back during a rewind. See
++//! [`wasmer::StoreObjects::unwind_start`].
++//!
++//! Unlike the asyncify path in [`unwind`] and [`rewind_ext`], nothing is
++//! written to linear memory and no global changes. So there is no memory
++//! stack to save, and the module needs no asyncify exports.
++
++use wasmer::{UnwindError, UnwindImport, UnwindPhase, UnwindSnapshot, module_unwinds_through};
++
++use super::*;
++
++/// The import namespaces a module can take a WASIX syscall from.
++const WASIX_NAMESPACES: [&str; 2] = ["wasix_32v1", "wasix_64v1"];
++
++/// The syscalls that unwind the wasm stack with the engine's unwind support.
++///
++/// A compiler that gets this list through its `unwind_imports` option
++/// compiles the modules that import one of these syscalls so that the
++/// syscall works without asyncify. Today that is `proc_fork` with a copy of
++/// the memory.
++pub fn engine_unwind_imports() -> Vec<UnwindImport> {
++    WASIX_NAMESPACES
++        .iter()
++        .map(|namespace| UnwindImport::new(*namespace, "proc_fork"))
++        .collect()
++}
++
++/// Whether `module` was compiled so that the engine can unwind the wasm
++/// stack from the syscall `name`.
++pub(crate) fn engine_unwinds_through(module: &Module, name: &str) -> bool {
++    let info = module.info();
++    WASIX_NAMESPACES
++        .iter()
++        .any(|namespace| module_unwinds_through(info, namespace, name))
++}
++
++/// Starts an unwind of the wasm stack by the engine.
++///
++/// `callback` runs when the stack has unwound to the host. It gets the saved
++/// stack. To carry on, it calls [`engine_rewind`] and returns
++/// [`OnCalledAction::InvokeAgain`].
++#[must_use = "you must return the result immediately so the stack can unwind"]
++pub(crate) fn engine_unwind<F>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    callback: F,
++) -> Result<Errno, WasiError>
++where
++    F: FnOnce(FunctionEnvMut<'_, WasiEnv>, UnwindSnapshot) -> OnCalledAction
++        + Send
++        + Sync
++        + 'static,
++{
++    if let Err(err) = ctx.as_store_mut().objects_mut().unwind_start() {
++        warn!("failed to unwind the stack - {err}");
++        return Err(WasiError::Exit(Errno::Noexec.into()));
++    }
++
++    let func = ctx.as_ref();
++    ctx.data_mut().set_on_called(move |mut store| {
++        if store.objects_mut().unwind_phase() != UnwindPhase::Unwinding {
++            // The call trapped while the stack unwound. Its error says why.
++            return Ok(OnCalledAction::Finish);
++        }
++        let snapshot = store.objects_mut().unwind_finish()?;
++        trace!(
++            frames = snapshot.frames().len(),
++            size = snapshot.frames_size(),
++            "the engine unwound the wasm stack"
++        );
++        let ctx = func.into_mut(&mut store);
++        Ok(callback(ctx, snapshot))
++    });
++
++    // The syscall returns now, and the stack unwinds behind it.
++    Ok(Errno::Success)
++}
++
++/// Starts a rewind of `snapshot` in the store of `ctx`.
++///
++/// `result` is what [`engine_handle_rewind`] hands to the syscall that the
++/// stack rewinds to.
++#[must_use = "the stack only rewinds when the function is called again"]
++pub(crate) fn engine_rewind<T>(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    snapshot: &UnwindSnapshot,
++    result: T,
++) -> Errno
++where
++    T: serde::Serialize,
++{
++    let rewind_result = bincode::serde::encode_to_vec(&result, config::legacy())
++        .unwrap()
++        .into();
++    if let Err(err) = ctx.as_store_mut().objects_mut().rewind_start(snapshot) {
++        warn!("failed to rewind the stack - {err}");
++        return match err {
++            UnwindError::StoreBound
++            | UnwindError::ExceptionsPresent
++            | UnwindError::TagMismatch { .. }
++            | UnwindError::Unsupported => Errno::Notsup,
++            _ => Errno::Unknown,
++        };
++    }
++    ctx.data_mut().thread.set_rewind(RewindResult {
++        memory_stack: None,
++        rewind_result: RewindResultType::RewindWithResult(rewind_result),
++    });
++    Errno::Success
++}
++
++/// Ends a rewind by the engine that reached the calling syscall.
++///
++/// Returns the result that [`engine_rewind`] left, or `None` when the stack
++/// is not rewinding. A syscall that can start an unwind calls this before
++/// anything else: until the rewind has ended, no other wasm code may run.
++pub(crate) fn engine_handle_rewind<T>(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++) -> Result<Option<T>, WasiError>
++where
++    T: serde::de::DeserializeOwned,
++{
++    {
++        let mut store = ctx.as_store_mut();
++        let objects = store.objects_mut();
++        if objects.unwind_phase() != UnwindPhase::Rewinding {
++            return Ok(None);
++        }
++        if let Err(err) = objects.rewind_finish() {
++            warn!("failed to end the rewind of the stack - {err}");
++            objects.unwind_reset();
++            return Err(WasiError::Exit(Errno::Unknown.into()));
++        }
++    }
++
++    let rewind_result = ctx
++        .data_mut()
++        .thread
++        .take_rewind()
++        .map(|rewind| rewind.rewind_result);
++    let Some(RewindResultType::RewindWithResult(rewind_result)) = rewind_result else {
++        warn!("the stack was rewound without a result for the syscall");
++        return Err(WasiError::Exit(Errno::Unknown.into()));
++    };
++    let (result, _) = bincode::serde::decode_from_slice(&rewind_result, config::legacy())
++        .expect("failed to deserialize the rewind result");
++    Ok(Some(result))
++}
++
++// Cranelift is a dev-dependency on these targets only.
++#[cfg(all(test, not(target_arch = "wasm32"), not(target_os = "windows")))]
++#[path = "engine_unwind_test.rs"]
++mod tests;
+diff --git a/lib/wasix/src/syscalls/engine_unwind_test.rs b/lib/wasix/src/syscalls/engine_unwind_test.rs
+new file mode 100644
+index 0000000..9384456
+--- /dev/null
++++ b/lib/wasix/src/syscalls/engine_unwind_test.rs
+@@ -0,0 +1,66 @@
++use super::*;
++use wasmer::sys::{Cranelift, EngineBuilder};
++
++const FORKING: &str = r#"
++(module
++  (import "wasix_32v1" "proc_fork" (func $fork (param i32 i32) (result i32)))
++  (import "wasix_32v1" "proc_exec" (func $exec (param i32 i32 i32 i32)))
++  (memory 1)
++  (func (export "_start")
++    (drop (call $fork (i32.const 1) (i32.const 0)))))
++"#;
++
++fn engine_with_unwind_imports() -> wasmer::Engine {
++    let mut compiler = Cranelift::default();
++    compiler.unwind_imports(engine_unwind_imports());
++    EngineBuilder::new(compiler).engine().into()
++}
++
++#[test]
++fn proc_fork_is_an_unwind_import_in_both_namespaces() {
++    let imports = engine_unwind_imports();
++    assert!(imports.contains(&UnwindImport::new("wasix_32v1", "proc_fork")));
++    assert!(imports.contains(&UnwindImport::new("wasix_64v1", "proc_fork")));
++    assert_eq!(imports.len(), 2);
++}
++
++#[test]
++fn a_module_compiled_with_the_imports_unwinds_through_proc_fork() {
++    let module = Module::new(&engine_with_unwind_imports(), FORKING).unwrap();
++    assert!(engine_unwinds_through(&module, "proc_fork"));
++    assert!(!engine_unwinds_through(&module, "proc_exec"));
++}
++
++#[test]
++fn a_module_compiled_without_the_imports_does_not() {
++    let engine: wasmer::Engine = EngineBuilder::new(Cranelift::default()).engine().into();
++    let module = Module::new(&engine, FORKING).unwrap();
++    assert!(!engine_unwinds_through(&module, "proc_fork"));
++}
++
++#[test]
++fn a_module_with_asyncify_exports_keeps_the_asyncify_path() {
++    let wat = r#"
++(module
++  (import "wasix_32v1" "proc_fork" (func $fork (param i32 i32) (result i32)))
++  (memory 1)
++  (func (export "asyncify_start_unwind") (param i32))
++  (func (export "_start")
++    (drop (call $fork (i32.const 1) (i32.const 0)))))
++"#;
++    let module = Module::new(&engine_with_unwind_imports(), wat).unwrap();
++    assert!(!engine_unwinds_through(&module, "proc_fork"));
++}
++
++#[test]
++fn a_module_that_does_not_import_proc_fork_is_left_alone() {
++    let wat = r#"
++(module
++  (import "wasix_32v1" "proc_exec" (func $exec (param i32 i32 i32 i32)))
++  (memory 1)
++  (func (export "_start")))
++"#;
++    let module = Module::new(&engine_with_unwind_imports(), wat).unwrap();
++    assert!(module.info().unwind_imports.is_empty());
++    assert!(!engine_unwinds_through(&module, "proc_fork"));
++}
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 7dff3ca..16c581e 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -21,6 +21,7 @@ pub mod wasm;
+ #[cfg(target_os = "windows")]
+ pub mod windows;
+ 
++pub(crate) mod engine_unwind;
+ pub mod journal;
+ pub mod wasi;
+ pub mod wasix;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index cb04c07..020ff04 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -4,10 +4,16 @@ use crate::{
+     os::task::OwnedTaskStatus,
+     runtime::task_manager::{TaskWasm, TaskWasmRunProperties},
+     state::context_switching::ContextSwitchingEnvironment,
+-    syscalls::*,
++    syscalls::{
++        engine_unwind::{
++            engine_handle_rewind, engine_rewind, engine_unwind, engine_unwinds_through,
++        },
++        *,
++    },
++    utils::store::restore_store_snapshot,
+ };
+ use serde::{Deserialize, Serialize};
+-use wasmer::Memory;
++use wasmer::{Memory, UnwindSnapshot};
+ 
+ #[derive(Serialize, Deserialize)]
+ pub(crate) struct ForkResult {
+@@ -25,6 +31,22 @@ pub fn proc_fork<M: MemorySize>(
+     mut copy_memory: Bool,
+     pid_ptr: WasmPtr<Pid, M>,
+ ) -> Result<Errno, WasiError> {
++    // A rewind by the engine ends in this call. The wasm stack is complete
++    // again only then, so nothing else runs before.
++    if let Some(result) = engine_handle_rewind::<ForkResult>(&mut ctx)? {
++        if result.pid == 0 {
++            trace!("engine rewind - i am child (ret={})", result.ret);
++        } else {
++            trace!(
++                "engine rewind - i am parent (child={}, ret={})",
++                result.pid, result.ret
++            );
++        }
++        let memory = unsafe { ctx.data().memory_view(&ctx) };
++        wasi_try_mem_ok!(pid_ptr.write(&memory, result.pid));
++        return Ok(result.ret);
++    }
++
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     wasi_try_ok!(ctx.data().ensure_static_module().map_err(|_| {
+@@ -63,6 +85,20 @@ pub fn proc_fork<M: MemorySize>(
+         return Ok(Errno::Notsup);
+     }
+ 
++    // A module that the engine can unwind needs no asyncify exports.
++    let engine_unwinds = ctx
++        .data()
++        .inner()
++        .static_module_instance_handles()
++        .is_some_and(|handles| engine_unwinds_through(&handles.module_clone(), "proc_fork"));
++    if engine_unwinds && copy_memory == Bool::False {
++        // Such a module has no asyncify code that could run the child on
++        // the stack of the parent. Its libc builds `vfork` on
++        // `proc_fork_env` instead.
++        warn!("process forking without a copy of the memory needs asyncify");
++        return Ok(Errno::Notsup);
++    }
++
+     // Fork the environment which will copy all the open file handlers
+     // and associate a new context but otherwise shares things like the
+     // file system interface. The handle to the forked process is stored
+@@ -155,6 +191,11 @@ pub fn proc_fork<M: MemorySize>(
+ 
+     // Perform the unwind action
+     let snapshot = capture_store_snapshot(&mut ctx.as_store_mut());
++    if engine_unwinds {
++        return engine_unwind(ctx, move |ctx, stack| {
++            fork_with_unwound_stack::<M>(ctx, stack, snapshot, child_env, child_handle)
++        });
++    }
+     unwind::<M, _>(ctx, move |mut ctx, mut memory_stack, rewind_stack| {
+         let tasks = ctx.data().tasks().clone();
+         let span = debug_span!(
+@@ -276,6 +317,118 @@ pub fn proc_fork<M: MemorySize>(
+     })
+ }
+ 
++/// Forks the process when the engine has unwound the wasm stack to `stack`.
++///
++/// The child gets a copy of the memory, the globals of `globals` and the
++/// same wasm stack. Both processes then rewind into `proc_fork`.
++fn fork_with_unwound_stack<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    stack: UnwindSnapshot,
++    globals: StoreSnapshot,
++    child_env: WasiEnv,
++    child_handle: WasiThreadHandle,
++) -> OnCalledAction {
++    let child_pid = child_env.process.pid();
++    let resume = |ctx: &mut FunctionEnvMut<'_, WasiEnv>, result: ForkResult| {
++        let rewound = engine_rewind(ctx, &stack, result);
++        if rewound == Errno::Success {
++            return OnCalledAction::InvokeAgain;
++        }
++        warn!("failed - could not rewind the stack - errno={}", rewound);
++        OnCalledAction::Trap(Box::new(WasiError::Exit(rewound.into())))
++    };
++
++    if stack.is_store_bound() {
++        // A function reference or an extern reference on the wasm stack
++        // points into the store of the parent. A child cannot use it.
++        warn!("process forking not supported while the wasm stack holds a host reference");
++        ctx.data()
++            .process
++            .lock()
++            .children
++            .retain(|child| child.pid() != child_pid);
++        drop(child_handle);
++        drop(child_env);
++        return resume(
++            &mut ctx,
++            ForkResult {
++                pid: 0,
++                ret: Errno::Notsup,
++            },
++        );
++    }
++
++    let (module, spawn_type) = {
++        let env_inner = ctx.data().inner();
++        let instance_handles = env_inner.static_module_instance_handles().unwrap();
++        let module = instance_handles.module_clone();
++        let memory = instance_handles.memory_clone();
++        let spawn_type = SpawnType::AttachMemory(match memory.copy(&ctx.as_store_ref()) {
++            Ok(shared) => shared,
++            Err(e) => return OnCalledAction::Trap(Box::new(e)),
++        });
++        (module, spawn_type)
++    };
++
++    // Spawn a new process with this current execution environment
++    let tasks = child_env.tasks().clone();
++    let child_stack = stack.clone();
++    let child_globals = globals.clone();
++    let run = move |mut props: TaskWasmRunProperties| {
++        let ctx = props.ctx;
++        let mut store = props.store;
++
++        // Rewind the stack and carry on
++        {
++            trace!("rewinding child");
++            let mut ctx = ctx.env.clone().into_mut(&mut store);
++            restore_store_snapshot(&mut ctx, &child_globals);
++            let rewound = engine_rewind(
++                &mut ctx,
++                &child_stack,
++                ForkResult {
++                    pid: 0,
++                    ret: Errno::Success,
++                },
++            );
++            if rewound != Errno::Success {
++                warn!(
++                    "wasm rewind failed - could not rewind the stack - errno={}",
++                    rewound
++                );
++                return;
++            }
++        }
++
++        // Invoke the start function
++        run::<M>(ctx, store, child_handle, None);
++    };
++
++    tasks
++        .task_wasm(
++            TaskWasm::new(Box::new(run), child_env, module, false, false)
++                .with_globals(globals)
++                .with_memory(spawn_type),
++        )
++        .map_err(|err| {
++            warn!(
++                "failed to fork as the process could not be spawned - {}",
++                err
++            );
++            err
++        })
++        .ok();
++
++    // Rewind the stack and carry on
++    resume(
++        &mut ctx,
++        ForkResult {
++            pid: child_pid.raw() as Pid,
++            ret: Errno::Success,
++        },
++    )
++}
++
+ fn run<M: MemorySize>(
+     ctx: WasiFunctionEnv,
+     mut store: Store,
+diff --git a/lib/wasix/tests/wasm_tests/process/fork-exceptions/cpp.sh b/lib/wasix/tests/wasm_tests/process/fork-exceptions/cpp.sh
+new file mode 100644
+index 0000000..6c7b8a9
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/fork-exceptions/cpp.sh
+@@ -0,0 +1,17 @@
++#!/usr/bin/env bash
++##SkipEngine:LLVM:only Cranelift unwinds the wasm stack for fork without asyncify
++##SkipEngine:Singlepass:only Cranelift unwinds the wasm stack for fork without asyncify
++##SkipEngine:V8:only Cranelift unwinds the wasm stack for fork without asyncify
++##ExpectedStdout: fork in try: child ok
++##ExpectedStdout: fork in try: parent ok, child exited with 11
++##ExpectedStdout: fork during unwinding: child ok
++##ExpectedStdout: fork during unwinding: parent ok, child exited with 12
++##ExpectedStdout: fork in handler: child ok
++##ExpectedStdout: fork in handler: parent ok, child exited with 13
++##ExpectedStdout: all forks done
++set -euo pipefail
++
++# Wasm exceptions rule out asyncify, so the engine unwinds the stack.
++export WASIXCC_WASM_EXCEPTIONS=yes
++
++"$CXX" -O2 main.cpp -o main
+diff --git a/lib/wasix/tests/wasm_tests/process/fork-exceptions/jump.c b/lib/wasix/tests/wasm_tests/process/fork-exceptions/jump.c
+new file mode 100644
+index 0000000..7519764
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/fork-exceptions/jump.c
+@@ -0,0 +1,49 @@
++// A fork between setjmp and longjmp, in a program built with wasm exceptions.
++// Both processes jump back through the buffer that was set before the fork.
++
++#include <setjmp.h>
++#include <stdio.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <wasi/api_wasix.h>
++
++static jmp_buf env;
++static volatile pid_t pid = -2;
++
++// wasix-libc declares no fork() in a build with wasm exceptions. This is the
++// system call behind it.
++static pid_t fork_process(void) {
++  fflush(stdout);
++  __wasi_pid_t child = -1;
++  if (__wasi_proc_fork(__WASI_BOOL_TRUE, &child) != 0) {
++    return -1;
++  }
++  return child;
++}
++
++__attribute__((noinline)) static void fork_then_jump(void) {
++  pid = fork_process();
++  longjmp(env, pid == 0 ? 5 : 6);
++}
++
++int main(void) {
++  int got = setjmp(env);
++  if (got == 0) {
++    fork_then_jump();
++    return 1;
++  }
++
++  if (pid == 0) {
++    printf("child jumped with %d\n", got);
++    return got == 5 ? 21 : 1;
++  }
++
++  int status = 0;
++  if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
++    printf("no child to wait for\n");
++    return 1;
++  }
++  printf("parent jumped with %d, child exited with %d\n", got,
++         WEXITSTATUS(status));
++  return got == 6 && WEXITSTATUS(status) == 21 ? 0 : 1;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/fork-exceptions/main.cpp b/lib/wasix/tests/wasm_tests/process/fork-exceptions/main.cpp
+new file mode 100644
+index 0000000..bba868a
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/fork-exceptions/main.cpp
+@@ -0,0 +1,173 @@
++// fork() in a program built with wasm exceptions.
++//
++// Each test forks while exception handling state is live on the stack, and
++// then uses that state in both processes.
++
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <exception>
++#include <stdexcept>
++#include <string>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <wasi/api_wasix.h>
++
++// wasix-libc declares no fork() in a build with wasm exceptions. This is the
++// system call behind it.
++static pid_t fork_process() {
++  fflush(stdout);
++  __wasi_pid_t pid = -1;
++  __wasi_errno_t err = __wasi_proc_fork(__WASI_BOOL_TRUE, &pid);
++  if (err != 0) {
++    errno = err;
++    return -1;
++  }
++  return pid;
++}
++
++// Waits for the child and returns its exit code.
++static int wait_for(pid_t pid) {
++  int status = 0;
++  if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
++    return -1;
++  }
++  return WEXITSTATUS(status);
++}
++
++// What both processes do behind a fork. The child leaves with `code`. The
++// parent checks that it did.
++static void finish(const char* name, pid_t pid, int code, bool ok) {
++  if (pid == 0) {
++    printf("%s: child %s\n", name, ok ? "ok" : "FAILED");
++    exit(ok ? code : 1);
++  }
++  int got = wait_for(pid);
++  printf("%s: parent %s, child exited with %d\n", name, ok ? "ok" : "FAILED",
++         got);
++  if (!ok || got != code) {
++    exit(1);
++  }
++}
++
++struct Tagged : std::runtime_error {
++  int frames;
++  Tagged(const std::string& who, int frames)
++      : std::runtime_error(who), frames(frames) {}
++};
++
++// Forks below `depth` frames that each hold a handler and a cleanup. Then
++// throws through all of them, in both processes.
++__attribute__((noinline)) static void fork_below_handlers(int depth, pid_t* pid,
++                                                          double salt) {
++  std::string local = "frame " + std::to_string(depth);
++  try {
++    if (depth == 0) {
++      *pid = fork_process();
++      throw Tagged(*pid == 0 ? "child" : "parent", 0);
++    }
++    fork_below_handlers(depth - 1, pid, salt * 2.0);
++  } catch (Tagged& e) {
++    if (local != "frame " + std::to_string(depth) || salt < 1.5) {
++      abort();
++    }
++    e.frames += 1;
++    if (depth % 2 == 0) {
++      throw;
++    }
++    throw Tagged(e.what(), e.frames);
++  }
++}
++
++static void test_fork_in_try() {
++  pid_t pid = -2;
++  int frames = -1;
++  std::string who;
++  try {
++    fork_below_handlers(8, &pid, 1.5);
++  } catch (const Tagged& e) {
++    frames = e.frames;
++    who = e.what();
++  }
++  bool ok = frames == 9 && who == (pid == 0 ? "child" : "parent");
++  finish("fork in try", pid, 11, ok);
++}
++
++static pid_t forked_in_destructor = -2;
++
++struct ForksWhenDestroyed {
++  ~ForksWhenDestroyed() {
++    forked_in_destructor = fork_process();
++  }
++};
++
++__attribute__((noinline)) static void throw_past_forking_destructor() {
++  ForksWhenDestroyed guard;
++  throw Tagged("in flight", 3);
++}
++
++// The fork runs in a cleanup, while an exception is in flight. Both
++// processes carry on with the unwinding.
++static void test_fork_during_unwinding() {
++  int frames = -1;
++  std::string what;
++  try {
++    throw_past_forking_destructor();
++  } catch (const Tagged& e) {
++    frames = e.frames;
++    what = e.what();
++  }
++  bool ok = frames == 3 && what == "in flight";
++  finish("fork during unwinding", forked_in_destructor, 12, ok);
++}
++
++struct Forker {
++  virtual ~Forker() = default;
++  virtual pid_t run(long long a, double b, const std::string& c) = 0;
++};
++
++struct RealForker : Forker {
++  pid_t run(long long a, double b, const std::string& c) override {
++    pid_t pid = fork_process();
++    if (a != 0x1122334455667788LL || b != 2.5 || c != "kept") {
++      abort();
++    }
++    return pid;
++  }
++};
++
++// The fork runs inside a handler and is reached through a virtual call.
++// Both processes throw the handled exception again, twice.
++static void test_fork_in_handler() {
++  Forker* volatile slot = new RealForker();
++  Forker* forker = slot;
++  std::exception_ptr saved;
++  pid_t pid = -2;
++  int value = 0;
++  try {
++    throw 41;
++  } catch (...) {
++    saved = std::current_exception();
++    pid = forker->run(0x1122334455667788LL, 2.5, "kept");
++    try {
++      throw;
++    } catch (int e) {
++      value = e;
++    }
++  }
++  try {
++    std::rethrow_exception(saved);
++  } catch (int e) {
++    value += e;
++  }
++  delete forker;
++  finish("fork in handler", pid, 13, value == 82);
++}
++
++int main() {
++  test_fork_in_try();
++  test_fork_during_unwinding();
++  test_fork_in_handler();
++  printf("all forks done\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/fork-exceptions/setjmp.sh b/lib/wasix/tests/wasm_tests/process/fork-exceptions/setjmp.sh
+new file mode 100644
+index 0000000..c812cc1
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/fork-exceptions/setjmp.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++##SkipEngine:LLVM:only Cranelift unwinds the wasm stack for fork without asyncify
++##SkipEngine:Singlepass:only Cranelift unwinds the wasm stack for fork without asyncify
++##SkipEngine:V8:only Cranelift unwinds the wasm stack for fork without asyncify
++##ExpectedStdout: child jumped with 5
++##ExpectedStdout: parent jumped with 6, child exited with 21
++set -euo pipefail
++
++# With wasm exceptions, longjmp throws through the frame that called setjmp.
++export WASIXCC_WASM_EXCEPTIONS=yes
++
++"$CC" -O2 jump.c -o main
+diff --git a/lib/wasix/tests/wasm_tests/runner.rs b/lib/wasix/tests/wasm_tests/runner.rs
+index 6408896..500c1c9 100644
+--- a/lib/wasix/tests/wasm_tests/runner.rs
++++ b/lib/wasix/tests/wasm_tests/runner.rs
+@@ -283,6 +283,8 @@ fn create_engine_for_wasm(wasm_bytes: &[u8], engine: Engine) -> wasmer::Engine {
+             let mut config = wasmer::sys::Cranelift::default();
+             config.experimental_artifact(cfg!(target_os = "linux"));
+             config.num_threads(std::num::NonZero::new(1).unwrap());
++            // A module without asyncify forks with the engine's unwind support.
++            config.unwind_imports(wasmer_wasix::engine_unwind_imports());
+             EngineBuilder::new(config)
+         }
+         #[cfg(feature = "llvm")]

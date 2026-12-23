@@ -1,0 +1,350 @@
+fix(vm, wasix): munmap takes a privately mapped file out
+
+New memory from mmap could show the bytes of a file that had been mapped at that place,
+where a program counts on zeros, so its results could be wrong without a word. A read into
+memory that refuses the bytes said that they had arrived; it gives EFAULT now.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits b376e8a.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after run-ends-at-once.patch.
+
+diff --git a/docs/wasix-mmap.md b/docs/wasix-mmap.md
+index eff454a..c450d4f 100644
+--- a/docs/wasix-mmap.md
++++ b/docs/wasix-mmap.md
+@@ -138,7 +138,8 @@ Errors:
+ ## munmap
+ 
+ `munmap` removes every mapping that overlaps the range. Shared objects
+-are taken out, and private pages are zeroed and given back to the host.
++and files are taken out, and private pages are zeroed and given back to
++the host.
+ The memory itself does not shrink: the range stays addressable and reads
+ as zero. A later `mmap` may reuse ranges that `mmap` grew. Parts of the
+ range that hold no mapping are left alone. A `len` of 0 returns `EINVAL`.
+@@ -156,8 +157,8 @@ unknown flags or for `MS_ASYNC` together with `MS_SYNC`.
+ 
+ ## madvise
+ 
+-`MADV_DONTNEED` zeroes the private pages of the range and gives them back
+-to the host. This works whether the pages are an `mmap` mapping or the
++`MADV_DONTNEED` shows a privately mapped file again, zeroes the other
++private pages of the range and gives them back to the host. This works whether the pages are an `mmap` mapping or the
+ allocator's own memory. Shared objects keep their bytes, as on Linux. The
+ other advice values listed above are hints and do nothing. An unknown
+ advice returns `EINVAL`. A range that ends beyond the memory returns
+diff --git a/lib/api/src/backend/sys/entities/memory/guarded_test.rs b/lib/api/src/backend/sys/entities/memory/guarded_test.rs
+index 2e5e83a..120182e 100644
+--- a/lib/api/src/backend/sys/entities/memory/guarded_test.rs
++++ b/lib/api/src/backend/sys/entities/memory/guarded_test.rs
+@@ -90,9 +90,23 @@ fn a_write_into_a_read_only_object_fails() {
+         view.write(PAGE, &[1]),
+         Err(MemoryAccessError::Fault)
+     ));
++    let p = WasmPtr::<u8, Memory32>::new(PAGE as u32);
++    let mut slice = p.slice(&view, 4).unwrap().access().unwrap();
++    slice.as_mut()[0] = 1;
++    assert!(matches!(slice.commit(1), Err(MemoryAccessError::Fault)));
+     let mut b = [0u8; 1];
+     view.read(PAGE, &mut b).unwrap();
+     assert_eq!(b, [0x5a]);
++
++    // On a page that takes it: what the access was ended with, and no more.
++    let p = WasmPtr::<u8, Memory32>::new(0);
++    let mut slice = p.slice(&view, 4).unwrap().access().unwrap();
++    slice.as_mut().fill(1);
++    view.write(0, &[9; 4]).unwrap();
++    slice.commit(2).unwrap();
++    let mut b = [0u8; 4];
++    view.read(0, &mut b).unwrap();
++    assert_eq!(b, [1, 1, 9, 9]);
+ }
+ 
+ #[test]
+diff --git a/lib/api/src/entities/memory/mod.rs b/lib/api/src/entities/memory/mod.rs
+index 755497e..461e02d 100644
+--- a/lib/api/src/entities/memory/mod.rs
++++ b/lib/api/src/entities/memory/mod.rs
+@@ -252,8 +252,9 @@ impl Memory {
+     }
+ 
+     /// Zero the bytes of `start..start + len` that no object is mapped
+-    /// over and give their pages back to the host (`munmap` of private
+-    /// memory, `madvise(MADV_DONTNEED)`).
++    /// over and give their pages back to the host
++    /// (`madvise(MADV_DONTNEED)`). Where an object is mapped privately its
++    /// own bytes show again.
+     pub fn discard(
+         &self,
+         store: &mut impl AsStoreMut,
+diff --git a/lib/api/src/utils/mem/access.rs b/lib/api/src/utils/mem/access.rs
+index f2dfecb..d334d5a 100644
+--- a/lib/api/src/utils/mem/access.rs
++++ b/lib/api/src/utils/mem/access.rs
+@@ -88,6 +88,20 @@ where
+     pub fn is_empty(&self) -> bool {
+         self.buf.as_ref().is_empty()
+     }
++
++    /// Ends the access: the first `len` elements are in the memory when this
++    /// returns `Ok`. Where the access works on a copy, a drop writes all of it
++    /// back and cannot tell that the memory refused (a page that faults).
++    pub fn commit(mut self, len: usize) -> Result<(), MemoryAccessError> {
++        match &mut self.buf {
++            SliceCow::Borrowed(_) => Ok(()),
++            SliceCow::Owned(buf, modified) => {
++                *modified = false;
++                let done = buf.get(..len).ok_or(MemoryAccessError::Overflow)?;
++                self.slice.subslice(0..len as u64).write_slice(done)
++            }
++        }
++    }
+ }
+ 
+ impl WasmSliceAccess<'_, u8> {
+diff --git a/lib/vm/src/mem_object_test.rs b/lib/vm/src/mem_object_test.rs
+index 98e3572..a01a00b 100644
+--- a/lib/vm/src/mem_object_test.rs
++++ b/lib/vm/src/mem_object_test.rs
+@@ -423,6 +423,33 @@ fn discard_zeroes_private_bytes_and_keeps_segments() {
+     assert_eq!((bytes(&m)[0], bytes(&c)[0]), (0, 3));
+ }
+ 
++#[test]
++fn discard_shows_the_object_of_a_private_segment_again() {
++    for backing in BACKINGS {
++        let mut m = memory(4, 8, MemoryStyle::Static, backing);
++        let object = filled_object(2 * WP, 7);
++        m.map_object(
++            WP as u64,
++            2 * WP as u64,
++            object.clone(),
++            0,
++            Sharing::Private,
++        )
++        .unwrap();
++        bytes(&m)[WP] = 1;
++        bytes(&m)[2 * WP] = 2;
++        m.discard(0, 2 * WP as u64).unwrap();
++        let b = bytes(&m);
++        assert_eq!((b[WP], b[2 * WP]), (7, 2), "{backing:?}");
++        b[WP] = 3;
++        assert_eq!(
++            object_bytes(&object, 0, 1),
++            [7],
++            "{backing:?}: still private"
++        );
++    }
++}
++
+ /// Whether a fork finds the written pages with pagemap on this host.
+ const SCANS_DIRTY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+ const SCANS: [DirtyScan; 2] = [DirtyScan::Auto, DirtyScan::Flatten];
+diff --git a/lib/vm/src/memory.rs b/lib/vm/src/memory.rs
+index 6c5619c..fb77e73 100644
+--- a/lib/vm/src/memory.rs
++++ b/lib/vm/src/memory.rs
+@@ -546,15 +546,29 @@ impl WasmMmap {
+     }
+ 
+     /// Zero the private bytes of `start..start + len` (whole host pages
+-    /// inside the memory) and give their pages back to the host; segments
+-    /// in the range keep their mappings and bytes (`munmap` of a private
+-    /// mapping, `madvise(MADV_DONTNEED)`).
++    /// inside the memory) and give their pages back to the host
++    /// (`madvise(MADV_DONTNEED)`). Segments in the range stay mapped: a
++    /// shared one keeps its bytes, a private one shows the object's again.
+     #[cfg(unix)]
+     fn discard(&mut self, start: u64, len: u64) -> Result<(), MemoryError> {
+         let (start, len) = self.check_page_range(start, len)?;
+-        for (gap_start, gap_len) in gaps_of(&self.segments, start, start + len) {
++        let end = start + len;
++        for (gap_start, gap_len) in gaps_of(&self.segments, start, end) {
+             self.zero_private(gap_start, gap_len)?;
+         }
++        for s in &self.segments {
++            let (from, to) = (s.start.max(start), s.end().min(end));
++            if s.sharing == Sharing::Private && from < to {
++                // Mapped anew, the pages that were written are gone.
++                let piece = Segment {
++                    start: from,
++                    len: to - from,
++                    object_offset: s.object_offset + (from - s.start),
++                    ..s.clone()
++                };
++                Self::map_segment(&mut self.alloc, &piece)?;
++            }
++        }
+         Ok(())
+     }
+ 
+diff --git a/lib/wasix/src/syscalls/wasi/fd_read.rs b/lib/wasix/src/syscalls/wasi/fd_read.rs
+index 1160df3..8da2ea9 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_read.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_read.rs
+@@ -239,8 +239,10 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 Err(_) if total_read > 0 => break,
+                                 Err(err) => return Err(err),
+                             };
++                            let full = local_read == buf.len();
++                            buf.commit(local_read).map_err(mem_error_to_wasi)?;
+                             total_read += local_read;
+-                            if local_read != buf.len() {
++                            if !full {
+                                 break;
+                             }
+                         }
+@@ -295,8 +297,10 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 Err(_) if total_read > 0 => break,
+                                 Err(err) => return Err(err),
+                             };
++                            let full = local_read == buf.len();
++                            buf.commit(local_read).map_err(mem_error_to_wasi)?;
+                             total_read += local_read;
+-                            if total_read != buf.len() {
++                            if !full {
+                                 break;
+                             }
+                         }
+@@ -347,8 +351,10 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                     virtual_fs::AsyncReadExt::read(&mut rx, buf.as_mut()).await?
+                                 }
+                             };
++                            let full = local_read == buf.len();
++                            buf.commit(local_read).map_err(mem_error_to_wasi)?;
+                             total_read += local_read;
+-                            if local_read != buf.len() {
++                            if !full {
+                                 break;
+                             }
+                         }
+@@ -394,8 +400,10 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                     virtual_fs::AsyncReadExt::read(&mut pipe, buf.as_mut()).await?
+                                 }
+                             };
++                            let full = local_read == buf.len();
++                            buf.commit(local_read).map_err(mem_error_to_wasi)?;
+                             total_read += local_read;
+-                            if local_read != buf.len() {
++                            if !full {
+                                 break;
+                             }
+                         }
+diff --git a/lib/wasix/src/syscalls/wasi/random_get.rs b/lib/wasix/src/syscalls/wasi/random_get.rs
+index 60ea4fc..8e07ff7 100644
+--- a/lib/wasix/src/syscalls/wasi/random_get.rs
++++ b/lib/wasix/src/syscalls/wasi/random_get.rs
+@@ -46,6 +46,8 @@ pub fn random_get<M: MemorySize>(
+         if getrandom::fill(buf.as_mut()).is_err() {
+             return Errno::Io;
+         }
++        let len = buf.len();
++        wasi_try_mem!(buf.commit(len));
+     }
+ 
+     Errno::Success
+diff --git a/lib/wasix/src/syscalls/wasix/mmap.rs b/lib/wasix/src/syscalls/wasix/mmap.rs
+index 2d381d7..229660b 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap.rs
+@@ -354,7 +354,7 @@ pub(super) fn unreserve(table: &mut MmapTable, start: u64, len: u64) {
+     table.remove(start, len);
+ }
+ 
+-/// Unmap what is mapped over `start..start + len`: shared objects come
++/// Unmap what is mapped over `start..start + len`: objects and files come
+ /// out, private pages become zero, and the table forgets the range.
+ pub(super) fn unmap_range(
+     memory: &Memory,
+@@ -364,11 +364,14 @@ pub(super) fn unmap_range(
+     len: u64,
+ ) -> Result<(), Errno> {
+     for piece in table.overlapping(start, len) {
+-        match piece.kind {
+-            MapKind::Shared => memory.unmap_object(&mut *store, piece.start, piece.len),
+-            MapKind::Private => memory.discard(&mut *store, piece.start, piece.len),
+-        }
+-        .map_err(mem_errno)?;
++        // A private mapping can hold a file too, and zero pages beside it.
++        memory
++            .unmap_object(&mut *store, piece.start, piece.len)
++            .and_then(|()| match piece.kind {
++                MapKind::Shared => Ok(()),
++                MapKind::Private => memory.discard(&mut *store, piece.start, piece.len),
++            })
++            .map_err(mem_errno)?;
+     }
+     table.remove(start, len);
+     Ok(())
+@@ -648,8 +651,9 @@ pub(crate) fn check_advice(advice: u32) -> Result<Advice, Errno> {
+ 
+ /// ### `madvise()`
+ /// `MADV_DONTNEED` zeroes the private pages of the range (mapped or the
+-/// allocator's) and gives them back to the host; shared objects keep their
+-/// bytes, as on Linux. `MADV_FREE` and the other known advice are hints.
++/// allocator's) and gives them back to the host; a private mapping of a file
++/// shows the file again and shared objects keep their bytes, as on Linux.
++/// `MADV_FREE` and the other known advice are hints.
+ ///
+ /// ## Errors
+ /// `Inval` (`addr` not page-aligned, unknown advice), `Nomem` (the range
+diff --git a/lib/wasix/src/syscalls/wasix/mmap_test.rs b/lib/wasix/src/syscalls/wasix/mmap_test.rs
+index e63a076..9cd3613 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap_test.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap_test.rs
+@@ -175,3 +175,40 @@ fn a_range_ends_at_an_address() {
+     // the table of mappings stands it too
+     assert!(!MmapTable::default().is_mapped(high, 2 * MAP_PAGE));
+ }
++
++/// Also a file that was mapped privately is gone after `munmap`, and the next
++/// mapping there is zero.
++#[cfg(unix)]
++#[test]
++fn unmap_takes_every_kind_of_mapping_out() {
++    let mut store = wasmer::Store::default();
++    let memory = Memory::new(&mut store, wasmer::MemoryType::new(4, None, false)).unwrap();
++    let object = wasmer::MemoryObject::new(MAP_PAGE).unwrap();
++    object.write_at(0, &[7; 16]).unwrap();
++    for (kind, sharing) in [
++        (MapKind::Shared, ObjectSharing::Shared),
++        (MapKind::Private, ObjectSharing::Private),
++    ] {
++        let mut table = MmapTable::default();
++        memory
++            .map_object(&mut store, MAP_PAGE, MAP_PAGE, &object, 0, sharing)
++            .unwrap();
++        // The page after it: a private mapping longer than its file.
++        memory.view(&store).write(2 * MAP_PAGE, &[5]).unwrap();
++        table.insert(Region {
++            start: MAP_PAGE,
++            len: 2 * MAP_PAGE,
++            kind,
++            prot: RW,
++            source: MapSource::File,
++        });
++        let read = |store: &wasmer::Store, at| memory.view(store).read_u8(at).unwrap();
++        assert_eq!(read(&store, MAP_PAGE), 7);
++        unmap_range(&memory, &mut store, &mut table, MAP_PAGE, 2 * MAP_PAGE).unwrap();
++        assert_eq!(read(&store, MAP_PAGE), 0, "{kind:?}");
++        if kind == MapKind::Private {
++            assert_eq!(read(&store, 2 * MAP_PAGE), 0);
++        }
++        assert!(!table.is_mapped(MAP_PAGE, 2 * MAP_PAGE));
++    }
++}
+diff --git a/lib/wasix/src/syscalls/wasix/sock_recv.rs b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+index 49702ca..91ffa48 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_recv.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+@@ -164,8 +164,10 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+                     Err(_) if total_read > 0 => break,
+                     Err(err) => return Err(err),
+                 };
++                let full = local_read == buf.len();
++                buf.commit(local_read).map_err(mem_error_to_wasi)?;
+                 total_read = total_read.checked_add(local_read).ok_or(Errno::Overflow)?;
+-                if local_read != buf.len() {
++                if !full {
+                     break;
+                 }
+             }

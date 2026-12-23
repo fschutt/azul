@@ -1,0 +1,209 @@
+feat(wasix): a program can ask how much of its call stack is left
+
+A deep recursion ended the program where Linux gives an error: PostgreSQL measures its
+stack and could not, because the call stack of the engine is not in the memory of the
+program.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 706ef14.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after thousands-of-open-files.patch.
+
+diff --git a/lib/vm/src/trap/mod.rs b/lib/vm/src/trap/mod.rs
+index 94cfbc5..8e1c643 100644
+--- a/lib/vm/src/trap/mod.rs
++++ b/lib/vm/src/trap/mod.rs
+@@ -20,7 +20,7 @@ pub use trap::{Trap, UnwindReason};
+ pub use traphandlers::install_unwinder;
+ pub use traphandlers::{
+     MAX_STACK_SIZE, TrapHandlerFn, VMConfig, catch_traps, drain_stack_pool, get_stack_size,
+-    on_host_stack, raise_lib_trap, raise_user_trap, set_stack_size,
++    on_host_stack, raise_lib_trap, raise_user_trap, set_stack_size, wasm_stack, WasmStack,
+ };
+ pub use traphandlers::{init_traps, resume_panic};
+ pub use wasmer_types::TrapCode;
+diff --git a/lib/vm/src/trap/traphandlers.rs b/lib/vm/src/trap/traphandlers.rs
+index 012c7fd..b3d7791 100644
+--- a/lib/vm/src/trap/traphandlers.rs
++++ b/lib/vm/src/trap/traphandlers.rs
+@@ -943,6 +943,28 @@ where
+ thread_local! {
+     static YIELDER: Cell<Option<NonNull<Yielder<(), UnwindReason>>>> = const { Cell::new(None) };
+     static TRAP_HANDLER: AtomicPtr<TrapHandlerContext> = const { AtomicPtr::new(ptr::null_mut()) };
++    /// The Wasm stack this thread runs on, lowest usable address and size.
++    static WASM_STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
++    /// How deep the Wasm stack was when it called the host.
++    static WASM_STACK_TOP: Cell<usize> = const { Cell::new(0) };
++}
++
++/// The stack that Wasm code of a thread runs on.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct WasmStack {
++    /// The bytes that are left below the code that called the host.
++    pub left: usize,
++    /// All of its bytes.
++    pub size: usize,
++}
++
++/// The Wasm stack below a host function that Wasm code called, or `None`
++/// outside of one. Wasm code cannot see this stack; a program that ends a
++/// deep recursion itself has to ask for it.
++pub fn wasm_stack() -> Option<WasmStack> {
++    let (limit, size) = WASM_STACK.get();
++    let left = WASM_STACK_TOP.get().checked_sub(limit)?;
++    (size != 0 && left <= size).then_some(WasmStack { left, size })
+ }
+ 
+ /// Read-only information that is used by signal handlers to handle and recover
+@@ -1135,6 +1157,19 @@ fn on_wasm_stack<F: FnOnce() -> T + 'static, T: 'static>(
+     let stack = acquire_stack(stack_size);
+     let mut stack = scopeguard::guard(stack, release_stack);
+ 
++    // Its bounds for `wasm_stack`, without the guard page at the low end. A
++    // host function can run Wasm code again, on another stack.
++    let page = region::page::size();
++    let (low, high) = (stack.limit().get() + page, stack.base().get());
++    let outer = (
++        WASM_STACK.replace((low, high.saturating_sub(low))),
++        WASM_STACK_TOP.replace(0),
++    );
++    defer! {
++        WASM_STACK.set(outer.0);
++        WASM_STACK_TOP.set(outer.1);
++    }
++
+     // Create a coroutine with a new stack to run the function on.
+     let coro = ScopedCoroutine::with_stack(&mut *stack, move |yielder, ()| {
+         // Save the yielder to TLS so that it can be used later.
+@@ -1192,6 +1227,9 @@ pub fn on_host_stack<F: FnOnce() -> T, T>(f: F) -> T {
+         YIELDER.with(|cell| cell.set(yielder_ptr));
+     }
+ 
++    // This frame is still on the Wasm stack.
++    WASM_STACK_TOP.set(&raw const yielder_ptr as usize);
++
+     // on_parent_stack requires the closure to be Send so that the Yielder
+     // cannot be called from the parent stack. This is not a problem for us
+     // since we don't expose the Yielder.
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 4983d16..01c48ac 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -649,6 +649,7 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "mprotect" => Function::new_typed_with_env(&mut store, env, mprotect::<Memory32>),
+         "msync" => Function::new_typed_with_env(&mut store, env, msync::<Memory32>),
+         "madvise" => Function::new_typed_with_env(&mut store, env, madvise::<Memory32>),
++        "thread_stack" => Function::new_typed_with_env(&mut store, env, thread_stack::<Memory32>),
+         "shm_get" => Function::new_typed_with_env(&mut store, env, shm_get::<Memory32>),
+         "shm_at" => Function::new_typed_with_env(&mut store, env, shm_at::<Memory32>),
+         "shm_dt" => Function::new_typed_with_env(&mut store, env, shm_dt::<Memory32>),
+@@ -832,6 +833,7 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "mprotect" => Function::new_typed_with_env(&mut store, env, mprotect::<Memory64>),
+         "msync" => Function::new_typed_with_env(&mut store, env, msync::<Memory64>),
+         "madvise" => Function::new_typed_with_env(&mut store, env, madvise::<Memory64>),
++        "thread_stack" => Function::new_typed_with_env(&mut store, env, thread_stack::<Memory64>),
+         "shm_get" => Function::new_typed_with_env(&mut store, env, shm_get::<Memory64>),
+         "shm_at" => Function::new_typed_with_env(&mut store, env, shm_at::<Memory64>),
+         "shm_dt" => Function::new_typed_with_env(&mut store, env, shm_dt::<Memory64>),
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index c4265db..b207f1d 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -106,6 +106,7 @@ mod thread_exit;
+ mod thread_id;
+ mod thread_join;
+ mod thread_parallelism;
++mod thread_stack;
+ mod thread_signal;
+ mod thread_sleep;
+ mod thread_spawn;
+@@ -218,6 +219,7 @@ pub use thread_exit::*;
+ pub use thread_id::*;
+ pub use thread_join::*;
+ pub use thread_parallelism::*;
++pub use thread_stack::*;
+ pub use thread_signal::*;
+ pub use thread_sleep::*;
+ pub use thread_spawn::*;
+diff --git a/lib/wasix/src/syscalls/wasix/thread_stack.rs b/lib/wasix/src/syscalls/wasix/thread_stack.rs
+new file mode 100644
+index 0000000..0c9ae6f
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/thread_stack.rs
+@@ -0,0 +1,28 @@
++use super::*;
++use crate::syscalls::*;
++
++/// ### `thread_stack()`
++/// The call stack of the calling thread: the bytes that are left and all of
++/// them. This is the stack of the engine, which holds the calls and the
++/// locals. The one in the memory of the program holds only what has an
++/// address, so a recursion can end the first one with the second one empty,
++/// and that is a trap. A program that wants to end a deep recursion itself
++/// asks here.
++///
++/// ## Errors
++/// `Notsup` where the engine does not know.
++pub fn thread_stack<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    ret_left: WasmPtr<u64, M>,
++    ret_size: WasmPtr<u64, M>,
++) -> Errno {
++    #[cfg(feature = "sys")]
++    if let Some(stack) = wasmer::sys::vm::wasm_stack() {
++        let memory = unsafe { ctx.data().memory_view(&ctx) };
++        wasi_try_mem!(ret_left.write(&memory, stack.left as u64));
++        wasi_try_mem!(ret_size.write(&memory, stack.size as u64));
++        return Errno::Success;
++    }
++    let _ = (ctx, ret_left, ret_size);
++    Errno::Notsup
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/thread-stack/main.c b/lib/wasix/tests/wasm_tests/process/thread-stack/main.c
+new file mode 100644
+index 0000000..a2c4e0e
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/thread-stack/main.c
+@@ -0,0 +1,44 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: main: deep, then back
++//#ExpectedStdout: child: deep, then back
++//#SkipEngine:V8:the stack of V8 is its own
++
++// thread_stack: a recursion without a byte in the memory of the program is
++// ended by the program itself, in a process and in its fork child.
++
++#include <stdint.h>
++#include <stdio.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("thread_stack"))) int32_t
++wx_thread_stack(uint64_t* left, uint64_t* size);
++
++static uint64_t left, size;
++
++__attribute__((noinline)) static int down(int n) {
++  if (wx_thread_stack(&left, &size) != 0) return -1;
++  if (left < size / 4) return n;
++  int deeper = down(n + 1);
++  return deeper < 0 ? deeper : deeper + (n & 0);
++}
++
++static int check(const char* who) {
++  if (wx_thread_stack(&left, &size) != 0) return 1;
++  uint64_t before = left;
++  int depth = down(0);
++  wx_thread_stack(&left, &size);
++  int ok = before <= size && before > size / 2 && depth > 100 && left == before;
++  printf("%s: %s\n", who, ok ? "deep, then back" : "WRONG");
++  return !ok;
++}
++
++int main(void) {
++  setvbuf(stdout, NULL, _IONBF, 0);
++  int bad = check("main");
++  pid_t pid = fork();
++  if (pid == 0) _exit(check("child"));
++  int status = 1;
++  waitpid(pid, &status, 0);
++  return bad || status;
++}

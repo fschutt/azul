@@ -1,0 +1,575 @@
+fix(virtual-fs, cli): one descriptor for each open file, and ENFILE at the limit of the system
+
+A server with thousands of open files ended the engine or got a wrong error. An open file
+takes one descriptor, the engine raises its limit to what the system allows, and beyond it
+the program gets ENFILE.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 28c085c, 37a3931.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fsync-reaches-the-disk.patch.
+
+diff --git a/lib/cli/src/commands/mod.rs b/lib/cli/src/commands/mod.rs
+index a8301d3..d786aec 100644
+--- a/lib/cli/src/commands/mod.rs
++++ b/lib/cli/src/commands/mod.rs
+@@ -220,6 +220,9 @@ impl WasmerCmd {
+         #[cfg(windows)]
+         colored::control::set_virtual_terminal(true).unwrap();
+ 
++        #[cfg(unix)]
++        crate::utils::raise_open_file_limit();
++
+         PrettyError::report(Self::run_inner())
+     }
+ 
+diff --git a/lib/cli/src/utils/limits.rs b/lib/cli/src/utils/limits.rs
+new file mode 100644
+index 0000000..87893e6
+--- /dev/null
++++ b/lib/cli/src/utils/limits.rs
+@@ -0,0 +1,67 @@
++//! Limits of this process.
++
++/// Raise the limit of open files to what the system lets this process have.
++///
++/// All programs of a run are one process of the host, and each of them opens
++/// files as if it had the limit for itself: the 1024 that a shell hands on
++/// are gone with a database and a few of its clients.
++pub(crate) fn raise_open_file_limit() {
++    let mut limit = libc::rlimit {
++        rlim_cur: 0,
++        rlim_max: 0,
++    };
++    // SAFETY: the call writes into `limit`.
++    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
++        return;
++    }
++    let most = limit.rlim_max.min(system_limit());
++    if most <= limit.rlim_cur {
++        return;
++    }
++    limit.rlim_cur = most;
++    // SAFETY: the call reads `limit`. When it fails the old limit stays.
++    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
++}
++
++/// macOS gives "unlimited" as the hard limit and refuses it as a soft one.
++#[cfg(target_vendor = "apple")]
++fn system_limit() -> libc::rlim_t {
++    let mut most: libc::c_int = 0;
++    let mut size = std::mem::size_of_val(&most);
++    // SAFETY: the name is a C string, and the call writes at most `size` bytes.
++    let done = unsafe {
++        libc::sysctlbyname(
++            c"kern.maxfilesperproc".as_ptr(),
++            (&raw mut most).cast(),
++            &mut size,
++            std::ptr::null_mut(),
++            0,
++        )
++    };
++    match libc::rlim_t::try_from(most) {
++        Ok(most) if done == 0 && most > 0 => most,
++        _ => 10240, // OPEN_MAX
++    }
++}
++
++#[cfg(not(target_vendor = "apple"))]
++fn system_limit() -> libc::rlim_t {
++    libc::RLIM_INFINITY
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn the_limit_is_what_the_system_allows() {
++        super::raise_open_file_limit();
++        let mut limit = libc::rlimit {
++            rlim_cur: 0,
++            rlim_max: 0,
++        };
++        assert_eq!(
++            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
++            0
++        );
++        assert_eq!(limit.rlim_cur, limit.rlim_max.min(super::system_limit()));
++    }
++}
+diff --git a/lib/cli/src/utils/mod.rs b/lib/cli/src/utils/mod.rs
+index a3000db..786f7c1 100644
+--- a/lib/cli/src/utils/mod.rs
++++ b/lib/cli/src/utils/mod.rs
+@@ -1,5 +1,7 @@
+ //! Utility functions for the WebAssembly module
+ 
++#[cfg(unix)]
++mod limits;
+ pub(crate) mod package_wizard;
+ pub(crate) mod prompts;
+ pub(crate) mod render;
+@@ -18,6 +20,9 @@ use wasmer_wasix::runners::MappedDirectory;
+ 
+ pub(crate) const WAPM_SOURCE_CACHE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+ 
++#[cfg(unix)]
++pub(crate) use limits::raise_open_file_limit;
++
+ pub(crate) fn registry_query_cache_dir(cache_dir: &Path, endpoint: &Url) -> PathBuf {
+     cache_dir
+         .join("queries")
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index ab6703d..465823e 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -148,7 +148,7 @@ impl VirtualFile for ArcBoxFile {
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
++    fn host_file(&mut self) -> crate::Result<Option<crate::HostFile>> {
+         self.inner.lock().unwrap().host_file()
+     }
+     fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index 93fd2e4..458a89e 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -164,7 +164,7 @@ where
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
++    fn host_file(&mut self) -> crate::Result<Option<crate::HostFile>> {
+         self.inner.lock().unwrap().host_file()
+     }
+     fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 6506056..f8d2dbb 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -570,7 +570,9 @@ fn open_flags(conf: &OpenOptionsConfig, append: bool) -> Result<i32> {
+ #[derive(Debug)]
+ pub struct File {
+     handle: Handle,
+-    inner: tfs::File,
++    /// For a file that is no regular one, a second descriptor of it, made at
++    /// its first use: a server holds thousands of files open.
++    inner: Option<tfs::File>,
+     inner_std: fs::File,
+     pub host_path: PathBuf,
+     /// The volume it was opened in, and its path there.
+@@ -614,11 +616,10 @@ impl File {
+             _flags |= Self::APPEND;
+         }
+ 
+-        let async_file = tfs::File::from_std(file.try_clone().unwrap());
+         Self {
+             handle,
+             inner_std: file,
+-            inner: async_file,
++            inner: None,
+             host_path,
+             volume: None,
+             regular: None,
+@@ -635,6 +636,14 @@ impl File {
+             .get_or_insert_with(|| file.metadata().map(|m| m.is_file()).unwrap_or(false))
+     }
+ 
++    /// The file for the calls that may wait.
++    fn waiting(&mut self) -> io::Result<Pin<&mut tfs::File>> {
++        if self.inner.is_none() {
++            self.inner = Some(tfs::File::from_std(self.inner_std.try_clone()?));
++        }
++        Ok(Pin::new(self.inner.as_mut().expect("made just now")))
++    }
++
+     fn metadata(&self) -> std::fs::Metadata {
+         // FIXME: no unwrap!
+         self.inner_std.metadata().unwrap()
+@@ -795,12 +804,12 @@ impl VirtualFile for File {
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
++    fn host_file(&mut self) -> Result<Option<crate::HostFile>> {
+         // What the descriptor was opened for, the kernel holds it to.
+-        Some(crate::HostFile {
+-            fd: self.inner_std.try_clone().ok()?.into(),
++        Ok(Some(crate::HostFile {
++            fd: self.inner_std.try_clone()?.into(),
+             writable: true,
+-        })
++        }))
+     }
+ 
+     fn poll_read_ready(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+@@ -844,9 +853,9 @@ impl AsyncRead for File {
+             let read = retry_interrupted(|| (&self.inner_std).read(&mut *dst));
+             return Poll::Ready(read.map(|n| buf.advance(n)));
+         }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_read(cx, buf)
++        let handle = self.handle.clone();
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        self.waiting()?.poll_read(cx, buf)
+     }
+ }
+ 
+@@ -859,28 +868,29 @@ impl AsyncWrite for File {
+         if self.is_regular() {
+             return Poll::Ready(retry_interrupted(|| (&self.inner_std).write(buf)));
+         }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_write(cx, buf)
++        let handle = self.handle.clone();
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        self.waiting()?.poll_write(cx, buf)
+     }
+ 
+     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+-        if self.regular == Some(true) {
++        let handle = self.handle.clone();
++        let Some(inner) = self.inner.as_mut() else {
+             // Nothing is buffered in this process: every write has reached the file.
+             return Poll::Ready(Ok(()));
+-        }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_flush(cx)
++        };
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        Pin::new(inner).poll_flush(cx)
+     }
+ 
+     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+-        if self.regular == Some(true) {
++        let handle = self.handle.clone();
++        let Some(inner) = self.inner.as_mut() else {
++            // Nothing is buffered in this process: every write has reached the file.
+             return Poll::Ready(Ok(()));
+-        }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_shutdown(cx)
++        };
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        Pin::new(inner).poll_shutdown(cx)
+     }
+ 
+     fn poll_write_vectored(
+@@ -891,13 +901,13 @@ impl AsyncWrite for File {
+         if self.is_regular() {
+             return Poll::Ready(retry_interrupted(|| (&self.inner_std).write_vectored(bufs)));
+         }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_write_vectored(cx, bufs)
++        let handle = self.handle.clone();
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        self.waiting()?.poll_write_vectored(cx, bufs)
+     }
+ 
+     fn is_write_vectored(&self) -> bool {
+-        self.inner.is_write_vectored()
++        true
+     }
+ }
+ 
+@@ -908,9 +918,9 @@ impl AsyncSeek for File {
+             self.seek_result = Some(result);
+             return Ok(());
+         }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.start_seek(position)
++        let handle = self.handle.clone();
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        self.waiting()?.start_seek(position)
+     }
+ 
+     fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+@@ -920,9 +930,9 @@ impl AsyncSeek for File {
+         if self.regular == Some(true) {
+             return Poll::Ready((&self.inner_std).stream_position());
+         }
+-        let _guard = Handle::try_current().map_err(|_| self.handle.enter());
+-        let inner = Pin::new(&mut self.inner);
+-        inner.poll_complete(cx)
++        let handle = self.handle.clone();
++        let _guard = Handle::try_current().map_err(|_| handle.enter());
++        self.waiting()?.poll_complete(cx)
+     }
+ }
+ 
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 08dbd94..7875cb5 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -621,8 +621,8 @@ pub trait VirtualFile:
+     /// memory moves its bytes into an object of the host at the first call.
+     /// `None` for files whose bytes the host cannot hold (packages, layers).
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<HostFile> {
+-        None
++    fn host_file(&mut self) -> Result<Option<HostFile>> {
++        Ok(None)
+     }
+ 
+     /// Writes to this file using an mmap offset and reference
+@@ -798,10 +798,23 @@ pub enum FsError {
+     /// Operation is not supported on this filesystem
+     #[error("unsupported")]
+     Unsupported,
++    /// The host has no descriptor left for another open file
++    #[error("too many open files")]
++    TooManyOpenFiles,
+ }
+ 
++/// `ENFILE` and `EMFILE`, the same numbers on every Unix.
++#[cfg(unix)]
++const TOO_MANY_OPEN_FILES: [i32; 2] = [23, 24];
++
+ impl From<io::Error> for FsError {
+     fn from(io_error: io::Error) -> Self {
++        #[cfg(unix)]
++        if let Some(code) = io_error.raw_os_error()
++            && TOO_MANY_OPEN_FILES.contains(&code)
++        {
++            return FsError::TooManyOpenFiles;
++        }
+         match io_error.kind() {
+             io::ErrorKind::AddrInUse => FsError::AddressInUse,
+             io::ErrorKind::AddrNotAvailable => FsError::AddressNotAvailable,
+@@ -862,6 +875,12 @@ impl From<FsError> for io::Error {
+             FsError::UnknownError => io::ErrorKind::Other,
+             FsError::StorageFull => io::ErrorKind::StorageFull,
+             FsError::Unsupported => io::ErrorKind::Unsupported,
++            #[cfg(unix)]
++            FsError::TooManyOpenFiles => {
++                return io::Error::from_raw_os_error(TOO_MANY_OPEN_FILES[0]);
++            }
++            #[cfg(not(unix))]
++            FsError::TooManyOpenFiles => io::ErrorKind::Other,
+         };
+         kind.into()
+     }
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index d4b9c56..83240f6 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -598,19 +598,19 @@ impl VirtualFile for FileHandle {
+     }
+ 
+     #[cfg(all(unix, feature = "host-fs"))]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
+-        let mut fs = self.filesystem.inner.write().ok()?;
+-        match fs.storage.get_mut(self.inode)? {
+-            Node::File(node) => Some(crate::HostFile {
+-                fd: node.file.descriptor().ok()?,
++    fn host_file(&mut self) -> Result<Option<crate::HostFile>> {
++        let mut fs = self.filesystem.inner.write().map_err(|_| FsError::Lock)?;
++        match fs.storage.get_mut(self.inode) {
++            Some(Node::File(node)) => Ok(Some(crate::HostFile {
++                fd: node.file.descriptor()?,
+                 writable: self.writable,
+-            }),
+-            Node::CustomFile(node) => node.file.lock().ok()?.host_file(),
+-            Node::ArcFile(_) => {
++            })),
++            Some(Node::CustomFile(node)) => node.file.lock().unwrap().host_file(),
++            Some(Node::ArcFile(_)) => {
+                 drop(fs);
+-                self.lazy_load_arc_file_mut().ok()?.host_file()
++                self.lazy_load_arc_file_mut()?.host_file()
+             }
+-            _ => None,
++            _ => Ok(None),
+         }
+     }
+ 
+diff --git a/lib/virtual-fs/src/mem_fs/host_bytes_test.rs b/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
+index 03b2e07..32eb536 100644
+--- a/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
++++ b/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
+@@ -28,7 +28,7 @@ async fn a_mapped_file_and_its_handles_show_the_same_bytes() {
+     let fs = FileSystem::default();
+     let mut file = open(&fs, true);
+     file.write_all(b"hello world").await.unwrap();
+-    let host = file.host_file().unwrap();
++    let host = file.host_file().unwrap().unwrap();
+     assert!(host.writable);
+     let object = File::from(host.fd);
+ 
+@@ -53,7 +53,7 @@ async fn every_open_of_a_file_gets_the_same_object() {
+     use std::os::unix::fs::MetadataExt;
+     let fs = FileSystem::default();
+     let ino = |file: &mut Handle| {
+-        let host = file.host_file().unwrap();
++        let host = file.host_file().unwrap().unwrap();
+         File::from(host.fd).metadata().unwrap().ino()
+     };
+     let (mut a, mut b) = (open(&fs, true), open(&fs, true));
+@@ -66,7 +66,7 @@ async fn every_open_of_a_file_gets_the_same_object() {
+ async fn a_handle_for_reading_says_so() {
+     let fs = FileSystem::default();
+     drop(open(&fs, true));
+-    assert!(!open(&fs, false).host_file().unwrap().writable);
++    assert!(!open(&fs, false).host_file().unwrap().unwrap().writable);
+ }
+ 
+ #[tokio::test]
+@@ -74,7 +74,7 @@ async fn opening_with_truncate_empties_the_object() {
+     let fs = FileSystem::default();
+     let mut file = open(&fs, true);
+     file.write_all(b"old").await.unwrap();
+-    let object = File::from(file.host_file().unwrap().fd);
++    let object = File::from(file.host_file().unwrap().unwrap().fd);
+     fs.new_open_options()
+         .write(true)
+         .truncate(true)
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 5ecc359..09900bd 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -160,11 +160,11 @@ impl VirtualFile for ReadOnlyFile {
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
+-        Some(crate::HostFile {
++    fn host_file(&mut self) -> Result<Option<crate::HostFile>> {
++        Ok(self.0.host_file()?.map(|file| crate::HostFile {
+             writable: false,
+-            ..self.0.host_file()?
+-        })
++            ..file
++        }))
+     }
+ 
+     fn set_len(&mut self, _new_size: u64) -> Result<()> {
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 5ed5ae4..31140e8 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -198,7 +198,7 @@ impl VirtualFile for TraceFile {
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<crate::HostFile> {
++    fn host_file(&mut self) -> crate::Result<Option<crate::HostFile>> {
+         self.file.host_file()
+     }
+ 
+diff --git a/lib/wasi-types/src/wasi/bindings_manual.rs b/lib/wasi-types/src/wasi/bindings_manual.rs
+index 5f0b5d8..9e792ed 100644
+--- a/lib/wasi-types/src/wasi/bindings_manual.rs
++++ b/lib/wasi-types/src/wasi/bindings_manual.rs
+@@ -350,6 +350,12 @@ impl From<Errno> for std::io::Error {
+ impl From<std::io::Error> for Errno {
+     fn from(err: std::io::Error) -> Self {
+         use std::io::ErrorKind;
++        // `ENFILE` and `EMFILE`: the host has no descriptor left. A program
++        // that knows it closes some of its files and asks again.
++        #[cfg(unix)]
++        if matches!(err.raw_os_error(), Some(23 | 24)) {
++            return Errno::Nfile;
++        }
+         match err.kind() {
+             ErrorKind::NotFound => Errno::Noent,
+             ErrorKind::PermissionDenied => Errno::Perm,
+diff --git a/lib/wasix/src/fs/inode_guard.rs b/lib/wasix/src/fs/inode_guard.rs
+index d21e106..93f88e9 100644
+--- a/lib/wasix/src/fs/inode_guard.rs
++++ b/lib/wasix/src/fs/inode_guard.rs
+@@ -575,8 +575,11 @@ impl VirtualFile for WasiStateFileGuard {
+     }
+ 
+     #[cfg(unix)]
+-    fn host_file(&mut self) -> Option<virtual_fs::HostFile> {
+-        self.lock_write().as_mut().and_then(|file| file.host_file())
++    fn host_file(&mut self) -> virtual_fs::Result<Option<virtual_fs::HostFile>> {
++        match self.lock_write().as_mut() {
++            Some(file) => file.host_file(),
++            None => Ok(None),
++        }
+     }
+ 
+     fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<usize>> {
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index efca42e..89b7f34 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -3938,6 +3938,7 @@ pub fn fs_error_into_wasi_err(fs_error: FsError) -> Errno {
+         FsError::StorageFull => Errno::Nospc,
+         FsError::Lock | FsError::UnknownError => Errno::Io,
+         FsError::Unsupported => Errno::Notsup,
++        FsError::TooManyOpenFiles => Errno::Nfile,
+     }
+ }
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/mmap.rs b/lib/wasix/src/syscalls/wasix/mmap.rs
+index 842c334..9c41416 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap.rs
+@@ -167,7 +167,10 @@ fn file_object(
+     let rights = entry.inner.rights;
+     let readable = rights.contains(Rights::FD_READ);
+     let writable = rights.contains(Rights::FD_WRITE);
+-    let host = host_object(env, &handle, writable);
++    let host = match host_object(env, &handle, writable) {
++        Ok(host) => host,
++        Err(errno) => return Ok(Err(errno)),
++    };
+     match plan_file_map(
+         req.kind,
+         req.prot,
+@@ -241,24 +244,30 @@ fn host_object(
+     env: &WasiEnv,
+     handle: &std::sync::RwLock<Box<dyn VirtualFile + Send + Sync + 'static>>,
+     writable: bool,
+-) -> Option<(wasmer::MemoryObject, bool)> {
++) -> Result<Option<(wasmer::MemoryObject, bool)>, Errno> {
+     // A memory with a file mapping cannot be snapshotted safely (its pages
+     // can fault), so journaling engines map copies only.
+     #[cfg(feature = "journal")]
+     if env.should_journal() {
+-        return None;
++        return Ok(None);
+     }
+     // Without the guarded copy a fault could reach the host: copy instead.
+     if !wasmer::MemoryObject::files_mappable() {
+-        return None;
++        return Ok(None);
+     }
+-    let file = handle.write().ok()?.host_file()?;
++    let file = handle.write().map_err(|_| Errno::Io)?.host_file();
++    let file = match file {
++        Ok(Some(file)) => file,
++        Ok(None) => return Ok(None),
++        Err(err) => return Err(fs_error_into_wasi_err(err)),
++    };
+     let writable = writable && file.writable;
+-    let object = wasmer::MemoryObject::from_fd(file.fd, writable).ok()?;
++    let object = wasmer::MemoryObject::from_fd(file.fd, writable).map_err(mem_errno)?;
+     // Programs that opened the file apart have an object each: they wake
+     // each other through one table for the file.
+-    object.attach(env.control_plane.file_futexes().table(object.identity().ok()?));
+-    Some((object, writable))
++    let id = object.identity().map_err(map_io_err)?;
++    object.attach(env.control_plane.file_futexes().table(id));
++    Ok(Some((object, writable)))
+ }
+ 
+ #[cfg(not(unix))]
+@@ -266,8 +275,8 @@ fn host_object(
+     _env: &WasiEnv,
+     _handle: &std::sync::RwLock<Box<dyn VirtualFile + Send + Sync + 'static>>,
+     _writable: bool,
+-) -> Option<(wasmer::MemoryObject, bool)> {
+-    None
++) -> Result<Option<(wasmer::MemoryObject, bool)>, Errno> {
++    Ok(None)
+ }
+ 
+ /// Check an address range of `munmap`, `mprotect`, `msync` or `madvise`:

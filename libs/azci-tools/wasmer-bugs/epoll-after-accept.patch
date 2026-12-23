@@ -1,0 +1,94 @@
+fix(wasix): epoll does not tell what was true before the last accept
+
+epoll said that a connection waits when the last accept had taken it already: a server
+that waits in accept stood still.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 4d20711.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after mapped-memory-files.patch.
+
+diff --git a/lib/wasix/src/os/epoll/mod.rs b/lib/wasix/src/os/epoll/mod.rs
+index 4548e58..f874c20 100644
+--- a/lib/wasix/src/os/epoll/mod.rs
++++ b/lib/wasix/src/os/epoll/mod.rs
+@@ -365,6 +365,10 @@ pub struct EpollSubState {
+     enqueued: AtomicBool,
+     /// Generation used to invalidate stale queue entries after DEL/MOD.
+     generation: AtomicU64,
++    /// The number of the handler that counts. A host tells of a socket through
++    /// a thread of its own: what the handler before this one still hears is
++    /// from before the program read or accepted, and is not so any more.
++    handler: AtomicU64,
+ }
+ 
+ impl EpollSubState {
+@@ -376,6 +380,7 @@ impl EpollSubState {
+             pending_bits: AtomicU8::new(0),
+             enqueued: AtomicBool::new(false),
+             generation: AtomicU64::new(generation),
++            handler: AtomicU64::new(0),
+         }
+     }
+ 
+@@ -571,14 +576,21 @@ struct EpollHandler {
+     epoll_state: Arc<EpollState>,
+     /// Per-subscription state updated by interest callbacks.
+     sub_state: Arc<EpollSubState>,
++    /// See [`EpollSubState::handler`].
++    number: u64,
+ }
+ 
+ impl EpollHandler {
++    /// The handler that counts from now on. What the one before it has told and
++    /// nobody took yet is forgotten: the file tells its state to a new handler.
+     fn new(fd: WasiFd, epoll_state: Arc<EpollState>, sub_state: Arc<EpollSubState>) -> Box<Self> {
++        let number = sub_state.handler.fetch_add(1, Ordering::AcqRel) + 1;
++        sub_state.take_pending_bits();
+         Box::new(Self {
+             fd,
+             epoll_state,
+             sub_state,
++            number,
+         })
+     }
+ }
+@@ -588,6 +600,9 @@ impl InterestHandler for EpollHandler {
+     /// set pending bits, enqueue once, and wake one waiter.
+     fn push_interest(&mut self, interest: InterestType) {
+         EPOLL_ENQUEUE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
++        if self.sub_state.handler.load(Ordering::Acquire) != self.number {
++            return;
++        }
+         let bit = interest_to_pending_bit(interest);
+         if !self.sub_state.set_pending(bit) {
+             EPOLL_ENQUEUE_DEDUPE_HITS.fetch_add(1, Ordering::Relaxed);
+@@ -680,9 +695,9 @@ pub(crate) fn rearm_level_triggered(epoll_state: &Arc<EpollState>) {
+         if sub_state.generation() != item.generation {
+             continue;
+         }
++        let handler = EpollHandler::new(item.fd, epoll_state.clone(), sub_state.clone());
+         for join in sub_state.joins.lock().unwrap().iter() {
+-            let handler = EpollHandler::new(item.fd, epoll_state.clone(), sub_state.clone());
+-            if let Err(err) = join.install(handler, true) {
++            if let Err(err) = join.install(handler.clone(), true) {
+                 tracing::debug!(fd = item.fd, %err, "could not ask a descriptor for its state");
+             }
+         }
+@@ -1117,4 +1132,18 @@ mod tests {
+ 
+         assert_eq!(leaked_ref.joins.lock().unwrap().len(), 0);
+     }
++
++    #[test]
++    fn a_handler_that_was_replaced_tells_nothing() {
++        let (epoll_state, sub_state, mut old) = test_epoll_handler(5);
++        epoll_state.insert_subscription(5, sub_state.clone());
++        old.push_interest(InterestType::Readable);
++        // The program is told, takes what there is, and waits again.
++        assert_eq!(drain_ready_events(&epoll_state, 8).len(), 1);
++        let mut new = EpollHandler::new(5, epoll_state.clone(), sub_state);
++        old.push_interest(InterestType::Readable);
++        assert!(drain_ready_events(&epoll_state, 8).is_empty());
++        new.push_interest(InterestType::Readable);
++        assert_eq!(drain_ready_events(&epoll_state, 8).len(), 1);
++    }
+ }

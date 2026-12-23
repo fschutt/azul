@@ -1,0 +1,636 @@
+fix(wasix): a path that ends with . or .. names no entry, rmdir of folder/. waited for itself
+
+rmdir("folder/.") never came back, and every program that then came to the folder waited
+too. rmdir("link/") removed the folder that the link leads to, and link() gave a folder a
+second name. The errors are those of Linux now.
+
+Fork branch ci-wip/azci-engine-22a at 9d531bd7d54f, commits 9d531bd.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after unmapped-file-is-gone.patch.
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 89b7f34..bc7df7e 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -61,7 +61,7 @@ pub(crate) use self::inode_guard::{
+     InodeValFileReadGuard, InodeValFileWriteGuard, WasiStateFileGuard,
+ };
+ pub use self::notification::NotificationInner;
+-pub(crate) use self::path_posix::{PosixPath, PosixPathBuf, PosixPathComponent};
++pub(crate) use self::path_posix::{NoEntryName, PosixPath, PosixPathBuf, PosixPathComponent};
+ use crate::{
+     ALL_RIGHTS,
+     bin_factory::BinaryPackage,
+@@ -2319,6 +2319,36 @@ impl WasiFs {
+         Ok((parent, owner, new_entity_name))
+     }
+ 
++    /// [`Self::get_owned_parent_inode_at_path`] for a call that makes, moves or removes
++    /// the entry a path ends with. An empty path is `ENOENT`, and `refused` gives the
++    /// error of the call for a path that ends with no name. `folder/.` must not get any
++    /// further: it is its own parent, and a call that locks both would wait for itself.
++    pub(crate) fn get_owned_parent_of_entry(
++        &self,
++        inodes: &WasiInodes,
++        base: WasiFd,
++        path: &str,
++        follow_symlinks: bool,
++        refused: impl Fn(NoEntryName) -> Errno,
++    ) -> Result<(InodeGuard, InodeGuard, String), Errno> {
++        if path.is_empty() {
++            return Err(Errno::Noent);
++        }
++        let no_name = PosixPath::new(path).no_entry_name();
++        if no_name == Some(NoEntryName::Root) {
++            return Err(refused(NoEntryName::Root));
++        }
++        let found =
++            self.get_owned_parent_inode_at_path(inodes, base, Path::new(path), follow_symlinks)?;
++        if !matches!(found.0.read().deref(), Kind::Dir { .. } | Kind::Root { .. }) {
++            return Err(Errno::Notdir);
++        }
++        match no_name {
++            Some(no_name) => Err(refused(no_name)),
++            None => Ok(found),
++        }
++    }
++
+     pub fn get_fd(&self, fd: WasiFd) -> Result<Fd, Errno> {
+         let ret = self
+             .fd_map
+diff --git a/lib/wasix/src/fs/path_posix.rs b/lib/wasix/src/fs/path_posix.rs
+index 5674063..7c6e4a6 100644
+--- a/lib/wasix/src/fs/path_posix.rs
++++ b/lib/wasix/src/fs/path_posix.rs
+@@ -23,6 +23,18 @@ pub(crate) enum PosixPathComponent<'a> {
+     Normal(&'a str),
+ }
+ 
++/// The end of a path that names no entry of a folder, so nothing can be made, moved
++/// or removed by it. POSIX has an error of its own for each call.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum NoEntryName {
++    /// Only slashes.
++    Root,
++    /// `.` is the last part.
++    Dot,
++    /// `..` is the last part.
++    DotDot,
++}
++
+ #[derive(Debug)]
+ pub(crate) struct PosixPath<'a> {
+     path: Cow<'a, str>,
+@@ -130,6 +142,19 @@ impl<'a> PosixPath<'a> {
+         }
+     }
+ 
++    /// Why the last part of this path is not the name of an entry, `None` for one that is.
++    /// Slashes at the end do not count.
++    pub(crate) fn no_entry_name(&self) -> Option<NoEntryName> {
++        let path = self.as_str();
++        let trimmed = path.trim_end_matches('/');
++        match trimmed.rsplit('/').next() {
++            Some("") if !path.is_empty() => Some(NoEntryName::Root),
++            Some(".") => Some(NoEntryName::Dot),
++            Some("..") => Some(NoEntryName::DotDot),
++            _ => None,
++        }
++    }
++
+     pub(crate) fn parent_path_and_name(&self) -> Result<(PosixPathBuf, String), Errno> {
+         let path = self.as_str();
+         let trimmed = path.trim_end_matches('/');
+diff --git a/lib/wasix/src/syscalls/wasi/path_link.rs b/lib/wasix/src/syscalls/wasi/path_link.rs
+index fa255ad..6fa46e4 100644
+--- a/lib/wasix/src/syscalls/wasi/path_link.rs
++++ b/lib/wasix/src/syscalls/wasi/path_link.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::syscalls::*;
++use crate::{fs::NoEntryName, syscalls::*};
+ 
+ /// ### `path_link()`
+ /// Create a hard link
+@@ -92,10 +92,15 @@ pub(crate) fn path_link_internal(
+         old_path,
+         old_flags & __WASI_LOOKUP_SYMLINK_FOLLOW != 0,
+     )?;
+-    let target_path_arg = std::path::PathBuf::from(new_path);
+-    let (target_parent_inode, target_owner, new_entry_name) = state
+-        .fs
+-        .get_owned_parent_inode_at_path(inodes, new_fd, &target_path_arg, true)?;
++    let (target_parent_inode, target_owner, new_entry_name) = state.fs.get_owned_parent_of_entry(
++        inodes,
++        new_fd,
++        new_path,
++        true,
++        |no_name| match no_name {
++            NoEntryName::Root | NoEntryName::Dot | NoEntryName::DotDot => Errno::Exist,
++        },
++    )?;
+     state
+         .fs
+         .check_path_right(&source_fd, &source_owner, Rights::PATH_LINK_SOURCE)?;
+@@ -104,6 +109,15 @@ pub(crate) fn path_link_internal(
+         .check_path_right(&target_fd, &target_owner, Rights::PATH_LINK_TARGET)?;
+     state.fs.check_cross_preopen(&source_owner, &target_owner)?;
+ 
++    // A folder has one name. A second one could lie in the folder itself, and every walk
++    // through the tree would go round for ever.
++    if matches!(
++        source_inode.read().deref(),
++        Kind::Dir { .. } | Kind::Root { .. }
++    ) {
++        return Err(Errno::Perm);
++    }
++
+     if source_inode.stat.write().unwrap().st_nlink == Linkcount::MAX {
+         return Err(Errno::Mlink);
+     }
+diff --git a/lib/wasix/src/syscalls/wasi/path_remove_directory.rs b/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
+index 431621d..449a3a4 100644
+--- a/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
++++ b/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
+@@ -1,7 +1,7 @@
+ use std::fs;
+ 
+ use super::*;
+-use crate::syscalls::*;
++use crate::{fs::NoEntryName, syscalls::*};
+ 
+ /// Returns Errno::Notemtpy if directory is not empty
+ #[instrument(level = "trace", skip_all, fields(%fd, path = field::Empty), ret)]
+@@ -51,14 +51,25 @@ pub(crate) fn path_remove_directory_internal(
+     let (parent_inode, owner, dir_name) =
+         state
+             .fs
+-            .get_owned_parent_inode_at_path(inodes, fd, Path::new(path), true)?;
++            .get_owned_parent_of_entry(inodes, fd, path, true, |no_name| match no_name {
++                NoEntryName::Root => Errno::Busy,
++                NoEntryName::Dot => Errno::Inval,
++                NoEntryName::DotDot => Errno::Notempty,
++            })?;
+     state
+         .fs
+         .check_path_right(&base_dir, &owner, Rights::PATH_REMOVE_DIRECTORY)?;
+ 
+     // The look at the path puts a folder that no program of this engine has named yet
+     // into its parent, and what somebody else took out of it since keeps it no longer.
+-    let child_inode = state.fs.get_inode_at_path(inodes, fd, path, false)?;
++    // Without the slash at the end: a link is not a folder, and `link/` must not take
++    // away the folder that it leads to.
++    let entry_path = path.trim_end_matches('/');
++    let child_inode = state.fs.get_inode_at_path(inodes, fd, entry_path, false)?;
++    if std::ptr::eq::<crate::fs::InodeVal>(&*child_inode, &*parent_inode) {
++        // Both are locked below, and a lock that is taken twice waits for itself.
++        return Err(Errno::Inval);
++    }
+     if let Kind::Dir { entries, .. } = child_inode.write().deref_mut() {
+         entries.retain(|_, entry| !state.fs.is_deleted_outside(entry));
+     }
+diff --git a/lib/wasix/src/syscalls/wasi/path_rename.rs b/lib/wasix/src/syscalls/wasi/path_rename.rs
+index f0a143d..ccedfff 100644
+--- a/lib/wasix/src/syscalls/wasi/path_rename.rs
++++ b/lib/wasix/src/syscalls/wasi/path_rename.rs
+@@ -1,7 +1,7 @@
+ use std::path::PathBuf;
+ 
+ use super::*;
+-use crate::syscalls::*;
++use crate::{fs::NoEntryName, syscalls::*};
+ 
+ /// ### `path_rename()`
+ /// Rename a file or directory
+@@ -72,15 +72,18 @@ pub fn path_rename_internal(
+         source_path,
+         true
+     ));
++    let refused = |no_name| match no_name {
++        NoEntryName::Root | NoEntryName::Dot | NoEntryName::DotDot => Errno::Busy,
++    };
+     let (source_parent_inode, source_owner, source_entry_name) = wasi_try_ok!(
+         state
+             .fs
+-            .get_owned_parent_inode_at_path(inodes, source_fd, Path::new(source_path), true)
++            .get_owned_parent_of_entry(inodes, source_fd, source_path, true, refused)
+     );
+     let (target_parent_inode, target_owner, target_entry_name) = wasi_try_ok!(
+         state
+             .fs
+-            .get_owned_parent_inode_at_path(inodes, target_fd, Path::new(target_path), true)
++            .get_owned_parent_of_entry(inodes, target_fd, target_path, true, refused)
+     );
+     {
+         let source_fd = wasi_try_ok!(state.fs.get_dir_fd(source_fd));
+diff --git a/lib/wasix/src/syscalls/wasi/path_symlink.rs b/lib/wasix/src/syscalls/wasi/path_symlink.rs
+index d0dcc5d..4f00db5 100644
+--- a/lib/wasix/src/syscalls/wasi/path_symlink.rs
++++ b/lib/wasix/src/syscalls/wasi/path_symlink.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::syscalls::*;
++use crate::{fs::NoEntryName, syscalls::*};
+ 
+ /// ### `path_symlink()`
+ /// Create a symlink
+@@ -63,11 +63,15 @@ pub fn path_symlink_internal(
+     let (memory, mut state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+ 
+     let base_fd = state.fs.get_dir_fd(fd)?;
+-    let new_path_path = std::path::Path::new(new_path);
+-    let (target_parent_inode, owner, entry_name) =
+-        state
+-            .fs
+-            .get_owned_parent_inode_at_path(inodes, fd, new_path_path, true)?;
++    let (target_parent_inode, owner, entry_name) = state.fs.get_owned_parent_of_entry(
++        inodes,
++        fd,
++        new_path,
++        true,
++        |no_name| match no_name {
++            NoEntryName::Root | NoEntryName::Dot | NoEntryName::DotDot => Errno::Exist,
++        },
++    )?;
+     state
+         .fs
+         .check_path_right(&base_fd, &owner, Rights::PATH_SYMLINK)?;
+@@ -92,7 +96,7 @@ pub fn path_symlink_internal(
+             | Kind::Epoll { .. } => return Err(Errno::Inval),
+             Kind::File { .. } | Kind::Symlink { .. } | Kind::Buffer { .. } => {
+                 unreachable!(
+-                    "get_owned_parent_inode_at_path returned something other than a Dir or Root"
++                    "get_owned_parent_of_entry returned something other than a Dir or Root"
+                 )
+             }
+         }
+diff --git a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+index c66e05a..8d7ab7c 100644
+--- a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
++++ b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::syscalls::*;
++use crate::{fs::NoEntryName, syscalls::*};
+ 
+ /// ### `path_unlink_file()`
+ /// Unlink a file, deleting if the number of hardlinks is 1
+@@ -53,12 +53,14 @@ pub(crate) fn path_unlink_file_internal(
+ 
+     let base_dir = wasi_try_ok!(state.fs.get_dir_fd(fd));
+     let inode = wasi_try_ok!(state.fs.get_inode_at_path(inodes, fd, path, false));
+-    let (parent_inode, owner, child_name) = wasi_try_ok!(state.fs.get_owned_parent_inode_at_path(
+-        inodes,
+-        fd,
+-        std::path::Path::new(path),
+-        false
+-    ));
++    let (parent_inode, owner, child_name) =
++        wasi_try_ok!(
++            state
++                .fs
++                .get_owned_parent_of_entry(inodes, fd, path, true, |no_name| match no_name {
++                    NoEntryName::Root | NoEntryName::Dot | NoEntryName::DotDot => Errno::Isdir,
++                })
++        );
+     wasi_try_ok!(
+         state
+             .fs
+diff --git a/lib/wasix/tests/path_names.rs b/lib/wasix/tests/path_names.rs
+new file mode 100644
+index 0000000..65aa344
+--- /dev/null
++++ b/lib/wasix/tests/path_names.rs
+@@ -0,0 +1,333 @@
++#![cfg(target_os = "linux")]
++
++//! Paths that end with no name (`.`, `..`, `/`, nothing) or with a slash, for every call
++//! that makes, moves or removes the entry a path ends with. The kernel of this machine
++//! gets the same call on a copy of the same tree: the error and what is left have to be
++//! the same. Each call has a time limit, because `rmdir("folder/.")` once waited for
++//! itself, and then every program that came to that folder waited too.
++
++use std::{ffi::CString, fs, path::Path, sync::mpsc, time::Duration};
++
++use wasmer::Module;
++use wasmer_types::ModuleHash;
++use wasmer_wasix::runners::{
++    MappedDirectory,
++    wasi::{RuntimeOrEngine, WasiRunner},
++};
++use wasmer_wasix::{WasiError, WasiRuntimeError};
++
++const LIMIT: Duration = Duration::from_secs(20);
++
++#[derive(Clone, Copy, Debug)]
++enum Call {
++    Rmdir,
++    Unlink,
++    RenameFrom,
++    RenameFileTo,
++    RenameFolderTo,
++    LinkFrom,
++    LinkTo,
++    Symlink,
++}
++
++const CALLS: [Call; 8] = [
++    Call::Rmdir,
++    Call::Unlink,
++    Call::RenameFrom,
++    Call::RenameFileTo,
++    Call::RenameFolderTo,
++    Call::LinkFrom,
++    Call::LinkTo,
++    Call::Symlink,
++];
++
++impl Call {
++    /// The two paths of the call; `path` is the one that is tried.
++    fn paths(self, path: &str) -> (&str, &str) {
++        match self {
++            Call::Rmdir | Call::Unlink => (path, ""),
++            Call::RenameFrom | Call::LinkFrom => (path, "/data/new"),
++            Call::RenameFileTo | Call::LinkTo => ("/data/file", path),
++            Call::RenameFolderTo => ("/data/full", path),
++            Call::Symlink => ("file", path),
++        }
++    }
++}
++
++/// Relative ones start in `/data/a`.
++const PATHS: [&str; 24] = [
++    "",
++    "/",
++    ".",
++    "./",
++    "..",
++    "../",
++    "/data/a/.",
++    "/data/a/./",
++    "/data/a/..",
++    "/data/a/",
++    "/data/full/.",
++    "/data/full/here/",
++    "/data/full/here/.",
++    "/data/to-a/",
++    "/data/to-a/.",
++    "/data/file/",
++    "/data/file/.",
++    "/data/none/",
++    "/data/none/.",
++    "/data/none/..",
++    // names below a link to a folder
++    "/data/full/here/inside",
++    "/data/full/here/new",
++    "/data/to-a/new",
++    "/data/file/new",
++];
++
++/// Where the engine still says something else than the kernel: a slash behind the name of
++/// something that is no folder. One that is mended has to go from this list.
++const OTHER_ANSWERS: &[(Call, &str)] = &[
++    (Call::Unlink, "/data/full/here/"),
++    (Call::Unlink, "/data/to-a/"),
++    (Call::RenameFrom, "/data/full/here/"),
++    (Call::RenameFrom, "/data/to-a/"),
++    (Call::RenameFileTo, "/data/a/"),
++    (Call::RenameFileTo, "/data/full/here/"),
++    (Call::RenameFileTo, "/data/to-a/"),
++    (Call::RenameFileTo, "/data/file/"),
++    (Call::RenameFileTo, "/data/none/"),
++    (Call::LinkTo, "/data/none/"),
++    (Call::Symlink, "/data/none/"),
++];
++
++fn tree(root: &Path) {
++    fs::create_dir(root.join("a")).unwrap();
++    fs::create_dir(root.join("full")).unwrap();
++    fs::write(root.join("full/inside"), "inside").unwrap();
++    fs::write(root.join("file"), "content").unwrap();
++    std::os::unix::fs::symlink(".", root.join("full/here")).unwrap();
++    std::os::unix::fs::symlink("a", root.join("to-a")).unwrap();
++}
++
++fn left(root: &Path) -> Vec<String> {
++    let mut names = Vec::new();
++    let mut folders = vec![root.to_path_buf()];
++    while let Some(folder) = folders.pop() {
++        for entry in fs::read_dir(folder).unwrap() {
++            let path = entry.unwrap().path();
++            let name = path.strip_prefix(root).unwrap().display().to_string();
++            let kind = fs::symlink_metadata(&path).unwrap().file_type();
++            if kind.is_symlink() {
++                names.push(format!(
++                    "{name} -> {}",
++                    fs::read_link(&path).unwrap().display()
++                ));
++            } else if kind.is_dir() {
++                names.push(format!("{name}/"));
++                folders.push(path);
++            } else {
++                names.push(format!("{name}: {}", fs::read_to_string(&path).unwrap()));
++            }
++        }
++    }
++    names.sort();
++    names
++}
++
++/// The name of the error that the kernel gives for the call in `root`, with `root` as `/data`.
++fn kernel(root: &Path, call: Call, path: &str) -> String {
++    let own = |path: &str| match path.strip_prefix("/data") {
++        Some(rest) => CString::new(format!("{}{rest}", root.display())).unwrap(),
++        None => CString::new(path).unwrap(),
++    };
++    let (first, second) = call.paths(path);
++    let (first, second) = (own(first), own(second));
++    let folder = CString::new(root.join("a").to_str().unwrap()).unwrap();
++    // SAFETY: the paths are strings of C that live until the end of the function
++    let done = unsafe {
++        let base = libc::open(folder.as_ptr(), libc::O_DIRECTORY | libc::O_CLOEXEC);
++        assert!(base >= 0);
++        let (first, second) = (first.as_ptr(), second.as_ptr());
++        let done = match call {
++            Call::Rmdir => libc::unlinkat(base, first, libc::AT_REMOVEDIR),
++            Call::Unlink => libc::unlinkat(base, first, 0),
++            Call::RenameFrom | Call::RenameFileTo | Call::RenameFolderTo => {
++                libc::renameat(base, first, base, second)
++            }
++            Call::LinkFrom | Call::LinkTo => libc::linkat(base, first, base, second, 0),
++            Call::Symlink => libc::symlinkat(first, base, second),
++        };
++        let error = std::io::Error::last_os_error();
++        libc::close(base);
++        if done == 0 { Ok(()) } else { Err(error) }
++    };
++    match done.map_err(|error| error.raw_os_error().unwrap()) {
++        Ok(()) => "success".to_string(),
++        Err(libc::EBUSY) => "busy".to_string(),
++        Err(libc::EEXIST) => "exist".to_string(),
++        Err(libc::EINVAL) => "inval".to_string(),
++        Err(libc::EISDIR) => "isdir".to_string(),
++        Err(libc::ENOENT) => "noent".to_string(),
++        Err(libc::ENOTDIR) => "notdir".to_string(),
++        Err(libc::ENOTEMPTY) => "notempty".to_string(),
++        Err(libc::EPERM) => "perm".to_string(),
++        Err(other) => format!("errno {other}"),
++    }
++}
++
++fn errno_name(code: i32) -> String {
++    match code {
++        0 => "success".to_string(),
++        10 => "busy".to_string(),
++        20 => "exist".to_string(),
++        28 => "inval".to_string(),
++        31 => "isdir".to_string(),
++        44 => "noent".to_string(),
++        54 => "notdir".to_string(),
++        55 => "notempty".to_string(),
++        63 => "perm".to_string(),
++        other if other > 100 => format!("no folder to start from, errno {}", other - 100),
++        other => format!("wasi errno {other}"),
++    }
++}
++
++/// A program that opens `/data/a`, makes the call from there, looks at the folder again
++/// and ends with the errno of the call.
++fn program(call: Call, path: &str) -> String {
++    let (first, second) = call.paths(path);
++    let (one, two) = (first.len(), second.len());
++    let made = match call {
++        Call::Rmdir => format!("(call $rmdir (local.get $at) (i32.const 0) (i32.const {one}))"),
++        Call::Unlink => format!("(call $unlink (local.get $at) (i32.const 0) (i32.const {one}))"),
++        Call::RenameFrom | Call::RenameFileTo | Call::RenameFolderTo => format!(
++            "(call $rename (local.get $at) (i32.const 0) (i32.const {one})
++                           (local.get $at) (i32.const 100) (i32.const {two}))"
++        ),
++        Call::LinkFrom | Call::LinkTo => format!(
++            "(call $link (local.get $at) (i32.const 0) (i32.const 0) (i32.const {one})
++                         (local.get $at) (i32.const 100) (i32.const {two}))"
++        ),
++        Call::Symlink => format!(
++            "(call $symlink (i32.const 0) (i32.const {one})
++                            (local.get $at) (i32.const 100) (i32.const {two}))"
++        ),
++    };
++    format!(
++        r#"
++        (module
++            (import "wasi_snapshot_preview1" "path_open"
++                (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_remove_directory"
++                (func $rmdir (param i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_unlink_file"
++                (func $unlink (param i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_rename"
++                (func $rename (param i32 i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_link"
++                (func $link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_symlink"
++                (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_filestat_get"
++                (func $stat (param i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
++            (memory (export "memory") 1)
++            (data (i32.const 0) "{first}")
++            (data (i32.const 100) "{second}")
++            (data (i32.const 200) "/data/a")
++            (func (export "_start") (local $at i32) (local $errno i32)
++                ;; as a folder is opened for reading: every right but those that write to a file
++                (local.set $errno
++                    (call $open (i32.const 3) (i32.const 0) (i32.const 200) (i32.const 7)
++                                (i32.const 2) (i64.const 0x1fbffebe) (i64.const 0x1fbffebe)
++                                (i32.const 0) (i32.const 300)))
++                (if (local.get $errno)
++                    (then (call $exit (i32.add (i32.const 100) (local.get $errno)))))
++                (local.set $at (i32.load (i32.const 300)))
++                (local.set $errno {made})
++                (drop (call $stat (i32.const 3) (i32.const 0) (i32.const 200) (i32.const 7)
++                                  (i32.const 400)))
++                (call $exit (local.get $errno))))
++        "#
++    )
++}
++
++/// The errno of the call in the engine, or why there is none.
++fn engine_says(engine: &wasmer::Engine, root: &Path, call: Call, path: &str) -> String {
++    let module = Module::new(engine, program(call, path)).unwrap();
++    let (engine, host) = (engine.clone(), root.to_path_buf());
++    let (tell, told) = mpsc::channel();
++    // a call without an answer keeps its thread, and the test goes on
++    std::thread::spawn(move || {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .enable_all()
++            .build()
++            .unwrap();
++        let _guard = runtime.enter();
++        let result = WasiRunner::new()
++            .with_mapped_directories([MappedDirectory {
++                guest: "/data".into(),
++                host,
++            }])
++            .run_wasm(
++                RuntimeOrEngine::Engine(engine),
++                "path-names",
++                module,
++                ModuleHash::random(),
++            );
++        let said = match result {
++            Ok(()) => errno_name(0),
++            Err(error) => {
++                let code = error.chain().find_map(|cause| {
++                    cause
++                        .downcast_ref::<WasiError>()
++                        .and_then(|error| match error {
++                            WasiError::Exit(code) => Some(code.raw()),
++                            _ => None,
++                        })
++                        .or_else(|| {
++                            let error = cause.downcast_ref::<WasiRuntimeError>()?;
++                            error.as_exit_code().map(|code| code.raw())
++                        })
++                });
++                code.map_or_else(|| format!("{error:?}"), errno_name)
++            }
++        };
++        let _ = tell.send(said);
++    });
++    told.recv_timeout(LIMIT)
++        .unwrap_or_else(|_| format!("no answer in {} s", LIMIT.as_secs()))
++}
++
++#[test]
++fn a_path_that_ends_with_no_name_gets_the_answer_of_the_kernel() {
++    let engine = wasmer::Engine::default();
++    let mut wrong = Vec::new();
++    let mut tried = 0;
++    for call in CALLS {
++        for path in PATHS {
++            let (ours, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
++            tree(ours.path());
++            tree(theirs.path());
++            let want = kernel(theirs.path(), call, path);
++            let got = engine_says(&engine, ours.path(), call, path);
++            tried += 1;
++            let same = got == want && left(ours.path()) == left(theirs.path());
++            let known = OTHER_ANSWERS
++                .iter()
++                .any(|(c, p)| *c as u8 == call as u8 && *p == path);
++            if same == known || got.starts_with("no answer") {
++                wrong.push(format!(
++                    "{call:?} {path:?}: the engine says {got}, the kernel {want}; left {:?}, by the kernel {:?}",
++                    left(ours.path()),
++                    left(theirs.path())
++                ));
++            }
++        }
++    }
++    assert_eq!(tried, CALLS.len() * PATHS.len());
++    assert!(
++        wrong.is_empty(),
++        "{} of {tried}:\n{}",
++        wrong.len(),
++        wrong.join("\n")
++    );
++}

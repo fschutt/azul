@@ -1,0 +1,413 @@
+perf(wasix): a mapped file in memory never faults, and the question for the stack answers with its result
+
+A program that had mapped a file in memory was slower in every later call, because the
+pages were treated as if they could disappear. Such a file never takes a mapped page away.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 3f2713e.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after refused-connection-is-told.patch.
+
+diff --git a/docs/wasix-mmap.md b/docs/wasix-mmap.md
+index a6d1970..eff454a 100644
+--- a/docs/wasix-mmap.md
++++ b/docs/wasix-mmap.md
+@@ -120,7 +120,8 @@ Errors:
+   object of the host that has no name, and `read`, `write`, `ftruncate` and
+   every mapping act on it from then on. So `shm_open` is an `open` of
+   `/dev/shm/<name>`: programs of one run share it, another run has a
+-  `/dev/shm` of its own.
++  `/dev/shm` of its own. The object never gets shorter: where the file is cut
++  under a mapping, the pages behind its end read as zero and do not fault.
+ * **Files of packages and of overlay layers** are copied when they are
+   mapped. `MAP_PRIVATE` and `MAP_SHARED` without `PROT_WRITE` work. Later
+   writes to the file are not seen through the mapping, and a shared mapping
+diff --git a/lib/api/src/entities/memory/object.rs b/lib/api/src/entities/memory/object.rs
+index 64f7c94..772f429 100644
+--- a/lib/api/src/entities/memory/object.rs
++++ b/lib/api/src/entities/memory/object.rs
+@@ -142,11 +142,13 @@ impl MemoryObject {
+         false
+     }
+ 
+-    /// Record that a guest can now shrink the object (it holds a
+-    /// descriptor of it, as with `shm_open`).
+-    pub fn set_may_shrink(&self) {
++    /// Say whether the object can shrink under its mappings: not one that
++    /// only the engine holds and that it never cuts.
++    pub fn set_may_shrink(&self, may: bool) {
+         #[cfg(feature = "sys")]
+-        self.inner.set_may_shrink();
++        self.inner.set_may_shrink(may);
++        #[cfg(not(feature = "sys"))]
++        let _ = may;
+     }
+ 
+     /// A new host descriptor of the object.
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index f8d2dbb..b77cdb3 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -809,6 +809,7 @@ impl VirtualFile for File {
+         Ok(Some(crate::HostFile {
+             fd: self.inner_std.try_clone()?.into(),
+             writable: true,
++            may_shrink: true,
+         }))
+     }
+ 
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 7875cb5..666a932 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -509,6 +509,9 @@ pub struct HostFile {
+     pub fd: std::os::fd::OwnedFd,
+     /// Whether this handle may change the file, whatever `fd` can do.
+     pub writable: bool,
++    /// Whether the bytes behind `fd` can become fewer, so that a page of a
++    /// mapping is not there any more. Never for a file in memory.
++    pub may_shrink: bool,
+ }
+ 
+ /// This trait relies on your file closing when it goes out of scope via `Drop`
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index 83240f6..3c8f62a 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -604,6 +604,7 @@ impl VirtualFile for FileHandle {
+             Some(Node::File(node)) => Ok(Some(crate::HostFile {
+                 fd: node.file.descriptor()?,
+                 writable: self.writable,
++                may_shrink: false,
+             })),
+             Some(Node::CustomFile(node)) => node.file.lock().unwrap().host_file(),
+             Some(Node::ArcFile(_)) => {
+diff --git a/lib/virtual-fs/src/mem_fs/host_bytes.rs b/lib/virtual-fs/src/mem_fs/host_bytes.rs
+index 5fd2717..cc02c4d 100644
+--- a/lib/virtual-fs/src/mem_fs/host_bytes.rs
++++ b/lib/virtual-fs/src/mem_fs/host_bytes.rs
+@@ -14,13 +14,19 @@ use std::os::unix::fs::FileExt;
+ 
+ use crate::limiter::DynFsMemoryLimiter;
+ 
+-/// Runs of zeros of this length are not written: the object stays sparse.
++/// Runs of zeros of this length are not written: the object stays sparse. Its
++/// size is a multiple of it, as a program maps whole pages of 64 KiB.
+ const CHUNK: usize = 64 * 1024;
+ 
+ #[derive(Debug)]
+ pub(super) struct HostBytes {
+     file: File,
++    /// The bytes of the file.
+     len: usize,
++    /// The bytes of the object. They only grow: a page that a program has
++    /// mapped is always there, so that a file cut short cannot make an access
++    /// fault. What lies behind the end of the file is zero.
++    size: usize,
+     limiter: Option<DynFsMemoryLimiter>,
+ }
+ 
+@@ -30,6 +36,7 @@ impl HostBytes {
+         let mut host = Self {
+             file: nameless_file()?,
+             len: 0,
++            size: 0,
+             limiter,
+         };
+         host.set_len(bytes.len())?;
+@@ -52,7 +59,7 @@ impl HostBytes {
+         {
+             limiter.on_grow(len - self.len).map_err(io::Error::from)?;
+         }
+-        if let Err(err) = self.file.set_len(len as u64) {
++        if let Err(err) = self.fit(len) {
+             if len > self.len
+                 && let Some(limiter) = &self.limiter
+             {
+@@ -69,6 +76,47 @@ impl HostBytes {
+         Ok(())
+     }
+ 
++    /// Make room for `len` bytes, or make what lies behind them zero.
++    fn fit(&mut self, len: usize) -> io::Result<()> {
++        if len > self.size {
++            let size = len
++                .checked_next_multiple_of(CHUNK)
++                .ok_or(io::ErrorKind::InvalidInput)?;
++            self.file.set_len(size as u64)?;
++            self.size = size;
++        } else if len < self.len {
++            self.zero(len, self.len)?;
++        }
++        Ok(())
++    }
++
++    fn zero(&self, from: usize, to: usize) -> io::Result<()> {
++        #[cfg(any(target_os = "linux", target_os = "android"))]
++        {
++            use std::os::fd::AsRawFd;
++            // SAFETY: the call changes the bytes of the object only.
++            let done = unsafe {
++                libc::fallocate(
++                    self.file.as_raw_fd(),
++                    libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
++                    from as libc::off_t,
++                    (to - from) as libc::off_t,
++                )
++            };
++            if done == 0 {
++                return Ok(());
++            }
++        }
++        let zeros = vec![0u8; CHUNK.min(to - from)];
++        let mut at = from;
++        while at < to {
++            let part = zeros.len().min(to - at);
++            self.file.write_all_at(&zeros[..part], at as u64)?;
++            at += part;
++        }
++        Ok(())
++    }
++
+     /// Read at `at`, at most to the end of the file.
+     pub(super) fn read_at(&self, buf: &mut [u8], at: usize) -> io::Result<usize> {
+         let want = self.len.saturating_sub(at).min(buf.len());
+diff --git a/lib/virtual-fs/src/mem_fs/host_bytes_test.rs b/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
+index 32eb536..c47c4ad 100644
+--- a/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
++++ b/lib/virtual-fs/src/mem_fs/host_bytes_test.rs
+@@ -29,7 +29,7 @@ async fn a_mapped_file_and_its_handles_show_the_same_bytes() {
+     let mut file = open(&fs, true);
+     file.write_all(b"hello world").await.unwrap();
+     let host = file.host_file().unwrap().unwrap();
+-    assert!(host.writable);
++    assert!(host.writable && !host.may_shrink);
+     let object = File::from(host.fd);
+ 
+     // Written through the object (as a mapping does), read by any handle.
+@@ -40,9 +40,16 @@ async fn a_mapped_file_and_its_handles_show_the_same_bytes() {
+     // Written, grown and cut by a handle, seen in the object.
+     file.seek(io::SeekFrom::End(0)).await.unwrap();
+     file.write_all(b"!!").await.unwrap();
+-    assert_eq!(object.metadata().unwrap().len(), 13);
++    let bytes = |at: u64, len: usize| {
++        let mut bytes = vec![1u8; len];
++        object.read_exact_at(&mut bytes, at).unwrap();
++        bytes
++    };
++    assert_eq!(bytes(0, 13), b"HELLO world!!");
++    // Cut short: the page stays, and is zero behind the end.
+     file.set_len(5).unwrap();
+-    assert_eq!(object.metadata().unwrap().len(), 5);
++    assert_eq!(object.metadata().unwrap().len(), 65536);
++    assert_eq!(bytes(5, 65531), vec![0; 65531]);
+     assert_eq!(file.size(), 5);
+     file.set_len(8).unwrap();
+     assert_eq!(text(&mut file).await, "HELLO\0\0\0");
+@@ -80,7 +87,24 @@ async fn opening_with_truncate_empties_the_object() {
+         .truncate(true)
+         .open(Path::new("/f"))
+         .unwrap();
+-    assert_eq!(object.metadata().unwrap().len(), 0);
++    let mut bytes = [1u8; 3];
++    object.read_exact_at(&mut bytes, 0).unwrap();
++    assert_eq!(bytes, [0; 3]);
++    assert_eq!(fs.metadata(Path::new("/f")).unwrap().len(), 0);
++}
++
++#[test]
++fn the_object_never_gets_shorter() {
++    let mut host = HostBytes::new(&[7; 200_000], None).unwrap();
++    let size = |host: &HostBytes| host.file.metadata().unwrap().len();
++    assert_eq!(size(&host), 4 * 65536);
++    host.set_len(10).unwrap();
++    assert_eq!((host.len(), size(&host)), (10, 4 * 65536));
++    // What comes back after it was cut is zero.
++    host.set_len(150_000).unwrap();
++    let mut back = vec![1u8; 200_000];
++    assert_eq!(host.read_at(&mut back, 0).unwrap(), 150_000);
++    assert!(back[..10].iter().all(|&b| b == 7) && back[10..150_000].iter().all(|&b| b == 0));
+ }
+ 
+ #[test]
+diff --git a/lib/vm/src/mem_object.rs b/lib/vm/src/mem_object.rs
+index ee94d42..0df673d 100644
+--- a/lib/vm/src/mem_object.rs
++++ b/lib/vm/src/mem_object.rs
+@@ -152,10 +152,10 @@ impl MemObject {
+         self.read_only
+     }
+ 
+-    /// Record that a guest now holds a descriptor of the object and can
+-    /// shrink it (`shm_open` objects).
+-    pub fn set_may_shrink(&self) {
+-        self.may_shrink.store(true, Ordering::Release);
++    /// Whether the object can shrink under its mappings; the caller knows who
++    /// else holds it. A mapping behind its end can fault all the same.
++    pub fn set_may_shrink(&self, may: bool) {
++        self.may_shrink.store(may, Ordering::Release);
+     }
+ 
+     /// A new descriptor of the object, for a guest that opens it as a file.
+diff --git a/lib/vm/src/memory.rs b/lib/vm/src/memory.rs
+index ae8fe68..4c70279 100644
+--- a/lib/vm/src/memory.rs
++++ b/lib/vm/src/memory.rs
+@@ -466,12 +466,13 @@ impl WasmMmap {
+                 "this memory would hold more than {MAX_SEGMENTS} segments"
+             )));
+         }
+-        if object.may_shrink() && !crate::guarded_copy::SUPPORTED {
++        // A page behind the end of the object faults, now or when it shrinks.
++        let may_fault = object.may_shrink() || object_offset.saturating_add(len) > object.len();
++        if may_fault && !crate::guarded_copy::SUPPORTED {
+             return Err(MemoryError::UnsupportedOperation {
+                 message: "mapping a file needs a guarded copy, which this host lacks".to_string(),
+             });
+         }
+-        let may_shrink = object.may_shrink();
+         let segment = Segment {
+             start,
+             len,
+@@ -482,7 +483,7 @@ impl WasmMmap {
+         Self::map_segment(&mut self.alloc, &segment).map_err(|e| MemoryError::InvalidMemory {
+             reason: e.to_string(),
+         })?;
+-        self.may_fault |= may_shrink;
++        self.may_fault |= may_fault;
+         self.cut_segments(start, start + len);
+         let at = self.segments.partition_point(|s| s.end() <= start);
+         self.segments.insert(at, segment);
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 01c48ac..1b06909 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -649,7 +649,8 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "mprotect" => Function::new_typed_with_env(&mut store, env, mprotect::<Memory32>),
+         "msync" => Function::new_typed_with_env(&mut store, env, msync::<Memory32>),
+         "madvise" => Function::new_typed_with_env(&mut store, env, madvise::<Memory32>),
+-        "thread_stack" => Function::new_typed_with_env(&mut store, env, thread_stack::<Memory32>),
++        "thread_stack_left" => Function::new_typed(&mut store, thread_stack_left),
++        "thread_stack_size" => Function::new_typed(&mut store, thread_stack_size),
+         "shm_get" => Function::new_typed_with_env(&mut store, env, shm_get::<Memory32>),
+         "shm_at" => Function::new_typed_with_env(&mut store, env, shm_at::<Memory32>),
+         "shm_dt" => Function::new_typed_with_env(&mut store, env, shm_dt::<Memory32>),
+@@ -833,7 +834,8 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "mprotect" => Function::new_typed_with_env(&mut store, env, mprotect::<Memory64>),
+         "msync" => Function::new_typed_with_env(&mut store, env, msync::<Memory64>),
+         "madvise" => Function::new_typed_with_env(&mut store, env, madvise::<Memory64>),
+-        "thread_stack" => Function::new_typed_with_env(&mut store, env, thread_stack::<Memory64>),
++        "thread_stack_left" => Function::new_typed(&mut store, thread_stack_left),
++        "thread_stack_size" => Function::new_typed(&mut store, thread_stack_size),
+         "shm_get" => Function::new_typed_with_env(&mut store, env, shm_get::<Memory64>),
+         "shm_at" => Function::new_typed_with_env(&mut store, env, shm_at::<Memory64>),
+         "shm_dt" => Function::new_typed_with_env(&mut store, env, shm_dt::<Memory64>),
+diff --git a/lib/wasix/src/syscalls/wasix/mmap.rs b/lib/wasix/src/syscalls/wasix/mmap.rs
+index 9c41416..122d073 100644
+--- a/lib/wasix/src/syscalls/wasix/mmap.rs
++++ b/lib/wasix/src/syscalls/wasix/mmap.rs
+@@ -263,6 +263,7 @@ fn host_object(
+     };
+     let writable = writable && file.writable;
+     let object = wasmer::MemoryObject::from_fd(file.fd, writable).map_err(mem_errno)?;
++    object.set_may_shrink(file.may_shrink);
+     // Programs that opened the file apart have an object each: they wake
+     // each other through one table for the file.
+     let id = object.identity().map_err(map_io_err)?;
+diff --git a/lib/wasix/src/syscalls/wasix/thread_stack.rs b/lib/wasix/src/syscalls/wasix/thread_stack.rs
+index 0c9ae6f..cf80c57 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_stack.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_stack.rs
+@@ -1,28 +1,26 @@
+-use super::*;
+-use crate::syscalls::*;
+-
+-/// ### `thread_stack()`
+-/// The call stack of the calling thread: the bytes that are left and all of
+-/// them. This is the stack of the engine, which holds the calls and the
+-/// locals. The one in the memory of the program holds only what has an
+-/// address, so a recursion can end the first one with the second one empty,
+-/// and that is a trap. A program that wants to end a deep recursion itself
+-/// asks here.
++/// ### `thread_stack_left()`
++/// The bytes that are left of the call stack of the calling thread, or -1
++/// where the engine does not know.
+ ///
+-/// ## Errors
+-/// `Notsup` where the engine does not know.
+-pub fn thread_stack<M: MemorySize>(
+-    ctx: FunctionEnvMut<'_, WasiEnv>,
+-    ret_left: WasmPtr<u64, M>,
+-    ret_size: WasmPtr<u64, M>,
+-) -> Errno {
++/// This is the stack of the engine, which holds the calls and the locals. The
++/// one in the memory of the program holds only what has an address, so a
++/// recursion can end the first one with the second one empty, and that is a
++/// trap. A program that wants to end a deep recursion itself asks here, and it
++/// asks often: the answer is the result, and nothing else happens.
++pub fn thread_stack_left() -> i64 {
++    #[cfg(feature = "sys")]
++    if let Some(stack) = wasmer::sys::vm::wasm_stack() {
++        return stack.left as i64;
++    }
++    -1
++}
++
++/// ### `thread_stack_size()`
++/// All bytes of the call stack of the calling thread, or -1.
++pub fn thread_stack_size() -> i64 {
+     #[cfg(feature = "sys")]
+     if let Some(stack) = wasmer::sys::vm::wasm_stack() {
+-        let memory = unsafe { ctx.data().memory_view(&ctx) };
+-        wasi_try_mem!(ret_left.write(&memory, stack.left as u64));
+-        wasi_try_mem!(ret_size.write(&memory, stack.size as u64));
+-        return Errno::Success;
++        return stack.size as i64;
+     }
+-    let _ = (ctx, ret_left, ret_size);
+-    Errno::Notsup
++    -1
+ }
+diff --git a/lib/wasix/tests/wasm_tests/process/thread-stack/main.c b/lib/wasix/tests/wasm_tests/process/thread-stack/main.c
+index a2c4e0e..4e3128a 100644
+--- a/lib/wasix/tests/wasm_tests/process/thread-stack/main.c
++++ b/lib/wasix/tests/wasm_tests/process/thread-stack/main.c
+@@ -3,7 +3,7 @@
+ //#ExpectedStdout: child: deep, then back
+ //#SkipEngine:V8:the stack of V8 is its own
+ 
+-// thread_stack: a recursion without a byte in the memory of the program is
++// thread_stack_left: a recursion without a byte in the memory of the program is
+ // ended by the program itself, in a process and in its fork child.
+ 
+ #include <stdint.h>
+@@ -11,24 +11,21 @@
+ #include <sys/wait.h>
+ #include <unistd.h>
+ 
+-__attribute__((import_module("wasix_32v1"), import_name("thread_stack"))) int32_t
+-wx_thread_stack(uint64_t* left, uint64_t* size);
+-
+-static uint64_t left, size;
++__attribute__((import_module("wasix_32v1"), import_name("thread_stack_left"))) int64_t
++wx_stack_left(void);
++__attribute__((import_module("wasix_32v1"), import_name("thread_stack_size"))) int64_t
++wx_stack_size(void);
+ 
+ __attribute__((noinline)) static int down(int n) {
+-  if (wx_thread_stack(&left, &size) != 0) return -1;
+-  if (left < size / 4) return n;
++  if (wx_stack_left() < wx_stack_size() / 4) return n;
+   int deeper = down(n + 1);
+   return deeper < 0 ? deeper : deeper + (n & 0);
+ }
+ 
+ static int check(const char* who) {
+-  if (wx_thread_stack(&left, &size) != 0) return 1;
+-  uint64_t before = left;
++  int64_t size = wx_stack_size(), before = wx_stack_left();
+   int depth = down(0);
+-  wx_thread_stack(&left, &size);
+-  int ok = before <= size && before > size / 2 && depth > 100 && left == before;
++  int ok = size > 0 && before <= size && before > size / 2 && depth > 100 && wx_stack_left() == before;
+   printf("%s: %s\n", who, ok ? "deep, then back" : "WRONG");
+   return !ok;
+ }

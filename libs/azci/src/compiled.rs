@@ -31,7 +31,7 @@ use crate::{
 
 /// The folder below `compiled/` in which the Cranelift engine of this Wasmer looks for a module. It is fixed for a pinned
 /// engine (the version of the header of its artifacts is in it) and is spelled here and nowhere else.
-const CACHE_SUBDIR: &str = "cranelift-opts-rkyv-v25";
+const CACHE_SUBDIR: &str = "cranelift-opts-rkyv-v26";
 
 /// The cache folder of Wasmer: `WASMER_CACHE_DIR`, else `cache` in `WASMER_DIR`, else `wasmer-cache` in the node folder when
 /// `AZCI_HOME` is set, else `~/.wasmer/cache`.

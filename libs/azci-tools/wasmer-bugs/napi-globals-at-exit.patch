@@ -1,0 +1,51 @@
+When the process ends, exit() destroyed the global tables of the N-API bridge on one thread while the thread of a
+guest was still removing its environment from them: both freed the same node, and the engine ended with
+"double free or corruption" (seen once in 7,780 runs of node). The tables are never destroyed now.
+Applies to wasmer v7.6.0 after napi-busy-thread.patch.
+
+diff --git a/lib/napi/v8/src/internal/napi_lifetime_tracker.cc b/lib/napi/v8/src/internal/napi_lifetime_tracker.cc
+index 50f3dce..54e5b12 100644
+--- a/lib/napi/v8/src/internal/napi_lifetime_tracker.cc
++++ b/lib/napi/v8/src/internal/napi_lifetime_tracker.cc
+@@ -232,7 +232,8 @@ struct lifetime_state {
+   napi::lifetime::counter_history counters;
+ };
+ 
+-lifetime_state g_lifetime;
++// Never destroyed: threads of guests can still count while exit() runs.
++lifetime_state& g_lifetime = *new lifetime_state;
+ 
+ bool is_napi_ref_type(const char* type_name) {
+   return type_name != nullptr &&
+diff --git a/lib/napi/v8/src/unofficial_napi_contextify.cc b/lib/napi/v8/src/unofficial_napi_contextify.cc
+index ed23b40..5f3044f 100644
+--- a/lib/napi/v8/src/unofficial_napi_contextify.cc
++++ b/lib/napi/v8/src/unofficial_napi_contextify.cc
+@@ -46,9 +46,13 @@ struct ContextRecord {
+   std::unique_ptr<v8::MicrotaskQueue> own_microtask_queue;
+ };
+ 
++// The four containers of this file are never destroyed. When the process ends,
++// exit() runs the destructors of globals on one thread while the thread of a
++// guest can still be removing its env from them: both free the same node.
+ std::mutex g_context_mu;
+-std::unordered_map<napi_env, std::vector<ContextRecord>> g_context_records;
+-std::unordered_set<napi_env> g_context_cleanup_hooks;
++auto& g_context_records =
++    *new std::unordered_map<napi_env, std::vector<ContextRecord>>;
++auto& g_context_cleanup_hooks = *new std::unordered_set<napi_env>;
+ 
+ struct SavedOwnProperty {
+   v8::Global<v8::Name> key;
+@@ -93,8 +97,9 @@ napi_value GetSymbolsBindingProperty(napi_env env, const char* property_name);
+ napi_value GetSourceTextModuleDefaultHdoSymbol(napi_env env);
+ 
+ std::mutex g_module_wrap_mu;
+-std::unordered_map<napi_env, ModuleWrapBindingState> g_module_wrap_states;
+-std::unordered_set<napi_env> g_module_wrap_cleanup_hooks;
++auto& g_module_wrap_states =
++    *new std::unordered_map<napi_env, ModuleWrapBindingState>;
++auto& g_module_wrap_cleanup_hooks = *new std::unordered_set<napi_env>;
+ 
+ ModuleWrapRecord* ModuleRecord(unofficial_napi_module module) {
+   return reinterpret_cast<ModuleWrapRecord*>(module);
