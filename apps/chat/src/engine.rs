@@ -149,15 +149,13 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
             sp.people = people;
         }
         shown = true;
+        crate::actions::save_index(s);
         welcome(s, room, &known);
     }
     if landed.records.iter().any(|r| r.entry.kind == Kind::Place) {
         take_places(s, room);
     }
     if landed.records.is_empty() {
-        if people_changed {
-            crate::actions::save_index(s);
-        }
         // Nothing to write: what was read so far is on the disk already.
         s.net.stored(room, s.store.is_some());
         return shown;
@@ -168,7 +166,7 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         s.thread_to_end = true;
     }
     if let Some(sp) = s.index.find_mut(room) {
-        sp.active = sp.active.max(landed.newest);
+        sp.heard(&landed.records);
     }
     let kept = s.keep(room, &landed.records);
     s.net.stored(room, kept == ui::Kept::Whole);

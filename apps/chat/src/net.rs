@@ -553,8 +553,6 @@ pub(crate) struct Landed {
     pub records: Vec<Record>,
     /// The messages of others among them, oldest first.
     pub fresh: Vec<Fresh>,
-    /// The newest time among the records (the conversation's activity).
-    pub newest: u64,
 }
 
 /// Folds the records of `changes` into `log`. A record the log has seen (read again from the service after a restart, or this
@@ -588,7 +586,6 @@ pub(crate) fn land(log: &mut Log, changes: &Changes, me: &str) -> Landed {
             Applied::Changed | Applied::Waiting => {}
             Applied::Duplicate | Applied::Ignored => continue,
         }
-        landed.newest = landed.newest.max(record.entry.ts);
         landed.records.push(record);
     }
     landed
