@@ -3311,7 +3311,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             code,
             token_url,
         } => {
-            let result = cancel_lockdown(&drive_id, &code, &token_url);
+            let result = cancel_lockdown(&drive_id, &code, &token_url, keyrings.user());
             EncryptionOutcome::LockdownCancelled { drive_id, result }
         }
         EncryptionJob::RecoveryLockdown {
@@ -3365,7 +3365,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
                 .map_err(|e| e.to_string());
             EncryptionOutcome::DevicesCounted { drive_id, result }
         }
-        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job)),
+        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job, keyrings)),
         EncryptionJob::Invite {
             drive_id,
             auto,
@@ -3374,8 +3374,8 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             name,
         } => {
             let result = invite_job(&auto, &keyring, &|| {
-                let transport = AzulTransport::azlin(crate::USER_AGENT);
-                let server = TokenServer::new(&token_url, &transport).map_err(|e| e.to_string())?;
+                let way = crate::way::Way::to(&token_url, &shared).map_err(|e| e.to_string())?;
+                let server = way.server().map_err(|e| e.to_string())?;
                 shared
                     .invite(&server, &drive_id, &name, None)
                     .map_err(|e| e.to_string())
@@ -4092,10 +4092,14 @@ fn register(
     keyring: &azcloud_kit::SharedKeyring,
     pending: &PendingRegistration,
 ) -> (RegistrationAnswer, Option<String>) {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = match TokenServer::new(token_url, &transport) {
+    let not_asked = |e: azcloud_kit::TokenError| (RegistrationAnswer::NotSet { last: true }, Some(e.to_string()));
+    let way = match crate::way::Way::to(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return not_asked(e),
+    };
+    let server = match way.server() {
         Ok(server) => server,
-        Err(e) => return (RegistrationAnswer::NotSet { last: true }, Some(e.to_string())),
+        Err(e) => return not_asked(e),
     };
     // one key across the retries of each change (azcloud_kit::outbox): one whose answer was
     // lost is answered like the first when asked again
@@ -4269,9 +4273,14 @@ pub(crate) fn retry_registrations(
 /// answers it both when the lockdown was called off and when its notice ended and the drive was
 /// handed over, so a cancel that lost that race must not be shown as done (T1-N2) - it says what
 /// is known and sends the user to the drive's devices.
-fn cancel_lockdown(drive_id: &str, code: &RecoveryCode, token_url: &str) -> Result<(), String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+fn cancel_lockdown(
+    drive_id: &str,
+    code: &RecoveryCode,
+    token_url: &str,
+    keyring: &azcloud_kit::SharedKeyring,
+) -> Result<(), String> {
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     let cancelled = server
@@ -4305,8 +4314,8 @@ pub(crate) fn recovery_lockdown(
     token_url: &str,
     keyring: &azcloud_kit::SharedKeyring,
 ) -> Result<Option<u64>, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     // one key across the retries of this lockdown (azcloud_kit::outbox): one whose answer was

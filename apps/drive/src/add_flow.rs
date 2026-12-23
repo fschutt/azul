@@ -38,6 +38,7 @@ use std::sync::{
 };
 
 use azcloud_kit::{
+    operators::OperatorProblem,
     pending::{Abandoned, Claimed, Finished, Receipted, Recorded},
     PendingCheckout, Tiers,
 };
@@ -68,7 +69,9 @@ use crate::{
     browse::Place,
     go, ids,
     jobs::{BoughtDrive, Job, OptionsFailed, PayVia, StartFailed, Started, TiersFailed},
-    keyring, refresh_disks,
+    keyring,
+    operators::{OperatorDone, OperatorEvent, Row},
+    refresh_disks,
     renewals::{bought_text, month_due_at_once, Takes},
     sign_in::{self, PendingSignIn},
     spawn, with_state, DriveState, KeyringCall, KeyringOp, Popup, Slot,
@@ -130,6 +133,10 @@ pub(crate) enum AddEvent {
     PickUp,
     /// "Pay with cash by post" (the token server's tier list names cash, no pill offers it).
     PayCash,
+    /// The page "Storage operators".
+    OperatorsPage,
+    /// "New drive" at the storage operator with this id.
+    BuyAt(String),
 }
 
 /// The open dialog, if the popup is it.
@@ -197,11 +204,20 @@ pub(crate) fn open_renewing(
     s: &mut DriveState,
     renew: crate::renewals::RenewFor,
 ) {
+    // The next months are bought where the drive is.
+    let operator = match operator_of_drive(s, &renew.drive_id) {
+        Ok(operator) => operator,
+        Err(why) => {
+            s.error(why);
+            return;
+        }
+    };
     open(s);
     let Some(Popup::AddDrive(d)) = s.popup.take() else {
         return;
     };
     let mut renewing = AddDialog::renewing(d.serial, renew);
+    renewing.set_operator(operator);
     renewing.country = d.country;
     renewing.country_pick = d.country_pick;
     renewing.pay = d.pay;
@@ -212,6 +228,91 @@ pub(crate) fn open_renewing(
     s.popup.open(Popup::AddDrive(renewing));
     if on_buy {
         load_tiers(info, app, s, false);
+    }
+}
+
+/// The storage operator of the drive `drive_id` (its id at the token server) for Buy storage; `None`: Azlin.
+///
+/// # Errors
+///
+/// It is one that this computer cannot ask: the sentence.
+fn operator_of_drive(s: &DriveState, drive_id: &str) -> Result<Option<Row>, Text> {
+    let id = s
+        .slots
+        .iter()
+        .find(|slot| slot.entry.azlin() == Some(drive_id))
+        .and_then(|slot| slot.entry.operator());
+    match id {
+        None => Ok(None),
+        Some(id) => match s.keyrings.operators().get(id) {
+            Some(operator) => Ok(Some(Row::of_drive(&operator))),
+            None => Err(crate::way::problem_text(&OperatorProblem::NotAdded { id: id.to_string() })),
+        },
+    }
+}
+
+/// Buy storage sells for `operator` from now on (`None`: Azlin). The answers of the one before are an older dialog's
+/// then: no price and no payment page of one operator shows as another's.
+fn sell_for(s: &mut DriveState, operator: Option<Row>) {
+    if dialog_ref(s).map_or(true, |d| d.operator == operator) {
+        return;
+    }
+    s.popups_opened += 1;
+    let serial = s.popups_opened;
+    if let Some(d) = dialog(s) {
+        d.serial = serial;
+        d.set_operator(operator);
+    }
+}
+
+// ==== Storage operators ====
+
+/// What a button of the page "Storage operators" does.
+pub(crate) fn operators(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: OperatorEvent) {
+    let drives: Vec<(String, String)> =
+        s.slots.iter().filter_map(|slot| Some((slot.entry.operator()?.to_string(), slot.name()))).collect();
+    let Some(d) = dialog(s) else {
+        return;
+    };
+    let serial = d.serial;
+    if let Some(work) = d.operators.on(event, &drives) {
+        spawn(info, app, s, Job::Operators { serial, work });
+    }
+}
+
+/// The page's work is done. The drives here of an operator that was added open again, and those of one that was removed
+/// close: whether the page is still open or not.
+pub(crate) fn operators_done(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &mut DriveState,
+    serial: u64,
+    done: OperatorDone,
+) {
+    let drives_of = |s: &DriveState, operator: &str| -> Vec<String> {
+        let of = |slot: &&Slot| slot.entry.operator() == Some(operator);
+        s.slots.iter().filter(of).map(|slot| slot.entry.id.clone()).collect()
+    };
+    match &done {
+        OperatorDone::Added { id, .. } => {
+            let drives = drives_of(s, id);
+            for drive_id in &drives {
+                // Opened anew: a newer card may name other hosts.
+                if let Some(index) = s.slot_index(drive_id) {
+                    crate::unlock::wipe(&mut s.slots[index]);
+                }
+            }
+            crate::unlock::read_quietly(info, app, s, &drives);
+        }
+        OperatorDone::Removed { id, .. } => {
+            for drive_id in drives_of(s, id) {
+                crate::unlock::lock(s, &drive_id);
+            }
+        }
+        OperatorDone::Listed(_) | OperatorDone::Offered(..) | OperatorDone::Failed(_) => {}
+    }
+    if let Some(d) = dialog_of(s, serial) {
+        d.operators.done(done);
     }
 }
 
@@ -261,6 +362,7 @@ pub(crate) fn refuses_making(event: &AddEvent, encrypts: bool) -> Option<String>
     let makes = matches!(
         event,
         AddEvent::ChooseBuy
+            | AddEvent::BuyAt(_)
             | AddEvent::Buy
             | AddEvent::CreateTestDrive
             | AddEvent::VoucherPage
@@ -284,6 +386,13 @@ pub(crate) fn event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, e
     let page_before = d.page_line();
     match event {
         AddEvent::ChooseBuy => {
+            // The next months of a drive are its own operator's to sell.
+            if d.renew.is_none() {
+                sell_for(s, None);
+            }
+            let Some(d) = dialog(s) else {
+                return;
+            };
             d.choose_buy();
             if d.page == AddPage::Buy {
                 load_tiers(info, app, s, false);
@@ -394,6 +503,24 @@ pub(crate) fn event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, e
             }
         }
         AddEvent::RedeemVoucher => redeem_voucher(info, app, s),
+        AddEvent::OperatorsPage => {
+            d.choose_operators();
+            operators(info, app, s, OperatorEvent::Open);
+        }
+        AddEvent::BuyAt(id) => {
+            let row = d.operators.rows.iter().find(|row| row.id == id).cloned();
+            let Some(row) = row.filter(|row| !d.operators.busy && !row.address.is_empty()) else {
+                return;
+            };
+            sell_for(s, Some(row.clone()));
+            let Some(d) = dialog(s) else {
+                return;
+            };
+            d.buy_at(row);
+            if d.page == AddPage::Buy {
+                load_tiers(info, app, s, false);
+            }
+        }
         AddEvent::ClaimCodePage => {
             if !d.busy() {
                 d.choose_claim_code();
@@ -799,10 +926,11 @@ pub(crate) fn add_slot(
 
 /// Asks the token server for its tiers (once; `again` after a failure).
 fn load_tiers(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, again: bool) {
-    let token_url = s.token.url.clone();
+    let run = s.token.url.clone();
     let Some(d) = dialog(s) else {
         return;
     };
+    let token_url = d.place(run.as_deref());
     let wanted = match &d.tiers {
         TiersState::NotLoaded => true,
         TiersState::Failed(_) => again,
@@ -855,7 +983,8 @@ pub(crate) fn tiers_answered(
     match result {
         Ok(tiers) => {
             d.tiers_loaded(tiers);
-            d.closed = closed;
+            // "Tell me when it is back" watches Azlin's list.
+            d.closed = if d.operator.is_none() { closed } else { Vec::new() };
             load_options(info, app, s);
         }
         Err(TiersFailed::Refused(said)) => {
@@ -869,10 +998,11 @@ pub(crate) fn tiers_answered(
 /// Asks the token server for its payment options for the chosen tier and period and the
 /// payer's country (`GET /v1/checkout/options`).
 fn load_options(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    let token_url = s.token.url.clone();
+    let run = s.token.url.clone();
     let Some(d) = dialog(s) else {
         return;
     };
+    let token_url = d.place(run.as_deref());
     let Some(token_url) = token_url else {
         d.offer = OfferState::Failed(no_token_server());
         tiers_ready(d);
@@ -909,13 +1039,13 @@ pub(crate) fn options_answered(
     asked: &str,
     result: Result<Option<String>, OptionsFailed>,
 ) {
-    let token_url = s.token.url.clone().unwrap_or_default();
+    let run = s.token.url.clone();
     // An answer for the order as it was before (another tier, period or country) is dropped:
     // the one asked for since answers.
     let Some(d) = dialog_of(s, serial).filter(|d| d.options_current(asked)) else {
         return;
     };
-    match offer_from(&token_url, result) {
+    match offer_from(d.address(run.as_deref()), result) {
         OptionsAnswer::Offer(offer) => d.offer_loaded(offer),
         OptionsAnswer::State(state) => d.offer = state,
     }
@@ -982,8 +1112,9 @@ fn print_pills(d: &AddDialog) {
 /// The chosen tier's id, the bought drive's name and the token server - or why Buy storage
 /// cannot go on (said in the dialog).
 fn buy_parts(s: &mut DriveState) -> Option<(String, String, String, u64)> {
-    let token_url = s.token.url.clone();
+    let run = s.token.url.clone();
     let d = dialog(s)?;
+    let token_url = d.place(run.as_deref());
     if d.busy() {
         return None;
     }
@@ -1011,11 +1142,12 @@ fn buy_parts(s: &mut DriveState) -> Option<(String, String, String, u64)> {
 /// "Redeem voucher"'s Redeem: the voucher's new drive (its tier, else the one chosen), its
 /// session into the keyring like a test drive's; the answer is a bought drive's.
 fn redeem_voucher(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    let token_url = s.token.url.clone();
+    let run = s.token.url.clone();
     let keyring = s.keyrings.user().clone();
     let Some(d) = dialog(s) else {
         return;
     };
+    let token_url = d.place(run.as_deref());
     if d.busy() {
         return;
     }
@@ -1389,12 +1521,13 @@ fn start_pay_checkout(
     surface: azul_pay::SurfaceKind,
     payer: Option<azul_pay::Payer>,
 ) {
-    let token_url = s.token.url.clone();
+    let run = s.token.url.clone();
     let keyring = s.keyrings.user().clone();
     let renew = dialog_ref(s).and_then(|d| renew_job(s, d));
     let Some(d) = dialog(s) else {
         return;
     };
+    let token_url = d.place(run.as_deref());
     // The payer's details leave with this checkout alone: the dialog keeps none of them.
     let _ = d.take_payer();
     let PayState::Preparing { choice, .. } = &d.pay else {
@@ -1684,7 +1817,12 @@ fn checkout_made(
     d.charge = Some(checkout.charge.cents().clone());
     // The page this token server builds for the checkout (the answer's was checked to be it,
     // and nothing it names is opened): an address of the app's own making.
-    let page = azcloud_kit::pay_page(&token_url, &checkout.checkout_id).unwrap_or_default();
+    let address = match kept.operator() {
+        None => token_url.clone(),
+        // The operator the dialog sells for; it changed only when this order was given up.
+        Some(id) => d.operator.as_ref().filter(|row| row.id == id).map(|row| row.address.clone()).unwrap_or_default(),
+    };
+    let page = azcloud_kit::pay_page(&address, &checkout.checkout_id).unwrap_or_default();
     let opened = Url::parse(page.as_str())
         .into_result()
         .map(|url| url.open())

@@ -183,6 +183,8 @@ pub(crate) enum Read {
     Unavailable,
     /// The keyring failed (an error, an entry that is no text).
     Failed,
+    /// The drive is one of a storage operator that this computer cannot ask.
+    NoOperator(azcloud_kit::operators::OperatorProblem),
 }
 
 impl Read {
@@ -227,7 +229,7 @@ impl Read {
             Read::Missing => "azdrive-keyring-not-found",
             Read::NeedsUser | Read::Refused => "azdrive-keyring-denied",
             Read::Unavailable => "azdrive-keyring-unavailable",
-            Read::Secret(_) | Read::Failed => "azdrive-keyring-failed",
+            Read::Secret(_) | Read::Failed | Read::NoOperator(_) => "azdrive-keyring-failed",
         }
     }
 }
@@ -255,9 +257,33 @@ pub(crate) fn read_round(round: KeysRound, keyrings: &Keyrings) -> KeysRead {
         .drives
         .into_iter()
         .zip(answers)
-        .map(|(drive_id, (_, answer))| (drive_id, Read::of_answer(answer, asking)))
+        .map(|(drive_id, (_, answer))| (drive_id, with_operator(Read::of_answer(answer, asking), keyrings, asking)))
         .collect();
     KeysRead { asking, reads }
+}
+
+/// `read` with the storage operator of its session read too ([`crate::way::KnownOperators`]): the window opens the drive
+/// over the operator's transport and never waits for the keyring. An operator this computer cannot ask is the answer
+/// then.
+fn with_operator(read: Read, keyrings: &Keyrings, asking: Asking) -> Read {
+    let Read::Secret(secret) = &read else {
+        return read;
+    };
+    // The keys of an S3 bucket and the settings of a data source are no session: they have no operator. A session that is
+    // damaged is said when the drive opens (`check_secret`).
+    let session = azcloud_kit::AzlinSession::from_keyring_secret(secret.as_str());
+    let operator = match session.as_ref().map(azcloud_kit::AzlinSession::operator) {
+        Ok(Ok(Some(operator))) => operator,
+        Ok(Ok(None) | Err(_)) | Err(_) => return read,
+    };
+    let keyring = match asking {
+        Asking::User => keyrings.user(),
+        Asking::Never => keyrings.background(),
+    };
+    match keyrings.operators().read(operator, keyring) {
+        Ok(_) => read,
+        Err(why) => Read::NoOperator(why),
+    }
 }
 
 // ==== The window's side ====
@@ -388,6 +414,13 @@ pub(crate) fn answered(
             s.unlocks.needs_user(drive_id);
             stopped(s, drive_id, is_current, false);
             println!("AZDRIVE_KEYS_WAIT {drive_id}");
+        }
+        Read::NoOperator(why) => {
+            // The card is added on the page "Storage operators"; then the drive opens, or the person presses Unlock.
+            s.unlocks.needs_user(drive_id);
+            stopped(s, drive_id, is_current, false);
+            println!("AZDRIVE_KEYS_NO_OPERATOR {drive_id}");
+            s.error(crate::way::problem_text(&why));
         }
         problem => {
             if by_user {

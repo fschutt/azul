@@ -3042,3 +3042,27 @@ azdrive-versions-restoring = Restoring…
 azdrive-versions-restore-named = Restore version of { $date }
 azdrive-versions-back = “{ $name }” is the version of { $date } again.
 azdrive-options-link-page = Page that opens links
+
+# Add drive > Storage operators
+azdrive-operators-title = Storage operators
+azdrive-operators-built-in = Built in
+azdrive-operators-test-name = TEST { $name }
+azdrive-operators-no-card = Its card is missing. Add it again.
+azdrive-operators-new-drive = New drive
+azdrive-operators-new-drive-name = New drive at { $name }
+azdrive-operators-seller = { $name }: { $contact }
+azdrive-operators-link = Link from the operator
+azdrive-operators-look = Look up
+azdrive-operators-file = Open card
+azdrive-operators-add = Add operator
+azdrive-operators-remove = Remove
+azdrive-operators-remove-name = Remove { $name }
+azdrive-operators-ask-new = Is this the fingerprint the operator told you?
+azdrive-operators-ask-newer = This is a newer card. Is the address right?
+azdrive-operators-have = You have this card.
+azdrive-operators-ask-remove = Remove { $name }?
+azdrive-operators-ask-remove-drives = Remove { $name }? These drives stop until its card is added again: { $drives }
+azdrive-operators-no-link = A link starts with { $start }
+azdrive-operators-not-added = This drive is from a storage operator that is not on this computer ({ $fingerprint }). Add its card.
+azdrive-operators-card-missing = The card of { $name } ({ $fingerprint }) is missing or was changed. Add it again.
+azdrive-operators-failed = That did not work: { $why }

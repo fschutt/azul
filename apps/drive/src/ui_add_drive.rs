@@ -62,7 +62,7 @@ use azul_storage::{
 };
 
 use crate::{
-    add_drive::{source_groups, AddDialog, AddPage, BuyStep, OfferState, Periods, TiersState},
+    add_drive::{source_groups, v1_page_allowed, AddDialog, AddPage, BuyStep, OfferState, Periods, TiersState},
     countries,
     add_flow::{self, AddEvent},
     ids, look, pay_words,
@@ -310,7 +310,17 @@ pub(crate) fn dialog(
 ) -> (String, Dom) {
     let (title, page) = match d.page {
         AddPage::Choose => (t("azdrive-add-title"), choose(app)),
-        AddPage::Buy => (t("azdrive-add-buy-title"), buy(d, development, app)),
+        AddPage::Buy => {
+            let development = match &d.operator {
+                Some(operator) => v1_page_allowed(&operator.address),
+                None => development,
+            };
+            (t("azdrive-add-buy-title"), buy(d, development, app))
+        }
+        AddPage::Operators => {
+            let page = column(vec![back(app), crate::ui_operators::page(&d.operators, app)]);
+            (t("azdrive-operators-title"), page)
+        }
         AddPage::Country => (t("azdrive-add-country-title"), country(d, app)),
         AddPage::Sources => (t("azdrive-add-sources-title"), sources(app)),
         AddPage::Voucher => (t("azdrive-options-redeem-voucher"), voucher(d, app)),
@@ -377,6 +387,14 @@ fn choose(app: &RefAny) -> Dom {
             ),
             button(
                 app,
+                "azdrive-operators-title",
+                ButtonType::Default,
+                AddEvent::OperatorsPage,
+                ids::ADD_CHOICE_OPERATORS,
+                None,
+            ),
+            button(
+                app,
                 "kit-button-cancel",
                 ButtonType::Default,
                 AddEvent::Cancel,
@@ -429,11 +447,24 @@ fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
 /// Buy storage: the tiers and their prices, monthly or yearly, the name, Create test drive
 /// (a development token server), Buy.
 fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
-    let mut children = vec![
-        back_with_help(app, "azdrive-add-every-file-info"),
-        Dom::create_span_with_text(l10n::label("azdrive-add-azlin-storage"))
+    let mut children = vec![back_with_help(app, "azdrive-add-every-file-info")];
+    children.push(match &d.operator {
+        None => Dom::create_span_with_text(l10n::label("azdrive-add-azlin-storage"))
             .with_css("font-size: 15px; font-weight: bold;"),
-    ];
+        // Who sells, and where to ask about the order: another operator than Azlin.
+        Some(operator) => {
+            let name = crate::ui_operators::name_of(&operator.name, operator.test);
+            let seller = if operator.contact.is_empty() {
+                name
+            } else {
+                let contact = Arg::from(operator.contact.as_str());
+                t_args("azdrive-operators-seller", &[("name", Arg::from(name)), ("contact", contact)])
+            };
+            Dom::create_span_with_text(AzString::from(seller))
+                .with_css("font-size: 15px; font-weight: bold;")
+                .with_id(ids::ADD_SELLER)
+        }
+    });
     // The declared country: the tiers' currency and the methods follow it.
     if !d.country.is_empty() {
         let said = t_args(
@@ -590,10 +621,13 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                     children.push(note(consent));
                 }
             }
-            children.push(
-                note(&t_args("azdrive-add-refund", &[("page", Arg::from(t("azdrive-refund-page")))]))
-                    .with_id(ids::ADD_REFUND),
-            );
+            // The page is Azlin's word on its own sales.
+            if d.operator.is_none() {
+                children.push(
+                    note(&t_args("azdrive-add-refund", &[("page", Arg::from(t("azdrive-refund-page")))]))
+                        .with_id(ids::ADD_REFUND),
+                );
+            }
             children.push(label("azdrive-add-name"));
             children.push(
                 text_field(app, &d.buy_name, "Azlin Storage", false, TextTarget::BuyName)

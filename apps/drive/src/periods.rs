@@ -199,8 +199,12 @@ pub(crate) fn store_through(
 /// resolver chooses ([`azcloud_kit::azlin_target`], X-DELTA-AZDRIVE-KEYS-9: it was this function's own
 /// reading of the entry's `account_url`, a file any process of the user can write). A pair, for the
 /// callers that look at the drive's id and the address one after the other. `None` for every other
-/// drive, and for one with no server to name.
+/// drive, and for one with no server to name. The server of a drive of another storage operator is named by its operator
+/// ([`crate::way`]).
 pub(crate) fn azlin_drive(entry: &DriveEntry, fallback: Option<&str>) -> Option<(String, String)> {
+    if let (Some(operator), Some(drive_id)) = (entry.operator(), entry.azlin()) {
+        return Some((drive_id.to_string(), crate::way::place_of(operator)));
+    }
     azcloud_kit::azlin_target(entry, fallback).map(|target| (target.drive_id, target.token_url))
 }
 

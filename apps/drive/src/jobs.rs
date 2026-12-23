@@ -52,6 +52,7 @@ use crate::{
     l10n::{cloud_error_text, drive_error_text, token_error_text},
     listing::{self, Stat},
     preview::{self, PreviewKind},
+    way::{KnownOperators, Way},
     TreeKey, USER_AGENT,
 };
 
@@ -619,6 +620,11 @@ pub(crate) enum Job {
         token_url: String,
         keyring: SharedKeyring,
     },
+    /// The work of the page "Storage operators" of the Add drive dialog `serial`.
+    Operators {
+        serial: u64,
+        work: crate::operators::OperatorWork,
+    },
 }
 
 impl Job {
@@ -661,6 +667,7 @@ impl Job {
             | Job::RemoveDevice { .. }
             | Job::PickUp { .. }
             | Job::Join { .. } => true,
+            Job::Operators { work, .. } => work.cuts_data(),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -736,6 +743,14 @@ impl Job {
             Job::CancelPlan { .. } => KeyringUse::Person("end a monthly plan"),
             Job::PlanAction { .. } => KeyringUse::Person("ask about a monthly plan"),
             Job::Join { .. } => KeyringUse::Person("join with a code"),
+            Job::Operators { .. } => KeyringUse::Person("look at the storage operators"),
+            // A storage operator's card is read with the keyring; Azlin's token server needs nothing of it.
+            Job::Tiers { token_url, .. } | Job::Options { token_url, .. } | Job::Surface { token_url, .. } => {
+                match crate::way::operator_of(token_url) {
+                    Some(_) => KeyringUse::Person("ask a storage operator"),
+                    None => KeyringUse::None,
+                }
+            }
             Job::Claims { .. } | Job::RedeemPeriods { .. } => KeyringUse::Background,
             Job::ReadKeys(round) => match round.asking {
                 azul_storage::keyring::Asking::User => KeyringUse::Person("unlock"),
@@ -773,9 +788,6 @@ impl Job {
             | Job::Open { .. }
             | Job::Test { .. }
             | Job::OAuthExchange { .. }
-            | Job::Tiers { .. }
-            | Job::Options { .. }
-            | Job::Surface { .. }
             | Job::SaveNotice { .. }
             | Job::Rescue { .. }
             | Job::SaveSettings { .. }
@@ -1152,6 +1164,11 @@ pub(crate) enum Outcome {
         serial: u64,
         code: azcloud_kit::JoinCode,
         result: Result<azcloud_kit::Joined, String>,
+    },
+    /// What a [`Job::Operators`] came to.
+    Operators {
+        serial: u64,
+        done: crate::operators::OperatorDone,
     },
 }
 
@@ -2875,11 +2892,13 @@ fn start_checkout(
     renew: Option<&RenewJob>,
     quote: Option<&Quote>,
 ) -> Result<Started, StartFailed> {
-    let transport = AzulTransport::azlin(USER_AGENT);
+    let refused = |e: TokenError| StartFailed::from(token_error_text(&e));
+    let way = Way::to(token_url, keyring).map_err(refused)?;
     // The checkout's key is kept with the keyring's open calls: an order whose answer was lost
     // is asked again under it and gets its first answer.
-    let server = TokenServer::new(token_url, &transport)
-        .map_err(|e| StartFailed::from(token_error_text(&e)))?
+    let server = way
+        .server()
+        .map_err(refused)?
         .with_outbox(keyring.outbox());
     // A renewal names the drive's price lock; without one (or with one the token server no
     // longer takes) it buys period tokens only, at today's price - the price the dialog shows.
@@ -2922,7 +2941,7 @@ fn order_and_start(
 ) -> Result<Started, StartFailed> {
     let fresh = ClaimKey::generate()
         .map_err(|e| StartFailed::from(token_error_text(&TokenError::Config(e.to_string()))))?;
-    let mut draft = PendingCheckout::posting(&fresh, tier, server.base(), name);
+    let mut draft = PendingCheckout::posting(&fresh, tier, &server.reference(), name);
     if let Some(r) = renew {
         draft.for_drive = r.order.drive_id.clone();
         draft.change_tier = r.order.change_tier;
@@ -2945,7 +2964,7 @@ fn order_and_start(
         &checkout.checkout_id,
         &placed.claim,
         tier,
-        server.base(),
+        &server.reference(),
         name,
     );
     kept.ladder_version = checkout.ladder_version;
@@ -3223,9 +3242,10 @@ fn switch_surface(
     kind: SurfaceKind,
     choice: &Choice,
     look: &Look,
+    keyring: &SharedKeyring,
 ) -> Result<azul_pay::Surface, Text> {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| token_error_text(&e))?;
+    let way = Way::to(token_url, keyring).map_err(|e| token_error_text(&e))?;
+    let server = way.server().map_err(|e| token_error_text(&e))?;
     let answer = server
         .checkout_surface(checkout_id, kind.as_str())
         .map_err(|e| token_error_text(&e))?;
@@ -3238,17 +3258,18 @@ fn switch_surface(
 /// The checkout `checkout_id` abandoned at the token server: off the keyring's list only when
 /// its answer ended it ([`pending::abandon`]).
 fn abandon(token_url: &str, checkout_id: &str, keyring: &SharedKeyring) -> Abandoned {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    match TokenServer::new(token_url, &transport) {
-        Ok(server) => {
-            // The abandon's key is kept with the keyring's open calls, as the checkout's is.
-            let server = server.with_outbox(keyring.outbox());
-            pending::abandon(&server, keyring, checkout_id)
-        }
-        Err(e) => Abandoned::Kept {
-            paid: false,
-            why: e.to_string(),
-        },
+    let kept = |e: TokenError| Abandoned::Kept {
+        paid: false,
+        why: e.to_string(),
+    };
+    let way = match Way::to(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return kept(e),
+    };
+    // The abandon's key is kept with the keyring's open calls, as the checkout's is.
+    match way.server().map(|server| server.with_outbox(keyring.outbox())) {
+        Ok(server) => pending::abandon(&server, keyring, checkout_id),
+        Err(e) => kept(e),
     }
 }
 
@@ -3262,18 +3283,21 @@ fn await_payment(
     checkout: &PendingCheckout,
     token_url: &str,
     keyring: &SharedKeyring,
+    operators: &KnownOperators,
     cancel: &AtomicBool,
 ) -> Outcome {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = match TokenServer::new(token_url, &transport) {
+    let not_asked = |e: TokenError| Outcome::PaymentEnded {
+        serial,
+        why: Text::plain(e.to_string()),
+        ended: false,
+    };
+    let way = match operators.way(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return not_asked(e),
+    };
+    let server = match way.server() {
         Ok(server) => server,
-        Err(e) => {
-            return Outcome::PaymentEnded {
-                serial,
-                why: Text::plain(e.to_string()),
-                ended: false,
-            }
-        }
+        Err(e) => return not_asked(e),
     };
     let started = Instant::now();
     let mut last_problem = String::new();
@@ -3520,8 +3544,10 @@ pub(crate) fn finish_is_quiet(finished: &Finished) -> bool {
 /// builds it from the real ones ([`claim_pending`]); a test builds it from a fake transport and a
 /// clock that a pause moves, and runs the claims over days in a moment.
 pub(crate) struct ClaimsWorld<'a> {
-    /// The transport the token servers are asked through.
+    /// The transport Azlin's token server is asked through.
     pub transport: &'a dyn Transport,
+    /// The way to the storage operator of a checkout (its [`PendingCheckout::token_url`]).
+    pub operator: &'a dyn Fn(&str) -> Result<Way, TokenError>,
     /// The run's own clock: seconds on a clock that never steps (the paces of one run).
     pub mono: &'a dyn Fn() -> u64,
     /// The wall clock, seconds since 1970: what the entries' own counts and the receipt's wait
@@ -3541,6 +3567,7 @@ fn claim_pending(
     store: &PeriodTokenStore,
     drives: &HashMap<String, Arc<azcloud_kit::AzlinAccount>>,
     cash_every: u64,
+    operators: &KnownOperators,
     sender: &mut ThreadSender,
 ) -> Outcome {
     let transport = AzulTransport::azlin(USER_AGENT);
@@ -3548,6 +3575,7 @@ fn claim_pending(
     let mut say = |outcome: Outcome| send(sender, outcome);
     let mut world = ClaimsWorld {
         transport: &transport,
+        operator: &|place| operators.way(place, keyring),
         mono: &|| started.elapsed().as_secs(),
         wall: &crate::actions::now_secs,
         sleep: &|secs| std::thread::sleep(Duration::from_secs(secs)),
@@ -3636,13 +3664,31 @@ pub(crate) fn claim_run(
             };
         }
         let mut rounds_asked = 0;
+        let mut without_card = None;
         for checkout in open {
             let url = if checkout.token_url.is_empty() {
                 token_url.unwrap_or_default().to_string()
             } else {
                 checkout.token_url.clone()
             };
-            let Ok(server) = TokenServer::new(&url, world.transport) else {
+            // An order at a storage operator is asked about there, over the operator's own way.
+            let way = match checkout.operator() {
+                None => None,
+                Some(_) => match (world.operator)(&url) {
+                    Ok(way) => Some(way),
+                    Err(why) => {
+                        // The person adds the operator's card again, and the next run finds it.
+                        println!("AZDRIVE_CLAIM_WAITS {} {why}", checkout.checkout_id);
+                        without_card = Some(Text::plain(why.to_string()));
+                        continue;
+                    }
+                },
+            };
+            let server = match &way {
+                Some(way) => way.server(),
+                None => TokenServer::new(&url, world.transport),
+            };
+            let Ok(server) = server else {
                 continue;
             };
             rounds_asked += 1;
@@ -3782,8 +3828,8 @@ pub(crate) fn claim_run(
         }
         if rounds_asked == 0 {
             return Outcome::ClaimsDone {
-                problem: Some(Text::key("azdrive-pay-claims-no-server")),
-                again_in: None,
+                again_in: without_card.is_some().then_some(RECEIPT_LOOK_SECS),
+                problem: Some(without_card.unwrap_or_else(|| Text::key("azdrive-pay-claims-no-server"))),
             };
         }
         if (world.mono)().saturating_sub(started) > CLAIM_WAIT_SECS {
@@ -3903,13 +3949,19 @@ fn redeem_periods(
     store: &PeriodTokenStore,
     drives: &[(String, String, Option<Arc<azcloud_kit::AzlinAccount>>)],
 ) -> Outcome {
-    let transport = AzulTransport::azlin(USER_AGENT);
     let now = crate::actions::now_secs();
     let mut results = Vec::new();
     let mut renewals = Vec::new();
     let mut news = None;
     for (drive_id, token_url, azlin) in drives {
-        let Ok(server) = TokenServer::new(token_url, &transport) else {
+        let way = match Way::to(token_url, keyring) {
+            Ok(way) => way,
+            Err(why) => {
+                println!("AZDRIVE_LOOK_WAITS {drive_id} {why}");
+                continue;
+            }
+        };
+        let Ok(server) = way.server() else {
             continue;
         };
         let Ok(tokens) = drive_tokens(store, drive_id, azlin.as_ref(), keyring) else {
@@ -3920,8 +3972,8 @@ fn redeem_periods(
             drive_id.clone(),
             renewal_seen(&server, keyring, store, &tokens, &look, azlin.as_ref(), now),
         ));
-        // The tier list once a look (its news: a full drive's offer, the price notices).
-        if news.is_none() {
+        // Azlin's tier list once a look (its news: a full drive's offer, the price notices).
+        if news.is_none() && server.operator().is_none() {
             news = server.tier_news().ok();
         }
         results.push((drive_id.clone(), look));
@@ -4038,8 +4090,8 @@ fn cancel_plan(
     checkout_id: &str,
     keyring: &SharedKeyring,
 ) -> Result<(), String> {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
         .cancel_plan(checkout_id, &issue_key)
@@ -4071,8 +4123,8 @@ fn plan_action(
     checkout_id: &str,
     keyring: &SharedKeyring,
 ) -> Result<azcloud_kit::azlin_contract::ActionAnswer, String> {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
         .plan_action(checkout_id, &issue_key)
@@ -4107,8 +4159,11 @@ fn finish_checkout(
     // What the issue needs; the moments of its wait for the drive's vault are the list's
     // ([`pending::claimed`] stamped them, [`pending::finish`] reads them there).
     let owed = PendingTokens::of(grant, drive_id, 0);
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let finished = match (TokenServer::new(token_url, &transport), drive_tokens(store, drive_id, azlin, keyring)) {
+    let way = match Way::to(token_url, keyring) {
+        Ok(way) => way,
+        Err(why) => return outcome(Ok(Some(Finished::Kept(why.to_string())))),
+    };
+    let finished = match (way.server(), drive_tokens(store, drive_id, azlin, keyring)) {
         (Ok(server), Ok(tokens)) => {
             let now = crate::actions::now_secs();
             pending::finish(&server, keyring, store, &tokens, checkout, &owed, now)
@@ -4395,9 +4450,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             token_url,
             country,
         } => {
-            let transport = AzulTransport::azlin(USER_AGENT);
-            let news = TokenServer::new(&token_url, &transport)
-                .and_then(|server| server.tier_news_in(&country))
+            let news = Way::to(&token_url, keyrings.user())
+                .and_then(|way| way.server()?.tier_news_in(&country))
                 .map_err(|e| match buyer_refused(&e) {
                     Some(said) => TiersFailed::Refused(said),
                     None => TiersFailed::Failed(e.to_string()),
@@ -4417,9 +4471,10 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             tier,
             keyring,
         } => {
-            let transport = AzulTransport::azlin(USER_AGENT);
-            let result = TokenServer::new(&token_url, &transport)
-                .and_then(|server| server.create_dev_drive(&name, &tier))
+            let result = keyrings
+                .operators()
+                .way(&token_url, &keyring)
+                .and_then(|way| way.server()?.create_dev_drive(&name, &tier))
                 .map_err(|e| {
                     if e.is_checkout_only() {
                         Text::key("azdrive-add-checkout-only")
@@ -4515,7 +4570,6 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             country,
             currency,
         } => {
-            let transport = AzulTransport::azlin(USER_AGENT);
             let surfaces: Vec<&str> = crate::add_drive::PAY_SURFACES
                 .iter()
                 .map(|s| s.as_str())
@@ -4527,8 +4581,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
                 currency: &currency,
                 surfaces: &surfaces,
             };
-            let result = TokenServer::new(&token_url, &transport)
-                .and_then(|server| server.checkout_options(&query))
+            let result = Way::to(&token_url, keyrings.user())
+                .and_then(|way| way.server()?.checkout_options(&query))
                 .map_err(|e| match buyer_refused(&e) {
                     Some(said) => OptionsFailed::Refused(said),
                     None => OptionsFailed::Failed(e.to_string()),
@@ -4548,7 +4602,7 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             look,
         } => Outcome::Surface {
             serial,
-            result: switch_surface(&token_url, &checkout_id, kind, &choice, &look),
+            result: switch_surface(&token_url, &checkout_id, kind, &choice, &look, keyrings.user()),
         },
         Job::Abandon {
             token_url,
@@ -4564,14 +4618,14 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             token_url,
             keyring,
             cancel,
-        } => await_payment(serial, &checkout, &token_url, &keyring, &cancel),
+        } => await_payment(serial, &checkout, &token_url, &keyring, keyrings.operators(), &cancel),
         Job::Claims {
             keyring,
             token_url,
             store,
             drives,
             cash_every,
-        } => claim_pending(&keyring, token_url.as_deref(), &store, &drives, cash_every, sender),
+        } => claim_pending(&keyring, token_url.as_deref(), &store, &drives, cash_every, keyrings.operators(), sender),
         Job::FinishCheckout {
             keyring,
             store,
@@ -4743,20 +4797,21 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             tier,
             drive,
             keyring,
-        } => redeem_voucher(serial, &token_url, &code, &tier, drive, &keyring),
+        } => redeem_voucher(serial, &token_url, &code, &tier, drive, &keyring, keyrings.operators()),
         Job::RemoveDevice {
             token_url,
             drive_id,
             member,
             keyring,
         } => {
-            let transport = AzulTransport::azlin(USER_AGENT);
-            let result = match TokenServer::new(&token_url, &transport) {
-                Ok(server) => keyring
-                    .remove_member(&server, &drive_id, &member)
-                    .map_err(|e| cloud_error_text(&e)),
-                Err(e) => Err(token_error_text(&e)),
-            };
+            let result = Way::to(&token_url, &keyring)
+                .map_err(|e| token_error_text(&e))
+                .and_then(|way| {
+                    let server = way.server().map_err(|e| token_error_text(&e))?;
+                    keyring
+                        .remove_member(&server, &drive_id, &member)
+                        .map_err(|e| cloud_error_text(&e))
+                });
             Outcome::DeviceRemoved {
                 drive_id,
                 member,
@@ -4802,26 +4857,39 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             keyring,
         } => Outcome::Joined {
             serial,
-            result: join(&keyring, &token_url, &code),
+            result: join(&keyring, keyrings.operators(), &token_url, &code),
             code,
+        },
+        Job::Operators { serial, work } => Outcome::Operators {
+            serial,
+            done: work.run(&keyrings.user().operators(), keyrings.operators(), &|operator| {
+                Box::new(AzulTransport::operator(USER_AGENT, operator))
+            }),
         },
     }
 }
 
+/// Where the token of `code` is spent: at the storage operator it names, else at the configured token server
+/// `token_url` - or the code's when there is none.
+pub(crate) fn place_of_code(token_url: &str, code: &azcloud_kit::JoinCode) -> Result<String, TokenError> {
+    if let (Some(operator), _) = azcloud_kit::operators::split(&code.drive_token)? {
+        return Ok(crate::way::place_of(operator));
+    }
+    Ok(if token_url.trim().is_empty() { code.token_url.clone() } else { token_url.to_string() })
+}
+
 /// A join code's token spent once for this device's session of the drive (kept in the keyring
-/// under the drive's lock), at the configured token server - or the code's when there is none.
+/// under the drive's lock), where [`place_of_code`] says.
 fn join(
     keyring: &SharedKeyring,
+    operators: &KnownOperators,
     token_url: &str,
     code: &azcloud_kit::JoinCode,
 ) -> Result<azcloud_kit::Joined, String> {
-    let url = if token_url.trim().is_empty() {
-        code.token_url.as_str()
-    } else {
-        token_url
-    };
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(url, &transport).map_err(|e| e.to_string())?;
+    let way = place_of_code(token_url, code)
+        .and_then(|place| operators.way(&place, keyring))
+        .map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     keyring.join(&server, code).map_err(|e| e.to_string())
 }
 
@@ -4835,23 +4903,26 @@ fn redeem_voucher(
     tier: &str,
     drive: Option<String>,
     keyring: &SharedKeyring,
+    operators: &KnownOperators,
 ) -> Outcome {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = match TokenServer::new(token_url, &transport) {
+    let not_asked = |e: TokenError| match &drive {
+        Some(drive_id) => Outcome::VoucherRedeemed {
+            drive_id: drive_id.clone(),
+            result: Err(token_error_text(&e)),
+            grant: None,
+        },
+        None => Outcome::Bought {
+            serial,
+            result: Err(token_error_text(&e)),
+        },
+    };
+    let way = match operators.way(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return not_asked(e),
+    };
+    let server = match way.server() {
         Ok(server) => server,
-        Err(e) => {
-            return match drive {
-                Some(drive_id) => Outcome::VoucherRedeemed {
-                    drive_id,
-                    result: Err(token_error_text(&e)),
-                    grant: None,
-                },
-                None => Outcome::Bought {
-                    serial,
-                    result: Err(token_error_text(&e)),
-                },
-            }
-        }
+        Err(e) => return not_asked(e),
     };
     if let Some(drive_id) = drive {
         let redeemed = azcloud_kit::period::redeem_voucher_on_drive(&server, keyring, &drive_id, code)

@@ -1278,9 +1278,9 @@ fn request_name(drive_id: &str) -> &str {
 }
 
 /// The one drive the code's findable key belongs to (POST /v1/recovery/lookup).
-fn lookup_drive(code: &RecoveryCode, token_url: &str) -> Result<String, String> {
-    let transport = azul_storage_azul::azul_transport::AzulTransport::azlin(crate::USER_AGENT);
-    let server = azcloud_kit::TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+fn lookup_drive(code: &RecoveryCode, token_url: &str, keyring: &azcloud_kit::SharedKeyring) -> Result<String, String> {
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = crate::recovery_keys::findable_key_of(code);
     let found = server
         .recovery_lookup(&key.public_base64(), |message| Ok(key.sign_base64(message)))
@@ -1371,7 +1371,7 @@ pub(crate) fn run(job: ContactsJob, keyrings: &crate::keyrings::Keyrings) -> Con
                 let code = recovered_code(&texts, &request)?;
                 // A computer that never had the drive: the code's findable key names it.
                 let drive = if drive_id.is_empty() {
-                    lookup_drive(&code, &token_url)?
+                    lookup_drive(&code, &token_url, &shared)?
                 } else {
                     drive_id.clone()
                 };
