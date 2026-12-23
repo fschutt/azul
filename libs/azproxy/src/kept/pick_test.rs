@@ -24,6 +24,23 @@ fn the_links_of_a_front_page_are_read_menu_first() {
 }
 
 #[test]
+fn a_link_says_only_what_it_adds_to_the_address_of_its_page() {
+    let cases = [
+        ("stand=fair&x=1", "/item?stand=fair", None),
+        ("stand=fair&x=1", "/item?x=1&stand=fair&buy=7", Some("/item?buy=7")),
+        ("stand=fair", "/item?stand=other", Some("/item?stand=other")),
+        ("stand=old+fair", "/item?st%61nd=old%20fair&page=2", Some("/item?page=2")),
+        ("", "/item?stand=fair", Some("/item?stand=fair")),
+        ("a=%ff", "/item?a=%fe", Some("/item?a=%fe")),
+        ("", "/item?", None),
+        ("a=1", "/item", None),
+    ];
+    for (own, link, wanted) in cases {
+        assert_eq!(adds(own, link).as_deref(), wanted, "{link} on ?{own}");
+    }
+}
+
+#[test]
 fn an_address_is_read_as_a_browser_reads_it() {
     let cases = [
         ("/a/b?x=1", "c", Some("/a/c")),

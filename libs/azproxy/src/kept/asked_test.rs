@@ -260,6 +260,22 @@ fn a_name_in_a_link_that_does_something_stays_one_beside_a_plain_link_with_its_f
     assert_eq!(app.count(), 0);
 }
 
+/// WordPress does it with "cancel reply" below every post: the page of a poster must not end itself by it, and no other value becomes one.
+#[test]
+fn a_page_that_repeats_its_own_address_in_its_links_says_nothing_by_it() {
+    let (_dir, site, kept) = bed(rules(Again::Every(1_000)));
+    let app = told(|request, _| {
+        let own = &request.target;
+        html(&format!(r##"<html><a rel="nofollow" href="{own}#reply">r</a><a rel="nofollow" href="{own}&buy=7">b</a><a href="{own}&page=2">2</a><a href="/about?stand=fair">a</a></html>"##))
+    });
+    (0..MANY).for_each(|number| _ = visit(&kept, &site, &app, &to("/item?stand=fair"), number, T));
+    assert!(is_there(&kept, &site, "/item?stand=fair"));
+    assert!(matches!(page(&kept, &app, &id(&site, "/item?stand=fair"), Class::default(), Haste::Nobody, at(T + 1)).end, End::Kept(_)), "made again");
+    let not = |path: &str, query: &str| kept.keeps(&site.root, path, query).err();
+    assert_eq!([not("/item", "stand=x"), not("/about", "stand=fair")], [Some(Why::NobodyLinks), Some(Why::NobodyLinks)]);
+    assert_eq!([not("/item", "buy=7"), not("/item", "page=2")], [Some(Why::left_alone("buy")), None], "what the page adds counts");
+}
+
 #[test]
 fn after_a_write_the_pages_that_most_ask_for_are_made_first_and_before_anybody_asks() {
     let (_dir, site, kept) = bed(rules(Again::Every(1_000)));

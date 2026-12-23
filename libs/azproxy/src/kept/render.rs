@@ -6,7 +6,7 @@ use super::{
     ask::{languages_text, Class},
     copy::{self, Copy, Doubt, Kind, Made, Not, Varies},
     near::{self, Near, Network},
-    pick::links,
+    pick::{adds, links},
     rules::{Again, Plan, Rules, Says},
     why::Why,
     End, Id, Kept, NoRoom,
@@ -269,8 +269,13 @@ pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts) {
     if parts.content_type.starts_with("text/html") {
         if let Ok(html) = std::str::from_utf8(&parts.plain) {
             let found = links(&kept.host(), &id.text, html);
-            kept.learn_links(&id.root, &found.pages);
-            kept.learn_left_alone(&id.root, &found.left_alone);
+            let (path, own) = id.text.split_once('?').unwrap_or((&id.text, ""));
+            // What the page repeats of its own address was said by the visitor who asked for it, and not by the site.
+            let pages: Vec<_> = found.pages.iter().filter_map(|(by, link)| adds(own, link).map(|link| (*by, link))).collect();
+            let is_here = |link: &str| link.split('?').next() == Some(path);
+            let left_alone: Vec<String> = found.left_alone.iter().filter_map(|link| adds(if is_here(link) { own } else { "" }, link)).collect();
+            kept.learn_links(&id.root, &pages);
+            kept.learn_left_alone(&id.root, &left_alone);
             kept.learn_files(&id.root, found.files);
         }
     }
