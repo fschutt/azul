@@ -375,11 +375,12 @@ fn done(s: &mut ChatApp, reply: Reply) -> TypedKey {
     };
     let typed = match (work, s.history.take()) {
         (Work::TryKey, Some(key)) if opens => TypedKey::Opens(key),
-        (Work::TryKey, key) => {
+        (Work::TryKey, Some(key)) => {
             s.backup.has_key = false;
-            s.backup.entering = Some(key.map(|key| key.text()).unwrap_or_default());
+            s.backup.entering = Some(key.text());
             TypedKey::Unproven
         }
+        (Work::TryKey, None) => TypedKey::Unproven,
         (Work::Push | Work::Restore, key) => {
             s.history = key;
             TypedKey::None

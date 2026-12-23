@@ -186,7 +186,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<Tasks>() {
-        if s.loaded {
+        if s.reading.is_over() {
             jobs::look(&mut info, &app, &mut s);
         }
     }
@@ -371,7 +371,7 @@ fn reveal_selected(info: &mut CallbackInfo, s: &Tasks) {
 /// Shows the reminders due now: in the banner, and as an OS notification when the settings
 /// ask for it. Each is marked shown (in its file) so it shows once. Returns whether any did.
 pub(crate) fn check_reminders(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) -> bool {
-    if !s.loaded {
+    if !s.reading.is_over() {
         return false;
     }
     let now = state::now();

@@ -53,7 +53,7 @@ pub fn save_state_of(loaded: bool, failures: usize, waiting: usize, files: usize
 #[must_use]
 pub fn save_state(s: &Tasks) -> SaveState {
     save_state_of(
-        s.loaded,
+        s.reading.is_over(),
         s.queue.failures().len(),
         s.queue.pending() + s.queue.in_flight(),
         s.files.running,
