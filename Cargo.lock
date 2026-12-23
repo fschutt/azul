@@ -1561,6 +1561,7 @@ dependencies = [
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
+ "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
  "azlin-sdt",
@@ -2119,6 +2120,9 @@ version = "0.1.0"
 dependencies = [
  "avif-serialize",
  "azlin-contain",
+ "azlin-crypto",
+ "azlin-sdt",
+ "azlin-storage",
  "image-webp",
  "png",
  "rav1e",

@@ -2886,6 +2886,7 @@ azdrive-page-made = { $files ->
         [one] “{ $name }” is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
        *[other] “{ $name }” is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
     }
+azdrive-page-sent = Sent to visitors: { $after } instead of { $before }.
 azdrive-page-next-place = The page is the file { $file }, in the drive “{ $drive }”. Proxy { $proxy } follows “{ $object }” in that drive and takes the page from there. It answers on { $address }.
 azdrive-page-next-link = The page is the file { $file }. Publish it at { $link }, where proxy { $proxy } follows it.
 azdrive-page-next-upload = The page was made as { $file } and uploaded to “{ $object }” in the drive “{ $drive }”. Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.
