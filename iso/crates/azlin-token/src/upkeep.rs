@@ -1256,6 +1256,7 @@ mod tests {
             slot: 0,
             name: format!("n{id}"),
             sign_pubkey: format!("sign{id}"),
+            mesh_id: String::new(),
             box_pubkey: key.to_string(),
             cluster_addr: format!("10.0.0.{id}:7000"),
             public_url: format!("https://n{id}.s3.example"),

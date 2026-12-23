@@ -363,6 +363,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
                 name: n.name.clone(),
                 cluster_addr: n.cluster_addr.clone(),
                 public_url: n.public_url.clone(),
+                link: node.link_of(n.id),
             })
             .collect(),
         disks: node

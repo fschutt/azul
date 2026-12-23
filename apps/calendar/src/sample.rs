@@ -10,6 +10,7 @@ use crate::{
     calendars::{self, Calendar, Colour},
     event::{self, Event},
     rrule::{ByDay, Freq, Rule},
+    sample_de::GERMAN,
     week,
 };
 
@@ -286,15 +287,27 @@ pub fn showcase(today: NaiveDate, calendars: &[Calendar], mut ids: impl FnMut() 
     out
 }
 
+/// The sample's calendars and events in `language`: their German is in `sample_de.rs`.
+pub fn say(language: &str, calendars: &mut [Calendar], events: &mut [Event]) {
+    let say = |text: &mut String| azul_appkit::sample::say(language, text, GERMAN);
+    calendars.iter_mut().for_each(|c| say(&mut c.name));
+    for e in events {
+        say(&mut e.title);
+        say(&mut e.location);
+        say(&mut e.notes);
+    }
+}
+
 /// Puts the sample into the data folder's drive unless it holds events already; answers how many
-/// events were written.
-pub fn write(drive: &dyn Drive, today: NaiveDate) -> Result<usize, DriveError> {
+/// events were written. The sample is in `language`.
+pub fn write(drive: &dyn Drive, today: NaiveDate, language: &str) -> Result<usize, DriveError> {
     if !event::load(drive).0.is_empty() {
         return Ok(0);
     }
-    let work = work_calendar(&calendars::new_calendar_id());
+    let mut work = work_calendar(&calendars::new_calendar_id());
+    let mut events = sample_events(today, &work.id, event::new_event_id);
+    say(language, std::slice::from_mut(&mut work), &mut events);
     drive.put(&calendars::object_key(&work.id), calendars::to_json(&work).as_bytes())?;
-    let events = sample_events(today, &work.id, event::new_event_id);
     for e in &events {
         drive.put(&event::object_key(&e.id), event::to_json(e).as_bytes())?;
     }
@@ -350,11 +363,11 @@ mod tests {
         let root = TempDir::create();
         let drive = ScopedDrive::new(LocalDrive::new(&root.0), "calendar/", true).unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
-        assert_eq!(write(&drive, today).unwrap(), 7);
+        assert_eq!(write(&drive, today, "en").unwrap(), 7);
         assert_eq!(event::load(&drive).0.len(), 7);
         assert_eq!(calendars::load(&drive).len(), 2);
         assert!(root.0.join("calendar").join("events").is_dir(), "under the drive's folder");
-        assert_eq!(write(&drive, today).unwrap(), 0);
+        assert_eq!(write(&drive, today, "en").unwrap(), 0);
         assert_eq!(event::load(&drive).0.len(), 7);
     }
 }

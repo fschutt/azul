@@ -1,5 +1,5 @@
-//! Who sent a cluster RPC. The mutual TLS handshake proves which key the client holds, and the
-//! pins name the node of the block with that key. Some requests name a node themselves: a raft
+//! Who sent a cluster RPC. The link proves which server the client is ([`super::net`]), and the signed
+//! rows name the node of the block with that id. Some requests name a node themselves: a raft
 //! vote its candidate, an append or a snapshot its leader, a rebuilt piece or a cold move the slot
 //! it is recorded in. That name must be the caller's own, so a node of the block can speak only
 //! for itself. Any other name is refused and reported as a `cluster_identity` event.
@@ -8,14 +8,15 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use azlin_mesh::Id;
 use azlin_proto::raft::{Origin, RaftRequest, Speaker};
 
 /// What a connection proved about its client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Peer {
-    /// The Ed25519 key of the client's certificate; the pins checked it during the handshake.
-    Key([u8; 32]),
-    /// A connection without TLS. It proves nothing, so no request on it may name a node.
+    /// The server with this id: it proved that on the link, which was opened to a server of the list.
+    Server(Id),
+    /// A connection without proofs, as only tests open it. No request on it may name a node.
     Plain,
 }
 
@@ -24,7 +25,7 @@ pub enum Peer {
 pub struct Mismatch {
     /// Which RPC it was (`raft vote`), for the event and the answer.
     pub rpc: &'static str,
-    /// The node the pins name for the caller's key; none when no single node has that key.
+    /// The node with the caller's id; none when no single node has it.
     pub caller: Option<u64>,
     /// The node the request names; none when it names a slot without a node.
     pub claimed: Option<u64>,
@@ -36,7 +37,7 @@ impl std::fmt::Display for Mismatch {
         match (self.caller, self.claimed) {
             (None, _) => write!(
                 f,
-                "refused {rpc}: the caller's key belongs to no single node of the block"
+                "refused {rpc}: the caller's id belongs to no single node of the block"
             ),
             (Some(c), None) => write!(f, "refused {rpc} from n{c}: it names no node of the block"),
             (Some(c), Some(n)) => write!(f, "refused {rpc} from n{c}: it speaks for n{n}"),
@@ -72,8 +73,8 @@ pub fn admit(
 
 /// Whether a peer may have the leader log `req` (RF4, K12-1, R29): the authority table
 /// ([`RaftRequest::origin`]) where a forwarded proposal comes in. `caller` is the node the
-/// connection proved to be (none: a key no single node has, or the simulation's plain
-/// connection, `tls` false); `is_member` says whether a node is in this metadata group;
+/// connection proved to be (none: an id that no single node has, or the plain connection of a test,
+/// `proved` false); `is_member` says whether a node is in this metadata group;
 /// `node_of_slot` names a slot's node. The leader's own ticks and the operator's orders are
 /// never taken from a peer; a server's report of itself only from that server; anything else
 /// only from a server of this group. Whether a session's commit or abort comes from the server
@@ -81,7 +82,7 @@ pub fn admit(
 pub fn authorize(
     refusals: &Refusals,
     caller: Option<u64>,
-    tls: bool,
+    proved: bool,
     req: &RaftRequest,
     is_member: impl Fn(u64) -> bool,
     node_of_slot: impl Fn(u32) -> Option<u64>,
@@ -97,8 +98,8 @@ pub fn authorize(
         )),
         Origin::Reporter(Speaker::Slot(slot)) => admit(refusals, kind, caller, node_of_slot(slot)),
         Origin::Reporter(Speaker::Server(n)) => admit(refusals, kind, caller, Some(u64::from(n))),
-        // the simulation's plain connections prove nobody: every caller there is the block's own
-        Origin::Opener(_) | Origin::Member if !tls => Ok(()),
+        // the plain connections of the tests prove nobody: every caller there is the block's own
+        Origin::Opener(_) | Origin::Member if !proved => Ok(()),
         Origin::Opener(_) | Origin::Member => match caller {
             Some(c) if is_member(c) => Ok(()),
             _ => {
@@ -193,7 +194,7 @@ mod tests {
             "{said}"
         );
         let nobody = check("raft append", None, Some(1));
-        assert!(nobody.is_err(), "a key the pins name for no single node");
+        assert!(nobody.is_err(), "an id that no single node has");
         let empty = check("propose", Some(2), None);
         assert!(empty.is_err(), "a slot without a node");
         assert!(check("propose", None, None).is_err());

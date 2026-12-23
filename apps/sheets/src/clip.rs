@@ -75,7 +75,7 @@ pub fn is_whole(cache: &ViewCache, area: CellArea) -> bool {
 #[must_use]
 pub const fn ends(clip: &Clip, command: &Command) -> bool {
     match command {
-        Command::New { .. } | Command::Load { .. } | Command::Sample | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => true,
+        Command::New { .. } | Command::Load { .. } | Command::Sample { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => true,
         Command::Fetch
         | Command::Save
         | Command::ExportCsv { .. }

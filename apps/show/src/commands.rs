@@ -35,7 +35,7 @@ use crate::{
     editor::Editor,
     flow_ui, limits,
     markdown::{ExportOptions, ImportOptions},
-    model::{showcase_deck, Align, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
+    model::{showcase_deck_in, Align, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
@@ -1086,7 +1086,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::OpenSample => {
             save_if_dirty(s, info, app);
-            let deck = showcase_deck(&new_deck_id());
+            let deck = showcase_deck_in(&new_deck_id(), &azul_appkit::l10n::locale());
             if open_deck(s, deck, HashMap::new(), false) {
                 s.message = t("azshow-sample-opened");
             }

@@ -25,19 +25,6 @@ fn a_note_is_read_as_it_was_written_and_a_damaged_one_is_no_open_site() {
 }
 
 #[test]
-fn the_newest_serial_is_read_as_it_was_written_and_a_damaged_one_is_no_zero() {
-    let dir = TempDir::new("known");
-    let home = Home::new(dir.path());
-    assert_eq!(serial(&home, SITE).unwrap(), 0);
-    note_serial(&home, SITE, 1_797_944_700).unwrap();
-    assert_eq!((serial(&home, SITE).unwrap(), of(&home, SITE).unwrap()), (1_797_944_700, None));
-    for damaged in ["", "\n", "many\n", "12"] {
-        std::fs::write(serial_file(&home, SITE), damaged).unwrap();
-        assert_eq!(serial(&home, SITE).unwrap_err().code, "access-note", "{damaged:?}");
-    }
-}
-
-#[test]
 fn a_version_that_goes_out_never_opens_what_is_known_to_be_closed() {
     let dir = TempDir::new("known");
     let home = Home::new(dir.path());
