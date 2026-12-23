@@ -159,3 +159,31 @@ fn a_backdrop_text_colour_reaches_the_text_inside() {
         "the text of an inactive window inherits the :backdrop colour"
     );
 }
+
+/// The title of a themed title bar: an inline ink for the window behind, in a DOM that also has a condition of the
+/// environment. The rows of the page are built again when the window comes to the front or goes behind, and they are
+/// built for the state the window has now: the title of a window that came back stayed grey.
+#[test]
+fn an_inline_ink_of_the_window_behind_goes_when_the_window_is_back() {
+    use azul_css::{dynamic_selector::ModeCondition, props::style::StyleTextColor};
+    const DARK: &[DynamicSelector] = &[DynamicSelector::Mode(ModeCondition::Dark)];
+    let ink = |c: ColorU| CssProperty::const_text_color(StyleTextColor { inner: c });
+    let bar = Dom::create_div()
+        .with_css_props(
+            vec![
+                CssPropertyWithConditions::simple(ink(GREEN)),
+                CssPropertyWithConditions::with_single_condition(solid(GREY), DARK),
+                CssPropertyWithConditions::with_single_condition(ink(GREY), BACKDROP),
+            ]
+            .into(),
+        )
+        .with_child(text());
+    let mut sd = cascade(Dom::create_body().with_child(bar), true);
+    assert_eq!(text_colour(&sd), GREEN, "premise: active");
+    for _ in 0..2 {
+        sd.set_dynamic_selector_context(context(false));
+        assert_eq!(text_colour(&sd), GREY, "behind another window");
+        sd.set_dynamic_selector_context(context(true));
+        assert_eq!(text_colour(&sd), GREEN, "in front again");
+    }
+}
