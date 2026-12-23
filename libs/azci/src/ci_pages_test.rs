@@ -2,6 +2,7 @@ use std::{cell::RefCell, fs, path::PathBuf};
 
 use super::*;
 use crate::{
+    ci_handover::{Beside, SiteFile, Unfit},
     ci_run::Fate,
     end::Agreed,
     scratch::Scratch,
@@ -55,10 +56,10 @@ fn entry(id: &str, needs: &[&str], pages: Option<Deploy>) -> Entry {
 #[test]
 fn a_job_with_deploy_pages_is_a_deploy_and_an_unknown_condition_is_not_wanted() {
     let flow = workflow::read(FLOW, "w.yml", &Options::default()).unwrap();
-    let of = |key: &str| deploy_of(flow.jobs.iter().find(|j| j.key == key).unwrap());
+    let of = |key: &str| deploy_of(&flow, flow.jobs.iter().find(|j| j.key == key).unwrap());
     assert_eq!(of("site"), None);
-    assert_eq!(of("deploy"), Some(Deploy { artifact: "github-pages".to_string(), wanted: true }));
-    assert_eq!(of("later"), Some(Deploy { artifact: "docs".to_string(), wanted: false }));
+    assert_eq!(of("deploy"), Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::At("public".to_string()), wanted: true }));
+    assert_eq!(of("later"), Some(Deploy { artifact: "docs".to_string(), uploaded: Uploaded::NotKnown, wanted: false }));
 }
 
 #[test]
@@ -68,6 +69,11 @@ fn a_target_is_a_network_and_a_host() {
     for bad in ["", "/x", "home/", "--root", "a b", "home/--root"] {
         assert!(Target::parse(bad, None).is_err(), "{bad:?}");
     }
+}
+
+/// The job `id` deploys pages of a repository without an `azproxy.json`.
+fn without_a_file(id: &str) -> Files {
+    Files::from([(id.to_string(), Ok(SiteFile::None { beside: Beside::Nothing }))])
 }
 
 /// What a job says whose step `actions/deploy-pages` was left out for the run.
@@ -81,11 +87,11 @@ fn publish_with(name: &str, end: Final, made: &[&str], wanted: bool, answer: Res
     for artifact in made {
         fs::create_dir_all(dir.join("art/site").join(artifact)).unwrap();
     }
-    let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), wanted }))];
+    let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::NotKnown, wanted }))];
     let art = (!made.is_empty()).then(|| dir.join("art/site"));
     let mut done = [Done { art, ..Done::without_running(end) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
     let calls = RefCell::new(Vec::new());
-    publish(&dir, &entries, &mut done, &|folder| {
+    publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| {
         calls.borrow_mut().push(Target::parse("home", None).unwrap().arguments(folder));
         answer.map(str::to_string).map_err(str::to_string)
     });
@@ -97,7 +103,7 @@ fn the_pages_are_deployed_once_when_what_they_need_passed() {
     let (done, calls) = publish_with("good", Final::Passed, &["github-pages"], true, Ok("version 4 is on 2 servers"));
     assert_eq!((done.end, done.note.as_str()), (Final::Passed, "version 4 is on 2 servers"));
     assert_eq!(calls.len(), 1);
-    assert!(calls[0][1].ends_with("art/site/github-pages"), "{calls:?}");
+    assert!(calls[0][1].ends_with("pages/deploy"), "{calls:?}");
 }
 
 #[test]
@@ -116,6 +122,44 @@ fn a_deploy_that_did_not_happen_is_a_failure() {
 }
 
 #[test]
+fn the_file_of_the_commit_goes_with_the_pages_and_one_of_a_job_stops_the_deploy() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-file-{}", std::process::id())));
+    let made = dir.join("art/site/github-pages");
+    fs::create_dir_all(&made).unwrap();
+    fs::write(made.join("index.html"), "page").unwrap();
+    let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::At("dist".to_string()), wanted: true }))];
+    let run = |files: Files| {
+        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
+        let seen = RefCell::new(Vec::new());
+        publish(&dir, &entries, &files, &mut done, &|folder| {
+            seen.borrow_mut().push((fs::read_to_string(folder.join("azproxy.json")).ok(), folder.join("dist/index.html").is_file()));
+            Ok("version 4".to_string())
+        });
+        (done[1].end.clone(), done[1].note.clone(), seen.into_inner())
+    };
+    let of = |file: Result<SiteFile, Unfit>| Files::from([("deploy".to_string(), file)]);
+    let ours = SiteFile::There { text: "ours".to_string(), root: "dist".to_string() };
+    assert_eq!(run(of(Ok(ours))), (Final::Passed, "version 4".to_string(), vec![(Some("ours".to_string()), true)]));
+    let (end, note, _) = run(of(Ok(SiteFile::None { beside: Beside::Files(vec!["web/azproxy.json".to_string()]) })));
+    assert!(end == Final::Passed && note.starts_with("version 4; ") && note.contains("web/azproxy.json"), "{note}");
+    // nobody looked, the file does not fit, or a job made one: nothing is deployed
+    fs::write(made.join("azproxy.json"), "theirs").unwrap();
+    for files in [Files::new(), of(Err(Unfit::NotCommitted { file: "azproxy.json".to_string() })), without_a_file("deploy")] {
+        let (end, _, seen) = run(files);
+        assert!(matches!(&end, Final::Failed(why) if why.contains("azproxy.json")) && seen.is_empty(), "{end:?}");
+    }
+}
+
+#[test]
+fn what_azproxy_says_beside_a_good_deploy_is_kept() {
+    let errors = "azproxy: line 3 of _redirects has no equal here\nsomething else\nazproxy: a note\n";
+    assert_eq!(with_notes("version 4".to_string(), errors), "version 4; line 3 of _redirects has no equal here; a note");
+    assert_eq!(with_notes(String::new(), ""), "");
+    let many = "azproxy: x\n".repeat(MOST_NOTES + 2);
+    assert!(with_notes("ok".to_string(), &many).ends_with("; and 2 more notes"));
+}
+
+#[test]
 fn a_run_without_a_deploy_says_so_before_it_starts() {
     assert!(check(&[entry("site", &[], None)]).unwrap_err().contains("no job of this run deploys pages"));
 }
@@ -126,9 +170,9 @@ fn a_workflow_cannot_name_a_folder_of_this_machine_as_its_pages() {
     fs::create_dir_all(dir.join("art/site/ok")).unwrap();
     fs::create_dir_all(dir.join("private")).unwrap();
     for artifact in ["../../private".to_string(), dir.join("private").display().to_string(), "..".to_string(), String::new()] {
-        let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), wanted: true }))];
+        let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), uploaded: Uploaded::NotKnown, wanted: true }))];
         let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
-        publish(&dir, &entries, &mut done, &|folder| panic!("deployed {folder:?}"));
+        publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| panic!("deployed {folder:?}"));
         assert!(matches!(&done[1].end, Final::Failed(why) if why.contains("no name of an artifact")), "{artifact:?}: {:?}", done[1].end);
     }
 }
@@ -153,11 +197,11 @@ fn a_job_that_makes_the_pages_and_deploys_them_runs_and_is_deployed_after_it() {
     assert!(uploads(&flow.jobs[0]));
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-one-{}", std::process::id())));
     fs::create_dir_all(dir.join("art/all/github-pages")).unwrap();
-    let entries = [entry("all", &[], deploy_of(&flow.jobs[0]))];
+    let entries = [entry("all", &[], deploy_of(&flow, &flow.jobs[0]))];
     let run = |end: Final, without: Vec<Left>, answer: Result<&str, &str>| {
         let mut done = [Done { art: Some(dir.join("art/all")), note: "(second try: box)".to_string(), without, ..Done::without_running(end) }];
         let calls = RefCell::new(0);
-        publish(&dir, &entries, &mut done, &|_| {
+        publish(&dir, &entries, &without_a_file("all"), &mut done, &|_| {
             *calls.borrow_mut() += 1;
             answer.map(str::to_string).map_err(str::to_string)
         });
