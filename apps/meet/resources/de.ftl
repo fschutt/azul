@@ -400,3 +400,18 @@ azmeet-key-ctrl = Strg
 azmeet-key-shift = Umschalt
 azmeet-own-grid = Mich im Raster zeigen
 azmeet-own-corner = Mich in der Ecke zeigen
+
+## Recording a call (record_run.rs, ui_record.rs)
+
+azmeet-record-start = Dieses Gespräch aufnehmen
+azmeet-record-stop = Aufnahme beenden
+azmeet-record-mark = Aufnahme: { $names }.
+azmeet-record-missing = Nicht dabei: { $names }.
+azmeet-record-ask = { $name } nimmt dieses Gespräch auf. Auch Ihre Stimme?
+azmeet-record-yes = Meine Stimme aufnehmen
+azmeet-record-no = Meine Stimme nicht
+azmeet-record-inside = { $name } nimmt Ihre Stimme auf.
+azmeet-record-out = Mich nicht mehr aufnehmen
+azmeet-record-saved = Aufnahme gespeichert: { $path }
+azmeet-record-failed = Die Aufnahme wurde beendet: { $why }
+azmeet-record-no-files = Diese Sitzung speichert keine Dateien.

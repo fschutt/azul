@@ -379,6 +379,8 @@ pub(crate) struct CallView {
     pub link_strength: nav::Strength,
     /// The transcript of the call: the button, the banner, the question of the room.
     pub transcribe: crate::transcribe::View,
+    /// Who records, and what this person said to it.
+    pub recording: crate::record_run::View,
 }
 
 /// The battery, for the statistics.

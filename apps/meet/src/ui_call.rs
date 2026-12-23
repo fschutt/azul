@@ -457,7 +457,13 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions, window: &W
     if view.call.idle {
         root.add_child(scrim(data, call_ui::on_wake));
     }
-    if let Some(banner) = crate::ui_transcribe::banner(view, window.w, if small { TOP } else { 12.0 }) {
+    let top = if small { TOP } else { 12.0 };
+    let mark = crate::ui_record::mark(view, window.w, top);
+    let under = if mark.is_some() { crate::ui_record::MARK_STEP } else { 0.0 };
+    if let Some(mark) = mark {
+        root.add_child(mark);
+    }
+    if let Some(banner) = crate::ui_transcribe::banner(view, window.w, top + under) {
         root.add_child(banner);
     }
     if let Some(cards) = cards(view, data, actions, window, geometry) {
@@ -901,6 +907,7 @@ fn cards(view: &CallView, data: &RefAny, actions: &Actions, window: &Window, geo
                 .with_child(parts::icon_button(&STAGE_GROUND, INK, ids::NOTICE_SHUT, "close", &t("azmeet-close"), data, call_ui::on_shut_notice)),
         );
     }
+    rows.extend(crate::ui_record::rows(view, data));
     rows.extend(crate::ui_transcribe::rows(view, data, actions));
     // the open people panel has them at its top
     if !view.knocks.is_empty() && view.panel != PanelView::People {
@@ -1222,6 +1229,8 @@ fn more_menu(view: &CallView, data: &RefAny, actions: &Actions, window: &Window,
             if view.call.fullscreen { ("fullscreen_exit", "azmeet-window") } else { ("fullscreen", "azmeet-fullscreen") };
         rows.push(menu_row(icon, &t(name), None, Some(ids::FULLSCREEN), data, call_ui::on_fullscreen));
     }
+    let name = t(if view.recording.on { "azmeet-record-stop" } else { "azmeet-record-start" });
+    rows.push(menu_row("fiber_manual_record", &name, Some(view.recording.on), Some(ids::RECORD), data, crate::record_run::on_toggle));
     rows.push(menu_line());
     rows.push(menu_row("query_stats", &t("azmeet-tab-statistics"), None, Some(ids::STATISTICS_BUTTON), data, call_ui::on_statistics_panel));
     rows.push(menu_row("settings", &t("azmeet-settings"), None, Some(ids::SETTINGS_BUTTON), data, call_ui::on_call_settings));
