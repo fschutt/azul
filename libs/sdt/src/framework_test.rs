@@ -24,6 +24,9 @@ fn a_row_names_a_template_that_is_there_and_serves_static_files() {
         assert_eq!(template.kind, "static", "{name}");
         // One name for one thing: a word of --framework is never the name of another framework's template.
         assert!(name == row.id || name == "spa", "{} is served by the template {name}", row.id);
+        let site = template.files.iter().find(|file| file.path == crate::sitefile::FILE).unwrap();
+        let meta = crate::sitefile::parse(&templates::fill(site.text, "docs", "docs"), crate::pack::AZPROXY_VERSION).unwrap().meta;
+        assert_eq!(meta.routes.index, row.framework.start_pages(), "{name}");
     }
     for template in templates::names() {
         if let Some(framework) = Framework::of_id(template) {

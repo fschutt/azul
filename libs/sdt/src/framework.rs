@@ -137,6 +137,17 @@ impl Framework {
         }
     }
 
+    /// The names of the start page in its finished folder; one of them is there. They are the `routes.index` of its template.
+    #[must_use]
+    pub fn start_pages(self) -> &'static [&'static str] {
+        // Angular writes the second one when no page is written before.
+        if self == Framework::Angular {
+            &["index.html", "index.csr.html"]
+        } else {
+            &["index.html"]
+        }
+    }
+
     /// The command that makes the pages, as a person types it. `None` when nothing has to be built, or when only the project says it.
     #[must_use]
     pub fn build_line(self, script: BuildScript) -> Option<String> {

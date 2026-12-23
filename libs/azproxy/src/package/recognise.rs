@@ -474,7 +474,7 @@ fn output_of(tree: &Tree, dir: &str, framework: Framework, package: &Package) ->
     places.extend(framework.row().outputs.iter().map(|place| (*place).to_string()));
     let mut inside = places.iter().filter_map(|place| walk::join(dir, place));
     let shown = |place: String| if place.is_empty() { ".".to_string() } else { place };
-    let built = inside.clone().find(|place| tree.root.join(place).join("index.html").is_file());
+    let built = inside.clone().find(|place| framework.start_pages().iter().any(|name| tree.root.join(place).join(name).is_file()));
     match (built, inside.next()) {
         (Some(place), _) => Output::Built(shown(place)),
         (None, Some(place)) => Output::Usual(shown(place)),

@@ -390,7 +390,7 @@ impl PagesBackend for AzproxyPages {
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
-            DeploySource::Project { folder, output: OutputFolder::Named(output), .. } if !project::is_finished(Path::new(folder), output) => {
+            DeploySource::Project { folder, framework, output: OutputFolder::Named(output) } if !project::is_finished(Path::new(folder), output, *framework) => {
                 return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
             }
             DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,

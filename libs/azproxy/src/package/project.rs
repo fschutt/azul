@@ -33,8 +33,6 @@ use crate::{
 
 /// The program version that an `azproxy.json` is checked against.
 const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The start page that a finished folder has.
-const START: &str = "index.html";
 /// The page tree of a finished folder: every file counts.
 const PAGES_WALK: WalkLimits = HARD_WALK;
 
@@ -189,10 +187,10 @@ fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wanted<'_>) -> R
     }
 }
 
-/// Whether the finished pages lie in the folder `place` of the project.
+/// Whether the finished pages of `framework` lie in the folder `place` of the project.
 #[must_use]
-pub fn is_finished(folder: &Path, place: &str) -> bool {
-    folder.join(place).join(START).is_file()
+pub fn is_finished(folder: &Path, place: &str, framework: Framework) -> bool {
+    framework.start_pages().iter().any(|name| folder.join(place).join(name).is_file())
 }
 
 /// The folder of the finished pages, which are there.
@@ -201,7 +199,7 @@ fn finished(folder: &Path, shown: &str, project: &Project, wanted: &Wanted<'_>) 
     let Some(place) = wanted.output.clone().or_else(|| project.output.folder().map(str::to_string)) else {
         return Err(refused("project-output", format!("{shown} is {name}, and its files do not say where the finished pages lie. Name the folder: --output DIR")));
     };
-    if is_finished(folder, &place) {
+    if is_finished(folder, &place, project.framework) {
         return Ok(place);
     }
     let build = match project.framework.build_line(project.script) {
@@ -209,7 +207,7 @@ fn finished(folder: &Path, shown: &str, project: &Project, wanted: &Wanted<'_>) 
         Some(line) => format!("Build the site first ({line} in {}), or name", project.folder),
         None => "Name".to_string(),
     };
-    Err(refused("project-not-built", format!("{shown} is {name}, and {place} has no {START}. {build} the folder of the finished pages: --output DIR")))
+    Err(refused("project-not-built", format!("{shown} is {name}, and {place} has no {}. {build} the folder of the finished pages: --output DIR", project.framework.start_pages().join(" or "))))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
