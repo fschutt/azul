@@ -1474,16 +1474,7 @@ pub extern "C" fn on_note_delete(mut data: RefAny, mut info: CallbackInfo) -> Up
         let Some(mut s) = app_ref.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
-        if s.voice.running_note() == Some(id) {
-            s.voice.request_stop(Cause::Button);
-        }
-        // an agent at work on it is called off, and its chip and its popover go with it
-        s.hub.pool.cancel_conversation(id);
-        s.notes.retain(|n| n.id != id);
-        if s.open_conv == Some(id) {
-            s.open_conv = None;
-        }
-        s.sync_chip(id);
+        s.note_gone(id);
     }
     crate::save_session(&app, &mut info);
     info.trigger_all_virtual_view_rerender();
