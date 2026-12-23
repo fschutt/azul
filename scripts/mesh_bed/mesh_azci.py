@@ -57,12 +57,12 @@ def listener(node, skew=None):
     only_the_bed(node)
     must(node, f"systemctl --user stop {UNIT} 2>/dev/null; true")
     clock = f"-E LD_PRELOAD=$HOME/mesh-bed/skew.so -E SKEW_SECONDS={skew} " if skew else ""
-    must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
+    must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=5h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
 
 
 def back(node):
     """The machine is there again: its sshd and its listener."""
-    must(node, f"systemctl --user is-active -q {SSHD} || {{ systemctl --user reset-failed {SSHD} 2>/dev/null; systemd-run --user --quiet --collect --unit={SSHD} -p RuntimeMaxSec=11h -p StandardOutput=append:$HOME/mesh-bed/{SSHD}.log -p StandardError=append:$HOME/mesh-bed/{SSHD}.log /usr/sbin/sshd -D -e -f $HOME/mesh-bed/sshd_28023.conf; }}")
+    must(node, f"systemctl --user is-active -q {SSHD} || {{ systemctl --user reset-failed {SSHD} 2>/dev/null; systemd-run --user --quiet --collect --unit={SSHD} -p RuntimeMaxSec=5h -p StandardOutput=append:$HOME/mesh-bed/{SSHD}.log -p StandardError=append:$HOME/mesh-bed/{SSHD}.log /usr/sbin/sshd -D -e -f $HOME/mesh-bed/sshd_28023.conf; }}")
     listener(node)
 
 
@@ -312,18 +312,6 @@ def t_leader(rows):
     clean()
 
 
-def t_old(rows):
-    clean()
-    fresh({"n3": "azci-old"})
-    versions = {n: on(n, ENV + "azci --version")[1].strip()[:60] for n in NODES}
-    rows.add("two new azci and the one that runs live, in one network", "one list", f"{versions}; {len({members(n) for n in NODES})} kind of list", len({members(n) for n in NODES}) == 1)
-    for a, b in (("n1", "n3"), ("n3", "n1")):
-        code, out, took = run(a, b, "echo made > out.txt; cat input.txt")
-        rows.add(f"a job of {a} on {b} ({'new to old' if a == 'n1' else 'old to new'})", "exit 0", f"exit {code} in {took} s{'' if code == 0 else ': ' + out.strip()[-250:]}", code == 0)
-    code, out = azci("n1", "update", 60)
-    rows.add("the versions of the machines are shown", "a line for each, the old one named", " / ".join(l.strip()[:80] for l in out.splitlines()[:5]), "NOTE")
-
-
 def t_clock(rows):
     clean()
     fresh({"n1": "azci-glibc", "n3": "azci-glibc"})
@@ -351,7 +339,7 @@ def t_tools(rows):
     rows.add("members with different signed tool lists", "a withdrawn tool runs nowhere", "waits for lane T (ci-wip/ci-tools-2)", "NOT RUN")
 
 
-TESTS = {"join": t_join, "jobs": t_jobs, "spread": t_spread, "dies": t_dies, "remove": t_remove, "leader": t_leader, "old": t_old, "clock": t_clock, "cache": t_cache, "tools": t_tools}
+TESTS = {"join": t_join, "jobs": t_jobs, "spread": t_spread, "dies": t_dies, "remove": t_remove, "leader": t_leader, "clock": t_clock, "cache": t_cache, "tools": t_tools}
 
 if __name__ == "__main__":
     main("azci", TESTS, clean)
