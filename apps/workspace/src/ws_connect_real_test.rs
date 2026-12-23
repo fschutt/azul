@@ -157,6 +157,14 @@ fn what_a_server_says_of_a_certificate_is_read_from_its_own_row() {
     let one = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":{"state":"serving","days_left":61,"ended":false,"renewal":"renewed in 31 days","failing":false}}]}"#;
     assert_eq!(said_of(one, "vps1", "wp.example.org"), Some(("serving".to_string(), true)));
     assert_eq!(said_of(b"nothing", "vps1", "wp.example.org"), None);
+    // a site without HTTPS has no certificate: the order runs, and azproxy names what is wrong
+    let off = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":null}]}"#;
+    let (state, renews) = said_of(off, "vps1", "wp.example.org").expect("the site");
+    assert_eq!(CertKind::of(None, &state, renews), CertKind::None);
+    // the server cannot read what it knows of the certificate: there may be one of a person
+    let damaged = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":null,"problem":"the certificate status is damaged: not JSON"}]}"#;
+    let (state, renews) = said_of(damaged, "vps1", "wp.example.org").expect("the site");
+    assert_eq!(CertKind::of(None, &state, renews), CertKind::NotSeen);
 }
 
 /// A newer azproxy writes `none` and `self_signed` for the pair the server made for itself. It is no file of a person: Connect orders
