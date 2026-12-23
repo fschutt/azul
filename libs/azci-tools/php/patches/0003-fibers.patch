@@ -1,14 +1,12 @@
-Fibers (PHP 8.1) as a WASIX program: with 0001 alone Fiber::start() did nothing at all and said nothing, so that a program that waits for its
-fibers (the page builder of Drupal) turned in a circle for ever. The system can give a stack for calls (wasix/context.h, in wasix-libc and in
-the engine since 7); this takes one for each fiber. Ours.
+Fibers (PHP 8.1) as a WASIX program: with 0001 alone Fiber::start() did nothing at all and said nothing, and a program that waits for its
+fibers never ended. The system can give a stack for calls (wasix/context.h, in wasix-libc and in the engine since 7); this takes one for
+each fiber, and a second stack in the memory of the program, of which only the used pages count. Ours.
 --- a/Zend/zend_fibers.c
 +++ b/Zend/zend_fibers.c
-@@ -39,6 +39,24 @@
- 
- #ifdef ZEND_FIBER_UCONTEXT
+@@ -41,6 +41,24 @@
  # include <ucontext.h>
-+#endif
-+
+ #endif
+ 
 +#ifdef __wasi__
 +# include <wasix/context.h>
 +
@@ -25,9 +23,11 @@ the engine since 7); this takes one for each fiber. Ours.
 +{
 +	__asm__ volatile (".globaltype __stack_pointer, i32\nlocal.get %0\nglobal.set __stack_pointer" : : "r" (pointer) : "memory");
 +}
- #endif
- 
++#endif
++
  #ifndef ZEND_WIN32
+ # include <unistd.h>
+ # include <sys/mman.h>
 @@ -95,6 +113,8 @@
  #ifdef ZEND_FIBER_UCONTEXT
  	/* Embedded ucontext to avoid unnecessary memory allocations. */
@@ -46,7 +46,40 @@ the engine since 7); this takes one for each fiber. Ours.
  ZEND_TLS zend_fiber_transfer *transfer_data;
  #else
  /* boost_context_data is our customized definition of struct transfer_t as
-@@ -351,14 +371,17 @@
+@@ -244,6 +264,14 @@
+ 		return NULL;
+ 	}
+ # endif
++#elif defined(__wasi__)
++	/* mmap() of this libc writes zeros into the whole stack, so that a thousand fibers would hold a gigabyte. Here a page counts when it is used. */
++	pointer = malloc(alloc_size);
++
++	if (!pointer) {
++		zend_throw_exception_ex(NULL, 0, "Fiber stack allocate failed: malloc failed: %s (%d)", strerror(errno), errno);
++		return NULL;
++	}
+ #else
+ 	pointer = mmap(NULL, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+ 
+@@ -254,7 +282,7 @@
+ 
+ 	zend_mmap_set_name(pointer, alloc_size, "zend_fiber_stack");
+ 
+-# if ZEND_FIBER_GUARD_PAGES && !defined(__wasi__)
++# if ZEND_FIBER_GUARD_PAGES
+ 	if (mprotect(pointer, ZEND_FIBER_GUARD_PAGES * page_size, PROT_NONE) < 0) {
+ 		zend_throw_exception_ex(NULL, 0, "Fiber stack protect failed: mprotect failed: %s (%d)", strerror(errno), errno);
+ 		munmap(pointer, alloc_size);
+@@ -316,6 +344,8 @@
+ 
+ #ifdef ZEND_WIN32
+ 	VirtualFree(pointer, 0, MEM_RELEASE);
++#elif defined(__wasi__)
++	free(pointer);
+ #else
+ 	munmap(pointer, stack->size + ZEND_FIBER_GUARD_PAGES * page_size);
+ #endif
+@@ -351,14 +381,17 @@
  }
  #endif
  
@@ -66,7 +99,7 @@ the engine since 7); this takes one for each fiber. Ours.
  	zend_fiber_transfer transfer = *transfer_data;
  #else
  	zend_fiber_transfer transfer = *data.transfer;
-@@ -370,7 +393,7 @@
+@@ -370,7 +403,7 @@
  	__sanitizer_finish_switch_fiber(NULL, &from->stack->asan_pointer, &from->stack->asan_size);
  #endif
  
@@ -75,7 +108,7 @@ the engine since 7); this takes one for each fiber. Ours.
  	/* Get the context that resumed us and update its handle to allow for symmetric coroutines. */
  	from->handle = data.handle;
  #endif
-@@ -392,6 +415,22 @@
+@@ -392,6 +425,22 @@
  	abort();
  }
  
@@ -98,7 +131,7 @@ the engine since 7); this takes one for each fiber. Ours.
  ZEND_API void zend_fiber_switch_block(void)
  {
  	++zend_fiber_switch_blocking;
-@@ -443,7 +482,14 @@
+@@ -443,7 +492,14 @@
  	context->handle = make_fcontext(stack, context->stack->size, zend_fiber_trampoline);
  	ZEND_ASSERT(context->handle != NULL && "make_fcontext() never returns NULL");
  #else
@@ -114,7 +147,7 @@ the engine since 7); this takes one for each fiber. Ours.
  #endif
  
  	context->kind = kind;
-@@ -465,6 +511,10 @@
+@@ -465,6 +521,10 @@
  		context->cleanup(context);
  	}
  
@@ -125,7 +158,7 @@ the engine since 7); this takes one for each fiber. Ours.
  	zend_fiber_stack_free(context->stack);
  }
  
-@@ -524,7 +574,18 @@
+@@ -524,7 +584,18 @@
  	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
  	*transfer = *data.transfer;
  #else

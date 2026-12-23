@@ -22,20 +22,24 @@ h = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); print(h.server_port, f
 if len(sys.argv) > 1: c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[1], sys.argv[2]); h.socket = c.wrap_socket(h.socket, server_side=True)
 h.serve_forever()
 PY
+rss() { sed -n 's/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p' "/proc/${P[2]}/status"; }
 serve() { python3 -I "$J/server.py" "${@:2}" > "$J/$1.port" 2> /dev/null & P+=($!); for _ in $(seq 50); do [ -s "$J/$1.port" ] && return; sleep 0.1; done; echo "no server for $1"; exit 2; }
 serve tls "$K/s.pem" "$K/s.key"; serve plain; T=$(cat "$J/tls.port"); PORT=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 export WASMER_DIR=$J/wasmer WASMER_CACHE_DIR=${WASMER_CACHE_DIR:-$J/cache}; O=$J/answers
 php() { "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }
+exec_php() { exec "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }   # in the background: the engine itself is the process that is ended
 V=(--volume "$H:/test" --volume "$K:/keys" --env "TLS_GOOD=$T" --env "TLS_BAD=$T" --env "PLAIN=$(cat "$J/plain.port")")
-{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; } | grep -v '^peak of memory' > "$O"
-cp "$H/live-up.php" "$J/app/index.php"; V=(--volume "$J/app:/app")
-php -d upload_max_filesize=300M -d post_max_size=310M -d opcache.enable_cli=1 -d session.save_path=/tmp -S "127.0.0.1:$PORT" -t /app > "$J/php.log" 2>&1 & P+=($!)
+{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/fibers.php 2>&1 || echo "fibers.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; } | grep -v '^peak of memory' > "$O"
+cp "$H/live-up.php" "$J/app/index.php"; cp "$H/fibers-page.php" "$J/app/fibers.php"; V=(--volume "$J/app:/app")
+exec_php -d upload_max_filesize=300M -d post_max_size=310M -d opcache.enable_cli=1 -d session.save_path=/tmp -S "127.0.0.1:$PORT" -t /app > "$J/php.log" 2>&1 & P+=($!)
 U=http://127.0.0.1:$PORT C=PHPSESSID=abcdefabcdefabcdefabcdef12
 for _ in $(seq 240); do curl -s -o "$J/first" "$U/" && break; sleep 0.5; done
 head -c 150000000 /dev/zero | openssl enc -aes-128-ctr -K 00112233445566778899aabbccddeeff -iv 00000000000000000000000000000000 > "$J/up"
 { echo "upload of 150 MB: $(curl -s -F "f=@$J/up" "$U/" | sed 's/ peak .*//')"
   W2=(); for _ in $(seq 40); do curl -s -b "$C" -o "$J/get/$_" "$U/?count=1" & W2+=($!); done; for q in "${W2[@]}"; do wait "$q"; done
   echo "session after 40 at once: $(curl -s -b "$C" "$U/?count=1")"; curl -s -o "$J/limit" "$U/?limit=1"; echo "above the memory limit: $(grep -c 'Allowed memory size of 67108864 bytes exhausted' "$J/php.log" "$J/limit" | cut -d: -f2 | sort -n | tail -1)"
+  # Ten times a thousand fibers alive at once, each request leaves one behind. A stack is 1 MiB, the server may hold 200 MiB more in the end
+  M=$(rss); F=$(for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s "$U/fibers.php"; done | sort | uniq -c | tr -s ' '); N=$(rss); echo "10 requests with 1000 fibers:$F, $([ $((N - M)) -lt 204800 ] && echo "little memory" || echo "$((N - M)) KiB more")"
   echo "the server lives: $(curl -s "$U/" | sed 's/ peak .*//')"; } >> "$O"
 [ -z "${3:-}" ] || { cp "$O" "$3"; exit 0; }
 if diff "$H/answers.txt" "$O"; then echo "PHP ok: $(wc -l < "$O") answers"; else echo "PHP red"; exit 1; fi
