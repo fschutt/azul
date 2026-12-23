@@ -45,17 +45,20 @@ struct Listed {
 /// it speaks over the same links: where the ones that stay are no such majority, a server that was cut off at once would leave a group
 /// that never decides anything again. A dead one is no loss here, it has no word to give.
 ///
-/// A node whose core knows of no voters lets it in too. It may be the one that takes the place, and the removed server the leader that
-/// has to send it the log: refused there, the change would wait for ever. The log says who votes, and from then on that counts. The
-/// price: a node without a log lets in a server that was removed long ago and still has its row, until a leader has sent it the log.
+/// A node that is new in the group lets it in too. It may be the one that takes the place, and the removed server the leader that has to
+/// send it the log: refused there, the change would wait for ever. The log says who votes, and from then on that counts. The price: a new
+/// node lets in a server that was removed long ago and still has its row, until a leader has sent it the log.
+///
+/// A node that lost its log lets no removed server in. That one may still stand for election with the voters of its time: this node would
+/// vote for it and take over its old log, and what the group decided since the removal would be overwritten in the others too.
 pub fn has_to_agree(node: u64, now: &Voters, stay: &BTreeSet<u64>) -> bool {
     match now {
         Voters::Are(sets) => sets
             .iter()
             .any(|set| set.contains(&node) && set.intersection(stay).count() * 2 <= set.len()),
-        Voters::Nobody => true,
-        // without a core there is nobody here who takes a leader's word: this is asked again once one runs
-        Voters::NoCore => false,
+        Voters::Newcomer => true,
+        // nor on a node without a core. Both are asked again soon
+        Voters::NotSaid | Voters::NoCore => false,
     }
 }
 

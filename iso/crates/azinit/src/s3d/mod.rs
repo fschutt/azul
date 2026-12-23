@@ -2411,11 +2411,14 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only when every member answers without a log, else the running block's leader adds
     // it
+    // read once, and before that loop marks the disks: a new node that restarts before a leader has sent it the voters counts as one that
+    // lost its log
+    let earlier = raft::earlier_group(&dirs, node.node_id);
     tokio::spawn(bootstrap_loop(node.clone(), dirs.clone()));
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    tokio::spawn(roster_loop(node.clone(), roster));
+    tokio::spawn(roster_loop(node.clone(), roster, earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
@@ -3109,14 +3112,14 @@ async fn membership_loop(node: Arc<Node>) {
 
 /// Which servers this node lets in and calls: looked up as soon as another copy of the rows or of the
 /// map was taken in, and once in a poll's time whatever happens, as when the Raft voters were changed.
-async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster) {
+async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster, earlier: raft::Earlier) {
     loop {
-        let voters = node.raft.voters();
+        let voters = node.raft.voters(&earlier);
         roster.refresh(&node.control, &voters, &node.net);
         // as long as the core has not said who votes, a removed server may be let in, or be missed: that is looked at again soon
         let pause = match voters {
             raft::Voters::Are(_) => node.control.poll_interval,
-            raft::Voters::Nobody | raft::Voters::NoCore => {
+            raft::Voters::Newcomer | raft::Voters::NotSaid | raft::Voters::NoCore => {
                 node.control.poll_interval.min(Duration::from_secs(1))
             }
         };

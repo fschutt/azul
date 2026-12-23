@@ -259,7 +259,7 @@ fn the_plan_says_when_a_removed_server_has_to_run_on() {
     let two = line(&[8]);
     assert_eq!(two.len(), 1, "{two:?}");
     assert!(
-        two[0].contains("(7) is removed: keep it running until"),
+        two[0].contains("(7) is removed: if it still runs, leave it on until"),
         "{two:?}"
     );
     let three = line(&[8, 9]);

@@ -191,8 +191,11 @@ pub(crate) enum Membership {
 pub enum Voters {
     /// Each of these sets decides by its own majority: one, or the old and the new one while the voters are being changed.
     Are(Vec<BTreeSet<u64>>),
-    /// A core runs and knows of no voters: this node has no log and no leader has added it yet, or its core has started just now.
-    Nobody,
+    /// A core runs and knows of no voters, and this node was in no group before: a new one that no leader has added yet.
+    Newcomer,
+    /// A core runs and knows of no voters, though this node was in a group, or may have been: its log is lost, or the core has started
+    /// just now and has not said them yet.
+    NotSaid,
     /// No core runs here, so nobody was asked.
     NoCore,
 }
@@ -999,18 +1002,21 @@ impl RaftNode {
         )
     }
 
-    /// The voters of the group as this node's core holds them now.
-    pub fn voters(&self) -> Voters {
+    /// The voters of the group as this node's core holds them now. `earlier` is what the data disks said when this node started
+    /// ([`earlier_group`]): it tells a new node from one that lost its log.
+    pub fn voters(&self, earlier: &Earlier) -> Voters {
         let Some(raft) = self.handle() else {
             return Voters::NoCore;
         };
         // the watch's guard is let go at the end of the statement
         let config = raft.metrics().borrow().membership_config.clone();
         let sets = config.membership().get_joint_config().clone();
-        if sets.iter().all(BTreeSet::is_empty) {
-            Voters::Nobody
-        } else {
-            Voters::Are(sets)
+        if !sets.iter().all(BTreeSet::is_empty) {
+            return Voters::Are(sets);
+        }
+        match earlier {
+            Earlier::Never => Voters::Newcomer,
+            Earlier::Was(_) | Earlier::Unknown(_) => Voters::NotSaid,
         }
     }
 

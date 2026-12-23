@@ -183,8 +183,11 @@ fn a_removed_server_goes_when_the_ones_that_stay_can_change_the_voters() {
     assert_eq!(asked(&[1], &four, &[2, 3, 4]), nobody);
     // one that never voted
     assert_eq!(asked(&[9], &voters(&[&[1, 2]]), &[1, 2]), nobody);
-    // the one that takes the place has no log: the removed server may be the leader that has to send it
-    assert_eq!(asked(&[1], &Voters::Nobody, &[2, 3]), vec![1]);
+    // the one that takes the place has no log yet: the removed server may be the leader that has to send it
+    assert_eq!(asked(&[1], &Voters::Newcomer, &[2, 3]), vec![1]);
+    // one that lost its log would vote for it and take over its old history
+    let lost = asked(&[1], &Voters::NotSaid, &[2, 3]);
+    assert_eq!(lost, nobody, "a lost log lets nobody in");
     assert_eq!(asked(&[1], &Voters::NoCore, &[2, 3]), nobody);
 }
 
@@ -236,10 +239,10 @@ async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_l
     let mut without = members.successor(T);
     without.servers[0].state = ServerState::Removed;
     publish(&without);
-    // before the core runs it is out; a core without a log may need it as its leader
-    roster.refresh(&control, &Voters::NoCore, &two.net);
-    refused(one.write(2, b"no core").await);
-    roster.refresh(&control, &Voters::Nobody, &two.net);
+    // a server that lost its log refuses it; a new one may need it as its leader
+    roster.refresh(&control, &Voters::NotSaid, &two.net);
+    refused(one.write(2, b"lost its log").await);
+    roster.refresh(&control, &Voters::Newcomer, &two.net);
     assert!(stored(&one.write(2, b"no log yet").await));
     // server 2 alone is no majority of the two that vote: the change of the voters needs server 1 once more
     roster.refresh(&control, &voters(&[&[1, 2]]), &two.net);
