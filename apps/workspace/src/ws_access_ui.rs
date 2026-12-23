@@ -22,10 +22,10 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Field, Ws},
-    ws_access::{all_places, open_steps, strangers_here, unassigned, undecided, AccessAct},
+    ws_access::{all_places, asked_day, open_steps, strangers_here, unassigned, undecided, AccessAct},
     ws_actions::Act,
     ws_group_sheets::said,
-    ws_groups::{date_words, group_name, person_name, GroupSheet, PeopleAct},
+    ws_groups::{date_words, date_year_words, group_name, person_name, GroupSheet, PeopleAct},
     ws_groups_ui::{act, chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_look::{self, button, card, controls, danger, dot, field, grey_dot, heading, muted, plain, primary},
 };
@@ -357,6 +357,17 @@ pub(crate) fn job(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
 /// that belong to nobody.
 pub(crate) fn cards(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut out = Vec::new();
+    if let Some(jump) = asked_day(ws) {
+        let said = [("before", Arg::from(date_year_words(jump.before))), ("count", Arg::from(jump.people as u64))];
+        out.push(card(
+            "workspace-access-day-card",
+            vec![
+                heading(&t_args("azworkspace-access-day-title", &[("day", Arg::from(date_year_words(jump.today)))])),
+                plain(&t_args("azworkspace-access-day-text", &said)),
+                controls(vec![button(app, "azworkspace-access-day-yes", "workspace-access-day-yes", go(AccessAct::DayIsRight))]),
+            ],
+        ));
+    }
     let book = &ws.workspace.access;
     let open: Vec<&Job> = book.open_jobs().into_iter().filter(|j| open_steps(j) > 0).collect();
     if !open.is_empty() {
