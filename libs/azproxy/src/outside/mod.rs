@@ -196,14 +196,16 @@ impl Service {
         if self.host != host {
             *self = Service { host, ..Service::default() };
         }
+        let mut why = Vec::new();
         match made_secret(store.proxy_root(), &self.host, KEY) {
             Ok(key) if self.key == key => {}
             // Another key, with which the apps are started again: the doors before close first.
             Ok(key) => *self = Service { host: std::mem::take(&mut self.host), key, ..Service::default() },
             // The doors that are open stay so.
-            Err(why) => self.say(format!("the key of the doors is not there: {why}"), log),
+            Err(text) => why.push(format!("the key of the doors is not there: {text}")),
         }
         if self.key.is_empty() {
+            self.say(why.join("; "), log);
             return;
         }
         {
@@ -212,7 +214,6 @@ impl Service {
             versions.retain(|_, version| now.saturating_sub(version.last) <= STAYS);
         }
         self.note(store, log);
-        let mut why = Vec::new();
         if !self.mail.as_ref().is_some_and(Door::in_place) {
             // The one before closes first: it may be the same socket.
             self.mail = None;
