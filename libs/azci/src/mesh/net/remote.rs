@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use iroh::endpoint::Connection;
+
 use crate::{
     ci_remote::{self, Parts},
     ci_run::Fault,
@@ -29,7 +31,7 @@ use super::{
     endpoint::{self, Bound, Lan},
     keys::{self, Identity},
     limits::*,
-    seal,
+    rights, seal,
     util::Home,
 };
 
@@ -192,6 +194,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, boun
         let secrets = if setup.secrets.is_empty() {
             None
         } else {
+            may_have(&conn, &setup.home, target, &setup.secrets).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
             let verify = client::my_list(&setup.home).and_then(|signed| signed.list.find(&target.id).ok_or_else(|| format!("{} is no member any more", target.name))?.verify_keys()).map_err(never)?;
             let key = seal::ask_key(&conn, &setup.identity.id_hex(), &target.id, &verify).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
             Some(Secrets { key, pack: &setup.secrets })
@@ -223,6 +226,15 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, boun
             true
         }
     }
+}
+
+/// Whether the box may have every secret of `pack`, by the newest settings that it or this machine has.
+async fn may_have(conn: &Connection, home: &Home, target: &Target, pack: &[u8]) -> Result<(), String> {
+    let pong = client::ping(conn).await?;
+    let _ = client::sync_list(conn, home, &pong).await;
+    let applied = rights::applied(home, &target.id)?.ok_or("this machine is in no network any more")?;
+    let values = crate::secrets::unpack(pack)?;
+    applied.may_see_all(values.keys().map(String::as_str))
 }
 
 /// Asks the box for the log of the job, and for its end, until it has them, or until the box has not answered for

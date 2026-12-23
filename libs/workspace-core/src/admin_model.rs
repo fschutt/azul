@@ -757,7 +757,6 @@ impl Workspace {
             self.onboarding.server = None;
         }
         self.forget_server_in_pages(id);
-        self.forget_server_in_runners(id);
         self.servers.len() != before
     }
 

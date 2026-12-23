@@ -1853,46 +1853,22 @@ azworkspace-groups-handover-to = { $group }: { $person } übernimmt.
 ## The runners (the settings of the company's runner machines)
 azworkspace-limit-runners = Ein Arbeitsbereich hält höchstens { $max } Runner.
 azworkspace-runners-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Runner ändern.
-azworkspace-runners-not-a-runner = Dieser Server ist kein Runner.
 azworkspace-runners-looks-like-value = Das sieht nach einem Geheimnis aus, nicht nach einem Namen. Einen Namen eingeben, etwa „PAGES_DEPLOY_KEY“.
 azworkspace-runners-secret-name-empty = Dem Geheimnis einen Namen geben.
 azworkspace-runners-secret-exists = Ein Geheimnis namens { $name } steht schon in der Liste.
 azworkspace-runners-limit-secrets = Höchstens { $max } Geheimnisse erlaubt.
-azworkspace-runners-limit-secrets-runner = Ein Runner darf höchstens { $max } Geheimnisse sehen.
 azworkspace-runners-unknown-secret = Dieses Geheimnis steht nicht in der Liste.
-azworkspace-runners-secret-removed = { $count ->
-    [one] Das Geheimnis wurde einem Runner entzogen.
-   *[other] Das Geheimnis wurde { $count } Runnern entzogen.
-}
-azworkspace-runners-agent-name-empty = Dem Agenten einen Namen geben.
-azworkspace-runners-agent-exists = Ein Agent namens { $name } steht schon in der Liste.
-azworkspace-runners-limit-agents = Höchstens { $max } Agenten erlaubt.
-azworkspace-runners-unknown-agent = Dieser Agent steht nicht in der Liste.
-azworkspace-runners-agent-unconfirmed = Den Agenten zuerst bestätigen. Er darf erst Läufe an einen Runner senden, wenn ein Admin ihn geprüft hat.
-azworkspace-runners-compute-confirm = Zuerst bestätigen, dass klar ist, was das bewirkt.
-azworkspace-runners-compute-check-failed = Die letzte Prüfung dieses Runners hat ein Problem gefunden. Zuerst beheben, dann einschalten.
 azworkspace-runners-heal = { $count ->
     [one] Ein Eintrag der Runner-Einstellungen passte nicht mehr und wurde entfernt.
    *[other] { $count } Einträge der Runner-Einstellungen passten nicht mehr und wurden entfernt.
 }
 azworkspace-runners-state-ok = In Ordnung
 azworkspace-runners-state-unknown = Noch nicht geprüft
-azworkspace-runners-duty-build = Baut die Programme
-azworkspace-runners-duty-test = Führt die Tests aus
 azworkspace-runners-sign-failed = Die Einstellungen konnten nicht signiert werden. Grund: { $why }.
 azworkspace-runners-settings-bad = Diese Einstellungsdatei ließ sich nicht lesen.
 azworkspace-runners-settings-too-big = Die Einstellungsdatei ist größer als { $max } Byte.
 azworkspace-runners-settings-too-new = Diese Einstellungsdatei hat das Format { $version }. Diese App liest bis Format { $newest }.
 azworkspace-runners-settings-unverified = Die Signatur der Einstellungen konnte nicht bestätigt werden. Grund: { $why }.
-azworkspace-runners-settings-changed = Die Einstellungen haben sich nach dem Signieren geändert. Erneut signieren.
-azworkspace-runners-job-unknown-runner = Dieser Runner steht nicht in den signierten Einstellungen.
-azworkspace-runners-job-no-build = Dieser Runner darf nicht bauen.
-azworkspace-runners-job-no-test = Dieser Runner darf keine Tests ausführen.
-azworkspace-runners-job-compute-off = Dieser Runner nimmt nicht am vertraulichen Rechnen teil.
-azworkspace-runners-job-compute-secret = Ein Auftrag für vertrauliches Rechnen darf keine Geheimnisse anfordern.
-azworkspace-runners-job-offload = Dieser Runner übernimmt keine ausgelagerten Team-Läufe.
-azworkspace-runners-job-agent = Der Agent { $name } darf keine Läufe an diesen Runner senden.
-azworkspace-runners-job-secret = Dieser Runner darf das Geheimnis { $name } nicht sehen.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runner
@@ -1900,38 +1876,45 @@ azworkspace-view-runners = Runner
 azworkspace-view-runs = Läufe
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
-azworkspace-view-compute = Rechnen
 azworkspace-view-times = Zeit
 azworkspace-server-role = Wofür ist er da?
+azworkspace-advanced-open = Erweitert
+azworkspace-advanced-close = Erweitert schließen
+azworkspace-advanced-changed = { $count } geändert
+azworkspace-runner-may = Läufe, die er annimmt
+azworkspace-runner-builds = Builds
+azworkspace-runner-tests = Tests
+azworkspace-runner-heavy = Schwere Läufe anderer Rechner
+azworkspace-runner-compute = Vertrauliches Rechnen
+azworkspace-runner-compute-idle = Nur im Leerlauf
+azworkspace-runner-compute-no-hardware = Der Prozessor hat kein aktives AMD SEV-SNP oder Intel TDX.
+azworkspace-runner-secrets = Geheimnisse für seine Läufe
+azworkspace-runner-secrets-every = Alle, die azci.json nennt und der Rechner freigegeben hat
+azworkspace-runner-senders = Wer Läufe senden darf
+azworkspace-runner-senders-every = Jeder Rechner des Netzwerks
+azworkspace-runner-defaults = Zurück zu den Standardwerten
+azworkspace-runner-is-default = Das sind die Standardwerte.
+azworkspace-runner-nothing-new = Nichts geändert.
+azworkspace-runner-follows-defaults = Folgt den Standardwerten
+azworkspace-runner-follows = Folgt Version { $version }
+azworkspace-runner-follows-since = Folgt Version { $version } seit { $day }, { $clock }
+azworkspace-runner-older = Version { $version } ist noch nicht angekommen.
+azworkspace-runner-not-reached = Nicht erreicht
+azworkspace-runner-stopped = Nimmt keine Läufe an: { $why }
+azworkspace-runner-is-agent = Agent: sendet nur Läufe
+azworkspace-runner-agent-on = { $name } ist jetzt ein Agent.
+azworkspace-runner-agent-off = { $name } nimmt wieder Läufe an.
+azworkspace-runner-saved = Die Einstellungen von { $name } sind gespeichert.
+azworkspace-runner-gone = Dieser Rechner ist nicht mehr im Netzwerk.
+azworkspace-runner-no-network = Dieser Computer ist in keinem Netzwerk von Runnern.
+azworkspace-runner-no-owner-key = Nur der Computer, der das Netzwerk angelegt hat, kann das ändern.
+azworkspace-runner-rules-failed = Die Einstellungen der Runner konnten nicht gelesen oder gespeichert werden. Grund: { $why }.
 azworkspace-runners-add = Runner hinzufügen
 azworkspace-runners-empty = Noch kein Runner
-azworkspace-runners-tag-build = Baut
-azworkspace-runners-tag-test = Testet
-azworkspace-runners-tag-compute = Rechnen an
-azworkspace-runners-count-secrets = { $count ->
-    [one] 1 Geheimnis
-   *[other] { $count } Geheimnisse
-}
-azworkspace-runners-count-agents = { $count ->
-    [one] 1 Agent
-   *[other] { $count } Agenten
-}
-azworkspace-runners-none-open = Kein Runner ist geöffnet.
 azworkspace-runners-sheet-runner = Runner
-azworkspace-runners-detail-may = Berechtigungen
-azworkspace-runners-offload = Schwere Läufe von Rechnern des Teams übernehmen
-azworkspace-runners-secrets-title = Geheimnisse, die er sehen darf
-azworkspace-runners-secrets-none = Noch keine Geheimnisnamen.
-azworkspace-runners-agents-title = Agenten, die hierher Läufe senden dürfen
-azworkspace-runners-agents-none = Noch keine Agenten
-azworkspace-runners-agent-waiting = Noch nicht bestätigt
-azworkspace-runners-compute-line-off = Vertrauliches Rechnen ist für diesen Runner aus.
-azworkspace-runners-compute-line-idle = Vertrauliches Rechnen ist für diesen Runner an, nur wenn er nichts zu tun hat.
-azworkspace-runners-compute-line-always = Vertrauliches Rechnen ist für diesen Runner an, auch während er arbeitet.
 azworkspace-secrets-add = Geheimnisnamen hinzufügen
 azworkspace-secrets-empty = Noch keine Geheimnisnamen.
 azworkspace-secrets-seen-by = Gesehen von: { $runners }
-azworkspace-secrets-seen-by-none = Kein Runner sieht es.
 azworkspace-secrets-rename = Umbenennen
 azworkspace-secrets-remove = Entfernen
 azworkspace-secrets-sheet-new = Neuer Geheimnisname
@@ -1943,40 +1926,8 @@ azworkspace-secrets-name-note = Nur den Namen eingeben.
 azworkspace-secrets-add-go = Namen hinzufügen
 azworkspace-secrets-rename-go = Umbenennen
 azworkspace-secrets-remove-title = { $name } entfernen?
-azworkspace-secrets-remove-lead = Entfernt den Namen aus der Liste und von jedem Runner.
+azworkspace-secrets-remove-lead = Entfernt den Namen aus der Liste.
 azworkspace-secrets-remove-go = Namen entfernen
-azworkspace-agents-add = Agenten hinzufügen
-azworkspace-agents-empty = Noch keine Agenten
-azworkspace-agents-confirmed = Bestätigt
-azworkspace-agents-waiting = Wartet auf Bestätigung
-azworkspace-agents-sends-to = Sendet Läufe an: { $runners }
-azworkspace-agents-sends-to-none = Sendet Läufe an keinen Runner.
-azworkspace-agents-confirm = Bestätigen
-azworkspace-agents-remove = Entfernen
-azworkspace-agents-sheet-new = Neuer Agent
-azworkspace-agents-sheet-remove = Agenten entfernen
-azworkspace-agents-name = Name
-azworkspace-agents-name-placeholder = Doku-Agent
-azworkspace-agents-add-go = Agenten hinzufügen
-azworkspace-agents-remove-title = { $name } entfernen?
-azworkspace-agents-remove-lead = Entfernt den Agenten aus der Liste und von jedem Runner.
-azworkspace-agents-remove-go = Agenten entfernen
-azworkspace-compute-title = Vertrauliches Rechnen
-azworkspace-compute-what-1 = Ein Runner, der teilnimmt, kann versiegelte Aufträge anderer Teams bekommen, solange er nichts zu tun hat.
-azworkspace-compute-what-2 = Was ein solcher Auftrag enthält, lässt sich nicht lesen. Der Auftrag kann die Dateien und die Geheimnisse nicht lesen.
-azworkspace-compute-what-3 = Es nutzt Prozessor und Arbeitsspeicher des Runners.
-azworkspace-compute-note = Die App merkt sich nur die Wahl. Noch nimmt kein Runner einen versiegelten Auftrag an.
-azworkspace-compute-empty = Noch kein Runner. Einen auf dem Reiter „Runner“ hinzufügen.
-azworkspace-compute-off = Aus
-azworkspace-compute-on = An
-azworkspace-compute-on-since = An seit { $date }
-azworkspace-compute-idle-only = Nur, wenn der Runner nichts zu tun hat
-azworkspace-compute-turn-on = Einschalten
-azworkspace-compute-turn-off = Ausschalten
-azworkspace-compute-sheet-title = Vertrauliches Rechnen einschalten
-azworkspace-compute-sheet-lead = { $runner } kann dann versiegelte Aufträge anderer Teams bekommen.
-azworkspace-compute-understand = Ich verstehe, was das bedeutet.
-azworkspace-compute-go = Einschalten
 azworkspace-groups-unnamed = Eine Gruppe ohne Namen
 
 # Follow-up lane: Epik as a registrar (WS-27)
@@ -2993,23 +2944,11 @@ azworkspace-groups-delete-warning = Eine gelöschte Gruppe lässt sich nicht zur
 azworkspace-groups-delete-go = Gruppe löschen
 azworkspace-groups-deleted = { $name } wurde gelöscht
 
-# ---- Einstellungen der Runner veröffentlichen (ws_publish.rs, ws_publish_ui.rs, runner_publish) ----
-azworkspace-publish-title = Einstellungen für die Runner
-azworkspace-publish-lead = Die Runner lesen ihre Rechte aus einer signierten Datei im Ordner des Laufwerks.
+# ---- der Ordner der signierten Dateien ----
 azworkspace-publish-folder = Ordner: { $folder }
 azworkspace-publish-no-folder = Das Laufwerk hat noch keinen Ordner. Einen bei den Angaben zur Kopie ins Laufwerk angeben.
 azworkspace-publish-give-folder = Ordner wählen
-azworkspace-publish-go = Einstellungen veröffentlichen
-azworkspace-publish-again = Erneut veröffentlichen
-azworkspace-publish-state-never = Noch keine Seite veröffentlicht.
-azworkspace-publish-state-current = Veröffentlicht als Version { $rev }. Die Runner lesen diese Version.
-azworkspace-publish-state-changed = Seit Version { $rev } geändert. Erneut veröffentlichen, damit die Runner es sehen.
 azworkspace-publish-needs-folder = Zuerst den Ordner des Laufwerks wählen.
-azworkspace-publish-done = { $count ->
-    [one] Version { $rev } für einen Runner veröffentlicht.
-   *[other] Version { $rev } für { $count } Runner veröffentlicht.
-}
-azworkspace-busy-publish = Einstellungen werden signiert und geschrieben
 azworkspace-runners-publish-failed = Die Einstellungen konnten nicht nach { $folder } geschrieben werden. Grund: { $why }.
 azworkspace-runners-publish-folder-missing = Der Ordner { $folder } ist nicht da.
 
@@ -3397,7 +3336,7 @@ azworkspace-kept-gone = Dieser Wert ist nicht mehr auf dem Bildschirm.
 azworkspace-kept-saved = { $name } ist als Version { $version } gespeichert.
 azworkspace-kept-rotated = { $name } hat einen neuen Zufallswert. Es ist Version { $version }.
 azworkspace-kept-edited = { $name } ist als Version { $version } gespeichert.
-azworkspace-kept-deleted = { $name } ist mit { $versions } Versionen gelöscht. Es ist aus den Listen von { $runners } Runnern entfernt.
+azworkspace-kept-deleted = { $name } ist mit { $versions } Versionen gelöscht.
 azworkspace-store-sheet-connect = Ablage verbinden
 azworkspace-store-name = Name der Ablage
 azworkspace-store-name-ph = team-turso
@@ -3449,7 +3388,6 @@ azworkspace-kept-rotate-go = Neuen Wert erzeugen
 azworkspace-kept-sheet-delete = Geheimnis löschen
 azworkspace-kept-delete-title = { $name } aus { $store } löschen?
 azworkspace-kept-delete-lead = Löscht das Geheimnis mit allen Versionen. Das lässt sich nicht rückgängig machen.
-azworkspace-kept-delete-runners = Diese Runner dürfen es jetzt sehen: { $runners }. Der Name wird aus ihren Listen entfernt.
 azworkspace-kept-delete-other-scope = Ein Geheimnis desselben Namens in einem anderen Geltungsbereich bleibt, deshalb sehen die Runner den Namen weiterhin.
 azworkspace-kept-delete-go = Geheimnis löschen
 
@@ -4491,8 +4429,6 @@ azworkspace-times-slower-was = vorher { $before }, jetzt { $now }, auf { $machin
 azworkspace-times-machines = Maschinen
 
 # Datenbanken: Erweitert
-azworkspace-advdb-open = Erweitert
-azworkspace-advdb-close = Erweitert schließen
 azworkspace-advdb-nothing = Diese Site hat noch keine Datenbank.
 azworkspace-advdb-unknown = Noch keine Antwort der Server.
 azworkspace-advdb-running = Eine Änderung dieser Datenbank läuft.

@@ -18,9 +18,10 @@ use std::{
 use azci::{
     install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, TransportFleet},
     install_ask::{self, Asked},
-    mesh::net::util::Home,
+    mesh::net::{rights_net, util::Home},
     node::{self, Node},
     program_source::{self, Source},
+    rights::Rule,
     update::{self, Outcome as UpdateOutcome, Program},
 };
 use azlin_mesh_requests::{digits_of, text_of, Requests};
@@ -28,6 +29,7 @@ use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    runner_rules::{Follows, Rules, Runner, RunnerList},
     ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
@@ -212,6 +214,12 @@ impl AzciMesh {
         Ok((store_root, home))
     }
 
+    /// The store and the mesh folder, with the keyring that asks nobody.
+    fn store_and_quiet_home(&self) -> Result<(azci::job::Store, Home), MeshError> {
+        let (store_root, home) = self.store_and_home()?;
+        Ok((azci::job::Store { root: store_root.to_path_buf() }, Self::mesh_home(home, self.quiet.as_ref())))
+    }
+
     /// The mesh folder with the keyring `keys`: the key of this machine and the owner key of its network are there.
     fn mesh_home(dir: &Path, keys: Option<&Arc<dyn KeyringStore>>) -> Home {
         match keys {
@@ -326,6 +334,40 @@ impl AzciMesh {
     }
 }
 
+/// What a machine may do, as azci writes it.
+fn rule_of(rules: &Rules) -> Rule {
+    let Rules { builds, tests, heavy, compute, compute_idle, names, senders } = rules.clone();
+    Rule { builds, tests, heavy, compute, compute_idle, secrets: names, senders }
+}
+
+/// The settings of the machines as the window shows them. The names and the reasons come from other machines: they are made safe.
+pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
+    let list = overview.rows.into_iter().map(|row| {
+        let Rule { builds, tests, heavy, compute, compute_idle, secrets, senders } = row.rule;
+        Runner {
+            id: row.id,
+            name: clean_text(&row.name, NAME_CHARS),
+            this: row.this,
+            keeper: row.keeper,
+            agent: row.agent,
+            rules: Rules { builds, tests, heavy, compute, compute_idle, names: secrets, senders },
+            follows: match row.follows {
+                rights_net::Follows::Version { epoch, since } => Follows::Version { version: epoch, since },
+                rights_net::Follows::Stopped(why) => Follows::Stopped(clean_text(&why, WHY_CHARS)),
+                rights_net::Follows::Silent(_) => Follows::Silent,
+            },
+            heavy: row.heavy,
+            compute_why: row.compute_why.map(|why| clean_text(&why, WHY_CHARS)),
+        }
+    });
+    RunnerList { version: overview.epoch, may_sign: overview.owner_here, list: list.collect() }
+}
+
+/// Why a question about the settings had no answer, in words.
+fn rules_error(why: String) -> MeshError {
+    MeshError::Refused(Words::new("azworkspace-runner-rules-failed").arg("why", clean_text(&why, WHY_CHARS)))
+}
+
 /// Whether an id can be the one of an SSH machine: the name of a file, never a path.
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with(['.', '-']) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -429,6 +471,21 @@ impl MeshBackend for AzciMesh {
 
     fn ask(&self, id: &str, code: &str) -> Result<(), MeshError> {
         self.decide(id, "ask", code)
+    }
+
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::look(&store, &home).map(|found| found.map(runner_list)).map_err(rules_error)
+    }
+
+    fn save_rules(&self, id: &str, rules: &Rules) -> Result<RunnerList, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::save(&store, &home, id, rule_of(rules)).map(runner_list).map_err(rules_error)
+    }
+
+    fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::set_agent(&store, &home, id, on).map(runner_list).map_err(rules_error)
     }
 
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError> {

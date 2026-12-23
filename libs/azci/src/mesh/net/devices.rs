@@ -41,6 +41,8 @@ use super::{
 pub const ROLE_FOUNDER: &str = "founder";
 /// A machine that joined.
 pub const ROLE_MEMBER: &str = "member";
+/// An agent: a member with a key of its own that sends jobs and runs none.
+pub const ROLE_AGENT: &str = "agent";
 /// The most bytes of a signed list.
 pub const MAX_LIST_BYTES: usize = 512 << 10;
 
@@ -84,7 +86,7 @@ impl Device {
             return Err("a member of the list has keys over the cap".to_string());
         }
         let role = text("role")?;
-        if role != ROLE_FOUNDER && role != ROLE_MEMBER {
+        if ![ROLE_FOUNDER, ROLE_MEMBER, ROLE_AGENT].contains(&role.as_str()) {
             return Err(format!("a member of the list has the role {role:?}, which this AzCI does not know"));
         }
         Ok(Device { id, name: clean_name(&text("name")?), role, suite, keys })
@@ -193,6 +195,24 @@ impl List {
         self.epoch += 1;
         self.issued = now_s();
         Ok(())
+    }
+
+    /// Makes a member an agent, or an agent a member. Whether the list changed.
+    pub fn set_role(&mut self, key: &str, role: &str) -> Result<bool, String> {
+        if role != ROLE_MEMBER && role != ROLE_AGENT {
+            return Err(format!("{role:?} is not a role: member or agent"));
+        }
+        let device = self.devices.iter_mut().find(|d| d.id == key || d.name == key).ok_or_else(|| format!("no member {key:?} in the list"))?;
+        if device.role == ROLE_FOUNDER {
+            return Err("the machine that holds the owner key keeps its role".to_string());
+        }
+        if device.role == role {
+            return Ok(false);
+        }
+        device.role = role.to_string();
+        self.epoch += 1;
+        self.issued = now_s();
+        Ok(true)
     }
 
     /// Takes a member out by id or name. The founder stays.

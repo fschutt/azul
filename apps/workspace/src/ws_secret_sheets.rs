@@ -202,9 +202,7 @@ fn delete_secret(ws: &Ws, app: &RefAny, plan: &DeletePlan) -> Vec<Dom> {
         muted(&ws_look::say(&scope_words(&plan.key.scope))),
         plain(&t("azworkspace-kept-delete-lead")),
     ];
-    if !plan.runners.is_empty() {
-        rows.push(plain(&t_args("azworkspace-kept-delete-runners", &[("runners", Arg::from(plan.runners.join(", ")))])));
-    } else if !plan.last_of_name {
+    if !plan.last_of_name {
         rows.push(muted(&t("azworkspace-kept-delete-other-scope")));
     }
     rows.extend(said(ws));

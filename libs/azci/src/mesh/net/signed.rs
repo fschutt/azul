@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 use super::{
     blobs::valid_id,
-    devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
+    devices::{Device, ROLE_AGENT, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
     seal::Sealed,
@@ -128,7 +128,7 @@ pub fn open(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64)
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the job is of a version this AzCI does not read".to_string());
     }
-    if device.role != ROLE_MEMBER && device.role != ROLE_FOUNDER {
+    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
         return Err(format!("the device {} has the role {}, which may not send jobs", device.name, device.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the job has no body")?;
@@ -263,7 +263,7 @@ pub fn open_control(envelope: &Value, device: &Device, me: &str, remote: &str, n
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the message is of a version this AzCI does not read".to_string());
     }
-    if device.role != ROLE_MEMBER && device.role != ROLE_FOUNDER {
+    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
         return Err(format!("the device {} has the role {}, which may not control jobs", device.name, device.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the message has no body")?;
@@ -317,6 +317,12 @@ impl Senders {
         file.write_all(format!("{code} {device}\n").as_bytes()).map_err(s)?;
         self.lines += 1;
         Ok(())
+    }
+
+    /// Every job of the file with its sender, the newest last.
+    pub fn all(&self) -> Vec<(String, String)> {
+        let text = fs::read_to_string(&self.file).unwrap_or_default();
+        text.lines().filter_map(|line| line.split_once(' ')).map(|(code, device)| (code.to_string(), device.to_string())).collect()
     }
 
     /// The id of the device that sent the job `code`.

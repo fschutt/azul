@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use azci::rights::Applied;
 use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
@@ -24,7 +25,7 @@ use azworkspace_core::{
     secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
     secret_stores_library::{LibraryStores, StorageKeyring},
-    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown, Unseen},
+    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
     words::{Outcome, Words},
 };
 
@@ -387,20 +388,46 @@ fn read_test_switches() {
     }
 }
 
-/// Why a job on `runner` does not get the secret `name`, from the workspace in `dir`; `None`: it does. The file is only read: a file
-/// that cannot be read stays where it is for the window to find, and no other machine gets a secret until it can be read. A job on
-/// this computer asks the workspace nothing.
-fn refusal(dir: &Path, runner: &str, name: &str) -> Option<String> {
+/// What azci knows of the machines: the rule of one, and whether this computer is in a network.
+trait Rights {
+    fn of(&self, runner: &str) -> Result<Option<Applied>, String>;
+    fn in_network(&self) -> Result<bool, String>;
+}
+
+/// The rights as azci of this computer holds them.
+struct AzciRights;
+
+impl Rights for AzciRights {
+    fn of(&self, runner: &str) -> Result<Option<Applied>, String> {
+        azci::rights::of_machine(runner)
+    }
+
+    fn in_network(&self) -> Result<bool, String> {
+        azci::rights::here().map(|here| here.is_some())
+    }
+}
+
+/// Why a job on `runner` does not get the secret `name`; `None`: it does. A machine of the network has its rule. Another one has none: it
+/// gets no secret of a computer that is in a network, and none that the workspace in `dir` lists. What cannot be read refuses, and the
+/// file stays where it is for the window to find. A job on this computer is asked by azci itself.
+fn refusal(rights: &dyn Rights, dir: &Path, runner: &str, name: &str) -> Option<String> {
     if runner == secrets_flow::LOCAL_RUNNER {
         return None;
     }
+    let unread = |why: String| Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}"));
+    let outside = || Some(format!("{runner} is not in the network of this computer, so it does not get the secret {name}"));
+    match rights.of(runner) {
+        Ok(Some(applied)) => return applied.may_see(name).err(),
+        Ok(None) => {}
+        Err(why) => return unread(why),
+    }
+    match rights.in_network() {
+        Ok(false) => {}
+        Ok(true) => return outside(),
+        Err(why) => return unread(why),
+    }
     match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
-        Ok(workspace) => workspace
-            .runner_refused(runner, name)
-            .map(|why| match why {
-                Unseen::NotTicked(server) => format!("{server} may not see the secret {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see"),
-                Unseen::NoRunner => format!("{runner} is no runner in AzWorkspace, so it may not see the secret {name}. Add it there under Runners"),
-            }),
+        Ok(workspace) => workspace.lists_secret(name).then(outside).flatten(),
         Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
     }
 }
@@ -411,9 +438,9 @@ pub(crate) fn answer_azci() -> i32 {
     read_test_switches();
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
-        // the workspace is in the folder above the node folder (`Ws::open`): it says which runner may see which secret
+        // the workspace is in the folder above the node folder (`Ws::open`): it lists the names of the secrets
         let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
-        let refused = |runner: &str, name: &str| refusal(&dir, runner, name);
+        let refused = |runner: &str, name: &str| refusal(&AzciRights, &dir, runner, name);
         azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
     });
     match answered {
@@ -647,8 +674,8 @@ fn delete_secret(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.secrets_ui.ticket.is_some() {
         return;
     }
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    let actor = ws.actor();
+    let c = RunnersCtx { actor: &actor, limits: &ws.limits };
     match secrets_flow::begin_delete(&mut ws.workspace, &c, &plan) {
         Ok(ticket) => {
             ws.secrets_ui.ticket = Some(ticket);
@@ -772,8 +799,8 @@ fn saved(ws: &mut Ws, result: Outcome<Saved>) -> Next {
         }
     };
     ws.close_sheet();
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    let actor = ws.actor();
+    let c = RunnersCtx { actor: &actor, limits: &ws.limits };
     let linked = ws.workspace.link_secret_name(&c, &saved.key.name);
     ws.notice = Some(Words::new("azworkspace-kept-saved").arg("name", &saved.key.name).arg("version", saved.version));
     match linked {
@@ -790,9 +817,9 @@ fn saved(ws: &mut Ws, result: Outcome<Saved>) -> Next {
 fn deleted(ws: &mut Ws, result: Result<u64, StoreError>) -> Next {
     let Some(ticket) = ws.secrets_ui.ticket.take() else { return Next::default() };
     match secrets_flow::finish_delete(&mut ws.workspace, ticket, result) {
-        Ok(Deleted { key, versions, runners }) => {
+        Ok(Deleted { key, versions }) => {
             ws.close_sheet();
-            ws.notice = Some(Words::new("azworkspace-kept-deleted").arg("name", key.name).arg("versions", versions).arg("runners", runners));
+            ws.notice = Some(Words::new("azworkspace-kept-deleted").arg("name", key.name).arg("versions", versions));
             Next { save: true, ..Next::default() }
         }
         Err(words) => {

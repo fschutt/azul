@@ -33,7 +33,7 @@ use crate::{
     disk_guard,
     fsio::write_whole,
     job::{Code, Job, Spec, State, Status, Store},
-    runner,
+    rights, runner,
 };
 
 /// The hidden verb of the process that watches the job.
@@ -178,6 +178,14 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     if Command::new("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
         return Err("this machine has no git, which a workflow job needs".to_string());
     }
+    // who sends it and which secrets it names, before a file is taken
+    let origin = rights::Origin::Member(sender);
+    let applied = rights::here()?;
+    if let Some(applied) = &applied {
+        applied.takes_from(origin)?;
+        applied.may_see_all(ask.secrets.iter().map(String::as_str))?;
+    }
+    rights::admit_secrets(secrets)?;
     disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
@@ -209,6 +217,10 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
         }
         if !src.join(&ask.file).is_file() {
             return Err(format!("the files of the job have no {}", ask.file));
+        }
+        // what it is stands in its workflow, which came with the files
+        if let Some(applied) = &applied {
+            applied.takes_job(origin, &src.join(&ask.file), &ask.key, &src)?;
         }
         make_checkout(&src)
     })();

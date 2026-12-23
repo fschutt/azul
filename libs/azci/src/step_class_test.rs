@@ -255,6 +255,7 @@ fn the_totals_follow_the_classes() {
         guest_possible: guest,
         os: "linux".to_string(),
         steps: vec![(class, 2)],
+        found: BTreeSet::from([class]),
         unknown: Vec::new(),
         tools_ok,
     };

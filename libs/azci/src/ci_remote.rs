@@ -32,7 +32,9 @@ use crate::{
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
     remote::{self, Record},
-    retention, runner,
+    retention,
+    rights::{Judge, Takes},
+    runner,
     tool_use::{self, Used},
 };
 
@@ -61,6 +63,8 @@ pub struct Facts {
     pub slots: usize,
     /// Why it takes no job now; empty when it does.
     pub closed: String,
+    /// What its settings take from this machine.
+    pub takes: Takes,
     /// The load of its processor, 1.0 for one busy program on each core.
     pub load: f64,
 }
@@ -101,6 +105,9 @@ impl Member {
         }
         if facts.protocol != ci_ask::PROTOCOL {
             return Err("its azci takes no jobs of a workflow run (another version: azci update)".to_string());
+        }
+        if !facts.takes.refuses.is_empty() {
+            return Err(facts.takes.refuses);
         }
         let mine = ci_cache::engine_mark();
         if facts.engine != mine {
@@ -253,6 +260,7 @@ pub struct Away {
     /// The files of the tools that a list of names stands for: they go with the job, so that the other machine runs it from the same ones.
     pub tools: Rc<RefCell<BTreeMap<Vec<String>, Vec<Used>>>>,
     pub secrets: ci_secrets::Held,
+    pub judge: Rc<Judge>,
 }
 
 /// `GITHUB_SHA`, `GITHUB_REF` and the others of this checkout, for the machines that have no history of it.
@@ -319,6 +327,7 @@ impl Launcher for Away {
         if let Some(why) = &entry.stays {
             return Err(why.clone());
         }
+        self.member.now().takes.takes(&self.judge.kinds(&entry.file, &entry.key, &self.snapshot.root)?)?;
         self.secrets.serves(entry)?;
         let file = self.file_of(entry);
         if !self.snapshot.names.contains(&file) {

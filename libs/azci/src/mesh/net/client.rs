@@ -30,7 +30,7 @@ use super::{
     keys::Identity,
     limits::*,
     pair::{self, Joined},
-    release, seal, signed,
+    release, rights, seal, signed,
     util::{s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
 };
@@ -581,22 +581,57 @@ pub async fn push_list(endpoint: &Endpoint, home: &Home, signed: &Signed, skip: 
     out
 }
 
-/// After a ping: the machine whose list has the higher epoch hands it to the other. Returns a line to say when a list moved.
+/// After a ping: the two machines bring each other's list of members and settings up to date. Returns a line to say when something moved.
 pub async fn sync_list(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
+    let moved = sync_members(conn, home, pong).await;
+    // the settings are checked against the list, so they come after it
+    let settings = sync_rights(conn, home, pong).await;
+    match (moved, settings) {
+        (Some(one), Some(two)) => Some(format!("{one}; {two}")),
+        (one, two) => one.or(two),
+    }
+}
+
+/// Asks `what` of a member and waits a moment for the answer.
+async fn ask_once(conn: &Connection, what: &Value) -> Result<Value, String> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
+    send_json(&mut send, what).await?;
+    let _ = send.finish();
+    tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.map_err(|_| "no answer within 10 seconds".to_string())?
+}
+
+/// The machine whose settings of the runners have the higher number hands them to the other. The one that gets them checks them itself.
+async fn sync_rights(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
+    let theirs = pong["rights"]["epoch"].as_u64()?;
+    let from = pong["name"].as_str().map(devices::clean_name).unwrap_or_default();
+    // settings that cannot be read here any more count as none: the ones of the other machine are taken when they are good
+    let mine = rights::load(home).ok().flatten();
+    let held = mine.as_ref().map_or(0, |mine| mine.record.epoch);
+    if theirs > held {
+        let answer = ask_once(conn, &json!({"t": "rights"})).await.ok()?;
+        let envelope = answer.get("rights").filter(|envelope| !envelope.is_null())?;
+        return match rights::offer(home, envelope, &from) {
+            Ok((epoch, true)) => Some(format!("took the settings of the machines, version {epoch}")),
+            Ok(_) => None,
+            Err(why) => Some(format!("refused the settings of the machines that {from} has: {why}")),
+        };
+    }
+    let mine = mine.filter(|_| theirs < held)?;
+    let answer = ask_once(conn, &json!({"t": "rights-push", "rights": mine.envelope})).await.ok()?;
+    (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the settings of the machines, version {held}"))
+}
+
+/// The machine whose list has the higher epoch hands it to the other.
+async fn sync_members(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
     let theirs = pong.get("epoch").and_then(Value::as_u64)?;
     let mine = devices::load(home).ok().flatten()?;
-    let (mut send, mut recv) = conn.open_bi().await.ok()?;
     if theirs > mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list"})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list"})).await.ok()?;
         let (list, kept) = devices::offer(home, answer.get("list")?).ok()?;
         return kept.then(|| format!("took the list of members at epoch {} (this machine had {})", list.epoch, mine.list.epoch));
     }
     if theirs < mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
         return (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the list of members at epoch {} (it had {theirs})", mine.list.epoch));
     }
     None
