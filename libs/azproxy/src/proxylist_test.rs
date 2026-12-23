@@ -8,6 +8,7 @@ use crate::{
     commands,
     control::{trust, Trusted},
     fixtures::link,
+    mesh::Resolve,
     records::{fingerprint, generate_control_key, public_text},
 };
 
