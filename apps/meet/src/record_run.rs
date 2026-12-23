@@ -90,7 +90,7 @@ impl Unsaid {
         let subject = |word: Word| match word {
             Word::Started(_) | Word::Ended(_) => 0,
             Word::Yes(_) | Word::No(_) => 1,
-            Word::In(_) | Word::Out(_) => 2,
+            Word::In(_) | Word::Out(..) => 2,
             Word::Seen(_) => 3,
         };
         self.0.retain(|(to, before)| *to != handle || subject(*before) != subject(word));
