@@ -34,19 +34,31 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxErr
 use azlin_proto::master::MasterKey;
 use azlin_proto::payment_events::standing_sql;
 use azlin_proto::rowsig::{self, DriveMacs, DriveReading, DriveRow};
-use azlin_proto::units::{UnixSecs, WorkerClock};
+use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
 
 use crate::{archive, cash, db_err, drives, money_seal, payments, pool, Response, Service};
 
 /// How many plans one tick ends at their providers.
 const PLANS_PER_TICK: i64 = 20;
-const DAY: i64 = 86_400;
-const HOUR: i64 = 3_600;
+const DAY: Secs = Secs::hours(24);
+const HOUR: Secs = Secs::hours(1);
 /// The longest free time a drive comes with: its free month from the last day it could be handed out.
-const FREE_SECS: i64 = (pool::POOL_MAX_AGE_DAYS.to_i64() + 1 + pool::FREE_DAYS.to_i64()) * DAY;
+const FREE_SECS: Secs = pool::POOL_MAX_AGE_DAYS
+    .secs()
+    .saturating_add(DAY)
+    .saturating_add(pool::FREE_DAYS.secs());
 
 /// A time on the clock of the token server.
 type Now = UnixSecs<WorkerClock>;
+
+/// The day `t` is in, counted from 1970.
+fn day_of(t: Now) -> i64 {
+    t.get().div_euclid(DAY.to_i64())
+}
+
+fn day_start(t: Now) -> Now {
+    Now::new(azlin_proto::time::day_start(t.get()))
+}
 
 /// An order as its end needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +69,7 @@ pub struct Order {
     pub months: i64,
     pub status: String,
     pub currency: String,
-    pub approved_at: Option<i64>,
+    pub approved_at: Option<Now>,
     /// A drive with a free month came with it.
     pub with_drive: bool,
     /// The months it handed out, the larger number of the two databases.
@@ -126,7 +138,7 @@ pub async fn order<H: HttpPost>(
         currency: r
             .opt_str("currency")
             .unwrap_or_else(|| cash::CURRENCY.to_string()),
-        approved_at: r.opt_i64("approved_at"),
+        approved_at: r.opt_i64("approved_at").map(Now::new),
         with_drive: r.opt_str("renews").is_none() && r.i64("tokens_only") == 0,
         issued: r.i64("tokens_issued").max(noted),
         price: r.i64("amount_cents"),
@@ -142,32 +154,32 @@ pub struct Place {
     pub tier: String,
     pub status: String,
     /// Paid until.
-    pub until: i64,
+    pub until: Now,
     /// The day it was made: its free month counts from there.
-    pub made: i64,
+    pub made: Now,
     /// The last day one of its devices was here.
-    pub seen: i64,
+    pub seen: Now,
     /// Until when its time came from vouchers or from months of another size.
-    pub given_until: i64,
+    pub given_until: Now,
     /// The end of its free month where it is not the one it was made with.
-    pub free_until: Option<i64>,
+    pub free_until: Option<Now>,
     /// The day its time began again on a drive that had none left; 0: never.
-    pub began: i64,
+    pub began: Now,
     /// An order that came with a drive was ended on it.
     pub ended: bool,
 }
 
 impl Place {
     /// The end of its free first month.
-    fn free_until(&self) -> i64 {
+    fn free_until(&self) -> Now {
         self.free_until
-            .unwrap_or_else(|| pool::pool_period_until(self.made.div_euclid(DAY)))
+            .unwrap_or_else(|| Now::new(pool::pool_period_until(day_of(self.made))))
     }
 
     /// Whether it may be the drive that came with `order`: made in the days before it, its free month untouched.
     fn came_with(&self, order: &Order) -> bool {
-        let ordered = order.approved_at.unwrap_or(0).div_euclid(DAY);
-        let made = self.made.div_euclid(DAY);
+        let ordered = order.approved_at.map_or(0, day_of);
+        let made = day_of(self.made);
         order.with_drive
             && !self.ended
             && (ordered - pool::POOL_MAX_AGE_DAYS.to_i64()..=ordered).contains(&made)
@@ -185,9 +197,9 @@ pub struct Settled {
     pub free_hours: i64,
     /// Paid hours taken off the drive.
     pub back_hours: i64,
-    /// Until when the drive is paid afterwards (unix seconds); at or before today it is read-only at once. None: no drive
+    /// Until when the drive is paid afterwards; at or before today it is read-only at once. None: no drive
     /// changes.
-    pub drive_until: Option<i64>,
+    pub drive_until: Option<Now>,
     /// What the used hours cost, in the order's currency.
     pub value_cents: i64,
     /// What goes back.
@@ -201,61 +213,81 @@ pub struct Settled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cut {
     /// Paid until; at or before today: read-only from now on.
-    until: i64,
+    until: Now,
     /// Until when its time comes from vouchers.
-    given_until: i64,
+    given_until: Now,
     /// It was the drive that came with the order: its free month ends too.
     came_with: bool,
 }
 
+/// The time that counts as used from `from` to `to`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "X-ARCH30-1: the leaders stamp their hours on the nodes' clocks (kept in step by SNTP), and an order's hours are looked up in them by design"
+)]
+fn used(fill: &Fill, from: Now, to: Now) -> Secs {
+    fill.hours(from.on(), to.on()).used()
+}
+
 /// The time an order is ended at: never before it was paid, nor before the newest hour in which somebody looked at the
 /// drive or the last day a device of it was here. So a clock that was set back gives nothing back that is gone.
-fn clock(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> i64 {
+fn clock(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Now {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-ARCH30-1: the hour a leader looked is on the node's clock, and the later of the two is wanted by design; the operator's reader drops looks from more than an hour ahead of the database"
+    )]
+    let looked = fill.newest().map_or(now, |t| t.on::<WorkerClock>());
     now.max(order.approved_at.unwrap_or(now))
-        .max(fill.newest().unwrap_or(now))
+        .max(looked)
         .max(place.map_or(now, |p| p.seen))
 }
 
-/// The hours of `secs`, a begun one included.
-fn begun(secs: i64) -> i64 {
-    secs.max(0).div_euclid(HOUR) + i64::from(secs.max(0).rem_euclid(HOUR) > 0)
+/// The hours of `span`, a begun one included.
+fn begun(span: Secs) -> i64 {
+    let hours = span.get().div_ceil(HOUR.get());
+    i64::try_from(hours).unwrap_or(i64::MAX)
 }
 
 /// The end of `order` at `now`, its months on `place`. `fill`: what the leaders saw in it.
 ///
 /// A clock that is behind the books is taken forward to them ([`clock`]).
 #[must_use]
-pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> Settled {
+pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Settled {
     let approved = order.approved_at.unwrap_or(now);
     let now = clock(order, place, fill, now);
-    let handed = order.issued.max(0) * INSTALMENT_SECS;
+    let handed = order.issued.max(0).saturating_mul(INSTALMENT_SECS);
+    let handed = Secs::from_i64(handed).unwrap_or_default();
     // a locked drive has no time left, and one of another size has other months
     let place = place.filter(|p| p.tier == order.tier && !archive::is_locked(&p.status));
-    let mut free = if order.with_drive { FREE_SECS } else { 0 };
-    let (mut back, mut uncounted, mut drive) = (0, 0, None);
+    let mut free = if order.with_drive {
+        FREE_SECS
+    } else {
+        Secs::ZERO
+    };
+    let (mut back, mut uncounted, mut drive) = (Secs::ZERO, Secs::ZERO, None);
     if let Some(p) = place {
         // its time in the order it runs: the free month, vouchers, months that were paid
         let given = p.until.min(p.free_until().max(p.given_until));
-        let paid_left = (p.until - given.max(now)).max(0);
-        back = paid_left.min(handed).div_euclid(HOUR) * HOUR;
+        let paid_left = p.until.since(given.max(now)).unwrap_or_default();
+        back = Secs::hours(paid_left.min(handed).get() / HOUR.get());
         let came_with = p.came_with(order);
-        let mut left = p.until - back;
+        let mut left = p.until.minus(back);
         if came_with {
-            free = fill.hours(approved, now.min(p.free_until())).used() * HOUR;
+            free = used(fill, approved, now.min(p.free_until()));
             // the rest of the free month ends with the order
-            left -= (p.free_until() - now).max(0);
+            left = left.minus(p.free_until().since(now).unwrap_or_default());
         }
-        if came_with || back > 0 {
-            let voucher = (given - now.max(p.free_until())).max(0);
-            let today = azlin_proto::time::day_start(now);
+        if came_with || back > Secs::ZERO {
+            let voucher = given.since(now.max(p.free_until())).unwrap_or_default();
+            let today = day_start(now);
             // whole days, and never one more than there was; what would end within a day ends now, for a drive has days to
             // write in after its time
-            let day = azlin_proto::time::day_start(left);
-            let until = if day <= today + DAY { today } else { day };
-            let given_until = if voucher > 0 {
-                until - (paid_left - back)
+            let day = day_start(left);
+            let until = if day <= today.plus(DAY) { today } else { day };
+            let given_until = if voucher > Secs::ZERO {
+                until.minus(paid_left.saturating_sub(back))
             } else {
-                0
+                Now::default()
             };
             drive = Some(Cut {
                 until,
@@ -264,13 +296,14 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> Se
             });
         }
         // the day before its time began again was not in the month
-        if back > 0 && p.began >= azlin_proto::time::day_start(approved) {
+        if back > Secs::ZERO && p.began >= day_start(approved) {
             uncounted = DAY;
         }
     }
-    let paid_hours = order.months.max(1) * INSTALMENT_SECS / HOUR;
+    let paid_hours = order.months.max(1) * INSTALMENT_SECS / HOUR.to_i64();
     let free_hours = begun(free);
-    let months = (handed - back + uncounted).min(handed);
+    let months = handed.saturating_sub(back).saturating_add(uncounted);
+    let months = months.min(handed);
     let used_hours = (begun(months) + free_hours).min(paid_hours);
     // a second payment of the same order is no price: all of it goes back
     let price = if order.recurring {
@@ -286,7 +319,7 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> Se
         used_hours,
         paid_hours,
         free_hours,
-        back_hours: back / HOUR,
+        back_hours: back.to_i64() / HOUR.to_i64(),
         value_cents,
         due_cents: due(order, value_cents),
         drive_until: drive.map(|cut: Cut| cut.until),
@@ -358,15 +391,16 @@ async fn place<H: HttpPost>(
     let rows = books.accounts.query(sql, args![id]).await?;
     let r = rows.first().ok_or(Refused::NoDrive)?;
     let f = &read.row.fields;
+    let time = |column: &str| r.opt_i64(column).map(Now::new);
     let place = Place {
         tier: f.tier.clone(),
         status: f.status.clone(),
-        until: f.period_until.map_or(0, |t| t.get()),
-        made: r.i64("created_at"),
-        seen: r.opt_i64("seen").unwrap_or(0),
-        given_until: r.opt_i64("until").unwrap_or(0),
-        free_until: r.opt_i64("free_until"),
-        began: r.opt_i64("began").unwrap_or(0),
+        until: f.period_until.unwrap_or_default(),
+        made: Now::new(r.i64("created_at")),
+        seen: time("seen").unwrap_or_default(),
+        given_until: time("until").unwrap_or_default(),
+        free_until: time("free_until"),
+        began: time("began").unwrap_or_default(),
         ended: r.opt_i64("ended") == Some(1),
     };
     Ok((read.row, place))
@@ -392,7 +426,7 @@ pub async fn plan<H: HttpPost>(
         Some(id) => Some(place(books, macs, id).await?.1),
         None => None,
     };
-    Ok(settle(&order, place.as_ref(), fill, now.get()))
+    Ok(settle(&order, place.as_ref(), fill, now))
 }
 
 /// Ends the order `checkout`, its months on `drive`; without one they count as used. `agreed`: what the operator sends,
@@ -420,7 +454,7 @@ pub async fn end<H: HttpPost>(
         // a drive that is none stops no order
         place(books, macs, id).await?;
     }
-    let day = now.get().div_euclid(DAY);
+    let day = day_of(now);
     let begun = "insert or ignore into ended_orders(checkout_id, day) values(?, ?)";
     books.biz.execute(begun, args![checkout, day]).await?;
     let stop = money_seal::stopped(checkout, true);
@@ -462,8 +496,8 @@ async fn take<H: HttpPost>(
             None => None,
         };
         let place = found.as_ref().map(|(_, p)| p);
-        let settled = settle(&order, place, fill, now.get());
-        let at = clock(&order, place, fill, now.get());
+        let settled = settle(&order, place, fill, now);
+        let at = clock(&order, place, fill, now);
         let tx = taking(&order, found.map(|(row, _)| row), &settled, macs.held, at)?;
         match books.accounts.commit(&tx).await {
             Ok(_) => return Ok(settled),
@@ -482,7 +516,7 @@ fn taking(
     row: Option<DriveRow>,
     settled: &Settled,
     masters: &[MasterKey],
-    now: i64,
+    now: Now,
 ) -> Result<Tx, Refused> {
     let note = serde_json::to_string(settled)
         .map_err(|e| Refused::Db(HranaError::Protocol(e.to_string())))?;
@@ -496,9 +530,9 @@ fn taking(
         return Ok(tx);
     };
     let master = masters.first().ok_or(Refused::Unverified)?;
-    let over = cut.until <= azlin_proto::time::day_start(now);
+    let over = cut.until <= day_start(now);
     let (_, step) = row.step(master, |f| {
-        f.period_until = Some(drives::entitlement::day(cut.until));
+        f.period_until = Some(cut.until);
         if over && f.status == "active" {
             f.status = "read_only".into();
         }
@@ -510,7 +544,7 @@ fn taking(
         ))
         .push(archive::logged_if_changed(
             &row.fields.id,
-            now,
+            now.get(),
             "time_given_back",
             "an order was ended by the operator: the time it paid for ends",
         ));
@@ -599,7 +633,7 @@ pub(crate) async fn waiting<H: HttpPost>(biz: &Client<H>) -> Result<Option<Strin
 
 /// The statement beside a voucher that is spent on `drive`: its time until `until` came from a voucher.
 #[must_use]
-pub(crate) fn given(drive: &str, until: i64) -> Stmt {
+pub(crate) fn given(drive: &str, until: Now) -> Stmt {
     Stmt::new(
         "insert into drive_time(drive, until) values(?, ?) on conflict(drive) do update set until = max(until, excluded.until)",
         args![drive, until],
@@ -608,27 +642,27 @@ pub(crate) fn given(drive: &str, until: i64) -> Stmt {
 
 /// The statement beside a month that is put on `drive`, which had no time left: its time begins on `day`.
 #[must_use]
-pub(crate) fn began(drive: &str, day: i64) -> Stmt {
+pub(crate) fn began(drive: &str, day: Now) -> Stmt {
     Stmt::new(
         "insert into drive_time(drive, began) values(?, ?) on conflict(drive) do update set began = excluded.began",
         args![drive, day],
     )
 }
 
-/// The statement beside the return of a locked drive: what came from vouchers moves with its time by `secs`, and its time
-/// begins on `day`.
+/// The statement beside the return of a locked drive: what came from vouchers moves with its time, which ended
+/// at `from` and ends at `to` now, and it begins on `day`.
 #[must_use]
-pub(crate) fn moved(drive: &str, secs: i64, day: i64) -> Stmt {
+pub(crate) fn moved(drive: &str, from: Now, to: Now, day: Now) -> Stmt {
     Stmt::new(
         "insert into drive_time(drive, began) values(?, ?) on conflict(drive) do update set began = excluded.began, until = case when until = 0 then 0 else max(0, until + ?) end",
-        args![drive, day, secs],
+        args![drive, day, to.get() - from.get()],
     )
 }
 
 /// The statements beside a change of `drive` to a bigger size at `from`, its time worth `num / den` of what it was: the free
 /// month and the vouchers' time shrink with it.
 #[must_use]
-pub(crate) fn resized(drive: &str, from: i64, num: i64, den: i64) -> [Stmt; 3] {
+pub(crate) fn resized(drive: &str, from: Now, num: i64, den: i64) -> [Stmt; 3] {
     let made = "(select created_at / 86400 * 86400 + ? from drives where id = ?)";
     let shrunk =
         |c: &str| format!("{c} = case when {c} > ? then ? + ({c} - ?) * ? / ? else {c} end");
