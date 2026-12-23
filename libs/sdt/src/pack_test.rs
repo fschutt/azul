@@ -518,6 +518,90 @@ fn big_text_files_get_br_and_gzip_variants_that_unpack_to_the_file() {
     assert_eq!(unpack_variant(Variant::Gzip, &packed_gzip, 1 << 20).unwrap(), page.as_bytes());
 }
 
+/// Counts what it is asked, and gives each file below `/img/` a form.
+#[derive(Debug, Default)]
+struct Counting {
+    copies: std::sync::Mutex<std::collections::HashMap<(Vec<u8>, String), Vec<u8>>>,
+    kept: std::sync::atomic::AtomicUsize,
+    /// It says that nothing more fits.
+    full: bool,
+}
+
+impl Optimizer for Counting {
+    fn kept(&self, source: &[u8], how: &str) -> Kept {
+        let Some(found) = self.copies.lock().unwrap().get(&(source.to_vec(), how.to_string())).cloned() else { return Kept::Nothing };
+        self.kept.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Kept::Found(found)
+    }
+
+    fn keep(&self, source: &[u8], how: &str, made: &[u8]) -> Keeping {
+        self.copies.lock().unwrap().insert((source.to_vec(), how.to_string()), made.to_vec());
+        if self.full { Keeping::Failed(ErrorKind::StorageFull) } else { Keeping::Done }
+    }
+
+    fn optimize(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Optimized> {
+        if !meta.optimize.pictures {
+            return Ok(Optimized { fates: not_looked_at(meta, files), ..Optimized::default() });
+        }
+        let mut fates = Fates::default();
+        fates.add(Step::Texts, "/a.css", Fate::Smaller);
+        files.iter().filter(|file| file.path.starts_with("/img/")).for_each(|file| fates.add(Step::Pictures, &file.path, Fate::Smaller));
+        let files: Vec<Extra> = files.iter().filter(|file| file.path.starts_with("/img/")).map(|file| Extra { path: format!("{PICTURES}avif{}", file.path), bytes: b"form".to_vec(), br: None }).collect();
+        Ok(Optimized { files, fates, changed: vec![("/a.css".to_string(), b"a{}".to_vec())], ..Optimized::default() })
+    }
+}
+
+#[test]
+fn a_site_that_says_nothing_gets_copies_and_smaller_pictures_and_the_second_package_takes_the_kept_ones() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    let pack_it = |tables: &str, optimizer: &Counting, name: &str| {
+        site(dir.path(), &minimal(tables));
+        let out = out_dir.path().join(name);
+        let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy", program_version: AZPROXY_VERSION, browser: None };
+        let made = pack_smaller(&request, &[], Some(optimizer), &mut FixedLedger { site_id: SITE_ID, highest: None }, &owner(), &Limits::default(), &mut OsRng).unwrap();
+        let (_, opened) = open(&out, &made);
+        (made, opened)
+    };
+    for n in 0..20 {
+        put(dir.path(), &format!("page{n}.html"), &format!("<p>page {n}</p>\n").repeat(200));
+    }
+    put(dir.path(), "index.html", "<img src=/img/a.jpg>");
+    put(dir.path(), "img/a.jpg", "a photo");
+    put(dir.path(), "a.css", "a  {  }");
+    let optimizer = Counting::default();
+    let (made, opened) = pack_it("", &optimizer, "one.sdt");
+    assert_eq!((made.variants, made.fates.count(Step::Pictures, Fate::Smaller), optimizer.kept.load(std::sync::atomic::Ordering::SeqCst)), (40, 1, 0), "{:?}", made.warnings);
+    assert_eq!(opened.index.find("files/_azl/pic/avif/img/a.jpg").unwrap().method, zip::Method::Stored);
+    // The photo of 7 bytes goes out as "form", and the page of 20 bytes names it.
+    assert_eq!(made.sent.page, Some(Bytes { before: 27, after: 24 }));
+    assert!(made.sent.all.after * 10 < made.sent.all.before, "{:?}", made.sent);
+    assert_eq!(opened.index.find("files/a.css").unwrap().unpacked, 3, "the package has the smaller text");
+    assert_eq!(fs::read(dir.path().join("a.css")).unwrap(), b"a  {  }", "and the folder the one of its owner");
+    let (again, opened) = pack_it("", &optimizer, "two.sdt");
+    assert_eq!((again.variants, optimizer.kept.load(std::sync::atomic::Ordering::SeqCst)), (40, 40));
+    let names: Vec<&str> = opened.index.entries.iter().map(|entry| entry.name.as_str()).filter(|name| name.starts_with("variants/br/")).collect();
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
+    let (off, opened) = pack_it("[optimize]\nvariants = []\npictures = false\ntexts = false\n", &optimizer, "three.sdt");
+    assert_eq!((off.variants, off.fates.count(Step::Pictures, Fate::Left(Why::TurnedOff)), off.fates.count(Step::Copies, Fate::Smaller)), (0, 1, 0));
+    assert_eq!(off.fates.all(Step::Copies), off.files, "no file is left without a word");
+    assert!(opened.index.find("files/_azl/pic/avif/img/a.jpg").is_none());
+    assert_eq!(opened.index.find("files/a.css").unwrap().unpacked, 7);
+}
+
+#[test]
+fn a_store_that_is_full_is_said_once_and_the_package_is_whole() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    site(dir.path(), &minimal(""));
+    put(dir.path(), "index.html", &"<p>one more line</p>\n".repeat(200));
+    let out = out_dir.path().join("full.sdt");
+    let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy", program_version: AZPROXY_VERSION, browser: None };
+    let made = pack_smaller(&request, &[], Some(&Counting { full: true, ..Counting::default() }), &mut FixedLedger { site_id: SITE_ID, highest: None }, &owner(), &Limits::default(), &mut OsRng).unwrap();
+    assert_eq!(made.variants, 2);
+    assert_eq!(made.warnings.iter().filter(|warning| warning.contains("2 smaller files could not be kept")).count(), 1, "{:?}", made.warnings);
+    let plain = run(dir.path(), &out).unwrap();
+    assert_eq!(plain.fates.all(Step::Copies), plain.files);
+}
+
 #[test]
 fn the_same_folder_packs_to_the_same_variant_bytes() {
     let page = "<p>one more line</p>\n".repeat(300);
