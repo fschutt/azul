@@ -29,7 +29,7 @@ use azul_storage::Drive;
 use crate::{
     arrive, editor,
     model::{self, Note, Scope},
-    store::{self, Job, Outcome, SaveJob},
+    store::{self, Job, Marking, Outcome, SaveJob},
     AppState, Overlay, Status,
 };
 
@@ -148,6 +148,7 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     };
     let state = &mut *guard;
     azlin_together_ui::program::follow(state, &mut info.callback_info, &app);
+    mark_files(&mut info.callback_info, &app, state);
     let pause = StdDuration::from_millis(state.settings.autosave_ms);
     let retry = state.retry_at.is_some_and(|at| Instant::now() >= at);
     let due = retry || state.last_edit.is_some_and(|t| t.elapsed() >= pause);
@@ -326,6 +327,24 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
     state.status = Status::Saving;
     spawn(info, app, state, job);
     true
+}
+
+/// The files of the pages that others write in, too, say from which text they were made, before somebody goes on in them who does not take part.
+fn mark_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
+    for id in std::mem::take(&mut state.unmarked) {
+        if state.moving > 0 || state.saving.contains(&id) {
+            state.unmarked.insert(id);
+            continue;
+        }
+        // (A page with changes is written anyway, and says it then.)
+        let Some(note) = state.library.get(&id).filter(|note| !note.dirty && note.moved_from.is_none()) else { continue };
+        let (text, base) = (note.to_file(), note.saved.clone());
+        if text != base {
+            let job = Job::Mark { id: id.clone(), key: note.key(), base, text };
+            state.saving.insert(id);
+            spawn(info, app, state, job);
+        }
+    }
 }
 
 /// Saves every dirty note. Returns whether a save started.
@@ -666,7 +685,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     keep_version(info, app, state, &key, modified, text);
                 }
                 match state.library.get(&note.id) {
-                    Some(mine) if mine.dirty && state.shared.of(&note.id).is_none() => {
+                    Some(mine) if mine.dirty && !state.shared.has(&note.id) => {
                         state.notice = azul_appkit::l10n::t_args(
                             "aznotes-changed-on-disk",
                             &[("title", azul_appkit::l10n::Arg::from(mine.shown_title()))],
@@ -743,6 +762,29 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 }
             }
             crate::refresh_if(any)
+        }
+        Outcome::Marked { id, text, modified, result } => {
+            state.saving.remove(&id);
+            match result {
+                Ok(Marking::Written) => {
+                    state.touched_since_scan.insert(id.clone());
+                    if let Some(note) = state.library.get_mut(&id) {
+                        (note.saved, note.file_modified) = (text, modified);
+                    }
+                }
+                // What the other device wrote goes into the page.
+                Ok(Marking::ChangedElsewhere) => rescan(info, app, state),
+                // (The next save says it.)
+                Err(e) => eprintln!("[aznotes] {id}: {e}"),
+            }
+            if state.closing {
+                // An edit that came in meanwhile is saved first.
+                save_all(info, app, state, true);
+                if nothing_on_the_way(state.saving.len(), state.moving) {
+                    info.close_window();
+                }
+            }
+            Update::DoNothing
         }
         Outcome::Saved {
             id,

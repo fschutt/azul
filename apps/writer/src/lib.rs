@@ -508,7 +508,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     if let Some(mark) = together {
                         st.text_marks.insert(id.clone(), mark);
                     }
-                    let mut doc = DocumentModel::from_markdown(id, markdown);
+                    let mut doc = DocumentModel::from_markdown(id, &markdown);
                     doc.docx_missing = original.is_none() && from_word;
                     if let Some(own) = own {
                         doc.mark_own(own.to_string());
@@ -575,6 +575,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                             doc.save_failed = true;
+                            doc.is_mark_old = !doc.saved.is_empty() && st.shared.of(&id).is_some();
                         }
                         st.notice = azul_appkit::l10n::t_args(
                             "azwriter-doc-unsaved",

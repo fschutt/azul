@@ -75,16 +75,21 @@ pub(crate) fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
 /// Writes `markdown` as document `id`. One write of a document is on its way at a time: a newer text waits for it
 /// (`AppState::queue_save`).
 fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, markdown: String, tag: u64) {
+    let mut markdown = markdown;
+    // (What waited for another write is old by now, and the mark is that of the newest text. A text that has to wait gets its mark now: its
+    // document may be closed when it is written.)
+    if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
+        // (The text that is written says it.)
+        doc.is_mark_old = false;
+        if st.shared.of(&id).is_some() {
+            markdown = doc.markdown();
+            if let Some(mark) = st.shared.saving(&id, doc.doc()) {
+                st.text_marks.insert(id.clone(), mark);
+            }
+        }
+    }
     if st.queue_save(&id, &markdown, tag) {
         return;
-    }
-    let mut markdown = markdown;
-    // (What waited for another write is old by now, and the mark is that of the newest text.)
-    if let Some(doc) = st.open.iter().find(|d| d.id == id).filter(|_| st.shared.of(&id).is_some()) {
-        markdown = doc.markdown();
-        if let Some(mark) = st.shared.saving(&id, doc.doc()) {
-            st.text_marks.insert(id.clone(), mark);
-        }
     }
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
     let text = storage::with_text_mark(text, st.text_marks.get(&id).copied());
@@ -121,7 +126,7 @@ pub(crate) fn keep_origin(st: &mut AppState, info: &mut CallbackInfo, app: &RefA
 pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
     let text = String::from_utf8_lossy(theirs);
     let read = storage::from_file_text(&text);
-    let file = azul::widgets::RichTextDoc::create_from_markdown(read.markdown);
+    let file = azul::widgets::RichTextDoc::create_from_markdown(&*read.markdown);
     let Some(index) = st.index_of(id) else { return false };
     let Some(doc) = st.open.get_mut(index) else { return false };
     match st.shared.take_file(id, &mut doc.editor, *info, &file, read.together) {
@@ -132,6 +137,11 @@ pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, ap
     // What the file has now.
     doc.saved = file.to_markdown().as_str().to_string();
     let is_old = doc.is_dirty();
+    // drop: the mark of the file as it was before
+    let _ = st.text_marks.remove(id);
+    if let Some(mark) = read.together {
+        st.text_marks.insert(id.to_string(), mark);
+    }
     st.on_disk.insert(id.to_string(), Mark::of(theirs));
     // drop: the one that waited is older than the text that is written now
     let _ = st.take_queued(id);
@@ -160,6 +170,10 @@ pub(crate) fn changed_elsewhere(st: &mut AppState, info: &mut CallbackInfo, app:
 /// The documents with changes are written by themselves when they are due (`crate::app::autosave_due`), once per tick of the
 /// pagination timer.
 pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    // (At once: a device that does not take part may go on in such a file at any moment.)
+    for index in st.unmarked_files() {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
     st.autosave_ticks = st.autosave_ticks.saturating_add(1);
     let failed = st.open.iter().any(|d| d.save_failed);
     if crate::app::autosave_due(st.autosave_ticks, st.quiet_ticks, failed) {
@@ -173,7 +187,7 @@ pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny)
 pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) {
     sync_doc(st, info);
     let dirty: Vec<usize> = (0..st.open.len())
-        .filter(|&i| st.open[i].is_dirty())
+        .filter(|&i| st.open[i].is_dirty() || st.open[i].is_mark_old)
         .collect();
     for index in dirty {
         save_at(st, info, app, index, tag);
@@ -725,6 +739,9 @@ fn rich_commands(
     handle: &RefAny,
     commands: Vec<azul::widgets::RichTextCommand>,
 ) -> Update {
+    if st.may_only_read() && commands.iter().any(|cmd| !matches!(cmd, azul::widgets::RichTextCommand::Copy)) {
+        return Update::DoNothing;
+    }
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
@@ -742,6 +759,10 @@ fn rich_commands(
 /// document has leave the title as it is. A device's own version loses the mark behind its title.
 fn set_title(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny, text: &str) -> Update {
     st.title_draft = None;
+    if st.may_only_read() {
+        // (The line shows the title again.)
+        return Update::RefreshDom;
+    }
     sync_doc(st, info);
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;

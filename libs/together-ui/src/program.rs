@@ -30,6 +30,8 @@ use crate::{
 /// How often a document that is open with others is looked at (ms).
 const LOOK_MS: u64 = 80;
 const PREFIX: &str = "shared-";
+/// How often it is asked whether a file is written that has to say what it was made from (ms).
+const MARK_AGAIN_MS: u64 = 1_000;
 
 /// What became of the wish to show a document that came by a link.
 #[must_use]
@@ -67,8 +69,13 @@ pub trait Program: Sized + 'static {
     fn shown(&self) -> Option<String>;
     /// The text of `id`; `None`: it is not open any more.
     fn text(&self, id: &str) -> Option<RichTextDoc>;
+    /// The text of the file of `id`, when the window has a newer one that was not written yet.
+    fn older_file(&self, id: &str) -> Option<RichTextDoc>;
     /// What the file of `id` said it was written from, when it was read or written last ([`WithOthers::saving`]).
     fn text_mark(&self, id: &str) -> Option<TextMark>;
+    /// The text of `id` in the window was made from the text of this mark, and its file is to say so: it is written again, also when it has the
+    /// same text. (But not over a text that the program has not read: another device wrote that in the meantime.)
+    fn set_text_mark(&mut self, id: &str, mark: TextMark);
     /// Runs `f` on the editor of `id`.
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R>;
     /// Others changed `id`, or the person did: it is to be saved, its pages are old.
@@ -121,6 +128,12 @@ impl WithOthers {
         self.live.iter().find(|(doc, _)| doc == id).map(|(_, live)| live)
     }
 
+    /// Whether `id` is open with others, or is being opened.
+    #[must_use]
+    pub fn has(&self, id: &str) -> bool {
+        self.of(id).is_some() || self.starting.iter().any(|(doc, _)| doc == id)
+    }
+
     fn of_mut(&mut self, id: &str) -> Option<&mut LiveDoc> {
         self.live.iter_mut().find(|(doc, _)| doc == id).map(|(_, live)| live)
     }
@@ -143,7 +156,7 @@ impl WithOthers {
         self.reads_only(id)
     }
 
-    /// The host of the document `id` lets this person only read it, or has not said yet.
+    /// The host of the document `id` lets this person only read it, or has not said yet: a tool that changes the text does nothing then.
     #[must_use]
     pub fn reads_only(&self, id: &str) -> bool {
         self.of(id).is_some_and(|live| matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over))
@@ -157,12 +170,13 @@ impl WithOthers {
     }
 
     /// The program found `file` with the mark `mark` in the place of its own file of `id`, which has the text `mine` in the window.
-    pub fn with_file(&self, id: &str, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
-        let Some(live) = self.of(id).filter(|live| live.is_open()) else { return Found::Alone };
-        match live.with_file(file, mark, mine) {
-            Some(both) => Found::New(both),
-            None => mine.cloned().or_else(|| live.shown_doc()).map_or(Found::Alone, Found::Known),
+    /// When something was changed in it, the program is to have that text from now on, and to say so ([`WithOthers::replaced`]).
+    pub fn with_file(&mut self, id: &str, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
+        if let Some(live) = self.of_mut(id) {
+            return live.with_file(file, mark, mine);
         }
+        let starting = self.starting.iter_mut().find(|(doc, _)| doc == id);
+        starting.map_or(Found::Alone, |(_, starting)| starting.with_file(file, mark, mine))
     }
 
     /// Whether `id` came by a link and waits for the text of its file. When there is no such file, it is an empty document.
@@ -175,12 +189,15 @@ impl WithOthers {
     /// others. The program builds its window again then.
     pub fn take_file(&mut self, id: &str, editor: &mut RichTextEditorState, info: CallbackInfo, file: &RichTextDoc, mark: Option<TextMark>) -> Found {
         let found = self.with_file(id, file, mark, Some(&editor.doc));
-        if let (Found::New(both), Some(live)) = (&found, self.of_mut(id)) {
+        if let Found::New(both) = &found {
             let before = editor.doc.clone();
+            let people = self.of(id).map_or_else(Vec::new, |live| live.people().to_vec());
             // drop: the window is built again whatever the editor asks for
-            let _ = editor.take_in(info, both.clone(), crate::editor::everybody(live.people()));
-            live.fell_behind(&before);
-            live.unsaid = true;
+            let _ = editor.take_in(info, both.clone(), crate::editor::everybody(&people));
+            if let Some(live) = self.of_mut(id) {
+                live.fell_behind(&before);
+                live.unsaid = true;
+            }
         }
         found
     }
@@ -230,13 +247,47 @@ fn login_name() -> Option<String> {
     ["AZSHARE_NAME", "USER", "USERNAME"].iter().filter_map(|key| std::env::var(key).ok()).find(|name| !name.trim().is_empty())
 }
 
+/// `id` is not open to this person any more, and will be by another link: what they wrote since is in the program's text. The mark of the text
+/// which that was made from.
+fn leave<P: Program>(app: &mut P, id: &str) -> Option<TextMark> {
+    let text = app.text(id);
+    let all = app.with_others_mut();
+    let mark = text.and_then(|text| all.saving(id, &text));
+    all.live.retain(|(doc, _)| doc != id);
+    if let Some(mark) = mark {
+        app.set_text_mark(id, mark);
+    }
+    mark
+}
+
+/// The text of the file, when the window has a newer one, and what the file says that it was made from. `left`: what the window's text was
+/// made from ([`leave`]); the file is older then, and was made from another text.
+fn made_from<P: Program>(app: &P, id: &str, left: Option<TextMark>) -> (Option<RichTextDoc>, Option<TextMark>) {
+    left.map_or_else(|| (app.older_file(id), app.text_mark(id)), |mark| (None, Some(mark)))
+}
+
+/// The document was opened. Its file has to say what it was made from before somebody goes on in it who does not take part: else nobody knows
+/// what they removed.
+fn mark_file<P: Program>(app: &mut P, id: &str, live: &mut LiveDoc, now: u64) {
+    if live.mark_at.is_none_or(|at| now < at) {
+        return;
+    }
+    if app.older_file(id).is_some() {
+        // (It will be written, or is just now, perhaps with what it said before.)
+        live.mark_at = Some(now + MARK_AGAIN_MS);
+        return;
+    }
+    live.mark_at = None;
+    if let Some(mark) = live.mark().filter(|mark| app.text_mark(id) != Some(*mark)) {
+        app.set_text_mark(id, mark);
+    }
+}
+
 /// Opens document `id` with others. (Once: a second wish for the same document changes nothing, but for a new link to one that is over.)
 fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
+    let is_over = how.is_some() && app.with_others().of(id).is_some_and(|live| live.says() == Says::Over);
+    let left = if is_over { leave(app, id) } else { None };
     let all = app.with_others_mut();
-    if how.is_some() && all.of(id).is_some_and(|live| live.says() == Says::Over) {
-        // (What the person wrote since is in the program's text, and what it was made from is noted.)
-        all.live.retain(|(doc, _)| doc != id);
-    }
     if all.of(id).is_some() || all.starting.iter().any(|(doc, _)| doc == id) {
         return;
     }
@@ -248,13 +299,13 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
     let typed = all.share.name.trim().to_string();
     let person = Some(typed).filter(|name| !name.is_empty()).or_else(login_name).unwrap_or_else(|| t("azshare-guest"));
     let doc = app.text(id).filter(|d| !is_guest(id) || !d.is_blank());
-    let mark = app.text_mark(id);
+    let (file, mark) = made_from(app, id, left);
     let all = app.with_others_mut();
     let keyring = all.keyrings.get_or_insert_with(|| AppKeyrings::opened_for("a document that several people write")).background();
     let how = how.unwrap_or_else(|| {
         How::Home(Home { folder: folder.join("space"), state: folder.join("state"), keyring: keyring.clone(), name: person.clone() })
     });
-    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc, mark };
+    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc, file, mark };
     all.starting.push((id.to_string(), Starting::new(wish, keyring)));
     app.mark(id, true);
 }
@@ -382,6 +433,9 @@ impl<P: Program> ShareHost for P {
 fn started<P: Program>(app: &mut P) -> bool {
     let mut refresh = false;
     for (id, mut starting) in std::mem::take(&mut app.with_others_mut().starting) {
+        if let Some(text) = app.on_editor(&id, |editor| editor.doc.clone()) {
+            starting.typed(&text);
+        }
         match starting.look() {
             None => app.with_others_mut().starting.push((id, starting)),
             Some(Ok(live)) => {
@@ -438,10 +492,11 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
             app.with_others_mut().followed.clear();
             continue;
         };
-        app.with_others_mut().live.push((id.clone(), live));
         if looked.changed {
             app.changed(&id);
         }
+        mark_file(app, &id, &mut live, now);
+        app.with_others_mut().live.push((id.clone(), live));
         if let (Some(file), Some(doc)) = (text_file.as_ref().filter(|_| shown.as_ref() == Some(&id)), app.text(&id)) {
             let new = format!("{file}.new");
             if let Err(e) = std::fs::write(&new, doc.plain_text().as_str()).and_then(|()| std::fs::rename(&new, file)) {
@@ -471,3 +526,7 @@ fn tell(live: &LiveDoc, now: u64) {
     let people: Vec<String> = live.people().iter().map(|p| format!("{}@{}", p.name, place(p.caret))).collect();
     println!("AZSHARE_PEOPLE {now} {:?} me@{} {}", live.says(), place(live.place()), people.join(" "));
 }
+
+#[cfg(test)]
+#[path = "program_test.rs"]
+mod program_test;
