@@ -60,6 +60,9 @@ pub struct ModelSpec {
     pub repo: &'static str,
     /// The commit of the repository the files are pinned to (40 hex digits).
     pub commit: &'static str,
+    /// The commits this model had before, in full: their files go once the ones of `commit` are here. Every other folder stays: a newer
+    /// version of another app may have made it, and the models folder belongs to all of them.
+    pub superseded: &'static [&'static str],
     /// BCP 47 language codes the model was trained on, as far as its card says.
     pub languages: &'static [&'static str],
     /// The memory the model needs free while it is loaded, megabytes: the measured peak of the process at the longest prompt the app
@@ -97,6 +100,7 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
     licence: "Apache-2.0",
     repo: "onnx-community/kev-0.6b-ONNX",
     commit: "5a827091b3d58fe4fdfc02a5a5b2ce364047d678",
+    superseded: &[],
     languages: &["en"],
     // Measured on onnxruntime: 559 MB at the longest test sequence, 499 tokens (the text of a mail is cut at 384 tokens, and a
     // question is added). 559 + 10 percent = 615, rounded up to 100.
@@ -161,6 +165,7 @@ pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
     licence: "Apache-2.0",
     repo: "jaredpalmer/kev-0.6b, merged into Qwen/Qwen3-0.6B-Base and packed as GGUF",
     commit: "b5b1f6eae8e4bebffe8c5bcaa064716a09b57370",
+    superseded: &[],
     languages: &["en"],
     ram_mb: 1100,
     files: &[
@@ -192,6 +197,7 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     licence: "Apache-2.0",
     repo: "unsloth/Qwen3-0.6B-GGUF",
     commit: "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+    superseded: &[],
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
     // Measured on the candle runtime: 1,580 MB at a prompt of 3,000 tokens, the size of a chunk of 1,800 words. 1,580 + 10 percent
     // = 1,738, rounded up to 100.
@@ -225,6 +231,7 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     licence: "Apache-2.0",
     repo: "unsloth/Qwen3-1.7B-GGUF",
     commit: "d7f544eead698dbd1f15126ef60b45a1e1933222",
+    superseded: &[],
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
     // Measured on the candle runtime: 3,059 MB at a prompt of 3,000 tokens. 3,059 + 10 percent = 3,365, rounded up to 100.
     ram_mb: 3400,
@@ -261,6 +268,7 @@ pub static QWEN3_4B: ModelSpec = ModelSpec {
     licence: "Apache-2.0",
     repo: "Qwen/Qwen3-4B-GGUF",
     commit: "bc640142c66e1fdd12af0bd68f40445458f3869b",
+    superseded: &[],
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
     ram_mb: 7200,
     files: &[

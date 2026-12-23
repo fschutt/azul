@@ -263,6 +263,7 @@ pub fn plan_partial(
                     out.hits.insert(*uid, hits);
                 }
             }
+            Err(azul_localai::ask::AiError::Cancelled) => return (Err(SyncError::Stopped), out),
             Err(e) => return (Err(SyncError::Protocol(format!("the model: {}", e.key()))), out),
         }
         out.last = *uid;

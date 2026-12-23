@@ -653,9 +653,8 @@ pub(crate) extern "C" fn on_report(mut data: RefAny, _info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     with(&mut app, |s| {
-        if !azul_appkit::abuse::open(&report_of(s, &who)) {
-            s.notice = Phrase::new(azul_appkit::abuse::NO_MAIL_KEY).arg("address", azul_appkit::abuse::ADDRESS).into();
-        }
+        let words = if azul_appkit::abuse::open(&report_of(s, &who)) { azul_appkit::abuse::OPENED_KEY } else { azul_appkit::abuse::NO_MAIL_KEY };
+        s.notice = Phrase::new(words).arg("address", azul_appkit::abuse::ADDRESS).into();
     })
 }
 

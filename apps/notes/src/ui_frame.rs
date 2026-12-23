@@ -46,8 +46,8 @@ pub(crate) fn phone_now(s: &AppState) -> bool {
 /// page out and keeps the frame clear of the system's bars and of the keyboard; the pieces are AzNotes'.
 pub(crate) fn frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, look: &Look) -> Dom {
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
-    let sidebar = azul_appkit::rail_budget::fit_last(ui_sidebar::sidebar(s, app), s.phone, info);
-    let sidebar = azul_appkit::frame::sidebar_in_window(sidebar, info);
+    // Not cut to the height of a phone's window as in the other apps: the rail is the only place of a phone's formats (`ui_ribbon`).
+    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip);
     // File's page (the settings) stands in the note's place, and the history's drawer has no note to show beside it; else the

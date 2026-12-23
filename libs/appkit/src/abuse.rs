@@ -4,6 +4,10 @@
 /// Where reports of abuse go.
 pub const ADDRESS: &str = "abuse@azlin.io";
 
+/// The key of the words after the email was opened, with the argument `address`. A desktop does not say whether a mail program took it, so
+/// the person is told where the report is and that it is sent from there.
+pub const OPENED_KEY: &str = "kit-abuse-opened";
+
 /// The key of the words for a computer on which no mail program opened; it takes the argument `address`.
 pub const NO_MAIL_KEY: &str = "kit-abuse-no-mail";
 
@@ -31,6 +35,11 @@ pub struct Report {
     pub written_ms: u64,
 }
 
+/// A character that shows text in another order or on another line than it stands: in a name it could fake a field of the email.
+fn misleads(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
 /// Everything but the letters a link may hold as they are.
 fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -46,7 +55,7 @@ fn encode(text: &str) -> String {
 
 /// A field on one line, so that a name with line breaks adds no lines of its own to the email.
 fn one_line(text: &str) -> String {
-    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(120).collect();
+    let flat: String = text.chars().map(|c| if c.is_control() || misleads(c) { ' ' } else { c }).take(120).collect();
     flat.trim().to_string()
 }
 
@@ -69,15 +78,19 @@ pub fn link(report: &Report) -> String {
         field("Written (Unix ms)", &report.written_ms.to_string());
     }
     let mut out = format!("mailto:{ADDRESS}?subject={}&body={}", encode(&format!("{}: report", report.app)), encode(&lines.join("\r\n")));
-    if !report.text.is_empty() {
+    let (cut, none) = (encode(" [...]"), encode("\r\n\r\n[no text]"));
+    if !report.text.trim().is_empty() {
         out.push_str(&encode("\r\n\r\n"));
-        for c in report.text.chars() {
+        for c in report.text.chars().filter(|c| !misleads(*c)) {
             let next = encode(c.encode_utf8(&mut [0; 4]));
-            if out.len() + next.len() > MAX_LINK {
+            if out.len() + next.len() + cut.len() > MAX_LINK {
+                out.push_str(&cut);
                 break;
             }
             out.push_str(&next);
         }
+    } else if !report.message.is_empty() {
+        out.push_str(&none);
     }
     out
 }

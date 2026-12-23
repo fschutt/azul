@@ -2417,8 +2417,9 @@ fn run_sync(
 
 /// The sorting pass with the Kev model of this device (`models` is the models folder): the words decide first, and the model answers
 /// what they cannot, loaded when the first question reaches it and freed when the pass ends. With no Kev model installed only the words
-/// decide. With `waits` (the battery) and a model the pass is left out: its mails are still new to the next one. A model or a runtime that cannot be loaded stops the pass at that mail, keeps what was decided before it, and its sentence
-/// is kept in `report.ai_problem`.
+/// decide. With `waits` (the battery) the pass stops at the first mail that needs the model
+/// and says nothing: what the words decided before it is kept, and the next pass goes on at that mail. A model or a runtime that cannot be
+/// loaded stops the pass the same way, and its sentence is kept in `report.ai_problem`.
 fn sort_with_local(
     report: &mut SyncReport,
     store: &MailStore,
@@ -2430,6 +2431,12 @@ fn sort_with_local(
     let models = azul_localai::store::ModelStore::at(models);
     let mut kev = azul_localai::local::LocalKev::of(&models);
     if waits && kev.is_some() {
+        // (Cancelled is the stop that was asked for; anything else is a fault of the mail folder)
+        match ai_run::after_sync(store, rules, Some(&mut NotNow), limits, &|| false) {
+            Ok(outcome) => report.ai = Some(outcome),
+            Err(SyncError::Stopped) => {}
+            Err(why) => report.ai_problem = Some(why.to_string()),
+        }
         return;
     }
     let classifier = kev.as_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
@@ -2443,6 +2450,19 @@ fn sort_with_local(
     // The only Kev file here is the ONNX one of the catalog: say why the words decide alone.
     if report.ai_problem.is_none() {
         report.ai_problem = azul_localai::local::kev_onnx_only(&models).map(str::to_string);
+    }
+}
+
+/// In the place of the model while the device runs on its battery: no question is answered now.
+struct NotNow;
+
+impl azul_localai::ask::Classifier for NotNow {
+    fn version(&self) -> &str {
+        azul_localai::catalog::KEV_0_6B_GGUF.version
+    }
+
+    fn ask(&mut self, _text: &str, _questions: &[&str], _cancel: &dyn Fn() -> bool) -> Result<Vec<Option<f32>>, azul_localai::ask::AiError> {
+        Err(azul_localai::ask::AiError::Cancelled)
     }
 }
 
