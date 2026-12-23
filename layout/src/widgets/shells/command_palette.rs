@@ -40,7 +40,7 @@ use azul_css::{
 };
 
 use super::{
-    inner_theme, look_for, part, root_classes, stack_state, state_classes, text, ShellLook,
+    inner_theme, look_for, part, root_classes, stack_selected, state_classes, text, ShellLook,
     CHROME_ROW_BASE, GROW_LABEL_BASE, ITEM_BASE, LABEL_BASE, OVERLAY_BASE, SCROLL_COLUMN_BASE,
 };
 use crate::{
@@ -657,7 +657,7 @@ fn row(
     let selected = row_index == 0;
     let base = part(ITEM_BASE, &look.palette_row);
     let css = if selected {
-        stack_state(&base, &look.palette_row_selected)
+        stack_selected(&base, &look.palette_row_selected)
     } else {
         base
     };

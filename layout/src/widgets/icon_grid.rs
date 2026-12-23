@@ -1923,7 +1923,7 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
         let mut style = part(&item_base(x, y, w, h), &look.item);
         let mut classes = alloc::vec![Class(AzString::from_const_str(ITEM_CLASS))];
         if is_selected {
-            style = stacked(style, &look.item_selected);
+            style = stacked(style, &[look.item_selected.as_slice(), &crate::widgets::themes::decl::selected_mark()].concat());
             classes.push(Class(AzString::from_const_str(ITEM_SELECTED_CLASS)));
         }
         if is_focused {
