@@ -30,6 +30,7 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "ReadOnlyPaths=/var/lib/azproxy",
         "ReadWritePaths=/var/lib/azrun",
         "UMask=0027",
+        "LimitNOFILE=65536",
         "LimitCORE=0",
         "KillMode=control-group",
         "OOMPolicy=continue",
