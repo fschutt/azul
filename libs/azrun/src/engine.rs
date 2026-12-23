@@ -52,6 +52,9 @@ pub static DB_NAME_ENV: &str = "AZL_DB_NAME";
 pub static DB_USER_ENV: &str = "AZL_DB_USER";
 pub static DB_PASSWORD_ENV: &str = "AZL_DB_PASSWORD";
 pub static CLIENT_JS_ENV: &str = "AZL_CLIENT_JS";
+/// The usual variables of the user, and the one of a URL with him: the file of the runner for PHP gives them the name of each request.
+pub static USER_NAMES: [&str; 2] = ["DB_USER", "DB_USERNAME"];
+pub static URL_NAME: &str = "DATABASE_URL";
 
 /// The package file of a runtime: `tools/HEX`.
 #[must_use]
@@ -129,7 +132,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         database_names(&mut plain, &mut hidden, relay, port);
     }
     if crate::phpwire::has_guest_folder(engine) {
-        words = crate::phpwire::with_prepend(words, plan, secrets_dir);
+        words = crate::phpwire::with_prepend(words, plan, secrets_dir, port.is_some());
     }
     if let Some(outside) = &plan.outside {
         crate::outside::names(&mut plain, &mut hidden, outside)?;
@@ -275,19 +278,19 @@ fn usual_names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String, Stri
             "DB_HOST" => format!("127.0.0.1:{port}"),
             "DB_PORT" => port.to_string(),
             "DB_NAME" | "DB_DATABASE" => relay.database.clone(),
-            "DB_USER" | "DB_USERNAME" => relay.user.clone(),
+            name if USER_NAMES.contains(&name) => relay.user.clone(),
             "DB_CONNECTION" => "mysql".to_string(),
             _ => continue,
         };
     }
     // The URL holds the password, so it is one of the hidden ones, wherever the version has it. Its options stay.
-    let is_url = |(name, _): &(String, String)| name == "DATABASE_URL";
+    let is_url = |(name, _): &(String, String)| name == URL_NAME;
     if let Some(old) = plain.iter().chain(hidden.iter()).find(|one| is_url(one)).map(|(_, value)| value.clone()) {
         plain.retain(|one| !is_url(one));
         hidden.retain(|one| !is_url(one));
         let options = old.split_once('?').map_or_else(String::new, |(_, options)| format!("?{options}"));
         let name: String = relay.database.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
-        hidden.push(("DATABASE_URL".to_string(), format!("mysql://{}:{}@127.0.0.1:{port}/{name}{options}", relay.user, relay.password)));
+        hidden.push((URL_NAME.to_string(), format!("mysql://{}:{}@127.0.0.1:{port}/{name}{options}", relay.user, relay.password)));
     }
 }
 
