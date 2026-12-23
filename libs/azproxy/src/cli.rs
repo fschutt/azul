@@ -1738,7 +1738,7 @@ fn cert_command(home: &Home, network: &str, host: &str) -> Result<Vec<String>, F
 fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
     // The account of the network on this computer is the one whose terms were accepted when it was made.
     if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
-        return Ok(format!("{host}: the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
+        return Err(Failure::new(exit::TRY_LATER, "acme", format!("the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}")));
     }
     let words = cert_command(home, network, host)?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
