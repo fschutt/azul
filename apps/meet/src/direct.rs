@@ -357,6 +357,18 @@ impl DirectState {
         }
     }
 
+    /// The call of endpoint `id` on connection `handle` was accepted here, perhaps while this side calls too.
+    pub fn accepted_here(&mut self, handle: u64, id: &str) {
+        // Who dials while the other one's call is on its way sees that one come up first: both sides take it for their own call, and
+        // the accepted one is this side's own as well. It rings no more.
+        if self.outgoing.as_ref().is_some_and(|out| out.handle == Some(handle)) {
+            self.outgoing = None;
+        }
+        if let Some(out) = self.outgoing.as_mut() {
+            out.accepted_meanwhile.push(id.to_string());
+        }
+    }
+
     /// The name of the person with endpoint id `id` in (or expected by) the call.
     #[must_use]
     pub fn name_of(&self, id: &str) -> Option<String> {

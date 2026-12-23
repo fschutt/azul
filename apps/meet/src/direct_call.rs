@@ -322,7 +322,10 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
     }
     // They called too, and nobody answered that here: they are in the call now, so nothing asks any more.
     if let Some(asked) = s.direct.incoming.take_if(|call| call.id.eq_ignore_ascii_case(&person.id)) {
-        disconnect(s, asked.handle);
+        // (it can have asked on the connection of this very call: `DirectState::accepted_here`)
+        if asked.handle != handle {
+            disconnect(s, asked.handle);
+        }
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
     eprintln!("[azmeet] {}: in a direct call with {}", s.name, person.name);
@@ -572,9 +575,7 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
     let Some(call) = s.direct.incoming.take() else {
         return Update::DoNothing;
     };
-    if let Some(out) = s.direct.outgoing.as_mut() {
-        out.accepted_meanwhile.push(call.id.clone());
-    }
+    s.direct.accepted_here(call.handle, &call.id);
     // A meeting entered while it rang is left first: this side is in one call.
     let left = if accepts_peers(s) && !s.direct.in_call { leave_meeting(s) } else { None };
     send(

@@ -106,3 +106,32 @@ fn a_call_to_somebody_who_called_too_and_is_in_the_call_ends_without_a_word() {
     assert!(on_disconnected(&mut s, 1));
     assert!(s.direct.outgoing.is_none() && s.direct.note.is_empty() && s.direct.in_call_with(2));
 }
+
+/// Ben dialed while Ada's call was on its way to him: her connection came up first on both sides, rings here and asks here.
+#[test]
+fn two_calls_on_one_connection_are_one_call_whoever_accepts() {
+    let _words = crate::l10n::in_english();
+    let on_one_connection = || {
+        let mut s = who_called_each_other(Some(1));
+        (s.direct.people, s.remotes) = (Vec::new(), Vec::new());
+        s.direct.knocks.push(Knock { handle: 1, id: BEN.to_string(), since_ms: 0 });
+        s.direct.outgoing.as_mut().expect("it rings").accepted_meanwhile.clear();
+        assert!(on_message(&mut s, 1, DirectMsg::Hello { name: "Ben".into(), ticket: String::new(), safety: direct::SAFETY_V2 }));
+        assert_eq!(s.direct.incoming.as_ref().map(|call| call.handle), Some(1), "it asks");
+        s
+    };
+    let in_the_call_on_1 = |s: &MeetState| s.direct.in_call_with(1) && s.remotes.len() == 1 && s.direct.outgoing.is_none() && s.direct.incoming.is_none();
+    // Ben accepts: his answer comes on the connection that asks here
+    let mut s = on_one_connection();
+    let accept = || DirectMsg::Accept { name: "Ben".into(), ticket: String::new(), safety: direct::SAFETY_V2 };
+    assert!(on_message(&mut s, 1, accept()));
+    assert!(in_the_call_on_1(&s));
+    // Ada accepts, and Ben's own answer comes after it
+    let mut s = on_one_connection();
+    let call = s.direct.incoming.take().expect("the prompt");
+    s.direct.accepted_here(call.handle, &call.id);
+    assert!(s.direct.outgoing.is_none(), "nothing rings that could end the call later");
+    start_call(&mut s, 1, RosterPeer { id: call.id, name: call.name, ticket: call.ticket }, call.words);
+    assert!(!on_message(&mut s, 1, accept()));
+    assert!(in_the_call_on_1(&s));
+}
