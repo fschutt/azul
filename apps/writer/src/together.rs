@@ -38,6 +38,10 @@ impl Program for AppState {
         self.text_marks.get(id).copied()
     }
 
+    fn set_text_mark(&mut self, id: &str, mark: TextMark) {
+        self.text_marks.insert(id.to_string(), mark);
+    }
+
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {
         self.open.iter_mut().find(|d| d.id == id).map(|d| f(&mut d.editor))
     }

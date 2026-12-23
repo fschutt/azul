@@ -18,6 +18,7 @@ use crate::{
     home::{device, Home},
     kept::TextMark,
     live::{Live, Relay},
+    program::Found,
 };
 
 /// How the document is opened.
@@ -46,6 +47,8 @@ pub struct Wish {
 /// A document that is being opened.
 pub struct Starting {
     wish: Option<Wish>,
+    /// The document of the wish: the person may go on writing while the keyring is asked.
+    own: Option<Own>,
     keys: Receiver<Result<([u8; 32], [u8; 16]), String>>,
 }
 
@@ -80,7 +83,19 @@ impl Starting {
             // drop: the other end is in the value that is made here
             let _ = failed.send(Err(e.to_string()));
         }
-        Starting { wish: Some(wish), keys }
+        let mut wish = wish;
+        let own = wish.doc.take().map(|doc| Own::new(doc, wish.mark));
+        Starting { wish: Some(wish), own, keys }
+    }
+
+    /// The person went on writing: `doc` is their text now.
+    pub(crate) fn typed(&mut self, doc: &RichTextDoc) {
+        Own::typed(&mut self.own, doc);
+    }
+
+    /// The program found another file in the place of its own ([`LiveDoc::with_file`]).
+    pub(crate) fn with_file(&mut self, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
+        Own::with_file(&mut self.own, file, mark, mine)
     }
 
     /// The document, when the keys are there; `None`: not yet.
@@ -92,6 +107,7 @@ impl Starting {
             Err(TryRecvError::Disconnected) => Err(String::from("the part of the program that reads the keys has stopped")),
         };
         let wish = self.wish.take()?;
+        let own = self.own.take();
         Some(keys.and_then(|(key, guest)| {
             // Each link is another person to the others, with steps of their own.
             let name = match &wish.how {
@@ -106,7 +122,7 @@ impl Starting {
             let live = Live::open(setup, &wish.name, Box::new(files), key, wish.relay)?;
             // (Now: a damaged copy was put aside when it was opened.)
             let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
-            LiveDoc::new(live, wish.doc.map(|doc| Own::new(doc, wish.mark)), &wish.own, left).map_err(|e| e.to_string())
+            LiveDoc::new(live, own, &wish.own, left).map_err(|e| e.to_string())
         }))
     }
 }

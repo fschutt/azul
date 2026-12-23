@@ -37,6 +37,12 @@ impl Program for AppState {
         self.library.get(id)?.meta.text_mark()
     }
 
+    fn set_text_mark(&mut self, id: &str, mark: TextMark) {
+        if let Some(note) = self.library.get_mut(id) {
+            note.meta.set_text_mark(mark);
+        }
+    }
+
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {
         let doc = self.text(id)?;
         if self.open.as_deref() == Some(id) {

@@ -68,8 +68,8 @@ impl World {
         self.dir.path().join(device)
     }
 
-    /// The program of `device` starts with its file.
-    fn open(&self, device: &str, file: Option<&File>) -> LiveDoc {
+    /// The program of `device` starts with its file, and the document is not open yet.
+    fn begin(&self, device: &str, file: Option<&File>) -> LiveDoc {
         let own = self.own(device);
         let home = Home { folder: self.dir.path().join("space"), state: own.join("state"), keyring: self.keyring.clone(), name: String::from("Anna") };
         let wish = Wish {
@@ -91,8 +91,25 @@ impl World {
             std::thread::sleep(Duration::from_millis(5));
         };
         live.live.set_off(true);
+        live
+    }
+
+    fn open(&self, device: &str, file: Option<&File>) -> LiveDoc {
+        let mut live = self.begin(device, file);
         self.until(&mut live, "it is open", LiveDoc::is_open);
         live
+    }
+
+    /// The program finds `file` in the place of its own, and the window has the text that comes out of it.
+    fn take(&self, live: &mut LiveDoc, file: &File) -> String {
+        match live.with_file(&file.doc, file.mark, None) {
+            Found::New(doc) => {
+                assert_eq!(live.mine(&doc, self.now()), Taken::Yes);
+                text_of(&doc)
+            }
+            Found::Known(doc) => text_of(&doc),
+            Found::Alone => panic!("it is open"),
+        }
     }
 
     fn until(&self, live: &mut LiveDoc, what: &str, done: impl Fn(&LiveDoc) -> bool) {
@@ -237,16 +254,107 @@ fn a_file_that_another_program_put_in_the_place_of_ones_own() {
     let w = World::new();
     let (mut a, first) = w.begun("a", "one\n\ntwo");
     assert_eq!(a.mine(&doc_of("zero\n\none\n\ntwo"), w.now()), Taken::Yes);
-    let found = |markdown: &str, mark, mine: Option<&str>| {
+    let mut found = |markdown: &str, mark, mine: Option<&str>| {
         let mine = mine.map(doc_of);
-        a.with_file(&doc_of(markdown), mark, mine.as_ref()).as_ref().map(text_of)
+        match a.with_file(&doc_of(markdown), mark, mine.as_ref()) {
+            Found::New(doc) => (true, text_of(&doc)),
+            Found::Known(doc) => (false, text_of(&doc)),
+            Found::Alone => panic!("it is open"),
+        }
     };
-    assert_eq!(found("one\n\ntwo", first.mark, None), None, "an older one of ours");
-    assert_eq!(found("one", first.mark, None).as_deref(), Some("zero\n\none"), "what was removed there goes");
+    let said = |is_new: bool, text: &str| (is_new, text.to_string());
+    assert_eq!(found("one\n\ntwo", first.mark, None), said(false, "zero\n\none\n\ntwo"), "an older one of ours");
+    assert_eq!(found("one", first.mark, None), said(true, "zero\n\none"), "what was removed there goes");
     // The letter that the window has and the steps have not stays.
-    assert_eq!(found("one", first.mark, Some("zero!\n\none\n\ntwo")).as_deref(), Some("zero!\n\none"));
-    let both = found("one\n\nthree", None, None).unwrap();
+    assert_eq!(found("two", first.mark, Some("zero!\n\none\n\ntwo")), said(true, "zero!\n\ntwo"));
+    let (is_new, both) = found("one\n\nthree", None, None);
+    assert!(is_new);
     assert_eq!(paragraphs(&both), ["one", "three", "two", "zero"]);
+}
+
+#[test]
+fn what_a_device_that_does_not_take_part_writes_goes_in_once_however_often_its_file_is_read() {
+    let w = World::new();
+    let (mut a, first) = w.begun("a", "one\n\ntwo");
+    let phone = |text: &str| file(text, first.mark);
+    assert_eq!(w.take(&mut a, &phone("one\n\ntwo\n\nthree")), "one\n\ntwo\n\nthree");
+    w.all_have(&mut a, "one\n\ntwo\n\nthree");
+    drop(a);
+    // The document is the text of the file, so that was not written again: it says what it said.
+    let mut a = w.open("a", Some(&phone("one\n\ntwo\n\nthree")));
+    w.all_have(&mut a, "one\n\ntwo\n\nthree");
+    // The phone goes on in its text, and its file still says what that was made from.
+    for _ in 0..2 {
+        assert_eq!(w.take(&mut a, &phone("one\n\ntwo\n\nthree and four")), "one\n\ntwo\n\nthree and four");
+    }
+    // A tablet never had the words of the phone: they are not removed by it.
+    let all = ["5678", "one", "three and four", "two"];
+    let tablet = phone("one\n\ntwo\n\n5678");
+    assert_eq!(paragraphs(&w.take(&mut a, &tablet)), all);
+    w.until(&mut a, "in the log", |a| a.live.together.document().is_some_and(Replica::is_saved));
+    drop(a);
+    let mut a = w.open("a", Some(&tablet));
+    w.until(&mut a, "in the log", |a| a.live.together.document().is_some_and(Replica::is_saved));
+    assert_eq!(paragraphs(&text(&a)), all);
+    assert_eq!(a.take_troubles(), []);
+}
+
+#[test]
+fn what_is_written_and_what_comes_while_the_document_is_opened_goes_in_once() {
+    let w = World::new();
+    let (a, first) = w.begun("a", "one\n\ntwo");
+    drop(a);
+    let mut a = w.begin("a", Some(&first));
+    a.not_open_yet(&doc_of("one and\n\ntwo"));
+    // The phone's file comes, and this program writes its own: neither is made from another text than the file says.
+    let phone = file("one\n\ntwo\n\nthree", first.mark);
+    let Found::New(both) = a.with_file(&phone.doc, phone.mark, Some(&doc_of("zero\n\none and\n\ntwo"))) else { panic!() };
+    assert_eq!(text_of(&both), "zero\n\none and\n\ntwo\n\nthree");
+    assert_eq!(a.saving(&both, w.now()), None);
+    w.all_have(&mut a, "zero\n\none and\n\ntwo\n\nthree");
+    drop(a);
+    // Its own file was not written, and a letter is typed before the document is open.
+    let mut a = w.begin("a", Some(&phone));
+    a.not_open_yet(&doc_of("one\n\ntwo\n\nthree!"));
+    w.all_have(&mut a, "zero\n\none and\n\ntwo\n\nthree!");
+    // With another device's file and nothing typed that file counts.
+    let mut b = w.begin("b", Some(&first));
+    assert!(matches!(b.with_file(&phone.doc, phone.mark, Some(&first.doc)), Found::Alone));
+    // And somebody who has no text of it yet writes something.
+    let mut c = w.begin("c", None);
+    c.not_open_yet(&RichTextDoc::create());
+    c.not_open_yet(&doc_of("five"));
+    w.until(&mut c, "it is open, and in the log", |c| c.is_open() && c.live.together.document().is_some_and(Replica::is_saved));
+    assert_eq!(paragraphs(&text(&c)), ["five", "one and", "three!", "two", "zero"]);
+}
+
+#[test]
+fn a_file_written_when_nothing_can_be_noted_does_not_say_that_it_was_made_from_an_older_text() {
+    let w = World::new();
+    let (mut a, first) = w.begun("a", "one");
+    let notes = w.own("a").join("file");
+    std::fs::remove_dir_all(&notes).unwrap();
+    std::fs::write(&notes, b"no folder").unwrap();
+    let newer = w.save(&mut a, "one\n\ntwo");
+    assert_ne!(newer.mark, first.mark);
+    assert_eq!(a.says(), Says::NotKept);
+    drop(a);
+    std::fs::remove_file(&notes).unwrap();
+    let mut a = w.open("a", Some(&newer));
+    w.all_have(&mut a, "one\n\ntwo");
+    assert_eq!(a.take_troubles(), []);
+}
+
+#[test]
+fn what_is_gone_when_the_log_was_read_once_more_lies_beside() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    assert!(lacks(&doc_of("one"), &doc_of("one\n\ngone")) && !lacks(&doc_of("zero\n\none"), &doc_of("one")));
+    a.gone = Some(doc_of("one\n\ngone"));
+    a.pump(w.now());
+    let troubles = a.take_troubles();
+    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), "one\n\ngone");
 }
 
 #[test]
@@ -271,15 +379,17 @@ fn what_is_written_when_the_document_is_not_open_to_the_person_any_more_goes_in_
 }
 
 #[test]
-fn an_address_too_long_for_the_others_is_kept_beside_and_said_once() {
+fn each_address_too_long_for_the_others_is_kept_beside_and_said_once() {
     let w = World::new();
     let (mut a, _) = w.begun("a", "one");
-    let long = format!("one [two](https://example.org/{})", "x".repeat(40_000));
-    for _ in 0..2 {
-        assert_eq!(a.mine(&doc_of(&long), w.now()), Taken::Yes);
+    let long = |letter: &str| format!("one [two](https://example.org/{})", letter.repeat(40_000));
+    for letter in ["x", "y"] {
+        for _ in 0..2 {
+            assert_eq!(a.mine(&doc_of(&long(letter)), w.now()), Taken::Yes);
+        }
+        w.all_have(&mut a, "one two");
+        let troubles = a.take_troubles();
+        let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+        assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), long(letter));
     }
-    w.all_have(&mut a, "one two");
-    let troubles = a.take_troubles();
-    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
-    assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), long);
 }

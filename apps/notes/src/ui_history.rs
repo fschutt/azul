@@ -288,6 +288,7 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
         close(s);
         println!("AZNOTES_RESTORED {id}");
+        s.shared.replaced(&id);
         jobs::save_note(info, app, s, &id, false);
         Update::RefreshDom
     })

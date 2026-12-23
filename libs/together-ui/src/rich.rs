@@ -28,30 +28,49 @@ const LINK_MAX: usize = 1_500;
 const FONT_MAX: usize = 200;
 const FIELD_MAX: usize = 32_000;
 
-/// A text that is a value, and not one whose letters are merged; what a step cannot hold is left out ([`has_too_long`]).
+/// A text that is a value, and not one whose letters are merged; what a step cannot hold is left out ([`too_long`]).
 fn words(text: &str, most: usize) -> Value {
     if text.len() > most { Value::Null } else { Value::text(text) }
 }
 
-/// Whether something in the document is longer than others can get it: it is not in what they see.
+/// What in the document is longer than others can get it: it is not in what they see.
 #[must_use]
-pub fn has_too_long(doc: &RichTextDoc) -> bool {
-    let is_long = |text: &OptionString, most: usize| matches!(text, OptionString::Some(text) if text.as_str().len() > most);
-    doc.blocks.as_ref().iter().any(|b| {
-        let field = match &b.kind {
-            RichBlockKind::Image(i) => i.src.as_str().len().max(i.alt.as_str().len()),
-            RichBlockKind::Code(language) => language.as_str().len(),
-            RichBlockKind::Table(t) => 11 * t.column_widths.as_ref().len().max(t.row_heights.as_ref().len()),
+pub fn too_long(doc: &RichTextDoc) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut look = |text: &str, most: usize| {
+        if text.len() > most {
+            out.push(text.to_string());
+        }
+    };
+    for b in doc.blocks.as_ref() {
+        match &b.kind {
+            RichBlockKind::Image(i) => {
+                look(i.src.as_str(), FIELD_MAX);
+                look(i.alt.as_str(), FIELD_MAX);
+            }
+            RichBlockKind::Code(language) => look(language.as_str(), FIELD_MAX),
+            RichBlockKind::Table(t) => {
+                for list in [&t.column_widths, &t.row_heights] {
+                    look(numbers_text(list).as_str(), FIELD_MAX);
+                }
+            }
             RichBlockKind::Paragraph
             | RichBlockKind::Heading(_)
             | RichBlockKind::Bullet(_)
             | RichBlockKind::Numbered(_)
             | RichBlockKind::Check(_)
             | RichBlockKind::Rule
-            | RichBlockKind::PageBreak => 0,
-        };
-        field > FIELD_MAX || b.runs.as_ref().iter().any(|r| is_long(&r.link, LINK_MAX) || is_long(&r.font.family, FONT_MAX))
-    })
+            | RichBlockKind::PageBreak => {}
+        }
+        for run in b.runs.as_ref() {
+            for (text, most) in [(&run.link, LINK_MAX), (&run.font.family, FONT_MAX)] {
+                if let OptionString::Some(text) = text {
+                    look(text.as_str(), most);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The place of the text.
@@ -131,9 +150,13 @@ fn run(piece: &Piece) -> RichRun {
     }
 }
 
+fn numbers_text(list: &U32Vec) -> String {
+    list.as_ref().iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
 fn numbers(list: &U32Vec) -> Value {
-    let list: Vec<String> = list.as_ref().iter().map(u32::to_string).collect();
-    if list.is_empty() { Value::Null } else { words(&list.join(","), FIELD_MAX) }
+    let text = numbers_text(list);
+    if text.is_empty() { Value::Null } else { words(&text, FIELD_MAX) }
 }
 
 fn numbers_back(value: Option<&Value>) -> U32Vec {
@@ -272,7 +295,7 @@ fn block_back(b: &Block) -> RichBlock {
 
 /// Whether a block shows no text of its own: then text that ended up in it (somebody typed there while somebody else made it a
 /// line or a table) stands in a paragraph behind it.
-fn is_without_text(kind: &RichBlockKind) -> bool {
+pub(crate) fn is_without_text(kind: &RichBlockKind) -> bool {
     matches!(kind, RichBlockKind::Rule | RichBlockKind::PageBreak | RichBlockKind::Image(_) | RichBlockKind::Table(_))
 }
 

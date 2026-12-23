@@ -3,6 +3,7 @@
 
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     io::Write as _,
     path::{Path, PathBuf},
     sync::mpsc::{channel, Receiver, Sender},
@@ -10,7 +11,7 @@ use std::{
 
 use azlin_together::{
     invite::Invite,
-    doc_sync::{merge3, Cursor, Kind, Owner, Refused, Replica, Spot, Standing, Unsent},
+    doc_sync::{merge3, Cursor, Kind, Owner, Refused, Replica, Reread, Spot, Standing, Unsent},
     Report, Right,
 };
 use azul::{
@@ -21,11 +22,14 @@ use azul::{
 use crate::{
     kept::{FileIs, Kept, OnDisk, TextMark},
     live::Live,
-    rich::{body, from_node, has_too_long, to_node, Shown, ATTRIBUTES},
+    program::Found,
+    rich::{body, from_node, to_node, too_long, Shown, ATTRIBUTES},
 };
 
 /// How often a link that is to end is asked for again (ms).
 const STOP_AGAIN_MS: u64 = 10_000;
+/// In a folder that was left and cannot go: the person was told of it.
+const TOLD: &str = "told";
 
 /// A block and a byte in its text.
 pub type At = (u32, u32);
@@ -81,25 +85,44 @@ pub enum Taken {
 }
 
 /// The text of the program before the document is open.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Own {
-    doc: RichTextDoc,
-    /// As it was when the opening began: the person may go on writing.
-    first: RichTextDoc,
+    /// The text of the program's file.
+    file: RichTextDoc,
     /// What the file says it was written from.
     mark: Option<TextMark>,
+    /// The text with what the person wrote since: they may go on while the document is opened.
+    doc: RichTextDoc,
 }
 
 impl Own {
-    pub(crate) fn new(doc: RichTextDoc, mark: Option<TextMark>) -> Own {
-        Own { first: doc.clone(), doc, mark }
+    pub(crate) fn new(file: RichTextDoc, mark: Option<TextMark>) -> Own {
+        Own { doc: file.clone(), file, mark }
     }
 
-    fn is(&self, kept: &Kept) -> FileIs {
-        match (kept.file_is(&self.doc, self.mark), kept.file_is(&self.first, self.mark)) {
-            (FileIs::Unknown, FileIs::Ours | FileIs::FromSteps) => FileIs::ChangedFrom(self.first.clone()),
-            (is, _) => is,
+    /// The person went on writing before the document was open: `doc` is their text now.
+    pub(crate) fn typed(own: &mut Option<Own>, doc: &RichTextDoc) {
+        match own {
+            Some(own) if own.doc == *doc || (own.doc.is_blank() && doc.is_blank()) => {}
+            Some(own) => own.doc = doc.clone(),
+            None if doc.is_blank() => {}
+            None => *own = Some(Own { file: RichTextDoc::create(), mark: None, doc: doc.clone() }),
         }
+    }
+
+    /// The program found `file` in the place of its own file before the document was open, and its window has `mine`.
+    pub(crate) fn with_file(own: &mut Option<Own>, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
+        if let Some(mine) = mine {
+            Own::typed(own, mine);
+        }
+        let Some(before) = own.as_ref().filter(|own| own.doc != own.file) else {
+            *own = Some(Own::new(file.clone(), mark));
+            return Found::Alone;
+        };
+        // (What cannot be put together leaves the person their text.)
+        let Some(both) = with_typed(&before.file, &before.doc, file) else { return Found::New(before.doc.clone()) };
+        *own = Some(Own { file: file.clone(), mark, doc: both.clone() });
+        Found::New(both)
     }
 }
 
@@ -157,10 +180,14 @@ pub struct LiveDoc {
     kept: Kept,
     /// The folder of this device for this document: what cannot go into the document is written there.
     folder: PathBuf,
-    /// Something in it is too long for the others, and the person was told.
-    is_cut: bool,
-    /// The text of the program's file is in the document: it is noted once the steps are kept.
-    noted: Option<RichTextDoc>,
+    /// What in it is too long for the others: the person has it beside, and was told.
+    cut: BTreeSet<String>,
+    /// The steps could not be kept: before this time (ms) nobody tries to note a file.
+    note_at: u64,
+    /// The document as it was before its log was read once more, by another history of the signed lists: some of it is not there any more, and
+    /// has to have another place. It is tried again at this time (ms).
+    gone: Option<RichTextDoc>,
+    gone_at: u64,
     /// Whether the last text that the steps had could be noted.
     texts_are: OnDisk,
     /// The document is not open to this person any more: the text the others had then. What stands in the editor is this person's.
@@ -198,11 +225,13 @@ impl LiveDoc {
     /// The folder cannot be made or read.
     pub(crate) fn new(live: Live, own: Option<Own>, folder: &Path, left: Vec<Left>) -> std::io::Result<LiveDoc> {
         let mut kept = Kept::open(&folder.join("file"))?;
-        if live.together.is_put_aside() {
+        // (Nobody was told of the damaged one yet: the program ended before it was open again.)
+        let is_new = |left: &Left| matches!(left, Left::Unreadable { folder } if !folder.join(TOLD).exists());
+        if live.together.is_put_aside() || left.iter().any(is_new) {
             // What was only in the damaged copy may be in the program's file, and nobody else has it.
             kept.forget_texts()?;
         }
-        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), is_cut: false, noted: None, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
+        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), cut: BTreeSet::new(), note_at: 0, gone: None, gone_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -291,21 +320,33 @@ impl LiveDoc {
     }
 
     /// The program is about to write `doc` into its file: what the person wrote goes into the steps first, and their text is noted ([`Kept`]).
-    /// The mark is for the file; `None`: no text was noted, and the file goes on saying what it said.
+    /// The mark is for the file; `None`: the document is not open yet, and the file goes on saying what it said.
     #[must_use]
     pub fn saving(&mut self, doc: &RichTextDoc, now: u64) -> Option<TextMark> {
+        if !self.is_open() {
+            self.not_open_yet(doc);
+            return None;
+        }
         if !self.is_apart && self.is_not_shown(doc) {
             // (What the file had and the steps had not would go in a second time, if the program were killed before the next look.)
             self.unsaid |= self.mine(doc, now) == Taken::Later;
         }
-        self.note_shown(now);
-        self.kept.mark()
+        let text = self.text_of_all()?;
+        self.note(&text, now);
+        let mark = Kept::mark_of(&text);
+        // What the steps still have not, or never get while the document is not open to the person: the file has it beside their text.
+        self.kept.take(doc, Some(mark));
+        Some(mark)
+    }
+
+    /// The text that the others have, or had when the document was open to this person last.
+    fn text_of_all(&self) -> Option<RichTextDoc> {
+        if self.is_apart { self.apart.clone() } else { self.shown_doc() }
     }
 
     /// The text that the steps have is noted.
     pub(crate) fn note_shown(&mut self, now: u64) {
-        let text = if self.is_apart { self.apart.clone() } else { self.shown_doc() };
-        if let Some(text) = text {
+        if let Some(text) = self.text_of_all() {
             self.note(&text, now);
         }
     }
@@ -314,32 +355,31 @@ impl LiveDoc {
     fn note(&mut self, text: &RichTextDoc, now: u64) {
         let is_noted = match self.live.together.keep() {
             Ok(()) => self.kept.note(text.to_markdown().as_str(), now),
-            // (The window says so itself: `Standing::NotSaved`.)
-            Err(_) => OnDisk::Yes,
+            Err(_) => OnDisk::No,
         };
         self.texts_are = is_noted;
     }
 
-    /// The program found `file` in the place of its own file, which had the text `mine`. The document with what was changed there; `None`:
-    /// nothing was.
-    #[must_use]
-    pub fn with_file(&self, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Option<RichTextDoc> {
+    /// The program found `file` in the place of its own file, which had the text `mine`.
+    pub fn with_file(&mut self, file: &RichTextDoc, mark: Option<TextMark>, mine: Option<&RichTextDoc>) -> Found {
         // (What the window shows may have letters that are in no step yet.)
-        let here = mine.or(self.shown.as_ref().map(|shown| &shown.doc))?;
-        match self.kept.file_is(file, mark) {
+        let Some(here) = self.shown_doc().map(|shown| mine.cloned().unwrap_or(shown)) else {
+            return Own::with_file(&mut self.own, file, mark, mine);
+        };
+        let both = match self.kept.file_is(file, mark) {
             FileIs::Ours | FileIs::FromSteps => None,
             // (Nobody knows what was made from what: then nothing is removed, and what only one of them has is there.)
-            FileIs::ChangedFrom(base) => Self::merged(&base, file, here).or_else(|| Self::added(here, file)),
-            FileIs::Unknown => Self::added(here, file),
+            FileIs::ChangedFrom(base) => merged(&base, file, &here).or_else(|| added(&here, file)),
+            FileIs::Unknown => added(&here, file),
+        };
+        let Some(both) = both else { return Found::Known(here) };
+        // They may only read, and the window goes on showing what the others have: what somebody wrote into the file gets another place.
+        let is_reader = !self.may_write() && !self.is_apart && self.says() != Says::Over;
+        if is_reader && (both == here || self.put_beside(file) == OnDisk::Yes) {
+            return Found::Known(here);
         }
-    }
-
-    /// `doc` with what only `file` has.
-    fn added(doc: &RichTextDoc, file: &RichTextDoc) -> Option<RichTextDoc> {
-        let mut both = Replica::new(azlin_together::doc_sync::Person::default(), 1);
-        Self::write(&mut both, 1, doc, &ATTRIBUTES).ok()?;
-        both.merge_outside(2, None, &to_node(file)).ok()?;
-        Some(from_node(&both.read()).doc)
+        self.kept.take(file, mark);
+        Found::New(both)
     }
 
     /// This text is not in the document: it is written beside it, once, and the person is told where.
@@ -376,9 +416,11 @@ impl LiveDoc {
         match Self::write(replica, now, doc, &ATTRIBUTES) {
             Ok(()) => {
                 self.shown = Some(from_node(&replica.read()));
-                if !self.is_cut && has_too_long(doc) {
+                self.kept.are_in_the_steps();
+                let long = too_long(doc);
+                if long.iter().any(|text| !self.cut.contains(text)) && self.put_beside(doc) == OnDisk::Yes {
                     // An address that no step can hold: the others do not have it, and this window loses it with their next change.
-                    self.is_cut = self.put_beside(doc) == OnDisk::Yes;
+                    self.cut.extend(long);
                 }
                 Taken::Yes
             }
@@ -390,12 +432,6 @@ impl LiveDoc {
                 OnDisk::No => Taken::Later,
             },
         }
-    }
-
-    /// `mine` and `theirs`, both made from `base`, as one document.
-    pub(crate) fn merged(base: &RichTextDoc, mine: &RichTextDoc, theirs: &RichTextDoc) -> Option<RichTextDoc> {
-        let both = merge3(&to_node(base), &to_node(mine), &to_node(theirs)).ok()?;
-        Some(with_texts(from_node(&both.node).doc, both.kept.iter().map(|kept| kept.text.as_str())))
     }
 
     /// The person's caret, and where their selection began. `typing`: they are writing.
@@ -457,7 +493,7 @@ impl LiveDoc {
 
     /// What the person typed made `after` of the document `before`; the window's copy gets the same letters by itself.
     pub(crate) fn typed_behind(&self, before: &RichTextDoc, after: &RichTextDoc) {
-        let base = self.behind.borrow().as_ref().and_then(|base| Self::merged(before, after, base));
+        let base = self.behind.borrow().as_ref().and_then(|base| merged(before, after, base));
         if base.is_some() {
             self.behind.replace(base);
         }
@@ -468,7 +504,7 @@ impl LiveDoc {
     pub(crate) fn both(&self, mine: &RichTextDoc, ours: &RichTextDoc) -> Option<RichTextDoc> {
         let base = self.behind.replace(None)?;
         // (What cannot be put together leaves the document as it is here: the others' words are in it.)
-        let both = Self::merged(&base, mine, ours).unwrap_or_else(|| ours.clone());
+        let both = merged(&base, mine, ours).unwrap_or_else(|| ours.clone());
         self.behind.replace(Some(mine.clone()));
         Some(both)
     }
@@ -486,7 +522,10 @@ impl LiveDoc {
     /// It is open to them again: the text of the others as it is now with what this person wrote since, in `mine`.
     pub(crate) fn meet(&mut self, mine: &RichTextDoc) -> Option<RichTextDoc> {
         let theirs = self.shown_doc()?;
-        if let Some(both) = self.apart.as_ref().and_then(|base| Self::merged(base, mine, &theirs)) {
+        let both = self.apart.as_ref().and_then(|base| Some((Kept::mark_of(base), merged(base, mine, &theirs)?)));
+        if let Some((mark, both)) = both {
+            // (The file has what they wrote meanwhile, and says that it was made from the text of then.)
+            self.kept.take(mine, Some(mark));
             (self.is_apart, self.apart) = (false, None);
             return Some(both);
         }
@@ -506,7 +545,7 @@ impl LiveDoc {
     /// `mine`, which the document could not take yet, in the document `theirs`: others wrote in it since it was `base`. What cannot be put
     /// together is kept beside.
     pub(crate) fn both_or_beside(&mut self, base: &RichTextDoc, mine: &RichTextDoc, theirs: RichTextDoc) -> RichTextDoc {
-        Self::merged(base, mine, &theirs).unwrap_or_else(|| {
+        merged(base, mine, &theirs).unwrap_or_else(|| {
             self.texts_are = self.put_beside(mine);
             theirs
         })
@@ -519,8 +558,8 @@ impl LiveDoc {
 
     /// The person went on writing before the document was open: this is what goes in.
     pub(crate) fn not_open_yet(&mut self, doc: &RichTextDoc) {
-        if let Some(own) = self.own.as_mut().filter(|_| self.shown.is_none()) {
-            own.doc = doc.clone();
+        if self.shown.is_none() {
+            Own::typed(&mut self.own, doc);
         }
     }
 
@@ -568,28 +607,34 @@ impl LiveDoc {
         // What of this program's text does not go in.
         let mut alone = None;
         if let Some(own) = &self.own {
-            let is = own.is(&self.kept);
-            let own = &own.doc;
-            match is {
-                _ if is_empty && may_write => doc = own.clone(),
+            let file = &own.file;
+            match self.kept.file_is(file, own.mark) {
+                _ if is_empty && may_write => doc = file.clone(),
                 FileIs::Ours => {}
-                _ if own.is_blank() || own.to_markdown() == doc.to_markdown() => {}
+                _ if file.is_blank() || file.to_markdown() == doc.to_markdown() => {}
                 // Another device of this person wrote it. If its steps never came to the others, this is the only place they are in.
                 FileIs::FromSteps if !whole => return None,
-                FileIs::FromSteps => alone = Self::added(&doc, own).filter(|both| *both != doc).map(|_| own.clone()),
+                FileIs::FromSteps => alone = lacks(&doc, file).then(|| file.clone()),
                 // They may only read: what they wrote here is theirs, and this window is about to show another text.
-                FileIs::ChangedFrom(_) | FileIs::Unknown if !may_write => alone = Some(own.clone()),
+                FileIs::ChangedFrom(_) | FileIs::Unknown if !may_write => alone = Some(file.clone()),
                 // The file was changed while the document was open to nobody.
-                FileIs::ChangedFrom(base) => match Self::merged(&base, own, &doc) {
+                FileIs::ChangedFrom(base) => match merged(&base, file, &doc) {
                     Some(both) => doc = both,
-                    None => alone = Some(own.clone()),
+                    None => alone = Some(file.clone()),
                 },
                 // Nobody knows what was removed in it: so nothing is, and what only one of them has is there.
-                FileIs::Unknown if whole => match Self::added(&doc, own) {
+                FileIs::Unknown if whole => match added(&doc, file) {
                     Some(both) => doc = both,
-                    None => alone = Some(own.clone()),
+                    None => alone = Some(file.clone()),
                 },
                 FileIs::Unknown => return None,
+            }
+            // What the person wrote since the opening began was made from the text of the file, whatever that is.
+            if own.doc != own.file {
+                match with_typed(&own.file, &own.doc, &doc).filter(|_| may_write) {
+                    Some(both) => doc = both,
+                    None => alone = Some(own.doc.clone()),
+                }
             }
         }
         let mut fates = Vec::new();
@@ -602,7 +647,7 @@ impl LiveDoc {
                     Unsent::Unfit => Fate::Beside(from_node(&copy.read()).doc),
                     Unsent::Some { others, mine } => {
                         let (others, mine) = (from_node(&others).doc, from_node(&mine).doc);
-                        match Self::merged(&others, &mine, &doc).filter(|_| may_write) {
+                        match merged(&others, &mine, &doc).filter(|_| may_write) {
                             Some(both) => {
                                 doc = both;
                                 Fate::IsIn
@@ -642,7 +687,7 @@ impl LiveDoc {
                 Fate::Beside(text) if self.put_beside(&text) == OnDisk::Yes => {}
                 Fate::Beside(_) | Fate::Unknown => {
                     // It is said once, and not each time the document opens.
-                    let told = folder.join("told");
+                    let told = folder.join(TOLD);
                     if !told.exists() {
                         self.troubles.push(Trouble::LeftBehind(folder));
                         // drop: then it is said again the next time
@@ -652,7 +697,11 @@ impl LiveDoc {
             }
         }
         // (Only what went in: a text beside the document is in no step.)
-        self.noted = self.own.take().map(|own| own.doc).filter(|_| may_write && alone.is_none());
+        if let Some(own) = self.own.take().filter(|_| may_write && alone.is_none()) {
+            self.kept.take(&own.file, own.mark);
+            self.kept.take(&own.doc, own.mark);
+            self.kept.are_in_the_steps();
+        }
         let doc = shown.doc.clone();
         self.shown = Some(shown);
         Some(doc)
@@ -677,6 +726,36 @@ impl LiveDoc {
         moved.is_ok()
     }
 
+    /// What the program's file had, and what earlier links left, is in the steps: once these are on the disk that is noted, and the folders go.
+    fn tidy(&mut self, now: u64) {
+        let goes = !self.empty.is_empty() && now.saturating_sub(self.empty_at) >= STOP_AGAIN_MS;
+        let is_noting = self.kept.has_files_to_note() && now >= self.note_at;
+        if self.shown.is_none() || !(goes || is_noting) {
+            return;
+        }
+        let is_kept = self.live.together.keep().is_ok();
+        if is_noting {
+            self.texts_are = if is_kept { self.kept.note_files(now) } else { OnDisk::No };
+            if self.texts_are == OnDisk::No {
+                self.note_at = now + STOP_AGAIN_MS;
+            }
+        }
+        if goes {
+            self.empty_at = now;
+            if is_kept {
+                self.empty.retain(|old| std::fs::remove_dir_all(old).is_err() && old.exists());
+            }
+        }
+    }
+
+    /// The log was read once more, and has not all of the text any more: it is written beside the document.
+    fn keep_what_went(&mut self, now: u64) {
+        let Some(gone) = self.gone.take_if(|_| now >= self.gone_at) else { return };
+        if self.put_beside(&gone) == OnDisk::No {
+            (self.gone, self.gone_at) = (Some(gone), now + STOP_AGAIN_MS);
+        }
+    }
+
     /// Sends and hears, and says what the editor has to show.
     pub fn pump(&mut self, now: u64) -> News {
         let mut news = News::default();
@@ -686,16 +765,12 @@ impl LiveDoc {
         self.end_links(now);
         let report = self.live.pump(now);
         let changed = self.show_texts(now) || report.changed;
-        if self.shown.is_some() && !matches!(report.standing, Standing::NotSaved(_)) {
-            // The steps are on the disk with what the file had, and what earlier links left.
-            if let Some(own) = self.noted.take() {
-                self.note(&own, now);
-            }
-            if !self.empty.is_empty() && now.saturating_sub(self.empty_at) >= STOP_AGAIN_MS {
-                self.empty_at = now;
-                self.empty.retain(|old| std::fs::remove_dir_all(old).is_err() && old.exists());
-            }
+        self.tidy(now);
+        if let Some(Reread { was, is }) = self.live.together.take_reread() {
+            let (was, is) = (from_node(&was).doc, from_node(&is).doc);
+            self.gone = self.gone.take().or_else(|| lacks(&is, &was).then_some(was));
         }
+        self.keep_what_went(now);
         self.report = Some(report);
         if self.shown.is_none() {
             news.doc = self.begin(now);
@@ -746,6 +821,34 @@ impl LiveDoc {
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         out
     }
+}
+
+/// `mine` and `theirs`, both made from `base`, as one document.
+pub(crate) fn merged(base: &RichTextDoc, mine: &RichTextDoc, theirs: &RichTextDoc) -> Option<RichTextDoc> {
+    let both = merge3(&to_node(base), &to_node(mine), &to_node(theirs)).ok()?;
+    Some(with_texts(from_node(&both.node).doc, both.kept.iter().map(|kept| kept.text.as_str())))
+}
+
+/// `doc` with what only `file` has.
+fn added(doc: &RichTextDoc, file: &RichTextDoc) -> Option<RichTextDoc> {
+    let mut both = Replica::new(azlin_together::doc_sync::Person::default(), 1);
+    LiveDoc::write(&mut both, 1, doc, &ATTRIBUTES).ok()?;
+    both.merge_outside(2, None, &to_node(file)).ok()?;
+    Some(from_node(&both.read()).doc)
+}
+
+/// Whether `text` has something that `doc` has not.
+fn lacks(doc: &RichTextDoc, text: &RichTextDoc) -> bool {
+    added(doc, text).is_none_or(|both| both != *doc)
+}
+
+/// `doc` with what a person wrote into `file`, which became `typed`.
+fn with_typed(file: &RichTextDoc, typed: &RichTextDoc, doc: &RichTextDoc) -> Option<RichTextDoc> {
+    if file.is_blank() {
+        // (Two texts that both begin at the beginning: each keeps its paragraphs.)
+        return added(doc, typed);
+    }
+    merged(file, typed, doc)
 }
 
 /// `doc` and these texts as paragraphs behind it.

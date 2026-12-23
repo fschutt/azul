@@ -496,7 +496,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     if let Some(mark) = together {
                         st.text_marks.insert(id.clone(), mark);
                     }
-                    let mut doc = DocumentModel::from_markdown(id, markdown);
+                    let mut doc = DocumentModel::from_markdown(id, &markdown);
                     doc.docx_missing = original.is_none() && from_word;
                     if let Some(own) = own {
                         doc.mark_own(own.to_string());

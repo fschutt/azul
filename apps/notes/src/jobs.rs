@@ -666,7 +666,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     keep_version(info, app, state, &key, modified, text);
                 }
                 match state.library.get(&note.id) {
-                    Some(mine) if mine.dirty && state.shared.of(&note.id).is_none() => {
+                    Some(mine) if mine.dirty && !state.shared.has(&note.id) => {
                         state.notice = azul_appkit::l10n::t_args(
                             "aznotes-changed-on-disk",
                             &[("title", azul_appkit::l10n::Arg::from(mine.shown_title()))],

@@ -114,7 +114,7 @@ pub use op::{Attrs, Change, Kind, Line, Name, Op, Owner, Part, Place, Side, Valu
 pub use outside::{merge3, Merged};
 pub use presence::{Cursor, Message, Roster, Spot};
 pub use replica::{Conflict, Kept, Replica, Unsent};
-pub use session::{Device, Journal, LinkError, Links, Log, Pace, Peers, Report, Session, Standing, Store};
+pub use session::{Device, Journal, LinkError, Links, Log, Pace, Peers, Report, Reread, Session, Standing, Store};
 pub use state::{Field, Role, Why};
 pub use wire::Bad;
 

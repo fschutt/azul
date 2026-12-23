@@ -529,3 +529,30 @@ fn what_somebody_sent_who_is_put_out_goes_at_once() {
     tick(&mut w.sites[0]);
     assert_eq!(text(w.replica(0)), "a hello");
 }
+
+#[test]
+fn a_log_that_is_read_once_more_says_what_is_gone_and_where_it_waits() {
+    let mut w = World::new(16, 2);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let again = |w: &mut World| {
+        w.sites[1].session.read_anew();
+        rounds(w, &[0], 2, 5_000);
+        w.sites[1].session.take_reread()
+    };
+    assert_eq!(again(&mut w), None, "it is the same");
+    // The lists have another history: whoever wrote these lines is in none of them.
+    for entry in &mut w.shared.borrow_mut().log {
+        entry.body.clear();
+    }
+    let shows = |node: &Node| node.texts.get("body").into_iter().flatten().map(crate::Block::text).collect::<String>();
+    let Some(Reread { was, is }) = again(&mut w) else { panic!() };
+    assert_eq!((shows(&was).as_str(), shows(&is).as_str(), text(w.replica(1)).as_str()), ("hello", "", ""));
+    assert_eq!(w.sites[1].session.take_reread(), None);
+    // A line by a list that is not here yet: until it comes the log is not read to its end.
+    let rights = w.shared.borrow().members.latest();
+    sign(&w, 0, rights + 1, &Line::Reject { digest: hash_role(HashRole::Content, b"none") });
+    w.sites[1].session.read_anew();
+    assert_eq!(tick(&mut w.sites[1]).standing, Standing::WaitsForMembers);
+    assert!(w.sites[1].session.is_to_read_anew());
+}
