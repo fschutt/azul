@@ -1644,6 +1644,15 @@ pub enum CallbackApiOp {
     SetSoundsMuted {
         muted: serde_json::Value,
     },
+    /// Sets whether buttons, switches, sliders, menus and messages make their sounds by themselves, in every window of the app.
+    ///
+    /// - `Native` (the default) does what the platform's own toolkit does; `On` asks for every sound, `Off` for none.
+    /// - The system's own switches ("Touch sounds", ringer mode) still apply, and `play_system_sound` is not affected.
+    ///
+    /// JSON: `{"op": "set_widget_sounds", "sounds": "native"|"on"|"off"}`
+    SetWidgetSounds {
+        sounds: serde_json::Value,
+    },
     /// Returns the active route for `play_system_sound` (e.g. `system:android:FX_KEY_CLICK`, `ringtone:android:notification`, `media-action:android:SHUTTER_CLICK`, `haptic:Selection`, or `none:<reason>` such as `none:no-system-route`, `none:app-muted`, or `none:os:input-feedback-sounds-off`).
     ///
     /// JSON: `{"op": "get_sound_route", "sound": "click"|"tick"|"toggle_on"|"toggle_off"|"menu_open"|"menu_close"|"expand"|"collapse"|"tab_change"|"back"|"drag_start"|"drop_accept"|"drop_reject"|"notification"|"success"|"info"|"question"|"warning"|"error"|"bell"|"delete"|"trash_empty"|"send"|"camera_shutter"|"screen_capture"}`
@@ -1664,7 +1673,7 @@ pub enum CallbackApiOp {
     },
     /// Shows where the person `owner` is in the text: a caret for each empty span, a tinted range for each other one, in place of the ones before (nothing for `SelectionOwner::LOCAL`; colors via `set_selection_owner_color`).
     ///
-    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "spans": [{"node": "<selector>" or <node index>, "start_byte": <byte>, "end_byte": <byte>}, ...]}`
+    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "spans": [{node: "<selector>" or <node index>, start_byte: <integer>, end_byte: <integer>}, ...]}`
     SetRemoteSelections {
         owner: serde_json::Value,
         spans: serde_json::Value,
@@ -2584,6 +2593,7 @@ impl CallbackApiOp {
             Self::PlayHapticRequest { .. } => "play_haptic_request",
             Self::PlaySystemSound { .. } => "play_system_sound",
             Self::SetSoundsMuted { .. } => "set_sounds_muted",
+            Self::SetWidgetSounds { .. } => "set_widget_sounds",
             Self::GetSoundRoute { .. } => "get_sound_route",
             Self::GetSoundLog => "get_sound_log",
             Self::SetNowPlaying { .. } => "set_now_playing",
@@ -4210,6 +4220,11 @@ pub(crate) fn dispatch(
             info.set_sounds_muted(a0);
             Ok(serde_json::Value::Null)
         }
+        CallbackApiOp::SetWidgetSounds { sounds: f_sounds } => {
+            let a0 = arg(f_sounds, "sounds", &ArgCtx { info: &*info, dom, op: name })?;
+            info.set_widget_sounds(a0);
+            Ok(serde_json::Value::Null)
+        }
         CallbackApiOp::GetSoundRoute { sound: f_sound } => {
             let a0 = arg(f_sound, "sound", &ArgCtx { info: &*info, dom, op: name })?;
             let out = info.get_sound_route(a0);
@@ -4899,6 +4914,11 @@ super::string_enum_arg!(azul_core::events::TextFormat {
     Underline => "underline",
     Strikethrough => "strikethrough",
 });
+super::string_enum_arg!(azul_core::sound::WidgetSounds {
+    Native => "native",
+    On => "on",
+    Off => "off",
+});
 
 /// Every op name this build has (an op behind a cargo feature it lacks is absent).
 pub const OP_NAMES: &[&str] = &[
@@ -5190,6 +5210,7 @@ pub const OP_NAMES: &[&str] = &[
     "play_haptic_request",
     "play_system_sound",
     "set_sounds_muted",
+    "set_widget_sounds",
     "get_sound_route",
     "get_sound_log",
     "set_now_playing",

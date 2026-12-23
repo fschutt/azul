@@ -3,6 +3,7 @@ use alloc::{string::String, vec, vec::Vec};
 use azul_css::system::AudioMetrics;
 
 use super::*;
+use crate::{a11y::AccessibilityInfo, dom::TabIndex, refany::RefAny};
 
 /// Both OS switches on: what a phone reports with "Touch sounds" enabled and the ringer up.
 const SWITCHES_ON: AudioMetrics = AudioMetrics {
@@ -147,8 +148,8 @@ fn the_whole_table_of_android() {
         ("ToggleOff", "system:android:FX_KEY_CLICK"),
         ("MenuOpen", "none:no-system-route"),
         ("MenuClose", "none:no-system-route"),
-        ("Expand", "none:no-system-route"),
-        ("Collapse", "none:no-system-route"),
+        ("Expand", "system:android:FX_KEY_CLICK"),
+        ("Collapse", "system:android:FX_KEY_CLICK"),
         ("TabChange", "system:android:FX_KEY_CLICK"),
         ("Back", "system:android:FX_BACK"),
         ("DragStart", "none:no-system-route"),
@@ -438,34 +439,123 @@ fn the_default_metrics_of_an_os_that_was_not_asked_keep_touch_sounds_off() {
     );
 }
 
+/// What each platform's own toolkit does by itself, and what the app makes of it.
 #[test]
-fn widgets_make_sounds_on_android_only_and_only_when_the_app_allows_it() {
+fn the_controls_make_the_sounds_of_the_platforms_own_toolkit_unless_the_app_decides() {
     let native = SoundConfig::default();
-    assert!(native.widgets_play(SoundPlatform::Android));
-    for platform in [
-        SoundPlatform::Ios,
-        SoundPlatform::MacOs,
-        SoundPlatform::Windows,
-        SoundPlatform::Linux,
-        SoundPlatform::Other,
+    for (platform, plays, silent) in [
+        (SoundPlatform::Android, &[SystemSound::Click, SystemSound::ToggleOn, SystemSound::Tick][..], SystemSound::Error),
+        (SoundPlatform::Ios, &[SystemSound::ToggleOn, SystemSound::ToggleOff, SystemSound::TabChange], SystemSound::Click),
+        (SoundPlatform::Windows, &[SystemSound::Info, SystemSound::Question, SystemSound::Error], SystemSound::Click),
+        (SoundPlatform::MacOs, &[], SystemSound::Error),
+        (SoundPlatform::Linux, &[], SystemSound::Click),
+        (SoundPlatform::Other, &[], SystemSound::Click),
     ] {
-        assert!(!native.widgets_play(platform), "{platform:?}");
+        for sound in plays {
+            assert!(native.widgets_play(*sound, platform), "{sound:?} on {platform:?}");
+        }
+        assert!(!native.widgets_play(silent, platform), "{silent:?} on {platform:?}");
     }
-    let on = SoundConfig {
-        widget_sounds: WidgetSounds::On,
-        ..native
+    let on = SoundConfig { widget_sounds: WidgetSounds::On, ..native };
+    let off = SoundConfig { widget_sounds: WidgetSounds::Off, ..native };
+    let muted = SoundConfig { enabled: false, ..on };
+    for sound in ALL_SYSTEM_SOUNDS {
+        assert!(on.widgets_play(sound, SoundPlatform::Linux), "{sound:?}");
+        assert!(!off.widgets_play(sound, SoundPlatform::Android), "{sound:?}");
+        assert!(!muted.widgets_play(sound, SoundPlatform::Android), "{sound:?}");
+    }
+}
+
+/// A control asks by itself: where the controls are silent it is not heard, and the recording says why. What the app asks
+/// for is heard whatever the controls do.
+#[test]
+fn a_control_is_heard_where_the_controls_are_and_the_app_everywhere() {
+    let asked = |asked_by, sound, platform, widget_sounds| {
+        route_asked_by(asked_by, sound, platform, SoundConfig { widget_sounds, ..SoundConfig::default() }, SWITCHES_ON)
     };
-    let off = SoundConfig {
-        widget_sounds: WidgetSounds::Off,
-        ..native
-    };
-    assert!(on.widgets_play(SoundPlatform::Windows));
-    assert!(!off.widgets_play(SoundPlatform::Android));
-    let muted = SoundConfig {
-        enabled: false,
-        ..on
-    };
-    assert!(!muted.widgets_play(SoundPlatform::Android));
+    let heard = plain(SystemSound::Click, SoundPlatform::Android);
+    let (android, windows) = (SoundPlatform::Android, SoundPlatform::Windows);
+    assert_eq!(asked(SoundAskedBy::Control, SystemSound::Click, android, WidgetSounds::Native), heard);
+    assert_eq!(asked(SoundAskedBy::App, SystemSound::Click, android, WidgetSounds::Off), heard);
+    let silent = SoundRoute::Silent(Silence::ControlsSilent);
+    assert_eq!(asked(SoundAskedBy::Control, SystemSound::Click, android, WidgetSounds::Off), silent);
+    assert_eq!(asked(SoundAskedBy::Control, SystemSound::Click, windows, WidgetSounds::Native), silent);
+    assert_eq!(silent.label(), "none:controls-silent");
+    assert_eq!(
+        route_asked_by(
+            SoundAskedBy::Control,
+            SystemSound::Click,
+            android,
+            SoundConfig { enabled: false, ..SoundConfig::default() },
+            SWITCHES_ON,
+        ),
+        SoundRoute::Silent(Silence::AppMuted),
+        "the app's mute is the reason, not the controls"
+    );
+}
+
+/// A node with `role` and `states`.
+fn a_node(role: AccessibilityRole, states: &[AccessibilityState]) -> NodeData {
+    let info = AccessibilityInfo { role, states: states.to_vec().into(), ..AccessibilityInfo::default() };
+    let mut node = NodeData::create_div();
+    node.set_accessibility_info(info);
+    node
+}
+
+/// A `div` that hears `filter`.
+fn hearing(filter: HoverEventFilter) -> NodeData {
+    NodeData::create_div().with_callback(EventFilter::Hover(filter), RefAny::new(0_u32), 0_usize)
+}
+
+/// The sound says what the press does to the state the control has now.
+#[test]
+fn a_press_sounds_like_what_it_does_to_the_control() {
+    use AccessibilityRole as R;
+    use AccessibilityState as S;
+    for (role, states, sound) in [
+        (R::Switch, &[S::CheckedFalse][..], SystemSound::ToggleOn),
+        (R::Switch, &[S::CheckedTrue], SystemSound::ToggleOff),
+        (R::CheckButton, &[S::CheckedFalse], SystemSound::ToggleOn),
+        (R::CheckButton, &[S::CheckedMixed], SystemSound::ToggleOn),
+        (R::CheckButton, &[S::CheckedTrue], SystemSound::ToggleOff),
+        (R::RadioButton, &[S::CheckedFalse], SystemSound::ToggleOn),
+        (R::RadioButton, &[S::CheckedTrue], SystemSound::Click),
+        (R::PageTab, &[S::Unselected], SystemSound::TabChange),
+        (R::PageTab, &[S::Selected], SystemSound::Click),
+        (R::PushButton, &[], SystemSound::Click),
+        (R::Link, &[], SystemSound::Click),
+        (R::MenuItem, &[], SystemSound::Click),
+        (R::PushButton, &[S::Collapsed], SystemSound::Expand),
+        (R::PushButton, &[S::Expanded], SystemSound::Collapse),
+    ] {
+        assert_eq!(activation_sound(&a_node(role, states)), ActivationSound::Plays(sound), "{role:?} {states:?}");
+    }
+    let not_now = a_node(R::Switch, &[S::CheckedFalse, S::Unavailable]);
+    assert_eq!(activation_sound(&not_now), ActivationSound::Silent, "a control that cannot be used");
+}
+
+/// What is a control: a button without a role too, and a `div` an app made into one (it hears `Click` and takes the focus).
+#[test]
+fn a_surface_is_no_control_and_a_field_is_silent() {
+    let click = ActivationSound::Plays(SystemSound::Click);
+    assert_eq!(activation_sound(&NodeData::create_button_no_a11y()), click);
+    assert_eq!(activation_sound(&hearing(HoverEventFilter::Click).with_tab_index(TabIndex::Auto)), click);
+    let none = ActivationSound::NoControl;
+    assert_eq!(activation_sound(&NodeData::create_div()), none);
+    assert_eq!(activation_sound(&hearing(HoverEventFilter::Click)), none, "a backdrop that closes on a click");
+    let canvas = hearing(HoverEventFilter::LeftMouseUp).with_tab_index(TabIndex::Auto);
+    assert_eq!(activation_sound(&canvas), none, "a canvas that takes the focus");
+    let mut field = hearing(HoverEventFilter::Click).with_tab_index(TabIndex::Auto);
+    field.set_contenteditable(true);
+    assert_eq!(activation_sound(&field), ActivationSound::Silent);
+    // A row of a tree that can be chosen: the press chooses it, whatever its arrow would do.
+    let mut row = hearing(HoverEventFilter::Click).with_tab_index(TabIndex::Auto);
+    row.set_accessibility_info(AccessibilityInfo {
+        role: AccessibilityRole::OutlineItem,
+        states: vec![AccessibilityState::Unselected, AccessibilityState::Collapsed].into(),
+        ..AccessibilityInfo::default()
+    });
+    assert_eq!(activation_sound(&row), click);
 }
 
 #[test]
@@ -851,6 +941,49 @@ fn a_helper_line_that_is_not_an_answer_is_a_failure_that_quotes_it() {
             other => panic!("{line:?} must not be an answer, got {other:?}"),
         }
     }
+}
+
+/// A button that plays its click, and an app that asks for the same one in the callback: two requests of two askers, and
+/// the recording names both.
+#[test]
+fn the_recording_says_who_asked() {
+    let mut m = manager();
+    m.play_asked_by(SoundAskedBy::Control, SystemSound::Click);
+    m.play(SystemSound::Click);
+    m.play(SystemSound::Click);
+    let _ = run(&mut m, SoundPlatform::Linux, None);
+    let records: Vec<_> = m.records().map(|record| (record.asked_by, record.suppressed_by)).collect();
+    assert_eq!(
+        records,
+        [
+            (SoundAskedBy::Control, Some("controls-silent")),
+            (SoundAskedBy::App, Some("no-system-route")),
+            (SoundAskedBy::App, Some(COALESCED)),
+        ]
+    );
+    let first = m.records().next().expect("a record").describe();
+    assert!(first.starts_with("#1 Click [input, control] route=none:controls-silent"), "{first}");
+}
+
+/// One config for all windows of an app: what one of them decides holds for the others, and a window of its own keeps its
+/// own.
+#[test]
+fn the_windows_of_an_app_share_what_it_decided() {
+    let app = SharedSoundConfig::default();
+    let (mut main, mut popup, stranger) = (manager(), manager(), manager());
+    main.use_config(&app);
+    popup.use_config(&app);
+    for widget_sounds in [WidgetSounds::On, WidgetSounds::Off, WidgetSounds::Native] {
+        for muted in [true, false] {
+            main.set_widget_sounds(widget_sounds);
+            popup.set_muted(muted);
+            let wanted = SoundConfig { enabled: !muted, widget_sounds };
+            assert_eq!((main.config(), popup.config(), app.get()), (wanted, wanted, wanted));
+        }
+    }
+    assert_eq!(app.get(), SoundConfig::default(), "both decisions were taken back");
+    popup.set_muted(true);
+    assert_eq!(stranger.config(), SoundConfig::default());
 }
 
 // Desktops

@@ -32,6 +32,8 @@ use super::{
     tray_event::TrayEvents,
     window_activation::RaiseRequests,
 };
+use azul_core::sound::SharedSoundConfig;
+
 use crate::{documents::DocumentsSlot, request_registry::RequestRegistry, window::LayoutWindow};
 
 /// The queues and slots the windows of one app share. Cloning gives another handle on the SAME
@@ -83,6 +85,8 @@ pub struct AppServices {
     pub activation_clock: ActivationClock,
     /// The shell's system clipboard reader.
     pub clipboard: SystemClipboard,
+    /// What the app decided about its sounds: muted in one window, its popups are silent too.
+    pub sounds: SharedSoundConfig,
     /// The workers of the app's closed windows that are still stopping.
     #[cfg(all(feature = "std", feature = "text_layout"))]
     pub stopping_workers: super::thread_owner::StoppingWorkers,
@@ -104,6 +108,7 @@ impl LayoutWindow {
     pub fn join_app(&mut self, services: &AppServices) {
         self.device_event_manager.use_session_log(&services.session);
         self.global_hotkeys = WindowHotkeys::new(services.hotkeys.clone());
+        self.sound_manager.use_config(&services.sounds);
         self.app_services = services.clone();
     }
 }

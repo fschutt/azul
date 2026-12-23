@@ -2132,6 +2132,9 @@ impl Runner {
             event_index: usize,
         }
 
+        self.layout_window.sound_the_press(events);
+        self.record_the_sounds();
+
         // Phase 1 — build the dispatch plan (read-only over the layout window).
         let planned_callbacks: Vec<PlannedInvocation> = {
             let lw = &self.layout_window;
@@ -3981,27 +3984,18 @@ impl Runner {
                 // No repaint: a haptic changes nothing on screen.
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::PlaySound { sound } => {
-                // Decided and recorded on the spot, never played: the runner is headless, so
-                // `assert_sound` reads the recording. No clock: a run records every request
-                // (the pacing belongs to a shell that has a real one).
-                let audio = self
-                    .layout_window
-                    .system_style
-                    .as_deref()
-                    .map_or_default(|style| style.audio);
-                self.layout_window.sound_manager.play(*sound);
-                self.layout_window.sound_manager.record_without_playing(
-                    azul_core::sound::SoundPlatform::current(),
-                    audio,
-                    None,
-                    "headless",
-                );
+            CallbackChange::PlaySound { sound, asked_by } => {
+                self.layout_window.sound_manager.play_asked_by(*asked_by, *sound);
+                self.record_the_sounds();
                 // No repaint: a sound changes nothing on screen.
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetSoundsMuted { muted } => {
                 self.layout_window.sound_manager.set_muted(*muted);
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::SetWidgetSounds { sounds } => {
+                self.layout_window.sound_manager.set_widget_sounds(*sounds);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::RequestSoftKeyboard { visible } => {
@@ -4551,7 +4545,18 @@ impl Runner {
             self.layout_window.finalize_pending_focus_changes();
         }
 
+        // The menus this layout opened or closed.
+        self.record_the_sounds();
         self.render_and_record();
+    }
+
+    /// The sounds asked for since the last call are decided and recorded, never played: the runner is headless, so
+    /// `assert_sound` reads the recording. No clock: a run records every request (the pacing belongs to a shell that has
+    /// a real one).
+    fn record_the_sounds(&mut self) {
+        let audio = self.layout_window.system_style.as_deref().map_or_default(|style| style.audio);
+        let platform = azul_core::sound::SoundPlatform::current();
+        self.layout_window.sound_manager.record_without_playing(platform, audio, None, "headless");
     }
 
     /// Port of `common::layout::incremental_relayout` + the headless backend's

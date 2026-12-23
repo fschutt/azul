@@ -5,11 +5,17 @@
 //! settings). No audio files are bundled: unrouted sounds resolve to [`SoundRoute::Silent`] with
 //! `no-system-route`, and Linux defers to the window's sound-server connection.
 
-use alloc::{collections::VecDeque, format, string::String, vec::Vec};
+use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use azul_css::system::AudioMetrics;
 
-use crate::haptics::HapticPattern;
+use crate::{
+    a11y::{AccessibilityRole, AccessibilityState},
+    dom::{NodeData, NodeType},
+    events::{EventFilter, HoverEventFilter},
+    haptics::HapticPattern,
+};
 
 /// How many sounds there are: the length of [`ALL_SYSTEM_SOUNDS`].
 pub const SYSTEM_SOUND_COUNT: usize = 25;
@@ -218,12 +224,14 @@ impl SystemSound {
     #[must_use]
     pub const fn fallback(self) -> Option<Self> {
         match self {
-            Self::Expand => Some(Self::MenuOpen),
-            Self::Collapse => Some(Self::MenuClose),
             Self::TabChange => Some(Self::Tick),
-            Self::Tick | Self::ToggleOn | Self::ToggleOff | Self::Back | Self::DropAccept => {
-                Some(Self::Click)
-            }
+            Self::Tick
+            | Self::ToggleOn
+            | Self::ToggleOff
+            | Self::Expand
+            | Self::Collapse
+            | Self::Back
+            | Self::DropAccept => Some(Self::Click),
             Self::DropReject => Some(Self::Error),
             Self::Question => Some(Self::Info),
             Self::TrashEmpty => Some(Self::Delete),
@@ -312,6 +320,91 @@ impl SystemSound {
     }
 }
 
+/// What the press of a node sounds like. See [`activation_sound`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ActivationSound {
+    /// A control, and its sound.
+    Plays(SystemSound),
+    /// A control that cannot be used now, or a text field: nothing is to be heard, and the nodes around it are not
+    /// asked.
+    Silent,
+    /// No control: the node it lies in is asked.
+    NoControl,
+}
+
+/// The sound of `node` when it is clicked, tapped or pressed with Enter or Space, by what it tells assistive technology:
+/// a switch or a check box turns on or off, a section opens or closes, a tab becomes the current one, everything else
+/// clicks. `node` is the page BEFORE the press: a box that is ticked now is turned off by it.
+///
+/// A control is a link, a button, a node with the role of one, or a node that hears `Click` and can take the focus. A
+/// surface that hears only the pointer going down and up (a canvas) is none.
+#[must_use]
+pub fn activation_sound(node: &NodeData) -> ActivationSound {
+    if node.is_contenteditable() {
+        return ActivationSound::Silent;
+    }
+    let info = node.get_accessibility_info();
+    let is = |state: AccessibilityState| info.is_some_and(|info| info.states.as_ref().contains(&state));
+    let role = info.map(|info| info.role);
+    let hears_a_click =
+        node.get_callbacks().as_ref().iter().any(|cb| cb.event == EventFilter::Hover(HoverEventFilter::Click));
+    let is_control = matches!(node.get_node_type(), NodeType::A | NodeType::Button)
+        || matches!(
+            role,
+            Some(
+                AccessibilityRole::PushButton
+                    | AccessibilityRole::Link
+                    | AccessibilityRole::CheckButton
+                    | AccessibilityRole::Switch
+                    | AccessibilityRole::RadioButton
+                    | AccessibilityRole::MenuItem
+                    | AccessibilityRole::PageTab
+            )
+        )
+        || (hears_a_click && node.get_tab_index().is_some());
+    if !is_control {
+        return ActivationSound::NoControl;
+    }
+    if is(AccessibilityState::Unavailable) {
+        return ActivationSound::Silent;
+    }
+    // A row that can be chosen AND opened (a tree) is chosen by the press; its arrow opens it.
+    let is_chosen = is(AccessibilityState::Selected) || is(AccessibilityState::Unselected);
+    ActivationSound::Plays(match role {
+        Some(AccessibilityRole::CheckButton | AccessibilityRole::Switch) if is(AccessibilityState::CheckedTrue) => {
+            SystemSound::ToggleOff
+        }
+        Some(AccessibilityRole::CheckButton | AccessibilityRole::Switch) => SystemSound::ToggleOn,
+        // The chosen one of a group stays chosen, and the current tab the current one: nothing changes.
+        Some(AccessibilityRole::RadioButton) if !is(AccessibilityState::CheckedTrue) => SystemSound::ToggleOn,
+        Some(AccessibilityRole::PageTab) if !is(AccessibilityState::Selected) => SystemSound::TabChange,
+        _ if is_chosen => SystemSound::Click,
+        _ if is(AccessibilityState::Expanded) => SystemSound::Collapse,
+        _ if is(AccessibilityState::Collapsed) => SystemSound::Expand,
+        _ => SystemSound::Click,
+    })
+}
+
+/// Who asked for a sound.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SoundAskedBy {
+    /// A callback of the app, with `play_system_sound`.
+    App,
+    /// A control, a menu or a message of the engine, by itself. [`WidgetSounds`] decides whether it is heard.
+    Control,
+}
+
+impl SoundAskedBy {
+    /// The word the recording and `assert_sound` use: `app` or `control`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Control => "control",
+        }
+    }
+}
+
 /// Whether widgets make sounds of their own accord (what a button does when it is clicked).
 ///
 /// It does not affect a sound the app asks for with `play_system_sound`: an explicit request is
@@ -319,8 +412,8 @@ impl SystemSound {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum WidgetSounds {
-    /// The platform's own toolkit's habit: Android clicks when "Touch sounds" is on; iOS, macOS,
-    /// Windows and KDE are silent.
+    /// The platform's own toolkit's habit: Android clicks when "Touch sounds" is on, a switch and a
+    /// tab give a tap on iOS, a message box has its sound on Windows. Everything else is silent.
     #[default]
     Native,
     /// Widgets always ask for their sounds; the OS switches still apply.
@@ -351,17 +444,70 @@ impl Default for SoundConfig {
 }
 
 impl SoundConfig {
-    /// Whether a widget asks for its own sound on this platform.
+    /// Whether a widget makes `sound` by itself on this platform.
     #[must_use]
-    pub const fn widgets_play(self, platform: SoundPlatform) -> bool {
+    pub const fn widgets_play(self, sound: SystemSound, platform: SoundPlatform) -> bool {
         if !self.enabled {
             return false;
         }
         match self.widget_sounds {
             WidgetSounds::On => true,
             WidgetSounds::Off => false,
-            WidgetSounds::Native => matches!(platform, SoundPlatform::Android),
+            WidgetSounds::Native => match platform {
+                SoundPlatform::Android => matches!(sound.class(), SoundClass::InputFeedback),
+                SoundPlatform::Ios => {
+                    matches!(sound, SystemSound::ToggleOn | SystemSound::ToggleOff | SystemSound::TabChange)
+                }
+                SoundPlatform::Windows => matches!(
+                    sound,
+                    SystemSound::Info | SystemSound::Question | SystemSound::Warning | SystemSound::Error
+                ),
+                SoundPlatform::MacOs | SoundPlatform::Linux | SoundPlatform::Other => false,
+            },
         }
+    }
+
+    /// The config as one byte, for [`SharedSoundConfig`]; the default is 0.
+    const fn to_byte(self) -> u8 {
+        let muted = if self.enabled { 0 } else { 4 };
+        muted
+            | match self.widget_sounds {
+                WidgetSounds::Native => 0,
+                WidgetSounds::On => 1,
+                WidgetSounds::Off => 2,
+            }
+    }
+
+    /// The config [`Self::to_byte`] wrote.
+    const fn from_byte(byte: u8) -> Self {
+        Self {
+            enabled: byte & 4 == 0,
+            widget_sounds: match byte & 3 {
+                1 => WidgetSounds::On,
+                2 => WidgetSounds::Off,
+                _ => WidgetSounds::Native,
+            },
+        }
+    }
+}
+
+/// The [`SoundConfig`] of an app, one for all its windows: what is muted in one of them is muted in its popups too. A clone
+/// is another handle on the same config.
+#[derive(Debug, Clone, Default)]
+pub struct SharedSoundConfig {
+    byte: Arc<AtomicU8>,
+}
+
+impl SharedSoundConfig {
+    /// The config as it stands.
+    #[must_use]
+    pub fn get(&self) -> SoundConfig {
+        SoundConfig::from_byte(self.byte.load(Ordering::Relaxed))
+    }
+
+    /// Replace the config.
+    pub fn set(&self, config: SoundConfig) {
+        self.byte.store(config.to_byte(), Ordering::Relaxed);
     }
 }
 
@@ -426,6 +572,8 @@ pub enum Silence {
     OsEventSoundsOff,
     /// The platform has no system sound for this meaning, and no sound is bundled.
     NoSystemRoute,
+    /// A control asked by itself, and the controls are silent here ([`SoundConfig::widget_sounds`]).
+    ControlsSilent,
 }
 
 impl Silence {
@@ -437,6 +585,7 @@ impl Silence {
             Self::OsInputFeedbackOff => "os:input-feedback-sounds-off",
             Self::OsEventSoundsOff => "os:event-sounds-off",
             Self::NoSystemRoute => "no-system-route",
+            Self::ControlsSilent => "controls-silent",
         }
     }
 }
@@ -742,6 +891,23 @@ pub const fn route(
     }
 }
 
+/// [`route`] of a sound that `asked_by` asked for: a control is asked whether it makes one here at all.
+#[must_use]
+pub const fn route_asked_by(
+    asked_by: SoundAskedBy,
+    sound: SystemSound,
+    platform: SoundPlatform,
+    config: SoundConfig,
+    audio: AudioMetrics,
+) -> SoundRoute {
+    match asked_by {
+        SoundAskedBy::App => route(sound, platform, config, audio),
+        SoundAskedBy::Control if !config.enabled => SoundRoute::Silent(Silence::AppMuted),
+        SoundAskedBy::Control if config.widgets_play(sound, platform) => route(sound, platform, config, audio),
+        SoundAskedBy::Control => SoundRoute::Silent(Silence::ControlsSilent),
+    }
+}
+
 /// What happened to a request that was decided to play.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoundOutcome {
@@ -792,8 +958,10 @@ impl SoundOutcome {
 pub struct SoundRecord {
     /// 1 for the first request of the window, then up by one per request.
     pub sequence: u64,
-    /// What the app asked for.
+    /// What was asked for.
     pub sound: SystemSound,
+    /// Who asked for it.
+    pub asked_by: SoundAskedBy,
     /// What the platform has for it.
     pub route: SoundRoute,
     /// Why it did not play, when it did not: [`Silence::code`], [`COALESCED`], [`MIN_INTERVAL`]
@@ -810,17 +978,22 @@ impl SoundRecord {
         self.suppressed_by.is_none()
     }
 
-    /// One line: `#3 TabChange [input] route=system:android:FX_KEY_CLICK suppressed_by=- outcome=played`.
+    /// One line: `#3 TabChange [input] route=system:android:FX_KEY_CLICK suppressed_by=- outcome=played`, with
+    /// `[input, control]` for a sound a control asked for.
     #[must_use]
     pub fn describe(&self) -> String {
         let sequence = self.sequence;
         let sound = self.sound.name();
         let class = self.sound.class().name();
+        let by = match self.asked_by {
+            SoundAskedBy::App => "",
+            SoundAskedBy::Control => ", control",
+        };
         let route = self.route.label();
         let suppressed_by = self.suppressed_by.unwrap_or("-");
         let outcome = self.outcome.label();
         format!(
-            "#{sequence} {sound} [{class}] route={route} suppressed_by={suppressed_by} \
+            "#{sequence} {sound} [{class}{by}] route={route} suppressed_by={suppressed_by} \
              outcome={outcome}"
         )
     }
@@ -841,7 +1014,8 @@ pub struct SoundDecision {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 struct PendingSound {
     sound: SystemSound,
-    /// The same sound was the request before this one in the same pass.
+    asked_by: SoundAskedBy,
+    /// The same sound was the request before this one in the same pass, and of the same asker.
     coalesced: bool,
 }
 
@@ -862,7 +1036,7 @@ struct Run {
 /// ([`MAX_SOUND_RECORDS`]) and is what `assert_sound` and the sound board read.
 #[derive(Debug, Clone)]
 pub struct SoundManager {
-    config: SoundConfig,
+    config: SharedSoundConfig,
     pending: Vec<PendingSound>,
     dropped: u32,
     records: VecDeque<SoundRecord>,
@@ -874,7 +1048,7 @@ pub struct SoundManager {
 impl Default for SoundManager {
     fn default() -> Self {
         Self {
-            config: SoundConfig::default(),
+            config: SharedSoundConfig::default(),
             pending: Vec::new(),
             dropped: 0,
             records: VecDeque::new(),
@@ -892,32 +1066,47 @@ impl SoundManager {
         Self::default()
     }
 
+    /// Take the config of the app from now on: this window's own is dropped.
+    pub fn use_config(&mut self, shared: &SharedSoundConfig) {
+        self.config = shared.clone();
+    }
+
     /// What the app decided about sounds.
     #[must_use]
-    pub const fn config(&self) -> SoundConfig {
-        self.config
+    pub fn config(&self) -> SoundConfig {
+        self.config.get()
     }
 
-    /// Replace the config.
-    pub const fn set_config(&mut self, config: SoundConfig) {
-        self.config = config;
+    /// Replace the config, for all windows of the app.
+    pub fn set_config(&mut self, config: SoundConfig) {
+        self.config.set(config);
     }
 
-    /// Mute (`true`) or unmute every sound the app asks for.
-    pub const fn set_muted(&mut self, muted: bool) {
-        self.config.enabled = !muted;
+    /// Mute (`true`) or unmute every sound of the app.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.set_config(SoundConfig { enabled: !muted, ..self.config() });
+    }
+
+    /// Whether the controls of the app make sounds by themselves.
+    pub fn set_widget_sounds(&mut self, widget_sounds: WidgetSounds) {
+        self.set_config(SoundConfig { widget_sounds, ..self.config() });
     }
 
     /// Queue a sound. A request equal to the one before it in the queue is kept for the
     /// recording and merged into it when the queue is drained ([`COALESCED`]): a callback that
     /// fires per frame during a drag plays one sound, not sixty.
     pub fn play(&mut self, sound: SystemSound) {
+        self.play_asked_by(SoundAskedBy::App, sound);
+    }
+
+    /// [`Self::play`], for the app or for a control that sounds by itself.
+    pub fn play_asked_by(&mut self, asked_by: SoundAskedBy, sound: SystemSound) {
         if self.pending.len() >= MAX_PENDING_SOUNDS {
             self.dropped = self.dropped.saturating_add(1);
             return;
         }
-        let coalesced = self.pending.last().is_some_and(|last| last.sound == sound);
-        self.pending.push(PendingSound { sound, coalesced });
+        let coalesced = self.pending.last().is_some_and(|last| last.sound == sound && last.asked_by == asked_by);
+        self.pending.push(PendingSound { sound, asked_by, coalesced });
     }
 
     /// Whether anything waits for the next drain.
@@ -946,9 +1135,10 @@ impl SoundManager {
         now_ms: Option<u64>,
     ) -> Vec<SoundDecision> {
         let pending = core::mem::take(&mut self.pending);
+        let config = self.config();
         let mut admitted = Vec::new();
         for item in pending {
-            let decided = route(item.sound, platform, self.config, audio);
+            let decided = route_asked_by(item.asked_by, item.sound, platform, config, audio);
             let suppressed_by = if item.coalesced {
                 Some(COALESCED)
             } else if let SoundRoute::Silent(why) = decided {
@@ -964,6 +1154,7 @@ impl SoundManager {
             self.records.push_back(SoundRecord {
                 sequence,
                 sound: item.sound,
+                asked_by: item.asked_by,
                 route: decided,
                 suppressed_by,
                 outcome: suppressed_by.map_or(SoundOutcome::Pending, |why| {

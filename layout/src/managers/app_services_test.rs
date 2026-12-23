@@ -1,4 +1,8 @@
-use azul_core::{events::SessionChange, window::VirtualKeyCode};
+use azul_core::{
+    events::SessionChange,
+    sound::{SoundConfig, WidgetSounds},
+    window::VirtualKeyCode,
+};
 use rust_fontconfig::FcFontCache;
 
 use super::*;
@@ -30,6 +34,20 @@ fn a_clone_is_the_same_set() {
     clone.raise.request_raise(9);
     assert!(services.raise.take_raise_request(9));
     assert!(services.hotkeys.ptr_eq(&clone.hotkeys));
+}
+
+/// Muted in one window, the app is silent in its popups too; a window of its own is not.
+#[test]
+fn what_an_app_decided_about_its_sounds_holds_for_all_its_windows() {
+    let services = AppServices::new();
+    let (mut main, mut popup, stranger) = (window(), window(), window());
+    main.join_app(&services);
+    popup.join_app(&services);
+    main.sound_manager.set_muted(true);
+    popup.sound_manager.set_widget_sounds(WidgetSounds::Off);
+    let decided = SoundConfig { enabled: false, widget_sounds: WidgetSounds::Off };
+    assert_eq!((main.sound_manager.config(), popup.sound_manager.config()), (decided, decided));
+    assert_eq!(stranger.sound_manager.config(), SoundConfig::default());
 }
 
 #[test]

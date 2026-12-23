@@ -13,7 +13,7 @@ use azul_core::{
     icon::{IconProviderHandle, SharedIconProvider},
     refany::RefAny,
     resources::AppConfig,
-    sound::{SoundOutcome, SoundRecord, SystemSound},
+    sound::{SoundAskedBy, SoundOutcome, SoundRecord, SystemSound},
 };
 use azul_layout::{callbacks::CallbackChange, window_state::WindowCreateOptions};
 use rust_fontconfig::FcFontCache;
@@ -71,7 +71,7 @@ fn end_the_pass(window: &mut HeadlessWindow) {
 
 fn ask(window: &mut HeadlessWindow, sound: SystemSound) {
     // what a callback's `play_system_sound` leaves for the shell to apply
-    let _ = window.apply_user_change(&CallbackChange::PlaySound { sound });
+    let _ = window.apply_user_change(&CallbackChange::PlaySound { sound, asked_by: SoundAskedBy::App });
 }
 
 #[test]
