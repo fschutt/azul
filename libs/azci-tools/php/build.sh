@@ -28,8 +28,8 @@ unpack() {
   # libraries ask for -fPIC, which wasixcc has only with another sysroot; everything is linked into one program
   local n; for n in wcc:wasixcc wcxx:wasixcc++; do printf '%s\n' '#!/bin/bash' 'a=(); for x in "$@"; do case $x in -fPIC|-fpic|-KPIC) ;; *) a+=("$x") ;; esac; done' "exec ${n#*:} \"\${a[@]}\"" > "$WORK/bin/${n%:*}"; chmod +x "$WORK/bin/${n%:*}"; done
 }
-native() {   # autoconf for the configure of PHP, which the patches change; the parsers of PHP come made in its release
-  local n; for n in m4 autoconf; do rm -rf "${WORK:?}/obj/native-$n"; cp -a "$(src "$n")" "$WORK/obj/native-$n"; cd "$WORK/obj/native-$n"; run "native-$n" env -u CC -u CXX -u AR -u RANLIB -u NM ./configure --prefix="$WORK/native" --disable-nls; run "native-$n-make" env -u CC -u CXX -u AR -u RANLIB -u NM make -j"$J"; run "native-$n-install" make install; done
+native() {   # autoconf for the configure of PHP, which the patches change, and bison for the headers of PostgreSQL; the parsers of PHP come made in its release
+  local n; for n in m4 autoconf bison; do rm -rf "${WORK:?}/obj/native-$n"; cp -a "$(src "$n")" "$WORK/obj/native-$n"; cd "$WORK/obj/native-$n"; run "native-$n" env -u CC -u CXX -u AR -u RANLIB -u NM ./configure --prefix="$WORK/native" --disable-nls; run "native-$n-make" env -u CC -u CXX -u AR -u RANLIB -u NM make -j"$J"; run "native-$n-install" make install; done
 }
 ingest() {
   local f url; while IFS=$'\t' read -r f _ url _; do [ -f "$WORK/dl/$f" ] || ln "$HOME_OF_FILES/$f" "$WORK/dl/$f" 2> /dev/null || ln "$HOME_OF_FILES/${url##*/}" "$WORK/dl/$f"; done < <(rows)
@@ -84,11 +84,12 @@ magick() {
     CFLAGS="$F" CPPFLAGS="-I$L/include -I$L/include/freetype2" LDFLAGS="-L$L/lib"
   run magick-make make -j"$J" MagickCore/libMagickCore-7.Q16HDRI.la MagickWand/libMagickWand-7.Q16HDRI.la; run magick-install make install DESTDIR="$WORK/obj/magick-root"
   cp -a "$WORK/obj/magick-root/usr/include/ImageMagick-7" "$L/include/"; cp "$WORK"/obj/magick-root/usr/lib/libMagick*.a "$L/lib/"
+  local f; for f in "$WORK"/obj/magick-root/usr/lib/pkgconfig/*.pc; do sed "s|^prefix=.*|prefix=$L|; s|^\\(libdir\\|includedir\\|includearchdir\\)=/usr|\\1=$L|; s|^Libs: .*libname}\$|& -lwebpmux -lwebpdemux -lwebp -lsharpyuv|" "$f" > "$L/lib/pkgconfig/$(basename "$f")"; done
 }
 pq() {
-  # The client library has no scanner and no grammar of its own; configure asks for flex and bison all the same. Any real use of these stand-ins fails.
-  local t; for t in "flex 2.6.4" "bison (GNU Bison) 3.8.2"; do printf '%s\n' '#!/bin/sh' "[ \"\$1\" = --version ] && { echo \"$t\"; exit 0; }; echo \"${t%% *} is not here\" >&2; exit 1" > "$WORK/bin/${t%% *}"; chmod +x "$WORK/bin/${t%% *}"; done
-  local P; P=$(src postgresql); folder pq; FLEX=$WORK/bin/flex BISON=$WORK/bin/bison conf pq "$P/configure" --host=wasm32-wasmer-wasi --build=x86_64-pc-linux-gnu --prefix="$L" --sysconfdir=/etc/postgresql --with-template=linux --with-system-tzdata=/usr/share/zoneinfo --disable-rpath --without-readline --without-icu --without-zlib --with-openssl CFLAGS="$F" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib" LIBS="-lssl -lcrypto"
+  # The client library has no scanner of its own; configure asks for flex all the same. Any real use of this stand-in fails.
+  printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] && { echo "flex 2.6.4"; exit 0; }; echo "flex is not here" >&2; exit 1' > "$WORK/bin/flex"; chmod +x "$WORK/bin/flex"
+  local P; P=$(src postgresql); folder pq; FLEX=$WORK/bin/flex conf pq "$P/configure" --host=wasm32-wasmer-wasi --build=x86_64-pc-linux-gnu --prefix="$L" --sysconfdir=/etc/postgresql --with-template=linux --with-system-tzdata=/usr/share/zoneinfo --disable-rpath --without-readline --without-icu --without-zlib --with-openssl CFLAGS="$F" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib" LIBS="-lssl -lcrypto"
   run pq-headers make -C src/backend generated-headers; for d in src/common src/port src/interfaces/libpq; do run "pq-$(basename "$d")" make -C "$d" -j"$J" $([ "$d" = src/interfaces/libpq ] && echo libpq.a); done
   # one archive in place of three, and the public headers
   rm -f "$L/lib/libpq.a"; wasixar qcLsD "$L/lib/libpq.a" src/interfaces/libpq/libpq.a src/common/libpgcommon_shlib.a src/port/libpgport_shlib.a
@@ -103,8 +104,7 @@ php() {
     run php-buildconf ./buildconf --force
     export WASIXCC_INCLUDE_CPP_SYMBOLS=yes WASIX_64BIT_LONG_PATCH=yes PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_SYSTEM="clang (WASIX)" PHP_UNAME=WASIX CURL_CFLAGS="-I$i" CURL_LIBS="-lcurl -lssl -lcrypto -lz" ZLIB_CFLAGS="-I$i" ZLIB_LIBS=-lz LIBXML_CFLAGS="-I$i/libxml2" LIBXML_LIBS="-lxml2 -lz" SQLITE_CFLAGS="-I$i" SQLITE_LIBS=-lsqlite3 \
       OPENSSL_CFLAGS="-I$i" OPENSSL_LIBS="-lssl -lcrypto" ICU_CFLAGS="-I$i -DU_DISABLE_RENAMING=1" ICU_CXXFLAGS="-DUNISTR_FROM_CHAR_EXPLICIT=explicit -DUNISTR_FROM_STRING_EXPLICIT=explicit" ICU_LIBS="-licuio -licui18n -licuuc -licudata" PNG_CFLAGS="-I$i/libpng16" PNG_LIBS="-lpng16 -lz" JPEG_CFLAGS="-I$i" JPEG_LIBS=-ljpeg FREETYPE2_CFLAGS="-I$i/freetype2" FREETYPE2_LIBS="-lfreetype -lpng16 -lz" \
-      WEBP_CFLAGS="-I$i" WEBP_LIBS="-lwebp -lsharpyuv" LIBZIP_CFLAGS="-I$i" LIBZIP_LIBS="-lzip -lcrypto -lz" LIBSODIUM_CFLAGS="-I$i" LIBSODIUM_LIBS=-lsodium ONIG_CFLAGS="-I$i" ONIG_LIBS=-lonig PGSQL_CFLAGS="-I$i" PGSQL_LIBS="-lpq -lssl -lcrypto" \
-      IM_IMAGEMAGICK_CFLAGS="-I$i/ImageMagick-7 -DIM_MAGICKWAND_HEADER_STYLE_SEVEN -DMAGICKCORE_QUANTUM_DEPTH=16 -DMAGICKCORE_HDRI_ENABLE=1 -DMAGICKCORE_CHANNEL_MASK_DEPTH=64" IM_IMAGEMAGICK_LIBS="-lMagickWand-7.Q16HDRI -lMagickCore-7.Q16HDRI -lwebpmux -lwebpdemux"
+      WEBP_CFLAGS="-I$i" WEBP_LIBS="-lwebp -lsharpyuv" LIBZIP_CFLAGS="-I$i" LIBZIP_LIBS="-lzip -lcrypto -lz" LIBSODIUM_CFLAGS="-I$i" LIBSODIUM_LIBS=-lsodium ONIG_CFLAGS="-I$i" ONIG_LIBS=-lonig PGSQL_CFLAGS="-I$i" PGSQL_LIBS="-lpq -lssl -lcrypto"
     # The probes link small programs again and again: without LTO, else they take minutes
     conf php-configure ./configure --host=wasm32-wasi --target=wasm32-wasi --build=x86_64-pc-linux-gnu --prefix=/usr/bin --enable-fd-setsize=8192 --enable-static --disable-shared --disable-cgi --disable-phpdbg --disable-rpath --disable-zend-signals --with-valgrind=no \
       --enable-opcache --disable-opcache-jit --disable-huge-code-pages --with-pcre-jit=no --enable-fiber-asm --with-zlib --with-openssl --enable-mbstring --enable-mbregex --with-iconv --enable-bcmath --enable-gd --enable-exif --with-jpeg --with-freetype --with-webp --with-curl --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \

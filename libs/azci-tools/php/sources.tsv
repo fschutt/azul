@@ -19,3 +19,4 @@ ImageMagick-7.1.2-37.tar.gz	197726f9d5834a74efcf31846edcada92ff9a939045916c1a2b2
 postgresql-18.7.tar.bz2	441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd	https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2	postgresql-18.7	PostgreSQL	COPYRIGHT
 m4-1.4.21.tar.xz	f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66	https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz	m4-1.4.21	GPL-3.0-or-later (only used to build)	-
 autoconf-2.73.tar.xz	9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e	https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz	autoconf-2.73	GPL-3.0-or-later (only used to build)	-
+bison-3.8.2.tar.xz	9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2	https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz	bison-3.8.2	GPL-3.0-or-later (only used to build)	-
