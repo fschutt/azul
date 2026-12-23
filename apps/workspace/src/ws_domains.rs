@@ -137,7 +137,7 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             &fallback
         }
     };
-    let records = ws.workspace.domain(domain).map(|d| d.records.clone()).unwrap_or_default();
+    let records = ws.workspace.lines_to_have(domain);
     let mut children = vec![header(ws, app, view, &records)];
     if records.is_empty() {
         children.push(card(

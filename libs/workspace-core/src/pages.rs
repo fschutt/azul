@@ -595,7 +595,11 @@ impl Workspace {
         if self.pages.list.iter().any(|p| p.id != id && p.address == address) {
             return Err(Words::new("azworkspace-pages-address-exists").arg("name", &address));
         }
-        self.the_page(id)?.address = address;
+        let old = std::mem::replace(&mut self.the_page(id)?.address, address);
+        // the new address is another site for the servers, and it has no database until it is bound
+        if !self.pages.list.iter().any(|p| p.address == old) {
+            self.databases.list.iter_mut().for_each(|db| db.bindings.retain(|binding| old.is_empty() || !binding.host.eq_ignore_ascii_case(&old)));
+        }
         self.pages.rev += 1;
         Ok(())
     }

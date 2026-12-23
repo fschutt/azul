@@ -413,6 +413,21 @@ fn with_what_is_there(wanted: &str, found: &[String]) -> Option<String> {
     Some(terms.join(" "))
 }
 
+/// The lines as a person copies them and as they are written: the planned ones, but an SPF line that is there already is completed and not
+/// replaced. Made anew of each look, so a sender that the person took out of the line is not wanted for good.
+#[must_use]
+pub fn to_have(records: &[Expected]) -> Vec<Expected> {
+    let mut lines = records.to_vec();
+    for line in lines.iter_mut().filter(|line| line.role == Role::Spf) {
+        if let State::Wrong(found) = &line.state {
+            if let Some(whole) = with_what_is_there(&line.value, std::slice::from_ref(found)) {
+                line.value = whole;
+            }
+        }
+    }
+    lines
+}
+
 /// Asks DNS for every record and sets its state. One question per name and type.
 pub fn verify(dns: &dyn DnsLookup, records: &mut [Expected]) {
     let mut asked: HashMap<(String, Kind), Outcome<Vec<String>>> = HashMap::new();
@@ -430,11 +445,6 @@ pub fn verify(dns: &dyn DnsLookup, records: &mut [Expected]) {
         let answer = asked
             .entry((record.fqdn.clone(), record.kind))
             .or_insert_with(|| dns.lookup(&record.fqdn, record.kind));
-        if let (Role::Spf, Ok(found)) = (record.role, &answer) {
-            if let Some(line) = with_what_is_there(&record.value, found) {
-                record.value = line;
-            }
-        }
         record.state = match answer {
             Ok(found) => judge(record, found, &siblings),
             Err(_) => State::CouldNotAsk,

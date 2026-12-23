@@ -269,7 +269,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         },
         Page::Waiting => {
             let domain = ws.workspace.onboarding.domain.clone();
-            let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
+            let records = ws.workspace.lines_to_have(&domain);
             let (found, all) = ws_dns::tally(&records);
             let mut rows = vec![
                 plain(&t_args("azworkspace-ob-waiting-tally", &[("found", Arg::from(found)), ("all", Arg::from(all))])),

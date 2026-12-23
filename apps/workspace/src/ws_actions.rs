@@ -654,7 +654,7 @@ fn reverse_name_of(domain: &str, records: &[Expected]) -> Option<PtrSpec> {
 
 /// The text of the lines of a domain for a copy button.
 fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
-    ws.workspace.domain(domain).map(|d| d.records.clone()).unwrap_or_default()
+    ws.workspace.lines_to_have(domain)
 }
 
 /// Whether the app makes this repair on the server itself.
@@ -1015,7 +1015,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
         },
         Act::CfWrite { domain, replace } => {
-            let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
+            let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
                 Ok(token) => {

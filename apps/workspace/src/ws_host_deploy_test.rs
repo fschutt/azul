@@ -267,6 +267,7 @@ fn a_page_that_moves_to_another_address_says_that_the_old_one_still_answers_and_
     ws.keep_draft(&Field::Pages(PageField::Address), "new.example.org");
     press(&mut ws, Act::Pages(PagesAct::SaveAddress));
     assert_eq!((notice_key(&ws), ws.notice.as_ref().and_then(|words| words.get("host"))), (Some("azworkspace-pages-address-old"), Some("www.example.org")));
+    assert!(ws.notice.as_ref().and_then(|words| words.get("command")).is_some_and(|command| command.starts_with("azproxy site remove www.example.org --network ")), "{:?}", ws.notice);
     let (actor, today, limits) = (ws.actor(), ws.today(), Limits::default());
     let c = PagesCtx { actor: &actor, today, limits: &limits };
     let db = ws.workspace.add_database(&c, "Shop", "mysql://db.example.net:3306/shop").expect("a database").id;

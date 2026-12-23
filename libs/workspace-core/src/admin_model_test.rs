@@ -58,3 +58,28 @@ fn the_lines_of_a_domain_follow_the_address_of_its_mail_server() {
     ws.plan_lines_of(&id);
     assert!(names(&ws, "203.0.113.99"));
 }
+
+#[test]
+fn the_spf_line_that_is_copied_and_written_is_made_anew_of_each_look() {
+    use crate::{dns::{Kind, StaticDns}, dns_records::Role, zone_net::{check_zone, CheckSource}, zone_net_tests::{addr, entry, StaticNet}};
+    let mut ws = sample();
+    let name = ws.domains[0].name.clone();
+    assert!(ws.set_spf_include(&name, Some("mailgun.org")));
+    let look = |ws: &mut Workspace, there: &str| {
+        let mut dns = StaticDns::new();
+        dns.set(&name, Kind::Ns, &["ns.example.net"]);
+        dns.set(&name, Kind::Txt, &[there]);
+        let mut net = StaticNet::new();
+        net.delegation = Ok(vec![entry("ns.example.net", "192.0.2.1:53")]);
+        net.servers.insert(addr("192.0.2.1:53"), dns);
+        // what is looked for is the line as it is copied, as the window does it after writing
+        let records = check_zone(&net, &name, &ws.lines_to_have(&name), &CheckSource::ZoneServers).records;
+        ws.note_lines(&name, records, 7);
+        ws.lines_to_have(&name).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
+    };
+    assert_eq!(look(&mut ws, "v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
+    // the person takes that sender out: it is not wanted any more
+    assert_eq!(look(&mut ws, "v=spf1 mx ~all"), "v=spf1 mx include:mailgun.org ~all");
+    let planned = |ws: &Workspace| ws.domains[0].records.iter().find(|r| r.role == Role::Spf).map(|r| r.value.clone());
+    assert_eq!(planned(&ws).as_deref(), Some("v=spf1 mx include:mailgun.org ~all"), "the plan never takes in what was found");
+}

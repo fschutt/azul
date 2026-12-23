@@ -199,7 +199,7 @@ fn remove(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> 
             let lead = t_args("azworkspace-pages-remove-lead-served", &[("host", Arg::from(page.address.as_str()))]);
             let list = button(app, "azworkspace-pages-remove-list", "workspace-page-remove-list", off_the_list);
             let go = danger(app, "azworkspace-pages-remove-offline", "workspace-page-remove-go", Act::Deploy(DeployAct::Remove(id.to_string())));
-            vec![heading, plain(&lead), foot(app, None, controls(vec![list, go]))]
+            vec![heading, plain(&lead), muted(&t("azworkspace-pages-remove-list-note")), foot(app, None, controls(vec![list, go]))]
         }
         None => vec![heading, plain(&t("azworkspace-pages-remove-lead")), foot(app, None, remove_button(app, "workspace-page-remove-go", off_the_list))],
     };

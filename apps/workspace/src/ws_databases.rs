@@ -635,8 +635,8 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
     let mut cmds = Vec::new();
     if matches!(answer.what, What::AuditRead | What::AuditVerify) {
         // A look reads the log of one server and a check the logs of all: a good check is over with the next look, a broken log stays red
-        // until a check finds it whole.
-        if answer.what == What::AuditVerify || st.audit_verify.get(&answer.host).is_some_and(|verify| verify.ok) {
+        // until a check finds it whole, also when a check gets no answer.
+        if st.audit_verify.get(&answer.host).is_some_and(|verify| verify.ok) {
             st.audit_verify.remove(&answer.host);
         }
         if answer.result.is_err() {

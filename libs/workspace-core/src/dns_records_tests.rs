@@ -191,7 +191,7 @@ fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
         let mut dns = dns_with_everything(&records);
         dns.set("example.org", Kind::Txt, &[found]);
         verify(&dns, &mut records);
-        records.into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
+        to_have(&records).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
     };
     assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
     assert_eq!(line("v=spf1 ip4:203.0.113.7 -ALL"), "v=spf1 ip4:203.0.113.7 include:mailgun.org -ALL");
