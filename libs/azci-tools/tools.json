@@ -6733,7 +6733,7 @@
     {
       "name": "postgresql",
       "version": "18.7",
-      "needs_engine": "7.6.0-p83",
+      "needs_engine": "7.6.0-p100",
       "license": {
         "spdx": "PostgreSQL AND Zlib AND Apache-2.0",
         "files": "COPYRIGHT of the release; the tree holds LICENSE.zlib and LICENSE.openssl",
@@ -7803,7 +7803,7 @@
     {
       "name": "wasix-sysroot-azlin10",
       "version": "2026-10-02.1-azlin10",
-      "needs_engine": "7.6.0-p83",
+      "needs_engine": "7.6.0-p100",
       "needed_by": "the database servers (postgresql): what azlin9 has, and memory that processes share: mmap, mprotect, msync, madvise and System V shared memory are calls of the engine, fork works in a program with exceptions without asyncify, and a program asks how much of its call stack is left. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 69 patches. The pin line azlin10 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer with the calls mmap, shm_get and thread_stack_left; an older engine refuses every program that uses them when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
