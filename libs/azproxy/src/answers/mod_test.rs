@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
+    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), ["id", "name"].map(str::to_string).into())].into(), ..Behind::default() }));
     answers
 }
 
@@ -236,4 +236,35 @@ fn every_table_whose_name_stands_in_a_question_counts() {
     assert_eq!((of("SELECT a FROM archive.posts", &["posts"]), of("SELECT a FROM made_now", &["made_now"])), (None, None));
     assert_eq!(answers.tables_written("INSERT INTO posts SELECT * FROM terms", Tables::Known(vec!["posts".to_string()])), Tables::Known(vec!["posts".to_string(), "terms".to_string()]));
     assert_eq!(answers.tables_written("CALL p()", Tables::Unknown), Tables::Unknown);
+}
+
+/// WordPress writes one of its settings at a time: the others are as they were.
+#[test]
+fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
+    let answers = answers(1 << 20);
+    let texts = ["SELECT value FROM options WHERE name = 'title'", "SELECT value FROM options WHERE name = 'cron'", "SELECT * FROM options WHERE autoload = 'yes'"];
+    let ask_all = || for text in texts {
+        for _ in 0..2 {
+            answers.put(key(text), question(text), said(10), &["options".to_string()], answers.written.now(), Duration::ZERO);
+        }
+    };
+    let good = || texts.map(|text| answers.get(&key(text)).is_some());
+    ask_all();
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    assert_eq!(good(), [true, false, false]);
+    ask_all();
+    answers.ran("INSERT INTO options (name, value) VALUES ('cron', '2') ON DUPLICATE KEY UPDATE value = VALUES(value)");
+    assert_eq!(good(), [true, false, false]);
+    ask_all();
+    answers.ran("UPDATE options SET value = '1'");
+    assert_eq!(good(), [false, false, false]);
+    ask_all();
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    answers.ran("COMMIT");
+    assert_eq!(good(), [false, false, false], "what a transaction wrote is seen from now on");
+    ask_all();
+    for number in 0..written::MOST_ROWS + 1 {
+        answers.ran(&format!("UPDATE options SET value = '1' WHERE name = 'n{number}'"));
+    }
+    assert_eq!(good(), [false, false, false], "more than are remembered count for the table");
 }

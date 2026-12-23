@@ -13,6 +13,7 @@
 
 pub mod ahead;
 pub mod judge;
+pub mod rows;
 pub mod written;
 
 use std::{
@@ -96,6 +97,8 @@ struct Entry {
     question: Arc<Question>,
     said: Said,
     tables: Vec<Arc<str>>,
+    /// The only rows it is about, when its conditions say them.
+    rows: Option<rows::Rows>,
     /// The moment before it was asked, on the clock of [`written::Written`].
     tick: u64,
     at: Instant,
@@ -141,6 +144,10 @@ pub struct Behind {
     pub views: HashSet<String>,
     /// A write to one of these writes others too.
     pub more: HashSet<String>,
+    /// Tables with a column that the database computes: which rows a write leaves is not in its text.
+    pub computed: HashSet<String>,
+    /// The columns of the keys whose value a table has once only.
+    pub unique: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -260,6 +267,11 @@ impl Answers {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
     }
 
+    /// Whether something was written after `tick` that the answer may show.
+    fn is_written(&self, entry: &Entry, tick: u64) -> bool {
+        self.written.is_newer(&entry.tables, tick, entry.rows.as_ref())
+    }
+
     fn longest(&self, entry: &Entry) -> Duration {
         if entry.is_odd { LONGEST } else { self.longest_now() }
     }
@@ -287,18 +299,18 @@ impl Answers {
 
     /// The new answer to a sample, asked at `tick`. Returns whether it says that somebody else wrote.
     pub fn sampled(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
-        let was_good = self.lock().entries.get(key).is_some_and(|entry| self.written.last(&entry.tables) <= entry.tick);
+        let was_good = self.lock().entries.get(key).is_some_and(|entry| !self.is_written(entry, entry.tick));
         let is_new = self.came(key, tick, said);
         // Not when a proxy was told of a write meanwhile.
         let is_foreign = is_new && was_good && self.lock().entries.get_mut(key).is_some_and(|entry| {
-            entry.is_odd = self.written.last(&entry.tables) <= tick;
+            entry.is_odd = !self.is_written(entry, tick);
             entry.is_odd
         });
         is_foreign
     }
 
     fn is_good(&self, entry: &Entry, now: Instant) -> bool {
-        self.written.last(&entry.tables) <= entry.tick && now.duration_since(entry.at) < self.longest(entry)
+        !self.is_written(entry, entry.tick) && now.duration_since(entry.at) < self.longest(entry)
     }
 
     /// The answer for `key`, when it is good. One that is asked again at this moment is waited for.
@@ -320,7 +332,7 @@ impl Answers {
                 return Some(said);
             }
             // The one that is on its way was asked after the last write: it is the answer that this one would get too.
-            entry.asking.filter(|tick| self.written.last(&entry.tables) <= *tick)?;
+            entry.asking.filter(|tick| !self.is_written(entry, *tick))?;
             let end = *until.get_or_insert(now + (entry.took * 2 + Duration::from_millis(100)).min(MOST_WAIT));
             let left = end.checked_duration_since(now).filter(|left| !left.is_zero())?;
             inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
@@ -332,7 +344,7 @@ impl Answers {
     #[must_use]
     pub fn get_any(&self, key: &Key) -> Option<Said> {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        let said = self.lock().entries.get(key).filter(|entry| self.written.last(&entry.tables) <= entry.tick).map(|entry| entry.said.clone())?;
+        let said = self.lock().entries.get(key).filter(|entry| !self.is_written(entry, entry.tick)).map(|entry| entry.said.clone())?;
         self.given.fetch_add(1, Ordering::Relaxed);
         Some(said)
     }
@@ -396,6 +408,15 @@ impl Answers {
         Tables::Known(all.into_iter().collect())
     }
 
+    /// The one table and the rows of it that a write touches, when it says so and nothing stands behind the table.
+    fn rows_written(&self, text: &str, tables: &Tables) -> Option<(String, rows::Rows)> {
+        let Tables::Known(names) = tables else { return None };
+        let [name] = names.as_slice() else { return None };
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let behind = behind.as_ref().filter(|behind| behind.tables.contains(name) && !behind.views.contains(name) && !behind.more.contains(name) && !behind.computed.contains(name))?;
+        Some((name.clone(), rows::written(text, behind.unique.get(name))?))
+    }
+
     /// Whether an answer over these tables may be kept.
     #[must_use]
     pub fn may_keep(&self, tables: &[String]) -> bool {
@@ -417,7 +438,8 @@ impl Answers {
             _ => {}
         }
         let (_, asked, asking, last_round, is_odd) = before.unwrap_or((0, 2, None, None, false));
-        let entry = Entry { question: Arc::new(question), said, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round, is_odd };
+        let rows = if tables.len() == 1 { rows::read(&question.text) } else { None };
+        let entry = Entry { question: Arc::new(question), said, rows, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round, is_odd };
         inner.bytes += entry.size();
         if let Some(old) = inner.entries.insert(key, entry) {
             inner.bytes = inner.bytes.saturating_sub(old.size());
@@ -485,7 +507,14 @@ impl Answers {
         match effect(sql) {
             Effect::Writes(tables) => {
                 let tables = self.tables_written(sql, tables);
-                self.wrote(&tables);
+                match self.rows_written(sql, &tables) {
+                    Some((table, rows)) if !self.is_down() => {
+                        self.written.write_rows(&table, &rows, self.ms());
+                        self.turned.notify_all();
+                        self.note_untold(Some(&[table]));
+                    }
+                    _ => self.wrote(&tables),
+                }
                 // Not a write of rows: the tables, views or triggers themselves.
                 if tables == Tables::Unknown {
                     self.look.store(true, Ordering::SeqCst);

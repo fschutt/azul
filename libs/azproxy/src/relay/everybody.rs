@@ -12,7 +12,7 @@
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{self, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
@@ -622,8 +622,15 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
     let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
     let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
     more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
+    let computed = names("SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
+    let mut unique: HashMap<String, HashSet<String>> = HashMap::new();
+    for one in names("SELECT CONCAT(column_name, '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
+        if let Some((column, table)) = one.split_once('|') {
+            unique.entry(table.to_string()).or_default().insert(column.to_string());
+        }
+    }
     line.rest(target);
-    Ok(Behind { database: target.database().to_string(), tables, views, more })
+    Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique })
 }
 
 /// Asks again what is old, all at the same time as far as there are connections.
