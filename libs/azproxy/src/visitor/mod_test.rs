@@ -35,6 +35,9 @@ fn a_page_is_behind_the_gate_in_every_spelling() {
         ("/report.php", &["/report.php", "/report.php/", "/report.php/x", "/Report.php/x/y.z"][..]),
         ("/a/list", &["/a/list/index.php/x", "/a/list/start.html/"][..]),
         ("/data.v1/x.php", &["/data.v1/x.php/rest"][..]),
+        // What the builds write beside a page holds its text.
+        ("/members", &["/members.txt", "/Members.data", "/members/index.txt", "/members/__data.json", "/members/_payload.json", "/members/__next._full.txt", "/page-data/members/page-data.json"][..]),
+        ("/", &["/index.txt", "/_root.data", "/__data.json", "/page-data/index/page-data.json"][..]),
         ("/*", &["/", "/x", "/index.html"][..]),
         ("*.pdf", &["/x/y.PDF"][..]),
     ] {
@@ -42,7 +45,7 @@ fn a_page_is_behind_the_gate_in_every_spelling() {
             assert!(covers(&patterns(&[pattern]), path, &start), "{pattern} {path}");
         }
     }
-    for (pattern, path) in [("/account", "/accounts"), ("/account", "/account/other"), ("/members/*", "/membership"), ("/members/*", "/blog/members"), ("/shop/:id", "/shop/1/2"), ("/report.php", "/a/report.php"), ("/report", "/report.php/x"), ("/x", "/a.b/c"), ("/account", "/accounts.html"), ("/account", "/a/account.html")] {
+    for (pattern, path) in [("/account", "/accounts"), ("/account", "/account/other"), ("/members/*", "/membership"), ("/members/*", "/blog/members"), ("/shop/:id", "/shop/1/2"), ("/report.php", "/a/report.php"), ("/report", "/report.php/x"), ("/x", "/a.b/c"), ("/account", "/accounts.html"), ("/account", "/a/account.html"), ("/account", "/accounts.txt"), ("/account", "/a/account.data"), ("/account", "/page-data/other/page-data.json"), ("/", "/robots.txt")] {
         assert!(!covers(&patterns(&[pattern]), path, &start), "{pattern} {path}");
     }
     let many = |parts: usize| format!("{}/x", "/a.b".repeat(parts));
