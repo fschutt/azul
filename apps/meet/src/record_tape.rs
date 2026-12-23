@@ -47,11 +47,21 @@ const MOST_BYTES: u64 = (u32::MAX as u64 - HEADER - (MOST_NOTE + AROUND_NOTE) as
 /// One turn: its place in the recording, and its samples.
 pub type Turn = (u64, Vec<i16>);
 
+/// Whether somebody is in the call whose voice does not go on the tape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    Nobody,
+    Somebody,
+}
+
 /// The end of the playout thread.
 #[derive(Debug)]
 pub struct Tape {
     /// Whose voice goes on it, from which turn on.
     voices: BTreeMap<u64, u64>,
+    others: LeftOut,
+    /// Until this turn the call can still give a microphone the voice of the last one who was left out.
+    others_until: u64,
     mine: VecDeque<f32>,
     /// Enough of `mine` waits to begin with.
     flows: bool,
@@ -74,13 +84,18 @@ impl Tape {
     #[must_use]
     pub fn new() -> (Tape, Receiver<Turn>) {
         let (out, turns) = sync_channel(WAITING);
-        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, unheard: BTreeMap::new(), heard: false, gone: false, out };
+        let tape = Tape { voices: BTreeMap::new(), others: LeftOut::Somebody, others_until: 0, mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, unheard: BTreeMap::new(), heard: false, gone: false, out };
         (tape, turns)
     }
 
     /// Whose voices go on it (`Recordings::voices`): one that is taken out at once, one that is new after what the call still had to play
-    /// ([`crate::record::AFTER_A_YES_MS`]).
-    pub fn set_voices(&mut self, voices: &BTreeSet<u64>) {
+    /// ([`crate::record::AFTER_A_YES_MS`]). `others`: whether anybody else is in the call.
+    pub fn set_voices(&mut self, voices: &BTreeSet<u64>, others: LeftOut) {
+        match (self.others, others) {
+            (LeftOut::Somebody, LeftOut::Nobody) => self.others_until = self.at + HUSH,
+            (LeftOut::Nobody, LeftOut::Nobody) | (_, LeftOut::Somebody) => {}
+        }
+        self.others = others;
         self.voices.retain(|key, _| voices.contains(key));
         let from = self.at + crate::record::AFTER_A_YES_MS / TURN_MS;
         for key in voices {
@@ -97,9 +112,26 @@ impl Tape {
     }
 
     /// The call skipped `turns` (the computer slept, a device blocked): they are silence, and everything after them stays at its time.
+    ///
+    /// Nothing was played meanwhile, so what the call still had to play at a yes, or after a voice that did not agree, is still to come:
+    /// both waits go on. And one that did not agree can have spoken in the time that nobody played, also when they agreed or left
+    /// before its end.
     pub fn skip(&mut self, turns: u64) {
+        if turns == 0 {
+            return;
+        }
+        let stood = self.at;
         self.at += turns;
         self.lost += turns;
+        for from in self.voices.values_mut().filter(|from| **from > stood) {
+            *from += turns;
+        }
+        match self.others {
+            LeftOut::Somebody => self.hush = self.at + HUSH,
+            LeftOut::Nobody if self.others_until > stood => self.hush = self.at + HUSH,
+            LeftOut::Nobody if self.hush > stood => self.hush += turns,
+            LeftOut::Nobody => {}
+        }
     }
 
     /// The next turn: what is played of each voice (key, rate, samples), of which only those that agreed are mixed. False when the writer
@@ -266,7 +298,8 @@ pub fn write(path: &Path, turns: &Receiver<Turn>, each_second: &mut dyn FnMut())
     let mut written = 0;
     let end = file.write_all(&header(0)).and_then(|()| write_turns(&mut file, turns, &mut written, each_second)).unwrap_or_else(End::from);
     // the whole turns: a full disk can cut the last one in the middle
-    let sealed = seal(&mut file, written * TURN as u64 * 2).and_then(|()| file.sync_all());
+    let bytes = written * TURN as u64 * 2;
+    let sealed = seal(&mut file, bytes).and_then(|()| file.set_len(HEADER + bytes)).and_then(|()| file.sync_all());
     Ok(match (end, sealed) {
         (End::Stopped | End::FileFull, Err(e)) => End::from(e),
         (end, _) => end,

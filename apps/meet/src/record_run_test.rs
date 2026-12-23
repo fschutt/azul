@@ -43,16 +43,18 @@ fn a_message_about_something_else_is_left_to_the_others() {
 
 #[test]
 fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
+    let _words = crate::l10n::in_english();
     let mut r = crate::record::Recordings::default();
     r.start(5, 1_000, [(7, String::from("Ben")), (9, String::from("Cleo"))]);
     r.heard(7, Word::Yes(5), 2_000);
     let (own, _) = r.stop(8_000).expect("it ran");
     let (mut tape, _turns) = Tape::new();
-    tape.skip(2);
+    tape.skip(75);
     let text: serde_json::Value = serde_json::from_str(&as_text(&about("Ada", &own, Some(9_000), Some(&tape)))).expect("JSON");
-    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[3_000, 8_000]] }), "ms of the sound");
-    assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [] }));
-    assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(40)));
+    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[3_000, 8_000]], "missing_ms": 0 }), "ms of the sound");
+    assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [], "missing_ms": 0 }));
+    assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(1_500)));
+    assert_eq!(note(&text), "Not recorded: Cleo. 2 s are silent because this device did not keep up.");
 }
 
 /// The strip says it during the call; the finished recording says it too, with how much is missing.
@@ -60,22 +62,65 @@ fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
 fn the_recording_says_who_is_not_in_it_and_for_how_long() {
     let _words = crate::l10n::in_english();
     let mut r = crate::record::Recordings::default();
-    let people = [(7, "Ben"), (8, "Dora"), (9, "Cleo")].map(|(key, name)| (key, String::from(name)));
+    let people = [(6, "Emil"), (7, "Ben"), (8, "Dora"), (9, "Cleo")].map(|(key, name)| (key, String::from(name)));
     r.start(5, 1_000, people);
     r.heard(7, Word::Yes(5), 0);
     let (mut tape, _turns) = Tape::new();
-    tape.set_voices(&r.voices());
+    tape.set_voices(&r.voices(), r.left_out());
     let loud = vec![9_000i16; crate::record_tape::TURN];
     // Cleo speaks for 2 s and never agrees, while the microphone here gives something; Dora says nothing at all
     for _ in 0..100 {
         tape.push_mine(crate::record_tape::RATE, &vec![0.25; crate::record_tape::TURN]);
         assert!(tape.turn([(9, crate::record_tape::RATE, loud.as_slice())]));
     }
+    // Emil speaks for 2.5 s and agrees after the first
+    let emil = |tape: &mut Tape, turns: usize| (0..turns).all(|_| tape.turn([(6, crate::record_tape::RATE, loud.as_slice())]));
+    assert!(emil(&mut tape, 50));
+    r.heard(6, Word::Yes(5), tape.at_ms());
+    tape.set_voices(&r.voices(), r.left_out());
+    assert!(emil(&mut tape, 75));
     let (own, _) = r.stop(tape.at_ms()).expect("it ran");
     let text = about("Ada", &own, Some(9_000), Some(&tape));
-    assert_eq!(text["not_recorded"], serde_json::json!([{ "name": "Dora", "spoke_ms": 0 }, { "name": "Cleo", "spoke_ms": 2_000 }]));
-    assert_eq!(note(&text), "Not recorded: Dora and Cleo (2 s). 2 s of everybody else are missing.");
-    assert_eq!(note(&serde_json::json!({ "format": 1, "not_recorded": [] })), "", "everybody is in it");
+    let missing: Vec<_> = text["voices"].as_array().expect("everybody").iter().map(|v| v["missing_ms"].as_u64().expect("a number")).collect();
+    assert_eq!(missing, [2_000, 0, 0, 2_000], "Emil until his yes and in the second after it");
+    assert_eq!(note(&text), "Not recorded: Dora and Cleo (2 s). 2 s of Emil are missing. 3 s of everybody are missing because somebody spoke who was not recorded.");
+    assert_eq!(note(&serde_json::json!({ "voices": [{ "name": "Ben", "in": [[0, 9]], "missing_ms": 0 }], "lost_ms": 20 })), "", "everybody is in it");
+}
+
+/// The program can be killed long after the last word of anybody.
+#[test]
+fn the_file_beside_the_sound_grows_without_a_word_of_anybody() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    s.recordings.start(1, 0, [(ben, String::from("Ben"))]);
+    s.writing = Some(Writing { file: PathBuf::from("1.wav"), about: Arc::default(), note: Arc::default(), done: Arc::default(), told: (OwnState::Runs, 0) });
+    let (mut tape, _turns) = Tape::new();
+    let loud = vec![9_000i16; crate::record_tape::TURN];
+    for _ in 0..100 {
+        assert!(tape.turn([(ben, crate::record_tape::RATE, loud.as_slice())]));
+    }
+    s.play_audio = false;
+    lock(s.playout.get_or_insert_with(|| start_playout(false, None))).tape = Some(tape);
+    pump(&mut s);
+    let text = lock(&s.writing.as_ref().expect("it is written").about).clone();
+    let said = note(&serde_json::from_str(&text).expect("JSON"));
+    assert!(said.starts_with("Not recorded: Ben (2 s)."), "{said}");
+}
+
+/// Ben agreed, spoke, lost the connection and is back.
+#[test]
+fn somebody_who_comes_back_hears_that_something_of_them_is_in_the_file() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    s.recordings.start(1, 0, [(ben, String::from("Ben"))]);
+    // the connection takes nothing now, so what is said to it can be read here
+    s.unsaid.keep(CONN, Word::Seen(9));
+    connected(&mut s, CONN, ben);
+    assert_eq!(s.unsaid.0[1..], [(CONN, Word::Started(1))], "nothing of him yet");
+    s.recordings.heard(ben, Word::Yes(1), 0);
+    s.recordings.left(ben, 5_000);
+    connected(&mut s, CONN, ben);
+    assert_eq!(s.unsaid.0[1..], [(CONN, Word::Started(1)), (CONN, Word::Out(1, Stays::WhatWasSaid))]);
 }
 
 #[test]
@@ -85,11 +130,13 @@ fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder()
     for name in ["1.wav", "10.wav", "9.wav", "10.json", "notes.wav", "2.wav.part"] {
         std::fs::write(dir.join(name), if name.ends_with("json") { "{\"started_unix_ms\": 1790000000000}" } else { "" }).expect("a file");
     }
+    let _words = crate::l10n::in_english();
     let kept = kept_in(&dir);
     std::fs::remove_dir_all(&dir).expect("gone");
     let names: Vec<_> = kept.iter().map(|k| k.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["10.wav", "9.wav", "1.wav"]);
     assert!(kept[0].title.starts_with("2026-") && kept[1].title == "9", "{kept:?}");
+    assert_eq!(kept[1].note, "Who is in it is not known.", "it has no file beside it");
     assert!(kept_in(&dir).is_empty(), "no folder, no recordings");
 }
 

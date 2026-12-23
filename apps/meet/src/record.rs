@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::record_tape::LeftOut;
+
 /// The first byte of a word from the person who records. The kinds 1 to 14 are other modules' (`audio.rs`, azlin-room-core's `delivery.rs` and
 /// `duty.rs`).
 const KIND_RECORDING: u8 = 15;
@@ -322,6 +324,13 @@ impl Recordings {
     #[must_use]
     pub fn voices(&self) -> BTreeSet<u64> {
         self.own.iter().flat_map(|own| own.people.iter()).filter(|(_, said)| said.is_in()).map(|(key, _)| *key).collect()
+    }
+
+    /// Whether somebody is in the call whose voice does not go into this device's file now.
+    #[must_use]
+    pub fn left_out(&self) -> LeftOut {
+        let mut people = self.own.iter().flat_map(|own| own.people.values());
+        if people.any(|said| said.here && !said.is_in()) { LeftOut::Somebody } else { LeftOut::Nobody }
     }
 
     /// The call is over for this device.
