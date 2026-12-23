@@ -164,14 +164,29 @@ azchat-restore-others = { $count ->
  }
 azchat-restore-wrong-key = Dieser Schlüssel öffnet die Sicherung auf dem Team-Laufwerk nicht.
 azchat-restore-nothing = Auf dem Team-Laufwerk ist keine Sicherung.
+azchat-restore-newer = Ein neueres AzChat hat diese Sicherung geschrieben. Aktualisieren Sie AzChat, um sie wiederherzustellen.
+azchat-restore-newer-pieces = { $count ->
+    [one] 1 Teil stammt von einem neueren AzChat.
+   *[other] { $count } Teile stammen von einem neueren AzChat.
+ }
+azchat-restore-unnamed = { $count ->
+    [one] 1 Unterhaltung steht in keiner Liste und wurde ausgelassen.
+   *[other] { $count } Unterhaltungen stehen in keiner Liste und wurden ausgelassen.
+ }
+azchat-restore-no-store = Die Chats werden auf diesem Gerät nicht behalten.
 azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
+azchat-backup-why-no-folder = der Ordner des Team-Laufwerks fehlt
 azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
+azchat-backup-why-unread = { $count ->
+    [one] 1 Teil der Chats auf diesem Gerät ist nicht lesbar
+   *[other] { $count } Teile der Chats auf diesem Gerät sind nicht lesbar
+ }
 azchat-backup-why-key = der Schlüssel passt nicht
 azchat-history-unreadable = Der Sicherungsschlüssel im Schlüsselbund ist nicht lesbar.
 azchat-set-drive-dir = Ordner des Team-Laufwerks
 azchat-drive-dir-placeholder = Der Ordner, den AzDrive abgleicht
 azchat-backup-not-signed-in = Melden Sie sich in AzDrive beim Team-Laufwerk an, um die Chats zu sichern.
-azchat-backup-up-to-date = Alles ist gesichert.
+azchat-backup-up-to-date = Alles ist in den Ordner des Team-Laufwerks kopiert.
 azchat-backup-waiting = { $count ->
     [one] 1 Teil wartet auf das Team-Laufwerk
    *[other] { $count } Teile warten auf das Team-Laufwerk
@@ -181,7 +196,7 @@ azchat-backup-not-looked = Noch nicht geprüft
 azchat-backup-no-key = Der Sicherung fehlt der Schlüssel
 azchat-status-local = Nur auf diesem Gerät
 azchat-status-backup-off = Sicherung ist ausgeschaltet
-azchat-status-backup-ok-words = Gesichert
+azchat-status-backup-ok-words = In den Ordner des Team-Laufwerks kopiert
 azchat-status-unread = { $count ->
     [one] 1 ungelesene Nachricht
    *[other] { $count } ungelesene Nachrichten
