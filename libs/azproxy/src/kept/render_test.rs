@@ -1,4 +1,4 @@
-use super::{super::ask::Door, *};
+use super::{super::{ask::Door, marks::Reads}, *};
 
 #[test]
 fn the_request_of_the_renderer_is_one_of_nobody() {
@@ -19,4 +19,13 @@ fn the_request_of_the_renderer_is_one_of_nobody() {
 fn a_page_is_packed_harder_when_nobody_waits() {
     assert_eq!((Haste::Visitor.quality(1_000), Haste::Nobody.quality(1_000), Haste::Deploy.quality(1_000)), (5, 9, 11));
     assert_eq!(Haste::Deploy.quality(4 << 20), 9);
+}
+
+#[test]
+fn a_page_that_stays_the_same_is_made_again_more_and_more_rarely() {
+    let of = |at: u64, seconds: u64| Made { at, due: at + seconds, gone: at + 1_000, tick: 0, reads: Reads::default(), on_write: true, listed: false };
+    assert_eq!((next_time(60, None), next_time(60, Some(of(100, 50))), next_time(60, Some(of(100, 100)))), (60, 100, 200));
+    assert_eq!((next_time(60, Some(of(100, 280))), next_time(60, Some(of(100, 10)))), (LONGEST_SECONDS, 60));
+    // A rule that is longer stays as it is.
+    assert_eq!(next_time(3_600, Some(of(100, 3_000))), 3_600);
 }

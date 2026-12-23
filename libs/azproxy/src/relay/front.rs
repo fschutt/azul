@@ -87,6 +87,8 @@ impl Default for Patience {
 }
 /// How long a database connection rests for the next connection of the app.
 const REST_MOST: Duration = Duration::from_secs(30);
+/// The same for the one of the regular check, which comes every 30 seconds.
+const REST_FOR_CHECK: Duration = Duration::from_secs(75);
 /// How long it may rest without being asked whether it still answers.
 const REST_UNASKED: Duration = Duration::from_secs(5);
 /// A packet of this length goes on in the next one.
@@ -507,8 +509,8 @@ impl Target {
     /// Why the database cannot be used.
     pub fn check(self: &Arc<Target>) -> Result<(), RelayError> {
         let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
-        let mut used = match self.take(login) {
-            Ok(used) => used,
+        let Taken { mut used, is_sure, .. } = match self.take_as(login, &[]) {
+            Ok(taken) => taken,
             // The app has every place: that says nothing against the database. It answers when it takes one more, or says why not.
             Err(RelayError::Busy { .. }) => return self.dialer.dial(login).map(|_| ()).or_else(|error| if matches!(error, RelayError::Backend(_)) { Ok(()) } else { Err(error) }),
             // A database that is full says so, and the connections that it has go on.
@@ -516,8 +518,11 @@ impl Target {
             Err(error) => return Err(error),
         };
         let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
-        conn.ping()?;
-        self.rest(login, conn);
+        if !is_sure {
+            conn.ping()?;
+        }
+        // Nothing was said on it, so it is as new, and it rests until the next check.
+        self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
         Ok(())
     }
 }
