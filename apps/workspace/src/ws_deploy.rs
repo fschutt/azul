@@ -1423,6 +1423,8 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
                 let name_of = |proxy: &str| model.proxy_label(proxy);
                 delivery.words(&name_of)
             };
+            // a folder that comes from another program next opens its form over the sentence
+            cmds.extend(missed.iter().map(|words| Cmd::Log(answer.at, words.clone())));
             if let Some(words) = missed.or_else(|| done_words(&answer)) {
                 cmds.push(Cmd::Notice(Some(words)));
             }
