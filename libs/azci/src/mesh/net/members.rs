@@ -569,15 +569,39 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     Ok((made, view))
 }
 
-/// Writes the file that names the network again, on the machine that holds the owner key, when the list that is here is of `network` and signed with that key.
-pub fn name_again(home: &Home, owner: &Owner, network: &str) -> Result<(), String> {
+/// What came of naming a network again.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedAgain {
+    Yes,
+    /// The list names this machine with other keys than the ones that it has ([`not_in_own_list`]). Nothing was written: the machine would count as one of the
+    /// network, and nobody could let it in.
+    OtherKeys,
+}
+
+/// Writes the file that names the network again, on the machine that holds the owner key.
+///
+/// # Errors
+///
+/// The list that is here is not of `network`, or not signed with that key.
+pub fn name_again(home: &Home, owner: &Owner, network: &str) -> Result<NamedAgain, String> {
     let made = Network::at(home, network, owner.verify.clone());
-    made.now().and_then(|_| made.write())
+    let view = made.now()?;
+    if own(home, &view)?.is_none() {
+        return Ok(NamedAgain::OtherKeys);
+    }
+    made.write().map(|()| NamedAgain::Yes)
+}
+
+/// The list names the machine with the owner key by other keys than the ones that it has now. Nobody else can let it in again.
+pub fn not_in_own_list(home: &Home, network: &str) -> String {
+    format!("the list of {network} names this machine with other keys than the ones in {}", home.key_file().display())
 }
 
 /// Takes the list of the members away from this machine. Another program of it that is about to write a newer one does not bring it back.
 pub fn leave(home: &Home) -> Result<Left, String> {
-    // without the file that names the network no program of this machine writes a list for it
+    // Without the file that names the network the folder has no lock of it. A listener that still runs knows the name and may write the list once more: the
+    // machine takes no job then either, and says so.
     let Ok(Some(network)) = Network::open(home) else {
         return match std::fs::remove_file(home.members_file()) {
             Ok(()) => Ok(Left::Now),

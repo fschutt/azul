@@ -171,7 +171,11 @@ fn daemon_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut said = false;
     while !listener::has_network(&home) {
         if !said {
-            crate::say("waiting for a network: azci network create NAME, or azci join NAME");
+            crate::say(&match (members::load(&home), network::Unnamed::of(&home)) {
+                (Err(why), _) | (Ok(_), Err(why)) => why,
+                (Ok(_), Ok(network::Unnamed::Nothing)) => "waiting for a network: azci network create NAME, or azci join NAME".to_string(),
+                (Ok(_), Ok(network::Unnamed::Rest)) => network::name_lost(&home),
+            });
             said = true;
         }
         std::thread::sleep(Duration::from_secs(5));
@@ -181,13 +185,13 @@ fn daemon_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 
 /// Makes the owner key and the list of members, with this machine as the founder.
 fn found_here(home: &Home, identity: &Identity, name: &str) -> Result<Owner, String> {
-    if home.owner_key_file().is_file() {
-        return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
-    }
-    // before the key is made: a machine with an owner key counts as the owner
+    // First, and before a key is made: the owner key that is here can be the one of the list that is left.
     match network::Unnamed::of(home)? {
         network::Unnamed::Nothing => {}
         network::Unnamed::Rest => return Err(network::name_lost(home)),
+    }
+    if home.owner_key_file().is_file() {
+        return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
     }
     let owner = keys::create_owner(home)?;
     members::found(home, &owner, identity, name, names::DEFAULT_NAME)?;
@@ -201,7 +205,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
     let wanted_name = clean_name(&how.name.clone().unwrap_or_else(client::hostname));
     let (owner, founded) = match members::load(&home)? {
         Some(_) => (keys::load_owner(&home)?, false),
-        None if !how.found => return Err(client::NO_NETWORK.to_string()),
+        None if !how.found => return Err(client::no_network(&home)),
         None => (Some(found_here(&home, &identity, &wanted_name)?), true),
     };
     let view = client::my_view(&home)?;
@@ -652,7 +656,7 @@ fn ls_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("`ls` takes --json only, not {extra:?}"));
     }
     let Some(view) = view(store)? else {
-        return Err(client::NO_NETWORK.to_string());
+        return Err(client::no_network(&Home::open()?));
     };
     if json_out {
         // version 1: {"v":1,"mesh":{...},"machines":[...]}; a machine that did not answer has "online":false and "why"
@@ -1146,7 +1150,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
 /// `azci status --node NAME` for a member of the mesh: how it is, from the box itself.
 pub fn member_status(store: &Store, name: &str) -> Result<u8, String> {
     let Some(view) = view(store)? else {
-        return Err(client::NO_NETWORK.to_string());
+        return Err(client::no_network(&Home::open()?));
     };
     let machines: Vec<Value> = view.machines.iter().filter(|m| m.get("name").and_then(Value::as_str) == Some(name)).cloned().collect();
     if machines.is_empty() {
