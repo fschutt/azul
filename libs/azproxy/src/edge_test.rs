@@ -140,6 +140,23 @@ fn the_framework_and_the_runtime_are_kept_for_good_and_a_worker_has_no_policy_of
     assert_eq!(rules.dress("/app.js", "app.js").cache_control, "no-store");
 }
 
+/// The page of an app that takes every address is sent in the place of a script that is gone: kept for a year, the address would be lost.
+#[test]
+fn a_page_and_what_stands_in_for_a_missing_file_are_never_kept_for_a_year() {
+    let cache = "\n[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n\n[[cache]]\nmatch = \"/\"\nttl = \"1y\"\nimmutable = true\n\n[[cache]]\nmatch = \"/shop/*\"\nttl = \"1h\"\n";
+    for rules in [rules_of(&format!("{cache}\n[optimize]\nhashed_names = [\"/assets/*\"]\n")), rules_of(cache)] {
+        for path in ["/assets/index-B3xK9aZq.js", "/", "/az/fw/engine-0a1b2c3d.wasm", "/_azl/rt/0a1b/host.js"] {
+            assert_eq!(rules.dress(path, "index.html").cache_control, REVALIDATE, "{path}");
+        }
+        assert_eq!(rules.dress("/assets/demo.html", "assets/demo.html").cache_control, REVALIDATE);
+        assert_eq!(rules.dress("/assets/latest.js", "assets/index-B3xK9aZq.js").cache_control, REVALIDATE, "the address stays and the file changes");
+        assert_eq!(rules.dress("/assets/index-B3xK9aZq.js", "assets/index-B3xK9aZq.js").cache_control, "public, max-age=31536000, immutable");
+        assert_eq!(rules.dress("/shop/a", "index.html").cache_control, "public, max-age=3600", "a time that the site gives its pages is its own choice");
+    }
+    let header = rules_of("\n[[header]]\nmatch = \"/*\"\nset = { Cache-Control = \"public, max-age=31536000, immutable\" }\n");
+    assert_eq!(header.dress("/", "index.html").cache_control, "public, max-age=31536000, immutable", "and a header rule says what it says");
+}
+
 #[test]
 fn header_rules_apply_in_order_and_a_later_one_replaces_an_earlier_one() {
     let rules = rules_of("\n[[header]]\nmatch = \"/*\"\nset = { Referrer-Policy = \"same-origin\", X-Robots-Tag = \"all\" }\n\n[[header]]\nmatch = \"/docs/*\"\nset = { X-Robots-Tag = \"noindex\", Cache-Control = \"public, max-age=5\" }\n");

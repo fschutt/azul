@@ -28,6 +28,18 @@ copy under `variants/` for each file that gets at least 5 percent smaller. The c
 that starts with `azproxy: warning:`. The file is written under a part name next to its place, read back with the reader that a
 proxy uses (every entry and every copy is compared with its digest), and then given its name.
 
+`package` also makes the site smaller; the folder stays as it is. A JPEG, PNG or WebP picture gets a form in AVIF (when nobody sees a
+difference: SSIMULACRA 2 of 85 or more) and in WebP without loss, each only when it is at least 10 percent smaller. They lie in the package under
+`files/_azl/pic/`, and a browser that names the kind in `Accept` gets it at the address of the picture;
+who opens the picture by itself, to keep it, gets the file of the site. A PNG that a script names gets no
+form with loss. Styles, scripts and SVG pictures lose their comments and spaces; names stay, and so do licences and every file whose hash is
+written somewhere. The place where a photo was taken is taken out of it. What was made is kept by content in `smaller/` in the folder of azproxy (at most
+1 GiB), so the next package is quick. New pictures take at most five minutes of one package: the site goes out, and the next package makes the
+rest. The answer has one line for each step with the number of files that got smaller, that were small already, that were
+left as they are (and why), that were not understood and that failed. `--files` prints a line for each file: its bytes in the folder, the bytes
+that a visitor gets, what became of it, and why a browser keeps it for a year. `"optimize": false` in `azproxy.json` turns all of it off,
+`"optimize": {"pictures": false}`, `{"texts": false}` and `{"variants": []}` one part.
+
 The owner key signs the file and the id of the first host of the site is made once and kept (`sites/@HOST` in the folder of
 azproxy; an id that an earlier command made for the host is taken over), so every build is a version of one site signed by one
 publisher. The version is one more than the highest build of the host in `builds/HOST.txt`, or `--version N` above it.
@@ -86,7 +98,7 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   index allows (the other half is for the second version of a rollout). A file of at most 1 MiB is kept; a file of more than
   16 KiB that has a br or gzip copy is kept as its copies. Every other body is read from the folder of the version at each request.
 * One table for a version: the headers of each file (the cache policy of the first `[[cache]]` that matches, `immutable` for a
-  name that carries its hash, `no-cache` for the others, then the rows of `[[header]]`), its tag, the redirects, the rewrites and the
+  name that looks like one with a hash (`azlin_sdt::hashed`; never for a page, nor for a page that stands in for a missing file), `no-cache` for the others, then the rows of `[[header]]`), its tag, the redirects, the rewrites and the
   page for a missing path are made when the version loads. A request meets the denied paths, the redirects, the rewrites that apply
   at once, the files, the rewrites that apply when no file is there, and the page for a missing path, in that order. The name of a
   file that is not there (`/app.js`) never gets the page of a rewrite that waits for a missing file: it is a 404 with `no-store`.
@@ -663,8 +675,7 @@ the restart.
 
 ## What is not here yet
 
-* The rest of the control plane (the pull of a control link, and uninstall), and an
-  optimisation of the pages.
+* The rest of the control plane (the pull of a control link, and uninstall).
 * The proof over TLS (`tls-alpn-01`). The handshake of that challenge names the host and not the token, so the server that ordered is the
   only one that could answer, and the authority may ask any server of a network; the header of `acme.rs` says where it would go.
 * A DNS host other than Cloudflare that the servers write to by themselves (`--dns-hook` with `--root` covers a proxy of this computer).

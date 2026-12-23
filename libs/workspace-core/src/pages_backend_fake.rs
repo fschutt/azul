@@ -20,7 +20,7 @@ use crate::{
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -88,6 +88,8 @@ struct World {
     calls: Vec<String>,
     /// The files on the disk that a test changed: the size and the version (which is also the time of the change).
     files: BTreeMap<String, (u64, u64)>,
+    /// What the last deploy said of the files that are made smaller; `None`: nothing yet, so all of them.
+    smaller: Option<Vec<Smaller>>,
 }
 
 /// The stand-in machines. The world is behind one lock inside the struct; nothing is global.
@@ -406,9 +408,16 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
+    fn smaller(&self, _folder: &str) -> Result<Vec<Smaller>, PagesError> {
+        Ok(self.world().smaller.clone().unwrap_or_else(|| Smaller::ALL.to_vec()))
+    }
+
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let mut world = self.world();
         world.start(format!("deploy {} v{} to {} ({})", plan.site.host, plan.version, plan.site.network, if matches!(source, DeploySource::Folder(_)) { "folder" } else { "sdt" }))?;
+        if plan.smaller.is_some() {
+            world.smaller.clone_from(&plan.smaller);
+        }
         let (host, version) = (plan.site.host.clone(), plan.version);
         world.fan_out(&plan.site.network, |machine, now| {
             let site = machine.sites.entry(host.clone()).or_default();
@@ -427,7 +436,7 @@ impl PagesBackend for FakePages {
         let mut parts = Vec::with_capacity(plan.hosts.len());
         for host in &plan.hosts {
             let site = SitePlan { page: String::new(), network: plan.network.clone(), host: host.clone() };
-            parts.push(self.deploy(&DeployPlan { site, version: plan.version, staged: false }, &DeploySource::Sdt(plan.file.clone()))?);
+            parts.push(self.deploy(&DeployPlan { site, version: plan.version, staged: false, smaller: None }, &DeploySource::Sdt(plan.file.clone()))?);
         }
         Ok(Delivery::merged(&parts))
     }

@@ -1468,7 +1468,7 @@ jobs:
       - name: Run azlin-sdt tests
         run: |
           set -o pipefail
-          cargo test -p azlin-sdt --no-fail-fast 2>&1 | tee azlin-sdt-tests.txt
+          cargo test -p azlin-sdt -p azlin-optimize --features azlin-optimize/site --no-fail-fast 2>&1 | tee azlin-sdt-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-sdt-tests.txt
 
       # azproxy twice. The first run is the program as the owner installs it, with `install` and `connect`

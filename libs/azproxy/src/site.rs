@@ -41,10 +41,11 @@ use crate::{
     limits::Limits,
 };
 use azlin_sdt::{
+    hashed::may_hold_hash,
     limits::Limits as SdtLimits,
     path::{is_page, names_file},
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
-    sitemeta::{self, Mode, Options, SiteMeta, Source},
+    sitemeta::{self, Hashed, Mode, Options, SiteMeta, Source},
     source::ReadAt,
     text::{base64url, hex, unhex},
     zip::{Part, Variant},
@@ -128,6 +129,20 @@ impl Encoding {
     }
 }
 
+/// The folder of the proxy with the other forms of the pictures of a site: `_azl/pic/avif/photo.jpg` is `photo.jpg` as AVIF. The packager makes
+/// them, a visitor gets one at the address of the picture and never at this one.
+pub static PICTURES: &str = "_azl/pic/";
+
+/// The content type of a form of [`PICTURES`] by the name of its folder.
+fn form_type(folder: &str) -> Option<&'static str> {
+    match folder {
+        "avif" => Some("image/avif"),
+        "webp" => Some("image/webp"),
+        "jxl" => Some("image/jxl"),
+        _ => None,
+    }
+}
+
 /// The largest body of a file that is kept ready in memory without its copies: a larger one is read from the disk when it is asked for.
 pub const PIN_FILE_BYTES: u64 = 1024 * 1024;
 /// A file this small is kept ready in memory also when it has a br or gzip copy (a browser takes the copy, a tool takes the file).
@@ -190,6 +205,8 @@ pub struct Site {
     dressed: Vec<Dress>,
     /// The bodies that are kept in memory (the same order as `files`).
     pinned: Vec<Pinned>,
+    /// The other forms of the pictures of the site ([`PICTURES`]): the number of the picture, then its forms, the smallest first.
+    forms: HashMap<usize, Vec<usize>>,
     pinned_bytes: u64,
     /// What a browser may keep of the version ([`crate::webclient`]), made when it is first asked for.
     client: OnceLock<Option<Arc<Client>>>,
@@ -213,6 +230,12 @@ fn file_failure(error: &SdtError) -> Failure {
     } else {
         Failure::new(exit::REFUSED, error.code, error.detail.clone())
     }
+}
+
+/// The content type of a form of a picture and the path of the picture, for the path of a form ([`PICTURES`]).
+fn picture_of(path: &str) -> Option<(&'static str, &str)> {
+    let (folder, picture) = path.strip_prefix(PICTURES)?.split_once('/')?;
+    Some((form_type(folder)?, picture)).filter(|_| !picture.is_empty())
 }
 
 /// Writes `bytes` to a new file at `path` and makes sure they reached the disk.
@@ -299,7 +322,7 @@ struct Header {
 /// What the owner wrote about the version in `dir`, without a look at its files; `None` for one that does not load.
 #[must_use]
 pub fn meta_of(dir: &Path) -> Option<SiteMeta> {
-    read_header(dir).ok().map(|header| header.meta)
+    meta_in(dir).ok()
 }
 
 /// Reads `sdt.toml` and the marker of the version in `dir`.
@@ -361,6 +384,15 @@ impl AppOf {
             Some(_) => AppOf::WithSetup,
         })
     }
+}
+
+/// As [`meta_in`]; `None` for a version of the first form, which has files and no such settings.
+///
+/// # Errors
+///
+/// As [`meta_in`].
+pub(crate) fn meta_if_any(dir: &Path) -> Result<Option<SiteMeta>, Failure> {
+    if dir.join(COMPLETE_FILE).exists() { meta_in(dir).map(Some) } else { Ok(None) }
 }
 
 /// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
@@ -516,7 +548,10 @@ impl Site {
             }
             Ok(bytes)
         };
-        let with_copy: HashSet<&str> = generated.files.iter().filter_map(|(name, _)| name.strip_prefix("variants/")).filter_map(|rest| rest.split_once('/').map(|(_, path)| path)).collect();
+        let mut with_copy: HashSet<&str> = generated.files.iter().filter_map(|(name, _)| name.strip_prefix("variants/")).filter_map(|rest| rest.split_once('/').map(|(_, path)| path)).collect();
+        // The picture and its form, by their paths.
+        let of_pictures: Vec<(&str, &str)> = generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files/")).filter_map(|form| Some((picture_of(form)?.1, form))).collect();
+        with_copy.extend(of_pictures.iter().map(|(picture, _)| *picture));
         let mut files: Vec<SiteFile> = Vec::new();
         let mut pinned: Vec<Pinned> = Vec::new();
         let mut used: u64 = 0;
@@ -533,7 +568,7 @@ impl Site {
                 let number = files.len();
                 let size = fs::metadata(dir.join("f").join(number.to_string())).map_err(|error| io(&dir.join("f").join(number.to_string()), &error))?.len();
                 let bytes = check(&dir.join("f").join(number.to_string()), digest, size)?;
-                let content_type = type_of(&meta.types, path);
+                let content_type = picture_of(path.trim_start_matches('/')).map_or_else(|| type_of(&meta.types, path), |(kind, _)| kind.to_string());
                 let etag = etag_of(digest, &content_type);
                 let wanted = size <= PIN_FILE_BYTES && (size <= PIN_SMALL_BYTES || !with_copy.contains(path.strip_prefix('/').unwrap_or(path)));
                 let identity = keep(size, wanted).then(|| Arc::<[u8]>::from(bytes));
@@ -566,11 +601,22 @@ impl Site {
         if by_path.len() != files.len() {
             return Err(bad("two files have the same path".to_string()));
         }
+        let mut forms: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (picture, form) in of_pictures {
+            if let (Some(&picture), Some(&form)) = (by_path.get(picture), by_path.get(form)) {
+                if files[picture].content_type.starts_with("image/") && files[form].size < files[picture].size {
+                    forms.entry(picture).or_default().push(form);
+                }
+            }
+        }
+        for list in forms.values_mut() {
+            list.sort_by_key(|&form| (files[form].size, form));
+        }
         let index = if meta.routes.index.is_empty() { DEFAULT_INDEX.iter().map(|name| (*name).to_string()).collect() } else { meta.routes.index.clone() };
         let not_found = Some(meta.routes.not_found.strip_prefix('/').unwrap_or(&meta.routes.not_found).to_string());
         let rules = Rules::of(&meta);
         let dressed: Vec<Dress> = files.iter().map(|file| rules.dress(&format!("/{}", file.path), &file.path)).collect();
-        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, pinned_bytes: used, client: OnceLock::new() })
+        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, forms, pinned_bytes: used, client: OnceLock::new() })
     }
 
     /// The version of the first form in `dir`: its index, with every file it names there and of its size.
@@ -642,7 +688,7 @@ impl Site {
         }
         let dressed = files.iter().map(|file| Dress { cache_control: if file.immutable { IMMUTABLE } else { REVALIDATE }.to_string(), extra: Vec::new() }).collect();
         let pinned = vec![Pinned::default(); files.len()];
-        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, pinned_bytes: 0, client: OnceLock::new() })
+        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, forms: HashMap::new(), pinned_bytes: 0, client: OnceLock::new() })
     }
 
     /// The end that the signed `sdt.toml` of this version names, in seconds since 1970; `None` for a version that names none.
@@ -667,6 +713,25 @@ impl Site {
     #[must_use]
     pub fn pinned(&self, file: &SiteFile) -> &Pinned {
         &self.pinned[file.number]
+    }
+
+    /// Whether the version holds `file` in other forms, so that the answer depends on the `Accept` of the browser.
+    #[must_use]
+    pub fn has_forms(&self, file: &SiteFile) -> bool {
+        self.forms.contains_key(&file.number)
+    }
+
+    /// The other forms of a picture, the smallest first.
+    pub fn forms_of(&self, file: &SiteFile) -> impl Iterator<Item = &SiteFile> {
+        self.forms.get(&file.number).into_iter().flatten().map(move |&form| &self.files[form])
+    }
+
+    /// The smallest form of a picture that a browser with this `Accept` header says it can show; `None` is the picture as it is. A browser
+    /// names the kinds it knows: `*/*` and `image/*` are said by those too that know none of them.
+    #[must_use]
+    pub fn form_for(&self, file: &SiteFile, accept: Option<&str>) -> Option<&SiteFile> {
+        let accept = accept?;
+        self.forms_of(file).find(|form| azlin_sdt::text::accepts(accept, &form.content_type))
     }
 
     /// The headers for an answer with `file` to a request for `request_path`: the ones made at the load when the request is for the
@@ -697,6 +762,12 @@ impl Site {
     #[must_use]
     pub fn rules(&self) -> Option<&Arc<Rules>> {
         self.rules.as_ref()
+    }
+
+    /// Whether the name at `path` may hold a hash of the content, by the list of the site or by its look.
+    #[must_use]
+    pub fn names_content(&self, path: &str) -> bool {
+        self.rules.as_ref().map_or_else(|| may_hold_hash(path, &Hashed::Detect), |rules| rules.names_content(path))
     }
 
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.

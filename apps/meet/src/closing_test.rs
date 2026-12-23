@@ -22,11 +22,9 @@ fn during_a_call_it_leaves_first_and_a_second_wish_does_not_wait_for_the_service
     let mut s = in_a_call();
     assert!(matches!(ask(&mut s, 1_000, 0), OnClose::Leave(_)));
     assert!(s.remotes.is_empty() && !accepts_peers(&s), "the call is left");
-    let Closing::Telling { until_ms } = s.closing else { panic!("{:?}", s.closing) };
-    assert_eq!((s.closing.look(1_000), s.closing.look(until_ms)), (Look::Wait, Look::Close));
-    assert!(until_ms <= 1_000 + AT_MOST_MS);
+    assert_eq!((s.closing.look(1_000, false), s.closing.look(1_000 + AT_MOST_MS, true)), (Look::Wait, Look::Close), "{:?}", s.closing);
     assert!(matches!(ask(&mut s, 1_100, 0), OnClose::Go));
-    assert_eq!(s.closing.look(1_100), Look::Over, "the look at the clock closes nothing any more");
+    assert_eq!(s.closing.look(1_100, false), Look::Over, "the look at the clock closes nothing any more");
 }
 
 #[test]
@@ -34,9 +32,10 @@ fn the_answer_of_the_service_lets_it_go() {
     let mut s = in_a_call();
     told(&mut s);
     assert_eq!(s.closing, Closing::No, "the button Leave closes no window");
-    drop(ask(&mut s, 0, 0));
+    s.closing = Closing::Telling { until_ms: 2_000 };
+    assert_eq!(s.closing.look(1_999, false), Look::Wait);
     told(&mut s);
-    assert_eq!(s.closing.look(0), Look::Close);
+    assert_eq!(s.closing.look(0, false), Look::Close);
 }
 
 /// Once the call was left the window went, with the last lines of the chat still in the queue.
@@ -64,4 +63,11 @@ fn a_call_that_begins_takes_the_close_back() {
     assert_eq!(s.files.asked(), store::Asked::Nobody);
     let held_back = data_tree::held_back(&s);
     assert_eq!(s.files.held(10, held_back), None, "the landed files close nothing");
+}
+
+#[test]
+fn a_recording_is_saved_before_the_window_goes_but_not_without_end() {
+    let told = Closing::Told { from_ms: 300, until_ms: 2_000 };
+    assert_eq!((told.look(1_999, true), told.look(2_000, true)), (Look::Wait, Look::Close), "the file");
+    assert_eq!((told.look(299, false), told.look(300, false)), (Look::Wait, Look::Close), "the goodbye of a direct call");
 }

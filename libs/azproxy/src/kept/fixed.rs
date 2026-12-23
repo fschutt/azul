@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
+use azlin_sdt::hashed::is_page;
 use azul_crypto::compat::sha256;
 
 use super::{
@@ -72,11 +73,17 @@ pub fn is_runtime(path: &str) -> bool {
 }
 
 /// Whether a file of the version before is still given: the name says what is in it (the digest of the content stands in it), and the live
-/// version knows nothing of the path. A page that a visitor has open asks for such files. Everything else is what the live version says.
+/// version knows nothing of the path, or has only its page to say there (the page of an app that takes every address). A page that a visitor has
+/// open asks for such files. Everything else is what the live version says.
 #[must_use]
 pub fn outlives(live: &Site, address: &str) -> bool {
-    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || azlin_sdt::hashed::is_hashed_name(address);
-    named && matches!(live.route(address, None), Route::Missing | Route::MissingFile(_) | Route::File { status: 404, .. })
+    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || live.names_content(address);
+    named
+        && match live.route(address, None) {
+            Route::Missing | Route::MissingFile(_) => true,
+            Route::File { file, status } => status == 404 || is_page(&file.path),
+            Route::Redirect { .. } | Route::Denied(_) => false,
+        }
 }
 
 /// A path that is written in an address as it is.
@@ -115,8 +122,17 @@ fn body(site: &Site, file: &SiteFile, form: Option<Encoding>, from_disk: bool) -
     (bytes.len() as u64 == size).then(|| Arc::from(bytes))
 }
 
-/// The copy of a file for one address, with the headers that every other way to it gives as well; `None` when a form of it is not there.
+/// The copy of a file for one address, with the other forms of a picture; `None` when one of them is not there.
 fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: Option<&Pins>) -> Option<Copy> {
+    let mut copy = one_of(site, file, file, address, from_disk, pins)?;
+    for form in site.forms_of(file) {
+        copy.pictures.push((form.content_type.clone(), Arc::new(one_of(site, file, form, address, from_disk, pins)?)));
+    }
+    Some(copy)
+}
+
+/// The copy of `file`, which is `of` or another form of it, with the headers that every other way to it gives as well.
+fn one_of(site: &Site, of: &SiteFile, file: &SiteFile, address: &str, from_disk: bool, pins: Option<&Pins>) -> Option<Copy> {
     let read = |form| body(site, file, form, from_disk).map(|bytes| if let Some(pins) = pins { pins.one(bytes) } else { bytes });
     let (plain, br, gzip) = (read(None), read(Some(Encoding::Br)), read(Some(Encoding::Gzip)));
     if br.is_none() != file.br.is_none() || gzip.is_none() != file.gzip.is_none() || (plain.is_none() && br.is_none() && gzip.is_none()) {
@@ -124,7 +140,7 @@ fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: O
     }
     // A large file that has packed copies is in memory as those only.
     let (no_plain, plain) = (plain.is_none(), plain.unwrap_or_default());
-    let dress = site.dress(file, address);
+    let dress = site.dress(of, address);
     // The folder of a runtime and of an archive has the digest of its content in its name; the service worker has not.
     let cache_control = match is_runtime(&file.path) {
         true if file.path.starts_with("_azl/sw") => REVALIDATE.to_string(),
@@ -136,7 +152,7 @@ fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: O
     if file.content_type.starts_with("text/html") {
         added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
     }
-    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), no_plain, plain, gzip, br };
+    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), is_picture: site.has_forms(of), no_plain, plain, gzip, br, quality: 0 };
     let made = Made { at: 0, due: u64::MAX, gone: u64::MAX, tick: 0, reads: Reads::default(), on_write: false, listed: true };
     Some(parts.copy(Class::default(), Kind::File, made))
 }

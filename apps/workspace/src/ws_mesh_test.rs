@@ -35,7 +35,7 @@ fn join(id: &str, name: &str, at: u64) -> JoinRequest {
 
 /// An answer of a worker to a look, made by hand.
 fn found(requests: Vec<JoinRequest>, at: u64) -> Answer {
-    Answer { what: What::Look, result: Ok(()), question: None, found: None, machines: Ok(Machines::default()), requests: Ok(requests), at }
+    Answer { what: What::Look, result: Ok(()), question: None, found: None, machines: Ok(Machines::default()), requests: Ok(requests), rules: None, at }
 }
 
 /// What a look at the stand-in mesh of the stage finds, as the answer of a worker at the time of the stage.
@@ -48,6 +48,7 @@ fn look_of(stage: &Stage) -> Answer {
         found: None,
         machines: backend.machines().map_err(|e| e.words()),
         requests: backend.requests(Stage::NOW).map_err(|e| e.words()),
+        rules: None,
         at: Stage::NOW,
     }
 }
@@ -127,7 +128,7 @@ fn a_look_fills_the_machines_and_the_requests_and_tells_the_system_once() {
     let (model, stage) = world();
     let (mut st, cmds) = after_a_look(&model, &stage);
     assert_eq!(shape(&cmds), ["notify"]);
-    assert_eq!(st.machines.len(), 3);
+    assert_eq!(st.machines.len(), 5);
     assert_eq!(st.requests.len(), 1);
     assert!(st.error.is_none());
     assert_eq!(st.looked_at, Stage::NOW);
@@ -380,7 +381,7 @@ fn machines_that_cannot_be_read_are_said_and_the_others_are_shown() {
     let missing = Words::new("azworkspace-mesh-members-unread").arg("why", "the signature is wrong");
     answer.machines = answer.machines.map(|found| Machines { missing: Some(missing.clone()), ..found });
     let _cmds = apply(&mut st, &model, &stage.facts(), None, answer);
-    assert_eq!(st.machines.len(), 3);
+    assert_eq!(st.machines.len(), 5);
     assert_eq!(st.error, Some(missing));
 }
 
@@ -423,10 +424,12 @@ fn the_timer_looks_while_there_is_a_mesh_and_never_when_the_host_is_not_calm() {
     assert_eq!(due(&st, &model, &stage.facts()), Some(MeshAct::Look));
     let not_calm = Facts { calm: false, ..stage.facts() };
     assert_eq!(due(&st, &model, &not_calm), None, "a sample run, a job or the first setup holds the look back");
-    let just_looked = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS + 1, ..MeshUi::default() };
+    let just_looked = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS + 1, rules_asked: Stage::NOW, ..MeshUi::default() };
     assert_eq!(due(&just_looked, &model, &stage.facts()), None, "not yet");
-    let time_to_look = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS, ..MeshUi::default() };
+    let time_to_look = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS, rules_asked: Stage::NOW, ..MeshUi::default() };
     assert_eq!(due(&time_to_look, &model, &stage.facts()), Some(MeshAct::Look));
+    let page_opened = MeshUi { looked_at: Stage::NOW, ..MeshUi::default() };
+    assert_eq!(due(&page_opened, &model, &stage.facts()), Some(MeshAct::Look), "the page asks what the machines follow at once");
 }
 
 #[test]

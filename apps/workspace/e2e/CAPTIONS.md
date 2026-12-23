@@ -251,11 +251,16 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 
 ## workspace_desktop_runners
 
-The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; the open runner is on the right with its switches: what it may do, whether team computers may hand it heavy runs, the secret names it may see, the agents that may send it runs, and how it stands with confidential compute. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.
+The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the machines of the network and the servers that are runners. The machine that is pressed is beside the list: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
-1. Runners: three runners with their state, what they do and their counts; Build runner 1 is open with its switches
-2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
-3. A workspace with no runner: one sentence and the button that adds the first
+1. The build server is open: its state, the version it follows, and Advanced with two changed settings
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
+3. One more change, not saved yet: only one machine may send runs
+4. The change is saved and the runner follows the new version
+5. A runner that did not answer
+6. A computer without the key of the network: the switches are dim, with the reason
+7. A member of the workspace who acts: the switches are dim, with the reason
+8. A workspace with no runner: one sentence and the button that adds the first
 
 ## workspace_desktop_runs
 
@@ -286,35 +291,25 @@ The CI jobs tab on a phone (412 x 915, flora): the workflows of a repository, th
 
 ## workspace_desktop_secrets
 
-The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
+The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets that a runner can be given, with Rename and Remove. Only the name of a secret is kept.
 
-1. Secrets: four names, who sees each, and the card that says only the name is kept
+1. Secrets: four names
 
 ## workspace_desktop_agents
 
-The Agents tab of the Runners section on a desktop window (1280 x 800, flora): the agents that may send runs to the runners, who each one sends to, whether it is confirmed, Confirm for the one that waits, and Remove. A new agent waits until somebody confirms it.
+The Agents tab of the Runners section on a desktop window (1280 x 800, flora): the machines of the network, each with the switch that makes it an agent. An agent sends runs and takes none.
 
-1. Agents: three agents, the Nightly agent waits for somebody to confirm it
-
-## workspace_desktop_compute
-
-The Compute tab of the Runners section on a desktop window (1280 x 800, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
-
-1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
+1. Agents: two machines, one of them an agent
 
 ## workspace_desktop_runner_sheets
 
-What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
+What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name is removed, and the form that adds a computer as a runner.
 
-1. One runner in a sheet: its switches and the compute line
-2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
-3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
-4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
-5. A new agent: the name and the note that it waits until somebody confirms it
-6. Remove an agent: one question and a red button
-7. Turn on confidential compute: what it means, and the sentence to tick before the button works
-8. The sentence is ticked: the button turns on
-9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+1. One runner in a sheet
+2. A new secret name: the field with a name in it, and Add the name
+3. A text that looks like a secret was typed: it is refused and the field is empty again
+4. Remove a secret name: one question and a red button
+5. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_desktop_pages
 
@@ -625,11 +620,16 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 
 ## workspace_phone_runners
 
-The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; tapping a runner opens it as a sheet. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.
+The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the machines of the network and the servers that are runners. The machine that is pressed opens as a sheet: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
-1. Runners: three runners with their state, what they do and their counts
-2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
-3. A workspace with no runner: one sentence and the button that adds the first
+1. The build server is open: its state, the version it follows, and Advanced with two changed settings
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
+3. One more change, not saved yet: only one machine may send runs
+4. The change is saved and the runner follows the new version
+5. A runner that did not answer
+6. A computer without the key of the network: the switches are dim, with the reason
+7. A member of the workspace who acts: the switches are dim, with the reason
+8. A workspace with no runner: one sentence and the button that adds the first
 
 ## workspace_phone_runs
 
@@ -640,35 +640,25 @@ The Runs tab of the Runners section on a phone: the runs azci started as a list;
 
 ## workspace_phone_secrets
 
-The Secrets tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
+The Secrets tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the names of the secrets that a runner can be given, with Rename and Remove. Only the name of a secret is kept.
 
-1. Secrets: four names, who sees each, and the card that says only the name is kept
+1. Secrets: four names
 
 ## workspace_phone_agents
 
-The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the agents that may send runs to the runners, who each one sends to, whether it is confirmed, Confirm for the one that waits, and Remove. A new agent waits until somebody confirms it.
+The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the machines of the network, each with the switch that makes it an agent. An agent sends runs and takes none.
 
-1. Agents: three agents, the Nightly agent waits for somebody to confirm it
-
-## workspace_phone_compute
-
-The Compute tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
-
-1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
+1. Agents: two machines, one of them an agent
 
 ## workspace_phone_runner_sheets
 
-What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
+What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name is removed, and the form that adds a computer as a runner.
 
-1. One runner in a sheet: its switches and the compute line
-2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
-3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
-4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
-5. A new agent: the name and the note that it waits until somebody confirms it
-6. Remove an agent: one question and a red button
-7. Turn on confidential compute: what it means, and the sentence to tick before the button works
-8. The sentence is ticked: the button turns on
-9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+1. One runner in a sheet
+2. A new secret name: the field with a name in it, and Add the name
+3. A text that looks like a secret was typed: it is refused and the field is empty again
+4. Remove a secret name: one question and a red button
+5. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_phone_pages
 
@@ -1029,28 +1019,6 @@ Deleting an empty group on the phone's layout (Pixel 8, 412 x 915, flora). The o
 1. The old project with nobody in it: its buttons, with Delete among them
 2. Delete Old pilot: the group is empty, the warning that it cannot be brought back, Cancel and a red button
 
-## workspace_desktop_runner_publish
-
-Publishing the settings of the runners on a desktop window (1280 x 800, flora). A card on the Runners tab writes one signed file into the folder of the drive: the runners read what each may do and see from it. The folder is the one of the copy to the drive. Without a folder the card asks for it and has a button that opens the inputs. With a folder the button signs and writes, and the card says which version is published and whether the workspace changed since. A folder that is gone gives a reason in words. A member of the workspace sees the button dim, with the reason. The signing key stays in the key store of the computer.
-
-1. No folder yet: the card asks for it and offers the button that opens the inputs
-2. A folder is given: the card names it and the button is ready
-3. Published: the card says which version the runners read, and the button is Publish again
-4. A switch of a runner was changed after the publish: the card says the folder has an older version
-5. The folder is gone: nothing is written, nothing is signed, and the words say which folder
-6. A member of the workspace: the button is there and dim, and one line says why
-
-## workspace_phone_runner_publish
-
-Publishing the settings of the runners on the phone's layout (Pixel 8, 412 x 915, flora). A card on the Runners tab writes one signed file into the folder of the drive: the runners read what each may do and see from it. The folder is the one of the copy to the drive. Without a folder the card asks for it and has a button that opens the inputs. With a folder the button signs and writes, and the card says which version is published and whether the workspace changed since. A folder that is gone gives a reason in words. A member of the workspace sees the button dim, with the reason. The signing key stays in the key store of the computer.
-
-1. No folder yet: the card asks for it and offers the button that opens the inputs
-2. A folder is given: the card names it and the button is ready
-3. Published: the card says which version the runners read, and the button is Publish again
-4. A switch of a runner was changed after the publish: the card says the folder has an older version
-5. The folder is gone: nothing is written, nothing is signed, and the words say which folder
-6. A member of the workspace: the button is there and dim, and one line says why
-
 ## workspace_desktop_group_guests
 
 The switch for guests on the Groups tab on a desktop window (1280 x 800, flora). By default a guest of a project counts for the groups above it, as every other person does, so Emil, a guest of Release 2.0, is among the people of the Docs team. An owner of the workspace can turn that off: then a guest is only in the groups it was put into, and the people of the team do not list the guest. A member of the workspace sees the switch dim, with the reason in one line.
@@ -1216,33 +1184,33 @@ The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at
 
 ## workspace_desktop_page_connect
 
-Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
+Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, one sheet with the host shop.example.com, its DNS found at Cloudflare, the field for the token and the one for the folder, the token pasted, the choice of the servers, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered on servers that had the site, for which nobody was asked for a folder, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename and Remove
-2. shop.example.com typed: its DNS is at Cloudflare
+2. Connect on shop.example.com: its DNS is at Cloudflare, the servers are ready, the token and the folder are missing
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
-5. The network main of two servers, and the folder of the shop
+5. Change pressed beside the servers: every network and server to pick from, and the folder of the shop
 6. Token, Records, Resolves, Registered, Certificate: all green
 7. Registered is red: a server did not answer; Try again
 8. After Try again: Registered and Certificate are green
-9. Registered: Already served (the network main has the site); every row green
+9. Registered: the servers had the site already; every row green
 10. Registered is red: No owner key on this computer; the key field and Import key
 11. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 
 ## workspace_phone_page_connect
 
-Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
+Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, one sheet with the host shop.example.com, its DNS found at Cloudflare, the field for the token and the one for the folder, the token pasted, the choice of the servers, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered on servers that had the site, for which nobody was asked for a folder, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename and Remove
-2. shop.example.com typed: its DNS is at Cloudflare
+2. Connect on shop.example.com: its DNS is at Cloudflare, the servers are ready, the token and the folder are missing
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
-5. The network main of two servers, and the folder of the shop
+5. Change pressed beside the servers: every network and server to pick from, and the folder of the shop
 6. Token, Records, Resolves, Registered, Certificate: all green
 7. Registered is red: a server did not answer; Try again
 8. After Try again: Registered and Certificate are green
-9. Registered: Already served (the network main has the site); every row green
+9. Registered: the servers had the site already; every row green
 10. Registered is red: No owner key on this computer; the key field and Import key
 11. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 1. The first start: Create new account leads, Log in beside it
@@ -1383,7 +1351,7 @@ Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name,
 
 ## workspace_desktop_from_nothing
 
-The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
+The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1392,7 +1360,7 @@ The first minutes of a new owner on a desktop window (1280 x 800, flora): the wo
 5. The same new owner may add a page
 6. And a database
 7. The page of the first site: its servers show a self-signed certificate that was made by hand
-8. Connect: the servers are too old, so nothing is started and the way to Updates is there
+8. Connect: the servers are too old, and Update servers stands right there
 9. Updates: both servers run the newest release now
 10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
 11. All green: a certificate of Let's Encrypt, renewed by the server
@@ -1422,7 +1390,7 @@ Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says
 
 ## workspace_phone_from_nothing
 
-The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
+The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1431,10 +1399,9 @@ The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flor
 5. The same new owner may add a page
 6. And a database
 7. The page of the first site: its servers show a self-signed certificate that was made by hand
-8. Connect: the servers are too old, so nothing is started and the way to Updates is there
-9. Updates: both servers run the newest release now
-10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
-11. All green: a certificate of Let's Encrypt, renewed by the server
+8. Connect: the servers are too old, and Update servers stands right there
+9. The certificate that was made by hand stops the last step; Replace orders one that the server renews
+10. All green: a certificate of Let's Encrypt, renewed by the server
 
 ## workspace_desktop_access
 

@@ -912,6 +912,14 @@ fn row_dom(
         ),
         None => row_style.clone(),
     };
+    let row_style = if node.is_selected {
+        crate::widgets::themes::theme_blocks::stack_parts(
+            &row_style,
+            &CssPropertyWithConditionsVec::from_vec(crate::widgets::themes::decl::selected_mark().to_vec()),
+        )
+    } else {
+        row_style
+    };
 
     // Build the disclosure icon or spacer
     let icon_or_spacer = if has_children {

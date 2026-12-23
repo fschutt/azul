@@ -12,7 +12,7 @@ use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
     databases::{read_address, valid_alias, valid_secret_name, valid_site_host},
     databases_backend::{
-        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow,
+        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow,
     },
     stalwart_plan::Secret,
     words::Words,
@@ -61,17 +61,26 @@ impl AzproxyDatabases {
         self.azproxy.keychain().map_err(DatabasesError::Refused)
     }
 
-    /// The servers of the website `host`: a relay belongs to a server, so every command says which one it is for. A server of the
-    /// website's network that does not answer is one of them: it misses the change, and is named.
-    fn servers_of(&self, host: &str, reach: Reach) -> Result<Found, DatabasesError> {
+    /// The networks, and the servers that are in none, as `azproxy site list` takes them.
+    fn places(&self) -> Result<Vec<(&'static str, String)>, DatabasesError> {
         let home = self.azproxy.home().ok_or_else(|| DatabasesError::Failed("azproxy has no home folder".to_string()))?;
         let networks = home.network_names();
         let listed: Vec<String> = networks.iter().filter_map(|name| home.network(name).ok()).flat_map(|network| network.members).collect();
         let alone = home.names().into_iter().filter(|name| !listed.contains(name)).map(|name| ("--proxy", name));
+        Ok(networks.into_iter().map(|name| ("--network", name)).chain(alone).collect())
+    }
+
+    /// The sites of one of the [`AzproxyDatabases::places`], in JSON.
+    fn sites_of(&self, flag: &str, name: &str) -> Result<Ran, DatabasesError> {
+        Ok(self.azproxy.run(self.keychain()?, &["site", "list", flag, name, "--json"].map(str::to_string), None))
+    }
+
+    /// The servers of the website `host`: a relay belongs to a server, so every command says which one it is for. A server of the
+    /// website's network that does not answer is one of them: it misses the change, and is named.
+    fn servers_of(&self, host: &str, reach: Reach) -> Result<Found, DatabasesError> {
         let mut found = Found::default();
-        for (flag, name) in networks.into_iter().map(|name| ("--network", name)).chain(alone) {
-            let ran = self.azproxy.run(self.keychain()?, &["site", "list", flag, name.as_str(), "--json"].map(str::to_string), None);
-            found.add(&name, serving(&ran.out, host, &name));
+        for (flag, name) in self.places()? {
+            found.add(&name, serving(&self.sites_of(flag, &name)?.out, host, &name));
             match reach {
                 Reach::Look if !found.servers.is_empty() => break,
                 Reach::Look | Reach::Change | Reach::TakeBack => {}
@@ -169,6 +178,26 @@ pub(crate) fn serving(json: &[u8], host: &str, name: &str) -> Option<Vec<String>
         return proxies.iter().all(answers).then(Vec::new);
     }
     Some(proxies.iter().filter(|proxy| has(proxy) || !answers(proxy)).filter_map(|proxy| proxy.get("name")?.as_str().map(str::to_string)).collect())
+}
+
+/// What the servers in the JSON of `azproxy site list` say that `host` does with its database, one word for each server that has it. One
+/// that does not answer may have a version that writes: it is not said.
+pub(crate) fn needs_in(json: &[u8], host: &str) -> Vec<SiteNeed> {
+    let Ok(value) = serde_json::from_slice::<Value>(json) else { return Vec::new() };
+    // the list of one server has its `sites` only
+    let proxies = value.get("proxies").and_then(Value::as_array).filter(|proxies| !proxies.is_empty());
+    let lists = proxies.map_or_else(|| vec![&value], |proxies| proxies.iter().collect());
+    lists
+        .into_iter()
+        .filter_map(|list| {
+            let site = list.get("sites").and_then(Value::as_array).and_then(|sites| sites.iter().find(|site| site.get("host").and_then(Value::as_str) == Some(host)));
+            match site {
+                Some(site) => Some(SiteNeed::of_word(site.pointer("/services/database").and_then(Value::as_str))),
+                None if list.get("reachable").and_then(Value::as_bool) == Some(false) => Some(SiteNeed::NotSaid),
+                None => None,
+            }
+        })
+        .collect()
 }
 
 /// The answer of the one server a command was for. A command that ended before it asked the server has no row for it.
@@ -357,6 +386,23 @@ pub(crate) fn parse_audit_verify(value: Value) -> Result<AuditVerify, DatabasesE
 impl DatabasesBackend for AzproxyDatabases {
     fn is_sample(&self) -> bool {
         false
+    }
+
+    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError> {
+        if !valid_site_host(host) {
+            return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
+        }
+        // every network is asked: the binding goes to each that has the website, and one of them can have a version that writes
+        let (mut found, mut needs) = (Found::default(), Vec::new());
+        for (flag, name) in self.places()? {
+            let list = self.sites_of(flag, &name)?;
+            found.add(&name, serving(&list.out, host, &name));
+            needs.extend(needs_in(&list.out, host));
+        }
+        if !found.or_nobody(host)?.silent.is_empty() {
+            needs.push(SiteNeed::NotSaid);
+        }
+        Ok(needs.into_iter().max().unwrap_or(SiteNeed::NotSaid))
     }
 
     fn bind(&self, plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {

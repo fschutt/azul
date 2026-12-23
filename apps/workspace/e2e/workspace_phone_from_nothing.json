@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_from_nothing",
-    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.",
+    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.",
     "only_on": [
       "linux",
       "windows",
@@ -596,44 +596,11 @@
         "selector": "#workspace-connect-host"
       },
       {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-find",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-find"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "wait_settled",
         "timeout_ms": 5000
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
       },
       {
         "op": "wait_frame"
@@ -641,125 +608,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-connect-provider"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-next",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-next"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-next",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-next"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-source"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "text_input",
-        "text": "/home/felix/sites/wordpress.sdt"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-start",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-start"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 5000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "assert_exists",
@@ -767,7 +615,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-open-updates"
+        "selector": "#workspace-connect-update-servers"
       },
       {
         "op": "assert_not_exists",
@@ -775,14 +623,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT Connect: the servers are too old, so nothing is started and the way to Updates is there"
+        "text": "SHOT Connect: the servers are too old, and Update servers stands right there"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-connect-open-updates",
+        "selector": "#workspace-connect-update-servers",
         "block": "center",
         "behavior": "instant"
       },
@@ -791,269 +639,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-connect-open-updates"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "none"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-fleet-update-all"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-fleet-update-all",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-fleet-update-all"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 5000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-fleet-0-update"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Updates: both servers run the newest release now"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "connect-new"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-page-connect",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-page-connect"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-connect-host"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-find",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-find"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 5000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-connect-provider"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-next",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-next"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-next",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-next"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-source"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "text_input",
-        "text": "/home/felix/sites/wordpress.sdt"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-connect-start",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-connect-start"
+        "selector": "#workspace-connect-update-servers"
       },
       {
         "op": "wait_frame"

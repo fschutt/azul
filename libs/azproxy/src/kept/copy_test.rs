@@ -176,6 +176,7 @@ fn a_page_that_came_out_the_same_shares_its_bodies_and_keeps_its_tag() {
     let bytes = |body: &str, runs: u32| answer(&format!("200 OK\nContent-Type: text/html; charset=UTF-8\nX-Powered-By: PHP\nX-Runtime: {runs}\nX-Count: {runs}"), body);
     let mut parts = read(&bytes(&long, 7), &[]).unwrap();
     assert!(parts.same_as(&one));
+    assert_eq!(parts.quality, one.parts.quality, "how well it is packed is known of the page that stays");
     let two = parts.copy(Class::default(), Kind::Page, Made { at: 1060, ..made() });
     two.follows(&one);
     assert!(Arc::ptr_eq(&one.parts.plain, &two.parts.plain) && two.parts.br.as_ref().is_some_and(|br| Arc::ptr_eq(br, one.parts.br.as_ref().unwrap())));

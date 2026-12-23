@@ -32,3 +32,17 @@ fn a_long_message_is_cut() {
     long.3 = "x".repeat(4000);
     assert_eq!(seen.due(&Facts { rooms: vec![long], ..Facts::default() })[0].body.len(), BODY_CHARS);
 }
+
+#[test]
+fn a_recording_is_announced_once_for_each_recording() {
+    let _words = crate::l10n::in_english();
+    let mut seen = Announced::default();
+    let one = (7, 3, String::from("Ada"));
+    let mut facts = Facts { recorders: vec![one.clone()], ..Facts::default() };
+    assert_eq!(seen.due(&facts)[0].body, "Ada records this call. Record your voice too?");
+    assert!(seen.due(&facts).is_empty(), "once");
+    let first = Announced::default().due(&facts).remove(0).id;
+    facts.recorders = vec![(7, 4, String::from("Ada"))];
+    let second = seen.due(&facts);
+    assert_eq!((second.len(), &second[0].id), (1, &first), "it takes the place of the first one");
+}

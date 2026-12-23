@@ -10,11 +10,11 @@ use std::{
 use crate::{
     app,
     error::{Result, SdtError},
-    hashed::is_hashed,
+    hashed::{self, keep, Keep},
     pack_walk::{is_allowed, Walked},
     path::{content_type, is_page, names_file, secret_name},
     pattern::{expand, Pattern},
-    sitemeta::{Kind, Rewrite, SiteMeta, Source},
+    sitemeta::{Hashed, Kind, Rewrite, SiteMeta, Source},
     sitemeta_run::{MountSource, Program},
     source::{read_plain_file, read_plain_prefix},
 };
@@ -379,14 +379,36 @@ pub fn type_of(meta: &SiteMeta, path: &str) -> String {
     content_type(path).to_string()
 }
 
+/// A page is never kept for a year, also when the site lists it: a list that names pages is refused, and of a folder that holds pages beside
+/// its hashed files the pages are asked for again.
+fn check_listed(ctx: &Ctx<'_>, warnings: &mut Vec<String>) -> Result<()> {
+    let Hashed::Patterns(patterns) = &ctx.meta.optimize.hashed_names else { return Ok(()) };
+    for text in patterns {
+        let Ok(pattern) = Pattern::parse(text) else { continue };
+        let hits: Vec<&String> = ctx.tree.files().iter().filter(|path| pattern.matches(path).is_some()).collect();
+        let pages: Vec<&&String> = hits.iter().filter(|path| hashed::is_page(path)).collect();
+        let Some(first) = pages.first() else { continue };
+        if pages.len() == hits.len() {
+            return Err(refuse(
+                "sdt-pack-cache",
+                format!("sdt.toml [optimize] hashed_names: {text} names pages ({first}), and a page changes under its address, so a visitor would keep the old one for a year: take {text} off the list"),
+            ));
+        }
+        warnings.push(format!("sdt.toml [optimize] hashed_names: {text} also hits {} pages ({first} is the first): a page is asked for again at each visit", pages.len()));
+    }
+    Ok(())
+}
+
 /// Checks 17 and 23: what a cache rule says about the files it hits.
 ///
 /// # Errors
 ///
-/// `sdt-pack-cache` for an `immutable` rule over a file whose name does not change with its content.
+/// `sdt-pack-cache` for an `immutable` rule over a file whose name does not change with its content, and for a pattern of `hashed_names`
+/// that names pages.
 pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
     let meta = ctx.meta;
     let mut warnings = Vec::new();
+    check_listed(ctx, &mut warnings)?;
     for (at, rule) in meta.caches.iter().enumerate() {
         let Ok(pattern) = Pattern::parse(&rule.pattern) else { continue };
         let hits: Vec<&String> = ctx.tree.files().iter().filter(|path| pattern.matches(path).is_some()).collect();
@@ -397,15 +419,17 @@ pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
             }
             continue;
         }
-        let plain: Vec<&&String> = hits.iter().filter(|path| !is_hashed(path, &meta.optimize.hashed_names)).collect();
+        let plain: Vec<&&String> = hits.iter().filter(|path| !keep(path, &meta.optimize.hashed_names).for_a_year()).collect();
         if rule.immutable {
             if let Some(path) = plain.first() {
-                return Err(refuse(
-                    "sdt-pack-cache",
-                    format!(
-                        "{label}: immutable is for files whose name changes with their content; {path} is not one: use ttl = \"0\" with revalidate = true, or list the folder of hashed files in [optimize] hashed_names = [\"/assets/*\"]"
-                    ),
-                ));
+                let kept = keep(path, &meta.optimize.hashed_names);
+                let way = match kept {
+                    Keep::Ask(hashed::Why::Page) => "let the pattern hit no page, or use ttl = \"0\" with revalidate = true",
+                    Keep::Ask(hashed::Why::ReadByName | hashed::Why::Worker | hashed::Why::NoHash | hashed::Why::NotListed | hashed::Why::Off) | Keep::Hash(_) | Keep::Listed => {
+                        "use ttl = \"0\" with revalidate = true, or list the folder of hashed files in [optimize] hashed_names = [\"/assets/*\"]"
+                    }
+                };
+                return Err(refuse("sdt-pack-cache", format!("{label}: immutable is for files whose name changes with their content, and {path} {}: {way}", kept.text())));
             }
         } else if rule.ttl > 86_400 && !plain.is_empty() {
             warnings.push(format!(

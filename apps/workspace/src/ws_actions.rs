@@ -138,8 +138,6 @@ pub(crate) enum Act {
     Mail(crate::ws_mail_work::MailAct),
     /// A button of the copy to the drive (on the Sync tab).
     Drive(crate::ws_drive::DriveAct),
-    /// A button of the card that publishes the settings of the runners.
-    Publish(crate::ws_publish::PublishAct),
     /// A button of the groups file: the card of the Groups tab and the sheet of an import.
     GroupsFile(crate::ws_groups_file::FileAct),
     /// A button of "Get a server".
@@ -610,9 +608,6 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.drafts.server_role = None;
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
-            if role == ServerRole::Runner {
-                ws.runners_ui.runner = Some(added.id.clone());
-            }
             ws.notice = added.notes.into_iter().next();
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
@@ -862,7 +857,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
-        Act::Publish(act) => crate::ws_publish::reduce(ws, act, &mut out),
         Act::GroupsFile(act) => crate::ws_groups_file::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_host_runners::reduce(ws, act, &mut out),
@@ -1084,7 +1078,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         // a button that is drawn before the field changed may still be pressed
-        Act::CfWrite { domain, .. } if !ws_cloudflare::may_write(ws, &domain) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
+        Act::CfWrite { domain, .. } if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws, &domain) {
@@ -1099,7 +1093,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
-            ws.domain_view(&domain).cf = Cf::Idle;
+            let view = ws.domain_view(&domain);
+            view.cf = Cf::Idle;
+            view.cf_key = ws_cloudflare::KeyCheck::Open;
         }
         Act::QuickAddress => {
             let typed = ws.drafts.domain.trim().to_ascii_lowercase();
@@ -1353,7 +1349,6 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         },
         Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
-        Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
         Field::NewSite(_) => Some(Act::NewSite(crate::ws_newsite::NewAct::Enter)),
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
@@ -1383,6 +1378,18 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Some(act) => run(app, info, act),
         None => Update::DoNothing,
     }
+}
+
+/// The person left a field: what follows from its text starts.
+pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
+    if *field != Field::Databases(crate::ws_databases::DatabaseField::BindHost) {
+        return Update::DoNothing;
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_databases::asks_the_page(&m.ws)) {
+        return run(app, info, Act::Databases(crate::ws_databases::DatabasesAct::HostTyped));
+    }
+    // the access and the button of the form are for the page that was named before
+    Update::RefreshDom
 }
 
 /// Carries out `act` of the person (a click, a key): the state changes, the effects happen. The work

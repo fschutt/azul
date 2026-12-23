@@ -1,4 +1,5 @@
 use azlin_sdt::{
+    fate::{Failure as Broken, Fate, Step, Why},
     limits::Limits as SdtLimits,
     pack::Ledger,
     sitemeta::{self, Mode, Options, SiteMeta},
@@ -25,12 +26,39 @@ fn a_count_is_said_with_its_word_in_the_singular_or_the_plural() {
 
 #[test]
 fn the_lines_that_say_what_was_made_name_the_folder_the_counts_the_root_the_key_and_the_next_command() {
-    let text = made_lines(&Made { from: "docs", to: "docs.sdt", files: 4, variants: 3, size: 10_240, version: 1, root: &[0x7d; 32], publisher: &[0x9f; 32] }, true);
+    let mut fates = Fates::default();
+    let mut made = Made { from: "docs", to: "docs.sdt", files: 4, variants: 3, size: 10_240, version: 1, root: &[0x7d; 32], publisher: &[0x9f; 32], fates: &Fates::default(), places: 0, sent: Sent::default(), years: Years::default() };
+    let text = made_lines(&made, true);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "packaged docs: 4 files, 3 variants, 10 KiB, version 1, root 7d7d7d7d7d7d7d7d");
     assert_eq!(lines[1], format!("a link to this page ends with #pk={}", "9f".repeat(32)));
     assert_eq!(lines[2], "Next: azproxy deploy docs.sdt");
     assert_eq!(lines.len(), 3);
+    for (step, path, fate) in [
+        (Step::Pictures, "/a.jpg", Fate::Smaller),
+        (Step::Pictures, "/b.gif", Fate::Left(Why::Kind)),
+        (Step::Pictures, "/c.png", Fate::Failed(Broken::Stopped)),
+        (Step::Copies, "/index.html", Fate::Smaller),
+    ] {
+        fates.add(step, path, fate);
+    }
+    made.fates = &fates;
+    made.places = 1;
+    made.years = Years { by_name: 1, listed: 12 };
+    made.sent = Sent { all: Bytes { before: 12_288, after: 3_072 }, page: Some(Bytes { before: 4_096, after: 1_024 }) };
+    let text = made_lines(&made, true);
+    assert_eq!(
+        text.lines().skip(2).collect::<Vec<_>>(),
+        [
+            "sent to a visitor: 12 KiB to 3 KiB, first page 4 KiB to 1 KiB",
+            "pictures: 1 smaller, 0 already small, 1 left as they are (1 nothing to do for the kind), 0 not understood, 1 failed (1 the decoder stopped)",
+            "  not understood or failed: /c.png",
+            "compressed copies: 1 smaller, 0 already small, 0 left as they are, 0 not understood, 0 failed",
+            "the place where it was taken is out of 1 photo",
+            "kept by a browser for a year: 1 file with a hash in the name, 12 files on the list hashed_names",
+            "Next: azproxy deploy docs.sdt",
+        ]
+    );
 }
 
 #[test]

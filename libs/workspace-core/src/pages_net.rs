@@ -303,6 +303,37 @@ impl DeploySource {
     }
 }
 
+/// A part of what the packager makes smaller, as `azproxy deploy --optimize` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smaller {
+    Pictures,
+    Texts,
+    Copies,
+}
+
+impl Smaller {
+    pub const ALL: [Smaller; 3] = [Smaller::Pictures, Smaller::Texts, Smaller::Copies];
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Smaller::Pictures => "pictures",
+            Smaller::Texts => "texts",
+            Smaller::Copies => "copies",
+        }
+    }
+
+    /// The value of the flag: `all`, `none`, or the words with commas between them.
+    #[must_use]
+    pub fn list(on: &[Smaller]) -> String {
+        match on.len() {
+            0 => "none".to_string(),
+            len if len == Smaller::ALL.len() => "all".to_string(),
+            _ => on.iter().map(|part| part.word()).collect::<Vec<_>>().join(","),
+        }
+    }
+}
+
 /// A deploy the machines are to take. Whether the new version waits or goes live is the mode of the site on the machines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeployPlan {
@@ -312,6 +343,8 @@ pub struct DeployPlan {
     /// The new version waits on the machines until a rollout gives it to the visitors: the page holds new versions back,
     /// or a rollout is running.
     pub staged: bool,
+    /// What is made smaller from now on, written into the folder's `azproxy.json`. `None`: what the file says.
+    pub smaller: Option<Vec<Smaller>>,
 }
 
 impl DeployPlan {
@@ -330,7 +363,11 @@ impl DeployPlan {
     fn line(&self, source: &DeploySource) -> Line {
         match source {
             DeploySource::Folder(folder) => {
-                Line::new("azproxy").word("deploy").arg(folder).flag("--network", &self.site.network).flag("--site", &self.site.host).number("--version", self.version)
+                let line = Line::new("azproxy").word("deploy").arg(folder).flag("--network", &self.site.network).flag("--site", &self.site.host).number("--version", self.version);
+                match &self.smaller {
+                    Some(on) => line.flag("--optimize", &Smaller::list(on)),
+                    None => line,
+                }
             }
             DeploySource::Sdt(file) => Line::new("azproxy").word("deploy").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host),
         }
@@ -591,7 +628,7 @@ impl Workspace {
     pub fn plan_page_deploy(&self, c: &PagesCtx<'_>, id: &str) -> Outcome<Vec<DeployPlan>> {
         let page = self.page_of(c, id)?;
         let staged = !page.follow_newest || page.rollout.is_some();
-        Ok(self.sites_of(page)?.into_iter().map(|site| DeployPlan { site, version: u64::from(page.next_version), staged }).collect())
+        Ok(self.sites_of(page)?.into_iter().map(|site| DeployPlan { site, version: u64::from(page.next_version), staged, smaller: None }).collect())
     }
 
     /// New versions wait on the machines (`true`), or go live at once (`false`).

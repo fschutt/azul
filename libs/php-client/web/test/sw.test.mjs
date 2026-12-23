@@ -145,6 +145,31 @@ test("a deploy of one page loads what changed and nothing of the framework", asy
   assert.deepEqual(await browser.state(), { cur: two, prev: one });
 });
 
+test("a picture is kept in the form that the browser names, and goes with its version", async () => {
+  const server = new Server();
+  const forms = { "/big.png": [["image/avif", "small"]] };
+  server.deploy(SITE, { forms });
+  const browser = new Browser(server);
+  const tab = await browser.open("/");
+  const get = async (accept, from = tab) => (await browser.request(from, "/big.png", { headers: { Accept: accept } })).text();
+  server.asked();
+  assert.equal(await get("image/avif,image/webp,*/*;q=0.8"), "small");
+  assert.equal(await get("image/webp,*/*"), "picture");
+  assert.equal(await get("image/avif;q=0,*/*"), "picture");
+  assert.deepEqual(server.asked(), ["/big.png", "/big.png"], "each form is asked for once");
+  assert.equal(await get("image/avif"), "small");
+  assert.deepEqual(server.asked(), [], "and kept by its own hash");
+  const names = () => [...browser.stores.get("azl-files").map.keys()].filter((name) => name.includes(sha("small")));
+  assert.equal(names().length, 1);
+  let next = tab;
+  for (const text of ["two", "three"]) {
+    server.deploy({ "/css/a.css": text });
+    await browser.stores.get("azl-state").delete("/_azl/asked");
+    next = await browser.open("/n", { from: next });
+  }
+  assert.equal(names().length, 0, "nothing names it any more");
+});
+
 test("a tab stays on the version it began with, and the next page is of the new one", async () => {
   const server = new Server();
   server.deploy(SITE);

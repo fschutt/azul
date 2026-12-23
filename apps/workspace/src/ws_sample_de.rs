@@ -42,6 +42,5 @@ pub(crate) fn say(language: &str, workspace: &mut Workspace) {
     workspace.servers.iter_mut().for_each(|s| say(&mut s.name));
     workspace.groups.groups.iter_mut().for_each(|g| say(&mut g.name));
     workspace.runners.secrets.iter_mut().for_each(|s| say(&mut s.name));
-    workspace.runners.agents.iter_mut().for_each(|a| say(&mut a.name));
     workspace.pages.list.iter_mut().for_each(|p| say(&mut p.name));
 }

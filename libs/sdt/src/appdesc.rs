@@ -19,7 +19,7 @@ use azul_crypto::hash::sha256_parts;
 use crate::{
     app::{host_is_plain, Load, Persist, MAX_HOSTS, MAX_QUOTA_MB, MAX_RUNTIMES, REQUIRES, RUNTIME_REQUIRES},
     error::{Result, SdtError},
-    hashed::is_hashed_name,
+    hashed::{by_name, look},
     limits::Limits,
     pageroutes::RoutePattern,
     path::{check_path, fold},
@@ -51,8 +51,8 @@ pub struct AppFile {
     pub bytes: Vec<u8>,
     /// One of [`ROLES`].
     pub role: String,
-    /// The name carries the hash of the content ([`content_name`]): the edge sends the file as immutable. A name that looks hashed and
-    /// is not declared so, and a declared name whose hash is not the one of the bytes, are refused.
+    /// The name carries the hash of the content ([`content_name`]): the edge sends the file as immutable, unless it is of a kind that is
+    /// read under a name that stays ([`crate::hashed`]). A name that looks hashed and is not declared so, and a declared name whose hash is not the one of the bytes, are refused.
     pub hashed: bool,
     /// The file is a part of Azul and lies in [`FRAMEWORK_DIR`].
     pub framework: bool,
@@ -152,14 +152,14 @@ fn refuse(code: &'static str, app: &str, detail: impl AsRef<str>) -> SdtError {
     SdtError::input(code, format!("{shown}: {}", detail.as_ref()))
 }
 
-/// The token of a content hash: the first 16 hexadecimal digits of the SHA-256 of `bytes`, longer (up to 40) when the 16 are digits only or
-/// letters only, because the edge takes a name as hashed only when its token holds a digit and a letter ([`is_hashed_name`]).
+/// The token of a content hash: the first 16 hexadecimal digits of the SHA-256 of `bytes`, longer (up to 40) when the 16 do not look like a
+/// hash, because the edge goes by the look ([`crate::hashed::Look`]).
 #[must_use]
 pub fn hash_token(bytes: &[u8]) -> String {
     let digest = hex(&sha256_parts(&[bytes]));
     for len in 16..=40 {
         let token = &digest[..len];
-        if token.bytes().any(|b| b.is_ascii_digit()) && token.bytes().any(|b| b.is_ascii_lowercase()) {
+        if look(token, "").is_some() {
             return token.to_string();
         }
     }
@@ -187,7 +187,7 @@ fn named_for(path: &str, bytes: &[u8]) -> String {
         Some((base, ext)) => {
             let name_at = base.rfind('/').map_or(0, |at| at + 1);
             let stem = match base[name_at..].rfind('.') {
-                Some(dot) if dot > 0 && is_hashed_name(path) => &base[..name_at + dot],
+                Some(dot) if dot > 0 && look(&base[name_at + dot + 1..], ext).is_some() => &base[..name_at + dot],
                 _ => base,
             };
             content_name(stem, bytes, ext)
@@ -340,7 +340,7 @@ fn role_list() -> String {
 }
 
 fn check_hash(app: &str, file: &AppFile) -> Result<()> {
-    let claims = is_hashed_name(&file.path);
+    let claims = by_name(&file.path).for_a_year();
     if file.hashed {
         let expected = named_for(&file.path, &file.bytes);
         if expected != file.path {

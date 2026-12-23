@@ -5,13 +5,16 @@
 //! upright for the way the phone is held (`geometry::upright_quarters`).
 //!
 //! Prompts for runtime `Capability::Camera` permission on `open` via
-//! `permission::android::ensure`. If denied, absent, or in use, `open` returns [`NOT_OPENED`]
-//! (yielding an empty tile rather than a synthetic test pattern).
+//! `permission::android::ensure`. If denied, absent, or in use, `open` says so, and the tile
+//! stays dark.
 
 use std::{os::raw::c_char, ptr};
 
 use azul_core::camera::CameraFacing;
-use azul_layout::managers::permission::Capability;
+use azul_layout::{
+    managers::permission::Capability,
+    widgets::capture_common::{CaptureRequest, DeviceClosed},
+};
 use jni::objects::JObject;
 
 use ndk_sys::{
@@ -149,13 +152,9 @@ unsafe fn characteristics(manager: *mut ACameraManager, id: *const c_char) -> Ch
     found
 }
 
-/// Sentinel handle for an unopened camera; distinct from `0` (which triggers the color-cycle test pattern)
-/// so reads end immediately and the tile keeps its placeholder.
-const NOT_OPENED: u64 = 1;
-
 /// Open camera `index` at the request's size: ask for the permission first (once, waiting for the answer), then
-/// [`open_device`]. A camera that is not opened is [`NOT_OPENED`], never `0`.
-pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
+/// [`open_device`].
+pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     let state = crate::desktop::extra::permission::android::ensure(
         Capability::Camera,
         crate::desktop::extra::permission::android::DIALOG_PATIENCE,
@@ -165,23 +164,14 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
             "[camera] not opened: the camera permission is {:?} (the tile stays empty; the app reads the state with get_permission_status(Camera) and offers the settings)",
             state
         );
-        return NOT_OPENED;
+        return Err(DeviceClosed::NotAllowed);
     }
-    match open_device(request) {
-        0 => {
-            crate::plog_warn!(
-                "[camera] the camera could not be opened (absent, in use by another app, or the Camera2 session failed): the tile stays empty, no test pattern stands in for it"
-            );
-            NOT_OPENED
-        }
-        handle => handle,
-    }
+    open_device(request)
 }
 
 /// Open the camera `geometry::choose_camera` finds, at the size of its own that covers the
-/// request (a request for the upright picture), YUV_420_888. Returns a boxed handle, or `0` on
-/// failure.
-fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
+/// request (a request for the upright picture), YUV_420_888. Returns a boxed handle.
+fn open_device(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     let (index, facing) = (request.index as usize, request.facing);
     let width = if request.width == 0 {
         640
@@ -196,13 +186,13 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
     unsafe {
         let manager = ACameraManager_create();
         if manager.is_null() {
-            return 0;
+            return Err(DeviceClosed::refused("the system has no camera service"));
         }
         let mut id_list: *mut ACameraIdList = ptr::null_mut();
         ACameraManager_getCameraIdList(manager, &mut id_list);
         if id_list.is_null() {
             ACameraManager_delete(manager);
-            return 0;
+            return Err(DeviceClosed::NoDevice);
         }
         let n = usize::try_from((*id_list).numCameras).unwrap_or(0);
         let cameras: Vec<Characteristics> = (0..n)
@@ -212,7 +202,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
         let Some(chosen) = geometry::choose_camera(&sides, facing, index) else {
             ACameraManager_deleteCameraIdList(id_list);
             ACameraManager_delete(manager);
-            return 0;
+            return Err(DeviceClosed::NoDevice);
         };
         let camera = &cameras[chosen];
         let camera_id: *const c_char = *(*id_list).cameraIds.add(chosen);
@@ -241,7 +231,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
         ACameraManager_deleteCameraIdList(id_list);
         if device.is_null() {
             ACameraManager_delete(manager);
-            return 0;
+            return Err(DeviceClosed::refused("the camera does not open: another app may use it"));
         }
 
         let mut reader: *mut AImageReader = ptr::null_mut();
@@ -255,7 +245,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
         if reader.is_null() {
             ACameraDevice_close(device);
             ACameraManager_delete(manager);
-            return 0;
+            return Err(DeviceClosed::refused("no reader for its pictures"));
         }
         let mut window = ptr::null_mut();
         AImageReader_getWindow(reader, &mut window);
@@ -288,7 +278,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
             ACameraDevice_close(device);
             AImageReader_delete(reader);
             ACameraManager_delete(manager);
-            return 0;
+            return Err(DeviceClosed::refused("the camera starts no session"));
         }
         ACameraCaptureSession_setRepeatingRequest(
             session,
@@ -298,7 +288,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
             ptr::null_mut(),
         );
 
-        Box::into_raw(Box::new(AndroidCam {
+        Ok(Box::into_raw(Box::new(AndroidCam {
             manager,
             device,
             session,
@@ -312,7 +302,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
             display,
             display_asked: std::time::Instant::now(),
             lying: Vec::new(),
-        })) as u64
+        })) as u64)
     }
 }
 
@@ -320,7 +310,7 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
 /// Returns `Frame` on success, `Idle` when no frame is ready yet, or `Ended` on a broken image.
 pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_common::CaptureRead {
     use azul_layout::widgets::capture_common::CaptureRead;
-    if handle <= NOT_OPENED {
+    if handle == 0 {
         return CaptureRead::Ended;
     }
     let cam = match unsafe { (handle as *mut AndroidCam).as_mut() } {
@@ -392,7 +382,7 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
 
 /// Stop + free everything (drops the boxed `AndroidCam`).
 pub fn close(handle: u64) {
-    if handle <= NOT_OPENED {
+    if handle == 0 {
         return;
     }
     let cam = unsafe { Box::from_raw(handle as *mut AndroidCam) };

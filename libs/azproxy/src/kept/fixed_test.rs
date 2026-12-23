@@ -11,10 +11,10 @@ use super::{
 use crate::http;
 
 /// The head of a file from memory and the one of every other way to it.
-fn heads(site: &Site, copy: &Copy, address: &str, encoding: &str) -> (Vec<String>, Vec<String>) {
+fn heads(site: &Site, copy: &Copy, address: &str, encoding: &str, accept: &str) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
-    let body = copy.answer(&Ask { accept_encoding: encoding, ..Ask::default() }, &DateLine::at(1_800_000_000), true, false, &mut out).map(|body| body.to_vec());
-    let request = http::parse(format!("GET {address} HTTP/1.1\r\nHost: x\r\nAccept-Encoding: {encoding}").as_bytes()).unwrap();
+    let body = copy.answer(&Ask { accept_encoding: encoding, accept, ..Ask::default() }, &DateLine::at(1_800_000_000), true, false, &mut out).map(|body| body.to_vec());
+    let request = http::parse(format!("GET {address} HTTP/1.1\r\nHost: x\r\nAccept: {accept}\r\nAccept-Encoding: {encoding}").as_bytes()).unwrap();
     let mut response = http::respond(Some(site), &request, 1_800_000_000);
     http::set_connection(&mut response, true);
     let mut other = Vec::new();
@@ -40,10 +40,28 @@ fn a_file_from_memory_is_the_same_answer_as_from_the_long_way() {
     assert_eq!(names, ["/", "/404.html", "/docs/", "/docs/index.html", "/index.html"], "a name that is encoded in an address goes the long way");
     for address in ["/", "/docs/", "/index.html"] {
         for encoding in ["br", "gzip", ""] {
-            let (memory, disk) = heads(&site, &files[address], address, encoding);
+            let (memory, disk) = heads(&site, &files[address], address, encoding, "");
             assert_eq!(memory, disk, "{address} {encoding}");
         }
     }
+}
+
+#[test]
+fn a_picture_from_memory_goes_out_in_the_form_that_the_browser_names() {
+    let dir = TempDir::new("kept");
+    let site = version(&dir, 1, &text("static", ""), &[("index.html", b"x"), ("a.png", &[b'P'; 900]), ("_azl/pic/avif/a.png", &[b'A'; 90]), ("_azl/pic/webp/a.png", &[b'W'; 300]), ("b.png", &[b'B'; 900])]);
+    let files = files_of(&site, &BTreeSet::new(), &Pins::default());
+    let (picture, other) = (&files["/a.png"], &files["/b.png"]);
+    for (accept, kind) in [("image/avif,image/webp,*/*;q=0.8", "image/avif"), ("image/webp,*/*", "image/webp"), ("image/avif;q=0,image/webp", "image/webp"), ("image/*,*/*", "image/png"), ("", "image/png")] {
+        let copy = picture.shown(accept);
+        assert_eq!(copy.parts.content_type, kind, "{accept}");
+        let (memory, disk) = heads(&site, copy, "/a.png", "br", accept);
+        assert_eq!(memory, disk, "{accept}");
+        assert!(memory.contains(&"Vary: Accept".to_string()), "{memory:?}");
+        assert!(Arc::ptr_eq(other.shown(accept), other), "a picture without other forms is what it is");
+    }
+    assert!(!files.keys().any(|name| name.contains("_azl")), "a form has no address of its own");
+    assert!(picture.bytes() > other.bytes() + 390, "the forms count as memory of the picture");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_runners",
-    "description": "The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; tapping a runner opens it as a sheet. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.",
+    "description": "The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the machines of the network and the servers that are runners. The machine that is pressed opens as a sheet: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.",
     "only_on": [
       "linux",
       "windows",
@@ -67,31 +67,31 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-frame"
+        "selector": "#workspace-mesh-machine-3"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-runners"
+        "selector": "#workspace-runner-detail"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-runner-add"
+        "selector": "#workspace-runner-state"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-runner-row-0"
+        "selector": "#workspace-runner-follows"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-runner-row-2"
+        "selector": "#workspace-runner-advanced"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-runner-row-3"
+        "selector": "#workspace-runner-builds"
       },
       {
         "op": "find_node_by_text",
-        "text": "Build runner 1"
+        "text": "build-server"
       },
       {
         "op": "assert_response",
@@ -99,27 +99,11 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Build runner 2"
+        "text": "2 changed"
       },
       {
         "op": "assert_response",
         "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Test runner"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.section",
-        "equals": "runners"
       },
       {
         "op": "azworkspace_state"
@@ -142,16 +126,252 @@
       },
       {
         "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-runner-detail"
+        "path": "result.runner_open",
+        "equals": "build-server"
       },
       {
         "op": "print",
-        "text": "SHOT Runners: three runners with their state, what they do and their counts"
+        "text": "SHOT The build server is open: its state, the version it follows, and Advanced with two changed settings"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-advanced"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-builds"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-tests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-heavy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-compute"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-senders-every"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-defaults"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-save"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-compute-why"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-secret-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-runner-not-allowed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Runs it takes"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Secrets its runs get"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Who may send runs"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-changed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-sender-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-save"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "3 changed"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.runner_changes",
+        "equals": 3
+      },
+      {
+        "op": "print",
+        "text": "SHOT One more change, not saved yet: only one machine may send runs"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-saved"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-follows"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The change is saved and the runner follows the new version"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-not-reached"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-follows"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Not reached"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A runner that did not answer"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-no-owner-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-not-allowed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-builds"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Only the computer that created the network can change this."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A computer without the key of the network: the switches are dim, with the reason"
       },
       {
         "op": "take_screenshot"
@@ -175,7 +395,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-runner-row-0"
+        "selector": "#workspace-runner-not-allowed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-builds"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Only admins and owners of the workspace may change the runners."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"
@@ -187,7 +419,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners"
+        "text": "SHOT A member of the workspace who acts: the switches are dim, with the reason"
       },
       {
         "op": "take_screenshot"

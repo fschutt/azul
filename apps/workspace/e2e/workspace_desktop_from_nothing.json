@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_from_nothing",
-    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
+    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
     "only_on": [
       "linux",
       "windows",
@@ -496,7 +496,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-open-updates"
+        "selector": "#workspace-connect-update-servers"
       },
       {
         "op": "assert_not_exists",
@@ -504,7 +504,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Connect: the servers are too old, so nothing is started and the way to Updates is there"
+        "text": "SHOT Connect: the servers are too old, and Update servers stands right there"
       },
       {
         "op": "take_screenshot"

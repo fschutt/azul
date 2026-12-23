@@ -18,6 +18,30 @@ use azul_pim::{
 };
 use azul_storage::{key::System, Drive, DriveError};
 
+/// A `file://` URL of a local path, percent-encoded, for the OS to open.
+#[must_use]
+pub fn file_url(path: &Path) -> String {
+    #[cfg(windows)]
+    let text = path.to_string_lossy().replace('\\', "/");
+    #[cfg(not(windows))]
+    let text = path.to_string_lossy().into_owned();
+    // `C:/Users/..`: the drive letter and its colon stay as they are.
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return format!(
+            "file:///{}{}",
+            &text[..2],
+            azul_storage::sigv4::uri_encode(&text[2..], false)
+        );
+    }
+    let absolute = if text.starts_with('/') {
+        text
+    } else {
+        format!("/{text}")
+    };
+    format!("file://{}", azul_storage::sigv4::uri_encode(&absolute, false))
+}
+
 use crate::safe_write::{self, Landed, Was};
 
 /// One thing to do in the data folder.
@@ -645,5 +669,29 @@ mod tests {
         let dir = TempDir::new("external-target-here");
         let path = dir.path().display().to_string();
         assert_eq!(external_target_on(&path, System::here()), Ok(path));
+    }
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_file_url_percent_encodes_the_path() {
+        assert_eq!(
+            file_url(Path::new("/tmp/a b/\u{fc}.txt")),
+            "file:///tmp/a%20b/%C3%BC.txt"
+        );
+        assert_eq!(file_url(Path::new("/tmp/x#1.pdf")), "file:///tmp/x%231.pdf");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_url_percent_encodes_the_path() {
+        assert_eq!(
+            file_url(Path::new("C:\\Users\\a b\\x.pdf")),
+            "file:///C:/Users/a%20b/x.pdf"
+        );
     }
 }

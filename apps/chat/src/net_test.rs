@@ -180,7 +180,6 @@ fn the_records_of_an_answer_land_in_the_log_once_and_the_messages_of_others_are_
     assert_eq!(landed.fresh.len(), 1, "only the message of someone else");
     assert_eq!(landed.fresh[0].name, "Anna");
     assert!(landed.fresh[0].mentions_me);
-    assert_eq!(landed.newest, 1_200);
     assert_eq!(log.len(), 2);
     let again = land(&mut log, &answer, "dev-me");
     assert_eq!(again, Landed::default(), "read again after a restart: nothing changes, nothing is kept twice");

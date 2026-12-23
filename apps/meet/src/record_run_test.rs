@@ -1,0 +1,186 @@
+use super::*;
+
+const CONN: u64 = 1;
+
+/// Ada in a call with Ben.
+fn in_a_call() -> (MeetState, u64) {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    let mut room = room_at_start(String::new(), rooms::Relay::Default, "a test");
+    room.stage = Stage::InRoom;
+    room.room_id = String::from("a2h859hyqkfaa11nhzxfh3gd7f");
+    s.room = Some(room);
+    s.remotes.push(Remote::new(CONN, String::from("node-ben")));
+    let ben = s.remotes[0].key;
+    (s, ben)
+}
+
+#[test]
+fn who_records_is_shown_with_a_question_and_a_no_keeps_the_mark() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    assert_eq!(view(&s), View::default());
+    assert_eq!(on_message(&mut s, ben, &encode(Word::Started(3))), Some(true));
+    let shown = view(&s);
+    assert!(!shown.mark.is_empty() && shown.own == OwnState::Off);
+    assert_eq!(shown.asks.len(), 1);
+    let app = RefAny::new(s);
+    answer(RefAny::new(About { app: app.clone(), what: vec![ben] }), Answer::No);
+    let mut app = app;
+    let mut s = app.downcast_mut::<MeetState>().expect("the state");
+    let shown = view(&s);
+    assert!(shown.asks.is_empty() && shown.inside.is_empty() && !shown.mark.is_empty(), "a no hides nothing: {shown:?}");
+    assert_eq!(on_message(&mut s, ben, &encode(Word::Ended(3))), Some(true));
+    assert!(view(&s).mark.is_empty());
+}
+
+#[test]
+fn a_message_about_something_else_is_left_to_the_others() {
+    let (mut s, ben) = in_a_call();
+    assert_eq!(on_message(&mut s, ben, &[1, 0]), None);
+    assert_eq!(on_message(&mut s, ben, &crate::transcript::encode_consent(true)), None);
+}
+
+#[test]
+fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
+    let mut r = crate::record::Recordings::default();
+    r.start(5, 1_000, [(7, String::from("Ben")), (9, String::from("Cleo"))]);
+    r.heard(7, Word::Yes(5), 2_000);
+    let (own, _) = r.stop(8_000).expect("it ran");
+    let (mut tape, _turns) = Tape::new();
+    tape.skip(2);
+    let text: serde_json::Value = serde_json::from_str(&as_text(&about("Ada", &own, Some(9_000), Some(&tape)))).expect("JSON");
+    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[3_000, 8_000]] }), "ms of the sound");
+    assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [] }));
+    assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(40)));
+}
+
+/// The strip says it during the call; the finished recording says it too, with how much is missing.
+#[test]
+fn the_recording_says_who_is_not_in_it_and_for_how_long() {
+    let _words = crate::l10n::in_english();
+    let mut r = crate::record::Recordings::default();
+    let people = [(7, "Ben"), (8, "Dora"), (9, "Cleo")].map(|(key, name)| (key, String::from(name)));
+    r.start(5, 1_000, people);
+    r.heard(7, Word::Yes(5), 0);
+    let (mut tape, _turns) = Tape::new();
+    tape.set_voices(&r.voices());
+    let loud = vec![9_000i16; crate::record_tape::TURN];
+    // Cleo speaks for 2 s and never agrees, while the microphone here gives something; Dora says nothing at all
+    for _ in 0..100 {
+        tape.push_mine(crate::record_tape::RATE, &vec![0.25; crate::record_tape::TURN]);
+        assert!(tape.turn([(9, crate::record_tape::RATE, loud.as_slice())]));
+    }
+    let (own, _) = r.stop(tape.at_ms()).expect("it ran");
+    let text = about("Ada", &own, Some(9_000), Some(&tape));
+    assert_eq!(text["not_recorded"], serde_json::json!([{ "name": "Dora", "spoke_ms": 0 }, { "name": "Cleo", "spoke_ms": 2_000 }]));
+    assert_eq!(note(&text), "Not recorded: Dora and Cleo (2 s). 2 s of everybody else are missing.");
+    assert_eq!(note(&serde_json::json!({ "format": 1, "not_recorded": [] })), "", "everybody is in it");
+}
+
+#[test]
+fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder() {
+    let dir = std::env::temp_dir().join(format!("azmeet-shelf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for name in ["1.wav", "10.wav", "9.wav", "10.json", "notes.wav", "2.wav.part"] {
+        std::fs::write(dir.join(name), if name.ends_with("json") { "{\"started_unix_ms\": 1790000000000}" } else { "" }).expect("a file");
+    }
+    let kept = kept_in(&dir);
+    std::fs::remove_dir_all(&dir).expect("gone");
+    let names: Vec<_> = kept.iter().map(|k| k.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["10.wav", "9.wav", "1.wav"]);
+    assert!(kept[0].title.starts_with("2026-") && kept[1].title == "9", "{kept:?}");
+    assert!(kept_in(&dir).is_empty(), "no folder, no recordings");
+}
+
+#[test]
+fn a_word_that_waits_is_the_last_one_of_its_subject() {
+    let mut unsaid = Unsaid::default();
+    for word in [Word::Started(1), Word::Yes(4), Word::Ended(1), Word::No(4)] {
+        unsaid.keep(CONN, word);
+    }
+    unsaid.keep(2, Word::Started(1));
+    assert_eq!(unsaid.0, [(CONN, Word::Ended(1)), (CONN, Word::No(4)), (2, Word::Started(1))]);
+}
+
+#[test]
+fn a_yes_that_was_taken_back_is_shown_until_who_records_says_that_the_voice_is_out() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    on_message(&mut s, ben, &encode(Word::Started(3)));
+    assert_eq!(s.recordings.answer(ben, Answer::Yes), Some(Word::Yes(3)));
+    assert_eq!(view(&s).inside_of, [ben]);
+    assert_eq!(s.recordings.answer(ben, Answer::No), Some(Word::No(3)));
+    let shown = view(&s);
+    assert!(shown.inside.is_empty() && !shown.leaving.is_empty(), "{shown:?}");
+    assert_eq!(on_message(&mut s, ben, &encode(Word::Out(3))), Some(true));
+    assert!(view(&s).leaving.is_empty());
+}
+
+#[test]
+fn a_recording_is_off_runs_and_says_when_nothing_is_heard() {
+    let (mut s, _) = in_a_call();
+    assert_eq!(own_state(&s), OwnState::Off);
+    s.recordings.start(1, 0, []);
+    assert_eq!(own_state(&s), OwnState::Runs);
+    let (mut tape, _turns) = Tape::new();
+    tape.skip(SILENT_FOR_MS / 20);
+    s.play_audio = false;
+    let playout = s.playout.get_or_insert_with(|| start_playout(false, None));
+    lock(playout).tape = Some(tape);
+    assert_eq!(own_state(&s), OwnState::NothingHeard);
+    assert!(own_state(&s).is_on() && own_state(&s).key().is_some());
+}
+
+#[test]
+fn the_page_of_a_room_never_lists_the_recordings_of_another() {
+    let kept = vec![Kept { path: PathBuf::from("1.wav"), title: String::from("1"), note: String::new(), to_delete: false }];
+    let shelf = Shelf { room: Some(String::from("a")), kept: kept.clone(), to_delete: None };
+    assert_eq!(shelf.of("a"), kept);
+    assert!(shelf.of("b").is_empty() && shelf.of_direct_calls().is_empty());
+}
+
+/// Ben starts to record while the pointer is on the yes for Ada.
+#[test]
+fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_moment() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    s.remotes.push(Remote::new(2, String::from("node-ada")));
+    let ada = s.remotes[1].key;
+    on_message(&mut s, ada, &encode(Word::Started(3)));
+    // (the message has looked at the app's own clock already)
+    s.question = Question::default();
+    s.question.look(first_question(&s), 1_000);
+    on_message(&mut s, ben, &encode(Word::Started(8)));
+    s.question.look(first_question(&s), 1_100);
+    assert_eq!(view(&s).asks.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [ada, ben]);
+    assert!(!s.question.is_meant((ada, 3), 1_499) && s.question.is_meant((ada, 3), 1_500) && !s.question.is_meant((ben, 8), 9_000));
+    assert!(!s.question.is_meant((ada, 4), 9_000), "another recording of the same person");
+    s.recordings.answer(ada, Answer::Yes);
+    s.question.look(first_question(&s), 2_000);
+    assert!(!s.question.is_meant((ben, 8), 2_100), "the second click of a double click");
+    assert!(s.question.is_meant((ben, 8), 2_500));
+    assert_eq!(recorders(&s).len(), 2);
+}
+
+#[test]
+fn a_recording_is_deleted_with_the_file_beside_it_and_nothing_else_is() {
+    let dir = std::env::temp_dir().join(format!("azmeet-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for name in ["1.wav", "1.json", "2.wav", "2.json", "3.wav"] {
+        std::fs::write(dir.join(name), "").expect("a file");
+    }
+    delete(&dir.join("1.wav")).expect("deleted");
+    delete(&dir.join("3.wav")).expect("one without its other half");
+    let mut left: Vec<_> = std::fs::read_dir(&dir).expect("the folder").map(|entry| entry.expect("an entry").file_name()).collect();
+    left.sort();
+    std::fs::remove_dir_all(&dir).expect("gone");
+    assert_eq!(left, ["2.json", "2.wav"]);
+}
+
+#[test]
+fn only_the_recording_that_was_picked_asks() {
+    let kept = |name: &str| Kept { path: PathBuf::from(name), title: String::from(name), note: String::new(), to_delete: false };
+    let shelf = Shelf { room: Some(String::from("a")), kept: vec![kept("2.wav"), kept("1.wav")], to_delete: Some(PathBuf::from("1.wav")) };
+    assert_eq!(shelf.of("a").iter().map(|k| k.to_delete).collect::<Vec<_>>(), [false, true]);
+}

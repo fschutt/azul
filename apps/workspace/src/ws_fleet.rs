@@ -45,6 +45,8 @@ pub(crate) enum FleetAct {
     Look,
     /// Brings the servers of a network to the release (`None`: of every network, and the machines of azci).
     Update(Option<Id>),
+    /// Brings these servers of a group to the release, for a page that needs it ([`crate::ws_connect`]).
+    UpdateThese { group: Id, proxies: Vec<String> },
     /// Puts the app runner on the server of this proxy.
     Runner { network: Id, proxy: String },
     /// Opens the question before a rollback.
@@ -73,8 +75,17 @@ pub(crate) struct Run {
     pub(crate) network: Id,
     pub(crate) back: bool,
     pub(crate) running: bool,
+    /// The proxies that it updates or takes back; none when it only puts an app runner in place.
+    pub(crate) proxies: Vec<String>,
     /// The proxies with where each is.
     pub(crate) steps: BTreeMap<String, Step>,
+}
+
+impl Run {
+    /// Whether it is under way and brings all of `proxies` to the release.
+    pub(crate) fn updates(&self, proxies: &[String]) -> bool {
+        self.running && !self.back && proxies.iter().all(|proxy| self.proxies.contains(proxy))
+    }
 }
 
 /// What the screen holds.
@@ -161,8 +172,13 @@ pub(crate) fn group_name(model: &Workspace, id: &str) -> String {
     if id != ALONE {
         return model.network(id).map(|network| network.name.clone()).unwrap_or_default();
     }
+    names_of(model, proxies_of(model, ALONE).iter())
+}
+
+/// The names of the servers of these proxies.
+fn names_of<'a>(model: &Workspace, proxies: impl Iterator<Item = &'a String>) -> String {
     let name = |proxy: &String| model.server_of_program(proxy, azworkspace_core::installs::Program::Azproxy).map_or_else(|| proxy.clone(), |server| server.name.clone());
-    proxies_of(model, ALONE).iter().map(name).collect::<Vec<_>>().join(", ")
+    proxies.map(name).collect::<Vec<_>>().join(", ")
 }
 
 /// Every group that has servers of its own: the networks of pages, then [`ALONE`] when a server is in none.
@@ -382,7 +398,11 @@ fn allowed(model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) -> bool {
 
 /// Starts the update or the rollback of one network. Answers whether there was something to do.
 fn start(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, network: &str, back: bool, cmds: &mut Vec<Cmd>) -> bool {
-    let mut proxies = proxies_of(model, network);
+    start_these(st, f, network, proxies_of(model, network), back, cmds)
+}
+
+/// As [`start`], for these proxies of the network.
+fn start_these(st: &mut FleetUi, f: &Facts<'_>, network: &str, mut proxies: Vec<String>, back: bool, cmds: &mut Vec<Cmd>) -> bool {
     if back {
         // a server that keeps nothing was not changed by the last update: there is nothing to take back
         proxies.retain(|proxy| !matches!(st.seen.get(proxy), Some(Ok(seen)) if seen.kept.is_none()));
@@ -390,7 +410,7 @@ fn start(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, network: &str, back
     if proxies.is_empty() {
         return false;
     }
-    st.run = Some(Run { network: network.to_string(), back, running: true, steps: BTreeMap::new() });
+    st.run = Some(Run { network: network.to_string(), back, running: true, proxies: proxies.clone(), steps: BTreeMap::new() });
     let network = network.to_string();
     cmds.push(Cmd::Notice(None));
     cmds.push(if back { work(f, "azworkspace-busy-fleet-back", Call::Back { network, proxies }) } else { work(f, "azworkspace-busy-fleet-update", Call::Update { network, proxies }) });
@@ -439,10 +459,23 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
                 }
             }
         }
+        FleetAct::UpdateThese { group, proxies } => {
+            if !allowed(model, f, &mut cmds) || st.running() {
+                return cmds;
+            }
+            if st.release().is_some_and(|newest| newest.needs_newer) {
+                cmds.push(Cmd::Notice(Some(FleetError::NeedsNewer.words())));
+                return cmds;
+            }
+            st.no_more();
+            if !start_these(st, f, &group, proxies, false, &mut cmds) {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-nothing-there"))));
+            }
+        }
         FleetAct::Runner { network, proxy } => {
             if allowed(model, f, &mut cmds) && !st.running() {
                 st.no_more();
-                st.run = Some(Run { network: network.clone(), back: false, running: true, steps: BTreeMap::new() });
+                st.run = Some(Run { network: network.clone(), back: false, running: true, proxies: Vec::new(), steps: BTreeMap::new() });
                 cmds.push(Cmd::Notice(None));
                 cmds.push(work(f, "azworkspace-busy-fleet-runner", Call::Runner { network, proxy }));
             }
@@ -645,7 +678,11 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
         }
         Answer::Ended { network, back, result, seen, at } => {
             keep_looks(st, model, seen, at);
-            let name = group_name(model, &network);
+            let name = match &result {
+                // of the servers in no network, the ones that were updated
+                Ok(steps) if network == ALONE => names_of(model, steps.iter().map(|(proxy, _)| proxy)),
+                Ok(_) | Err(_) => group_name(model, &network),
+            };
             if let Some(run) = st.run.as_mut().filter(|run| run.network == network) {
                 run.running = false;
             }

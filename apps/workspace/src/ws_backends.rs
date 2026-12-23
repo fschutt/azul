@@ -14,13 +14,14 @@ use azci::workflows_view::Sources;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
-    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow},
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow},
     databases_backend_fake::FakeDatabases,
     fleet::FleetBackend,
     fleet_fake::FakeFleet,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
     mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError, Removed},
+    runner_rules::{Rules, RunnerList},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
     ssh::SshTransport,
@@ -189,6 +190,18 @@ impl MeshBackend for Unbuilt {
     fn remove(&self, _name: &str, _kind: MachineKind) -> Result<Removed, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
+
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn save_rules(&self, _id: &str, _was: &Rules, _rules: &Rules) -> Result<RunnerList, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn set_agent(&self, _id: &str, _on: bool) -> Result<RunnerList, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
 }
 
 impl RunsBackend for Unbuilt {
@@ -222,6 +235,10 @@ impl InstallBackend for Unbuilt {
 impl DatabasesBackend for Unbuilt {
     fn is_sample(&self) -> bool {
         false
+    }
+
+    fn need(&self, _host: &str) -> Result<SiteNeed, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
     }
 
     fn bind(&self, _plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {

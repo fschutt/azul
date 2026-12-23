@@ -4,7 +4,7 @@ use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
     admin_model::{sample, ServerRole, Workspace},
     databases::DbAccess,
-    databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError},
+    databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError, SiteNeed},
     databases_backend_fake::FakeDatabases,
     groups::day_of,
     limits::Limits,
@@ -16,7 +16,7 @@ use crate::{
     has_id,
     ws::{Field, Services},
     ws_actions::{self, Act},
-    ws_databases::{DatabaseField, LogOf, LogSince},
+    ws_databases::{DatabaseField, LogOf, LogSince, Start},
     ws_guide::Step,
     ws_nav::Section,
 };
@@ -46,8 +46,11 @@ fn run_jobs(ws: &mut Ws, out: &mut Vec<Effect>) {
     while !jobs.is_empty() {
         let batch = std::mem::take(&mut jobs);
         for job in batch {
+            // counted as the window counts it ([`crate::ws_jobs::on_result`])
             let answer = crate::ws_jobs::run(job, &ws.limits);
+            ws.running = ws.running.saturating_sub(1);
             let next = crate::ws_jobs::apply(ws, answer);
+            ws.running += next.jobs.len();
             jobs.extend(next.jobs);
         }
     }
@@ -203,8 +206,103 @@ fn bind_page(ws: &mut Ws, id: &str, host: &str) {
     reduce(ws, DatabasesAct::Sheet(DatabaseSheet::Bind { id: id.to_string() }), &mut out);
     ws.keep_draft(&Field::Databases(DatabaseField::BindHost), host);
     ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
+    reduce(ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
     reduce(ws, DatabasesAct::Bind, &mut out);
     run_jobs(ws, &mut out);
+}
+
+/// A sheet that binds a page, and the page that was picked in it.
+fn pick(ws: &mut Ws, sheet: DatabaseSheet, host: &str) -> Vec<Effect> {
+    let mut out = Vec::new();
+    reduce(ws, DatabasesAct::Sheet(sheet), &mut out);
+    ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
+    reduce(ws, DatabasesAct::PickHost(host.to_string()), &mut out);
+    out
+}
+
+/// The words of the open form.
+fn form(ws: &Ws) -> String {
+    let Sheet::Databases(open) = &ws.sheet else { panic!("no form is open") };
+    said_on(&sheet(ws, &app(), open).1)
+}
+
+#[test]
+fn a_page_is_bound_with_the_access_that_it_needs() {
+    let _words = crate::l10n::in_english();
+    let (mut m, fake, id) = bound_to(&[]);
+    fake.seed_need("wp.example.org", SiteNeed::Writes);
+    fake.seed_need("news.example.org", SiteNeed::Reads);
+    let bind = DatabaseSheet::Bind { id };
+    for (host, access, says) in [("wp.example.org", "rw", "wp.example.org writes to its database."), ("news.example.org", "ro", "news.example.org only reads its database.")] {
+        let mut out = pick(&mut m.ws, bind.clone(), host);
+        assert!(form(&m.ws).contains(&format!("Checking whether {host} writes")));
+        // the answer is not here yet: nothing is bound with an access that nobody chose
+        reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
+        run_jobs(&mut m.ws, &mut out);
+        assert!(!fake.calls().iter().any(|call| call.starts_with(&format!("bind {host}"))));
+        assert!(form(&m.ws).contains(says), "{}", form(&m.ws));
+        reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
+        run_jobs(&mut m.ws, &mut out);
+        assert!(fake.calls().contains(&format!("bind {host} main mysql {access}")), "{:?}", fake.calls());
+    }
+    assert_eq!(m.ws.running, 0);
+}
+
+#[test]
+fn a_page_that_does_not_say_it_waits_for_a_choice_and_a_choice_is_for_its_page() {
+    let _words = crate::l10n::in_english();
+    let (mut m, fake, id) = bound_to(&[]);
+    let bind = DatabaseSheet::Bind { id };
+    let mut out = pick(&mut m.ws, bind.clone(), "a.example.org");
+    run_jobs(&mut m.ws, &mut out);
+    assert!(form(&m.ws).contains("does not say whether it writes"));
+    reduce(&mut m.ws, DatabasesAct::Enter, &mut out);
+    run_jobs(&mut m.ws, &mut out);
+    assert_eq!((key_of(&m.ws), m.ws.workspace.databases.list[0].bindings.len()), (Some("azworkspace-databases-access-choose"), 0));
+    // chosen for this page; another page is asked again, and so is every page when none was named
+    reduce(&mut m.ws, DatabasesAct::Sheet(bind.clone()), &mut out);
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
+    assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::Waits);
+    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "a.example.org");
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadWrite), &mut out);
+    assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::With(DbAccess::ReadWrite));
+    assert_eq!(m.ws.databases_ui.access.start("b.example.org"), Start::Waits);
+    // no server tells: the words of the reason, and the choice is the person's
+    fake.fail_next(DatabasesError::Unreachable);
+    reduce(&mut m.ws, DatabasesAct::PickHost("b.example.org".to_string()), &mut out);
+    run_jobs(&mut m.ws, &mut out);
+    assert!(form(&m.ws).contains("Could not reach the proxy server"));
+    // a choice does not wait for the question, and its answer changes nothing any more
+    fake.seed_need("c.example.org", SiteNeed::Reads);
+    let mut late = pick(&mut m.ws, bind, "c.example.org");
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadWrite), &mut out);
+    reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
+    assert_ne!(key_of(&m.ws), Some("azworkspace-busy"));
+    run_jobs(&mut m.ws, &mut late);
+    run_jobs(&mut m.ws, &mut out);
+    assert!(fake.calls().contains(&"bind c.example.org main mysql rw".to_string()), "{:?}", fake.calls());
+    assert_eq!(m.ws.running, 0);
+}
+
+#[test]
+fn a_database_is_added_with_a_page_only_when_its_access_is_known() {
+    let _words = crate::l10n::in_english();
+    let (mut m, fake, _) = bound_to(&[]);
+    fake.seed_need("wp.example.org", SiteNeed::Writes);
+    let mut out = Vec::new();
+    reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
+    type_in(&mut m.ws, "Another", "mysql://db.example.net:3306/other");
+    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "WP.example.org");
+    assert!(asks_the_page(&m.ws));
+    reduce(&mut m.ws, DatabasesAct::HostTyped, &mut out);
+    assert!(!asks_the_page(&m.ws), "it is asked once");
+    reduce(&mut m.ws, DatabasesAct::Add, &mut out);
+    assert_eq!(m.ws.workspace.databases.list.len(), 1, "it waits");
+    run_jobs(&mut m.ws, &mut out);
+    reduce(&mut m.ws, DatabasesAct::Add, &mut out);
+    run_jobs(&mut m.ws, &mut out);
+    assert_eq!(m.ws.workspace.databases.list.len(), 2);
+    assert!(fake.calls().contains(&"bind wp.example.org main mysql rw".to_string()), "{:?}", fake.calls());
 }
 
 fn key_of(ws: &Ws) -> Option<&str> {
@@ -266,6 +364,7 @@ fn a_page_of_another_database_is_not_taken_from_it_and_a_gone_database_is_not_ca
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Bind { id: id.clone() }), &mut out);
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "b.example.org");
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
     reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
     m.ws.workspace.databases.list.clear();
     run_jobs(&mut m.ws, &mut out);

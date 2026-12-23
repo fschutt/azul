@@ -8,7 +8,7 @@ use crate::{
     account::{create_beside_now, create_now, own_entry, save_file, ACCOUNT_KEY_NAME},
     key_store::{KeyStore, MemoryKeyStore},
     recovery::RecoveryFile,
-    runner_publish::keys_of_text,
+    signed_doc::keys_of_text,
 };
 
 const NOW: u64 = 1_800_000_000;

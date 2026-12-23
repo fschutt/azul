@@ -798,23 +798,36 @@
       "additionalProperties": false
     },
     "optimize": {
-      "description": "What the packager makes smaller.",
-      "type": "object",
-      "properties": {
-        "variants": {
-          "description": "Compressed copies of each file: br, gzip.",
-          "type": "array",
-          "items": { "enum": ["br", "gzip", "zstd"] }
+      "description": "What the packager makes smaller: everything, unless something is turned off here. false turns all of it off.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "pictures": {
+              "description": "false sends each picture only as it is in the folder. Without it a browser gets AVIF or WebP where that is smaller and looks the same.",
+              "type": "boolean"
+            },
+            "texts": {
+              "description": "false leaves the comments and the spaces in styles, scripts and SVG pictures. Licences stay in any case.",
+              "type": "boolean"
+            },
+            "variants": {
+              "description": "Compressed copies of each file: br, gzip.",
+              "type": "array",
+              "items": { "enum": ["br", "gzip", "zstd"] }
+            },
+            "hashed_names": {
+              "description": "Files whose name holds a hash and that never change: detect, off or a list of paths. Default: detect.",
+              "anyOf": [
+                { "enum": ["detect", "off"] },
+                { "type": "array", "items": { "type": "string", "examples": ["/static/*"] } }
+              ]
+            }
+          },
+          "additionalProperties": false
         },
-        "hashed_names": {
-          "description": "Files whose name holds a hash and that never change: detect, off or a list of paths. Default: detect.",
-          "anyOf": [
-            { "enum": ["detect", "off"] },
-            { "type": "array", "items": { "type": "string", "examples": ["/static/*"] } }
-          ]
-        }
-      },
-      "additionalProperties": false
+        { "enum": [false] }
+      ]
     },
     "types": {
       "description": "The media type of an extension.",

@@ -44,6 +44,7 @@ members = [
     "libs/app-release", # azlin-app-release: how the Azlin apps get their updates (the signed list of the releases, the keys that lead to it, the download, the package, the swap), and the program that signs a release; no libazul
     "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window
     "libs/directory", # azlin-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
+    "libs/optimize", # azlin-optimize: the files of a website made smaller when it is packed (AVIF and WebP forms of its pictures), for azproxy on the owner's computer
     "libs/contain", # azlin-contain: runs a decoder over a stranger's bytes so that a panic in it is an error and not the end of the program, also with panic = "abort" and on a phone; std only
     "libs/compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azlin-storage seals its output
     "libs/preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress
@@ -291,6 +292,19 @@ opt-level = 2
 [profile.dev.package.lepton_jpeg]
 opt-level = 2
 [profile.dev.package.wide]
+opt-level = 2
+# The encoders of pictures (azlin-optimize) and the measure of what they lose: unoptimised one picture takes minutes.
+[profile.dev.package.azlin-optimize]
+opt-level = 2
+[profile.dev.package.rav1e]
+opt-level = 2
+[profile.dev.package.v_frame]
+opt-level = 2
+[profile.dev.package.ssimulacra2]
+opt-level = 2
+[profile.dev.package.yuvxyb]
+opt-level = 2
+[profile.dev.package.image-webp]
 opt-level = 2
 # The source gates (libs/srcgate) lex every file of the tree: unoptimised that takes minutes.
 [profile.dev.package.azlin-srcgate]

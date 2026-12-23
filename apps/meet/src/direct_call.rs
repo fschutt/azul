@@ -373,6 +373,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         calling: s.direct.outgoing.is_some(),
         status,
         recents,
+        recordings: s.shelf.of_direct_calls(),
     }
 }
 

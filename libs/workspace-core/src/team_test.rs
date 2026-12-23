@@ -50,7 +50,6 @@ fn workspace() -> Workspace {
     let team = workspace.create_group(&c, "Sales", GroupKind::Team, None).unwrap().id;
     workspace.add_member(&c, &team, "carla@example.org", GroupRole::Admin, None).unwrap();
     workspace.runners.secrets.push(SecretRef { id: "sec-1".to_string(), name: "DEPLOY".to_string() });
-    workspace.runners.settings.push(RunnerSetting::new(&server));
     workspace
 }
 
@@ -176,12 +175,12 @@ fn a_member_writes_the_own_account_and_nothing_more_of_the_list() {
 }
 
 #[test]
-fn servers_pages_runners_and_secrets_are_for_administrators() {
+fn servers_pages_and_secrets_are_for_administrators() {
     let (_, _, team) = shared_by_anna();
     let address = set(&team, Kind::Server, "srv-1", |value| value["host"] = "203.0.113.66".into());
-    let sees = set(&team, Kind::Runner, "srv-1", |value| value["sees"] = serde_json::json!(["sec-1"]));
+    let renamed = set(&team, Kind::Secret, "sec-1", |value| value["name"] = "OTHER".into());
     let name = Change { kind: Kind::About, id: String::new(), value: Some("Other".into()) };
-    for change in [address, sees, name, gone(Kind::Server, "srv-1"), gone(Kind::Secret, "sec-1"), gone(Kind::Network, "net-1")] {
+    for change in [address, renamed, name, gone(Kind::Server, "srv-1"), gone(Kind::Secret, "sec-1"), gone(Kind::Network, "net-1")] {
         if team.entry(change.kind, &change.id).is_none() {
             panic!("{change:?} is about nothing: {:?}", team.entries.keys().collect::<Vec<_>>());
         }
@@ -193,7 +192,7 @@ fn servers_pages_runners_and_secrets_are_for_administrators() {
     // what is no server is refused from everybody, and the name of the workspace does not go
     assert!(counts(&team, ANNA, &[Change { kind: Kind::Server, id: "srv-9".to_string(), value: Some("x".into()) }]).is_err());
     assert!(counts(&team, ANNA, &[gone(Kind::About, "")]).is_err());
-    assert!(counts(&team, ANNA, &[Change { kind: Kind::Runner, id: "srv-9".to_string(), value: team.entry(Kind::Runner, "srv-1").map(|held| held.value.clone()) }]).is_err(), "an entry about another one");
+    assert!(counts(&team, ANNA, &[Change { kind: Kind::Secret, id: "sec-9".to_string(), value: team.entry(Kind::Secret, "sec-1").map(|held| held.value.clone()) }]).is_err(), "an entry about another one");
 }
 
 #[test]
@@ -247,7 +246,7 @@ fn what_did_not_count_is_undone() {
     let keys: Vec<Key> = team.changes(&carla).into_iter().map(|change| (change.kind, change.id)).collect();
     team.undo(&keys, &mut carla);
     assert_eq!(shared(&carla), shared(&before));
-    assert!(team.agrees(Kind::Runner, "srv-1", &carla) && team.agrees(Kind::Runner, "srv-9", &carla), "what neither has is the same");
+    assert!(team.agrees(Kind::Secret, "sec-1", &carla) && team.agrees(Kind::Secret, "sec-9", &carla), "what neither has is the same");
 }
 
 #[test]
@@ -368,30 +367,18 @@ fn what_is_taken_from_somebody_is_taken_whatever_he_writes_meanwhile() {
 #[test]
 fn two_changes_of_one_entry_come_together_as_far_as_they_go() {
     let (anna, _, base) = shared_by_anna();
-    let sees = |ids: &[&str]| set(&base, Kind::Runner, "srv-1", |value| value["sees"] = serde_json::json!(ids));
-    // both let the runner see a secret more
-    let base = counts(&base, ANNA, &[sees(&["sec-1", "sec-2"])]).unwrap();
-    let newer = counts(&base, BEN, &[sees(&["sec-1", "sec-2", "sec-3"])]).unwrap();
-    let (left, is_lost) = base.rebase(&newer, &sees(&["sec-2", "sec-4"]), ANNA);
-    assert_eq!((&left.unwrap().value.unwrap()["sees"], is_lost), (&serde_json::json!(["sec-2", "sec-3", "sec-4"]), false), "sec-1 was taken away, and stays away");
+    let members = |ids: &[&str]| set(&base, Kind::Network, "net-1", |value| value["members"] = serde_json::json!(ids));
+    // both put a server more into the network
+    let base = counts(&base, ANNA, &[members(&["srv-1", "srv-2"])]).unwrap();
+    let newer = counts(&base, BEN, &[members(&["srv-1", "srv-2", "srv-3"])]).unwrap();
+    let (left, is_lost) = base.rebase(&newer, &members(&["srv-2", "srv-4"]), ANNA);
+    assert_eq!((&left.unwrap().value.unwrap()["members"], is_lost), (&serde_json::json!(["srv-2", "srv-3", "srv-4"]), false), "srv-1 was taken away, and stays away");
     // the name of one and the address of the other
     let of = |name: &str, value: &str| set(&base, Kind::Server, "srv-1", |held| held[name] = value.into());
     let newer = counts(&base, BEN, &[of("host", "203.0.113.66")]).unwrap();
     let (left, is_lost) = base.rebase(&newer, &of("name", "Website"), ANNA);
     let value = left.unwrap().value.unwrap();
     assert_eq!((&value["name"], &value["host"], is_lost), (&"Website".into(), &"203.0.113.66".into(), false));
-    // one lets the runner see a secret, the other one lets the whole team send runs to it: not both, and the second person hears of it
-    let offload = set(&base, Kind::Runner, "srv-1", |value| value["team_offload"] = true.into());
-    let newer = counts(&base, BEN, &[offload]).unwrap();
-    assert_eq!(base.rebase(&newer, &sees(&["sec-1", "sec-2", "sec-3"]), ANNA), (None, true));
-    // and what the second person took away stays away: sec-1, and the runs of the team
-    let (left, is_lost) = base.rebase(&newer, &sees(&[]), ANNA);
-    let value = left.unwrap().value.unwrap();
-    assert_eq!((&value["sees"], &value["team_offload"], is_lost), (&serde_json::json!([]), &serde_json::json!(true), true));
-    let both = newer.rebase(&counts(&newer, BEN, &[set(&newer, Kind::Runner, "srv-1", |value| value["agents"] = serde_json::json!(["agt-1"]))]).unwrap_or_else(|_| newer.clone()), &set(&newer, Kind::Runner, "srv-1", |value| value["team_offload"] = false.into()), ANNA);
-    assert_eq!(both.0.unwrap().value.unwrap()["team_offload"], serde_json::json!(false));
-    // his own change of before is no change of somebody else
-    assert!(matches!(base.rebase(&newer, &sees(&["sec-1", "sec-2", "sec-3"]), BEN), (Some(_), false)));
     let newer = counts(&base, BEN, &[of("host", "203.0.113.66")]).unwrap();
     // two addresses: the first one, whole, and the second person hears of it
     assert_eq!(base.rebase(&newer, &of("user", "admin"), ANNA), (None, true));

@@ -622,45 +622,70 @@ pub(crate) fn label_of(record: &Expected) -> String {
     format!("{} {}", record.kind.label(), record.fqdn)
 }
 
-/// The text of a TXT value as Cloudflare answers it: with quotes around it, or around each string
-/// of 255 bytes, or with none. Quotes and the cut into strings are not part of the value. A text
-/// that has quotes only around a part of it is taken as it stands: nothing of it is lost.
-#[must_use]
-pub fn txt_text(content: &str) -> String {
-    let trimmed = content.trim();
-    quoted_strings(trimmed).unwrap_or_else(|| trimmed.to_string())
+/// A text read as the value of a TXT record in a zone file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TxtForm {
+    /// It is not strings in quotes from end to end: it is the text itself.
+    Plain,
+    /// Strings in quotes with only space between them: their text.
+    Strings(String),
+    /// Strings in quotes, and a part of them names no text: a byte over 255, a backslash with one or two digits, or bytes that are no UTF-8.
+    Unreadable,
 }
 
-/// The text of `written` when all of it is strings in quotes with only space between them. A backslash makes the next character part of
-/// the text, or, before three digits, names one byte of it (`\195\188` is one letter).
-fn quoted_strings(written: &str) -> Option<String> {
-    if !written.starts_with('"') {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut inside = false;
-    let mut rest = written.as_bytes();
-    while let Some((&byte, after)) = rest.split_first() {
-        rest = after;
-        match (byte, inside) {
-            (b'"', _) => inside = !inside,
-            (b'\\', true) => {
-                let named = after.get(..3).filter(|digits| digits.iter().all(u8::is_ascii_digit));
-                if let Some(named) = named.and_then(|digits| std::str::from_utf8(digits).ok()) {
-                    out.push(named.parse::<u8>().ok()?);
-                    rest = after.get(3..)?;
-                } else {
-                    let (&next, after) = after.split_first()?;
-                    out.push(next);
-                    rest = after;
+impl TxtForm {
+    /// Reads `text`. A backslash makes the next character part of the text, or names one byte of it with three digits (`\195\188` is one
+    /// letter).
+    pub(crate) fn of(text: &str) -> TxtForm {
+        let mut rest = text.trim().as_bytes();
+        if rest.first() != Some(&b'"') {
+            return TxtForm::Plain;
+        }
+        let (mut out, mut inside, mut broken) = (Vec::new(), false, false);
+        while let Some((&byte, after)) = rest.split_first() {
+            rest = after;
+            match (byte, inside) {
+                (b'"', _) => inside = !inside,
+                (b'\\', true) => {
+                    let digits = after.iter().take(3).take_while(|b| b.is_ascii_digit()).count();
+                    // a backslash at the very end: the last string is not closed
+                    let Some((&next, after_next)) = after.split_first() else { return TxtForm::Plain };
+                    if digits == 0 {
+                        out.push(next);
+                        rest = after_next;
+                        continue;
+                    }
+                    let (named, behind) = after.split_at(digits);
+                    rest = behind;
+                    let number = named.iter().fold(0_u32, |sum, digit| sum * 10 + u32::from(digit - b'0'));
+                    match (digits, u8::try_from(number)) {
+                        (3, Ok(byte)) => out.push(byte),
+                        _ => broken = true,
+                    }
                 }
+                (b, true) => out.push(b),
+                (b, false) if b.is_ascii_whitespace() => {}
+                (_, false) => return TxtForm::Plain,
             }
-            (b, true) => out.push(b),
-            (b, false) if b.is_ascii_whitespace() => {}
-            (_, false) => return None,
+        }
+        match (inside, broken, String::from_utf8(out)) {
+            (true, _, _) => TxtForm::Plain,
+            (false, false, Ok(text)) => TxtForm::Strings(text),
+            (false, _, _) => TxtForm::Unreadable,
         }
     }
-    if inside { None } else { String::from_utf8(out).ok() }
+}
+
+/// The text of a TXT value as Cloudflare answers it: with quotes around it, or around each string
+/// of 255 bytes, or with none. Quotes and the cut into strings are not part of the value. A text
+/// that has quotes only around a part of it, or that cannot be read, is taken as it stands: nothing
+/// of it is lost.
+#[must_use]
+pub fn txt_text(content: &str) -> String {
+    match TxtForm::of(content) {
+        TxtForm::Strings(text) => text,
+        TxtForm::Plain | TxtForm::Unreadable => content.trim().to_string(),
+    }
 }
 
 /// Whether the record `existing` already holds what `wanted` says.

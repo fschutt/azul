@@ -9,6 +9,9 @@
 //!   "routes": [["/user/:id", "/index.html"]], "pages": [], "never": [], "headers": [["/*", { "Referrer-Policy": "same-origin" }]] }
 //! ```
 //!
+//! A picture that the version has in other forms has them in `forms`, the smallest first, as the server gives them for the `Accept` of the browser:
+//! `"forms": { "/photo.jpg": [["<64 hex digits>", 12345, "image/avif"]] }`.
+//!
 //! A file is in it only when a visitor gets exactly these bytes at its path: no script of the app, no path that is closed, nothing below a
 //! redirect or a rewrite that takes it.
 
@@ -61,6 +64,7 @@ pub fn of(site: &Site) -> Option<String> {
     }
     let digests: HashMap<&str, &str> = meta.generated.as_ref()?.files.iter().filter_map(|(name, digest)| Some((name.strip_prefix("files")?, digest.strip_prefix("sha256-")?))).collect();
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
+    let mut forms: BTreeMap<String, Value> = BTreeMap::new();
     for file in site.files() {
         let path = format!("/{}", file.path);
         let framework = is_framework(&path);
@@ -77,6 +81,10 @@ pub fn of(site: &Site) -> Option<String> {
         }
         let given = matches!(site.route(&path, None), Route::File { file: have, status: 200 } if have.path == file.path && site.gives(&path, have));
         if let Some(digest) = digests.get(path.as_str()).filter(|_| given) {
+            let others: Vec<Value> = site.forms_of(file).filter_map(|form| Some(json!([digests.get(format!("/{}", form.path).as_str())?, form.size, form.content_type]))).collect();
+            if !others.is_empty() {
+                forms.insert(path.clone(), json!(others));
+            }
             files.insert(path, json!([digest, file.size]));
         }
     }
@@ -107,6 +115,9 @@ pub fn of(site: &Site) -> Option<String> {
     never.sort();
     never.dedup();
     let mut list = json!({ "azl": 1, "kind": if web.app { "app" } else { "php" }, "files": files, "start": start, "pages": pages, "routes": routes, "never": never, "headers": headers });
+    if !forms.is_empty() {
+        list["forms"] = json!(forms);
+    }
     if let Some(php) = php {
         list["php"] = json!({ "runs": runs.unwrap_or(Runs::Server).word(), "host": php.host, "wasm": php.wasm, "glue": php.glue, "pak": php.pak });
     }

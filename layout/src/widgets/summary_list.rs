@@ -2148,6 +2148,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         }
         if selected {
             skin.extend(look.row_selected.iter().cloned());
+            skin.extend(crate::widgets::themes::decl::selected_mark());
             classes.push(ROW_SELECTED_CLASS[0].clone());
         }
         if fixed_heights {

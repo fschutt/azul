@@ -7,7 +7,7 @@
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
 
-use azul_layout::widgets::capture_common::{AudioRead, MicClosed};
+use azul_layout::widgets::capture_common::{AudioRead, DeviceClosed};
 
 // ALSA enum constants (stable ABI).
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
@@ -327,9 +327,9 @@ impl Drop for AlsaCapture {
 
 // Plain-fn vtable for the MicrophoneWidget capture seam (handle = boxed
 // `AlsaCapture`). Registered with `capture_common::register_mic_backend`.
-pub fn mic_open(sample_rate: u32, channels: u16, device: &str) -> Result<u64, MicClosed> {
+pub fn mic_open(sample_rate: u32, channels: u16, device: &str) -> Result<u64, DeviceClosed> {
     let channels = u32::from(channels);
-    let pcm = open_pcm(sample_rate, channels, SND_PCM_STREAM_CAPTURE, device).map_err(MicClosed::Refused)?;
+    let pcm = open_pcm(sample_rate, channels, SND_PCM_STREAM_CAPTURE, device).map_err(DeviceClosed::Refused)?;
     Ok(Box::into_raw(Box::new(AlsaCapture { pcm, channels })) as u64)
 }
 

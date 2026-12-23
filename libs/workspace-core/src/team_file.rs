@@ -10,7 +10,7 @@ use std::{fs, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::{replace, Role, Workspace},
+    admin_model::{replace, Role},
     record::{Header, Kind as RecordKind, SUITE_PLAIN},
     team::Team,
     words::{Outcome, Words},
@@ -64,16 +64,6 @@ impl TeamFile {
     #[must_use]
     pub fn me(&self) -> Option<(String, Role)> {
         if self.ended { None } else { self.state.person_of(&self.member) }
-    }
-
-    /// The workspace that decides who gets a secret of this computer: `workspace` with everything that is shared as the signed list says it. What
-    /// was written into the file of this computer alone gives nothing. `None` when the person here looks after no machine, or was taken out.
-    #[must_use]
-    pub fn signed(&self, workspace: &Workspace) -> Option<Workspace> {
-        self.me().filter(|(_, role)| *role >= Role::Admin)?;
-        let mut signed = workspace.clone();
-        self.state.put_all(&mut signed);
-        Some(signed)
     }
 }
 

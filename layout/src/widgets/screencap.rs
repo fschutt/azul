@@ -32,10 +32,11 @@ use azul_core::{
 use azul_css::{AzString, StringVec};
 
 use super::capture_common::{
-    frame_resampler, present_captured, preview_size_for_node, run_capture_loop, screen_backend,
-    send_capture_targets, test_pattern_vtable, CaptureRequest, CaptureSession, CaptureTargets,
-    CapturedFrames, Exclusions, OnConsumerFrame, OnConsumerFrameCallback, OnVideoFrame, OnVideoFrameCallback,
-    OptionOnConsumerFrame, OptionOnVideoFrame, TestPattern, REOPEN_COOLDOWN_MS,
+    frame_resampler, present_captured, present_no_picture, preview_size_for_node, run_capture_loop,
+    screen_backend, send_capture_targets, test_pattern_vtable, CaptureRequest, CaptureSession,
+    CaptureTargets, CapturedFrames, Exclusions, OnConsumerFrame, OnConsumerFrameCallback,
+    OnVideoFrame, OnVideoFrameCallback, OptionOnConsumerFrame, OptionOnVideoFrame, TestPattern,
+    WhenGone, REOPEN_COOLDOWN_MS,
 };
 use crate::{
     callbacks::{Callback, CallbackInfo, CallbackType},
@@ -398,8 +399,8 @@ extern "C" fn screencap_on_resize(mut data: RefAny, info: CallbackInfo) -> Updat
 }
 
 /// Background worker: the shared capture loop over the registered screen
-/// backend (`ScreenCaptureKit` / `PipeWire` / X11 / DXGI), else the moving-band
-/// test pattern — see `capture_common::run_capture_loop`.
+/// backend (`ScreenCaptureKit` / `PipeWire` / X11 / DXGI); in a build without
+/// one the moving-band test pattern — see `capture_common::run_capture_loop`.
 extern "C" fn screencap_worker(
     mut init: RefAny,
     mut sender: ThreadSender,
@@ -416,6 +417,7 @@ extern "C" fn screencap_worker(
     let session = CaptureSession {
         backend: screen_backend(),
         test_pattern: test_pattern_vtable(TestPattern::MovingBand),
+        when_gone: WhenGone::Stop,
         request,
         floor,
         fallback: (DEFAULT_W, DEFAULT_H),
@@ -452,6 +454,7 @@ extern "C" fn screencap_writeback(
             },
         );
     let Some(mut captured) = frame_data.downcast_mut::<CapturedFrames>() else {
+        present_no_picture(&mut info, marker, &mut frame_data);
         return Update::DoNothing;
     };
     present_captured(

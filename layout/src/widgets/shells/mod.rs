@@ -296,6 +296,15 @@ pub(crate) fn id_and_class(id: &AzString, class: &'static str) -> IdOrClassVec {
     IdOrClassVec::from_vec(classes)
 }
 
+/// [`stack_state`] for the one that is chosen, with its bar (`decl::selected_mark`).
+#[must_use]
+pub(crate) fn stack_selected(
+    base: &CssPropertyWithConditionsVec,
+    extra: &[CssPropertyWithConditions],
+) -> CssPropertyWithConditionsVec {
+    stack_state(base, &[extra, &crate::widgets::themes::decl::selected_mark()].concat())
+}
+
 /// A STATE part (active, selected) over `base` (the item at rest, with its
 /// hover and focus states), as ONE declaration per property and
 /// conditions on the node: a declaration of `base` that `extra` restates is

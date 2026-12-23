@@ -179,6 +179,105 @@ pub fn allow(base: &str, paths: &[String], program_version: &str) -> Result<Stri
     Ok(text)
 }
 
+/// A part of what the packager makes smaller (`optimize`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// AVIF and WebP forms of the pictures.
+    Pictures,
+    /// Styles, scripts and SVG pictures without comments and spaces.
+    Texts,
+    /// The br and gzip copies.
+    Copies,
+}
+
+impl Part {
+    pub const ALL: [Part; 3] = [Part::Pictures, Part::Texts, Part::Copies];
+
+    /// The word of the command line.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Part::Pictures => "pictures",
+            Part::Texts => "texts",
+            Part::Copies => "copies",
+        }
+    }
+
+    /// Its key in `optimize`.
+    const fn key(self) -> &'static str {
+        match self {
+            Part::Pictures => "pictures",
+            Part::Texts => "texts",
+            Part::Copies => "variants",
+        }
+    }
+
+    /// Whether the value of its key turns it off.
+    fn is_off(self, value: &Node) -> bool {
+        match (self, value) {
+            (Part::Pictures | Part::Texts, Node::Bool(on)) => !on,
+            (Part::Copies, Node::Arr(list)) => list.is_empty(),
+            (Part::Pictures | Part::Texts | Part::Copies, Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::Arr(_) | Node::Obj(_)) => false,
+        }
+    }
+}
+
+/// The parts that `azproxy.json` leaves on.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn optimized(base: &str, program_version: &str) -> Result<Vec<Part>> {
+    sitefile::check_names(base, program_version)?;
+    let members = members_of(base)?;
+    let Some(optimize) = members.iter().find(|member| member.key == "optimize") else { return Ok(Part::ALL.to_vec()) };
+    Ok(match &optimize.value.node {
+        Node::Bool(false) => Vec::new(),
+        Node::Obj(have) => Part::ALL.into_iter().filter(|part| !have.iter().any(|member| member.key == part.key() && part.is_off(&member.value.node))).collect(),
+        Node::Bool(true) | Node::Int(_) | Node::Str(_) | Node::Arr(_) => Part::ALL.to_vec(),
+    })
+}
+
+/// `azproxy.json` with the parts of `on` turned on and the others off. What else stands in `optimize` (the hashed names) stays, and a list of
+/// copies that the person wrote stays while the copies are on. A file that says so already comes back as it is.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`, with the line in `base`.
+pub fn optimize(base: &str, on: &[Part], program_version: &str) -> Result<String> {
+    let now = optimized(base, program_version)?;
+    if Part::ALL.iter().all(|part| now.contains(part) == on.contains(part)) {
+        return Ok(base.to_string());
+    }
+    let mut members = members_of(base)?;
+    let at = members.iter().position(|member| member.key == "optimize");
+    let mut have = match at.map(|at| &members[at].value.node) {
+        Some(Node::Obj(have)) => have.clone(),
+        Some(Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::Arr(_)) | None => Vec::new(),
+    };
+    for part in Part::ALL {
+        if on.contains(&part) {
+            have.retain(|member| member.key != part.key() || !part.is_off(&member.value.node));
+        } else {
+            have.retain(|member| member.key != part.key());
+            have.push(member(part.key(), if part == Part::Copies { Node::Arr(Vec::new()) } else { Node::Bool(false) }));
+        }
+    }
+    let all_off = on.is_empty() && have.len() == Part::ALL.len();
+    let value = if all_off { Node::Bool(false) } else { Node::Obj(have) };
+    match (at, value) {
+        (Some(at), Node::Obj(have)) if have.is_empty() => {
+            members.remove(at);
+        }
+        (None, Node::Obj(have)) if have.is_empty() => {}
+        (Some(at), value) => members[at].value.node = value,
+        (None, value) => members.push(member("optimize", value)),
+    }
+    let text = jsontree::pretty(&Node::Obj(members));
+    sitefile::parse(&text, program_version).map_err(|error| relocated(error, Some(base), program_version))?;
+    Ok(text)
+}
+
 /// The `azproxy.json` that says only what the app knows of itself: the site and one entry of `pages` for each route.
 #[must_use]
 pub fn of_app(facts: &AppFacts<'_>) -> String {

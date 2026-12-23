@@ -24,7 +24,7 @@ use objc2_core_media::{CMBlockBufferGetDataPointer, CMSampleBuffer};
 use objc2_foundation::{NSObject, NSObjectProtocol};
 
 use super::as_asked::AsAsked;
-use azul_layout::widgets::capture_common::{AudioRead, MicClosed};
+use azul_layout::widgets::capture_common::{AudioRead, DeviceClosed};
 
 /// Cap the backlog at ~4 s of 48 kHz mono so a slow reader can't grow it forever.
 const MAX_SAMPLES: usize = 48_000 * 4;
@@ -251,19 +251,19 @@ struct AvfMic {
 
 /// Opens the audio input called `name` (empty, or gone: the default one) and starts an `AVCaptureSession` feeding the sample delegate. The
 /// device chooses its own format; what is read is in `rate` and `channels`.
-pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, MicClosed> {
+pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, DeviceClosed> {
     let channels = channels.max(1);
     // TCC gate first: without authorization the session runs but vends only
     // silence. Blocking (≤60 s prompt wait) is fine on this worker thread.
     // The helper lives with the camera backend (same AVCaptureDevice API).
     #[cfg(feature = "objc2-av-foundation")]
     if !crate::desktop::extra::camera::avf_auth::ensure_mic_access() {
-        return Err(MicClosed::NotAllowed);
+        return Err(DeviceClosed::NotAllowed);
     }
     unsafe {
         let media = match AVMediaTypeAudio {
             Some(m) => m,
-            None => return Err(MicClosed::NoDevice),
+            None => return Err(DeviceClosed::NoDevice),
         };
         // The names of the list are the HAL's, and AVFoundation gives the same device the same name. A phone has its system's choice.
         #[cfg(target_os = "macos")]
@@ -276,11 +276,11 @@ pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, MicC
         };
         let own = || AVCaptureDevice::defaultDeviceWithMediaType(media);
         #[cfg(target_os = "macos")]
-        let opened = super::chosen_or_own("microphone", name, chosen, own, MicClosed::NoDevice, |device| open_device(device, rate, channels));
+        let opened = super::chosen_or_own("microphone", name, chosen, own, DeviceClosed::NoDevice, |device| open_device(device, rate, channels));
         #[cfg(not(target_os = "macos"))]
         let opened = {
             let _ = name;
-            own().ok_or(MicClosed::NoDevice).and_then(|device| open_device(device, rate, channels))
+            own().ok_or(DeviceClosed::NoDevice).and_then(|device| open_device(device, rate, channels))
         };
         opened
     }
@@ -290,8 +290,8 @@ pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, MicC
 ///
 /// # Safety
 /// The capture classes of AVFoundation are there, and the person allowed the microphone.
-unsafe fn open_device(device: Retained<AVCaptureDevice>, rate: u32, channels: u16) -> Result<u64, MicClosed> {
-    let refused = |why: String| MicClosed::Refused(why);
+unsafe fn open_device(device: Retained<AVCaptureDevice>, rate: u32, channels: u16) -> Result<u64, DeviceClosed> {
+    let refused = |why: String| DeviceClosed::Refused(why);
     unsafe {
         let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device).map_err(|e| refused(e.localizedDescription().to_string()))?;
         let session = AVCaptureSession::new();

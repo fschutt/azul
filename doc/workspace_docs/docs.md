@@ -155,10 +155,11 @@ Opening Advanced views never accesses the keyring; keyring reads happen only whe
 
 ## Runners
 
-Runners are servers or workstations executing CI jobs via `azci`. **Add a runner** registers a host with tags (`Builds`, `Tests`, **Compute on**) and an option (**Take heavy runs from team computers**) to share capacity; runner definitions are signed and synced to the workspace drive folder.
+Runners are servers or workstations executing CI jobs via `azci`. **Add a runner** registers a host. A runner needs no setting; what it may do is under **Advanced** on its card, signed with the key of the network by **Save** and held by the runner itself.
 
-- Agents: **Add an agent** registers coding agents, holding pending grants until you click **Confirm**.
-- Compute: Enables **Confidential compute** (**Turn on**, **Only while the runner is idle**).
+- Runs it takes: **Builds**, **Tests**, **Heavy runs of other machines** and, where the processor has it, **Confidential compute**.
+- Secrets its runs get and who may send runs: all by default, or only the ones you tick.
+- Agents: **Agent: only sends runs** makes a machine of the network an agent.
 - Incoming network join requests display **A runner wants to join** with the candidate's code and fingerprint for verification; clicking **Accept** admits the machine into the runner network immediately (or **Refuse** rejects it), and **Runners** tracks live node presence.
 
 ## Secrets and stores

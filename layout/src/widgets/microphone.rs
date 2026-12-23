@@ -29,7 +29,7 @@ use azul_core::{
 use azul_css::{AzString, F32Vec};
 
 use super::capture_common::{
-    mic_backend, terminate_requested, test_tone_vtable, AudioCaptureVTable, AudioRead, MicClosed,
+    mic_backend, terminate_requested, test_tone_vtable, AudioCaptureVTable, AudioRead, DeviceClosed,
 };
 use crate::{
     callbacks::{Callback, CallbackInfo, CallbackType},
@@ -292,8 +292,8 @@ extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: T
                     eprintln!("[azul][microphone] no sound is captured: {why}");
                 }
                 match why {
-                    MicClosed::NotAllowed | MicClosed::NotInThisRun => return,
-                    MicClosed::NoDevice | MicClosed::Refused(_) => told = Some(why),
+                    DeviceClosed::NotAllowed | DeviceClosed::NotInThisRun => return,
+                    DeviceClosed::NoDevice | DeviceClosed::Refused(_) => told = Some(why),
                 }
             }
         }
@@ -355,7 +355,7 @@ fn open_mic(
     rate: u32,
     channels: u16,
     device: &str,
-) -> Result<(AudioCaptureVTable, u64), MicClosed> {
+) -> Result<(AudioCaptureVTable, u64), DeviceClosed> {
     static TEST_TONE_ANNOUNCE: std::sync::Once = std::sync::Once::new();
     if let Some(backend) = backend {
         return (backend.open)(rate, channels, device).map(|handle| (backend, handle));
@@ -1088,12 +1088,12 @@ mod autotest_generated {
             static ASKED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
             &ASKED
         }
-        fn refuses(_: u32, _: u16, device: &str) -> Result<u64, MicClosed> {
+        fn refuses(_: u32, _: u16, device: &str) -> Result<u64, DeviceClosed> {
             *asked().lock().expect("no panic under it") = String::from(device);
-            Err(MicClosed::NoDevice)
+            Err(DeviceClosed::NoDevice)
         }
         let refusing = AudioCaptureVTable { open: refuses, ..test_tone_vtable() };
-        assert_eq!(open_mic(Some(refusing), 8_000, 1, "Desk microphone").err(), Some(MicClosed::NoDevice));
+        assert_eq!(open_mic(Some(refusing), 8_000, 1, "Desk microphone").err(), Some(DeviceClosed::NoDevice));
         assert_eq!(*asked().lock().expect("no panic under it"), "Desk microphone", "the chosen name reaches the backend");
 
         let (tone, handle) = open_mic(None, 8_000, 1, "").expect("a build without a backend has the tone");

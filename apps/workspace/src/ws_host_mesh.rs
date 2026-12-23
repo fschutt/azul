@@ -2,6 +2,7 @@
 //! the screen asks. A call to the mesh goes to a worker; its answer comes back through [`apply`].
 
 use azul::prelude::*;
+use azworkspace_core::words::Words;
 
 use crate::{
     ws::{Sheet, Ws},
@@ -21,13 +22,18 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
+/// The pages that show what each machine of the network follows.
+fn on_show(ws: &Ws) -> bool {
+    matches!(ws.view(), View::Runners | View::Agents)
+}
+
 /// The look that runs by itself, every quarter of a minute while the window runs. A sample run never looks by itself, nor
 /// while a job runs or the first setup is open; the mesh does not wait for the keys of the servers.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<MeshAct> {
     let mut pre = Pre::of(ws);
     pre.now = now;
     pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown();
-    let f = facts!(ws, pre, ws.view() == View::Runners);
+    let f = facts!(ws, pre, on_show(ws));
     ws_mesh::due(&ws.mesh_ui, &ws.workspace, &f)
 }
 
@@ -55,7 +61,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
         return;
     }
     let pre = Pre::of(ws);
-    let shown = ws.view() == View::Runners;
+    let shown = on_show(ws);
     let cmds = {
         let f = facts!(ws, pre, shown);
         ws_mesh::update(&mut ws.mesh_ui, &mut ws.workspace, &f, act)
@@ -66,8 +72,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
 /// Puts an answer into the window: the words for the person, the lists, the notices for the system.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let pre = Pre::of(ws);
-    let shown = ws.view() == View::Runners;
+    let shown = on_show(ws);
     let updated = matches!(answer.what, ws_mesh::What::Updated(_)).then_some(answer.result.is_ok());
+    let saved = match (&answer.what, &answer.result) {
+        (ws_mesh::What::RulesSaved(_, draft), Ok(())) => Some(draft.clone()),
+        _ => None,
+    };
     let cmds = {
         let f = facts!(ws, pre, shown);
         let sheet = match &ws.sheet {
@@ -78,6 +88,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Mesh, carry_out, &mut out);
+    if let Some(name) = ws.mesh_ui.rules.as_ref().and_then(|held| crate::ws_runners::settle(&mut ws.runners_ui, held, saved.as_deref())) {
+        ws.notice = Some(Words::new("azworkspace-runner-overtaken").arg("name", name));
+    }
     if let Some(worked) = updated {
         crate::ws_host_fleet::machine_done(ws, worked, &mut out);
     }

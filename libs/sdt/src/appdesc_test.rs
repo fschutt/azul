@@ -2,6 +2,7 @@
 //! layouts stand for the output of the lifter; no check names a file of today's lift.
 
 use super::*;
+use crate::hashed::{Keep, Look};
 
 pub(crate) const INDEX_HTML: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Tiny</title><style>body{margin:0}</style></head><body><script>window.az=1</script><script src=\"/az/loader.js\"></script><script type=\"application/json\" id=\"az-hydrate\">{\"a\":1}</script></body></html>\n";
 pub(crate) const ABOUT_HTML: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>About</title></head><body><script>window.az=2</script></body></html>\n";
@@ -125,17 +126,17 @@ fn a_content_name_carries_the_hash_of_its_bytes_and_the_edge_takes_it_as_hashed(
     assert_eq!(content_name("/a", b"abc", "js"), content_name("/a", b"abc", "js"));
     for number in 0u32..400 {
         let name = content_name("/az/cb/x", &number.to_le_bytes(), "wasm");
-        assert!(is_hashed_name(&name), "{name}");
+        assert_eq!(by_name(&name), Keep::Hash(Look::Hex), "{name}");
         let token = hash_token(&number.to_le_bytes());
-        assert!((16..=40).contains(&token.len()) && token.bytes().any(|b| b.is_ascii_digit()) && token.bytes().any(|b| b.is_ascii_lowercase()), "{token}");
+        assert!((16..=40).contains(&token.len()) && look(&token, "") == Some(Look::Hex), "{token}");
     }
 }
 
 #[test]
 fn a_name_is_the_one_of_its_content_or_the_file_is_refused() {
-    let error = refused(|desc| desc.files[3].path = "/az/mini.0123456789abcdef.wasm".to_string());
+    let error = refused(|desc| desc.files[3].path = "/az/mini.01ab456789abcdef.wasm".to_string());
     let expected = content_name("/az/mini", &wasm(b"m"), "wasm");
-    says(&error, "sdt-app-hash", &format!("the file /az/mini.0123456789abcdef.wasm is declared hashed and its name is not the one of its content: name it {expected}"));
+    says(&error, "sdt-app-hash", &format!("the file /az/mini.01ab456789abcdef.wasm is declared hashed and its name is not the one of its content: name it {expected}"));
     let error = refused(|desc| desc.files[2].path = "/az/loader.3f9c1e2a7b4d6e80.js".to_string());
     says(&error, "sdt-app-hash", "the name of /az/loader.3f9c1e2a7b4d6e80.js looks like a name with a content hash");
     says(&error, "sdt-app-hash", "and the edge would send the file as immutable");
