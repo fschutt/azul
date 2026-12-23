@@ -124,6 +124,7 @@
 //! `cargo test -p azlin-appkit`.
 
 pub mod about;
+pub mod abuse;
 pub mod app_state;
 #[cfg(feature = "azul")]
 pub mod app_state_ref_any;

@@ -373,6 +373,7 @@ azmeet-no-microphone = Kein Mikrofon gefunden
 azmeet-fullscreen = Vollbild
 azmeet-window = Vollbild verlassen
 azmeet-pin = { $name } anheften
+azmeet-report = { $name } melden
 azmeet-unpin = { $name } lösen
 azmeet-people-count = { $count ->
     [one] { $count } Person

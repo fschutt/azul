@@ -170,3 +170,12 @@ fn a_message_is_read_only_while_the_window_is_in_use() {
     assert!(read_what_shows(&mut s, true));
     assert_eq!(s.chats["r1"].unread(), 0);
 }
+
+#[test]
+fn a_report_names_the_person_and_the_code_of_the_device() {
+    let who = Reported { name: String::from("Eve"), code: String::from("1234 5678") };
+    let report = report_of(&state(), &who);
+    assert_eq!((report.app, report.name.as_str(), report.person.as_str(), report.room.as_str()), ("AzMeet", "Eve", "1234 5678", ""));
+    let link = azul_appkit::abuse::link(&report);
+    assert!(link.starts_with("mailto:abuse@azlin.io?") && link.contains("Person%3A%201234%205678"), "{link}");
+}

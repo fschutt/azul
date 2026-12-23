@@ -1,7 +1,7 @@
 [
   {
     "name": "azchat_desktop_a_message_is_reported",
-    "description": "Report asks why; the report is kept on this device and the person can be blocked with it.",
+    "description": "Report asks why; the report goes out as an email and the person can be blocked with it.",
     "only_on": [
       "linux",
       "windows",

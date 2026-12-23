@@ -420,3 +420,18 @@ fn escape_closes_a_dialog_before_the_edit_under_it() {
     actions::escape(&mut app, false);
     assert_eq!((app.editing.is_none(), app.draft.as_str()), (true, "half a word"));
 }
+
+#[test]
+fn a_report_says_who_wrote_what_where_and_why() {
+    let app = sample_app();
+    let (message, sender, text) = {
+        let log = app.current_log().expect("an open conversation");
+        let m = log.messages().find(|m| m.sender != app.me && !m.text.is_empty()).expect("a message of somebody else");
+        (m.id.clone(), m.sender.clone(), m.text.clone())
+    };
+    let report = crate::actions::report_of(&app, &ReportForm { message: message.clone(), sender: sender.clone(), reason: 1, block: false });
+    assert_eq!((report.app, report.person.as_str(), report.message.as_str(), report.text.as_str()), ("AzChat", sender.as_str(), message.as_str(), text.as_str()));
+    assert_eq!(Some(report.room.as_str()), app.current.as_deref());
+    assert!(!report.name.is_empty() && !report.reason.starts_with("azchat-"), "{report:?}");
+    assert!(azul_appkit::abuse::link(&report).starts_with("mailto:abuse@azlin.io?"));
+}

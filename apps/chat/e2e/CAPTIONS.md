@@ -136,7 +136,7 @@ In a window of 800 px the messages keep their room; the button of the people bri
 
 ## chat_desktop_report
 
-Report asks why; the report is kept on this device and the person can be blocked with it.
+Report asks why; the report goes out as an email and the person can be blocked with it.
 
 1. Why is it reported?
 

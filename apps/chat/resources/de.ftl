@@ -127,9 +127,8 @@ azchat-reason-1 = Belästigung oder Beleidigung
 azchat-reason-2 = Etwas Rechtswidriges
 azchat-reason-3 = Etwas anderes
 azchat-report-block = Diese Person auch blockieren
-azchat-report-note = Die Meldung wird auf diesem Gerät gespeichert.
+azchat-report-note = Geht per E-Mail an abuse@azlin.io, mit dieser Nachricht.
 azchat-report-send = Melden
-azchat-report-kept = Die Meldung ist gespeichert.
 
 ## Storage and backup
 
