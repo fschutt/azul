@@ -51,13 +51,53 @@ pub struct Config {
     pub https: Option<Https>,
     /// Who may reach the plain listener. It is never in the file: only `azproxy serve --file` sets more than this computer.
     pub exposure: Exposure,
+    /// What the servers of a network tell each other for the pages that they keep.
+    pub network_pages: NetworkPages,
     /// The folder in memory that the service manager made for the program (`RuntimeDirectory=`). It is never in the file.
     pub runtime: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, runtime: None }
+        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, network_pages: NetworkPages::USUAL, runtime: None }
+    }
+}
+
+/// How the servers of a network work together on the pages that they keep. It is set for each server, and a network with both kinds works: a
+/// server tells each other one in the way that the other one reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkPages {
+    /// Each server makes every page itself, and tells the others that a site was written to ([`crate::peers::tables`]).
+    Own,
+    /// Each change has a number, so nobody misses one ([`crate::peers::told`]), and a page that one server has is not made by the others
+    /// ([`crate::peers::neighbour`]).
+    Shared,
+}
+
+impl NetworkPages {
+    /// What a server does whose config file does not say it.
+    pub const USUAL: NetworkPages = NetworkPages::Own;
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            NetworkPages::Own => "own",
+            NetworkPages::Shared => "shared",
+        }
+    }
+
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<NetworkPages> {
+        [NetworkPages::Own, NetworkPages::Shared].into_iter().find(|pages| pages.word() == word)
+    }
+
+    /// For `azproxy status`.
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            NetworkPages::Own => "each server of the network makes its pages itself",
+            NetworkPages::Shared => "the servers of the network give each other the pages that they have",
+        }
     }
 }
 
@@ -144,6 +184,9 @@ impl Config {
                 text.push_str(&format!("groups {}\n", https.policy.word()));
             }
         }
+        if self.network_pages != NetworkPages::USUAL {
+            text.push_str(&format!("network-pages {}\n", self.network_pages.word()));
+        }
         text
     }
 
@@ -164,6 +207,7 @@ impl Config {
         let https_port = if https_bind.is_some() { Some(lines.line("https-port")?) } else { None };
         let redirect = lines.optional("redirect-port")?;
         let groups = lines.optional("groups")?;
+        let network_pages = lines.optional("network-pages")?;
         lines.end()?;
         let bad = |what: &str| Failure::config("config-bad", format!("the config file has a bad {what}"));
         let port_of = |text: &str, what: &str| -> Result<u16, Failure> { text.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad(what)) };
@@ -190,6 +234,10 @@ impl Config {
                 None
             }
         };
+        let network_pages = match network_pages {
+            Some(word) => NetworkPages::from_word(word).ok_or_else(|| bad("network-pages (own or shared)"))?,
+            None => NetworkPages::USUAL,
+        };
         if !root.starts_with('/') || root.contains("..") {
             return Err(bad("root (an absolute path)"));
         }
@@ -198,7 +246,7 @@ impl Config {
         }
         let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port (1 to 65535)"))?;
         let poll_seconds: u64 = poll.parse().ok().filter(|poll| (5..=86_400).contains(poll)).ok_or_else(|| bad("poll (5 to 86400 seconds)"))?;
-        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer, runtime: None })
+        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer, network_pages, runtime: None })
     }
 }
 

@@ -78,6 +78,8 @@ Rate limits for a path. `per_address` caps one visitor, `per_site` the whole sit
 }
 ```
 
+A request over a limit gets a 429 with a page that says how many seconds to wait. `azproxy status` shows how many requests were refused in the last hour. The log of the server names up to 20 such addresses a minute. A limit with `"method": "POST"` on the address of a sign-in counts the tries to sign in, not the visits of the page. With `"scope": "app"` only requests that the app answers count: a page from memory and an uploaded file are free. Each server counts for itself: on three servers a visitor may ask up to three times as often.
+
 Rebuild, package and deploy the folder. The rules are part of the signed file.
 
 ## Use it
@@ -124,7 +126,7 @@ azproxy access sign-out --site intern.example.org --network main
 - `routes.deny`: a list of path patterns that answer 403.
 - `routes.preview_only`: a list of path patterns that only a browser with an active preview link reaches.
 - `routes.error_403`: the page for a 403.
-- `limits`: `match`, `method`, `scope` (`"app"` for the requests that go to an app), `per_address`, `per_site`, as a number and a unit such as `5/min`.
+- `limits`: `match`, `method`, `scope` (`"app"` for the requests that go to an app), `per_address`, `per_site`, as a number and a unit such as `5/min` (`s`, `min` or `h`). Every rule that matches counts, not only the first. An IPv6 address counts by its /64, and a /48 gets what four addresses get. Behind a balancer of `--proxy-from` the address of the visitor counts.
 - Settings of the proxy: `connections` (requests at the same moment, 1024 by default), `per-address` (requests at the same moment for one address, an IPv6 address counted by its /64), `read-seconds`, `write-seconds`, `header-bytes`. See [Limits](/pages/proxy/docs/limits).
 - `--proxy-from LIST` on `install`: the balancers in front of the proxy. The caps and the share of a version use the address of the visitor that the balancer names.
 

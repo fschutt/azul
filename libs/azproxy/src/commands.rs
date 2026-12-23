@@ -195,6 +195,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     if let Some(report) = crate::traffic::Report::load(store) {
         let day = report.total();
         say(out, &format!("visitors      {} requests in 24 hours, {} failed, half of them in {} ms, 95 of 100 in {} ms", day.requests, day.errors, day.speed_us(50).div_ceil(1_000), day.speed_us(95).div_ceil(1_000)))?;
+        say(out, &format!("limits        {} requests refused in the last hour", report.limited_in_an_hour(now)))?;
     }
     if let Some(back) = crate::plan::Plan::load(store).ok().and_then(|plan| crate::autoback::Back::load(store, &plan)) {
         say(out, &format!("taken back    {}, {}", back.sentence(), ago(now, back.at)))?;
@@ -290,6 +291,7 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     } else {
         say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)")?;
     }
+    say(out, &format!("network pages {}: {} (network-pages in the config file)", config.network_pages.word(), config.network_pages.sentence()))?;
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
     let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();

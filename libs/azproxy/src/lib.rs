@@ -119,6 +119,7 @@ pub mod proxylist;
 pub mod pull;
 pub mod push;
 pub mod random;
+pub mod rates;
 pub mod records;
 pub mod refresh;
 pub mod relay;

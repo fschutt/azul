@@ -73,7 +73,7 @@ pub fn make_https_agent() -> ureq::Agent {
             .build()
             .new_agent()
     });
-    agents.agent_for_host("api.telegram.org").clone()
+    agents.agent_for_host("api.telegram.org")
 }
 
 pub const WIDTH: u32 = 1920;

@@ -11,10 +11,15 @@ use azlin_sdt::{
     hashed::is_hashed,
     pattern::{expand, Captures, Pattern},
     sitemeta::{CacheRule, Hashed, SiteMeta},
+    sitemeta_run::LimitRule,
     sitemeta_web::is_framework,
 };
 
-use crate::http::encode_path;
+use crate::{
+    http::{decode_path, encode_path},
+    line::counts::Rate,
+    rates::At,
+};
 
 /// The headers of an app that needs a page isolated from other origins (`requires = ["cross-origin-isolation"]`), which a
 /// browser needs for shared memory between threads.
@@ -49,6 +54,58 @@ struct Rewriting {
     only_if_missing: bool,
 }
 
+/// So often, and the name of the count: the rule and its numbers, for the log too. Another version that has the same rule goes on with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Most {
+    pub rate: Rate,
+    pub name: String,
+}
+
+/// A rule about how often a path may be asked for ([`crate::rates`]).
+#[derive(Clone, Debug)]
+pub struct Limit {
+    pattern: Pattern,
+    method: Option<String>,
+    at: At,
+    pub per_address: Option<Most>,
+    pub per_site: Option<Most>,
+}
+
+impl Limit {
+    fn of(rule: &LimitRule) -> Option<Limit> {
+        let (at, scope) = if rule.app_only { (At::App, " (the app)") } else { (At::Door, "") };
+        let most = |rate: azlin_sdt::sitemeta_run::Rate, whose: &str| {
+            let method = rule.method.as_ref().map_or_else(String::new, |method| format!("{method} "));
+            Most { rate: Rate::new(rate.count, rate.per_seconds), name: format!("{method}{}{scope}, {} in {} s {whose}", rule.pattern, rate.count, rate.per_seconds) }
+        };
+        let (per_address, per_site) = (rule.per_address.map(|rate| most(rate, "for one address")), rule.per_site.map(|rate| most(rate, "for all visitors")));
+        Some(Limit { pattern: Pattern::parse(&rule.pattern).ok()?, method: rule.method.clone(), at, per_address, per_site })
+    }
+
+    /// A `HEAD` counts as a `GET`: the app makes the same page for it.
+    fn is_for(&self, at: At, method: &str) -> bool {
+        self.at == at && self.method.as_ref().is_none_or(|own| own.eq_ignore_ascii_case(method) || (own == "GET" && method.eq_ignore_ascii_case("HEAD")))
+    }
+}
+
+/// The rules of a site. One that is there twice counts once.
+fn limits(rules: &[LimitRule]) -> Vec<Limit> {
+    let mut limits: Vec<Limit> = Vec::new();
+    for limit in rules.iter().filter_map(Limit::of) {
+        if !limits.iter().any(|have| (&have.per_address, &have.per_site) == (&limit.per_address, &limit.per_site)) {
+            limits.push(limit);
+        }
+    }
+    limits
+}
+
+/// What is behind a script in `folder` ([`as_folder`]): `/index.php/login/` has an app that takes its address apart open `/login`.
+fn behind_scripts(folder: &str) -> impl Iterator<Item = &str> {
+    let last = folder.len() - 1;
+    let ends = folder.match_indices('/').map(|(at, _)| at).filter(move |at| *at < last && folder[..*at].to_ascii_lowercase().ends_with(".php"));
+    ends.flat_map(move |at| [&folder[at..], &folder[at..last]])
+}
+
 /// What a version says about how it is answered.
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
@@ -58,6 +115,7 @@ pub struct Rules {
     rewrites: Vec<Rewriting>,
     headers: Vec<(Pattern, Vec<(String, String)>)>,
     caches: Vec<(Pattern, String)>,
+    limits: Vec<Limit>,
     hashed: Option<Hashed>,
     always: Vec<(String, String)>,
     /// The page of a denied path, without its leading `/`.
@@ -157,6 +215,7 @@ impl Rules {
                 .filter_map(|rule| Some((Pattern::parse(&rule.pattern).ok()?, rule.set.iter().filter(|(name, value)| clean_value(name) && clean_value(value)).cloned().collect())))
                 .collect(),
             caches: meta.caches.iter().filter_map(|rule| Some((Pattern::parse(&rule.pattern).ok()?, render_cache(rule)))).collect(),
+            limits: limits(&meta.limits),
             hashed: Some(meta.optimize.hashed_names.clone()),
             always,
             error_403: meta.routes.error_403.as_deref().map(page),
@@ -222,6 +281,39 @@ impl Rules {
     #[must_use]
     pub fn has_first_rules(&self) -> bool {
         !self.deny.is_empty() || !self.redirects.is_empty() || self.rewrites.iter().any(|rule| !rule.only_if_missing)
+    }
+
+    /// The limits that count a request for `path` (decoded), all of them and not only the first. A rule holds for each of the [`spellings`] that an
+    /// app takes for the same thing, as a denied path does.
+    #[must_use]
+    pub fn limits(&self, at: At, method: &str, path: &str) -> Vec<&Limit> {
+        let mut found: Vec<&Limit> = self.limits.iter().filter(|limit| limit.is_for(at, method)).collect();
+        if !found.is_empty() {
+            let folder = as_folder(path);
+            found.retain(|limit| {
+                let pattern = std::slice::from_ref(&limit.pattern);
+                spellings(path, &folder).chain(behind_scripts(&folder)).any(|one| names(pattern, one)) || names_index(pattern, &folder)
+            });
+        }
+        found
+    }
+
+    /// Whether a request that the memory could answer has to be counted first. `sent` is the path as it came; one that cannot be read is left to
+    /// the slow way.
+    #[must_use]
+    pub fn is_counted(&self, method: &str, sent: &str) -> bool {
+        self.has_door_limits() && self.limits.iter().any(|limit| limit.is_for(At::Door, method)) && decode_path(sent).map_or(true, |path| !self.limits(At::Door, method, &path).is_empty())
+    }
+
+    #[must_use]
+    pub fn has_limits(&self) -> bool {
+        !self.limits.is_empty()
+    }
+
+    /// Whether any limit counts more than what goes to the app.
+    #[must_use]
+    pub fn has_door_limits(&self) -> bool {
+        self.limits.iter().any(|limit| limit.at == At::Door)
     }
 
     /// The headers of the answer for `file` (its path in the version, without `/`) when the request was for `request_path`:

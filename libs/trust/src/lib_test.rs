@@ -95,3 +95,46 @@ fn a_key_nobody_knows_is_a_problem_that_names_the_right_ones() {
     // It stays in the file that is written back.
     assert!(section.to_value().unwrap()["distrusted_root"].is_array());
 }
+
+/// A program that runs for months asks the stamp before it believes what it read.
+#[test]
+fn the_stamp_sees_each_change_of_each_file() {
+    let home = Home::new("stamp");
+    let read = || stamped_trust(None, Some(&home.0));
+    let (said, stamp) = read();
+    assert_eq!(said, Ok(TrustPems::default()));
+    assert!(stamp.is_current());
+    home.write(CONFIG_FILE, "{\"trust\": {\"distrusted_roots\": [\"bad.pem\"]}}");
+    assert!(!stamp.is_current(), "a config that was not there");
+    let (said, stamp) = read();
+    assert!(said.is_err() && stamp.is_current());
+    home.write("bad.pem", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+    assert!(!stamp.is_current(), "a certificate that was not there");
+    let (said, stamp) = read();
+    assert_eq!(said.map(|said| said.distrusted.len()), Ok(1));
+    assert!(stamp.is_current());
+    home.write("bad.pem", "nothing");
+    assert!(!stamp.is_current(), "another text");
+    let (_, stamp) = read();
+    std::fs::remove_file(home.0.join(CONFIG_DIR).join(CONFIG_FILE)).expect("removed");
+    assert!(!stamp.is_current(), "a config that is gone");
+    // no config at all: nothing to look at
+    assert!(stamped_trust(Some("off"), None).1.is_current());
+}
+
+/// What fails although the file is there may work the next moment, and nothing about the file changes by that. The folder stands
+/// for a file that another program holds: it is there, and it cannot be read.
+#[test]
+fn a_file_that_was_there_and_not_read_is_read_again() {
+    let home = Home::new("held");
+    home.write(CONFIG_FILE, "{\"trust\": {\"distrusted_roots\": [\"held.pem\"]}}");
+    std::fs::create_dir(home.0.join(CONFIG_DIR).join("held.pem")).expect("made");
+    let (said, stamp) = stamped_trust(None, Some(&home.0));
+    assert!(said.is_err() && !stamp.is_current(), "a certificate");
+    let other = Home::new("held-config");
+    std::fs::create_dir_all(other.0.join(CONFIG_DIR).join(CONFIG_FILE)).expect("made");
+    let (said, stamp) = stamped_trust(None, Some(&other.0));
+    assert!(said.is_err() && !stamp.is_current(), "the config itself");
+    let (said, stamp) = stamped_trust(None, None);
+    assert!(said.is_ok() && !stamp.is_current(), "no home folder was named");
+}

@@ -625,6 +625,7 @@ pub(crate) fn code_words(code: &str) -> Words {
         "message-too-large" | "file-too-large" => "azworkspace-sync-code-large",
         "readback-denied" | "etag-unproven" => "azworkspace-sync-code-unproven",
         "storage-unsupported" => "azworkspace-sync-code-unsupported",
+        "trust-unreadable" => "azworkspace-sync-code-trust",
         "stopped" => "azworkspace-sync-code-stopped",
         _ => return Words::new("azworkspace-sync-code-other").arg("code", name),
     };

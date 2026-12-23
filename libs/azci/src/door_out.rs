@@ -146,7 +146,7 @@ impl Web {
         for (host, reason) in GITHUB.iter().map(|host| (*host, GITHUB_REASON)).chain(approved.filter(|(host, _)| !GITHUB.contains(host))) {
             policy = policy.allowing(host, reason, "azci", azlin_tls::unix_now()).map_err(|why| format!("{host} cannot be allowed a classical key exchange: {why:?}"))?;
         }
-        Ok(Web(Agents::following(Trust::public_of_this_person(), policy, |tls| {
+        Ok(Web(Agents::trusting(&Trust::public_of_this_person(), policy, |tls| {
             // a proxy in the environment of azci would look the name up itself
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)

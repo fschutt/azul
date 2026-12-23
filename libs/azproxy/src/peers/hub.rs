@@ -26,13 +26,15 @@ use super::{
     answer::Places,
     choose::{self, Fit, Offer},
     files::{Files, Folder},
-    health::{self, App, Report, SiteLine},
+    health::{self, App, Report, SiteLine, Tells},
     peer::{lock, patient, Peer},
     seat::{self, Choice, Need, Place, Said, Seat, Seen},
     secrets::{self, Missing, Secret, Told},
+    told::{Pages, ToldInNumbers, Way},
 };
 use crate::{
     app::{MemoryCap, Walls},
+    config::NetworkPages,
     kept::word::What,
     limits::spread,
     orderer,
@@ -313,6 +315,12 @@ pub struct Hub {
     waits: Mutex<BTreeMap<String, Instant>>,
     /// What the others know of the tables that were written.
     pub(super) told: super::tables::Told,
+    /// Whether changes have numbers and pages come from other servers. One of the config file, for as long as the server runs.
+    network_pages: NetworkPages,
+    /// What was changed here and on the others, by numbers.
+    pub(super) numbered: ToldInNumbers,
+    /// The servers that did not answer the question for a page, and when: no visitor waits for them for a while.
+    pub(super) gave_no_page: Mutex<BTreeMap<String, Instant>>,
     /// Handshakes of callers that run now.
     pub(super) handshakes: Places,
 }
@@ -329,7 +337,7 @@ impl Hub {
     /// # Errors
     ///
     /// The failure of the key of the proxy.
-    pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock) -> Result<Hub, Failure> {
+    pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
         let store = Store::new(store.proxy_root());
         let key = store.bridge_key()?;
         let own = fingerprint(&key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?);
@@ -337,6 +345,8 @@ impl Hub {
         if OsRng.fill(&mut boot).is_err() {
             boot = clock().to_be_bytes();
         }
+        let boot = u64::from_be_bytes(boot);
+        let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
             runner: sites.runner().map_or_else(|| crate::app::socket_for(store.root()), std::path::Path::to_path_buf),
             roster: RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)),
@@ -344,7 +354,7 @@ impl Hub {
             clock: Arc::clone(clock),
             key,
             own,
-            boot: u64::from_be_bytes(boot),
+            boot,
             cores: thread::available_parallelism().map_or(1, |cores| u32::try_from(cores.get()).unwrap_or(1)),
             sites: Arc::downgrade(sites),
             peers: RwLock::default(),
@@ -357,6 +367,9 @@ impl Hub {
             turn: AtomicUsize::new(0),
             heard: Mutex::default(),
             told: super::tables::Told::default(),
+            network_pages,
+            numbered,
+            gave_no_page: Mutex::default(),
             jobs: Mutex::default(),
             paused_jobs: Mutex::default(),
             notes: Mutex::default(),
@@ -442,7 +455,7 @@ impl Hub {
         Arc::clone(lock(&self.apps).entry(name.to_string()).or_default())
     }
 
-    /// Whether a site of this name is here. What other servers say about any other name is not kept.
+    /// Whether a site of this name is here. The count that another server says for any other name is not kept.
     #[must_use]
     pub fn knows(&self, name: &str) -> bool {
         self.sites.upgrade().is_some_and(|sites| sites.get(name).is_some())
@@ -452,6 +465,11 @@ impl Hub {
     #[must_use]
     pub fn shares_apps(&self) -> bool {
         self.roster().shares_apps()
+    }
+
+    #[must_use]
+    pub fn network_pages(&self) -> NetworkPages {
+        self.network_pages
     }
 
     /// Whether another server of a network has this address: its links do not count against the caps for visitors.
@@ -515,9 +533,16 @@ impl Hub {
         let before = self.roster();
         let (now, trouble) = Roster::read(&self.store, &self.own, &before);
         if *before != now {
-            let _seats = lock(&self.seats);
-            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
-            self.match_peers();
+            let had = self.peers();
+            {
+                let _seats = lock(&self.seats);
+                *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+                self.match_peers();
+            }
+            match self.network_pages {
+                NetworkPages::Own => {}
+                NetworkPages::Shared => self.forget_who_left(&had),
+            }
         }
         trouble
     }
@@ -562,7 +587,7 @@ impl Hub {
         let lists = self.roster().lists.iter().map(|list| (list.network.clone(), list.serial)).collect();
         // A server in two networks runs its apps by itself, so where they run is no word for the others.
         let seats = lock(&self.seats).known.iter().filter(|_| self.shares_apps()).filter_map(|(name, seat)| Some((name.clone(), seat.clone().ok()?))).collect();
-        let mut report = Report { version: VERSION.to_string(), runner: self.runner_version.read().unwrap_or_else(PoisonError::into_inner).clone(), boot: self.boot, cores: self.cores, running: self.running.load(Ordering::Relaxed), lists, seats, ..Report::default() };
+        let mut report = Report { version: VERSION.to_string(), runner: self.runner_version.read().unwrap_or_else(PoisonError::into_inner).clone(), boot: self.boot, cores: self.cores, running: self.running.load(Ordering::Relaxed), tells: self.tells(), lists, seats, ..Report::default() };
         let Some(sites) = self.sites.upgrade() else { return report };
         for host in sites.hosts() {
             let Some(live) = sites.get(&host).and_then(|shared| shared.get()) else {
@@ -979,7 +1004,10 @@ impl Hub {
     pub fn wrote(self: &Arc<Hub>, name: &str) {
         self.pages(name).iter().for_each(|shared| shared.kept.changed());
         // The tables first: whoever sees the new count takes it that he knows them.
-        self.tell_of_tables();
+        match self.network_pages {
+            NetworkPages::Own => self.tell_of_tables(),
+            NetworkPages::Shared => self.tell_of_changes(Pages::Old(name)),
+        }
         self.app(name).writes.fetch_add(1, Ordering::Relaxed);
         self.tell(name);
         let folders = self.shared_folders(name);
@@ -1008,11 +1036,11 @@ impl Hub {
         }
     }
 
-    /// Tells the others about the writes to `name`, and waits until they know.
+    /// Tells the others that go by counts about the writes to `name`, and waits until they know.
     fn tell(&self, name: &str) {
         let word = format!("changed {name} {} {}", self.boot, self.app(name).writes.load(Ordering::Relaxed));
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
-        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
+        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             if peer.ask(&self.key, &word, 1024, WORD_TIME).is_err() {
                 peer.look_soon();
@@ -1188,12 +1216,27 @@ impl Hub {
         }
     }
 
+    /// Keeps the counts of a server that numbers its changes, for the day on which it goes by counts again. One that was started again may have
+    /// written something before that nobody was told here.
+    pub(super) fn keep_counts(&self, id: &str, report: &Report) {
+        for site in report.sites.iter().filter(|site| self.knows(&site.host)) {
+            let before = lock(&self.heard).insert((id.to_string(), site.host.clone()), (report.boot, site.writes));
+            if before.is_some_and(|(boot, _)| boot != report.boot) {
+                self.wrote_elsewhere(id, None, &site.host);
+                self.mark_old(&site.host);
+            }
+        }
+    }
+
     /// Notes how a link to `peer` ended.
     pub fn note(&self, peer: &Peer, result: Result<(), String>) {
         let why = result.as_ref().err().cloned().unwrap_or_default();
         match peer.note(result, self.now()) {
             Some(true) => {
-                self.is_back(&peer.id);
+                // Of one that numbers its changes it is known what was missed.
+                if self.way_to(peer) == Way::Counts {
+                    self.is_back(&peer.id);
+                }
                 self.say(format!("{} answers", peer.name));
             }
             Some(false) => self.say(format!("{} does not answer: {why}", peer.name)),
@@ -1209,11 +1252,21 @@ impl Hub {
         match report {
             Ok(report) => {
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
-                for site in &report.sites {
-                    self.heard(&peer.id, &site.host, report.boot, site.writes);
-                }
+                let gap = match (self.network_pages, report.tells) {
+                    // Before it counts as one that answers: from then on nobody asks whether it wrote something that is not known here.
+                    (NetworkPages::Shared, Tells::Numbers(last)) => self.heard_in_numbers(&peer.id, &report, last),
+                    (NetworkPages::Own, _) | (NetworkPages::Shared, Tells::Counts) => {
+                        for site in &report.sites {
+                            self.heard(&peer.id, &site.host, report.boot, site.writes);
+                        }
+                        None
+                    }
+                };
                 peer.take(report);
                 self.note(peer, Ok(()));
+                if let Some(gap) = gap {
+                    self.close(peer, gap);
+                }
             }
             Err(why) => self.note(peer, Err(why)),
         }
@@ -1387,7 +1440,7 @@ impl Hub {
         }
         let taken: u64 = lock(&self.apps).values().map(|app| app.taken.load(Ordering::Relaxed)).sum();
         let lists: serde_json::Map<String, Value> = self.roster().lists.iter().map(|list| (list.network.clone(), json!(list.serial))).collect();
-        json!({ "checked": self.now(), "id": self.own, "azproxy": own.version, "azrun": own.runner, "cores": own.cores, "running": own.running, "taken": taken, "sites": own.sites.iter().map(own_site).collect::<Vec<_>>(), "lists": lists, "problems": problems, "peers": peers })
+        json!({ "checked": self.now(), "id": self.own, "network_pages": self.network_pages.word(), "azproxy": own.version, "azrun": own.runner, "cores": own.cores, "running": own.running, "taken": taken, "sites": own.sites.iter().map(own_site).collect::<Vec<_>>(), "lists": lists, "problems": problems, "peers": peers })
     }
 
     /// One look at the runner and what follows from it; `all` with the secrets.
@@ -1395,7 +1448,10 @@ impl Hub {
         self.look_at_runner();
         self.settle_seats();
         self.tell_of_writes();
-        self.tell_of_tables();
+        match self.network_pages {
+            NetworkPages::Own => self.tell_of_tables(),
+            NetworkPages::Shared => self.tell_of_changes(Pages::AsTheyWere),
+        }
         self.pause_jobs();
         if !self.partners().is_empty() {
             self.settle_jobs();

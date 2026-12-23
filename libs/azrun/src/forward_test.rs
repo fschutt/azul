@@ -128,6 +128,7 @@ fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
     let (head, _, _) = visit(&runner, &request("GET", "/files/a.png", &[]), b"");
     let tag = header_of(&head, "ETag").unwrap_or_default().to_string();
     assert!(tag.starts_with("W/\"") && tag.ends_with('"'), "{head}");
+    assert_eq!(header_of(&head, FILE_HEADER), Some("folder"), "the proxy knows by it that the app was not asked");
     let (head, body, _) = visit(&runner, &request("GET", "/files/a.png", &[("If-None-Match", &tag)]), b"");
     assert_eq!(status_of(&head), 304, "{head}");
     assert!(body.is_empty() && header_of(&head, "Content-Length").is_none() && header_of(&head, "ETag") == Some(tag.as_str()), "{head}");

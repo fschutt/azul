@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use crate::{
     client::{self, Reply},
-    forward::{is_own_header, REFUSAL_HEADER, VERSION_HEADER},
+    forward::{is_own_header, FILE_HEADER, REFUSAL_HEADER, VERSION_HEADER},
     functions::{
         pool::{Call, Done, Failure},
         set::FunctionSet,
@@ -425,6 +425,15 @@ pub struct Visit<'a> {
     pub patient: bool,
 }
 
+/// Where the content of an answer is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// The app made it, or nobody knows better: a refusal, an answer of another server.
+    Made,
+    /// The runner took a file from a folder that the app writes to, and did not ask the app.
+    Folder,
+}
+
 /// How a relayed request ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relayed {
@@ -433,6 +442,7 @@ pub struct Relayed {
     pub bytes: u64,
     /// The answer was made by the runner (a refusal), not by the app.
     pub refused: bool,
+    pub content: Content,
     /// The body of the request was read to its end.
     pub body_read: bool,
     /// The version that answered. `None` for a refusal and from a runner of an earlier version.
@@ -533,7 +543,7 @@ fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u
             let _ = http::write_text(writer, status, text, retry_after);
         }
     }
-    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true, version: None }
+    Relayed { status, bytes: 0, refused: true, content: Content::Made, body_read: false, whole: true, version: None }
 }
 
 /// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
@@ -562,7 +572,7 @@ fn refuse_as(marked: bool, writer: &mut dyn Write, status: u16, text: &str, retr
         headers.push(("Retry-After", seconds.to_string()));
     }
     let _ = http::write_answer(writer, status, &headers, text.as_bytes());
-    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true, version: None }
+    Relayed { status, bytes: 0, refused: true, content: Content::Made, body_read: false, whole: true, version: None }
 }
 
 fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
@@ -612,6 +622,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     };
     let refused = answer.header(REFUSAL_HEADER).map(Stands::of_word);
     let version = answer.header(VERSION_HEADER).and_then(|value| value.parse().ok());
+    let content = if answer.header(FILE_HEADER).is_some() { Content::Folder } else { Content::Made };
     if let Some(app) = refused.filter(|_| marked || (visit.error_page.is_some() && matches!(answer.status, 502..=504))) {
         let retry = answer.header("Retry-After").and_then(|value| value.parse().ok());
         let mut text = String::new();
@@ -637,7 +648,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     }
     head.push_str("\r\n");
     if writer.write_all(head.as_bytes()).is_err() {
-        return Relayed { status: answer.status, bytes: 0, refused: refused.is_some(), body_read: true, whole: false, version };
+        return Relayed { status: answer.status, bytes: 0, refused: refused.is_some(), content, body_read: true, whole: false, version };
     }
     let mut sink = Counted { inner: writer, count: 0 };
     let copied = if request.method == "HEAD" || matches!(answer.status, 204 | 304) {
@@ -652,7 +663,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
         }
     };
     let whole = copied.is_ok() && sink.flush().is_ok();
-    Relayed { status: answer.status, bytes: sink.count, refused: refused.is_some(), body_read: true, whole, version }
+    Relayed { status: answer.status, bytes: sink.count, refused: refused.is_some(), content, body_read: true, whole, version }
 }
 
 /// A writer that counts the bytes it passes on.

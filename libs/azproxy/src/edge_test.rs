@@ -163,3 +163,32 @@ fn an_app_that_needs_isolation_gets_the_two_headers_on_every_answer() {
     assert_eq!(rules.always(), [("Cross-Origin-Opener-Policy".to_string(), "same-origin".to_string()), ("Cross-Origin-Embedder-Policy".to_string(), "require-corp".to_string())]);
     assert_eq!(rules.dress("/", "index.html").extra.len(), 2);
 }
+
+/// What the fast way asks before it answers from memory.
+#[test]
+fn a_path_with_a_limit_at_the_door_is_counted_and_one_for_the_app_is_not() {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    let rule = |pattern: &str, method: Option<&str>, app_only: bool| LimitRule {
+        pattern: pattern.to_string(),
+        method: method.map(str::to_string),
+        per_address: Some(azlin_sdt::sitemeta_run::Rate { count: 5, per_seconds: 60 }),
+        per_site: None,
+        app_only,
+    };
+    meta.limits = vec![rule("/wp-login.php", Some("POST"), false), rule("/*", None, true)];
+    let app = Rules::of(&meta);
+    assert!(app.has_door_limits() && !app.is_counted("GET", "/wp-login.php") && !app.is_counted("GET", "/a") && app.is_counted("POST", "/wp-login.php"));
+    assert_eq!(app.limits(At::App, "GET", "/a").iter().filter_map(|limit| Some(limit.per_address.as_ref()?.name.clone())).collect::<Vec<_>>(), ["/* (the app), 5 in 60 s for one address"]);
+    assert_eq!(app.limits(At::Door, "POST", "/wp-login.php/x").iter().filter_map(|limit| Some(limit.per_address.as_ref()?.name.clone())).collect::<Vec<_>>(), ["POST /wp-login.php, 5 in 60 s for one address"]);
+    meta.limits.push(rule("/downloads/*", Some("GET"), false));
+    let downloads = Rules::of(&meta);
+    for path in ["/downloads/a.zip", "/%64ownloads/a.zip", "//downloads/a.zip", "/x/../downloads/a.zip", "/downloads", "/bad%zz"] {
+        assert!(downloads.is_counted("GET", path), "{path}");
+    }
+    assert!(!downloads.is_counted("GET", "/a.css") && !downloads.is_counted("POST", "/downloads/a.zip"));
+    assert!(downloads.is_counted("HEAD", "/downloads/a.zip"), "the same work as a GET");
+    meta.limits.remove(0);
+    meta.limits.pop();
+    assert!(!Rules::of(&meta).has_door_limits());
+}

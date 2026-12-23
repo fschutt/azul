@@ -13,12 +13,13 @@ fn roots_of(ca: &TestCa) -> ureq::tls::RootCerts {
 }
 
 /// An agent around `provider` that trusts `ca`, as the callers build theirs.
-fn make(ca: &TestCa) -> impl Fn(Arc<CryptoProvider>) -> ureq::Agent + '_ {
+fn make(ca: &TestCa) -> impl Fn(Arc<CryptoProvider>) -> ureq::Agent + Send + Sync + 'static {
+    let roots = roots_of(ca);
     move |provider| {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .unversioned_rustls_crypto_provider(provider)
-            .root_certs(roots_of(ca))
+            .root_certs(roots.clone())
             .build();
         let config = ureq::Agent::config_builder().tls_config(tls).http_status_as_error(false).build();
         ureq::Agent::with_parts(

@@ -1,0 +1,29 @@
+# The site of the bench: an app with pages that the proxy keeps. compare.sh puts the host and the folder in. It is in the older form, which the published azproxy reads and the new one too.
+format = 2
+min_azproxy = "0.3.0"
+[site]
+name = "Bench"
+hosts = ["@HOST@"]
+kind = "wasix"
+[package]
+root = "tree"
+[routes]
+[run]
+module = "files/app.py"
+command = ["python3", "@OUT@/app.py"]
+workdir = "/app"
+limits = { concurrency = 2, memory_mb = 512, queue = 64, request_seconds = 30 }
+[run.env]
+PORT = "${PORT}"
+[[run.mount]]
+guest = "/app"
+from = "tree"
+[app_cache]
+ttl = "1h"
+warm = ["/", "/1k", "/12k", "/200k"]
+max_entry_kb = 1024
+bypass = ["/work"]
+[health]
+path = "/ok"
+expect = [200]
+interval_seconds = 30

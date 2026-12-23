@@ -55,6 +55,37 @@ pub(crate) enum Call {
     TakeOut { member: String },
 }
 
+/// What a call is for a computer that has no list yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum First {
+    /// Its workspace is shared from now on.
+    Shares,
+    /// It gets the workspace of somebody else.
+    Joins,
+    /// It has a list already.
+    No,
+}
+
+impl First {
+    /// Whether the shared workspace begins for this computer.
+    pub(crate) const fn begins(self) -> bool {
+        match self {
+            First::Shares | First::Joins => true,
+            First::No => false,
+        }
+    }
+}
+
+impl Call {
+    pub(crate) const fn first(&self) -> First {
+        match self {
+            Call::Share { .. } => First::Shares,
+            Call::Join { .. } => First::Joins,
+            Call::Look | Call::Read | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => First::No,
+        }
+    }
+}
+
 /// One piece of work.
 #[derive(Clone)]
 pub(crate) struct Job {
@@ -269,8 +300,8 @@ impl std::fmt::Debug for Found {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
-    /// The call was the first one: the workspace is shared, or joined, from now on.
-    pub(crate) begins: bool,
+    /// Whether the call was the first one: the workspace is shared, or joined, from now on.
+    pub(crate) first: First,
     /// The member whose list was looked at; `None` when the call was the first one.
     pub(crate) of: Option<String>,
     pub(crate) result: Result<Box<Found>, Stop>,
@@ -364,8 +395,7 @@ fn host(job: &Job) -> Result<Host, Stop> {
 
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: Job) -> Answer {
-    let begins = matches!(job.call, Call::Share { .. } | Call::Join { .. });
-    Answer { begins, of: job.file.as_ref().map(|file| file.member.clone()), result: work(&job).map(Box::new) }
+    Answer { first: job.call.first(), of: job.file.as_ref().map(|file| file.member.clone()), result: work(&job).map(Box::new) }
 }
 
 fn work(job: &Job) -> Result<Found, Stop> {

@@ -199,6 +199,73 @@ fn a_key_is_read_out_of_its_certificate_whatever_its_length() {
     }
 }
 
+/// A shared config that a test changes while something follows it.
+#[cfg(feature = "shared-config")]
+struct Config(std::path::PathBuf);
+
+#[cfg(feature = "shared-config")]
+impl Config {
+    fn new(name: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!("azlin-tls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        Config(dir)
+    }
+
+    fn followed(&self) -> Blocked {
+        Blocked::following(Source::File(self.0.join("config.json").display().to_string()))
+    }
+
+    fn write(&self, text: &str) {
+        std::fs::write(self.0.join("config.json"), text).expect("the config");
+    }
+
+    fn block(&self, pem: &str) {
+        std::fs::write(self.0.join("bad.pem"), pem).expect("the certificate");
+        self.write("{\"trust\": {\"distrusted_roots\": [\"bad.pem\"]}}");
+    }
+}
+
+#[cfg(feature = "shared-config")]
+impl Drop for Config {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A service that runs for months follows the person: a provider that was made before believes what the list says now.
+#[cfg(feature = "shared-config")]
+#[test]
+fn a_provider_follows_a_list_that_changes() {
+    let config = Config::new("follow");
+    let followed = config.followed();
+    let mut roots = RootCertStore::empty();
+    roots.add(one(ROOT_A)).expect("a root");
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(followed.guard(strict_provider())))
+        .build()
+        .expect("a verifier");
+    let believes = || {
+        let now = UnixTime::since_unix_epoch(Duration::from_secs(unix_now()));
+        let name = ServerName::try_from("store.example").expect("a name");
+        verifier.verify_server_cert(&one(SERVER_BY_MIDDLE), &[one(MIDDLE_BY_A)], &name, &[], now).is_ok()
+    };
+    assert!(believes() && followed.is_empty());
+    let first = followed.turn();
+    config.block(MIDDLE_BY_B);
+    assert!(!believes(), "the key of the intermediate is blocked now");
+    let second = followed.turn();
+    assert_ne!(first, second);
+    assert_eq!(second, followed.turn(), "nothing changed since");
+    config.write("{\"trust\": {\"distrusted_roots\": [\"bad.pem\"]}, \"more\": 1}");
+    assert_eq!(second, followed.turn(), "another text, the same list");
+    config.write("{ broken");
+    assert!(!believes());
+    assert!(followed.unreadable().is_some_and(|why| why.contains("config.json")));
+    config.write("{}");
+    assert!(believes(), "it can be read again");
+    assert_eq!(followed.unreadable(), None);
+}
+
 #[cfg(feature = "ureq")]
 mod clients {
     use azul_core::tls_testing::{serve_tls_hybrid, TestCa};
@@ -239,6 +306,41 @@ mod clients {
         }
     }
 
+    /// A remembered TLS session signs nothing, so nobody would ask about its key: after a change the agents are other ones.
+    #[cfg(feature = "shared-config")]
+    #[test]
+    fn a_client_forgets_its_servers_when_the_list_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ca = TestCa::new("azlin test follow");
+        let config = Config::new("agents");
+        let trust = Trust { blocked: config.followed(), ..Trust::of(Some(&[ca.cert_pem.clone()]), &[]).expect("a root") };
+        let made = Arc::new(AtomicUsize::new(0));
+        let count = made.clone();
+        let agents = Agents::trusting(&trust, ClientTls::strict(), move |tls| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let config = ureq::Agent::config_builder().tls_config(tls).build();
+            ureq::Agent::with_parts(config, connector(8), ureq::unversioned::resolver::DefaultResolver::default())
+        });
+        let reach = |agents: &Agents| {
+            let (port, _seen, _groups) = serve_tls_hybrid(ca.server_for_loopback());
+            let url = format!("https://127.0.0.1:{port}/");
+            agents.for_url(&url).get(&url).call().map(|_| ()).map_err(|why| agents.describe(&url, &why))
+        };
+        let clone = agents.clone();
+        assert_eq!((reach(&agents), reach(&clone)), (Ok(()), Ok(())));
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+        config.block(&ca.cert_pem);
+        for agents in [&agents, &clone] {
+            assert!(reach(agents).is_err_and(|why| why.contains("blocked on this computer")));
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 2, "a clone shares the new agent too");
+        config.write("{ broken");
+        assert!(reach(&agents).is_err_and(|why| why.contains("config.json")), "the reason is said");
+        assert!(agents.unreadable().is_some());
+        config.write("{}");
+        assert_eq!(reach(&agents), Ok(()));
+    }
+
     #[test]
     fn without_pinned_roots_the_public_ones_stay() {
         let trust = Trust::of(None, &[ROOT_A.to_string()]).expect("the list reads");
@@ -253,9 +355,10 @@ mod clients {
     fn a_client_whose_list_cannot_be_read_believes_nobody_and_says_why() {
         let ca = TestCa::new("azlin test unreadable");
         let (port, _seen, _groups) = serve_tls_hybrid(ca.server_for_loopback());
-        let agents = Agents::following(Err(String::from("the list is gone")), ClientTls::strict(), |tls| {
+        let root = ca.cert_pem.clone();
+        let agents = Agents::following(Err(String::from("the list is gone")), ClientTls::strict(), move |tls| {
             // the server's own root, so that only the list can be the reason
-            let roots = Trust::of(Some(&[ca.cert_pem.clone()]), &[]).expect("a root").roots;
+            let roots = Trust::of(Some(std::slice::from_ref(&root)), &[]).expect("a root").roots;
             let tls = ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::Rustls)
                 .unversioned_rustls_crypto_provider(tls.unversioned_rustls_crypto_provider().clone().expect("a provider"))
