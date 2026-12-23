@@ -17,7 +17,9 @@ wget)
     --without-libpsl --without-metalink --without-cares --without-libuuid --with-ssl=openssl --with-libssl-prefix="$L" --with-zlib --with-openssl=no \
     CFLAGS="-O2 -g0 -pthread -ffile-prefix-map=$TOP=." CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib" LIBS="-lssl -lcrypto -lz" OPENSSL_CFLAGS="-I$L/include" OPENSSL_LIBS="-L$L/lib -lssl -lcrypto" \
     ZLIB_CFLAGS="-I$L/include" ZLIB_LIBS="-L$L/lib -lz" PKG_CONFIG=false
-  run make-lib make -C lib -j"$J"; run make-src make -C src -j"$J" wget
+  # `wget --version` says how it was compiled: without the folder of this machine, so that two builds are the same file
+  run make-lib make -C lib -j"$J"; run make-version make -C src version.c; sed -i "s|$TOP|.|g" src/version.c
+  run make-src make -C src -j"$J" wget
   [ "$(head -c 4 src/wget | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "wget: src/wget is no wasm file" >&2; exit 5; }
   mkdir -p "$AZCI_STAGE/bin"; cp src/wget "$AZCI_STAGE/bin/wget"; chmod 0755 "$AZCI_STAGE/bin/wget"
   cp COPYING "$AZCI_STAGE/"; cp "$(folder openssl-)/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"; cp "$(folder zlib-)/LICENSE" "$AZCI_STAGE/LICENSE.zlib"
