@@ -59,7 +59,7 @@ fn a_key_is_one_word_of_a_sane_length() {
     assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Typed(key))) if key.expose() == SAMPLE_CF_TOKEN));
     for empty in ["", "   "] {
         paste(&mut ws, CASE_CONNECT, empty);
-        assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved))), "the saved token is taken");
+        assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved(_)))), "the saved token is taken");
     }
 }
 
@@ -210,7 +210,7 @@ fn a_zone_that_is_not_active_yet_is_a_calm_line_and_not_a_green_one() {
         account_name: "Acme".to_string(),
         permissions: Vec::new(),
     };
-    assert!(matches!(checked(Ok(Works::Cloudflare(pending))), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
+    assert!(matches!(checked(in_use(Some(pending), CASE_CONNECT)), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
 }
 
 /// The window with a domain whose names are kept at the company `name`, with the lines of the mail server to add.
@@ -372,7 +372,7 @@ fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names
     company_changed(&mut ws, CASE_NO_TEMPLATE);
     assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN);
     // an answer of Gandi that was still on its way
-    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved, result: Ok(Works::At(ProviderId::Gandi)) };
+    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved(ws.saved_tokens), result: Ok(Works::At(ProviderId::Gandi)) };
     ws_jobs::apply(&mut ws, late);
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
 }
@@ -392,4 +392,102 @@ fn a_key_that_was_not_checked_writes_nothing() {
     ws_jobs::apply(&mut ws, late);
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle);
     assert!(reduce(&mut ws, write).is_empty());
+}
+
+/// What was written stays on the card. The next write needs a key that was checked: neither the saved one that takes the place of a pasted
+/// one, nor one that was typed while the write ran.
+#[test]
+fn after_a_write_another_key_is_checked_first() {
+    let mut ws = window();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    press(&mut ws, write.clone());
+    assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "the same key once more");
+    let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
+    press(&mut ws, Act::OpenDomain(CASE_NO_TEMPLATE.to_string()));
+    press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
+    let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
+    assert!(!may_write(view));
+    let Cf::Done(report) = view.cf.clone() else { panic!("the report stays on the card, not {:?}", view.cf) };
+    assert!(reduce(&mut ws, write.clone()).is_empty());
+
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let running = reduce(&mut ws, write);
+    assert_eq!(running.len(), 1);
+    paste(&mut ws, CASE_CONNECT, "another-key");
+    let end = ws_jobs::WsResult::CfWritten { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, result: Ok(*report) };
+    ws_jobs::apply(&mut ws, end);
+    assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}
+
+/// The pasted key goes when somebody signs out, and with it what was checked: the saved token that is taken after that was not.
+#[test]
+fn after_a_sign_out_the_key_is_checked_again() {
+    let mut ws = window();
+    ws.services.keyring.set(&azworkspace_core::connect::zone_token_entry(CASE_CONNECT), "another-token").expect("the keyring of the sample");
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+    ws.lock();
+    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}
+
+/// A write reads the saved token when it runs. One that took the place of the checked one meanwhile is checked before the first record: here
+/// it has run out, and the simulated account would still write with it.
+#[test]
+fn a_saved_token_that_was_replaced_while_the_write_waited_is_checked_before_the_first_record() {
+    use azworkspace_testbeds::{
+        cloudflare_sim::{CloudflareSim, Token},
+        net::VirtualNet,
+    };
+    let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
+    let ws = window();
+    let sim = CloudflareSim::new();
+    let zone = sim.add_zone(CASE_CONNECT, "active");
+    sim.add_token("good-token-0123456789");
+    sim.add_token_with(Token { value: "old-token-0123456789".to_string(), status: "expired".to_string(), can_read: true, can_edit: true });
+    let net = VirtualNet::new();
+    net.add("api.cloudflare.com", Arc::new(sim.clone()));
+    let wanted = Wanted { zone: CASE_CONNECT.to_string(), records: ws.workspace.lines_to_have(CASE_CONNECT), template: None };
+    let keyring = ws.services.keyring.as_ref();
+    let write = |token: &str| {
+        keyring.set(&entry, token).expect("the keyring of the sample");
+        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, KeyFrom::Saved(ws.saved_tokens), false)
+    };
+    assert_eq!(write("old-token-0123456789").expect_err("a token that has run out").key, "azworkspace-cf-token-inactive");
+    assert!(sim.records(&zone).is_empty(), "nothing was written with it");
+    write("good-token-0123456789").expect("the lines are written");
+    assert!(!sim.records(&zone).is_empty());
+}
+
+/// The card stands on the saved token, and that one is taken away or replaced: from "Advanced" of this domain or of another one, also while
+/// a check of the old one runs.
+#[test]
+fn a_changed_keychain_is_checked_again_before_anything_is_written() {
+    let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
+    let mut ws = window();
+    ws.services.keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    let answers = [
+        crate::ws_zone::Answer::Removed(Ok(())),
+        crate::ws_zone::Answer::Removed(Err(Words::new("azworkspace-zone-keychain"))),
+        crate::ws_zone::Answer::Kept(Err(Words::new("azworkspace-zone-keychain"))),
+    ];
+    for answer in answers {
+        press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+        assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+        let mut running = reduce(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+        // the part was closed by then: its flow is another one
+        let closed = ws.zone_ui.flow.wrapping_add(1);
+        let _next = crate::ws_host_zone::apply(&mut ws, closed, answer);
+        assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+        assert!(reduce(&mut ws, write.clone()).is_empty());
+        let Some(Effect::Job(job)) = running.pop() else { panic!("the check is a job") };
+        let late = ws_jobs::run(*job, &Limits::default());
+        ws_jobs::apply(&mut ws, late);
+        assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "a check of the token that was there before");
+    }
 }
