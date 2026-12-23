@@ -889,12 +889,18 @@ struct TaffyBridge<'a, 'b, T: ParsedFontTrait> {
     default_style: Style,
     /// Flex ROWS whose width alone is being measured, innermost last (see
     /// `compute_child_layout`): their items' heights are not laid out.
-    width_only_rows: Vec<usize>,
+    width_only_rows: Vec<WidthOnlyRow>,
     /// The nodes whose width-only answers (`NodeCache::taffy_width_only`)
     /// THIS bridge started while their taffy cache was empty: everything
     /// kept for such a node was answered by this bridge, after whatever
     /// emptied the cache. See [`Self::width_only_answer_kept`].
     width_only_fresh: std::collections::HashSet<usize>,
+}
+
+/// A flex row whose width alone is being measured, and the room it was asked in.
+struct WidthOnlyRow {
+    node_idx: usize,
+    room: AvailableSpace,
 }
 
 /// What a layout pass keeps for its taffy bridges (`solver3::PassMemo::taffy`):
@@ -944,6 +950,9 @@ pub struct TaffyPassMemo {
     /// asked for its style - a pass whose root is no flex or grid container
     /// never makes them.
     root_styles: std::cell::OnceCell<Vec<std::cell::OnceCell<Box<Style>>>>,
+    /// The style of a clipped flex item as its row counts it when it is asked how wide its content is
+    /// ([`TaffyBridge::counted_style`]), indexed and made like [`Self::root_styles`].
+    counted_styles: std::cell::OnceCell<Vec<std::cell::OnceCell<Box<Style>>>>,
     /// The measurement this pass last stored into a slot class of a node's
     /// taffy cache, by (layout node, slot class), for the nodes that keep no
     /// second way yet (`NodeCache::taffy_measure_spill`): what that class of
@@ -1217,6 +1226,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 .take(dom_nodes)
                 .collect();
             memo.root_styles = std::cell::OnceCell::new();
+            memo.counted_styles = std::cell::OnceCell::new();
         }
         Self {
             ctx,
@@ -2068,22 +2078,52 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
     /// BFC-level sizing and Taffy's Flex/Grid algorithm.
     fn root_style<'s>(&'s self, dom_id: Option<NodeId>, style: &'s Style) -> &'s Style {
         // A box without a DOM node has the default style, whose margin is zero.
+        self.altered_style(&self.ctx.pass_memo.taffy.root_styles, dom_id, style, |zeroed| {
+            zeroed.margin = Rect::zero();
+        })
+    }
+
+    /// `style` - the style of the clipped flex item `dom_id` - as its row counts it when it is asked how wide its content
+    /// is: not clipped, and free to give way to nothing as the clipped item is.
+    ///
+    /// taffy answers for an item that clips (`overflow: hidden | auto | scroll`) with its flex basis, so a label with
+    /// `flex: 1 1 0px; overflow: hidden; text-overflow: ellipsis` counted nothing in a row that is as wide as its
+    /// content, and stood in it as an ellipsis alone. What a box does with content that does not fit says nothing about
+    /// how wide the content is (CSS Sizing 3 5.1, Flexbox 9.9.1).
+    fn counted_style<'s>(&'s self, dom_id: Option<NodeId>, style: &'s Style) -> &'s Style {
+        self.altered_style(&self.ctx.pass_memo.taffy.counted_styles, dom_id, style, |counted| {
+            counted.overflow = taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Visible };
+            if counted.min_size.width == Dimension::auto() {
+                counted.min_size.width = Dimension::length(0.0);
+            }
+        })
+    }
+
+    /// `style` of DOM node `dom_id` changed by `alter`, built on the first ask of the pass and lent from `cells` after;
+    /// `style` itself for a box without a DOM node.
+    fn altered_style<'s>(
+        &'s self,
+        cells: &'s std::cell::OnceCell<Vec<std::cell::OnceCell<Box<Style>>>>,
+        dom_id: Option<NodeId>,
+        style: &'s Style,
+        alter: impl FnOnce(&mut Style),
+    ) -> &'s Style {
         let Some(id) = dom_id else {
             return style;
         };
-        let memo = &self.ctx.pass_memo.taffy;
-        let cells = memo.root_styles.get_or_init(|| {
+        let dom_nodes = self.ctx.pass_memo.taffy.dom_styles.len();
+        let cells = cells.get_or_init(|| {
             #[cfg(test)]
-            STYLE_CELLS_MADE.with(|n| n.set(n.get() + memo.dom_styles.len()));
+            STYLE_CELLS_MADE.with(|n| n.set(n.get() + dom_nodes));
             core::iter::repeat_with(std::cell::OnceCell::new)
-                .take(memo.dom_styles.len())
+                .take(dom_nodes)
                 .collect()
         });
         match cells.get(id.index()) {
             Some(cell) => cell.get_or_init(|| {
-                let mut zeroed = style.clone();
-                zeroed.margin = Rect::zero();
-                Box::new(zeroed)
+                let mut altered = style.clone();
+                alter(&mut altered);
+                Box::new(altered)
             }),
             // A node the styled DOM does not have: `style` is the default.
             None => style,
@@ -2645,9 +2685,7 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
         // taffy's cache, nothing laid the items out again: AzCtl's facts rows
         // beside the one a poll changed kept a 0 px high label and an ungrown
         // value (tests/a_facts_row_in_a_card_keeps_its_words.rs).
-        let item_of_width_only_row = self.width_only_rows.last().is_some_and(|&row| {
-            self.tree.get(LayoutNodeId::new(node_idx)).and_then(|n| n.parent) == Some(row)
-        });
+        let item_of_width_only_row = self.width_only_row_around(node_idx).is_some();
         if item_of_width_only_row
             && (inputs.run_mode == RunMode::PerformLayout
                 || inputs.axis == taffy::RequestedAxis::Vertical)
@@ -3244,6 +3282,13 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         ) && style.size.height == Dimension::auto()
     }
 
+    /// The row whose width alone is being measured, if `node_idx` is one of its items.
+    fn width_only_row_around(&self, node_idx: usize) -> Option<&WidthOnlyRow> {
+        let row = self.width_only_rows.last()?;
+        let parent = self.tree.get(LayoutNodeId::new(node_idx))?.parent?;
+        (parent == row.node_idx).then_some(row)
+    }
+
     /// The width a flex row answers to a width-only question ([`Self::compute_child_layout`]), or answered before.
     fn width_of_a_row(&mut self, node_idx: usize, inputs: LayoutInput) -> f32 {
         // Asked before: the answer, and nothing in the subtree is touched
@@ -3255,7 +3300,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         drop(crate::probe::Probe::span("taffy_width_only_row"));
         #[cfg(test)]
         WIDTH_ONLY_ROW_RUNS.with(|n| n.set(n.get() + 1));
-        self.width_only_rows.push(node_idx);
+        self.width_only_rows.push(WidthOnlyRow { node_idx, room: inputs.available_space.width });
         let was_current = self.final_layout_current(node_idx);
         let writes_before = self.unrestored_writes();
         let output = compute_flexbox_layout(self, node_idx.into(), inputs);
@@ -3283,9 +3328,6 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
     /// sight. Its sum stays the least the content counts: a wrapping row of items with `flex: 1 1 260px` around less
     /// content than that keeps them beside each other.
     fn fitted_width_of_a_row(&mut self, node_idx: usize, fc: FormattingContext, inputs: &LayoutInput) -> Option<f32> {
-        let AvailableSpace::Definite(room) = inputs.available_space.width else {
-            return None;
-        };
         if fc != FormattingContext::Flex
             || inputs.known_dimensions.width.is_some()
             || !self.is_flex_row_with_a_basis_inside(node_idx)
@@ -3299,13 +3341,22 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .parent
             .and_then(|parent| self.tree.get(LayoutNodeId::new(parent)))
             .is_some_and(|parent| parent.formatting_context == FormattingContext::Grid);
-        let left = if in_a_grid { room } else { (room - (margins.left + margins.right).max(0.0)).max(0.0) };
         let question = |width: AvailableSpace| LayoutInput {
             run_mode: RunMode::ComputeSize,
             axis: taffy::RequestedAxis::Horizontal,
             available_space: Size { width, height: inputs.available_space.height },
             ..*inputs
         };
+        let room = match inputs.available_space.width {
+            AvailableSpace::Definite(room) => room,
+            // The width at which the row is as tall as it is asked to say, with its clipped items counted
+            // ([`Self::counted_style`]).
+            AvailableSpace::MaxContent => {
+                return Some(self.width_of_a_row(node_idx, question(AvailableSpace::MaxContent)));
+            }
+            AvailableSpace::MinContent => return None,
+        };
+        let left = if in_a_grid { room } else { (room - (margins.left + margins.right).max(0.0)).max(0.0) };
         let bases = self.width_of_a_row(node_idx, question(inputs.available_space.width));
         let widest = self.width_of_a_row(node_idx, question(AvailableSpace::MaxContent)).max(bases);
         if widest <= left {
@@ -4498,7 +4549,22 @@ impl<T: ParsedFontTrait> LayoutFlexboxContainer for TaffyBridge<'_, '_, T> {
     }
 
     fn get_flexbox_child_style(&self, child_node_id: taffy::NodeId) -> Self::FlexboxItemStyle<'_> {
-        self.get_core_container_style(child_node_id)
+        let style = self.get_core_container_style(child_node_id);
+        let node_idx: usize = child_node_id.into();
+        let clips = |overflow: taffy::Overflow| match overflow {
+            taffy::Overflow::Hidden | taffy::Overflow::Scroll => true,
+            taffy::Overflow::Visible | taffy::Overflow::Clip => false,
+        };
+        if style.flex_basis != Dimension::auto()
+            && (clips(style.overflow.x) || clips(style.overflow.y))
+            && self
+                .width_only_row_around(node_idx)
+                .is_some_and(|row| row.room == AvailableSpace::MaxContent)
+        {
+            let dom_id = self.tree.get(LayoutNodeId::new(node_idx)).and_then(|n| n.dom_node_id);
+            return self.counted_style(dom_id, style);
+        }
+        style
     }
 }
 
