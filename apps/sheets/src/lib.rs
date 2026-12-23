@@ -1404,7 +1404,7 @@ fn announce(s: &AppState) {
     println!(
         "AZSHEETS_STATS count={} sum={}",
         stats.count,
-        model::format_number(stats.sum)
+        model::format_number(stats.sum, false)
     );
     let (fr, fc) = s.cache.snapshot.frozen;
     println!("AZSHEETS_FROZEN {fr} {fc}");

@@ -140,45 +140,46 @@ pub fn step_decimals(format: &str, more: bool) -> String {
 /// decimals, no trailing zeros ("1,234.5", "-0.25", "12"). The grouping is
 /// azul's (`MoneyInput::format_amount` of the whole cents, no symbol); a
 /// number beyond whole cents in an i64 is written as Excel writes it
-/// ("1E+20").
+/// ("1E+20"). `comma`: with the marks of a German sheet ("1.234,5"), as its cells are written.
 #[must_use]
-pub fn format_number(v: f64) -> String {
+pub fn format_number(v: f64, comma: bool) -> String {
     if !v.is_finite() {
         return String::from("#NUM!");
     }
     let cents = (v * 100.0).round();
     // i64::MAX is about 9.22e18 cents.
     if cents.abs() >= 9.0e18 {
-        return format!("{v:e}").replacen('e', "E+", 1);
+        let text = format!("{v:e}").replacen('e', "E+", 1);
+        return if comma { text.replacen('.', ",", 1) } else { text };
     }
     #[allow(clippy::cast_possible_truncation)]
     let cents = cents as i64;
     let text = MoneyInput::format_amount(
         cents,
         MoneyCurrency::create("", "", 2),
-        MoneyLocale::en_us(),
+        if comma { MoneyLocale::de_de() } else { MoneyLocale::en_us() },
     );
     // "1,234.50" -> "1,234.5", "12.00" -> "12", "0.00" -> "0".
     text.as_str()
         .trim_end_matches('0')
-        .trim_end_matches('.')
+        .trim_end_matches(if comma { ',' } else { '.' })
         .to_string()
 }
 
 /// The statistics of a selection: Excel shows Average and Sum only when numbers are selected, Count when more than one cell is.
 #[must_use]
-pub fn stats_segments(stats: &SelectionStats) -> Vec<String> {
+pub fn stats_segments(stats: &SelectionStats, comma: bool) -> Vec<String> {
     let mut out = Vec::new();
     if stats.numbers > 0 {
         if let Some(avg) = stats.average() {
-            out.push(t_args("azsheets-stats-average", &[("value", Arg::from(format_number(avg)))]));
+            out.push(t_args("azsheets-stats-average", &[("value", Arg::from(format_number(avg, comma)))]));
         }
     }
     if stats.count > 1 || stats.numbers > 0 {
         out.push(t_args("azsheets-stats-count", &[("count", Arg::from(stats.count.to_string()))]));
     }
     if stats.numbers > 0 {
-        out.push(t_args("azsheets-stats-sum", &[("value", Arg::from(format_number(stats.sum)))]));
+        out.push(t_args("azsheets-stats-sum", &[("value", Arg::from(format_number(stats.sum, comma)))]));
     }
     out
 }
