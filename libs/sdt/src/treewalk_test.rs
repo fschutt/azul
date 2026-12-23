@@ -43,14 +43,14 @@ fn a_link_is_listed_as_left_out_and_never_followed() {
 #[test]
 fn the_caps_stop_the_walk_and_a_large_file_is_not_read() {
     let dir = fixture("pkg-walk-cap", &[("a", "1"), ("b", "22"), ("c", "333"), ("d/e/f/g", "x")]);
-    let tree = walk(dir.path(), WalkLimits { max_files: 2, max_file_bytes: 2, max_depth: 2, not_entered: &[] }).unwrap();
+    let tree = walk(dir.path(), WalkLimits { max_files: 2, max_folders: 10, max_file_bytes: 2, max_depth: 2, not_entered: &[] }).unwrap();
     assert!(tree.capped);
     assert_eq!(tree.files.len(), 2);
     assert_eq!(tree.read("b").unwrap(), b"22");
-    let tree = walk(dir.path(), WalkLimits { max_files: 10, max_file_bytes: 2, max_depth: 2, not_entered: &[] }).unwrap();
+    let tree = walk(dir.path(), WalkLimits { max_files: 10, max_folders: 10, max_file_bytes: 2, max_depth: 2, not_entered: &[] }).unwrap();
     assert!(tree.read("c").is_none(), "3 bytes are over the cap of 2");
     assert!(tree.skipped.iter().any(|(path, _)| path == "d/e/f"));
-    assert_eq!(WalkLimits { max_files: usize::MAX, max_file_bytes: 0, max_depth: 0, not_entered: &[] }.capped(), WalkLimits { max_files: HARD_WALK.max_files, max_file_bytes: 1, max_depth: 1, not_entered: &[] });
+    assert_eq!(WalkLimits { max_files: usize::MAX, max_folders: 0, max_file_bytes: 0, max_depth: 0, not_entered: &[] }.capped(), WalkLimits { max_files: HARD_WALK.max_files, max_folders: 1, max_file_bytes: 1, max_depth: 1, not_entered: &[] });
 }
 
 #[test]
@@ -70,4 +70,16 @@ fn the_look_at_a_folder_leaves_the_packages_of_a_tool_out_at_any_depth() {
     let tree = walk(dir.path(), LOOK_WALK).unwrap();
     let paths: Vec<&str> = tree.files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(paths, ["package.json", "web/package.json"]);
+}
+
+/// 200,000 folders on a network disk are not listed to the end, and what lies at the top is known all the same.
+#[test]
+fn a_walk_ends_at_its_cap_of_folders_and_has_the_files_of_the_top() {
+    let dir = fixture("pkg-walk-folders", &[("d0/a.txt", "a"), ("d1/a.txt", "a"), ("d2/a.txt", "a"), ("d3/a.txt", "a"), ("d4/a.txt", "a"), ("d5/a.txt", "a"), ("z.html", "z")]);
+    let all = walk(dir.path(), DEFAULT_WALK).unwrap();
+    assert_eq!((all.files.len(), all.capped), (7, false));
+    let some = walk(dir.path(), WalkLimits { max_folders: 3, ..DEFAULT_WALK }).unwrap();
+    assert_eq!((some.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), some.capped), (vec!["d0/a.txt", "d1/a.txt", "z.html"], true));
+    let exact = walk(dir.path(), WalkLimits { max_folders: 7, ..DEFAULT_WALK }).unwrap();
+    assert!(!exact.capped, "the cap is the most that are listed");
 }

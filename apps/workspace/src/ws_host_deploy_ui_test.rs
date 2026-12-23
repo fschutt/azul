@@ -314,10 +314,10 @@ fn the_form_shows_the_framework_of_the_folder_its_output_folder_and_every_other_
     ws.deploy_ui.folder = seen(FolderLook::Php("WordPress".to_string()));
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &["workspace-deploy-php"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
-    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: None });
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: None, address: None, setup: None });
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &[], &["workspace-deploy-php", "workspace-deploy-framework-hugo", "workspace-deploy-output", "workspace-deploy-workflow"]);
-    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: Some(Framework::Astro) });
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: Some(Framework::Astro), address: None, setup: None });
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &["workspace-deploy-workflow"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
 }

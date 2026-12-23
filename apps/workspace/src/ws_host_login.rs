@@ -202,6 +202,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
             ws.lock();
+            // whoever signs in next is asked anew
+            ws.waiting.clear();
             if crate::ws_team::waits_untold(ws) {
                 out.push(Effect::Save);
             }
@@ -434,8 +436,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = next_of(out);
     next.jobs.extend(proven(ws, proof));
     // he wanted a recovery code before the account goes from this computer
-    let code = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
-    next.act = code.or_else(|| crate::ws_host_deploy::handed(ws));
+    next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
     let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
     let said = match back {
         Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),

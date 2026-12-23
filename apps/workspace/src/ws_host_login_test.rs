@@ -146,7 +146,9 @@ fn sign_out_closes_the_gate_forgets_the_sign_in_and_the_next_start_shows_the_log
     assert!(gate.is_open(), "sign-in opened the keyring gate");
     let file = account::load_file(dir.path());
     assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_some(), "a sign-in is remembered");
+    crate::ws_waiting::add(&mut ws, crate::wish::Wish::Deploy("/home/anna/blog".to_string()));
     press(&mut ws, Act::Login(LoginAct::SignOut));
+    assert_eq!(ws.waiting, [], "a folder of this person does not open for the next one");
     assert!(!gate.is_open(), "sign-out closed the keyring gate");
     assert!(ws.login.shown(), "the screen is back");
     assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_none(), "the device forgot the sign-in");

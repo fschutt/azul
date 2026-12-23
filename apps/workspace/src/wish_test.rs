@@ -10,14 +10,14 @@ fn every_wish_comes_out_of_its_text_as_it_went_in() {
         // a folder may have a line break in its name
         Wish::Deploy("/home/ada/one\ntwo".to_string()),
     ] {
-        assert_eq!(Wish::of_text(&wish.text()), wish);
+        assert_eq!(Wish::of_text(&wish.text()), Some(wish));
     }
     assert_eq!(Wish::Window.text(), "");
 }
 
 #[test]
-fn a_text_that_says_nothing_known_is_the_window() {
-    for text in ["", "deploy", "deploy\n", "remove\n/home/ada", "\n"] {
-        assert_eq!(Wish::of_text(text), Wish::Window, "{text:?}");
+fn a_text_that_says_nothing_known_is_no_wish() {
+    for text in ["deploy", "deploy\n", "remove\n/home/ada", "\n", "screen\n"] {
+        assert_eq!(Wish::of_text(text), None, "{text:?}");
     }
 }
