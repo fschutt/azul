@@ -62,8 +62,9 @@ struct Job {
     remote: Option<Remote>,
     /// The keyring the provider's key is read from: it never asks the person, and it waits while the gate is closed.
     keyring: Arc<dyn KeyringStore>,
-    /// The models folder of this computer, and what the device has free in memory now, read on the window's thread.
-    models: PathBuf,
+    /// The models folder of this computer (`None` in a `--sample` run: its model files are made up, nothing can be loaded from them),
+    /// and what the device has free in memory now, read on the window's thread.
+    models: Option<PathBuf>,
     free_mb: Option<u64>,
     /// Set by the window when a call begins: the thread leaves the work at its next step and writes nothing.
     stop: Arc<AtomicBool>,
@@ -303,23 +304,22 @@ fn write_notes_checked(
 }
 
 /// The notes written on this computer by the writer model in `models` (the models folder): the largest installed Qwen3 file that fits
-/// in `free_mb` of free memory, loaded when the first piece of the transcript goes to it. With no writer installed the key sentences are
-/// written, as before. A runtime or a model that cannot be loaded, or that fails while it writes, gives the key sentences too: the
+/// in `free_mb` of free memory, loaded when the first piece of the transcript goes to it. With no folder or no writer installed the key
+/// sentences are written, as before. A runtime or a model that cannot be loaded, or that fails while it writes, gives the key sentences too: the
 /// second value says why (the sentence of the runtime), for the room's view. After a call only, like every call of notes.
 ///
 /// # Errors
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
 pub(crate) fn write_notes_here(
-    models: &std::path::Path,
+    models: Option<&std::path::Path>,
     free_mb: Option<u64>,
     title: &str,
     transcript: &str,
     chat: Option<&str>,
     stop: &dyn Fn() -> bool,
 ) -> Result<(Output, Option<String>), Failure> {
-    let store = azul_localai::store::ModelStore::at(models);
-    let mut local = azul_localai::local::LocalWriter::of(&store, free_mb);
+    let mut local = models.and_then(|folder| azul_localai::local::LocalWriter::of(&azul_localai::store::ModelStore::at(folder), free_mb));
     let generator = local.as_mut().map(|writer| writer as &mut dyn Generator);
     let (output, model_error) = write_notes_checked(title, transcript, chat, generator, stop)?;
     let problem = local.as_ref().and_then(|writer| match (model_error, writer.problem()) {
@@ -392,7 +392,7 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
         // The person allowed a provider for meeting notes: the transcript goes there.
         Some(remote) => (write_notes_at(remote, job.keyring.as_ref(), &job.title, &transcript, chat.as_deref(), &stopped), None),
         // This computer: the writer model installed here, else the key sentences, in the language of the thread.
-        None => match write_notes_here(&job.models, job.free_mb, &job.title, &transcript, chat.as_deref(), &stopped) {
+        None => match write_notes_here(job.models.as_deref(), job.free_mb, &job.title, &transcript, chat.as_deref(), &stopped) {
             Ok((output, problem)) => (Ok(output), problem),
             Err(failure) => (Err(failure), None),
         },
@@ -439,7 +439,8 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());
-    let models = azul_appkit::ai_page::models_root_of(&s.kit);
+    let sample = s.kit.clone().downcast_ref::<azul_appkit::ui::Kit>().is_some_and(|kit| kit.args.sample);
+    let models = (!sample).then(|| azul_appkit::ai_page::models_root_of(&s.kit));
     let free_mb = azul_appkit::ai_page::free_ram_mb();
     let keyring = s.keyrings.background();
     let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, keyring, models, free_mb, stop };

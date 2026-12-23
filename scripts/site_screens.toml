@@ -854,8 +854,6 @@ platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "A room with the key sentences of the call written at its side, under the button Write notes."
-# No model fits into this little memory, so the key sentences are written, as on a computer with no model.
-env = { AZLIN_AI_FREE_MB = "256" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -1126,18 +1124,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
-# 956748 bytes measured for the twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each.
+# 956748 bytes measured for twelve scenes, eleven are left (run 48400306480): the pages of the sections are 90 to 130 KB each.
 app_bytes = 1100000
-
-[[app.scene]]
-platform = "desktop"
-name = "Welcome"
-key = "welcome"
-alt = "The first step of the install, in the window of the workspace. It asks for the address of a storage server and a team drive ID."
-steps = [
-  { op = "azworkspace_scene", name = "install-open" },
-  { op = "wait_settled" },
-]
 
 [[app.scene]]
 platform = "desktop"
