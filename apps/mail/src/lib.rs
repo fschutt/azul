@@ -2790,15 +2790,19 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
 
 // ==== Send / Receive of Local Folders: the mail written without an account ====
 
+fn everyone_has(entry: &send::OutboxEntry) -> bool {
+    !entry.recipients.is_empty() && entry.recipients.iter().all(|r| r.state == send::RecipientProgress::Sent)
+}
+
 /// How many mails of an Outbox went out in a retry (`results`), and how many still wait or failed. A mail that this pass did not try is in no
 /// result: its next try is later, it failed before, or the drive sends nothing. So what waits and what failed is counted in `left`, the
-/// Outbox after the pass.
+/// Outbox after the pass. A mail that everyone has, and only its copy is not in Sent, did not fail: the Outbox says what is missing.
 fn outbox_counts(results: &[(String, send::SendStatus)], left: &[send::OutboxEntry]) -> (usize, usize, usize) {
     let mut counts = (0, 0, 0);
     for entry in left {
         match entry.state {
             send::OutboxState::Queued => counts.1 += 1,
-            send::OutboxState::Failed => counts.2 += 1,
+            send::OutboxState::Failed => counts.2 += usize::from(!everyone_has(entry)),
         }
     }
     for (id, status) in results {

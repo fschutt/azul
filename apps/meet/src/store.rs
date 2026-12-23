@@ -405,35 +405,35 @@ impl Read<String> {
 }
 
 /// The files of an earlier run that neither read nor move aside. What belongs there is not written over them: it waits, and the files of
-/// a meeting are looked at again now and then ([`Blocked::again`]); the list of the rooms is read at the next start.
+/// a meeting and the list of the rooms are looked at again now and then ([`Blocked::again`]).
 #[derive(Debug, Default)]
 pub struct Blocked {
     index: Option<Unread>,
+    /// The list of the rooms is being read again.
+    index_read: bool,
     /// By the meeting they belong to.
     rooms: BTreeMap<String, Unread>,
-    /// When the meetings were looked at again (ms).
+    /// When they were looked at again (ms).
     looked_at: u64,
 }
 
+/// What of [`Blocked`] is read again now.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Again {
+    pub index: bool,
+    pub rooms: Vec<String>,
+}
+
 impl Blocked {
-    /// `meet/rooms.json` did not read at start.
-    pub fn index_unread(&mut self, unread: &Unread) {
-        match unread.aside {
-            Aside::InPlace => self.index = Some(unread.clone()),
-            Aside::At(_) => {}
-        }
+    /// `meet/rooms.json` was read.
+    pub fn read_index(&mut self, index: &Read<RoomIndex>) {
+        self.index_read = false;
+        self.index = in_place(index).cloned();
     }
 
     /// The files of `meeting` were read.
     pub fn read(&mut self, meeting: &str, files: &[&Read<String>]) {
-        let in_place = files.iter().find_map(|read| match read {
-            Read::Unread(unread) => match unread.aside {
-                Aside::InPlace => Some(unread),
-                Aside::At(_) => None,
-            },
-            Read::New | Read::Here(_) => None,
-        });
-        match in_place {
+        match files.iter().find_map(|read| in_place(read)) {
             Some(unread) => self.rooms.insert(meeting.to_string(), unread.clone()),
             None => self.rooms.remove(meeting),
         };
@@ -457,13 +457,26 @@ impl Blocked {
         self.index.as_ref().or_else(|| self.rooms.values().next())
     }
 
-    /// The meetings to look at again at `now` (ms).
-    pub fn again(&mut self, now: u64) -> Vec<String> {
-        if self.rooms.is_empty() || now.saturating_sub(self.looked_at) < RETRY_MS {
-            return Vec::new();
+    /// What to look at again at `now` (ms).
+    pub fn again(&mut self, now: u64) -> Again {
+        if self.first().is_none() || now.saturating_sub(self.looked_at) < RETRY_MS {
+            return Again::default();
         }
         self.looked_at = now;
-        self.rooms.keys().cloned().collect()
+        let index = self.has_index() && !self.index_read;
+        self.index_read |= index;
+        Again { index, rooms: self.rooms.keys().cloned().collect() }
+    }
+}
+
+/// The file, when it neither reads nor moved aside.
+fn in_place<T>(read: &Read<T>) -> Option<&Unread> {
+    match read {
+        Read::Unread(unread) => match unread.aside {
+            Aside::InPlace => Some(unread),
+            Aside::At(_) => None,
+        },
+        Read::New | Read::Here(_) => None,
     }
 }
 
@@ -806,9 +819,11 @@ impl Files {
     /// What the person was told no longer holds: everything landed, or they went on for so long that what came since is news.
     pub fn told_ends(&mut self, now: u64, held_back: HeldBack) -> Landed {
         let landed = self.open() == 0 && held_back.count() == 0;
+        if landed && !self.hold.closing {
+            self.waits_since = None;
+        }
         if self.hold.told && (landed || now.saturating_sub(self.told_at) > TOLD_MS) {
             self.hold.told = false;
-            self.waits_since = None;
             Landed::Changed
         } else {
             Landed::Same
@@ -825,15 +840,16 @@ impl Files {
     }
 
     fn stepped(&mut self, step: MainClose, now: u64, held_back: HeldBack) {
+        // A write that hangs still does: the next close goes past it, also the one that the engine asks when the app shuts its window.
+        let since = self.waits_since.filter(|_| self.waits(held_back));
         match step {
             MainClose::Wait => self.waits_since = self.waits_since.or(Some(now)),
             MainClose::Tell => {
-                // a write that hangs still does: the next close goes past it
-                self.waits_since = self.waits_since.filter(|_| self.waits(held_back));
+                self.waits_since = since;
                 self.told_at = now;
                 self.told_of = (self.open() + held_back.count()).max(1);
             }
-            MainClose::Close => self.waits_since = None,
+            MainClose::Close => self.waits_since = since,
         }
     }
 
@@ -996,6 +1012,25 @@ pub fn read_meeting(
         on_read,
     });
     info.add_thread(ThreadId::unique(), Thread::create(init, reply_to, read_thread));
+}
+
+struct IndexInit {
+    root: PathBuf,
+    on_read: WriteBackCallbackType,
+}
+
+extern "C" fn index_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((root, on_read)) = init.downcast_ref::<IndexInit>().map(|i| (i.root.clone(), i.on_read)) else {
+        return;
+    };
+    let index = load_index(&root);
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_read, RefAny::new(index))));
+}
+
+/// Reads `meet/rooms.json` again on an azul Thread; `on_read(reply_to, Read<RoomIndex>, info)` gets it on the UI thread.
+pub fn read_index_again(info: &mut CallbackInfo, root: &Path, reply_to: RefAny, on_read: WriteBackCallbackType) {
+    let init = RefAny::new(IndexInit { root: root.to_path_buf(), on_read });
+    info.add_thread(ThreadId::unique(), Thread::create(init, reply_to, index_thread));
 }
 
 #[cfg(test)]

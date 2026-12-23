@@ -178,8 +178,8 @@ azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
 azchat-backup-why-no-folder = der Ordner des Team-Laufwerks fehlt
 azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
 azchat-backup-unread = { $count ->
-    [one] Gesichert, bis auf 1 Teil, der auf diesem Gerät nicht lesbar ist
-   *[other] Gesichert, bis auf { $count } Teile, die auf diesem Gerät nicht lesbar sind
+    [one] In den Ordner des Team-Laufwerks kopiert, bis auf 1 Teil, der auf diesem Gerät nicht lesbar ist
+   *[other] In den Ordner des Team-Laufwerks kopiert, bis auf { $count } Teile, die auf diesem Gerät nicht lesbar sind
  }
 azchat-backup-unkept = Nicht alle Chats sind auf diesem Gerät gespeichert
 azchat-close-without = Noch einmal schließen, um trotzdem zu beenden.

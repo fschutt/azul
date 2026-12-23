@@ -522,14 +522,16 @@ fn fold_restored(s: &mut ChatApp, found: Found) -> Restored {
 /// Every [`EVERY_MS`]: a copy, when one can run.
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
-    let started = match data.downcast_mut::<ChatApp>() {
+    let shows_more = match data.downcast_mut::<ChatApp>() {
         Some(mut guard) => {
+            let unkept = guard.unkept.len();
             guard.keep_again();
-            can_push(&guard) && begin(&mut guard, &mut info.callback_info, &app, Work::Push)
+            let started = can_push(&guard) && begin(&mut guard, &mut info.callback_info, &app, Work::Push);
+            started || guard.unkept.len() != unkept
         }
         None => false,
     };
-    if started {
+    if shows_more {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
         TimerCallbackReturn::continue_unchanged()

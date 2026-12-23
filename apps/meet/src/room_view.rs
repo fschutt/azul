@@ -393,8 +393,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
     close_devices(s);
     s.plan = routes::Plan::default();
     s.relay = Relaying::default();
-    s.record = None;
-    s.unsaved.record = false;
+    data_tree::keep_record(s);
     s.speaker = speaker::ActiveSpeaker::new();
     // The room's chat-only viewers connected for the call's room go with the call.
     if let Some(id) = call_room_id(s) {
