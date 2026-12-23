@@ -6,7 +6,7 @@ use std::{
 
 use super::*;
 use crate::{
-    help::{id, keys},
+    help::{id, me, me_with},
     link::answer,
 };
 
@@ -19,23 +19,20 @@ struct There {
     member: Arc<AtomicBool>,
 }
 
-fn me() -> Arc<Me> {
-    Arc::new(Me::new(keys().1, Arc::new(azlin_tls::strict_provider())).unwrap())
-}
-
 impl There {
     fn new() -> There {
-        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me());
+        let member = Arc::new(AtomicBool::new(true));
+        let is_in = Arc::clone(&member);
+        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| is_in.load(Ordering::SeqCst))));
         let server = Server { name: "there".to_string(), id: *me.id(), addresses: vec![listener.local_addr().unwrap()], note: String::new() };
-        let there = There { server, asked: Arc::default(), mood: Arc::default(), member: Arc::new(AtomicBool::new(true)) };
-        let (asked, mood, member) = (Arc::clone(&there.asked), Arc::clone(&there.mood), Arc::clone(&there.member));
+        let there = There { server, asked: Arc::default(), mood: Arc::default(), member };
+        let (asked, mood) = (Arc::clone(&there.asked), Arc::clone(&there.mood));
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let (me, asked, mood, member) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood), Arc::clone(&member));
+                let (me, asked, mood) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood));
                 thread::spawn(move || {
-                    let is_member = |_: &str, _: &Id| member.load(Ordering::SeqCst);
-                    let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), &mut |network, id| is_member(network, id), Instant::now() + HANDSHAKE_TIME) else { return };
-                    link.serve(&is_member, ANSWERER_WAITS, &mut |link, question| {
+                    let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) else { return };
+                    link.serve(ANSWERER_WAITS, &mut |link, question| {
                         asked.fetch_add(1, Ordering::SeqCst);
                         match mood.load(Ordering::SeqCst) {
                             0 => link.reply(b"ok", &question, b"load 1", Instant::now() + HANDSHAKE_TIME),
@@ -79,7 +76,7 @@ fn questions_go_over_the_link_that_waits() {
     assert_eq!(peer.ask_health(&me, &question(b"health")).unwrap().body, b"health");
     assert_eq!(peer.link_counts(), (1, 0, 2), "the link for health is no link for other questions");
     // A record holds a whole question.
-    assert!(matches!(peer.ask(&me, &question(&long)), Err(Failed::NoAnswer(_))));
+    assert!(peer.ask(&me, &question(&long)).unwrap_err().was_not_asked());
 }
 
 #[test]
