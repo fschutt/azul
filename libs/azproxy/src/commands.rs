@@ -314,6 +314,9 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
+    if let Some(cap) = crate::app::MemoryCap::ask(proxy.proxy_root()).line() {
+        say(out, &format!("memory cap    {cap}"))?;
+    }
     match crate::app::memory_of_runner(proxy.proxy_root()) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {

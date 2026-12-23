@@ -28,6 +28,7 @@ use std::{
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
+    cap::Standing,
     forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
@@ -321,62 +322,122 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
-/// What this server knows of the walls that its kernel keeps around the apps.
+/// A word that the runner says about itself, and that counts for all of its apps.
+pub trait OfRunner: Copy {
+    /// Its name in the state of the runner.
+    const KEY: &'static str;
+    /// What it is about, in the list of problems.
+    const ABOUT: &'static str;
+    fn of_word(word: &str) -> Option<Self>;
+    fn sentence(self) -> &'static str;
+    /// Whether the owner has to do something about it.
+    fn is_a_problem(self) -> bool;
+}
+
+/// What the kernel keeps the apps to.
+impl OfRunner for Kept {
+    const KEY: &'static str = "walls";
+    const ABOUT: &'static str = "walls of the apps";
+
+    fn of_word(word: &str) -> Option<Kept> {
+        Kept::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Kept::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Kept::Files | Kept::FilesAndPorts => false,
+            Kept::NotAsked | Kept::EngineOnly => true,
+        }
+    }
+}
+
+/// Whether an app that takes too much memory ends alone.
+impl OfRunner for Standing {
+    const KEY: &'static str = "memory_cap";
+    const ABOUT: &'static str = "memory cap of the apps";
+
+    fn of_word(word: &str) -> Option<Standing> {
+        Standing::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Standing::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Standing::InForce | Standing::ByHand => false,
+            Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
+        }
+    }
+}
+
+/// What this server knows of such a word.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Walls {
+pub enum Told<T> {
     /// There is no runner on this server.
     NoRunner,
     /// Nobody asked the runner yet.
     NotLooked,
     /// The runner gave no answer; why.
     NoAnswer(String),
-    /// The runner answered and named no walls.
+    /// The runner answered and did not name it.
     NotSaid,
     /// The runner said a word that this version does not know.
     NotKnown(String),
-    Said(Kept),
+    Said(T),
 }
 
-impl Walls {
+/// The walls that the kernel keeps around the apps.
+pub type Walls = Told<Kept>;
+/// The hard cap on the memory of each app.
+pub type MemoryCap = Told<Standing>;
+
+impl<T: OfRunner> Told<T> {
     /// What the state of a runner says.
-    pub fn read(state: &serde_json::Value) -> Walls {
-        match state["walls"].as_str() {
-            None => Walls::NotSaid,
-            Some(word) => Kept::of_word(word).map_or_else(|| Walls::NotKnown(word.to_string()), Walls::Said),
+    pub fn read(state: &serde_json::Value) -> Told<T> {
+        match state[T::KEY].as_str() {
+            None => Told::NotSaid,
+            Some(word) => T::of_word(word).map_or_else(|| Told::NotKnown(word.to_string()), Told::Said),
         }
     }
 
     /// Asks the runner of the proxy at `root`.
-    pub fn ask(root: &Path) -> Walls {
+    pub fn ask(root: &Path) -> Told<T> {
         let socket = socket_for(root);
         match socket.try_exists() {
-            Ok(false) => Walls::NoRunner,
-            Err(error) => Walls::NoAnswer(error.to_string()),
-            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Walls::NoAnswer, |state| Walls::read(&state)),
+            Ok(false) => Told::NoRunner,
+            Err(error) => Told::NoAnswer(error.to_string()),
+            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
         }
     }
 
-    /// The words behind `app walls` in the status; `None` on a server that runs no apps.
+    /// The words behind its name in the status; `None` on a server that runs no apps.
     #[must_use]
     pub fn line(&self) -> Option<String> {
         match self {
-            Walls::NoRunner => None,
-            Walls::NotLooked => Some("not known yet".to_string()),
-            Walls::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
-            Walls::NotSaid => Some("not known: the runner does not say".to_string()),
-            Walls::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
-            Walls::Said(kept) => Some(kept.sentence().to_string()),
+            Told::NoRunner => None,
+            Told::NotLooked => Some("not known yet".to_string()),
+            Told::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
+            Told::NotSaid => Some("not known: the runner does not say".to_string()),
+            Told::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
+            Told::Said(said) => Some(said.sentence().to_string()),
         }
     }
 
-    /// What the owner has to know: the apps have fewer walls than they could, or nobody can say. A runner that gives no answer is told
+    /// What the owner has to know: the apps are kept to less than they could be, or nobody can say. A runner that gives no answer is told
     /// of where its apps are.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         match self {
-            Walls::NoRunner | Walls::NotLooked | Walls::NoAnswer(_) | Walls::Said(Kept::Files | Kept::FilesAndPorts) => None,
-            Walls::NotSaid | Walls::NotKnown(_) | Walls::Said(Kept::NotAsked | Kept::EngineOnly) => self.line().map(|line| format!("walls of the apps: {line}")),
+            Told::NoRunner | Told::NotLooked | Told::NoAnswer(_) => None,
+            Told::Said(said) if !said.is_a_problem() => None,
+            Told::NotSaid | Told::NotKnown(_) | Told::Said(_) => self.line().map(|line| format!("{}: {line}", T::ABOUT)),
         }
     }
 }
@@ -407,6 +468,8 @@ pub struct Held {
     /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
     pub limit_mib: Option<u64>,
     pub processes: u64,
+    /// How often a hard cap on the memory ended a process of the versions that are there.
+    pub ends_by_a_cap: u64,
 }
 
 /// The memory of the app of a site, as the runner tells it.
@@ -415,7 +478,7 @@ pub struct Held {
 pub enum AppMemory {
     Holds(Held),
     /// No process of the app is there: it sleeps, it starts, or it failed.
-    NoProcess,
+    NoProcess { ends_by_a_cap: u64 },
     /// The runner has no such site.
     NotAtRunner,
     /// The runner did not answer, or not within two seconds.
@@ -428,8 +491,10 @@ impl AppMemory {
     #[must_use]
     pub fn to_json(self) -> serde_json::Value {
         match self {
-            AppMemory::Holds(Held { held_mib, limit_mib, processes }) => serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes }),
-            AppMemory::NoProcess => serde_json::json!({ "is": "no-process" }),
+            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_by_a_cap }) => {
+                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_by_a_cap": ends_by_a_cap })
+            }
+            AppMemory::NoProcess { ends_by_a_cap } => serde_json::json!({ "is": "no-process", "ends_by_a_cap": ends_by_a_cap }),
             AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
             AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
             AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
@@ -438,12 +503,13 @@ impl AppMemory {
 
     /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
     pub fn from_json(value: &serde_json::Value) -> AppMemory {
+        let ends_by_a_cap = value["ends_by_a_cap"].as_u64();
         match value["is"].as_str() {
-            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64()) {
-                (Some(held_mib), Some(processes)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes }),
-                (None, _) | (_, None) => AppMemory::NotKnown,
+            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_by_a_cap) {
+                (Some(held_mib), Some(processes), Some(ends_by_a_cap)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_by_a_cap }),
+                (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
             },
-            Some("no-process") => AppMemory::NoProcess,
+            Some("no-process") => ends_by_a_cap.map_or(AppMemory::NotKnown, |ends_by_a_cap| AppMemory::NoProcess { ends_by_a_cap }),
             Some("not-at-runner") => AppMemory::NotAtRunner,
             Some("no-answer") => AppMemory::NoAnswer,
             Some(_) | None => AppMemory::NotKnown,
@@ -465,6 +531,7 @@ pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemor
     let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
     let mut sum = Held::default();
     for version in versions {
+        sum.ends_by_a_cap += version["ends_by_a_cap"].as_u64().unwrap_or(0);
         let first = u64::from(version["pid"].is_u64());
         let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
         if first + more > 0 {
@@ -474,7 +541,7 @@ pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemor
         }
     }
     if sum.processes == 0 {
-        return AppMemory::NoProcess;
+        return AppMemory::NoProcess { ends_by_a_cap: sum.ends_by_a_cap };
     }
     sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
     AppMemory::Holds(sum)

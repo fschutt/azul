@@ -284,18 +284,23 @@ fn service_fact(label: &str, service: &azworkspace_core::site_day::Service) -> D
     fact(Some(level), label, &text)
 }
 
-/// `1312 MB, 3 processes`, or `1312 MB of 2048 MB, 3 processes` for a site with a limit for all of them.
+/// `1312 MB, 3 processes`, or `1312 MB of 2048 MB, 3 processes` for a site with a limit for all of them. A warning, when the system ended a process
+/// because it took too much.
 fn app_memory_fact(memory: &AppMemory) -> Dom {
+    let with_ends = |text: String, ends: u64| match ends {
+        0 => (None, text),
+        1.. => (Some(Level::Warn), t_args("azworkspace-site-app-memory-ended", &[("memory", Arg::from(text)), ("count", Arg::from(ends))])),
+    };
     let (level, text) = match *memory {
-        AppMemory::Holds { held_bytes, limit_bytes, processes } => {
+        AppMemory::Holds { held_bytes, limit_bytes, processes, ends_by_a_cap } => {
             let held = size_text(held_bytes);
             let of = match limit_bytes {
                 Some(limit) => t_args("azworkspace-site-memory-of", &[("used", Arg::from(held)), ("total", Arg::from(size_text(limit)))]),
                 None => held,
             };
-            (None, t_args("azworkspace-site-app-memory-now", &[("memory", Arg::from(of)), ("count", Arg::from(processes))]))
+            with_ends(t_args("azworkspace-site-app-memory-now", &[("memory", Arg::from(of)), ("count", Arg::from(processes))]), ends_by_a_cap)
         }
-        AppMemory::NoProcess => (None, t("azworkspace-site-app-memory-no-process")),
+        AppMemory::NoProcess { ends_by_a_cap } => with_ends(t("azworkspace-site-app-memory-no-process"), ends_by_a_cap),
         AppMemory::NotAtRunner => (Some(Level::Warn), t("azworkspace-site-app-memory-not-started")),
         AppMemory::NoAnswer => (Some(Level::Warn), t("azworkspace-site-app-memory-no-answer")),
         AppMemory::NotKnown => (Some(Level::Warn), t("azworkspace-site-app-memory-not-known")),

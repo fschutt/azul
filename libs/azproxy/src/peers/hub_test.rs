@@ -77,14 +77,14 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     let word = word.lock().unwrap().clone();
                     if word == "just started" {
                         // Nothing was announced to it yet.
-                        let _ = raw::write_answer(&mut stream, 200, &[], b"{\"version\":\"0.1.0\",\"walls\":\"files\",\"sites\":{}}");
+                        let _ = raw::write_answer(&mut stream, 200, &[], b"{\"version\":\"0.1.0\",\"walls\":\"files\",\"memory_cap\":\"in-force\",\"sites\":{}}");
                         return;
                     }
                     let number = *live.lock().unwrap();
                     let live = if word == "ready" && number > 0 { number.to_string() } else { "null".to_string() };
                     let other = if number <= 1 { String::new() } else { format!(",{{\"version\":{number},\"state\":\"ready\"}}") };
                     let folders = folders.lock().unwrap().clone();
-                    let json = format!("{{\"version\":\"0.1.0\",\"walls\":\"files\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}{other}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
+                    let json = format!("{{\"version\":\"0.1.0\",\"walls\":\"files\",\"memory_cap\":\"in-force\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}{other}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
                     let _ = raw::write_answer(&mut stream, 200, &[], json.as_bytes());
                     return;
                 }

@@ -89,9 +89,11 @@ pub enum AppMemory {
         /// The limit that the site has for all of them; `None` for a site without one.
         limit_bytes: Option<u64>,
         processes: u64,
+        /// How often the system ended a process of the app because it took more than its cap.
+        ends_by_a_cap: u64,
     },
     /// The app sleeps, starts, or failed.
-    NoProcess,
+    NoProcess { ends_by_a_cap: u64 },
     /// The app runner of the server has no such site.
     NotAtRunner,
     /// The app runner did not answer.
@@ -167,12 +169,13 @@ fn service(value: Option<&Value>) -> Option<Service> {
 fn app_memory(value: Option<&Value>) -> Option<AppMemory> {
     let value = value.filter(|value| value.is_object())?;
     let mib = |key: &str| value.get(key).and_then(Value::as_u64).map(|mib| mib.saturating_mul(1 << 20));
+    let ends_by_a_cap = value["ends_by_a_cap"].as_u64();
     Some(match value["is"].as_str() {
-        Some("holds") => match (mib("held_mib"), value["processes"].as_u64()) {
-            (Some(held_bytes), Some(processes)) => AppMemory::Holds { held_bytes, limit_bytes: mib("limit_mib"), processes },
-            (None, _) | (_, None) => AppMemory::NotKnown,
+        Some("holds") => match (mib("held_mib"), value["processes"].as_u64(), ends_by_a_cap) {
+            (Some(held_bytes), Some(processes), Some(ends_by_a_cap)) => AppMemory::Holds { held_bytes, limit_bytes: mib("limit_mib"), processes, ends_by_a_cap },
+            (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
         },
-        Some("no-process") => AppMemory::NoProcess,
+        Some("no-process") => ends_by_a_cap.map_or(AppMemory::NotKnown, |ends_by_a_cap| AppMemory::NoProcess { ends_by_a_cap }),
         Some("not-at-runner") => AppMemory::NotAtRunner,
         Some("no-answer") => AppMemory::NoAnswer,
         Some(_) | None => AppMemory::NotKnown,
@@ -410,7 +413,7 @@ impl SiteDay {
                 certificate: Certificate::Days(61),
                 app: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
                 relay: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
-                app_memory: Some(AppMemory::Holds { held_bytes: (1_280 + tilt * 32) << 20, limit_bytes: None, processes: 3 }),
+                app_memory: Some(AppMemory::Holds { held_bytes: (1_280 + tilt * 32) << 20, limit_bytes: None, processes: 3, ends_by_a_cap: 0 }),
             }
         };
         SiteDay { host: host.to_string(), servers: vec![server("pages-1", 1), server("pages-2", 4)] }

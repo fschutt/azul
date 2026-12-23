@@ -80,9 +80,10 @@ fn the_memory_of_the_app_is_read_and_a_server_that_does_not_say_it_has_none() {
         let text = json!({ "proxies": [proxy] }).to_string();
         SiteDay::parse(text.as_bytes(), "shop.example.org").unwrap().servers[0].app_memory
     };
-    assert_eq!(day(json!({ "is": "holds", "held_mib": 900, "limit_mib": 2048, "processes": 3 })), Some(AppMemory::Holds { held_bytes: 900 << 20, limit_bytes: Some(2048 << 20), processes: 3 }));
-    assert_eq!(day(json!({ "is": "holds", "held_mib": 90, "limit_mib": null, "processes": 1 })), Some(AppMemory::Holds { held_bytes: 90 << 20, limit_bytes: None, processes: 1 }));
-    for (word, memory) in [("no-process", AppMemory::NoProcess), ("not-at-runner", AppMemory::NotAtRunner), ("no-answer", AppMemory::NoAnswer), ("holds", AppMemory::NotKnown), ("rests", AppMemory::NotKnown)] {
+    assert_eq!(day(json!({ "is": "holds", "held_mib": 900, "limit_mib": 2048, "processes": 3, "ends_by_a_cap": 0 })), Some(AppMemory::Holds { held_bytes: 900 << 20, limit_bytes: Some(2048 << 20), processes: 3, ends_by_a_cap: 0 }));
+    assert_eq!(day(json!({ "is": "holds", "held_mib": 90, "limit_mib": null, "processes": 1, "ends_by_a_cap": 4 })), Some(AppMemory::Holds { held_bytes: 90 << 20, limit_bytes: None, processes: 1, ends_by_a_cap: 4 }));
+    assert_eq!(day(json!({ "is": "no-process", "ends_by_a_cap": 2 })), Some(AppMemory::NoProcess { ends_by_a_cap: 2 }));
+    for (word, memory) in [("no-process", AppMemory::NotKnown), ("not-at-runner", AppMemory::NotAtRunner), ("no-answer", AppMemory::NoAnswer), ("holds", AppMemory::NotKnown), ("rests", AppMemory::NotKnown)] {
         assert_eq!(day(json!({ "is": word })), Some(memory), "{word}");
     }
     assert_eq!((day(Value::Null), day(json!({}))), (None, Some(AppMemory::NotKnown)), "a site without an app has none");

@@ -1364,6 +1364,19 @@ fn the_status_names_a_kernel_that_keeps_no_walls() {
 }
 
 #[test]
+fn a_memory_cap_that_is_not_in_force_is_always_said() {
+    for standing in Standing::ALL {
+        let told = MemoryCap::read(&serde_json::json!({ "memory_cap": standing.word() }));
+        assert_eq!(told, MemoryCap::Said(standing));
+        let (line, not) = (told.line().unwrap(), standing != Standing::InForce);
+        assert_eq!((line.to_lowercase().starts_with("not in force"), told.problem().is_some()), (not, not && standing != Standing::ByHand), "{line}");
+    }
+    let silent = MemoryCap::read(&serde_json::json!({ "walls": "files" }));
+    assert_eq!(silent, MemoryCap::NotSaid);
+    assert!(silent.line().is_some_and(|line| line.starts_with("not known")) && silent.problem().is_some_and(|why| why.starts_with("memory cap of the apps: not known")));
+}
+
+#[test]
 fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
     assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
@@ -1389,15 +1402,15 @@ fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
         "shop.example.org": { "live": 3, "versions": [
             { "version": 2, "pid": null, "held_mib": 0, "site_memory_mb": 512 },
             { "version": 3, "pid": 11, "held_mib": 900, "site_memory_mb": 2048, "workers": [{ "pid": 12 }, { "pid": 13 }, { "pid": null }] },
-            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null }] },
+            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null, "ends_by_a_cap": 2 }] },
         "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15 }] },
-        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] } } });
+        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0, "ends_by_a_cap": 5 }] } } });
     let of = |host: &str| memory_of_site(Some(&state), host);
-    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4 }));
-    assert_eq!([of("old.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NoProcess, AppMemory::NotAtRunner]);
+    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4, ends_by_a_cap: 2 }));
+    assert_eq!([of("old.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NoProcess { ends_by_a_cap: 5 }, AppMemory::NotAtRunner]);
     assert_eq!([memory_of_site(None, "shop.example.org"), memory_of_site(Some(&serde_json::json!({})), "shop.example.org")], [AppMemory::NoAnswer, AppMemory::NotKnown]);
-    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1 });
-    for memory in [of("shop.example.org"), open, AppMemory::NoProcess, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
+    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1, ends_by_a_cap: 0 });
+    for memory in [of("shop.example.org"), open, AppMemory::NoProcess { ends_by_a_cap: 0 }, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
         assert_eq!(AppMemory::from_json(&memory.to_json()), memory);
     }
     for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
