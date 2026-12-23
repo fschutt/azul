@@ -12,7 +12,7 @@
 //! WHEN IT TOUCHES THE LOCAL NETWORK: binding the endpoint starts the engine's local-network discovery, and on a phone the system asks the
 //! person about it then. So a phone that was paired with a Mac connects when the app starts (the question was answered when it was paired),
 //! and a phone that was not binds nothing until the person starts a pairing ([`has_saved_mac`], `Root::wants_connection_for`): the first
-//! screen, "Scan QR code" and "Try it without a Mac" use no network at all.
+//! screen, "Scan QR code" and "Try without Mac" use no network at all.
 
 use std::path::{Path, PathBuf};
 

@@ -86,7 +86,7 @@ pub enum Action {
     DismissHint,
     /// "Continue reviewing": back to the return point.
     ContinueReviewing,
-    /// "Try it without a Mac": a pretend Mac answers.
+    /// "Try without Mac": a pretend Mac answers.
     Demo,
     /// Back from the demo to the real connection.
     LeaveDemo,
@@ -275,7 +275,7 @@ impl Root {
     }
 
     /// Whether `action` starts something that needs the real connection, which the phone's own app has not made yet: pasting text that is
-    /// a pairing offer. Nothing else does (the first screen, "Scan QR code" and "Try it without a Mac" use no network), so a phone that
+    /// a pairing offer. Nothing else does (the first screen, "Scan QR code" and "Try without Mac" use no network), so a phone that
     /// was never paired touches the local network when the person starts a pairing and not before, and the demo never does.
     #[must_use]
     pub fn wants_connection_for(&self, action: &Action) -> bool {

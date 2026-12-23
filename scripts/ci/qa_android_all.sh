@@ -2,7 +2,7 @@
 # qa_android_all.sh <directory of the APKs | primary mobile-e2e apk>: EVERYTHING of the Android QA in one runner job and one short command:
 #   the lifecycle of the primary APK on two emulator GL modes (swiftshader_indirect, guest), the 10-start series against the floor
 #   APK, the e2e session with the AzWidgets scenarios, and a first look at the other apps (AzMaps, AzMeet, AzPaint, AzWriter,
-#   AzCompanion, with the press of AzCompanion's 'Try it without a Mac') on the same boot.
+#   AzCompanion, with the press of AzCompanion's 'Try without Mac') on the same boot.
 # With a DIRECTORY the APKs are the ones scripts/ci/android_build_all.sh made (AzWidgets-e2e-android-x86_64.apk is the primary, the
 # plain <App>-android-x86_64.apk files the first look): the job fetches them from the build run's artifact itself,
 #   scripts/remote.sh run <ref> ubuntu-22.04 'gh run download <build run id> -n remote-Linux -D apks && bash scripts/ci/qa_android_all.sh apks/demo-out/apps' --artifacts 'demo-out/qa/**'
@@ -18,7 +18,7 @@ export AZ_QA_SERIES=10
 export AZ_FLOOR=1
 export AZ_QA_STARTUP=1   # the engine's own startup timeline of every start of the series (master from d35a2a4b6f on; harmless on an older build)
 export AZ_QA_SCENARIOS="apps/widgets/e2e/building_blocks.json apps/widgets/e2e/every_input_form.json apps/widgets/e2e/tab_looks.json"
-export AZ_QA_TAPS="AzCompanion-android-x86_64=Try it without a Mac"
+export AZ_QA_TAPS="AzCompanion-android-x86_64=Try without Mac"
 # a gpu request that ran the CPU renderer FAILS only when this tree has an Android GPU path at all
 [ -f dll/src/desktop/shell2/android/gpu.rs ] && export AZ_QA_EXPECT_GPU=1
 export AZ_QA_ONLY_EXTRA=03,08,09,12,13
