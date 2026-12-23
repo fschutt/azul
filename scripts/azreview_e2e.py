@@ -979,7 +979,7 @@ def whiteboard(args, logs, out, binary):
             raise Failure("the words that say what to do with the loop are not on the page")
         if not app.shows("Send to whiteboard", every_dom=True):
             raise Failure("the key that sends the loop is not on the page")
-        if not app.shows("Tip: circle some code", every_dom=True):
+        if not app.shows("Circle code, then drag", every_dom=True):
             raise Failure("the first loop there ever was does not say the tip")
         if not app.has_id("__azreview_wb-overlay-0", every_dom=True):
             raise Failure("the page has no layer for the outline and the grip")
@@ -1039,7 +1039,7 @@ def whiteboard(args, logs, out, binary):
         draw_loop(app, line_box(app, strip, 20, 22))
         app.until("the second loop is armed", lambda: len(board_of(app)["armed"]) == 1)
         second = board_of(app)["armed"][0]["id"]
-        if app.shows("Tip: circle some code", every_dom=True):
+        if app.shows("Circle code, then drag", every_dom=True):
             raise Failure("the tip is said again for the second loop")
         app.click(selector="#__azreview_wb-send-%d" % second, every_dom=True)
         app.until("the second cutout is on the board", lambda: len(board_of(app)["cutouts"]) == 2)
@@ -1131,7 +1131,7 @@ def whiteboard(args, logs, out, binary):
         if board_of(app)["armed_ms"] != 3000:
             raise Failure("the setting did not make it 3 s: %s" % board_of(app)["armed_ms"])
         lone = board_of(app)["armed"][0]["id"]
-        if app.shows("Tip: circle some code", every_dom=True):
+        if app.shows("Circle code, then drag", every_dom=True):
             raise Failure("the tip was said again at the next start")
         app.until("its time is up and it is let go of", lambda: not board_of(app)["armed"])
         app.until("its words are gone", lambda: not app.has_id("__azreview_wb-chip-%d" % lone, every_dom=True))

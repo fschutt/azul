@@ -54,7 +54,7 @@ dials the key finds the Mac at its current address).
 
 WHEN TO BIND. A bind starts the engine's local-network discovery (the Mac announces its key, and looks for the phone), and on macOS and iOS
 the system asks the person about the local network the first time that happens. So bind when the person turns the companion on (a switch in
-AzReview's settings, or "Pair a phone"), and when AzReview starts only if the person left it on; a Mac that never uses a phone never binds.
+AzReview's settings, or "Pair phone"), and when AzReview starts only if the person left it on; a Mac that never uses a phone never binds.
 `IrohOptions::local_discovery` is on in this crate's defaults and is always handed to the engine explicitly, so it does not change when the
 engine's own default changes (it is going to be off: a discovery is an opt-in). The phone app does the same: a phone that was never paired
 binds when the person pastes a pairing code, and a phone that was paired binds at its start (`AzCompanion`: `net::has_saved_mac`).
@@ -145,21 +145,21 @@ in AzReview):
 
 | row | en | de |
 |---|---|---|
-| reverse pan | Reverse the pan direction of the phone | Wischrichtung des Telefons umkehren |
-| snap | Snap to the top of a page after a drag | Nach dem Ziehen an den Seitenanfang springen |
-| buzz done | Buzz when an agent is done | Vibrieren, wenn ein Agent fertig ist |
-| buzz suggestion | Buzz when an agent has a suggestion | Vibrieren, wenn ein Agent einen Vorschlag hat |
-| buzz failed | Buzz when an agent could not answer | Vibrieren, wenn ein Agent nicht antworten konnte |
+| reverse pan | Reverse pan direction of phone | Wischrichtung des Telefons umkehren |
+| snap | Snap to top of page after dragging | Nach dem Ziehen an den Seitenanfang springen |
+| buzz done | Vibrate when an agent is done | Vibrieren, wenn ein Agent fertig ist |
+| buzz suggestion | Vibrate when an agent has a suggestion | Vibrieren, wenn ein Agent einen Vorschlag hat |
+| buzz failed | Vibrate when an agent could not answer | Vibrieren, wenn ein Agent nicht antworten konnte |
 | phones | Phones | Telefone |
-| pair | Pair a phone | Telefon koppeln |
-| forget | Forget this phone | Dieses Telefon vergessen |
+| pair | Pair phone | Telefon koppeln |
+| forget | Forget phone | Telefon vergessen |
 
 The "reverse pan" row is a question that is still open with the user: the default is that the CONTENT follows the finger (a map on a
 phone); the row flips it.
 
 ## 8. Pairing, and what to keep
 
-1. "Pair a phone": `let offer = host.begin_pairing(now)` (`None` until the endpoint knows its address, and when the system gives no
+1. "Pair phone": `let offer = host.begin_pairing(now)` (`None` until the endpoint knows its address, and when the system gives no
    random bytes: `host.entropy_failed()` tells which). Show `offer.to_text()` as a QR
    code AND as text the user can copy: the phone takes the text from the clipboard ("Paste pairing code" on its pairing screen); its
    QR scanner is not built yet. A "Copy pairing code" button is therefore the path that works today. (azlin-appkit's QR encoder holds
@@ -170,7 +170,7 @@ phone); the row flips it.
    The secret is spent, `Paired { record }` arrives, the phone is served.
 4. KEEP: the Mac's key (`IrohLink::secret_key`, section 2) and the trust records (`host.paired()`: `Vec<TrustRecord>` of peer key, name,
    kind, group) in AzReview's settings; load them with `host.load_paired(..)` at the next start. Nothing else is kept on the Mac.
-5. "Forget this phone": `host.forget(now, &peer)`, then save `host.paired()`. The phone is disconnected and refused from then on; its
+5. "Forget phone": `host.forget(now, &peer)`, then save `host.paired()`. The phone is disconnected and refused from then on; its
    own screen says so and offers to pair again.
 
 A key that is not paired and arrives while no window is open is refused with a `Diagnostic`. A wrong proof three times closes the window.
