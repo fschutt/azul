@@ -144,5 +144,6 @@ fn the_question_before_a_page_goes_names_it_and_has_a_red_button() {
     let ws = window();
     let (_, dom) = show(&ws, &PageSheet::Remove { id: id_of(&ws, "Press kit") });
     assert!(has_id(&dom, "workspace-page-remove-go"));
+    assert!(has_id(&dom, "workspace-page-remove-list"), "for a server that will never answer again");
     assert!(has_id(&dom, "workspace-sheet-cancel"));
 }
