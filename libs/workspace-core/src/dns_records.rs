@@ -325,7 +325,10 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
                         let term = term.trim_start_matches(['+', '~', '-', '?']);
                         term == "mx" || term == "a" || term.starts_with("ip4:") || term.starts_with("ip6:") || term.starts_with("include:")
                     });
-                    if lets_us_send {
+                    // what the wanted line has for a relay has to be there too: the relay sends from its own addresses
+                    let relays = record.value.split_whitespace().filter(|term| term.starts_with("include:"));
+                    let has_them = relays.into_iter().all(|wanted| one.split_whitespace().any(|term| term.trim_start_matches('+').eq_ignore_ascii_case(wanted)));
+                    if lets_us_send && has_them {
                         State::Found
                     } else {
                         wrong(one)

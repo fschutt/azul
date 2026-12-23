@@ -884,7 +884,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             });
             let found = ws.domain_view_of(&name).and_then(|v| v.discovery.clone());
             match (spec, found) {
-                (Some(spec), Some(found)) if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) => {
+                // the link has no place for the part of a relay in the SPF line: the lines one by one are the way then
+                (Some(spec), Some(found))
+                    if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) && ws.workspace.domain(&name).is_some_and(|d| d.spf_include.is_none()) =>
+                {
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, services }, &mut out);
                 }
