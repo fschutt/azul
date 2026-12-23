@@ -42,7 +42,7 @@ fn server(text: &str) -> Arc<OneAnswer> {
 fn old_folder(dir: &TempDir, known_hosts: &str) -> PathBuf {
     let folder = dir.path().join("old/home");
     std::fs::create_dir_all(folder.join("proxies")).unwrap();
-    std::fs::write(folder.join("proxies/vps1"), format!("azproxy-record 1\nlogin root@203.0.113.7\nssh-port 22\nkey /home/me/.ssh/key\nbind 127.0.0.1\nport 8080\nbridge-public {}\nversion azproxy_0.2.0\n", "04".repeat(32))).unwrap();
+    std::fs::write(folder.join("proxies/vps1"), format!("azproxy-record 1\nlogin root@203.0.113.7\nssh-port 22\nkey /home/me/.ssh/key\nbind 127.0.0.1\nport 8080\nbridge-public {}\nversion azproxy_0.2.0\nlink {}\n", "04".repeat(32), "04".repeat(48))).unwrap();
     std::fs::create_dir_all(folder.join("networks")).unwrap();
     std::fs::write(folder.join("networks/mesh"), "azproxy-network 1\nepoch 0\nmember vps1\n").unwrap();
     std::fs::write(folder.join("known_hosts"), format!("{known_hosts}\n")).unwrap();
