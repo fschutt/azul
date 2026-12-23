@@ -301,10 +301,15 @@ impl Answers {
         self.watched.store(watched as u8, Ordering::Relaxed);
     }
 
-    /// Whether somebody looked at a page of the site in the last minutes: only then the answers are asked in turn. Who comes after a quiet time finds
-    /// the page as it was, and has all of it asked again.
+    /// Whether somebody looked at a page of the site in the last minutes: only then the database is asked for the sake of time. Who comes after a quiet
+    /// time finds the page as it was, and has all of it asked again.
     pub fn set_visited(&self, visited: bool) {
         self.visited.store(visited, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_visited(&self) -> bool {
+        self.visited.load(Ordering::Relaxed)
     }
 
     /// The new answer to a question of [`Answers::take_old`]. One that changed though nobody wrote its tables is remembered for
@@ -652,16 +657,17 @@ impl Answers {
         let mut inner = self.lock();
         let now = Instant::now();
         let tick = self.written.now();
-        let in_turn = self.watched.load(Ordering::Relaxed) == Watched::InTurn as u8 && self.visited.load(Ordering::Relaxed);
+        let is_visited = self.is_visited();
+        let in_turn = self.watched.load(Ordering::Relaxed) == Watched::InTurn as u8;
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
             .filter(|(_, entry)| {
-                let is_late = now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
+                let is_late = is_visited && now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
                 if in_turn && is_late && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
                     return true;
                 }
-                let is_old = !self.is_good(entry, now) || (is_late && entry.rounds == 0);
+                let is_old = self.is_written(entry, entry.tick) || (is_late && entry.rounds == 0);
                 is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
             .map(|(key, entry)| (entry.worth(), *key))

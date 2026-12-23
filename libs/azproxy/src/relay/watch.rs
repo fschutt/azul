@@ -61,9 +61,9 @@ fn word_of(tables: &[String]) -> Vec<String> {
 }
 
 impl Watch {
-    /// Looks when it is time.
+    /// Looks when it is time, and only while the site has visitors: what was written in a quiet time is found at the first look after it.
     pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers) {
-        if self.next.is_some_and(|next| Instant::now() < next) {
+        if !answers.is_visited() || self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         self.next = Some(Instant::now() + LOOK_EVERY);

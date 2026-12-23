@@ -238,8 +238,11 @@ fn every_answer_is_asked_in_turn_while_the_site_has_visitors() {
     old(500);
     assert_eq!(answers.take_old(10).len(), 1);
     answers.set_visited(false);
-    old(500);
+    old(5_000);
+    answers.lock().entries.get_mut(&key("the post")).unwrap().rounds = 0;
     assert!(answers.take_old(10).is_empty(), "nobody looks at the site");
+    answers.set_visited(true);
+    assert_eq!(answers.take_old(10).len(), 1);
 }
 
 /// No grammar decides which tables a question reads: each name in it that is a table counts.

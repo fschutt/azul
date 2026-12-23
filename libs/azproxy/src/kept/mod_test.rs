@@ -45,6 +45,34 @@ fn a_page_is_made_again_when_its_time_is_up_and_the_old_one_is_there_until_then(
     assert!(due(&kept, T + 150).is_empty());
 }
 
+/// The pages of a site that nobody looks at ask the database nothing.
+#[test]
+fn a_page_of_tables_waits_for_a_visitor_or_a_write_when_its_time_is_up() {
+    let dir = dir();
+    let site = app_version(&dir, 1);
+    let kept = Arc::new(kept(&site, rules(Again::Every(100))));
+    let app = told({
+        let kept = Arc::clone(&kept);
+        move |request, _| {
+            if request.target == "/a" {
+                kept.ran("SELECT a FROM t", 1);
+            }
+            html("page")
+        }
+    });
+    let (a, b) = (id(&site, "/a"), id(&site, "/b"));
+    make(&kept, &app, &b, T);
+    make(&kept, &app, &a, T);
+    assert_eq!(due(&kept, T + 200), ["/b idle"], "one that is made of no table costs the database nothing");
+    make(&kept, &app, &b, T + 200);
+    kept.before(&a, Class::default()).unwrap().touch(T + 210);
+    assert_eq!(due(&kept, T + 211), ["/a"]);
+    make(&kept, &app, &a, T + 211);
+    assert!(due(&kept, T + 270).is_empty());
+    kept.ran("UPDATE t SET a = 2", (T + 270) * 1000);
+    assert_eq!(due(&kept, T + 279), ["/a idle"], "a write is no matter of the clock");
+}
+
 #[test]
 fn a_render_that_fails_takes_nothing_away_and_waits_longer_each_time() {
     let dir = dir();

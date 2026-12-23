@@ -935,7 +935,9 @@ impl Kept {
                         continue;
                     }
                     let bits = if copy.made.on_write { self.marks.written_since(copy.made.reads, copy.made.tick) } else { 0 };
-                    let over = now >= copy.made.due || copy.is_old();
+                    // A page that is made of tables, and that nobody asked for since, waits for a write or for the next visitor: the database is not asked for nobody.
+                    let rests = copy.made.on_write && !copy.made.reads.is_none() && self.is_told() && !copy.is_wanted();
+                    let over = (now >= copy.made.due && !rests) || copy.is_old();
                     if !over && bits == 0 {
                         continue;
                     }

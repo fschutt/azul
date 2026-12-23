@@ -156,11 +156,17 @@ impl Keeper {
                 let (relay, stop, found) = (Arc::clone(relay), Arc::clone(&stop), Arc::clone(&found));
                 move || {
                     let (mut next_check, mut next_flush) = (Instant::now(), Instant::now() + FLUSH_EVERY);
+                    // A database that answered is not asked while nobody visits the site: who comes, comes with questions of his own.
+                    let mut is_quiet = false;
                     while !stop.load(Ordering::SeqCst) {
                         if target.as_ref().is_some_and(|target| target.take_failed()) {
                             next_check = next_check.min(Instant::now());
+                            is_quiet = false;
                         }
-                        if Instant::now() >= next_check {
+                        if is_quiet && Instant::now() >= next_check {
+                            next_check = Instant::now() + CHECK_EVERY;
+                            is_quiet = relay.answers().is_some_and(|answers| !answers.is_visited());
+                        } else if Instant::now() >= next_check {
                             let check = || target.as_ref().map_or_else(|| relay.check_backend(), Target::check);
                             // A connection that rested ends when the server starts again: a new one says whether it is there.
                             let answer = check().or_else(|error| if matches!(error, super::backend::RelayError::Io(_)) { check() } else { Err(error) }).map_err(|error| error.to_string());
@@ -174,6 +180,7 @@ impl Keeper {
                             if let Some(answers) = relay.answers().filter(|_| target.is_some()) {
                                 answers.set_down(answer.is_err());
                             }
+                            is_quiet = answer.is_ok() && target.is_some() && relay.answers().is_some_and(|answers| !answers.is_visited());
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                         }
                         if Instant::now() >= next_flush {
