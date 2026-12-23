@@ -276,7 +276,7 @@ fn a_banned_drive_takes_no_pick_up() {
 
 #[test]
 fn a_member_name_the_server_gives_itself_is_never_a_member_s() {
-    for name in ["recovery-pending", "ctl:alice", "recovery:rk_1", ""] {
+    for name in ["recovery-pending", "ctl:alice", "recovery:rk_1", "bridge-k7m2p9qx-owner", ""] {
         let (svc, seen) = scripted(rows("owner", false));
         let body = json!({ "member": name }).to_string();
         let r = ready(svc.handle(call("POST", "/v1/drives/d_x/members", &body), T));
