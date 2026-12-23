@@ -121,7 +121,9 @@ fn a_manifest_that_is_old_early_or_damaged_is_none() {
     assert!(parse(good.as_bytes(), now - 3 * 86_400).unwrap_err().contains("from the future"));
     assert!(parse(b"\xff\xfe", now).is_err());
     // a platform that no node has is left out, not an error
-    assert_eq!(parse(good.replace("x86_64-linux azci", "x86_64-windows azci").as_bytes(), now).unwrap().files, Vec::new());
+    assert_eq!(parse(good.replace("x86_64-linux azci", "riscv64-linux azci").as_bytes(), now).unwrap().files, Vec::new());
+    let of_windows = parse(good.replace("x86_64-linux azci", "x86_64-windows azci").as_bytes(), now).unwrap();
+    assert!(of_windows.file("windows", "x86_64").is_some() && of_windows.file("linux", "x86_64").is_none());
 }
 
 #[test]

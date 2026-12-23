@@ -41,6 +41,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             ("azworkspace-ask-outside-title", Words::new("azworkspace-ask-outside").arg("site", site), "azworkspace-outside-off")
         }
         Act::Team(TeamAct::StartAnew) => ("azworkspace-ask-team-title", Words::new("azworkspace-ask-team"), "azworkspace-ask-team-go"),
+        Act::Zone(crate::ws_zone::ZoneAct::RemoveToken) => ("azworkspace-ask-zone-token-title", Words::new("azworkspace-ask-zone-token"), "azworkspace-zone-remove"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

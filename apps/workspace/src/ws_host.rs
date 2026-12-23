@@ -113,6 +113,8 @@ impl Ws {
             Field::Pages(field) => self.pages_ui.drafts.set(*field, text),
             Field::File(crate::ws_openfile::FileField::Host) => self.file_ui.host = text.chars().take(253).collect(),
             Field::PageConnect(field) => self.connect_ui.drafts.set(*field, text),
+            Field::Zone(field) => self.zone_ui.set(*field, text),
+            Field::CfToken(owner) => crate::ws_cloudflare::type_key(self, owner, text),
             Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
             other => self.drafts.set(other, text),
         }
@@ -133,6 +135,7 @@ impl Ws {
             Field::Pages(field) => self.pages_ui.drafts.get(*field),
             Field::File(crate::ws_openfile::FileField::Host) => &self.file_ui.host,
             Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
+            Field::Zone(field) => self.zone_ui.text(*field),
             Field::Requests(field) => self.requests_ui.drafts.get(*field),
             other => self.drafts.get(other),
         }

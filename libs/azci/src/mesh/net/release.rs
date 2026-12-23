@@ -43,9 +43,61 @@ pub struct Release {
     pub issued: u64,
 }
 
-/// What `install` says when the new file stopped on an illegal instruction (the processor lacks a feature the file needs): the caller
-/// takes the next lower processor level.
-pub const ILLEGAL_INSTRUCTION: &str = "an illegal instruction";
+/// Why [`install`] left the program as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NotReplaced {
+    /// The processor lacks a feature that the new file needs: a file for a lower level may run.
+    IllegalInstruction,
+    /// A package manager owns the program.
+    Owned { program: PathBuf, by: &'static str },
+    /// A program that runs cannot be replaced on this system.
+    ThisSystem,
+    /// The copy beside the program is not the file that was signed.
+    OtherBytes(PathBuf),
+    /// The new file does not run here, or it says another version than the signed text.
+    DoesNotFit(String),
+    /// A file could not be written or renamed.
+    Disk(String),
+}
+
+impl std::fmt::Display for NotReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotReplaced::IllegalInstruction => write!(f, "the new file stopped on an illegal instruction: its processor level is above this one; the program is unchanged"),
+            NotReplaced::Owned { program, by } => write!(f, "{} belongs to {by}; update it with that, not with `azci update`", program.display()),
+            NotReplaced::ThisSystem => write!(f, "a program that runs cannot be replaced on Windows: `irm ci.azlin.io/install.ps1 | iex` puts the newest one there"),
+            NotReplaced::OtherBytes(copy) => write!(f, "{} does not have the bytes that the signed text names: it was not started, and the program is unchanged", copy.display()),
+            NotReplaced::DoesNotFit(why) => write!(f, "{why}; nothing was changed"),
+            NotReplaced::Disk(why) => write!(f, "{why}; the program is unchanged"),
+        }
+    }
+}
+
+impl From<NotReplaced> for String {
+    fn from(why: NotReplaced) -> String {
+        why.to_string()
+    }
+}
+
+/// The digest of a program in a signed text.
+#[derive(Clone, Copy, Debug)]
+pub enum Digest<'a> {
+    /// 64 hex digits, as the manifest of a release has it.
+    Sha256(&'a str),
+    /// The [`Release::id`] of a record.
+    Id(&'a str),
+}
+
+impl Digest<'_> {
+    fn is_of(self, file: &Path) -> Result<bool, NotReplaced> {
+        let (named, found) = match self {
+            Digest::Sha256(named) => (named, crate::runtime::sha256(file)),
+            Digest::Id(named) => (named, blobs::id_of_file(file)),
+        };
+        found.map(|found| found == named).map_err(NotReplaced::Disk)
+    }
+}
 
 /// The kind of machine this program is for.
 pub fn target() -> &'static str {
@@ -325,7 +377,7 @@ pub fn program_magic_fits(head: &[u8; 4], target: &str) -> bool {
 pub fn owned_by(exe: &Path) -> Option<&'static str> {
     let resolved = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let text = resolved.to_string_lossy().replace('\\', "/");
-    const OWNERS: [(&str, &str); 12] = [
+    const OWNERS: [(&str, &str); 13] = [
         ("/usr/bin/", "the packages of the system"),
         ("/usr/sbin/", "the packages of the system"),
         ("/usr/lib/", "the packages of the system"),
@@ -338,8 +390,11 @@ pub fn owned_by(exe: &Path) -> Option<&'static str> {
         ("/var/lib/flatpak/", "flatpak"),
         ("/Applications/", "an app bundle"),
         ("/usr/share/", "the packages of the system"),
+        ("/opt/local/", "MacPorts"),
     ];
-    OWNERS.iter().find(|(prefix, _)| text.starts_with(prefix)).map(|(_, who)| *who)
+    // below the folder of a person
+    const FOLDERS: [(&str, &str); 2] = [("/.linuxbrew/", "Homebrew"), ("/.cargo/bin/", "cargo")];
+    OWNERS.iter().find(|(prefix, _)| text.starts_with(prefix)).or_else(|| FOLDERS.iter().find(|(folder, _)| text.contains(folder))).map(|(_, who)| *who)
 }
 
 /// Whether the process was stopped by the signal SIGILL (4).
@@ -355,53 +410,78 @@ fn stopped_by_illegal_instruction(status: &std::process::ExitStatus) -> bool {
     }
 }
 
-/// Swaps the program at `exe` for `file`: the file is copied beside it, run once with `--version` (which must say `azci <version>`,
-/// with or without the build part `+g<commit>` after the version),
-/// the running one becomes `<exe>.prev`, the new one takes its name. Any failure leaves `exe` as it was. The path of the old file is
-/// the result.
-pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, String> {
+/// Whether the program at `exe` can be replaced at all, asked before anything is fetched.
+pub fn replaceable(exe: &Path) -> Result<(), NotReplaced> {
     if cfg!(windows) {
-        return Err("a running program cannot be replaced on Windows; the update is not built there".to_string());
+        return Err(NotReplaced::ThisSystem);
     }
-    if let Some(who) = owned_by(exe) {
-        return Err(format!("{} belongs to {who}; update it with that, not with `azci update`", exe.display()));
+    match owned_by(exe) {
+        Some(by) => Err(NotReplaced::Owned { program: exe.to_path_buf(), by }),
+        None => Ok(()),
     }
-    let name = exe.file_name().ok_or("the program has no file name")?.to_string_lossy().to_string();
-    let dir = exe.parent().ok_or("the program has no folder")?;
+}
+
+/// Swaps the program at `exe` for `file`: the file is copied beside it, the copy must have the `digest` of the signed text, it is run
+/// once with `--version` (which must say `azci <version>`, with or without the build part `+g<commit>` after the version), the running
+/// one stays as `<exe>.prev`, and the new one takes its name in one step: whatever happens, there is a whole program at `exe`. The path
+/// of the old file is the result.
+pub fn install(file: &Path, exe: &Path, version: &str, digest: Digest) -> Result<PathBuf, NotReplaced> {
+    replaceable(exe)?;
+    let disk = |path: &Path, e: io::Error| NotReplaced::Disk(format!("{}: {e}", path.display()));
+    let (Some(name), Some(dir)) = (exe.file_name().map(|name| name.to_string_lossy().to_string()), exe.parent()) else {
+        return Err(NotReplaced::Disk(format!("{} is not the path of a program", exe.display())));
+    };
     let (new, prev) = (dir.join(format!("{name}.new")), dir.join(format!("{name}.prev")));
-    let _ = fs::remove_file(&new);
-    fs::copy(file, &new).map_err(|e| format!("{}: {e} (is the folder writable?)", new.display()))?;
+    let done = put_beside(file, exe, &new, version, digest).and_then(|()| {
+        // the old program keeps its name until the new one takes it
+        keep_as(exe, &prev).map_err(|e| disk(&prev, e))?;
+        fs::rename(&new, exe).map_err(|e| disk(exe, e))
+    });
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done.map(|()| prev)
+}
+
+/// Gives the file at `from` the second name `to`, or a copy where the disk has no second names. What stood at `to` stays until the
+/// new one is whole.
+fn keep_as(from: &Path, to: &Path) -> io::Result<()> {
+    let mut name = to.as_os_str().to_os_string();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let _ = fs::remove_file(&part); // drop: what an earlier try left there; one that stays makes the next line fail
+    let made = fs::hard_link(from, &part).or_else(|_| fs::copy(from, &part).and_then(|_| fs::File::open(&part)?.sync_all()));
+    let done = made.and_then(|()| fs::rename(&part, to));
+    // two names of one file are not renamed: the first one stays
+    let _ = fs::remove_file(&part); // drop: it is gone already, or the error above says why it was not made
+    done
+}
+
+/// Copies `file` to `new`, whole on the disk and with the mode of the program at `exe`, looks whether it has the `digest`, and runs it once.
+fn put_beside(file: &Path, exe: &Path, new: &Path, version: &str, digest: Digest) -> Result<(), NotReplaced> {
+    let disk = |e: io::Error| NotReplaced::Disk(format!("{}: {e} (is the folder writable?)", new.display()));
+    let _ = fs::remove_file(new); // drop: what an earlier try left there; a copy that cannot be written says so itself
+    fs::copy(file, new).map_err(disk)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&new, fs::Permissions::from_mode(program_mode(exe))).map_err(|e| format!("{}: {e}", new.display()))?;
+        fs::set_permissions(new, fs::Permissions::from_mode(program_mode(exe))).map_err(disk)?;
     }
-    let ran = run_version(&new);
-    let said = match ran {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        Ok(out) => {
-            let _ = fs::remove_file(&new);
-            if stopped_by_illegal_instruction(&out.status) {
-                return Err(format!("the new file stopped on {ILLEGAL_INSTRUCTION}: its processor level is above this one; the program is unchanged"));
-            }
-            return Err(format!("the new file does not run here (exit {}); nothing was changed", out.status));
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&new);
-            return Err(format!("the new file does not run here ({e}); nothing was changed"));
-        }
-    };
-    if said.strip_prefix("azci ").map(base_version) != Some(base_version(&release.version)) {
-        let _ = fs::remove_file(&new);
-        return Err(format!("the new file says {said:?}, the record says azci {}; nothing was changed", release.version));
+    fs::File::open(new).and_then(|file| file.sync_all()).map_err(disk)?;
+    // the copy and not the file it was made from: that one can be written by programs of the person when this one runs as root
+    if !digest.is_of(new)? {
+        return Err(NotReplaced::OtherBytes(new.to_path_buf()));
     }
-    let _ = fs::remove_file(&prev);
-    fs::rename(exe, &prev).map_err(|e| format!("{}: {e}", exe.display()))?;
-    if let Err(e) = fs::rename(&new, exe) {
-        let _ = fs::rename(&prev, exe);
-        return Err(format!("{}: {e}; the old file is back", exe.display()));
+    let out = run_version(new).map_err(|e| NotReplaced::DoesNotFit(format!("the new file does not run here ({e})")))?;
+    if !out.status.success() {
+        let why = if stopped_by_illegal_instruction(&out.status) { NotReplaced::IllegalInstruction } else { NotReplaced::DoesNotFit(format!("the new file does not run here (exit {})", out.status)) };
+        return Err(why);
     }
-    Ok(prev)
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if said.strip_prefix("azci ").map(base_version) != Some(base_version(version)) {
+        return Err(NotReplaced::DoesNotFit(format!("the new file says {said:?}, the signed text says azci {version}")));
+    }
+    Ok(())
 }
 
 /// The mode of the new program: the mode of the program it replaces, with the execute bit set wherever the read bit is (0755 for a
@@ -418,7 +498,8 @@ pub fn program_mode(exe: &Path) -> u32 {
     }
 }
 
-/// Puts the file that `install` kept as `<exe>.prev` back; the file that runs now becomes the new `.prev`.
+/// Puts the file that `install` kept as `<exe>.prev` back; the file that runs now becomes the new `.prev`. There is a program at `exe`
+/// at every moment.
 pub fn rollback(exe: &Path) -> Result<PathBuf, String> {
     if cfg!(windows) {
         return Err("a running program cannot be replaced on Windows".to_string());
@@ -429,16 +510,20 @@ pub fn rollback(exe: &Path) -> Result<PathBuf, String> {
     let name = exe.file_name().ok_or("the program has no file name")?.to_string_lossy().to_string();
     let dir = exe.parent().ok_or("the program has no folder")?;
     let (prev, swap) = (dir.join(format!("{name}.prev")), dir.join(format!("{name}.swap")));
+    // one that was ended before its last step left the other program there
+    if !prev.is_file() && swap.is_file() {
+        fs::rename(&swap, &prev).map_err(|e| format!("{}: {e}", prev.display()))?;
+    }
     if !prev.is_file() {
         return Err(format!("there is no {} to go back to", prev.display()));
     }
-    let _ = fs::remove_file(&swap);
-    fs::rename(exe, &swap).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let said = version_of(&prev).map_err(|why| format!("{why}; nothing was changed"))?;
+    keep_as(exe, &swap).map_err(|e| format!("{}: {e}; nothing was changed", swap.display()))?;
     if let Err(e) = fs::rename(&prev, exe) {
-        let _ = fs::rename(&swap, exe);
+        let _ = fs::remove_file(&swap); // drop: the second name of the program that stays; the error is told
         return Err(format!("{}: {e}; nothing was changed", prev.display()));
     }
-    fs::rename(&swap, &prev).map_err(|e| format!("{}: {e}", prev.display()))?;
+    fs::rename(&swap, &prev).map_err(|e| format!("azci {said} is back, but the other one is still called {}: {e}", swap.display()))?;
     Ok(prev)
 }
 

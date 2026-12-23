@@ -215,6 +215,20 @@ pub fn check_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this is root in the name of another user (`sudo`): what it writes into the folders of that user, the user cannot write again.
+pub fn is_by_sudo() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid reads the user id of this process and always succeeds.
+        let me = unsafe { libc::geteuid() };
+        me == 0 && std::env::var_os("SUDO_UID").is_some_and(|user| user != "0")
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Opens a file that holds a list the user keeps (the list of native programs): `None` when the file is missing. The file is opened
 /// first, a link where the file belongs is refused by its name, and its type, owner and mode are read from the open handle, so the
 /// text that is read from the handle is the text that was checked. The open returns at once for a pipe or a device that stands in

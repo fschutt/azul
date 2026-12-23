@@ -78,9 +78,9 @@ pub(crate) enum WsJob {
     Wait { name: String, services: Services },
     /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
     /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
-    CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: Secret, services: Services },
+    CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, services: Services },
     /// Write the lines at that company (`replace`: also the lines of the user's that are in the way).
-    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
+    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, records: Vec<Expected>, replace: bool, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
@@ -170,6 +170,8 @@ pub(crate) enum WsJob {
     /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
     /// this job and nowhere else.
     PageConnect(Box<crate::ws_connect::Job>),
+    /// "Advanced" of a domain: the token, the records of its zone.
+    Zone(Box<crate::ws_zone::Job>),
     /// The requests of the people who send a page: the look at the drive, the check of a page, the answer.
     Requests(Box<crate::ws_host_requests::Job>),
     /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
@@ -237,6 +239,7 @@ impl WsJob {
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
+            WsJob::Zone(_) => "zone",
             WsJob::Requests(_) => "requests",
             WsJob::Databases(_) => "databases",
             WsJob::Site(_) => "site",
@@ -279,7 +282,7 @@ pub(crate) enum WsResult {
     /// One look at a name that was bought.
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
-    CfChecked { domain: String, company: crate::ws_cloudflare::Company, result: Result<crate::ws_cloudflare::Works, Words> },
+    CfChecked { domain: String, company: crate::ws_cloudflare::Company, key: crate::ws_cloudflare::KeyFrom, result: Result<crate::ws_cloudflare::Works, Words> },
     /// What was written at Cloudflare.
     CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
@@ -342,6 +345,7 @@ pub(crate) enum WsResult {
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// What one step of "Connect" of a page found.
     PageConnect { flow: u64, answer: Box<crate::ws_connect::Answer> },
+    Zone { flow: u64, answer: Box<crate::ws_zone::Answer> },
     /// What the work on the requests found.
     Requests(Box<crate::ws_requests_work::Answer>),
     /// What the SQL relay backend answered.
@@ -664,12 +668,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::Waited { result, at }
         }
         WsJob::CfCheck { domain, company, token, services } => {
-            let result = crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, token);
-            WsResult::CfChecked { domain, company, result }
+            let result = token.clone().read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, key));
+            WsResult::CfChecked { domain, company, key: token, result }
         }
         WsJob::CfWrite { domain, company, token, records, replace, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
-            let result = crate::ws_cloudflare::write(services.http.as_ref(), limits, &wanted, company, token, replace);
+            let result = token.read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::write(services.http.as_ref(), limits, &wanted, company, key, replace));
             WsResult::CfWritten { domain, company, result }
         }
         WsJob::Look { domain, records, source, ptr, services } => {
@@ -792,6 +796,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
+        WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
@@ -852,8 +857,8 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::CfChecked { domain, company, result } => {
-            crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::checked(result));
+        WsResult::CfChecked { domain, company, key, result } => {
+            crate::ws_cloudflare::check_ended(ws, &domain, company, &key, crate::ws_cloudflare::checked(result));
             Next::nothing()
         }
         WsResult::CfWritten { domain, company, result } => {
@@ -1120,6 +1125,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
+        WsResult::Zone { flow, answer } => crate::ws_host_zone::apply(ws, flow, *answer),
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
