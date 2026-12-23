@@ -48,6 +48,9 @@ const DEEPEST_SCRIPT: usize = 5;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
+/// The most characters of the name of what a finding is about, and of its note: a script can be one word.
+const LONGEST_WHAT: usize = 1_000;
+const LONGEST_NOTE: usize = 2_000;
 /// The bytes of the commands that a check keeps.
 const MOST_KEPT: usize = 64 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
@@ -279,6 +282,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         artifacts: false,
         demands: Vec::new(),
         commands: Vec::new(),
+        kept: 0,
         images: Ok(docker_image::Table::default()),
         reach: Reach::none(),
         scope: Scope::default(),
@@ -692,12 +696,12 @@ impl Checker<'_> {
             cell: site.cell.clone(),
             step: site.step,
             kind,
-            what: what.to_string(),
+            what: crate::textfmt::cut(what, LONGEST_WHAT),
             verdict,
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             linux,
-            note,
+            note: crate::textfmt::cut(&note, LONGEST_NOTE),
             via: site.via.clone(),
         });
     }
