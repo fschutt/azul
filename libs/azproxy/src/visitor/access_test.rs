@@ -205,11 +205,37 @@ fn a_server_that_was_off_through_many_changes_does_not_undo_the_newest_one() {
     // Many changes reach b while a is off. Then b is off, and the one change that a gets is the last one.
     let on_b = (0..5).fold(base.clone(), |held, _| held.with_settings(held.settings.clone(), NOW + 10));
     accept(&b, &signed(&on_b), From::Peer, NOW + 10).unwrap();
-    let on_a = base.signed_out(NOW + 100, &mut OsRng).unwrap();
+    let on_a = base.with_settings(Settings { title: "newest".to_string(), ..Settings::default() }, NOW + 100);
     accept(&a, &signed(&on_a), From::Peer, NOW + 100).unwrap();
     assert_eq!(accept(&a, &signed(&on_b), From::Peer, NOW + 100).unwrap_err().code, "access-older");
     accept(&b, &signed(&on_a), From::Peer, NOW + 100).unwrap();
     assert_eq!(held(&b.site(SITE).unwrap(), NOW).unwrap(), Some(on_a));
+}
+
+/// Somebody was taken out while a was off, and then b, which knows it, is off: a sign-out, a new key or a new server is made from the old
+/// settings of a. None of them puts the old settings over the ones of b, and the sign-out counts on both.
+#[test]
+fn a_change_that_is_not_about_the_settings_never_brings_old_ones_back() {
+    let dir = TempDir::new("azproxy-access-old");
+    let (public, keys) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (proxy(&dir, "a", &public), proxy(&dir, "b", &public));
+    let signed = |access: &Access| sign(access, &keys, NOW, &mut OsRng).unwrap();
+    let base = first(&users()).for_servers(vec![id_of(&a), id_of(&b)], NOW);
+    let on_b = base.with_settings(Settings { title: "without Bob".to_string(), ..Settings::default() }, NOW + 60);
+    accept(&b, &signed(&on_b), From::Peer, NOW + 60).unwrap();
+    let from_old = [base.rotated(NOW + 120, &mut OsRng).unwrap(), base.for_servers(vec![id_of(&a), id_of(&b), ID.to_string()], NOW + 120), base.signed_out(NOW + 120, &mut OsRng).unwrap()];
+    for next in &from_old {
+        assert!(next.replaces(&base) && !next.replaces(&on_b));
+        assert_eq!(accept(&b, &signed(next), From::Peer, NOW + 120).unwrap_err().code, "access-older");
+        assert_eq!(held(&b.site(SITE).unwrap(), NOW + 120).unwrap().as_ref(), Some(&on_b));
+    }
+    accept(&a, &signed(&from_old[2]), From::Peer, NOW + 120).unwrap();
+    accept(&a, &signed(&on_b), From::Peer, NOW + 120).unwrap();
+    for store in [&a, &b] {
+        let site = store.site(SITE).unwrap();
+        assert_eq!(held(&site, NOW + 120).unwrap().unwrap().settings.title, "without Bob");
+        assert!(crate::visitor::journal::load(&site).unwrap().is_out("s", "anna", NOW + 119), "who was signed in is out");
+    }
 }
 
 #[test]
@@ -253,7 +279,7 @@ fn keys_come_into_use_an_hour_later_and_go_when_their_last_session_has_ended() {
     let late = used + life + KEY_LEAD_SECONDS;
     assert!(!two.alive(0, late) && two.alive(1, late));
     let three = two.rotated(late, &mut OsRng).unwrap();
-    assert_eq!((three.keys.len(), three.serial, &three.keys[0]), (2, late, &two.keys[1]));
+    assert_eq!((three.keys.len(), three.serial, &three.keys[0]), (2, NOW + 2, &two.keys[1]));
     assert_eq!(three.subject_key, one.subject_key);
     let mut full = one;
     for turn in 1..MAX_KEYS as u64 {
