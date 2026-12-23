@@ -29,8 +29,8 @@ use crate::{
 pub const VERB: &str = "ci-secrets";
 /// The note with the path of the program, in the node folder.
 const NOTE_FILE: &str = "keeper";
-/// The file of AzWorkspace in the folder above the node folder, with the list which machine may see which secret, and the name it has
-/// after AzWorkspace put a damaged one aside.
+/// The files in the folder above the node folder that a computer with a workspace has: the one of AzWorkspace, the name it has after
+/// AzWorkspace put a damaged one aside, and the signed file of the team.
 pub static WORKSPACE_FILES: [&str; 3] = ["workspace.json", "workspace.json.broken", "team.json"];
 /// How AzWorkspace begins the line that says why it gave nothing.
 pub const SAYS: &str = "AzWorkspace: ";
