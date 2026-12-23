@@ -439,7 +439,7 @@ fn template_of(framework: &Framework) -> Option<&'static Template> {
         Framework::WordPress => templates::find("wordpress"),
         Framework::Laravel { .. } => templates::find("laravel"),
         Framework::Symfony | Framework::Drupal { .. } | Framework::Joomla { .. } | Framework::PhpBb { .. } | Framework::ComposerApp | Framework::RawPhp => None,
-        Framework::Packaged | Framework::Static | Framework::Js { .. } | Framework::Unknown => None,
+        Framework::Packaged | Framework::Web(_) => None,
     }
 }
 
