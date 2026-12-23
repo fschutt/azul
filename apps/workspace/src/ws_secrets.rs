@@ -33,6 +33,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
+    ws_person::SystemCheck,
 };
 
 // ---- what the window reaches ----
@@ -42,6 +43,8 @@ use crate::{
 pub(crate) struct SecretServices {
     pub(crate) stores: Arc<dyn SecretStores>,
     pub(crate) check: Arc<dyn UserCheck>,
+    /// The same question as `check`, when it is the one of the system: the window opens the dialog and puts the answer in.
+    pub(crate) system: Option<Arc<SystemCheck>>,
     /// The folder where AzCI looks for the program that holds the keyring; none in a sample run.
     pub(crate) keeper: Option<PathBuf>,
 }
@@ -50,19 +53,19 @@ impl SecretServices {
     /// The real world before the folder is known: the stores say that this build has none. The
     /// window replaces it at its start ([`SecretServices::real_in`]).
     pub(crate) fn real() -> SecretServices {
-        SecretServices { stores: Arc::new(NoStores), check: Arc::new(NoCheck), keeper: None }
+        SecretServices { stores: Arc::new(NoStores), check: Arc::new(NoCheck), system: None, keeper: None }
     }
 
     /// The real world: the stores of the shared library in `root` (`~/.azlin/ci`), opened by the
-    /// first call on a worker, and the keyring of the system. The question to the person has no
-    /// production implementation yet: `Show` is off and `Edit` replaces without showing.
+    /// first call on a worker, the keyring of the system, and its question to the person.
     pub(crate) fn real_in(root: PathBuf, keyring: Arc<dyn KeyringStore>) -> SecretServices {
-        SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: Arc::new(NoCheck), keeper: Some(root) }
+        let system = Arc::new(SystemCheck::default());
+        SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: system.clone(), system: Some(system), keeper: Some(root) }
     }
 
     /// The stand-ins: two stores with a few secrets, and a person who says yes.
     pub(crate) fn sample() -> SecretServices {
-        SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), keeper: None }
+        SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), system: None, keeper: None }
     }
 }
 
@@ -363,7 +366,7 @@ enum Done {
     StoreDeleted { name: String, result: Outcome<()> },
     Saved(Outcome<Saved>),
     Rotated(Outcome<(SecretKey, u64)>),
-    Revealed { why: CheckFor, result: Outcome<Shown> },
+    Revealed { key: SecretKey, why: CheckFor, result: Outcome<Shown> },
     Edited { key: SecretKey, result: Outcome<Edited> },
     /// What the library said, as it said it: the lists of the runners are put back on an error.
     SecretDeleted(Result<u64, StoreError>),
@@ -449,7 +452,10 @@ pub(crate) fn run(job: Job, limits: &azworkspace_core::limits::Limits) -> Answer
             let result = secrets_flow::rotate_key(stores, &key).map(|version| (key, version));
             (Done::Rotated(result), true)
         }
-        Call::Reveal(key, why) => (Done::Revealed { why, result: secrets_flow::reveal(stores, check, &key, why) }, false),
+        Call::Reveal(key, why) => {
+            let result = secrets_flow::reveal(stores, check, &key, why);
+            (Done::Revealed { key, why, result }, false)
+        }
         Call::Edit { key, expected, value } => {
             let result = secrets_flow::edit(stores, &key, expected, &value);
             (Done::Edited { key, result }, true)
@@ -637,6 +643,10 @@ fn edit_blind(ws: &mut Ws, key: &SecretKey) {
 fn reveal(ws: &mut Ws, key: SecretKey, why: CheckFor, out: &mut Vec<Effect>) {
     if allowed(ws) {
         ws.notice = None;
+        if let Some(system) = &ws.services.secrets.system {
+            system.begin();
+            out.push(Effect::AskPerson(why.words(&key.name)));
+        }
         start(ws, "azworkspace-busy-kept-ask", Call::Reveal(key, why), out);
     }
 }
@@ -727,7 +737,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             Next::default()
         }
-        Done::Revealed { why, result } => {
+        Done::Revealed { key, why, result } => {
             match result {
                 Ok(shown) => {
                     let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);
@@ -739,6 +749,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     ws.notice = None;
                     ws.sheet = Sheet::Secrets(if why == CheckFor::Show { SecretSheet::Shown } else { SecretSheet::Edit });
                 }
+                // the first answer of a computer that cannot ask: the edit goes on without the old value
+                Err(_) if why == CheckFor::Edit && !ws.services.secrets.check.can_ask() => edit_blind(ws, &key),
                 Err(words) => ws.notice = Some(words),
             }
             Next::default()
