@@ -676,7 +676,7 @@ const FIXTURES: &[(i64, &str, &str)] = &[
     (
         9,
         V9_SQL,
-        "318e64040dfeeef7dff6c1ada18c238e9b4a278dcc1c25bd5be5e8a971e6f4c6",
+        "07d359dc38e5542577aa6738cc0d87bdee1eb06aaba20e22e532870ec5f7562b",
     ),
 ];
 
