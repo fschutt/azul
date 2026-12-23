@@ -8,7 +8,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     cf_access::{Extent, Inactive, Right, TokenCheck, ValidUntil, ZoneSeen, TOKENS_PAGE},
-    cf_records::{Keeper, RecordKind, ZoneRecord},
+    cf_records::{zone_is_added, Keeper, RecordKind, ZoneRecord},
     checks::Level,
     cloudflare::Zone,
     groups::day_of,
@@ -22,8 +22,8 @@ use crate::{
     ws_group_sheets::said_words,
     ws_groups::date_year_words,
     ws_groups_ui::{chip, gbutton},
-    ws_look::{self, button, card, controls, danger, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
-    ws_zone::{line_of, servers_for, Checked, Doing, Records, Saved, ZoneAct, ZoneField, ZoneSheet, ZoneUi},
+    ws_look::{self, button, card, controls, danger, dot, field, grey_dot, heading, heading_help, idle_button, muted, plain, primary, secret_field},
+    ws_zone::{line_of, servers_for, Checked, Doing, Records, Said, Saved, ZoneAct, ZoneField, ZoneSheet, ZoneUi},
 };
 
 /// The most records that are drawn; the search finds the others.
@@ -45,11 +45,11 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     }
     let st = &ws.zone_ui;
     let is_open = st.open.as_deref() == Some(domain);
-    let toggle = button(app, if is_open { "azworkspace-zone-close" } else { "azworkspace-zone-open" }, "workspace-zone-toggle", act(ZoneAct::Toggle(domain.to_string())));
+    let toggle = gbutton(app, if is_open { "azworkspace-zone-close" } else { "azworkspace-zone-open" }, "workspace-zone-toggle", act(ZoneAct::Toggle(domain.to_string())), !st.holds(), "azworkspace-busy");
     if !is_open {
         return Some(controls(vec![toggle]).with_id("workspace-zone"));
     }
-    let mut rows = vec![controls(vec![toggle]), heading(&t("azworkspace-zone-token"))];
+    let mut rows = vec![controls(vec![toggle]), heading_help(&t("azworkspace-zone-token"), &t_args("azworkspace-zone-token-info", &[("read", Arg::from(ZONE_READ)), ("edit", Arg::from(DNS_EDIT))]))];
     rows.extend(token_part(st, app));
     rows.extend(check_rows(st, app, domain));
     rows.extend(records_part(st, app));
@@ -214,8 +214,13 @@ fn more_line(extent: &Extent) -> Option<Dom> {
 
 fn records_part(st: &ZoneUi, app: &RefAny) -> Vec<Dom> {
     let mut rows = Vec::new();
-    if let Some(words) = &st.said {
-        rows.push(plain(&ws_look::say(words)).with_id("workspace-zone-said"));
+    let said = match &st.said {
+        Said::Nothing => None,
+        Said::Done(words) => Some((Level::Ok, words)),
+        Said::NotDone(words) => Some((Level::Warn, words)),
+    };
+    if let Some((level, words)) = said {
+        rows.push(row("workspace-zone-said", dot(level), "", &ws_look::say(words), Vec::new()));
     }
     if st.at().is_none() {
         return rows;
@@ -311,7 +316,9 @@ pub(crate) fn sheet(st: &ZoneUi, model: &Workspace, notice: Option<&Words>, app:
         ZoneSheet::Edit(shown) => {
             rows.push(now_line(shown));
             rows.extend(fields(st, model, app));
-            rows.push(controls(vec![cancel, wprimary(st, app, "azworkspace-zone-save", "workspace-zone-edit-go", ZoneAct::Change)]));
+            rows.extend(beside_line(st));
+            let label = if st.beside.is_empty() { "azworkspace-zone-save" } else { "azworkspace-zone-save-anyway" };
+            rows.push(controls(vec![cancel, wprimary(st, app, label, "workspace-zone-edit-go", ZoneAct::Change)]));
             "azworkspace-zone-title-edit"
         }
         ZoneSheet::Delete(shown) => {
@@ -364,7 +371,7 @@ fn fields(st: &ZoneUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
     let (label, placeholder) = value_keys(kind);
     let mut name = vec![typed(ZoneField::Name, &st.draft.name, "azworkspace-zone-name", "azworkspace-zone-name-ph", "workspace-zone-name", WIDE)];
     // a whole name in the field needs nothing behind it
-    if !st.draft.name.trim().ends_with(&zone) {
+    if zone_is_added(&st.draft.name, &zone) {
         name.push(pieces::block("font-size: 13px; padding: 0px 0px 7px 0px;", pieces::text(format!(".{zone}"))));
     }
     let mut rows = vec![pieces::flex_row("gap: 6px; align-items: flex-end; min-width: 0px;", name), typed(ZoneField::Value, &st.draft.value, label, placeholder, "workspace-zone-value", WIDE)];
