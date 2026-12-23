@@ -47,7 +47,7 @@ pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &
     let (title, rows) = match sheet {
         PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, files, connect, f, app, id)),
         PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app, None)),
-        PageSheet::AddFor { folder } => ("azworkspace-pages-sheet-add", add(st, model, f, app, Some(folder))),
+        PageSheet::AddFor { folder, .. } => ("azworkspace-pages-sheet-add", add(st, model, f, app, Some(folder))),
         PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(st, model, f, app)),
         PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(st, model, f, app, id)),
         PageSheet::Link { id } => ("azworkspace-pages-sheet-link", link(st, model, f, app, id)),

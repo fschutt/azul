@@ -7,19 +7,21 @@ use azworkspace_core::networks::MemberChange;
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::{work, work_quietly, Act, Effect},
+    ws_actions::{work, work_quietly, Effect},
     ws_deploy::{self, Answer, DeployAct, DeploySheet, Out},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_lines::Line,
     ws_nav::{Section, View},
+    ws_newsite::{FromFolder, NewAct},
     ws_pages::{PageSheet, PagesAct},
 };
 
 /// A sheet of the calls was closed, by whatever way: the links that were made are gone.
 pub(crate) fn closed(ws: &mut Ws) {
     ws.deploy_ui.forget_links();
+    ws.deploy_ui.new_page = None;
 }
 
 /// What the window does with what the screen asks only for itself: a call goes to a worker, a page is shown.
@@ -28,14 +30,9 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
         Out::Quietly(job) => work_quietly(ws, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
-        Out::NewPage { folder } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder }), out),
+        Out::NewPage { folder, address } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder, address }), out),
+        Out::NewSite { folder, address, setup } => crate::ws_host_newsite::reduce(ws, NewAct::OpenFor(Box::new(FromFolder { folder, address, setup })), out),
     }
-}
-
-/// What is to be done with the folder that another program handed over. It waits while the window asks who is there.
-pub(crate) fn handed(ws: &Ws) -> Option<Act> {
-    let folder = ws.handed.clone().filter(|_| !ws.login.shown() && !ws.is_stranger())?;
-    Some(Act::Deploy(DeployAct::Folder(folder)))
 }
 
 /// The job that carries a change of a Pages network to its machines, then looks at them.
@@ -89,11 +86,12 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
 
 /// What the buttons of the calls to the machines do.
 pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
-    if matches!(act, DeployAct::Folder(_)) {
-        ws.handed = None;
+    let pre = Pre::of(ws);
+    // a folder that has no page to go to is said where the person is
+    let goes = matches!(act, DeployAct::Folder(_)) && ws_deploy::takes_no_folder(&ws.workspace, &facts!(ws, pre, false)).is_none();
+    if goes {
         ws.open_section(Section::Pages);
     }
-    let pre = Pre::of(ws);
     let shown = ws.view() == View::Pages;
     let cmds = {
         let f = facts!(ws, pre, shown);

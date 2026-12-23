@@ -252,13 +252,17 @@ fn a_page_for_a_folder_has_its_name_and_its_first_version_is_deployed_next() {
     let (mut model, stage) = world();
     let mut st = PagesUi::default();
     let folder = "/home/anna/Company site".to_string();
-    let sheet = open(&mut st, &mut model, &stage, PageSheet::AddFor { folder: folder.clone() });
-    assert_eq!((st.drafts.name.as_str(), st.mode), ("Company site", PageMode::Proxy));
+    let sheet = open(&mut st, &mut model, &stage, PageSheet::AddFor { folder: folder.clone(), address: Some("www.kestrel.test".to_string()) });
+    assert_eq!((st.drafts.name.as_str(), st.drafts.address.as_str(), st.mode), ("Company site", "www.kestrel.test", PageMode::Proxy));
     // another page has the name already: it is said, and nothing is added
     let before = model.clone();
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
     assert_eq!((said(&cmds), &model), (Some("azworkspace-pages-name-exists"), &before));
     st.drafts.name = "Blog".to_string();
+    // the deploy that follows needs an address
+    st.drafts.address = " ".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
+    assert_eq!((said(&cmds), &model), (Some("azworkspace-pages-address-empty"), &before));
     st.drafts.address = "blog.example.org".to_string();
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
     let id = page(&model, "Blog");

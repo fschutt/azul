@@ -1,17 +1,20 @@
 //! A folder of this computer that is a website already: "Deploy to AzPages" stands where "Package as page" stands for any other folder.
 //!
 //! The look at the folder is the one of azproxy ([`azlin_sdt::recognise`]), kept small: the names at the top and a few settings files. It runs on
-//! a thread of its own, and the window waits for it only for a moment: a disk that sleeps holds nothing up, and its folder is one to package.
+//! a thread of its own, and the window waits for it only for a moment: a disk that sleeps holds nothing up. A look that ends later is taken in
+//! when it ends ([`heard`]).
 //!
 //! Deploying is AzWorkspace's: it has the pages, the servers and the rights. AzDrive starts it with the folder (`--deploy`), and a window of
-//! AzWorkspace that is open takes it over.
+//! AzWorkspace that is open takes it over. When AzWorkspace ends at once with a failure, the window says so ([`ended`]).
 //!
-//! On stdout, for scripts: `AZDRIVE_SITE <framework or -> <folder>` for a website that was found, `AZDRIVE_DONE deploy <folder>`.
+//! On stdout, for scripts: `AZDRIVE_SITE <framework or -> <folder>` for a website that was found, `AZDRIVE_ASKED deploy <folder>` when
+//! AzWorkspace was started with the folder.
 
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError},
-    time::Duration,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{channel, Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::{
@@ -20,7 +23,7 @@ use azlin_sdt::{
     sitefile,
     treewalk::{walk, WalkLimits, LOOK_WALK},
 };
-use azul::file::FilePath;
+use azul::{callbacks::CallbackInfo, file::FilePath, refany::RefAny};
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, Arg, Phrase, Text},
@@ -29,13 +32,17 @@ use azul_appkit::{
 
 use crate::{
     actions::{page_source, sibling_app, Action},
-    ui_git, DriveState,
+    jobs::Job,
+    page_deploy::PageJob,
+    spawn, ui_git, DriveState,
 };
 
 /// How long the window waits for a look.
 const WAIT: Duration = Duration::from_millis(120);
 /// The caps of a look: what lies at the top, and the few folders below it that a framework is known by.
-const CAPS: WalkLimits = WalkLimits { max_files: 3_000, max_file_bytes: 4 * 1024 * 1024, max_depth: 3, ..LOOK_WALK };
+const CAPS: WalkLimits = WalkLimits { max_files: 3_000, max_folders: 1_000, max_file_bytes: 4 * 1024 * 1024, max_depth: 3, ..LOOK_WALK };
+/// The most looks that run on after the window stopped waiting: a disk that is gone answers none of them.
+const MOST_LATE: usize = 4;
 
 /// What a folder is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,20 +51,37 @@ pub(crate) enum Look {
     Site(Framework),
     /// A website by its `azproxy.json`, or one that more than one framework may have made.
     Unnamed,
-    /// No website, or nobody could look.
-    Other,
+    NoWebsite,
+    /// The disk gives no list of it.
+    Unreadable,
 }
 
-/// A folder and what it is.
-type Seen = (PathBuf, Look);
+/// What the window knows of a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// Nobody looked: it is on no disk of this computer, or too many looks run on.
+    NotLooked,
+    /// The look takes longer than the window waits.
+    Looking,
+    Seen(Look),
+}
 
 /// What is known of the open folder and of the selected one.
 #[derive(Debug, Default)]
 pub(crate) struct Looks {
-    open: Option<Seen>,
-    selected: Option<Seen>,
-    /// A look that takes longer than the window waits. No second one starts beside it.
-    late: Option<Receiver<Seen>>,
+    open: Option<(PathBuf, Known)>,
+    selected: Option<(PathBuf, Known)>,
+    /// The folders of the looks that run on, at most [`MOST_LATE`].
+    late: Vec<PathBuf>,
+}
+
+impl Looks {
+    fn of(&mut self, which: Which) -> &mut Option<(PathBuf, Known)> {
+        match which {
+            Which::Open => &mut self.open,
+            Which::Selected => &mut self.selected,
+        }
+    }
 }
 
 /// Which of the two folders.
@@ -67,98 +91,182 @@ enum Which {
     Selected,
 }
 
+/// A look that runs on. A worker waits for its end.
+#[derive(Debug)]
+pub(crate) struct LateLook {
+    folder: PathBuf,
+    heard: Receiver<Look>,
+}
+
+impl LateLook {
+    /// Waits until the look ends.
+    pub(crate) fn wait(self) -> (PathBuf, Look) {
+        let found = self.heard.recv().unwrap_or(Look::Unreadable);
+        (self.folder, found)
+    }
+}
+
 /// What the folder is. A project deeper in it makes no website of it: a folder of projects is none.
 pub(crate) fn look(folder: &Path) -> Look {
     let has_site_file = sitefile::present(folder);
     let at_the_top = match walk(folder, CAPS).map(|tree| recognise(&tree)) {
         Ok(Recognised::Known(project)) if project.folder.is_empty() => Look::Site(project.framework),
         Ok(Recognised::Several(projects)) if projects.iter().any(|project| project.folder.is_empty()) => Look::Unnamed,
-        Ok(Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_)) | Err(_) => Look::Other,
+        Ok(Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_)) => Look::NoWebsite,
+        Err(_) => Look::Unreadable,
     };
     match at_the_top {
-        Look::Other if has_site_file => Look::Unnamed,
-        found => found,
+        Look::NoWebsite | Look::Unreadable if has_site_file => Look::Unnamed,
+        found @ (Look::Site(_) | Look::Unnamed | Look::NoWebsite | Look::Unreadable) => found,
     }
 }
 
-/// The same on a thread, for as long as the window waits.
-fn look_within(looks: &mut Looks, folder: PathBuf, wait: Duration) -> Option<Seen> {
-    if let Some(late) = &looks.late {
-        if matches!(late.try_recv(), Err(TryRecvError::Empty)) {
-            return None;
-        }
-        looks.late = None;
+/// Runs `look` on a thread, and waits for it as long as the window waits. The second value is the look that runs on.
+fn look_within(looks: &mut Looks, folder: &Path, wait: Duration, look: fn(&Path) -> Look) -> (Known, Option<LateLook>) {
+    if looks.late.iter().any(|late| late == folder) {
+        return (Known::Looking, None);
+    }
+    if looks.late.len() >= MOST_LATE {
+        return (Known::NotLooked, None);
     }
     let (say, heard) = channel();
-    let looked = folder.clone();
+    let looked = folder.to_path_buf();
     std::thread::spawn(move || {
-        let found = look(&looked);
-        let _ = say.send((looked, found)); // drop: nobody waits any more
+        let _ = say.send(look(&looked)); // drop: the window is closed
     });
     match heard.recv_timeout(wait) {
-        Ok(seen) => Some(seen),
+        Ok(found) => (Known::Seen(found), None),
         Err(RecvTimeoutError::Timeout) => {
-            looks.late = Some(heard);
-            None
+            looks.late.push(folder.to_path_buf());
+            (Known::Looking, Some(LateLook { folder: folder.to_path_buf(), heard }))
         }
-        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Disconnected) => (Known::Seen(Look::Unreadable), None),
     }
 }
 
-fn see(s: &mut DriveState, which: Which, folder: Option<PathBuf>) {
-    let seen = folder.and_then(|folder| look_within(&mut s.website, folder, WAIT));
-    if let Some((folder, found)) = &seen {
-        match found {
-            Look::Site(framework) => println!("AZDRIVE_SITE {} {}", framework.id(), folder.display()),
-            Look::Unnamed => println!("AZDRIVE_SITE - {}", folder.display()),
-            Look::Other => {}
+/// For scripts.
+fn print_found(folder: &Path, found: Look) {
+    match found {
+        Look::Site(framework) => println!("AZDRIVE_SITE {} {}", framework.id(), folder.display()),
+        Look::Unnamed => println!("AZDRIVE_SITE - {}", folder.display()),
+        Look::NoWebsite | Look::Unreadable => {}
+    }
+}
+
+/// The folder of this computer that is open or selected.
+fn folder_of(s: &DriveState, which: Which) -> Option<PathBuf> {
+    match which {
+        // a whole drive is no website
+        Which::Open if s.prefix().trim_matches('/').is_empty() => None,
+        Which::Open => ui_git::local_folder(s),
+        Which::Selected => {
+            let entry = s.single_selected().filter(|entry| entry.is_folder && s.selection.len() == 1)?;
+            s.local_dir(s.current_drive()?, &entry.key)
         }
     }
-    match which {
-        Which::Open => s.website.open = seen,
-        Which::Selected => s.website.selected = seen,
+}
+
+/// Looks at one of the two folders.
+fn see(s: &mut DriveState, which: Which, wait: Duration, look: fn(&Path) -> Look) -> Option<LateLook> {
+    let folder = folder_of(s, which);
+    let (seen, late) = match folder {
+        Some(folder) => {
+            let (known, late) = look_within(&mut s.website, &folder, wait, look);
+            if let Known::Seen(found) = known {
+                print_found(&folder, found);
+            }
+            (Some((folder, known)), late)
+        }
+        None => (None, None),
+    };
+    *s.website.of(which) = seen;
+    late
+}
+
+fn see_and_wait_on(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, which: Which) {
+    if let Some(late) = see(s, which, WAIT, look) {
+        spawn(info, app, s, Job::Page(PageJob::Look(late)));
     }
 }
 
 /// The window went to another folder, or reads this one again.
-pub(crate) fn see_open(s: &mut DriveState) {
-    let folder = if s.prefix().trim_matches('/').is_empty() { None } else { ui_git::local_folder(s) };
-    see(s, Which::Open, folder);
+pub(crate) fn see_open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    see_and_wait_on(info, app, s, Which::Open);
 }
 
 /// The selection changed.
-pub(crate) fn see_selected(s: &mut DriveState) {
-    let folder = match (s.current_drive(), s.single_selected()) {
-        (Some(index), Some(entry)) if entry.is_folder && s.selection.len() == 1 => s.local_dir(index, &entry.key),
-        _ => None,
-    };
-    see(s, Which::Selected, folder);
+pub(crate) fn see_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    see_and_wait_on(info, app, s, Which::Selected);
 }
 
-/// What the folder is that "Package as page" would take: the selected one, else the open one.
-pub(crate) fn of(s: &DriveState) -> Look {
-    let Ok((folder, _)) = page_source(s) else { return Look::Other };
+/// Takes in the look at `folder` that ended late. The folders that found no place beside it are to be looked at now.
+fn take_in(looks: &mut Looks, folder: &Path, found: Look) -> Vec<Which> {
+    looks.late.retain(|late| late != folder);
+    let mut left = Vec::new();
+    for which in [Which::Open, Which::Selected] {
+        match looks.of(which) {
+            Some((seen, known)) if seen == folder => *known = Known::Seen(found),
+            Some((_, Known::NotLooked)) => left.push(which),
+            Some((_, Known::Looking | Known::Seen(_))) | None => {}
+        }
+    }
+    left
+}
+
+/// A look that ran on has ended.
+pub(crate) fn heard(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, folder: &Path, found: Look) {
+    print_found(folder, found);
+    for which in take_in(&mut s.website, folder, found) {
+        see_and_wait_on(info, app, s, which);
+    }
+}
+
+/// What is known of the folder that "Package as page" would take: the selected one, else the open one.
+pub(crate) fn of(s: &DriveState) -> Known {
+    let Ok((folder, _)) = page_source(s) else { return Known::NotLooked };
     let looks = &s.website;
-    [&looks.selected, &looks.open].into_iter().flatten().find(|(seen, _)| *seen == folder).map_or(Look::Other, |(_, found)| *found)
+    [&looks.selected, &looks.open].into_iter().flatten().find(|(seen, _)| *seen == folder).map_or(Known::NotLooked, |(_, known)| *known)
 }
 
 /// A phone starts no other app with a folder.
 const STARTS_PROGRAMS: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 
-/// What stands in the menus for the folder: a website is deployed, anything else is packaged. Without AzWorkspace both stand there.
-pub(crate) fn entries(s: &DriveState) -> Vec<Action> {
+/// What the menus offer for a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// A website: "Deploy to AzPages".
+    Deploy,
+    /// A website, and no AzWorkspace on this computer: that entry says why it does nothing, and "Package as page" stands beside it.
+    DeployOrPackage,
+    /// Any other folder: "Package as page".
+    Package,
+}
+
+impl Offer {
+    pub(crate) fn actions(self) -> Vec<Action> {
+        match self {
+            Offer::Deploy => vec![Action::DeployToAzPages],
+            Offer::DeployOrPackage => vec![Action::DeployToAzPages, Action::PackageAsPage],
+            Offer::Package => vec![Action::PackageAsPage],
+        }
+    }
+}
+
+/// What stands in the menus for the folder.
+pub(crate) fn offer(s: &DriveState) -> Offer {
     match of(s) {
-        Look::Site(_) | Look::Unnamed if STARTS_PROGRAMS && program().is_some() => vec![Action::DeployToAzPages],
-        Look::Site(_) | Look::Unnamed if STARTS_PROGRAMS => vec![Action::DeployToAzPages, Action::PackageAsPage],
-        Look::Site(_) | Look::Unnamed | Look::Other => vec![Action::PackageAsPage],
+        Known::Seen(Look::Site(_) | Look::Unnamed) if !STARTS_PROGRAMS => Offer::Package,
+        Known::Seen(Look::Site(_) | Look::Unnamed) if program().is_some() => Offer::Deploy,
+        Known::Seen(Look::Site(_) | Look::Unnamed) => Offer::DeployOrPackage,
+        Known::Seen(Look::NoWebsite | Look::Unreadable) | Known::NotLooked | Known::Looking => Offer::Package,
     }
 }
 
 /// The label of "Deploy to AzPages", with the framework when it is known.
 pub(crate) fn deploy_label(s: &DriveState) -> String {
     match of(s) {
-        Look::Site(framework) => t_args("azdrive-menu-deploy-azpages-of", &[("name", Arg::from(framework.name()))]),
-        Look::Unnamed | Look::Other => t("azdrive-menu-deploy-azpages"),
+        Known::Seen(Look::Site(framework)) => t_args("azdrive-menu-deploy-azpages-of", &[("name", Arg::from(framework.name()))]),
+        Known::Seen(Look::Unnamed | Look::NoWebsite | Look::Unreadable) | Known::NotLooked | Known::Looking => t("azdrive-menu-deploy-azpages"),
     }
 }
 
@@ -169,32 +277,115 @@ fn program() -> Option<PathBuf> {
     config.as_deref().and_then(Path::parent).and_then(|azlin| update::program_of(azlin, update::MANAGER_KEY)).or_else(|| sibling_app("AzWorkspace"))
 }
 
+/// Why a folder cannot be deployed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoDeploy {
+    /// It is no folder that a page is made from; the key of the words.
+    Folder(&'static str),
+    NoAzWorkspace,
+}
+
+impl NoDeploy {
+    /// The key of the words.
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            NoDeploy::Folder(key) => key,
+            NoDeploy::NoAzWorkspace => "azdrive-why-no-azworkspace",
+        }
+    }
+}
+
+/// The folder and the program that takes it.
+fn to_start(s: &DriveState) -> Result<(PathBuf, PathBuf), NoDeploy> {
+    let (folder, _) = page_source(s).map_err(NoDeploy::Folder)?;
+    program().map(|program| (folder, program)).ok_or(NoDeploy::NoAzWorkspace)
+}
+
 /// Why the folder cannot be deployed now.
-///
-/// # Errors
-///
-/// The key of the words.
-pub(crate) fn why_not(s: &DriveState) -> Result<(), &'static str> {
-    page_source(s)?;
-    match program() {
-        Some(_) => Ok(()),
-        None => Err("azdrive-why-no-azworkspace"),
+pub(crate) fn why_not(s: &DriveState) -> Option<NoDeploy> {
+    to_start(s).err()
+}
+
+/// AzWorkspace that was started with a folder. A worker waits for its end.
+#[derive(Debug)]
+pub(crate) struct Started {
+    child: Child,
+    folder: PathBuf,
+    since: Instant,
+}
+
+/// A window of AzWorkspace that is open answers within 5 seconds; a program that runs longer than this has opened its own.
+const AT_ONCE: Duration = Duration::from_secs(15);
+
+/// How AzWorkspace ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// The window that is open took the folder.
+    Took,
+    /// AzWorkspace had its own window, and that is closed now.
+    Closed,
+    /// The window that is open did not answer.
+    NoAnswer,
+    FolderGone,
+    Failed(Option<i32>),
+}
+
+impl Started {
+    /// Waits until AzWorkspace ends: at once when its window was open already, else when that window is closed.
+    pub(crate) fn wait(mut self) -> End {
+        match self.child.wait() {
+            Ok(status) => end_of(status, self.since.elapsed(), &self.folder),
+            Err(_) => End::Failed(None),
+        }
+    }
+}
+
+fn end_of(status: ExitStatus, ran: Duration, folder: &Path) -> End {
+    if ran > AT_ONCE {
+        return End::Closed;
+    }
+    match status.code() {
+        Some(0) => End::Took,
+        // `azul_appkit::one_program`: the window does not answer
+        Some(1) => End::NoAnswer,
+        Some(_) if !folder.is_dir() => End::FolderGone,
+        code => End::Failed(code),
     }
 }
 
 /// "Deploy to AzPages": AzWorkspace opens its form with the folder.
-pub(crate) fn deploy(s: &mut DriveState) {
-    let Ok((folder, _)) = page_source(s) else { return };
-    let Some(program) = program() else {
-        s.error(Text::key("azdrive-why-no-azworkspace"));
-        return;
+pub(crate) fn deploy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    let (folder, program) = match to_start(s) {
+        Ok(found) => found,
+        Err(why) => {
+            s.error(Text::key(why.key()));
+            return;
+        }
     };
-    match std::process::Command::new(program).arg("--deploy").arg(&folder).stdin(std::process::Stdio::null()).spawn() {
-        Ok(_child) => {
-            println!("AZDRIVE_DONE deploy {}", folder.display());
+    match Command::new(program).arg("--deploy").arg(&folder).stdin(Stdio::null()).spawn() {
+        Ok(child) => {
+            println!("AZDRIVE_ASKED deploy {}", folder.display());
             s.info(Text::key("azdrive-azworkspace-opens"));
+            spawn(info, app, s, Job::Page(PageJob::AzWorkspace(Started { child, folder, since: Instant::now() })));
         }
         Err(error) => s.error(Phrase::new("azdrive-azworkspace-failed").arg("detail", error.to_string())),
+    }
+}
+
+/// The words for an AzWorkspace that ended without taking the folder.
+fn trouble(end: End) -> Option<Text> {
+    match end {
+        End::Took | End::Closed => None,
+        End::NoAnswer => Some(Text::key("azdrive-azworkspace-no-answer")),
+        End::FolderGone => Some(Text::key("azdrive-azworkspace-folder-gone")),
+        End::Failed(code) => Some(Phrase::new("azdrive-azworkspace-failed").arg("detail", code.map_or_else(|| "?".to_string(), |code| code.to_string())).into()),
+    }
+}
+
+/// AzWorkspace ended.
+pub(crate) fn ended(s: &mut DriveState, end: End) {
+    if let Some(words) = trouble(end) {
+        s.error(words);
     }
 }
 

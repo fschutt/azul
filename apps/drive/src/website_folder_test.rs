@@ -27,18 +27,18 @@ fn every_website_that_the_window_makes_is_one_with_its_framework() {
         put(dir.path(), &files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>());
         match starter.with {
             MadeWith::Framework(framework) => assert_eq!(look(dir.path()), Look::Site(framework), "{}", starter.name),
-            MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => assert_ne!(look(dir.path()), Look::Other, "{}", starter.name),
+            MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => assert_eq!(look(dir.path()), Look::Unnamed, "{}", starter.name),
         }
     }
 }
 
 #[test]
 fn a_folder_of_projects_and_a_folder_of_letters_are_no_websites() {
-    assert_eq!(of_files(&[("blog/hugo.toml", "title = \"a\""), ("blog/content/a.md", "a")]), Look::Other);
-    assert_eq!(of_files(&[("a/index.html", "a"), ("b/index.html", "b")]), Look::Other);
-    assert_eq!(of_files(&[("letter.pdf", "x")]), Look::Other);
-    assert_eq!(of_files(&[]), Look::Other);
-    assert_eq!(look(Path::new("/nowhere/at/all")), Look::Other);
+    assert_eq!(of_files(&[("blog/hugo.toml", "title = \"a\""), ("blog/content/a.md", "a")]), Look::NoWebsite);
+    assert_eq!(of_files(&[("a/index.html", "a"), ("b/index.html", "b")]), Look::NoWebsite);
+    assert_eq!(of_files(&[("letter.pdf", "x")]), Look::NoWebsite);
+    assert_eq!(of_files(&[]), Look::NoWebsite);
+    assert_eq!(look(Path::new("/nowhere/at/all")), Look::Unreadable);
 }
 
 #[test]
@@ -47,20 +47,61 @@ fn finished_pages_and_a_folder_with_its_site_file_are_websites() {
     assert_eq!(of_files(&[("azproxy.json", "{}"), ("app/index.php", "<?php")]), Look::Unnamed);
 }
 
+/// A finished site of many pages: the names at the top say what it is.
 #[test]
-fn a_look_that_takes_too_long_holds_nothing_up_and_no_second_one_starts_beside_it() {
+fn a_website_with_more_files_than_one_look_takes_is_one() {
+    let dir = TempDir::new("azdrive-site-large");
+    put(dir.path(), &[("index.html", "<h1>Hello</h1>")]);
+    std::fs::create_dir(dir.path().join("news")).unwrap();
+    for nr in 0..=CAPS.max_files {
+        std::fs::write(dir.path().join(format!("news/{nr}.html")), "").unwrap();
+    }
+    assert_eq!(look(dir.path()), Look::Site(Framework::StaticHtml));
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+/// A look at a disk that sleeps.
+fn slow(folder: &Path) -> Look {
+    std::thread::sleep(Duration::from_millis(50));
+    look(folder)
+}
+
+#[test]
+fn a_look_that_takes_too_long_holds_nothing_up_and_its_answer_is_taken_in() {
     let dir = TempDir::new("azdrive-site-late");
-    put(dir.path(), &[("index.html", "a")]);
-    let folder = || dir.path().to_path_buf();
+    put(dir.path(), &[("site/index.html", "a"), ("letters/a.txt", "a")]);
+    let (site, letters) = (dir.path().join("site"), dir.path().join("letters"));
+    let html = Look::Site(Framework::StaticHtml);
     let mut looks = Looks::default();
-    // a look that never ends
-    let (say, heard) = channel::<Seen>();
-    looks.late = Some(heard);
-    assert_eq!(look_within(&mut looks, folder(), Duration::from_secs(60)), None);
-    // its thread ended: the next one looks again
-    drop(say);
-    assert_eq!(look_within(&mut looks, folder(), Duration::from_secs(60)), Some((folder(), Look::Site(Framework::StaticHtml))));
-    assert!(looks.late.is_none());
+    let (known, late) = look_within(&mut looks, &site, Duration::ZERO, slow);
+    looks.open = Some((site.clone(), known));
+    assert_eq!(known, Known::Looking);
+    // the same folder again: one look is enough. Another folder has its own look meanwhile.
+    assert!(matches!(look_within(&mut looks, &site, LONG, look), (Known::Looking, None)));
+    assert!(matches!(look_within(&mut looks, &letters, LONG, look), (Known::Seen(Look::NoWebsite), None)));
+    let (folder, found) = late.expect("a look runs on").wait();
+    assert_eq!((&folder, found), (&site, html));
+    looks.selected = Some((letters.clone(), Known::Seen(Look::NoWebsite)));
+    assert_eq!(take_in(&mut looks, &folder, found), []);
+    assert_eq!(looks.open, Some((site.clone(), Known::Seen(html))));
+    assert_eq!(looks.selected, Some((letters, Known::Seen(Look::NoWebsite))), "the answer is about the other folder");
+    assert!(looks.late.is_empty());
+}
+
+#[test]
+fn a_disk_that_is_gone_holds_four_looks_and_the_next_folder_has_its_turn_after_them() {
+    let mut looks = Looks::default();
+    let folder = |nr: usize| PathBuf::from(format!("/nowhere/{nr}"));
+    let late: Vec<_> = (0..MOST_LATE).map(|nr| look_within(&mut looks, &folder(nr), Duration::ZERO, slow).1.expect("a look runs on")).collect();
+    let (known, more) = look_within(&mut looks, &folder(9), LONG, look);
+    assert!(known == Known::NotLooked && more.is_none());
+    looks.selected = Some((folder(9), known));
+    for look in late {
+        let (folder, found) = look.wait();
+        assert_eq!((found, take_in(&mut looks, &folder, found)), (Look::Unreadable, vec![Which::Selected]));
+    }
+    assert!(looks.late.is_empty());
 }
 
 #[test]
@@ -69,19 +110,56 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     let sandbox = Some(tmp.0.join("sandbox").to_string_lossy().into_owned());
     let mut s = crate::scene::DriveScene { sandbox, ..Default::default() }.into_state().unwrap_or_else(|why| panic!("no state: {why}"));
     let home = s.local_root(s.slot_index(HOME_ID).unwrap()).unwrap();
-    put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("letters/a.txt", "a")]);
+    put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("site/news/hugo.toml", "title = \"a\""), ("site/news/content/a.md", "a"), ("site/letters/a.txt", "a")]);
+    let see = |s: &mut DriveState, which: Which| assert!(super::see(s, which, LONG, look).is_none());
+    let html = Known::Seen(Look::Site(Framework::StaticHtml));
     s.place = Place::folder(HOME_ID, "site/");
-    assert_eq!(of(&s), Look::Other, "nobody looked");
-    see_open(&mut s);
-    assert_eq!(of(&s), Look::Site(Framework::StaticHtml));
-    assert!(entries(&s).contains(&Action::DeployToAzPages));
+    assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
+    see(&mut s, Which::Open);
+    assert_eq!(of(&s), html);
+    assert!(offer(&s).actions().contains(&Action::DeployToAzPages));
     assert!(deploy_label(&s).contains(Framework::StaticHtml.name()));
-    s.place = Place::folder(HOME_ID, "letters/");
-    assert_eq!((of(&s), entries(&s)), (Look::Other, vec![Action::PackageAsPage]), "what was seen of another folder says nothing here");
-    see_open(&mut s);
-    assert_eq!(of(&s), Look::Other);
+    // a folder in it is selected: the entries are about that one
+    let row = |name: &str| crate::browse::Entry { key: format!("site/{name}/"), name: name.to_string(), is_folder: true, size: None, modified: None, etag: None, known: true };
+    s.entries = vec![row("letters"), row("news")];
+    s.selection.set(vec!["site/news/".to_string()]);
+    assert_eq!(of(&s), Known::NotLooked, "what was seen of the open folder says nothing of the selected one");
+    see(&mut s, Which::Selected);
+    assert_eq!(of(&s), Known::Seen(Look::Site(Framework::Hugo)));
+    s.selection.set(vec!["site/letters/".to_string()]);
+    see(&mut s, Which::Selected);
+    assert_eq!((of(&s), offer(&s)), (Known::Seen(Look::NoWebsite), Offer::Package));
+    // two rows are no folder to deploy: the open one is taken
+    s.selection.set(vec!["site/letters/".to_string(), "site/news/".to_string()]);
+    see(&mut s, Which::Selected);
+    assert_eq!(of(&s), html);
     // a whole drive is no website
+    s.selection = crate::model::Selection::default();
     s.place = Place::folder(HOME_ID, "");
-    see_open(&mut s);
-    assert_eq!(entries(&s), vec![Action::PackageAsPage]);
+    see(&mut s, Which::Open);
+    assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
+    let dir = TempDir::new("azdrive-site-asked");
+    let ends = |line: &str, folder: &Path| {
+        let child = Command::new("/bin/sh").arg("-c").arg(line).spawn().unwrap();
+        Started { child, folder: folder.to_path_buf(), since: Instant::now() }.wait()
+    };
+    let gone = dir.path().join("gone");
+    assert_eq!(ends("exit 0", dir.path()), End::Took);
+    assert_eq!(ends("exit 1", dir.path()), End::NoAnswer);
+    assert_eq!(ends("exit 2", &gone), End::FolderGone);
+    assert_eq!(ends("exit 2", dir.path()), End::Failed(Some(2)));
+    assert_eq!(ends("kill -9 $$", dir.path()), End::Failed(None));
+    // its window was open for a while: how that one ends is no matter of the folder
+    let child = Command::new("/bin/sh").arg("-c").arg("exit 3").spawn().unwrap();
+    let since = Instant::now().checked_sub(AT_ONCE + Duration::from_secs(1)).unwrap();
+    assert_eq!(Started { child, folder: gone, since }.wait(), End::Closed);
+    for end in [End::NoAnswer, End::FolderGone, End::Failed(Some(2)), End::Failed(None)] {
+        assert!(trouble(end).is_some(), "{end:?}");
+    }
+    assert!([End::Took, End::Closed].into_iter().all(|end| trouble(end).is_none()));
 }

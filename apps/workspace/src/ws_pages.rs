@@ -38,8 +38,8 @@ pub(crate) enum PageSheet {
     Page { id: String },
     /// The form that adds a page.
     Add,
-    /// The same for the folder of a website: its first version is deployed next.
-    AddFor { folder: String },
+    /// The same for the folder of a website: its first version is deployed next. `address`: the one the folder names already.
+    AddFor { folder: String, address: Option<String> },
     /// The name of a page.
     Rename { id: String },
     /// The address of a Proxy page.
@@ -211,13 +211,14 @@ fn open_sheet(st: &mut PagesUi, model: &Workspace, sheet: PageSheet, cmds: &mut 
     st.drafts.clear();
     cmds.push(Cmd::Unfocus);
     match &sheet {
-        PageSheet::AddFor { folder } => {
+        PageSheet::AddFor { folder, address } => {
             let name = Path::new(folder).file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             st.mode = PageMode::Proxy;
             st.vms.clear();
             st.networks = model.networks_of_kind(NetworkKind::Pages).iter().find(|network| !network.members.is_empty()).map(|network| network.id.clone()).into_iter().collect();
             st.drafts.file = free_file(model, &name);
             st.drafts.name = name;
+            st.drafts.address = address.clone().unwrap_or_default();
         }
         PageSheet::Add => {
             st.mode = PageMode::OFFERED[0];
@@ -402,10 +403,15 @@ fn try_add(
 fn save_page(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
     let folder = match sheet {
         Some(PageSheet::Add) => None,
-        Some(PageSheet::AddFor { folder }) => Some(folder.clone()),
+        Some(PageSheet::AddFor { folder, .. }) => Some(folder.clone()),
         Some(PageSheet::Page { .. } | PageSheet::Rename { .. } | PageSheet::Address { .. } | PageSheet::Link { .. } | PageSheet::Versions { .. } | PageSheet::Remove { .. }) | None => return,
     };
     let (file, name, address, link) = (st.drafts.file.clone(), st.drafts.name.clone(), st.drafts.address.clone(), st.drafts.link.clone());
+    // its first version is deployed next, and that needs the address
+    if folder.is_some() && address.trim().is_empty() {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-address-empty"))));
+        return;
+    }
     // the typed link is not kept as text, whatever comes of it
     st.drafts.link.clear();
     let mut trial = model.clone();

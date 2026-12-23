@@ -172,12 +172,15 @@ pub(crate) fn is_open(ws: &Ws) -> bool {
     }
 }
 
-/// The content with the last thing to tell: most sheets say it at a place of their own, the others get it on top.
+/// The content with the last thing to tell: most sheets say it at a place of their own, the others get it on top. What opens when the sheet
+/// is closed stands at its end.
 fn told(ws: &Ws, body: Dom) -> Dom {
-    match said(ws) {
-        Some(words) if !crate::has_id(&body, SAID) => pieces::column("gap: 6px; min-width: 0px;", vec![pieces::block("padding: 4px 4px 0px 4px;", words), body]),
-        _ => body,
+    let on_top = said(ws).filter(|_| !crate::has_id(&body, SAID)).map(|words| pieces::block("padding: 4px 4px 0px 4px;", words));
+    let next = crate::ws_waiting::line(ws).map(|line| pieces::block("padding: 0px 4px 8px 4px;", line));
+    if on_top.is_none() && next.is_none() {
+        return body;
     }
+    pieces::column("gap: 6px; min-width: 0px;", on_top.into_iter().chain([body]).chain(next).collect())
 }
 
 /// The sheet as a dialog, on a desktop.

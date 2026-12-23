@@ -260,6 +260,9 @@ extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) 
     match (m.ws.browsing.take(), picked) {
         (Some(field), Some(path)) => {
             m.ws.keep_draft(&field, path.inner.as_str());
+            if field == Field::Deploy(crate::ws_deploy::DeployField::Path) {
+                m.ws.deploy_ui.give(path.inner.as_str().to_string());
+            }
             Update::RefreshDom
         }
         _ => Update::DoNothing,
@@ -1401,7 +1404,12 @@ pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> 
 /// it starts holds the keyring of the person's actions: its first reach for a credential opens the
 /// keyring's gate.
 pub(crate) fn run(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update {
-    carry_out(app, info, act, false)
+    let updated = carry_out(app, info, act, false);
+    // it may have closed what an order of another program waits for
+    match crate::ws_waiting::go_on(app, info, crate::ws_waiting::When::Later) {
+        Update::DoNothing => updated,
+        opened @ (Update::RefreshDom | Update::RefreshDomAllWindows) => opened,
+    }
 }
 
 /// Carries out `act` of the window's timer (a look that is due). The work it starts holds the

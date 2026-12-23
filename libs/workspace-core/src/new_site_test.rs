@@ -16,7 +16,7 @@ fn world(limits: &Limits) -> (Workspace, Id) {
 }
 
 fn form(network: &str) -> NewSite {
-    NewSite { title: "Mein \"Laden\"".to_string(), address: "Shop.Example.org".to_string(), admin: "ada".to_string(), email: "ada@example.org".to_string(), language: "de_DE_formal".to_string(), network: network.to_string(), data: SiteData::New("mysql://wp@db.example.org/wp".to_string()) }
+    NewSite { files: SiteFiles::Fetched, title: "Mein \"Laden\"".to_string(), address: "Shop.Example.org".to_string(), admin: "ada".to_string(), email: "ada@example.org".to_string(), language: "de_DE_formal".to_string(), network: network.to_string(), data: SiteData::New("mysql://wp@db.example.org/wp".to_string()) }
 }
 
 #[test]
@@ -111,4 +111,18 @@ fn the_name_of_the_admin_comes_from_the_address() {
         assert_eq!(admin_of(mail), name);
         assert!(read_admin(&admin_of(mail)).is_ok());
     }
+}
+
+#[test]
+fn a_site_from_a_folder_is_planned_with_it_and_its_first_step_has_its_own_words() {
+    let limits = Limits::default();
+    let (workspace, network) = world(&limits);
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
+    let own = SiteFiles::Folder("/home/ada/shop ".to_string());
+    let plan = workspace.plan_new_site(&c, &NewSite { files: own.clone(), ..form(&network) }).unwrap();
+    assert_eq!(plan.files, own);
+    let words = |files: &SiteFiles| MakeStep::ALL.map(|step| step.words(files).key);
+    let (fetched, folder) = (words(&SiteFiles::Fetched), words(&own));
+    assert_ne!(fetched[0], folder[0]);
+    assert_eq!(fetched[1..], folder[1..]);
 }

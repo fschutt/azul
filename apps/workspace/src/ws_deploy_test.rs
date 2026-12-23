@@ -43,6 +43,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Out(Out::Quietly(_)) => "quietly",
             Cmd::Out(Out::Page(_)) => "page",
             Cmd::Out(Out::NewPage { .. }) => "new-page",
+            Cmd::Out(Out::NewSite { .. }) => "new-site",
         })
         .collect()
 }
@@ -433,6 +434,19 @@ fn a_folder_of_another_program_goes_to_the_page_that_the_person_chooses_and_the_
     let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder.clone()));
     assert!(matches!(cmds.last(), Some(Cmd::Open(DeploySheet::Deploy { page })) if *page == docs));
     assert_eq!(st.drafts.path, folder);
+    // two pages came from it: the person says which one is meant
+    st.paths.insert(page(&model, "Company site"), folder.clone());
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder));
+    assert!(matches!(cmds.last(), Some(Cmd::Open(DeploySheet::Into { .. }))), "{:?}", shape(&cmds));
+}
+
+/// What the look at `folder` leads to.
+fn after_the_look(st: &mut DeployUi, model: &mut Workspace, stage: &Stage, cmds: Vec<Cmd>) -> Vec<Cmd> {
+    let look = cmds.into_iter().find_map(|cmd| match cmd {
+        Cmd::Out(Out::Quietly(job)) => Some(job),
+        _ => None,
+    });
+    apply(st, model, &stage.facts(), run(look.expect("a look")))
 }
 
 #[test]
@@ -440,12 +454,23 @@ fn a_folder_gets_a_page_of_its_own_where_there_is_none_and_nothing_without_a_ser
     let (mut model, mut stage, _machines) = world();
     let folder = || "/home/anna/docs".to_string();
     let mut st = DeployUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&DeploySheet::Into { folder: folder() }), DeployAct::NewPage(folder()));
-    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::NewPage { folder })] if folder == "/home/anna/docs"));
+    let into = |st: &mut DeployUi, model: &mut Workspace, folder: &str| {
+        let cmds = update(st, model, &stage.facts(), Some(&DeploySheet::Into { folder: folder.to_string() }), DeployAct::NewPage(folder.to_string()));
+        assert_eq!(shape(&cmds), ["quiet", "quietly"], "a look says which form it is");
+        after_the_look(st, model, &stage, cmds)
+    };
+    let cmds = into(&mut st, &mut model, "/home/anna/docs");
+    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::NewPage { folder, address: None })] if folder == "/home/anna/docs"));
+    let cmds = into(&mut st, &mut model, "/home/anna/named");
+    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::NewPage { address: Some(address), .. })] if address == "www.kestrel.test"));
+    let cmds = into(&mut st, &mut model, "/home/anna/wordpress");
+    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::NewSite { setup, .. })] if setup.title == "Kestrel"));
+    let cmds = into(&mut st, &mut model, "/home/anna/gone");
+    assert_eq!((shape(&cmds).last(), st.new_page.as_ref()), (Some(&"notice"), None));
     let mut none = model.clone();
     none.pages.list.clear();
     let cmds = update(&mut st, &mut none, &stage.facts(), None, DeployAct::Folder(folder()));
-    assert_eq!(shape(&cmds), ["new-page"]);
+    assert_eq!(shape(&after_the_look(&mut st, &mut none, &stage, cmds)), ["new-page"]);
     let mut bare = Workspace { people: model.people.clone(), ..Workspace::default() };
     let cmds = update(&mut st, &mut bare, &stage.facts(), None, DeployAct::Folder(folder()));
     assert_eq!((shape(&cmds), said(&cmds)), (vec!["notice"], Some("azworkspace-file-no-servers")));
@@ -606,4 +631,23 @@ fn pin_and_memory_actions_run_jobs_and_update_model() {
     st.drafts.set(DeployField::SurgeHeadroomMb, "1024");
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Memory);
     assert_eq!(said(&cmds), Some("azworkspace-networks-headroom-too-large"));
+}
+
+/// Only what is typed is trimmed: `site ` and `site` are two folders.
+#[test]
+fn a_folder_with_a_space_at_its_end_is_the_one_that_is_deployed() {
+    let (mut model, stage, _machines) = world();
+    let sheet = DeploySheet::Deploy { page: page(&model, "Documentation") };
+    let mut st = DeployUi::default();
+    let form = DeployAct::Form { page: page(&model, "Documentation"), folder: "/work/docs ".to_string() };
+    update(&mut st, &mut model, &stage.facts(), None, form);
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Deploy);
+    let source_of = |cmds: Vec<Cmd>| match job_of(cmds).expect("a job").1.call {
+        Call::Deploy { source, .. } => source,
+        _ => panic!("another call"),
+    };
+    assert_eq!(source_of(cmds), DeploySource::Folder("/work/docs ".to_string()));
+    st.drafts.path = " /work/docs  ".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Deploy);
+    assert_eq!(source_of(cmds), DeploySource::Folder("/work/docs".to_string()), "this one was typed");
 }

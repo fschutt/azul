@@ -17,12 +17,12 @@ use azlin_sdt::framework::Framework;
 use crate::{
     admin_model::Workspace,
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
-    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding},
+    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding, SiteFiles},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport, Synced},
-    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -351,7 +351,11 @@ impl PagesBackend for FakePages {
 
     /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet, and one with `bare.` has no certificate.
     fn make_site(&self, plan: &MakePlan, _secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
-        self.world().start(format!("make {} on {}", plan.host, plan.network))?;
+        let from = match &plan.files {
+            SiteFiles::Fetched => String::new(),
+            SiteFiles::Folder(folder) => format!(" from {folder}"),
+        };
+        self.world().start(format!("make {} on {}{from}", plan.host, plan.network))?;
         for step in MakeStep::ALL {
             on(step);
         }
@@ -431,7 +435,8 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
-    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`, and `source` is one with the sources beside it.
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`: `source` is one with the
+    /// sources beside it, `wordpress` one that is set up on the servers, `named` one with an address.
     fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
         let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()), pages: if folder.contains("new") { SitePages::NotMade } else { SitePages::Made } };
         let has = |word: &str| folder.contains(word);
@@ -447,7 +452,8 @@ impl PagesBackend for FakePages {
         } else if has("other") {
             FolderLook::NoneKnown
         } else {
-            FolderLook::HasSiteFile { workflow: has("source").then_some(Framework::Astro) }
+            let setup = has("wordpress").then(|| FolderSetup { title: "Kestrel".to_string(), language: "de_DE_formal".to_string() });
+            FolderLook::HasSiteFile { workflow: has("source").then_some(Framework::Astro), address: has("named").then(|| "www.kestrel.test".to_string()), setup }
         })
     }
 

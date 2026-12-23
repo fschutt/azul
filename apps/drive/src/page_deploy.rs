@@ -52,6 +52,7 @@ use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     new_website::{self, Order},
+    website_folder,
     USER_AGENT,
 };
 
@@ -448,6 +449,10 @@ pub(crate) enum PageDone {
     Page(Box<Result<Made, Text>>),
     /// "Send to admin" ([`crate::page_send`]).
     Send(Box<crate::page_send::Done>),
+    /// What a folder is, when the look at it took longer than the window waits ([`crate::website_folder`]).
+    Looked(PathBuf, website_folder::Look),
+    /// AzWorkspace, which got a folder, ended.
+    AzWorkspace(website_folder::End),
 }
 
 /// The work of "New website", "Package as page" and `/deploy`, for a worker thread.
@@ -458,12 +463,19 @@ pub(crate) enum PageJob {
     Package { plan: Box<Plan>, upload: Option<Arc<dyn Drive>>, now: u64 },
     /// A step of "Send to admin".
     Send(Box<crate::page_send::Work>),
+    /// Waits for the look at a folder.
+    Look(website_folder::LateLook),
+    /// Waits for the end of AzWorkspace, which got a folder.
+    AzWorkspace(website_folder::Started),
 }
 
 impl PageJob {
     /// Whether a close that cut the job off leaves something half done: a folder with some of its files, a file that is not whole.
     pub(crate) const fn cuts_data(&self) -> bool {
-        true
+        match self {
+            PageJob::Website { .. } | PageJob::Package { .. } | PageJob::Send(_) => true,
+            PageJob::Look(_) | PageJob::AzWorkspace(_) => false,
+        }
     }
 
     /// Whether the job asks the keyring: only what signs does, for the owner key.
@@ -471,7 +483,7 @@ impl PageJob {
         match self {
             PageJob::Package { .. } => true,
             PageJob::Send(work) => work.signs(),
-            PageJob::Website { .. } => false,
+            PageJob::Website { .. } | PageJob::Look(_) | PageJob::AzWorkspace(_) => false,
         }
     }
 
@@ -484,6 +496,11 @@ impl PageJob {
                 PageDone::Page(Box::new(made))
             }
             PageJob::Send(work) => PageDone::Send(Box::new(crate::page_send::run(*work, owner))),
+            PageJob::Look(late) => {
+                let (folder, found) = late.wait();
+                PageDone::Looked(folder, found)
+            }
+            PageJob::AzWorkspace(started) => PageDone::AzWorkspace(started.wait()),
         }
     }
 }

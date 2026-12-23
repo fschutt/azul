@@ -2777,7 +2777,7 @@ pub(crate) fn go(
     // The repository's page gives way to the new place's rows.
     forge_place::place_changed(s);
     ui_git::place_changed(info, app, s);
-    website_folder::see_open(s);
+    website_folder::see_open(info, app, s);
     ui_sidebar::reveal_place(info, app, s);
     if s.place == Place::ThisPc {
         count_drive_roots(info, app, s);
@@ -2820,8 +2820,8 @@ pub(crate) fn refresh(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
         start_find(info, app, s);
         return;
     }
-    website_folder::see_open(s);
-    website_folder::see_selected(s);
+    website_folder::see_open(info, app, s);
+    website_folder::see_selected(info, app, s);
     start_listing(info, app, s, true);
 }
 
@@ -3863,6 +3863,8 @@ pub(crate) extern "C" fn on_job_done(
                     changed_here(&mut info, &handle, s);
                 }
             }
+            PageDone::Looked(folder, found) => website_folder::heard(&mut info, &handle, s, &folder, found),
+            PageDone::AzWorkspace(end) => website_folder::ended(s, end),
             PageDone::Page(made) => match *made {
                 Ok(made) => {
                     println!("AZDRIVE_DONE page {}", made.plan.out.display());

@@ -38,7 +38,9 @@ use crate::{
     model::{self, GroupBy, ViewLayout},
     new_website::NewIn,
     open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
-    ui_view, with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
+    ui_view,
+    website_folder::{self, Offer},
+    with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
     Renaming, Slot, TransferJob, UndoOp,
 };
 #[cfg(not(feature = "encryption"))]
@@ -424,7 +426,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         | Action::InvertSelection => need_folder(),
         Action::NewWebsite(into) => crate::new_website::place(s, *into).err().map(String::from),
         Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
-        Action::DeployToAzPages => need_folder().or_else(|| crate::website_folder::why_not(s).err().map(String::from)),
+        Action::DeployToAzPages => need_folder().or_else(|| website_folder::why_not(s).map(|why| String::from(why.key()))),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
@@ -630,9 +632,11 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Zip => zip_selected(info, app, s),
         Action::NewWebsite(into) => crate::new_website::open(s, into),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
-        Action::DeployToAzPages => crate::website_folder::deploy(s),
+        Action::DeployToAzPages => website_folder::deploy(info, app, s),
         Action::SendPage => crate::page_send::open_form(info, app, s),
         Action::SentPages => crate::page_send::open_sent(info, app, s),
+        // A website goes the way of its menu entry. With a server's name the file goes to that one.
+        Action::Deploy(args) if args.trim().is_empty() && website_folder::offer(s) == Offer::Deploy => website_folder::deploy(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
@@ -3327,7 +3331,7 @@ pub(crate) fn open_properties(
 /// The selection changed: the preview pane's file (fetched on a thread),
 /// and the details pane's metadata of a cloud file.
 pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    crate::website_folder::see_selected(s);
+    website_folder::see_selected(info, app, s);
     let Some(entry) = s.preview_subject().cloned() else {
         s.clear_preview();
         return;
@@ -4100,14 +4104,14 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         ]);
         if one_folder {
             items.push(item("azdrive-menu-new-website", Action::NewWebsite(NewIn::SelectedFolder)));
-            for action in crate::website_folder::entries(s) {
-                items.push(match action {
-                    Action::DeployToAzPages => {
-                        let disabled = why_not(s, &action).is_some();
-                        menu_item_of(app, AzString::from(crate::website_folder::deploy_label(s)), action, disabled)
-                    }
-                    action => item("azdrive-menu-package-page", action),
-                });
+            let deploy = || {
+                let disabled = why_not(s, &Action::DeployToAzPages).is_some();
+                menu_item_of(app, AzString::from(website_folder::deploy_label(s)), Action::DeployToAzPages, disabled)
+            };
+            match website_folder::offer(s) {
+                Offer::Deploy => items.push(deploy()),
+                Offer::DeployOrPackage => items.extend([deploy(), item("azdrive-menu-package-page", Action::PackageAsPage)]),
+                Offer::Package => items.push(item("azdrive-menu-package-page", Action::PackageAsPage)),
             }
         }
         if crate::page_send::source(s).is_ok() {

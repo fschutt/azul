@@ -150,7 +150,7 @@ fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_aske
     }
     assert_eq!(keyring.counts(), before);
     std::fs::write(blog.join("azproxy.json"), "{}").unwrap();
-    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile { workflow: None });
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile { workflow: None, address: None, setup: None });
     assert_eq!(pages.look_folder(&sites.display().to_string()).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo in blog".to_string(), output: OutputFolder::Named("blog/public".to_string()), pages: SitePages::NotMade }]));
     for path in ["/nowhere/at/all", "/", &dir.path().display().to_string()] {
         assert!(matches!(pages.look_folder(path), Err(PagesError::Failed(_))), "{path}: not there, or the home of the person lies in it");
@@ -165,13 +165,16 @@ fn the_sentences_beside_an_answer_are_kept_and_what_is_too_much_is_counted() {
     assert_eq!((notes.len(), notes[50].as_str()), (51, "3 more lines"));
 }
 
+/// An address of somebody, and not one of an example.
+const HERE: &str = "docs.kestrel.test";
+
 #[test]
 fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its_words() {
     let (dir, _home, _keyring, pages) = bench("pages-real-workflow", &["web1"]);
     let docs = dir.path().join("sites/docs");
     std::fs::create_dir_all(docs.join("docs")).unwrap();
     std::fs::write(docs.join("mkdocs.yml"), "site_name: Docs\n").unwrap();
-    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: "docs.example.org".to_string(), framework: Some(framework), output: OutputFolder::Named(output.to_string()) };
+    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: HERE.to_string(), framework: Some(framework), output: OutputFolder::Named(output.to_string()) };
     let refused = |plan: &WorkflowPlan| match pages.write_workflow(plan) {
         Err(PagesError::Refused(words)) => words.key,
         other => panic!("{other:?}"),
@@ -184,11 +187,11 @@ fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its
     let WorkflowFile { path, notes } = pages.write_workflow(&plan(Framework::MkDocs, "site")).unwrap();
     assert!(notes.iter().any(|note| note.starts_with("_redirects line 1 (/shop) is not used")), "{notes:?}");
     assert!(path.ends_with(".github/workflows/pages.yml") && std::path::Path::new(&path).is_file(), "{path}");
-    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: None }, "it has one");
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: None, address: Some(HERE.to_string()), setup: None }, "it has one");
     assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-there");
     // one that was removed is written again, and azproxy finds the framework by itself
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: Some(Framework::MkDocs) });
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: Some(Framework::MkDocs), address: Some(HERE.to_string()), setup: None });
     let again = WorkflowPlan { framework: None, output: OutputFolder::NotSaid, ..plan(Framework::MkDocs, "site") };
     assert_eq!(pages.write_workflow(&again).unwrap().path, path);
     // what azproxy says of the files is there also when no workflow comes of it
@@ -478,4 +481,40 @@ fn the_file_of_a_folder_says_what_is_made_smaller() {
     assert_eq!(smaller_of(&folder).unwrap(), [Smaller::Texts, Smaller::Copies]);
     file(", \"optimise\": 1");
     assert!(matches!(smaller_of(&folder), Err(PagesError::Failed(_))));
+}
+
+/// The folder of a WordPress that AzDrive made: the form knows its title and its language, the site gets the address that is typed, and the
+/// values of the setup do not go into the folder.
+#[test]
+fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
+    let (dir, _home, _keyring, pages) = bench("pages-real-folder-site", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let own = dir.path().join("my shop");
+    let starter = azlin_sdt::starters::STARTERS.iter().find(|starter| starter.id() == "wordpress").expect("WordPress");
+    for (path, text) in starter.render("My shop", "de_DE_formal").into_iter().chain([("app/wp-login.php".to_string(), "<?php".to_string())]) {
+        let at = own.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let folder = own.display().to_string();
+    let look = || pages.look_folder(&folder).unwrap();
+    let setup = FolderSetup { title: "My shop".to_string(), language: "de_DE_formal".to_string() };
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: None, setup: Some(setup.clone()) }, "the address of the template is nobody's");
+    let bind = BindPlan { host: "shop.kestrel.test".to_string(), alias: "main".to_string(), engine: Engine::MySql, url: "mysql://wp@db.kestrel.test/wp".to_string(), access: DbAccess::ReadWrite, secret_name: None };
+    let plan = MakePlan { kind: AppKind::WordPress, files: SiteFiles::Folder(folder.clone()), host: "shop.kestrel.test".to_string(), network: "main".to_string(), proxies: names(&["web1"]), title: "My shop".to_string(), admin: "ada".to_string(), email: "ada@kestrel.test".to_string(), language: "de_DE_formal".to_string(), database: bind };
+    let secrets = MakeSecrets { database: Secret::new("Kestrel-Lagoon-7") };
+    // no server answers: nobody knows whether the address is free, and the folder stays as it is
+    assert_eq!(pages.make_site(&plan, &secrets, &|_| {}).unwrap_err(), PagesError::Unreachable);
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: None, setup: Some(setup.clone()) });
+    // an earlier try got the app from its makers
+    let sites = dir.path().join("Azlin Sites");
+    std::fs::create_dir_all(sites.join("shop.kestrel.test")).unwrap();
+    std::fs::write(sites.join("shop.kestrel.test/setup.json"), plan.setup_json()).unwrap();
+    let before = std::fs::read_to_string(own.join("setup.json")).unwrap();
+    pages.take_folder(&own, "shop.kestrel.test", &sites).unwrap();
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: Some("shop.kestrel.test".to_string()), setup: Some(setup) });
+    assert_eq!(std::fs::read_to_string(own.join("setup.json")).unwrap(), before);
+    assert!(!sites.join("shop.kestrel.test/setup.json").exists(), "a later site that is made without the folder starts anew");
+    // the folder with azproxy's keys in it is no site
+    assert!(matches!(pages.take_folder(dir.path(), "shop.kestrel.test", &sites), Err(PagesError::Failed(_))));
 }

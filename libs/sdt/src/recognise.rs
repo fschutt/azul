@@ -589,11 +589,15 @@ pub fn recognise(tree: &Tree) -> Recognised {
     if let Some(found) = known_or_several(here) {
         return found;
     }
-    if tree.capped {
-        return Recognised::None(Why::TooMany);
-    }
     if matches!(package, Package::Broken) {
         return Recognised::None(Why::Unreadable("package.json".to_string()));
+    }
+    if tree.capped {
+        // The files of the top are all there: finished pages say so by their index.html. A folder in it may hold a site that was not seen.
+        return match plain_pages(tree, &package) {
+            Recognised::Known(site) if site.folder.is_empty() => Recognised::Known(site),
+            Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_) => Recognised::None(Why::TooMany),
+        };
     }
     let Some(dirs) = folders_below(tree) else { return Recognised::None(Why::TooMany) };
     let mut below = Vec::new();

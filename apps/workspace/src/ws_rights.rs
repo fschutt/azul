@@ -257,12 +257,26 @@ pub(crate) fn refused(ws: &Ws, act: &Act) -> Option<Words> {
     }
 }
 
+/// Whether `act` opens a form of a deploy or changes a choice in it: no server and no folder is touched.
+fn only_fills_in(act: &DeployAct) -> bool {
+    match act {
+        DeployAct::Sheet(_) | DeployAct::Back(_) | DeployAct::Folder(_) | DeployAct::Form { .. } | DeployAct::NewPage(_) | DeployAct::CopyLink(_) => true,
+        DeployAct::Source(_) | DeployAct::LookFolder | DeployAct::Made(_) | DeployAct::AllFrameworks | DeployAct::Staged(_) | DeployAct::Advanced | DeployAct::Smaller(..) => true,
+        DeployAct::Version(_) | DeployAct::Percent(_) | DeployAct::Minutes(_) | DeployAct::Look => true,
+        DeployAct::Workflow | DeployAct::Deploy | DeployAct::Rollout | DeployAct::RollBack | DeployAct::Preview | DeployAct::EndPreviews(_) => false,
+        DeployAct::Remove(_) | DeployAct::Pause { .. } | DeployAct::Resend(_) | DeployAct::Pin { .. } | DeployAct::Memory | DeployAct::Enter => false,
+    }
+}
+
 /// Whether the key has to be proven before `act` is done: nobody proved it in this run, the sign-in is remembered, and `act` is more than a look.
 pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
         Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
+        // a form is filled in before anything is asked: AzDrive opens one, and a start asks the keyring nothing
+        Act::Deploy(act) if only_fills_in(act) => true,
+        Act::NewSite(NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_)) => true,
         // the keys of the space are in the keyring
         Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
         act => !matches!(need(ws, act), Need::Right(..)),
