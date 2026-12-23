@@ -9,7 +9,7 @@ use azworkspace_core::{
     limits::Limits,
     mesh::MeshBackend,
     mesh_fake::FakeMesh,
-    runner_rules::{Follows, Rules, RunnerList},
+    runner_rules::{Follows, Hardware, Rules, RunnerList, Stop},
     runners_sample::sample_with_runners,
 };
 
@@ -146,7 +146,7 @@ fn a_machine_that_is_not_reached_is_older_or_takes_nothing_says_so() {
     for (follows, words) in [
         (Follows::Silent, "Not reached"),
         (Follows::Version { version: 3, since: NOW }, "Version 4 has not arrived yet."),
-        (Follows::Stopped("the settings are damaged".to_string()), "Takes no runs: the settings are damaged"),
+        (Follows::Stopped(Stop::Damaged), "Takes no runs: its settings are damaged"),
         (Follows::Version { version: 4, since: 0 }, "Follows version 4"),
     ] {
         let mut m = manager(0, mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.follows = follows.clone())));
@@ -190,7 +190,7 @@ fn compute_is_off_where_the_hardware_has_none_and_the_card_says_why() {
     let on = Rules { compute: true, ..Rules::default() };
     let m = advanced(mesh_with(|list| {
         for runner in &mut list.list {
-            runner.compute_why = None;
+            runner.compute = Hardware::Possible;
             runner.rules = on.clone();
         }
     }));

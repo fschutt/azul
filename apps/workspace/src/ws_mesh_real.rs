@@ -21,7 +21,8 @@ use azci::{
     mesh::net::{rights_net, util::Home},
     node::{self, Node},
     program_source::{self, Source},
-    rights::Rule,
+    refusal::Fault,
+    rights::{Compute, HeavyRuns, Rule},
     update::{self, Outcome as UpdateOutcome, Program},
 };
 use azlin_mesh_requests::{digits_of, text_of, Requests};
@@ -29,7 +30,7 @@ use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
-    runner_rules::{Follows, Rules, Runner, RunnerList},
+    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList, Stop},
     ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
@@ -340,7 +341,22 @@ fn rule_of(rules: &Rules) -> Rule {
     Rule { builds, tests, heavy, compute, compute_idle, secrets: names, senders }
 }
 
-/// The settings of the machines as the window shows them. The names and the reasons come from other machines: they are made safe.
+/// Why a machine takes no job, for the words of the window.
+fn stop_of(fault: &Fault) -> Stop {
+    match fault {
+        Fault::NoNetwork => Stop::NoNetwork,
+        Fault::Gone { .. } => Stop::Gone,
+        Fault::Older { .. } => Stop::Older,
+        Fault::Signature(_) => Stop::Signature,
+        Fault::OtherNetwork => Stop::OtherNetwork,
+        Fault::Later(_) => Stop::Update,
+        Fault::Twice { .. } | Fault::Damaged(_) => Stop::Damaged,
+        Fault::System(_) => Stop::System,
+        Fault::Unknown => Stop::Unknown,
+    }
+}
+
+/// The settings of the machines as the window shows them. The names come from other machines: they are made safe.
 pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
     let list = overview.rows.into_iter().map(|row| {
         let Rule { builds, tests, heavy, compute, compute_idle, secrets, senders } = row.rule;
@@ -353,11 +369,20 @@ pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
             rules: Rules { builds, tests, heavy, compute, compute_idle, names: secrets, senders },
             follows: match row.follows {
                 rights_net::Follows::Version { epoch, since } => Follows::Version { version: epoch, since },
-                rights_net::Follows::Stopped(why) => Follows::Stopped(clean_text(&why, WHY_CHARS)),
+                rights_net::Follows::Stopped(why) => Follows::Stopped(stop_of(&why)),
                 rights_net::Follows::Silent(_) => Follows::Silent,
             },
-            heavy: row.heavy,
-            compute_why: row.compute_why.map(|why| clean_text(&why, WHY_CHARS)),
+            heavy: match row.heavy {
+                Some(HeavyRuns::Taken) => Heavy::Taken,
+                Some(HeavyRuns::Off) => Heavy::Off,
+                Some(HeavyRuns::Small) => Heavy::Small,
+                None => Heavy::NotSaid,
+            },
+            compute: match row.compute {
+                Some(Compute::Possible) => Hardware::Possible,
+                Some(Compute::Missing) => Hardware::Missing,
+                None => Hardware::NotSaid,
+            },
         }
     });
     RunnerList { version: overview.epoch, may_sign: overview.owner_here, list: list.collect() }

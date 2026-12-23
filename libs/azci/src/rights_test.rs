@@ -74,7 +74,7 @@ fn heavy_runs_are_told_by_their_words_and_labels() {
         ("t() { cargo test --release; }; t", "heavy"),
         ("./x.sh; cargo build --release", "heavy"),
         ("docker build .", "heavy"),
-        ("docker ps", "light"),
+        ("docker run image", "unclear"),
         ("qemu-system-x86_64 -m 512", "heavy"),
         // what a heavy run hides in
         ("./ci/build.sh", "unclear"),

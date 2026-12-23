@@ -381,8 +381,8 @@ pub fn admit_secrets(packed: &[u8]) -> Result<(), Refusal> {
 static STARTS_MORE: [&str; 5] = ["source", ".", "trap", "alias", "bind"];
 /// Words of `cargo` and its like that stand for an optimized or a complete build.
 static HEAVY_WORDS: [&str; 5] = ["--release", "-r", "--workspace", "--all", "--profile"];
-/// Programs that start what a file of the project says.
-static RUNS_A_FILE: [&str; 9] = ["make", "gmake", "just", "task", "rake", "npm", "pnpm", "yarn", "bun"];
+/// Programs that start what a file of the project or an image says.
+static RUNS_A_FILE: [&str; 12] = ["make", "gmake", "just", "task", "rake", "npm", "pnpm", "yarn", "bun", "docker", "podman", "buildah"];
 /// Verbs of `cargo` that start a program or an alias.
 static CARGO_RUNS: [&str; 4] = ["run", "r", "xtask", "script"];
 /// Shells whose first word is the script that they run.
@@ -468,7 +468,7 @@ fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, read: &
         Kind::Dynamic => true,
         Kind::Builtin => STARTS_MORE.contains(&command.program.as_str()),
         Kind::Program => {
-            let builder = matches!(name, "cargo" | "cross" | "docker" | "podman" | "buildah");
+            let builder = matches!(name, "cargo" | "cross");
             let made_up = command.args.iter().any(|arg| arg.contains(['$', '`']));
             let verb = command.args.iter().find(|arg| !arg.starts_with(['-', '+'])).map_or("", String::as_str);
             let context = Context { path_state: &|_| PathState::Missing, read_text: &|_| None, earlier: &[], functions, artifacts: false, checkout: false };

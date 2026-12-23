@@ -53,10 +53,64 @@ impl Rules {
 pub enum Follows {
     /// Version 0 are the defaults; `since` counts from 1970, 0 when nobody knows.
     Version { version: u64, since: u64 },
-    /// It answers and takes no job: why, as azci says it.
-    Stopped(String),
+    /// It answers and takes no job, because it has no settings that it can follow.
+    Stopped(Stop),
     /// It did not answer.
     Silent,
+}
+
+/// Why a machine has no settings that it can follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    NoNetwork,
+    Gone,
+    Older,
+    Signature,
+    OtherNetwork,
+    /// They say something that its azci does not know.
+    Update,
+    Damaged,
+    /// Its disk or its keychain gave an error.
+    System,
+    /// It gave a reason that this app does not know.
+    Unknown,
+}
+
+impl Stop {
+    /// The words for the person.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Stop::NoNetwork => "azworkspace-runner-stop-no-network",
+            Stop::Gone => "azworkspace-runner-stop-gone",
+            Stop::Older => "azworkspace-runner-stop-older",
+            Stop::Signature => "azworkspace-runner-stop-signature",
+            Stop::OtherNetwork => "azworkspace-runner-stop-other-network",
+            Stop::Update => "azworkspace-runner-stop-update",
+            Stop::Damaged => "azworkspace-runner-stop-damaged",
+            Stop::System => "azworkspace-runner-stop-system",
+            Stop::Unknown => "azworkspace-runner-stop-unknown",
+        }
+    }
+}
+
+/// Whether a machine takes heavy runs of others, as it said itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heavy {
+    Taken,
+    /// Its settings say no.
+    Off,
+    /// Nobody decided, and it is too small.
+    Small,
+    NotSaid,
+}
+
+/// Whether the hardware of a machine has confidential compute, as it said itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hardware {
+    Possible,
+    Missing,
+    NotSaid,
 }
 
 /// One machine of the network.
@@ -73,10 +127,8 @@ pub struct Runner {
     pub agent: bool,
     pub rules: Rules,
     pub follows: Follows,
-    /// Whether it takes heavy runs as it is now; `None` when it did not say.
-    pub heavy: Option<bool>,
-    /// Why its hardware has no confidential compute; `None` when it has, or did not say.
-    pub compute_why: Option<String>,
+    pub heavy: Heavy,
+    pub compute: Hardware,
 }
 
 /// The network with the settings of its machines.

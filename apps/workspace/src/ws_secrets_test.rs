@@ -771,7 +771,7 @@ fn the_state_op_shows_the_stores_the_kept_secrets_and_what_is_open() {
 
 #[test]
 fn every_sheet_has_a_name_for_the_state_op() {
-    let plan = azworkspace_core::secrets_flow::DeletePlan { key: local("X"), last_of_name: true, runners: Vec::new() };
+    let plan = azworkspace_core::secrets_flow::DeletePlan { key: local("X"), last_of_name: true };
     let sheets = [
         (SecretSheet::Connect, "store-connect"),
         (SecretSheet::New, "kept-new"),
@@ -787,7 +787,7 @@ fn every_sheet_has_a_name_for_the_state_op() {
 }
 
 /// What azci holds in a test: the rule of one machine, and whether this computer is in a network.
-struct Held(Result<Option<Applied>, String>, bool);
+struct Held(Result<Option<Applied>, Refusal>, bool);
 
 impl Rights for Held {
     fn of(&self, _runner: &str) -> Result<Option<Applied>, String> {
@@ -810,7 +810,7 @@ fn a_machine_of_the_network_gets_what_its_settings_name() {
     let asked = |held: &Held, name: &str| refusal(held, dir.path(), "build-server", name);
     assert_eq!(asked(&member(None), "GH_TOKEN"), None, "azci.json and the approval on the machine decide");
     assert_eq!(asked(&member(Some(&["GH_TOKEN"])), "GH_TOKEN"), None);
-    for (held, name) in [(member(Some(&["GH_TOKEN"])), "gh_token"), (member(Some(&["GH_TOKEN"])), "OTHER"), (member(Some(&[])), "GH_TOKEN"), (Held(Err("damaged".to_string()), true), "GH_TOKEN")] {
+    for (held, name) in [(member(Some(&["GH_TOKEN"])), "gh_token"), (member(Some(&["GH_TOKEN"])), "OTHER"), (member(Some(&[])), "GH_TOKEN"), (Held(Err(Refusal::Unreadable(azci::refusal::Fault::Unknown)), true), "GH_TOKEN")] {
         assert!(asked(&held, name).is_some(), "{name}");
     }
     assert_eq!(refusal(&member(Some(&[])), dir.path(), "local", "GH_TOKEN"), None, "azci asks for this computer itself");

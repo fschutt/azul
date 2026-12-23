@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use azci::rights::Applied;
+use azci::{refusal::Refusal, rights::Applied};
 use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
@@ -390,19 +390,19 @@ fn read_test_switches() {
 
 /// What azci knows of the machines: the rule of one, and whether this computer is in a network.
 trait Rights {
-    fn of(&self, runner: &str) -> Result<Option<Applied>, String>;
-    fn in_network(&self) -> Result<bool, String>;
+    fn of(&self, runner: &str) -> Result<Option<Applied>, Refusal>;
+    fn in_network(&self) -> Result<bool, Refusal>;
 }
 
 /// The rights as azci of this computer holds them.
 struct AzciRights;
 
 impl Rights for AzciRights {
-    fn of(&self, runner: &str) -> Result<Option<Applied>, String> {
+    fn of(&self, runner: &str) -> Result<Option<Applied>, Refusal> {
         azci::rights::of_machine(runner)
     }
 
-    fn in_network(&self) -> Result<bool, String> {
+    fn in_network(&self) -> Result<bool, Refusal> {
         azci::rights::here().map(|here| here.is_some())
     }
 }
@@ -549,7 +549,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
         }
         SecretsAct::AskDelete(key) => {
             if allowed(ws) {
-                let plan = secrets_flow::plan_delete(&ws.workspace, &ws.secrets_ui.view.secrets, &key);
+                let plan = secrets_flow::plan_delete(&ws.secrets_ui.view.secrets, &key);
                 open_sheet(ws, SecretSheet::DeleteSecret(plan));
             }
         }
