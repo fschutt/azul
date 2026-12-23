@@ -447,7 +447,7 @@ pub fn write_private_file(dir: &Path, stem: &str, extension: &str, bytes: &[u8])
         }
         match options.open(&path) {
             Ok(mut file) => {
-                file.write_all(bytes).map_err(|_| failed())?;
+                azul_storage::durable::make_file_private(&path).and_then(|()| file.write_all(bytes)).map_err(|_| failed())?;
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
