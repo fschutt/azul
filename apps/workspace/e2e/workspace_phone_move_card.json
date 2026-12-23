@@ -299,7 +299,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create zone"
+        "text": "Add to Cloudflare"
       },
       {
         "op": "assert_response",
@@ -391,7 +391,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create zone"
+        "text": "Add to Cloudflare"
       },
       {
         "op": "assert_response",

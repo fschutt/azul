@@ -523,7 +523,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone is active. The app checks every DNS record at the new name servers."
+        "text": "The domain is active at Cloudflare. The app checks every DNS record at the new name servers."
       },
       {
         "op": "assert_response",
@@ -639,7 +639,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old zone at your registrar is unchanged."
+        "text": "The old DNS records at your registrar are unchanged."
       },
       {
         "op": "assert_response",
