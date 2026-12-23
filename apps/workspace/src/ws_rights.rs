@@ -123,7 +123,7 @@ pub(crate) fn needs(act: &Act) -> Need {
 fn access(act: &AccessAct) -> Need {
     match act {
         AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
-        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } => people(),
+        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
 }
