@@ -696,4 +696,4 @@ kit-abuse-opened = Die Meldung steht in Ihrem Mailprogramm. Senden Sie sie dort 
 kit-abuse-no-mail = Kein Mailprogramm wurde geöffnet. Die Adresse ist { $address }.
 
 ## Die App wird ein zweites Mal gestartet (one_program)
-kit-open-and-hangs = { $app } ist schon offen und antwortet nicht. Beenden Sie es zuerst und öffnen Sie es dann neu.
+kit-open-and-hangs = { $app } ist schon offen, antwortet aber nicht. Beenden Sie es zuerst und öffnen Sie es dann neu.

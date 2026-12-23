@@ -705,4 +705,4 @@ kit-abuse-opened = The report is in your mail program. Send it there to { $addre
 kit-abuse-no-mail = No mail program opened. The address is { $address }.
 
 ## The app is started a second time (one_program)
-kit-open-and-hangs = { $app } is open already and does not answer. End it first, then open it again.
+kit-open-and-hangs = { $app } is already open but does not answer. Quit it first, then open it again.
