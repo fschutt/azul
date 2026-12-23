@@ -1,6 +1,5 @@
-//! Does a node run the same AzCI as this machine? The build string and what a node reports of it, the lines `azci run`
-//! prints when a node differs, the list of nodes that are left alone, and `azci node update`, which replaces the program
-//! on a node. The warning never blocks a job: it is read from what was asked of the nodes before.
+//! Does a node run the same AzCI as this machine? The build string and what a node reports of it, the word of `azci node ls` about it, the
+//! list of nodes that are left alone, and `azci node update`, which replaces the program on a node.
 
 use std::{
     collections::BTreeMap,
@@ -27,8 +26,8 @@ pub const PROTO_MIN: u32 = 0;
 /// Most nodes in a cache file, and most bytes of one.
 const MOST_NODES: usize = 1_000;
 const MOST_BYTES: u64 = 256 * 1024;
-/// Most nodes one warning tells about.
-const MOST_SHOWN: usize = 5;
+/// The build of a node is read again before a job goes there when it was read this long ago.
+const READ_AGAIN_MS: u64 = DAY_MS;
 /// The program that `node update` sends is a file of at most this many bytes.
 pub(crate) const MOST_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
 const HOUR_MS: u64 = 3_600_000;
@@ -217,13 +216,12 @@ pub fn judge(reference: &str, node: &Reported, proto_min: u32) -> Verdict {
 // ---------------------------------------------------------------------------------------------------------------
 // the files: what was read of the nodes, and which nodes are left alone
 
-/// What was read of a node and when, and when `azci run` last told about it. `sent` is the sha384 of the program that `node update`
+/// What was read of a node and when. `sent` is the sha384 of the program that `node update`
 /// put there under a signed record; empty when none was.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     pub reported: Reported,
     pub read_ms: u64,
-    pub told_ms: u64,
     pub sent: String,
 }
 
@@ -262,7 +260,7 @@ fn write_text(file: &Path, text: &str) -> Result<(), String> {
 
 fn seen_line(name: &str, seen: &Seen) -> String {
     let r = &seen.reported;
-    format!("{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.azci, r.cpu, r.target, r.proto, seen.read_ms, seen.told_ms, r.sha384, seen.sent)
+    format!("{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.azci, r.cpu, r.target, r.proto, seen.read_ms, r.sha384, seen.sent)
 }
 
 fn parse_seen(line: &str) -> Option<(String, Seen)> {
@@ -275,12 +273,9 @@ fn parse_seen(line: &str) -> Option<(String, Seen)> {
         proto: fields.next()?.parse().ok()?,
         sha384: String::new(),
     };
-    let mut seen = Seen { reported, read_ms: fields.next()?.parse().ok()?, told_ms: fields.next()?.parse().ok()?, sent: String::new() };
-    // a file of an earlier azci ends after `told_ms`
-    if let Some(digest) = fields.next() {
-        seen.reported.sha384 = digest_word(digest);
-        seen.sent = digest_word(fields.next()?);
-    }
+    let mut seen = Seen { reported, read_ms: fields.next()?.parse().ok()?, sent: String::new() };
+    seen.reported.sha384 = digest_word(fields.next()?);
+    seen.sent = digest_word(fields.next()?);
     fields.next().is_none().then_some((name, seen))
 }
 
@@ -319,7 +314,7 @@ pub fn save_ignores(store: &Store, ignores: &BTreeMap<String, Ignore>) -> Result
     write_text(&folder(store).join("ignored.tsv"), &text)
 }
 
-/// Remembers what nodes answered to `__facts`, as read at `now`. A node that runs another build than before is told again.
+/// Remembers what nodes answered to `__facts`, as read at `now`.
 pub fn record(store: &Store, reads: &[(String, String)], now: u64) {
     if reads.is_empty() {
         return;
@@ -331,9 +326,8 @@ pub fn record(store: &Store, reads: &[(String, String)], now: u64) {
         }
         let reported = parse_reported(text);
         let before = cache.get(name);
-        let told_ms = before.filter(|s| s.reported.azci == reported.azci).map_or(0, |s| s.told_ms);
         let sent = before.map(|s| s.sent.clone()).unwrap_or_default();
-        cache.insert(name.clone(), Seen { reported, read_ms: now, told_ms, sent });
+        cache.insert(name.clone(), Seen { reported, read_ms: now, sent });
     }
     while cache.len() > MOST_NODES {
         let Some(oldest) = cache.iter().min_by_key(|(_, s)| s.read_ms).map(|(n, _)| n.clone()) else { break };
@@ -343,38 +337,7 @@ pub fn record(store: &Store, reads: &[(String, String)], now: u64) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// settings
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settings {
-    pub on: bool,
-    /// A node is told about at most once in this many hours.
-    pub hours: u64,
-}
-
-/// `AZCI_UPDATE_HINT=off` (or `0`, `false`) turns the warning off, `on` turns it on; else `[update]` in `ci.toml` of the
-/// AzCI folder: `hint = false`, `hint_hours = 1 to 720` (24 if absent).
-pub fn settings(store: &Store, variable: Option<&str>) -> Settings {
-    let mut set = Settings { on: true, hours: 24 };
-    let table = fs::read_to_string(store.root.join("ci.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
-    if let Some(update) = table.as_ref().and_then(|t| t.get("update")).and_then(toml::Value::as_table) {
-        if update.get("hint").and_then(toml::Value::as_bool) == Some(false) {
-            set.on = false;
-        }
-        if let Some(hours) = update.get("hint_hours").and_then(toml::Value::as_integer) {
-            set.hours = hours.clamp(1, 720) as u64;
-        }
-    }
-    match variable {
-        Some("off" | "0" | "false") => set.on = false,
-        Some("on" | "1" | "true") => set.on = true,
-        _ => {}
-    }
-    set
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// the warning
+// the nodes that are left alone
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IgnoreMode {
@@ -413,94 +376,13 @@ fn shown(reported: &Reported) -> &str {
     }
 }
 
-fn block(name: &str, seen: &Seen, verdict: Verdict, reference: &str, now: u64, proto_min: u32) -> String {
-    let read = crate::clock::ago(now.saturating_sub(seen.read_ms) / 1000);
-    let first = match verdict {
-        Verdict::NoReport => format!(
-            "AzCI: node {name} does not report its version (an older azci), this machine runs {reference} (read {read})."
-        ),
-        Verdict::TooOld => format!(
-            "AzCI: node {name} speaks protocol {}, this machine needs {proto_min} or newer: a job for it will probably fail (read {read}).",
-            seen.reported.proto
-        ),
-        _ => format!(
-            "AzCI: node {name} runs azci {}, this machine runs {reference} (read {read}). The builds differ.",
-            shown(&seen.reported)
-        ),
-    };
-    format!("{first}\n      Update it: azci node update {name}    Silence it: azci node ignore-version {name}")
-}
-
-/// The warning for the nodes in `known` (their names, in order): at most 5 nodes, each one told once in `hours` hours, none
-/// that is current or ignored. The nodes it tells about get `told_ms = now` in `cache`.
-pub fn hint_text(
-    cache: &mut Cache,
-    ignores: &BTreeMap<String, Ignore>,
-    known: &[String],
-    reference: &str,
-    now: u64,
-    hours: u64,
-    proto_min: u32,
-) -> Option<String> {
-    let mut blocks: Vec<String> = Vec::new();
-    let mut more = 0usize;
-    for name in known {
-        let Some(seen) = cache.get_mut(name) else { continue };
-        let verdict = judge_seen(reference, seen, proto_min);
-        if verdict == Verdict::Current || is_ignored(ignores.get(name), &seen.reported.azci, reference, now) {
-            continue;
-        }
-        if seen.told_ms != 0 && now.saturating_sub(seen.told_ms) < hours.saturating_mul(HOUR_MS) {
-            continue;
-        }
-        if blocks.len() >= MOST_SHOWN {
-            more += 1;
-            continue;
-        }
-        blocks.push(block(name, seen, verdict, reference, now, proto_min));
-        seen.told_ms = now;
-    }
-    if blocks.is_empty() {
-        return None;
-    }
-    if more > 0 {
-        blocks.push(format!("and {more} more: azci node ls"));
-    }
-    Some(blocks.join("\n"))
-}
-
-/// What `azci run` prints after the job code: from what was read of the nodes earlier, and no message is sent. `None`: there is
-/// no hint to give, or the warning is off.
-pub fn hint(store: &Store, variable: Option<&str>) -> Option<String> {
-    let set = settings(store, variable);
-    if !set.on {
-        return None;
-    }
-    let known = node::names(store);
-    if known.is_empty() {
-        return None;
-    }
-    let mut cache = match load_seen(store) {
-        Ok(cache) => cache,
-        Err(why) => return Some(format!("AzCI: {why}")),
-    };
-    let ignores = load_ignores(store).unwrap_or_default();
-    let text = hint_text(&mut cache, &ignores, &known, &build(), now_ms(), set.hours, PROTO_MIN)?;
-    let _ = save_seen(store, &cache);
-    Some(text)
-}
-
-/// Before a job is sent to a node: when the build of the node was not read for the number of hours of the warning, read it
-/// (one `__facts`). A node that does not answer is not an error here: the job's own send says so.
-pub fn refresh(store: &Store, node: &Node, variable: Option<&str>) {
-    let set = settings(store, variable);
-    if !set.on {
-        return;
-    }
+/// Before a job is sent to a node: when the build of the node was not read for a day, read it (one `__facts`), for the word about the build
+/// when the send fails. A node that does not answer is not an error here: the job's own send says so.
+pub fn refresh(store: &Store, node: &Node) {
     let now = now_ms();
     let fresh = load_seen(store)
         .ok()
-        .and_then(|cache| cache.get(&node.name).map(|s| now.saturating_sub(s.read_ms) < set.hours.saturating_mul(HOUR_MS)))
+        .and_then(|cache| cache.get(&node.name).map(|s| now.saturating_sub(s.read_ms) < READ_AGAIN_MS))
         .unwrap_or(false);
     if fresh {
         return;

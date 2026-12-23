@@ -343,7 +343,6 @@ pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<
         for line in &closed.lines {
             crate::say(&if closed.level == firewall::Level::Blocked { format!("Next: {line}") } else { line.clone() });
         }
-        crate::say("Next: azci join NAME   (puts it back)");
     }
     Ok(0)
 }

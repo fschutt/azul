@@ -9,7 +9,7 @@ use std::{
 };
 
 use iroh::{
-    address_lookup::UserData,
+    address_lookup::{self, AddressLookup, EndpointInfo, UserData},
     endpoint::{presets, BindOpts, Connection},
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
 };
@@ -60,6 +60,19 @@ pub struct Bound {
     pub lan_note: Option<String>,
 }
 
+/// The relay that the person named, as a way to every machine that is dialed. The machines of one network name the same relay, so one that
+/// cannot be reached at its addresses is met there, and the two then try for a direct way (iroh does that itself). Without it a machine
+/// waits at the relay and nobody knocks.
+#[derive(Clone, Debug)]
+struct AtRelay(RelayUrl);
+
+impl AddressLookup for AtRelay {
+    fn resolve(&self, id: EndpointId) -> Option<n0_future::boxed::BoxStream<Result<address_lookup::Item, address_lookup::Error>>> {
+        let info = EndpointInfo::new(id).with_relay_url(self.0.clone());
+        Some(Box::pin(n0_future::stream::once(Ok(address_lookup::Item::new(info, "azci-relay", None)))))
+    }
+}
+
 /// Binds an endpoint with the key of `identity`, on a port the system picks.
 pub async fn bind(identity: &Identity, relay: Option<&str>, lan: Lan) -> Result<Bound, String> {
     bind_on(identity, relay, lan, None, None).await
@@ -87,13 +100,8 @@ async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Optio
             .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), BindOpts::default().set_is_required(false))
             .map_err(|e| format!("the UDP port {port}: {e}"))?;
     }
-    builder = match relay {
-        None => builder.relay_mode(RelayMode::Disabled),
-        Some(url) => {
-            let url = RelayUrl::from_str(url).map_err(|e| format!("the relay {url:?} of ci.toml is not an address: {e}"))?;
-            builder.relay_mode(RelayMode::custom([url]))
-        }
-    };
+    let relay = relay.map(|url| RelayUrl::from_str(url).map_err(|e| format!("the relay {url:?} of ci.toml is not an address: {e}"))).transpose()?;
+    builder = builder.relay_mode(relay.clone().map_or(RelayMode::Disabled, |url| RelayMode::custom([url])));
     if lan == Lan::Announce {
         let tag = tag.as_deref().unwrap_or(BOX_TAG).parse::<UserData>().map_err(|e| format!("the tag of a box: {e}"))?;
         builder = builder.user_data_for_address_lookup(tag);
@@ -102,6 +110,9 @@ async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Optio
         Some(port) => format!("could not bind UDP port {port}: {e}\nNext: another program holds the port; `azci set port N` names another one"),
         None => format!("could not bind the endpoint: {e}"),
     })?;
+    if let Some(url) = relay {
+        endpoint.address_lookup().map_err(s)?.add(AtRelay(url));
+    }
     let mut lan_note = None;
     let mdns = if lan == Lan::Off {
         None
