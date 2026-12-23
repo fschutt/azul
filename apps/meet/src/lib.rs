@@ -1194,6 +1194,7 @@ impl MeetState {
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
             kept_writer,
+            closing: closing::Closing::No,
         }
     }
 }
