@@ -175,7 +175,7 @@ fn main() {
     let phone = PhoneClient::new(net.endpoint("phone"), ClientConfig { phone_name: "Test phone".into(), app_version: "0.1.0".into() }, Box::new(MemoryStore::new()));
     let mut desk = Desk { now: 1_000, review, host, phone };
 
-    // 1. PAIRING: "Pair a phone" opens a window and shows the offer (a QR code, and the text to paste)
+    // 1. PAIRING: "Pair phone" opens a window and shows the offer (a QR code, and the text to paste)
     desk.step(5);
     let offer = desk.host.begin_pairing(desk.now).expect("the host knows its address after the first polls");
     desk.phone.begin_pairing(desk.now, &offer.to_text()).expect("the phone takes the offer");

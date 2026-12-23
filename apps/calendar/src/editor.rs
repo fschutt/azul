@@ -858,7 +858,7 @@ mod tests {
         f.set_all_day(false);
         assert_eq!(f.last_day, f.date);
         f.last_day = d(2026, 10, 6);
-        assert!(f.event(None).unwrap_err().contains("make it all day"));
+        assert!(f.event(None).unwrap_err().contains("choose All day"));
     }
 
     #[test]
