@@ -206,7 +206,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
             (Kept::List(theirs), Kept::List(mine)) => theirs.serial > mine.serial,
             (Kept::List(_), Kept::Nothing | Kept::OtherForm) | (Kept::OtherForm, Kept::Nothing) => true,
-            (Kept::Nothing, _) | (Kept::OtherForm, Kept::List(_) | Kept::OtherForm) => false,
+            (Kept::Nothing | Kept::Damaged(_), _) | (_, Kept::Damaged(_)) | (Kept::OtherForm, Kept::List(_) | Kept::OtherForm) => false,
         };
         if newer {
             let name = format!("{}.txt", network.name);

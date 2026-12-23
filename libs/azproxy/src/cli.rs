@@ -1475,7 +1475,7 @@ fn still_in(home: &Home, name: &str) -> Vec<String> {
         let names_it = match crate::proxylist::saved(home, &network) {
             Ok(Kept::Nothing) => false,
             Ok(Kept::List(list)) => list.members.iter().any(|member| member.name == name),
-            Ok(Kept::OtherForm) | Err(_) => true,
+            Ok(Kept::OtherForm | Kept::Damaged(_)) | Err(_) => true,
         };
         if names_it {
             networks.push(network);
@@ -2284,7 +2284,7 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
-        if let crate::proxylist::Taken::New { network, serial, .. } | crate::proxylist::Taken::InPlaceOfOther { network, serial } = &taken {
+        if let crate::proxylist::Taken::New { network, serial, .. } | crate::proxylist::Taken::InPlaceOf { network, serial, .. } = &taken {
             changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
         }
         say(out, &format!("{}\n", taken.line()))?;

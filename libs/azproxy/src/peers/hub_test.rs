@@ -1518,6 +1518,22 @@ fn servers_with_a_list_of_another_version_serve_by_themselves_and_talk_when_the_
     }
 }
 
+/// Its first network is updated, and the second one waits for a server still: which of the two an app belongs to, nobody knows.
+#[test]
+fn a_server_whose_second_list_says_nothing_gives_nothing_of_its_apps() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    assert!(b.hub().shares_apps() && b.hub().partners().len() == 1);
+    for text in ["azproxy-proxy-list 1\nnetwork test\nserial 5\n", "torn"] {
+        std::fs::write(dir_of(&b).join("test.txt"), text).unwrap();
+        b.hub().look_at_lists();
+        assert!(!b.hub().shares_apps() && b.hub().partners().is_empty(), "{text}");
+        assert!(b.hub().status()["problems"].to_string().contains("this server is in 2 networks"), "{}", b.hub().status());
+        assert!(get(&b, "/hello").ends_with("b 0"), "it runs its app itself");
+    }
+}
+
 /// Puts `node` into a second network with the same servers.
 fn into_a_second_network(node: &Node) {
     let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");

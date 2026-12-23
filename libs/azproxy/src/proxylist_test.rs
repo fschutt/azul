@@ -134,14 +134,17 @@ fn a_list_of_another_version_gives_way_to_the_first_one_of_the_owner_and_to_no_o
     assert_eq!(std::fs::read_to_string(file(store.root(), "main")).unwrap(), old, "neither moved it");
     // Its number has nothing to do with the one of the old list.
     let one = sign(&list(1, two()), &secret, NOW, &mut OsRng).unwrap();
-    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOfOther { network: "main".to_string(), serial: 1 });
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOf { network: "main".to_string(), serial: 1, was: Unread::OtherForm });
     assert_eq!(kept(store.root(), "main").unwrap(), Kept::List(list(1, two())));
     assert_eq!(std::fs::read_to_string(super::dir(store.root()).join("main.other-form")).unwrap(), old);
     assert_eq!(networks(store.root()), ["main"], "the one beside it is no list of a network");
     assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::Same { network: "main".to_string(), serial: 1 });
-    // A torn file is not one of another version: somebody has to look at it.
+    // A torn file is not one of another version, and gives way in the same manner.
     std::fs::write(file(store.root(), "main"), "azproxy-proxy-list x\n").unwrap();
-    assert_eq!(accept(&store, &one, NOW).unwrap_err().code, "list-damaged");
+    assert!(matches!(kept(store.root(), "main").unwrap(), Kept::Damaged(_)) && held(store.root(), "main").unwrap_err().code == "list-damaged");
+    assert_eq!(accept(&store, &foreign, NOW).unwrap_err().code, "list-signature");
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOf { network: "main".to_string(), serial: 1, was: Unread::Damaged });
+    assert_eq!(std::fs::read_to_string(super::dir(store.root()).join("main.damaged")).unwrap(), "azproxy-proxy-list x\n");
 }
 
 #[test]
@@ -326,6 +329,15 @@ fn the_list_is_signed_anew_when_the_last_server_is_updated_and_not_before() {
     assert!(matches!(update(vec![taken(), taken()]).0, AfterUpdate::Signed(published) if published.failed.is_empty() && published.list.serial == 2));
     let (done, scripts) = update(Vec::new());
     assert!(matches!(done, AfterUpdate::Same) && scripts.is_empty(), "{done:?}");
+    // One that says the key of another server gets no list signed, and the owner can still take it out.
+    let signed = std::fs::read_to_string(&path).unwrap();
+    record("two", 2, Some(link(1)));
+    let (done, scripts) = update(Vec::new());
+    assert!(matches!(&done, AfterUpdate::NotSigned(failure) if failure.code == "twin-key" && failure.message.contains("one and two")) && scripts.is_empty(), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), signed);
+    let mut alone = network.clone();
+    alone.remove("two").unwrap();
+    assert_eq!(build(&home, &alone, |_: &str| Vec::new(), NOW).unwrap().members.len(), 1);
     // A server that was set up anew has another key.
     record("two", 2, Some(link(3)));
     assert!(matches!(update(vec![taken(), taken()]).0, AfterUpdate::Signed(published) if published.list.members[1].link == link(3)));

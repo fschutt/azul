@@ -41,7 +41,7 @@ use crate::{
     kept::word::What,
     limits::spread,
     orderer,
-    proxylist::{self, Kept, ProxyList},
+    proxylist::{self, Kept, ProxyList, Unread},
     server::{Clock, Shared},
     site::Site,
     sites::Sites,
@@ -78,17 +78,8 @@ const MOST_NOTES: usize = 100;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Roster {
     pub lists: Vec<ProxyList>,
-    /// The networks whose list is there and says nothing: nobody can say who is in them.
+    /// The networks whose list is there and says nothing: nobody can say who is in them. One that could be read since the start is not among them.
     pub unread: Vec<(String, Unread)>,
-}
-
-/// Why the list of a network that is there says nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unread {
-    /// It is of another version of azproxy ([`Kept::OtherForm`]). The owner signs a new one when all servers have this version.
-    OtherForm,
-    /// It cannot be read, and never could be since the start.
-    Damaged,
 }
 
 impl Roster {
@@ -119,10 +110,15 @@ impl Roster {
     }
 
     /// Whether the servers run the apps of each other: only a server that is in one network does. A server does not know which network a
-    /// site belongs to, so one in two networks would hand the secrets and the visitors of one to the servers of the other.
+    /// site belongs to, so one in two networks would hand the secrets and the visitors of one to the servers of the other. A list that says
+    /// nothing may be of a second network.
     #[must_use]
     pub fn shares_apps(&self) -> bool {
-        self.lists.len() <= 1
+        self.networks() <= 1
+    }
+
+    fn networks(&self) -> usize {
+        self.lists.len() + self.unread.len()
     }
 
     /// The lists in the folder of the server. For one that is there and cannot be read (no more files may be open, the disk fails) the one of
@@ -135,32 +131,34 @@ impl Roster {
         };
         let (mut lists, mut unread, mut trouble) = (Vec::new(), Vec::new(), None);
         for network in networks {
-            let list = match proxylist::kept(store.root(), &network) {
-                Ok(Kept::List(list)) => Some(list),
-                Ok(Kept::Nothing) => None,
+            let why = match proxylist::kept(store.root(), &network) {
+                Ok(Kept::Nothing) => continue,
+                Ok(Kept::List(list)) => {
+                    lists.push(list);
+                    continue;
+                }
                 Ok(Kept::OtherForm) => {
                     unread.push((network, Unread::OtherForm));
-                    None
+                    continue;
                 }
-                Err(failure) => {
-                    trouble = Some(failure.message);
-                    let before = before.lists.iter().find(|list| list.network == network).cloned();
-                    if before.is_none() {
-                        unread.push((network, Unread::Damaged));
-                    }
-                    before
-                }
+                Ok(Kept::Damaged(why)) => why,
+                Err(failure) => failure.message,
             };
-            lists.extend(list.filter(|list| list.member(own).is_some()));
+            trouble = Some(why);
+            match before.lists.iter().find(|list| list.network == network) {
+                Some(list) => lists.push(list.clone()),
+                None => unread.push((network, Unread::Damaged)),
+            }
         }
+        lists.retain(|list: &ProxyList| list.member(own).is_some());
         (Roster { lists, unread }, trouble)
     }
 
     /// What the owner reads about the lists that say nothing.
     fn problems(&self) -> impl Iterator<Item = String> + '_ {
         self.unread.iter().map(|(network, why)| match why {
-            Unread::OtherForm => format!("this server has no list of the servers of {network} that it can read: it serves its sites by itself until all servers of {network} are updated (azproxy update --network {network})"),
-            Unread::Damaged => format!("the list of the servers of {network} cannot be read, so this server talks to none of them: sign it again with azproxy network join on the computer of the owner"),
+            Unread::OtherForm => format!("this server has no list of the servers of {network} that it can read (proxylist/{network}.txt is of another version): it serves its sites by itself until all servers of {network} are updated (azproxy update --network {network})"),
+            Unread::Damaged => format!("the list of the servers of {network} (proxylist/{network}.txt) cannot be read, so this server talks to none of them: send it again (AzWorkspace: Send server list)"),
         })
     }
 }
@@ -1519,7 +1517,7 @@ impl Hub {
         problems.extend(self.roster().lists.iter().filter(|list| list.member(&self.own).is_some_and(|member| member.link != *self.me.id())).map(|list| format!("the list of {} names another key for the links of this server than it has, so no other server lets it in: run azproxy install for it again", list.network)));
         problems.extend(self.roster().problems());
         if !self.shares_apps() {
-            problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
+            problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().networks()));
         }
         let taken: u64 = lock(&self.apps).values().map(|app| app.taken.load(Ordering::Relaxed)).sum();
         let lists: serde_json::Map<String, Value> = self.roster().lists.iter().map(|list| (list.network.clone(), json!(list.serial))).collect();
@@ -1622,7 +1620,8 @@ impl Hub {
                 }
                 said_form = of_other_form;
             }
-            let peers = self.peers();
+            // Before the others were asked for a newer list nobody is asked for anything else: a server may have been taken out meanwhile.
+            let peers = if self.door().is_some() { self.peers() } else { Vec::new() };
             watched.retain(|(peer, ended)| {
                 let stays = peers.iter().any(|have| Arc::ptr_eq(have, peer));
                 if !stays {

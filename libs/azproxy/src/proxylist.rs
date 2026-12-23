@@ -326,13 +326,12 @@ fn file(root: &Path, network: &str) -> PathBuf {
 /// # Errors
 ///
 /// The failure of a file that is there and cannot be read: nobody may take it for no list.
-fn read_text(root: &Path, network: &str) -> Result<Option<String>, Failure> {
+fn read_bytes(root: &Path, network: &str) -> Result<Option<Vec<u8>>, Failure> {
     if !crate::home::valid_name(network) {
         return Ok(None);
     }
-    let path = file(root, network);
-    match perm::read_capped(&path, MAX_LIST_BYTES as u64) {
-        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Failure::config("list-damaged", format!("{} is not text", path.display()))),
+    match perm::read_capped(&file(root, network), MAX_LIST_BYTES as u64) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(failure) if failure.code == "file-missing" => Ok(None),
         Err(failure) => Err(failure),
     }
@@ -341,7 +340,7 @@ fn read_text(root: &Path, network: &str) -> Result<Option<String>, Failure> {
 /// The signed text of the list of `network` that the server holds, when it holds one and it can be read.
 #[must_use]
 pub fn held_text(root: &Path, network: &str) -> Option<String> {
-    read_text(root, network).ok().flatten()
+    read_bytes(root, network).ok().flatten().and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// What the file with the list of a network holds, on a server or on the computer of the owner.
@@ -352,27 +351,47 @@ pub enum Kept {
     List(ProxyList),
     /// The list of another version of azproxy. Nothing of it is read. The next list that the owner signs takes its place.
     OtherForm,
+    /// No list at all, and why.
+    Damaged(String),
+}
+
+/// Why the list of a network that is there says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// It is of another version of azproxy ([`Kept::OtherForm`]). The owner signs a new one when all servers have this version.
+    OtherForm,
+    /// It cannot be read ([`Kept::Damaged`]).
+    Damaged,
+}
+
+impl Unread {
+    /// The end of the name of the file that is put beside the list that took its place.
+    const fn beside(self) -> &'static str {
+        match self {
+            Unread::OtherForm => "other-form",
+            Unread::Damaged => "damaged",
+        }
+    }
 }
 
 impl Kept {
-    /// Reads the text of `path` (without the signature).
-    fn read(text: Option<String>, path: &Path) -> Result<Kept, Failure> {
-        let Some(text) = text else { return Ok(Kept::Nothing) };
+    /// Reads what stands in `path` (without the signature).
+    fn read(bytes: Option<Vec<u8>>, path: &Path) -> Kept {
+        let Some(bytes) = bytes else { return Kept::Nothing };
+        let Ok(text) = String::from_utf8(bytes) else { return Kept::Damaged(format!("{} is not text", path.display())) };
         let form = |line: &str| line.strip_prefix(FORM).is_some_and(|number| (1..=9).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit()));
         if text.lines().next().is_some_and(|line| line != LIST_HEADER && form(line)) {
-            return Ok(Kept::OtherForm);
+            return Kept::OtherForm;
         }
-        let damaged = |refusal: Refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display()));
-        let (body, _) = split_signed(&text).map_err(damaged)?;
-        ProxyList::parse_body(body).map(Kept::List).map_err(damaged)
+        split_signed(&text).and_then(|(body, _)| ProxyList::parse_body(body)).map_or_else(|refusal| Kept::Damaged(format!("{}: {refusal}", path.display())), Kept::List)
     }
 
-    /// The list, for a caller to whom one of another version is as good as none.
+    /// The list, for a caller to whom one that says nothing is as good as none.
     #[must_use]
     pub fn list(self) -> Option<ProxyList> {
         match self {
             Kept::List(list) => Some(list),
-            Kept::Nothing | Kept::OtherForm => None,
+            Kept::Nothing | Kept::OtherForm | Kept::Damaged(_) => None,
         }
     }
 }
@@ -381,20 +400,21 @@ impl Kept {
 ///
 /// # Errors
 ///
-/// A config failure (78) for a file that is no list, and the failure of a file that cannot be read.
+/// The failure of a file that cannot be read.
 pub fn kept(root: &Path, network: &str) -> Result<Kept, Failure> {
-    Kept::read(read_text(root, network)?, &file(root, network))
+    Ok(Kept::read(read_bytes(root, network)?, &file(root, network)))
 }
 
 /// The list of `network` that the server holds.
 ///
 /// # Errors
 ///
-/// As [`kept`], and a config failure (78, [`OTHER_FORM`]) for the list of another version of azproxy.
+/// As [`kept`], and a config failure (78) for a damaged list, or for one of another version of azproxy ([`OTHER_FORM`]).
 pub fn held(root: &Path, network: &str) -> Result<Option<ProxyList>, Failure> {
     match kept(root, network)? {
         Kept::Nothing => Ok(None),
         Kept::List(list) => Ok(Some(list)),
+        Kept::Damaged(why) => Err(Failure::config("list-damaged", why)),
         Kept::OtherForm => Err(Failure::config(OTHER_FORM, format!("the server list of {network} is of another version of azproxy: this server gets a new one when all servers of {network} are updated, and talks to no other server until then"))),
     }
 }
@@ -432,8 +452,8 @@ pub fn read_networks(root: &Path) -> Result<Vec<String>, Failure> {
 pub enum Taken {
     /// The list is the one the server holds now; `was` is the serial it held before.
     New { network: String, serial: u64, was: Option<u64> },
-    /// The list is the first one here in the form that this program reads. The one of another version ([`Kept::OtherForm`]) lies beside it, as `NETWORK.other-form`.
-    InPlaceOfOther { network: String, serial: u64 },
+    /// The list took the place of a file that said nothing. That one lies beside it, as `NETWORK.other-form` or `NETWORK.damaged`.
+    InPlaceOf { network: String, serial: u64, was: Unread },
     /// The server holds this very list already.
     Same { network: String, serial: u64 },
 }
@@ -445,7 +465,8 @@ impl Taken {
         match self {
             Taken::New { network, serial, was: Some(was) } => format!("proxy list of {network}: serial {serial} taken (it held {was})"),
             Taken::New { network, serial, was: None } => format!("proxy list of {network}: serial {serial} taken (the first one)"),
-            Taken::InPlaceOfOther { network, serial } => format!("proxy list of {network}: serial {serial} taken, in place of the list of another version"),
+            Taken::InPlaceOf { network, serial, was: Unread::OtherForm } => format!("proxy list of {network}: serial {serial} taken, in place of the list of another version"),
+            Taken::InPlaceOf { network, serial, was: Unread::Damaged } => format!("proxy list of {network}: serial {serial} taken, in place of a damaged one"),
             Taken::Same { network, serial } => format!("proxy list of {network}: serial {serial} held already"),
         }
     }
@@ -468,12 +489,14 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     let was = match kept(root, &list.network)? {
         Kept::Nothing => None,
         Kept::List(held) => Some(held.serial),
-        // The numbers of the two have nothing to do with each other. The new one is of the owner whom this server trusts, or it had not come this far.
-        Kept::OtherForm => {
-            let old = read_text(root, &list.network)?.unwrap_or_default();
-            perm::write_file(&path.with_extension("other-form"), old.as_bytes(), 0o600, true)?;
+        // Its number says nothing about the one of the new list, which is of the owner whom this server trusts, or it had not come this far.
+        unread @ (Kept::OtherForm | Kept::Damaged(_)) => {
+            let was = if unread == Kept::OtherForm { Unread::OtherForm } else { Unread::Damaged };
+            if let Some(old) = read_bytes(root, &list.network)? {
+                perm::write_file(&path.with_extension(was.beside()), &old, 0o600, true)?;
+            }
             perm::write_file(&path, text.as_bytes(), 0o600, true)?;
-            return Ok(Taken::InPlaceOfOther { network: list.network, serial: list.serial });
+            return Ok(Taken::InPlaceOf { network: list.network, serial: list.serial, was });
         }
     };
     match was {
@@ -565,7 +588,7 @@ impl ListPuller<'_> {
             return None;
         }
         match accept(self.store, text, now) {
-            Ok(taken @ (Taken::New { .. } | Taken::InPlaceOfOther { .. })) => Some(format!("{} from {peer}", taken.line())),
+            Ok(taken @ (Taken::New { .. } | Taken::InPlaceOf { .. })) => Some(format!("{} from {peer}", taken.line())),
             Ok(Taken::Same { .. }) => None,
             Err(failure) => Some(format!("proxy list of {network}: {peer} offered serial {serial}, refused: {}", failure.message)),
         }
@@ -680,8 +703,10 @@ mod owner {
             return Ok(Kept::Nothing);
         }
         let bytes = perm::read_capped(&path, MAX_LIST_BYTES as u64)?;
-        let text = String::from_utf8(bytes).map_err(|_| Failure::config("list-damaged", format!("{} is not text", path.display())))?;
-        Kept::read(Some(text), &path)
+        match Kept::read(Some(bytes), &path) {
+            Kept::Damaged(why) => Err(Failure::config("list-damaged", why)),
+            kept @ (Kept::Nothing | Kept::List(_) | Kept::OtherForm) => Ok(kept),
+        }
     }
 
     /// The file that names the servers that did not take the list signed last, one in a line. It goes when all of them have it.
@@ -721,10 +746,16 @@ mod owner {
             let (_, host) = crate::home::split_login(&record.login)?;
             let mut addresses: Vec<IpAddr> = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().map_or_else(|_| resolve(host), |address| vec![address]);
             addresses.truncate(MAX_ADDRESSES);
-            let link = record.link.ok_or_else(|| Failure::new(exit::REFUSED, "no-link-key", format!("the azproxy of {name} is of a version that this list does not know: run azproxy update --network {} first", network.name)))?;
+            let link = record.link.ok_or_else(|| Failure::new(exit::REFUSED, "no-link-key", format!("the azproxy of {name} is of a version that this list does not know: update it (azproxy update --network {}), or take it out as well (azproxy remove {name})", network.name)))?;
             members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), link, addresses, place: home.place(name)?, port: record.peer_port });
         }
         members.sort_by(|left, right| left.name.cmp(&right.name));
+        // Each server says its keys itself. One that says those of another would make a list that every server refuses, and so nobody could be taken out.
+        for (at, member) in members.iter().enumerate() {
+            if let Some(twin) = members[..at].iter().find(|other| other.id == member.id || other.link == member.link) {
+                return Err(Failure::new(exit::REFUSED, "twin-key", format!("{} and {} say that they have the same key, and no list names both. Take out the one that is wrong: azproxy network remove {} NAME", twin.name, member.name, network.name)));
+            }
+        }
         let serial = saved(home, &network.name)?.list().map_or(1, |list| list.serial.saturating_add(1));
         Ok(ProxyList { network: network.name.clone(), serial, issued: now, members })
     }
@@ -795,7 +826,7 @@ mod owner {
             let is_same = match saved(home, &network.name)? {
                 // Without the key of the owner this computer never signs one.
                 Kept::Nothing if home.control_keys(false).is_err() => return Ok(AfterUpdate::Same),
-                Kept::Nothing | Kept::OtherForm => false,
+                Kept::Nothing | Kept::OtherForm | Kept::Damaged(_) => false,
                 Kept::List(list) => {
                     let mut same = undelivered(home, &network.name).is_empty();
                     for member in &list.members {
@@ -836,6 +867,8 @@ mod owner {
     #[allow(clippy::too_many_arguments)]
     pub fn publish(ssh: &dyn SshTransport, home: &Home, network: &Network, resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Published, Failure> {
         let list = build(home, network, resolve, now)?;
+        // What no server would take is not signed, and does not lie here in the place of the list that they have.
+        ProxyList::parse_body(&list.body()).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
         // Never made here: a key that no server trusts signs a list that every server refuses. `install` makes the key and brings it along.
         let keys = home.control_keys(false)?;
         let text = sign(&list, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
