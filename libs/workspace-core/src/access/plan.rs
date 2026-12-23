@@ -271,6 +271,9 @@ impl Builder<'_> {
             self.plan.steps.push(Work::Hand(Hand::FileLinks { until: now.saturating_add(FILE_LINK_SECONDS) }));
         }
         self.plan.steps.push(Work::Hand(Hand::Rooms));
+        if self.person.member.is_some() {
+            self.plan.steps.push(Work::Hand(Hand::SharedPlace));
+        }
         if self.person.role.allows(Action::ManageServers) {
             self.plan.steps.extend(admin_knows(ws));
         }
@@ -286,6 +289,8 @@ fn admin_knows(ws: &Workspace) -> Vec<Work> {
     let providers: BTreeSet<&str> = ws.domains.iter().filter_map(|d| d.provider.as_deref()).filter(|p| !p.is_empty()).collect();
     out.extend(providers.into_iter().map(|name| Work::Hand(Hand::Provider { name: name.to_string() })));
     out.extend(ws.databases.list.iter().map(|d| Work::Hand(Hand::Database { name: d.name.clone() })));
+    let is_seen = |id: &String| ws.runners.settings.iter().any(|setting| setting.secrets.contains(id));
+    out.extend(ws.runners.secrets.iter().filter(|secret| is_seen(&secret.id)).map(|secret| Work::Hand(Hand::RunnerSecret { name: secret.name.clone() })));
     out
 }
 
