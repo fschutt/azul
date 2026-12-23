@@ -13,7 +13,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     databases::{read_secret_name, valid_site_host, Database, DbAccess},
     databases_backend::{
-        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DbHealth, StatementRow, DEFAULT_AUDIT_LIMIT,
+        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbHealth, StatementRow, DEFAULT_AUDIT_LIMIT,
     },
     pages::PagesCtx,
     stalwart_plan::Secret,
