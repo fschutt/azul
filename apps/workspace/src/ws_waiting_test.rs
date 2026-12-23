@@ -1,8 +1,13 @@
 use azul_appkit::azlin_config::UpdatesSection;
-use azworkspace_core::{networks_sample::sample_world, words::Words};
+use azworkspace_core::{
+    account::{self, Account},
+    key_store::MemoryKeyStore,
+    networks_sample::sample_world,
+    words::Words,
+};
 
 use super::*;
-use crate::ws_deploy::DeploySheet;
+use crate::ws_login::Step;
 
 /// The window of somebody with two networks of pages, on the Overview, and nothing open.
 fn window() -> Manager {
@@ -94,20 +99,101 @@ fn the_line_names_the_folder_or_the_page() {
     let _words = crate::l10n::in_english();
     let mut m = window();
     for (wish, name) in [(blog(), "blog"), (Wish::Screen("servers".to_string()), "Servers"), (Wish::Update("azwriter".to_string()), "Updates")] {
-        m.ws.waiting = vec![wish];
+        m.ws.waiting.clear();
+        add(&mut m.ws, wish);
         let shown = format!("{:?}", line(&m.ws).expect("a line"));
         assert!(shown.contains(name), "{shown}");
     }
 }
 
-/// The computer slept while the order waited: it is there again after the sign-in.
-#[test]
-fn an_order_outlives_a_sleep() {
-    let mut m = window();
+/// An account of this computer that belongs to the person with this number.
+fn account_of_person(m: &mut Manager, nr: usize) -> Account {
+    let store = MemoryKeyStore::default();
+    let (made, _session) = account::create_with_session_now(&store, azul_appkit::update::unix_now(), account::SESSION_MAX_SECONDS).unwrap();
+    m.ws.workspace.people[nr].account = Some(made.key_id.clone());
+    made
+}
+
+fn sign_in(m: &mut Manager, account: &Account) {
     m.ws.login.required = true;
-    assert!(m.ws.login.shown());
-    put_back(&mut m.ws, Act::Deploy(DeployAct::Folder("/home/anna/blog".to_string())));
-    assert_eq!((m.ws.waiting.clone(), take(&mut m, When::Asked)), (vec![blog()], Due::Nothing));
+    m.ws.login.file = Some(account.file.clone());
+    m.ws.login.step = Step::SignedIn(account.clone());
+}
+
+/// The computer slept while an order waited behind a sheet: it is there again for the same person, and for nobody else.
+#[test]
+fn an_order_outlives_a_sleep_for_the_account_that_sent_it() {
+    let mut m = window();
+    let (anna, ben) = (account_of_person(&mut m, 0), account_of_person(&mut m, 1));
+    // it came before anybody was there, and Anna signs in
+    m.ws.login.required = true;
+    add(&mut m.ws, blog());
+    assert_eq!((take(&mut m, When::Asked), m.ws.waiting.len()), (Due::Nothing, 1));
+    sign_in(&mut m, &anna);
+    m.ws.sheet = password();
+    assert_eq!((take(&mut m, When::Asked), m.ws.waiting.len()), (Due::Nothing, 1));
+    // the computer sleeps, and Ben is the next one
+    m.ws.login.step = Step::Idle;
+    m.ws.close_sheet();
+    assert_eq!((take(&mut m, When::Asked), m.ws.waiting.len()), (Due::Nothing, 1));
+    sign_in(&mut m, &ben);
+    assert_eq!((take(&mut m, When::Asked), m.ws.waiting.len()), (Due::Nothing, 0), "the folder of Anna does not open for Ben");
+    // it was taken as the computer went to sleep
+    sign_in(&mut m, &anna);
+    m.ws.login.step = Step::Idle;
+    put_back(&mut m.ws, "/home/anna/blog".to_string());
+    sign_in(&mut m, &anna);
+    assert_eq!(take(&mut m, When::Asked), opens("/home/anna/blog"));
+}
+
+/// The mailbox answers while the folder is looked at: its password stays, and the folder comes after it.
+#[test]
+fn a_password_that_came_during_the_look_stays() {
+    let (mut m, folder) = (window(), "/home/anna/blog".to_string());
+    let effects = ws_actions::reduce(&mut m.ws, Act::Deploy(DeployAct::NewPage(folder.clone())));
+    let look = effects.into_iter().find_map(|effect| if let ws_actions::Effect::Job(job) = effect { Some(*job) } else { None }).expect("a look");
+    m.ws.sheet = password();
+    let answer = crate::ws_jobs::run(look, &m.ws.limits.clone());
+    m.ws.one_less();
+    let _next = crate::ws_jobs::settle(&mut m.ws, answer);
+    assert_eq!((&m.ws.sheet, m.ws.waiting.len()), (&password(), 1));
+    m.ws.close_sheet();
+    assert_eq!(take(&mut m, When::Later), opens(&folder));
+}
+
+/// Pressed twice in AzDrive: one form.
+#[test]
+fn a_folder_whose_form_is_open_does_not_wait_too() {
+    let mut m = window();
+    let folder = "/home/anna/blog".to_string();
+    m.ws.deploy_ui.new_page = Some(folder.clone());
+    add(&mut m.ws, blog());
+    m.ws.deploy_ui.new_page = None;
+    for sheet in [Sheet::Deploy(DeploySheet::Into { folder: folder.clone() }), Sheet::Pages(PageSheet::AddFor { folder, address: None })] {
+        m.ws.sheet = sheet;
+        add(&mut m.ws, blog());
+    }
+    let page = m.ws.workspace.pages.list[0].id.clone();
+    m.ws.sheet = Sheet::Deploy(DeploySheet::Deploy { page });
+    m.ws.deploy_ui.drafts.path = "/home/anna/blog".to_string();
+    add(&mut m.ws, blog());
+    assert_eq!(m.ws.waiting, []);
+    add(&mut m.ws, Wish::Deploy("/home/anna/shop".to_string()));
+    assert_eq!(m.ws.waiting.len(), 1, "another folder is another order");
+}
+
+/// "web2 did not get it" is read before the next form opens; good news hold nothing up.
+#[test]
+fn bad_news_and_a_typed_token_are_not_wiped_out_by_what_waited() {
+    let mut m = window();
+    add(&mut m.ws, blog());
+    m.ws.notice = Some(Words::new("azworkspace-file-no-servers"));
+    assert_eq!(take(&mut m, When::Later), Due::Nothing);
+    m.ws.notice = Some(Words::new("azworkspace-pages-done-deploy"));
+    m.ws.zone_ui.open = Some("example.org".to_string());
+    assert_eq!(take(&mut m, When::Asked), Due::Nothing);
+    m.ws.zone_ui.open = None;
+    assert_eq!(take(&mut m, When::Later), opens("/home/anna/blog"));
 }
 
 /// No server, no right: the words are said where the person is, and the order is over.

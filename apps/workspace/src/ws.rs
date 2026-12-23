@@ -792,7 +792,7 @@ pub(crate) struct Ws {
     /// Raised when the window opens the workspace of another account: what was found for the one before is not put into this one.
     pub(crate) turn: u64,
     /// What other programs want of this window, in the order in which they asked ([`crate::ws_waiting`]).
-    pub(crate) waiting: Vec<crate::wish::Wish>,
+    pub(crate) waiting: Vec<crate::ws_waiting::Order>,
     pub(crate) workspace: Workspace,
     pub(crate) limits: Limits,
     pub(crate) services: Services,
