@@ -299,6 +299,12 @@ pub fn host_of(dir_name: &str) -> String {
     format!("{}.example.org", if label.is_empty() { "site" } else { label })
 }
 
+/// Whether `host` is no address of anybody: the example that [`host_of`] gives a folder, or another one of these names.
+#[must_use]
+pub fn is_example(host: &str) -> bool {
+    ["example.org", "example.com"].iter().any(|name| host.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('.')))
+}
+
 /// The text of a file with the placeholders of a folder named `dir_name` filled in; `dir` is how the folder is written in the
 /// `Next:` lines (the argument the person gave).
 #[must_use]
