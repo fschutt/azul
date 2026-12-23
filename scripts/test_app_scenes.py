@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("app_scenes", ROOT / "scripts/ci/app_scenes.py")
@@ -72,6 +73,24 @@ class AppScenes(unittest.TestCase):
         (self.dir / "a").write_bytes(b"x" * 100 + b"AZLIN-BUILD-MARKER:test-hooks")
         (self.dir / "b").write_bytes(b"x" * 100)
         self.assertEqual([scenes.has_test_hooks(self.dir / name) for name in "ab"], [True, False])
+
+    def test_the_first_start_is_the_one_of_a_person(self):
+        table = scenes.rows("AzX | azlin-x | a/*.json | --sample --size 1x2 | AZX_FORM=phone | -\nAzX | azlin-x | b/*.json | --data {data}/x --sample | AZX_FORM=desktop AZX_SAMPLE_MAIL=1 TZ=UTC | -\n- | - | c/*.json | | | -\n")
+        start = scenes.first_start
+        self.assertEqual(list(start.starts(table)), ["AzX"])
+        row = start.starts(table)["AzX"]
+        self.assertEqual((start.arguments(row, "/d"), start.environment(row)), (["--data", "/d/x"], {"TZ": "UTC"}))
+
+    def test_only_letters_that_can_be_seen_count(self):
+        text = {"type": "text", "x": 10, "y": 10, "width": 50, "height": 20, "color": "#000000ff", "glyph_count": 7}
+        unseen = [text | {"type": "rect"}, text | {"color": "#00000000"}, text | {"x": 500}, text | {"y": -20}, text | {"width": 0}, text | {"glyph_count": None}]
+        self.assertEqual(scenes.first_start.painted([text, *unseen, text], 411, 915), 14)
+
+    def test_an_empty_window_is_red(self):
+        row = scenes.Row("AzX | azlin-x | - | | | -", 1)
+        for letters, word in ((0, "RED"), (3, "RED"), (34, "ok")):
+            with unittest.mock.patch.object(scenes.first_start, "look", lambda *_, n=letters: (pathlib.Path(_[3]).write_text(""), (n, ""))[1]):
+                self.assertEqual(scenes.run_first_start(row, "phone", self.dir / "bins", self.dir / "out", self.dir)[:3], (word, int(word == "ok"), int(word == "RED")))
 
     def test_a_star_stays_in_its_folder(self):
         self.assertTrue(scenes.fits("apps/x/e2e/*_phone.json", "apps/x/e2e/a_phone.json"))

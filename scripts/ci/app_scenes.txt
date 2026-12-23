@@ -2,7 +2,7 @@
 #
 #   program | crate, or crate+feature | files | arguments | environment | how
 #
-# files: a pattern from the repository's root. {data} in arguments and environment is a new folder for each file; `NAME=` takes a variable away.
+# files: a pattern from the repository's root, or `-` for none. {data} in arguments and environment is a new folder for each file; `NAME=` takes a variable away.
 # how: `-` as it is; `pixel8` a file for a phone, on a desktop: only_on is dropped and each test starts with the display of a Pixel 8;
 # `sh=SCRIPT` the script runs it: sh SCRIPT PROGRAM FILE. A file that no row fits is red, so a new one cannot be forgotten.
 
@@ -59,6 +59,12 @@ AzReader | azlin-reader | apps/reader/e2e/*.json | | | -
 AzClock | azlin-clock | apps/clock/e2e/*.json | | | -
 AzCalculator | azlin-calculator | apps/calculator/e2e/*.json | --sample | | -
 AzWidgets | azlin-widgets | apps/widgets/e2e/*.json | | | -
+
+# No scenario files here: only their first start is looked at (scripts/ci/first_start.py). AzCtl has a workspace of its own and its walk
+# (apps/azctl/e2e/fresh_profile_walk.py), which begins with the first start.
+AzReview | azlin-review | - | | | -
+AzBuilder | azlin-builder+test-hooks | - | | | -
+AzCompanion | azlin-companion | - | | | -
 
 # The sync runs these against drives of its own: scripts/sync_catalogue.py, apps/drive/scripts/e2e_sync.sh.
 - | - | apps/drive/e2e/sync/*.json | | | -

@@ -11,6 +11,9 @@ The scenes of scripts/ci/editing/scenes.txt (typing, lists, Undo, Paste, input m
 they are named editing/TEXT/SCENE, `editing` as NAME runs these alone, and OUT/editing.txt is their table. What is red there today stands in
 scripts/ci/editing/known_red.txt and is `known`; a line of it that is green again is RED until it is taken out: the list only shrinks.
 
+first-start/PROGRAM/desktop and .../phone need no file: every program of the list starts with an empty folder, and its window paints words
+(scripts/ci/first_start.py). `first-start` as NAME runs these alone.
+
 OUT (default target/app-scenes) gets results.txt (file | ok, RED or skipped | passed | failed | seconds), one log a file, the pictures in
 shots/PROGRAM-FILE/, and why.txt: for each red file the steps that failed. Exit code 1 when one is red, when a NAME fits
 nothing, and when nothing ran. Standard library only.
@@ -33,6 +36,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import editing_scenes  # noqa: E402
+import first_start  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 LIST = ROOT / "scripts/ci/app_scenes.txt"
@@ -95,8 +99,8 @@ def why(said):
     return [line[:400] for line in lines[:6]] or [line[:400] for line in said.splitlines()[-3:]]
 
 
-def run(row, scene, bins, out, root=ROOT):
-    name = f"{row.program}-{pathlib.Path(scene).stem}"
+def folders(out, name, root):
+    """The empty home of a run, and the place of its pictures."""
     data = out / "data" / name
     shots = out / "shots" / name
     if data.exists():
@@ -106,6 +110,43 @@ def run(row, scene, bins, out, root=ROOT):
     # A scenario names its files from the repository's root, and an app may keep a state beside itself: two runs do not share it.
     for top in ("apps", "doc", "examples"):
         (data / "here" / top).symlink_to(root / top, target_is_directory=True)
+    return data, shots
+
+
+def surroundings(data, shots, more, file=None):
+    """The environment of a run: nothing of the person whose computer this is."""
+    environment = dict(
+        os.environ, HOME=str(data / "home"), TMPDIR=str(data / "tmp"), AZLIN_DATA=str(data / "azlin"), AZLIN_CONFIG=str(data / "none.json"),
+        AZ_BACKEND="headless", AZ_LOG="off", AZ_KEYRING="file", AZ_KEYRING_FILE=str(data / "keyring.json"), AZ_E2E_SHOT_DIR=str(shots),
+    )
+    if file:
+        environment["AZ_E2E"] = str(file)
+    environment.update({key: value.replace("{data}", str(data)) for key, value in more.items()})
+    environment = {key: value for key, value in environment.items() if value or key not in more}  # NAME= in the table: not set
+    link = os.environ.get("AZ_LINK_PATH")
+    if link:
+        environment["LD_LIBRARY_PATH"] = environment["DYLD_LIBRARY_PATH"] = link
+    return environment
+
+
+def run_first_start(row, form, bins, out, root=ROOT):
+    name = f"first-start-{row.program}-{form}"
+    data, shots = folders(out, name, root)
+    command = [str((bins / row.program).resolve()), *first_start.arguments(row, data)]
+    began = time.monotonic()
+    log = out / "logs" / f"{name}.txt"
+    letters, error = first_start.look(command, surroundings(data, shots, first_start.environment(row)), data / "here", log, form)
+    full = letters >= first_start.LEAST
+    said = f"first start: {letters} letters are painted"
+    with open(log, "a", encoding="utf-8") as file:
+        file.write(f"\n{said} {error}\n")
+    steps = [] if full else [f"{said}, at least {first_start.LEAST} are wanted: the window is empty", *([error] if error else []), *why(log.read_text(encoding="utf-8", errors="replace"))]
+    return "ok" if full else "RED", int(full), int(not full), round(time.monotonic() - began), steps
+
+
+def run(row, scene, bins, out, root=ROOT):
+    name = f"{row.program}-{pathlib.Path(scene).stem}"
+    data, shots = folders(out, name, root)
     file = root / scene
     if row.how == "pixel8":
         file = data / file.name
@@ -113,16 +154,7 @@ def run(row, scene, bins, out, root=ROOT):
     tests = json.loads(file.read_text(encoding="utf-8"))
     limit = min(1200, 200 * (len(tests) if isinstance(tests, list) else 1))
     program = (bins / row.program).resolve()
-    environment = dict(
-        os.environ, HOME=str(data / "home"), TMPDIR=str(data / "tmp"), AZLIN_DATA=str(data / "azlin"), AZLIN_CONFIG=str(data / "none.json"),
-        AZ_BACKEND="headless", AZ_LOG="off", AZ_KEYRING="file", AZ_KEYRING_FILE=str(data / "keyring.json"),
-        AZ_E2E=str(file), AZ_E2E_SHOT_DIR=str(shots),
-    )
-    environment.update({key: value.replace("{data}", str(data)) for key, value in row.environment.items()})
-    environment = {key: value for key, value in environment.items() if value or key not in row.environment}  # NAME= in the table: not set
-    link = os.environ.get("AZ_LINK_PATH")
-    if link:
-        environment["LD_LIBRARY_PATH"] = environment["DYLD_LIBRARY_PATH"] = link
+    environment = surroundings(data, shots, row.environment, file)
     if row.how.startswith("sh="):
         environment.update(AZ_E2E_SHOT_DIR=str(out / "shots" / row.program), AZDRIVE_E2E_LOGS=str(data))
         command = ["sh", str(root / row.how[3:]), str(program), pathlib.Path(scene).name]
@@ -193,6 +225,11 @@ def main():
             file.write_text(json.dumps(tests, indent=1, ensure_ascii=False), encoding="utf-8")
             editing.append((text, scene, tests))
             work.append((Row(text.row, 0), label, str(file)))
+    for program, row in first_start.starts(table).items():
+        for form in first_start.FORMS:
+            label = f"first-start/{program}/{form}"
+            if not options.names or any(name == program or name in label for name in options.names):
+                work.append((row, label, form))
     unfit = [name for name in options.names if not any(name == row.program or name in label for row, label, _ in work)]
     unbuilt = {}
     for row, _, _ in work:
@@ -234,6 +271,8 @@ def main():
         row, label, scene = item
         if row.program in unbuilt:
             note(label, "RED", 0, 0, 0, [f"{row.program}: {unbuilt[row.program]}"])
+        elif label.startswith("first-start/"):
+            note(label, *run_first_start(row, scene, options.bins, out))
         else:
             note(label, *run(row, scene, options.bins, out))
 
