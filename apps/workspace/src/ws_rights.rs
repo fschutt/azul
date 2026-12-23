@@ -183,7 +183,7 @@ fn pages(act: &PagesAct) -> Need {
     match act {
         PagesAct::OpenPage(_) | PagesAct::Back(_) | PagesAct::OpenVm(_) | PagesAct::CopyLines(_) | PagesAct::DraftMode(_) | PagesAct::DraftVm(_) | PagesAct::DraftNetwork(_) | PagesAct::Sheet(_) => Need::Person,
         PagesAct::AddVm | PagesAct::SavePage | PagesAct::Enter | PagesAct::Mode { .. } | PagesAct::Vm { .. } | PagesAct::SaveName | PagesAct::SaveAddress | PagesAct::SaveLink | PagesAct::ClearLink(_) => servers(PAGES),
-        PagesAct::Pause { .. } | PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
+        PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
     }
 }
 

@@ -187,14 +187,8 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     rows.extend(versions_part(model, f, app, page));
     rows.extend(crate::ws_deploy_ui::part(deploy, model, f, app, page, &row));
     // what can be done
-    let pause = if page.paused {
-        change(model, f, app, "azworkspace-pages-resume", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: false }))
-    } else {
-        change(model, f, app, "azworkspace-pages-pause", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: true }))
-    };
     rows.push(controls(vec![
         change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
-        pause,
         change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
     ]));
     card("workspace-page-detail", rows)

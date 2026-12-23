@@ -246,6 +246,28 @@ fn the_previews_of_a_page_end_on_every_machine() {
 }
 
 #[test]
+fn a_removed_page_leaves_its_servers_first_and_then_the_list() {
+    let (mut ws, machines) = world_all_up();
+    let company = page(&ws, "Company site");
+    assert!(machines.site_on("pages-vm-1", "www.example.org").is_some());
+    press(&mut ws, deploy(DeployAct::Remove(company.clone())));
+    assert_eq!(notice_key(&ws), Some("azworkspace-pages-done-remove"));
+    assert!(machines.site_on("pages-vm-1", "www.example.org").is_none());
+    assert!(ws.workspace.page(&company).is_none());
+    assert_eq!(ws.sheet, Sheet::None);
+}
+
+#[test]
+fn a_page_that_one_server_still_has_stays_in_the_list() {
+    let (mut ws, machines) = world();
+    let company = page(&ws, "Company site");
+    press(&mut ws, deploy(DeployAct::Remove(company.clone())));
+    assert_eq!(notice_key(&ws), Some("azworkspace-pages-delivery-missed"));
+    assert!(machines.site_on("pages-vm-1", "www.example.org").is_none(), "the one that answers did it");
+    assert!(ws.workspace.page(&company).is_some(), "the way to try again");
+}
+
+#[test]
 fn a_form_is_refused_in_words_for_a_page_that_is_no_proxy_page_or_has_no_machine() {
     let (mut ws, _machines) = world();
     let handbook = page(&ws, "Handbook");

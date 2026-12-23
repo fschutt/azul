@@ -533,7 +533,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Remove a page: one question that says the file stays in the folder, and a red button"
+        "text": "SHOT Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only"
       },
       {
         "op": "take_screenshot"

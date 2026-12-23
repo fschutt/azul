@@ -132,7 +132,7 @@ fn a_person_who_may_not_change_the_pages_is_told_by_the_model_and_nothing_change
     let id = page(&model, "Company site");
     let before = model.clone();
     let mut st = PagesUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::Pause { page: id, on: true });
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::RemovePage(id));
     assert_eq!(shape(&cmds), ["notice"]);
     assert_eq!(said(&cmds), Some("azworkspace-pages-not-allowed"));
     assert_eq!(model, before);
@@ -527,18 +527,6 @@ fn the_link_of_a_page_is_taken_out_and_the_key_store_forgets_it() {
     assert_eq!(shape(&cmds), ["quiet", "save", "keep-share"]);
     assert_eq!(kept(&cmds), vec![(id.clone(), false)]);
     assert!(model.page(&id).is_some_and(|p| p.link.is_none()));
-}
-
-#[test]
-fn a_page_is_paused_and_served_again() {
-    let (mut model, stage) = world();
-    let id = page(&model, "Company site");
-    let mut st = PagesUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::Pause { page: id.clone(), on: true });
-    assert_eq!(shape(&cmds), ["quiet", "save"]);
-    assert!(model.page(&id).is_some_and(|p| p.paused));
-    update(&mut st, &mut model, &stage.facts(), None, PagesAct::Pause { page: id.clone(), on: false });
-    assert!(model.page(&id).is_some_and(|p| !p.paused));
 }
 
 #[test]

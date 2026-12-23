@@ -88,7 +88,7 @@ fn a_member_who_presses_is_told_by_the_model_and_nothing_changes() {
     ws.groups_ui.actor = Some("clara@example.org".to_string());
     let id = page(&ws, "Company site");
     let before = ws.workspace.clone();
-    let out = go(&mut ws, PagesAct::Pause { page: id, on: true });
+    let out = go(&mut ws, PagesAct::RemovePage(id));
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-not-allowed"));
     assert_eq!(ws.workspace, before);
     assert!(!out.contains(&Effect::Save));
@@ -423,16 +423,6 @@ fn the_link_of_a_page_is_taken_out_and_the_key_store_forgets_it() {
 }
 
 // ---- pausing, versions, removing ----
-
-#[test]
-fn a_page_is_paused_and_served_again() {
-    let mut ws = window();
-    let id = page(&ws, "Company site");
-    go(&mut ws, PagesAct::Pause { page: id.clone(), on: true });
-    assert!(ws.workspace.page(&id).is_some_and(|p| p.paused));
-    go(&mut ws, PagesAct::Pause { page: id.clone(), on: false });
-    assert!(ws.workspace.page(&id).is_some_and(|p| !p.paused));
-}
 
 #[test]
 fn rolling_back_goes_one_version_back_and_the_last_one_says_there_is_no_older() {
