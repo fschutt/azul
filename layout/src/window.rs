@@ -33896,7 +33896,10 @@ impl LayoutWindow {
         let is_edited_here = self.text_edit_manager.get_editing_block().is_some_and(|block| self.is_in_node(block, node));
         let blocks = self.text_block_of(node).map_or_else(|| self.text_blocks_within(node), |block| vec![block]);
         if let ([block], true) = (blocks.as_slice(), is_whole_text) {
-            let ends = self.block_edge_caret(*block, false).zip(self.block_edge_caret(*block, true));
+            // (Of the text as it is now: the lines on the screen can be older.)
+            let content = self.block_content(*block);
+            let end = crate::block_content::FlatByte(content.flat_len());
+            let ends = content.caret_at(crate::block_content::FlatByte(0)).zip(content.caret_at(end));
             if let Some((start, end)) = ends {
                 self.open_session(*block, SelectionRange { start, end });
             }
