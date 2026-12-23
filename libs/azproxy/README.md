@@ -46,6 +46,13 @@ version reads the end.
 form. It opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every
 build of the host. A proxy refuses the first form with the code `sdt-old-form` and this command.
 
+`package REPO [FILE.sdt] --site HOST` takes a folder without `azproxy.json`: the repository of a PHP site. It knows WordPress, Drupal,
+Joomla, phpBB, Laravel, Symfony, other composer apps and PHP files without a framework (`src/package/frameworks.rs` has a row for each),
+and writes `REPO/.azproxy/`: the report, an `azproxy.json` to edit, and the build. Nothing in the repository is run or changed. The build runs on
+PHP 8.3: code for PHP 4, 5 and 7 is changed where PHP 8 no longer reads it (`src/package/legacy.rs` has the table), the functions
+that PHP took away come with it (`compat/azl-compat.php`), and what answers in another way is listed with file and line in
+`.azproxy/php-review.md`. `compat/check-corpus.sh AZPROXY PHP...` runs a corpus of old idioms before and after.
+
 ## Sites
 
 A proxy serves many sites, each by its host (`pages.example.org`). Every site has a folder of its own:

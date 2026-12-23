@@ -23,7 +23,7 @@ pub enum Framework {
     WordPress,
     Laravel { version: Option<String> },
     Symfony,
-    /// `old`: version 7, whose code is `.inc`, `.module` and `.tpl.php` files.
+    /// `old`: version 5 to 7, whose code is `.inc`, `.module` and `.tpl.php` files.
     Drupal { version: Option<String>, old: bool },
     Joomla { version: Option<String> },
     PhpBb { version: Option<String> },
@@ -108,6 +108,12 @@ pub static RUNNER_EXTENSIONS: [&str; 24] = [
 pub fn is_php_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').is_some_and(|(_, ending)| PHP_ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// Whether a file is code to read and to change: not an archive (`.phar`, signed as it is) and not one that shows its source (`.phps`).
+#[must_use]
+pub fn is_php_code(path: &str) -> bool {
+    is_php_path(path) && !path.rsplit_once('.').is_some_and(|(_, ending)| ["phar", "phps"].iter().any(|known| ending.eq_ignore_ascii_case(known)))
 }
 
 static PHP_ENDINGS: [&str; 17] = ["php", "php3", "php4", "php5", "php6", "php7", "php8", "phtml", "pht", "phar", "phps", "inc", "module", "install", "theme", "profile", "engine"];
@@ -239,6 +245,20 @@ fn term_allows(term: &str, version: (u64, u64, u64)) -> Option<bool> {
         return Some(version >= low && version < high);
     }
     Some(version == version_of(term)?)
+}
+
+/// Whether the site asks for PHP 8 or later, by its framework or its `composer.json`: such code has nothing of PHP 4 to 7 in it.
+#[must_use]
+pub fn is_for_php_8(tree: &Tree, found: &Detection) -> bool {
+    let from = |version: &Option<String>, major: u64| version.as_deref().and_then(version_of).is_some_and(|version| version.0 >= major);
+    match &found.framework {
+        Framework::Drupal { version, old: false } if from(version, 10) => return true,
+        Framework::Joomla { version } if from(version, 5) => return true,
+        _ => {}
+    }
+    json_of(tree, &under(&found.app_root, "composer.json"))
+        .and_then(|composer| composer.get("require")?.get("php")?.as_str().and_then(|constraint| constraint_allows(constraint, (7, 4, 99))))
+        .is_some_and(|allows| !allows)
 }
 
 /// The PHP version of the app runner, for the platform check.
@@ -418,8 +438,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
     let mut missing: Vec<(String, Vec<String>)> = Vec::new();
     let exists = |path: &str| tree.has(path) || overlay.iter().any(|laid| laid == path);
     // An archive of PHP (`composer.phar`) has its own files in it, and none of the site: what it includes is not looked for.
-    let is_source = |path: &str| is_php_path(path) && !path.to_ascii_lowercase().ends_with(".phar");
-    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && is_source(&file.path) && !file.path.starts_with(&vendor)) {
+    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && is_php_code(&file.path) && !file.path.starts_with(&vendor)) {
         let Some(bytes) = tree.read(&file.path) else { continue };
         let relative = file.path[prefix.len()..].to_string();
         found.php_files.push(relative);
@@ -436,7 +455,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         for (name, line) in names {
             if let Some((_, instead)) = REMOVED.iter().find(|(gone, _)| *gone == name) {
                 removed.push((format!("{name}() at {}", place(line)), (*instead).to_string()));
-            } else if name.starts_with("mysql_") {
+            } else if name.starts_with("mysql_") && super::facts::SHIMS.contains(&name.as_str()) {
                 removed.push((format!("{name}() at {}", place(line)), "mysqli or PDO".to_string()));
             }
             if DEPRECATED.contains(&name.as_str()) {
@@ -483,7 +502,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         found.facts.push(Fact { code: "php-short-tags", text: format!("{} short open tags (<? without php), first at {}: the settings file turns short_open_tag on", found.short_tags.0, found.short_tags.1.join(", ")) });
     }
     for (what, instead) in &removed {
-        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; use {instead}") });
+        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; the build brings it along (instead: {instead})") });
     }
     if !deprecated.is_empty() {
         let shown: Vec<&str> = deprecated.iter().take(5).map(|(what, _)| what.as_str()).collect();

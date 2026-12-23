@@ -95,7 +95,9 @@ fn build(what: &str, files: &[(&str, &str)]) -> (Outcome, impl Sized) {
         history: false,
         private_dir: None,
         filter_repo: false,
-        allow: &[], fix_history: false,
+        allow: &[],
+        lenient: false,
+        fix_history: false,
     };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -128,11 +130,13 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
             ("secret.php", SAY),
             ("xmlrpc.php", SAY),
             ("old.phtml", SAY),
-            (".htaccess", "<Files secret.php>\nDeny from all\n</Files>\n<Files \"xmlrpc.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|cfg|tar\\.gz)$\">\nDeny from all\n</FilesMatch>\n<Files ~ \"\\.(log|csv)$\">\nDeny from all\n</Files>\nRewriteEngine On\nRewriteRule ^cfg/ - [F]\nRewriteRule ^about/?$ about.php [L]\n"),
+            (".htaccess", "<Files secret.php>\nDeny from all\n</Files>\n<Files \"xmlrpc.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|cfg|tar\\.gz)$\">\nDeny from all\n</FilesMatch>\n<Files ~ \"\\.(log|csv)$\">\nDeny from all\n</Files>\n<FilesMatch \"^(a\\~b|x#y|p/q)\\.txt$\">\nDeny from all\n</FilesMatch>\nRewriteEngine On\nRewriteRule ^cfg/ - [F]\nRewriteRule ^about/?$ about.php [L]\n"),
             ("about.php", SAY),
             ("app.ini", secret),
             ("site.tar.gz", secret),
             ("img/a.png", "PNG"),
+            ("lib/a~b.txt", secret),
+            ("lib/ab.txt", "OPEN"),
             ("img/list.csv", secret),
             ("img/.htpasswd2", secret),
             ("cfg/x.txt", secret),
@@ -171,6 +175,7 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
             ("/sub/", 200, "RAN /sub/index.php"),
             ("/sub/%C3%BCber%20uns.php", 200, "RAN /sub/"),
             ("/lib/run.php", 200, "RAN /lib/run.php"),
+            ("/lib/ab.txt", 200, "OPEN"),
             ("/img/a.png", 200, "PNG"),
             ("/up/photo.jpg", 200, "JPG"),
             ("/files/note.txt", 200, "NOTE"),
@@ -181,7 +186,7 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
     );
     // Every way to write a path that is closed.
     let mut closed: Vec<(String, u16)> = Vec::new();
-    for path in ["/secret.php", "/xmlrpc.php", "/app.ini", "/site.tar.gz", "/img/list.csv", "/cfg/x.txt", "/lib/db.inc", "/private/report.txt", "/private/deep/x.php", "/a/private/deep.txt", "/up/orders.txt", "/up/a.php", "/files/shell.php", "/pics/a.php", "/azrun.ini", "/azrun-route.php", "/azrun-router.php"] {
+    for path in ["/secret.php", "/xmlrpc.php", "/app.ini", "/site.tar.gz", "/img/list.csv", "/cfg/x.txt", "/lib/db.inc", "/lib/a~b.txt", "/private/report.txt", "/private/deep/x.php", "/a/private/deep.txt", "/up/orders.txt", "/up/a.php", "/files/shell.php", "/pics/a.php", "/azrun.ini", "/azrun-route.php", "/azrun-router.php"] {
         let (dir, name) = path.rsplit_once('/').unwrap();
         for twisted in [path.to_string(), format!("/.{path}"), format!("/{path}"), format!("/x/..{path}"), format!("/%2e{path}"), format!("{dir}//{name}"), format!("{dir}/./{name}"), format!("{path}?a=1"), format!("{path}/"), format!("{path}/x"), format!("{path}/x.css"), path.replace("p", "%70")] {
             closed.push((twisted, 403));
