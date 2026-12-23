@@ -265,7 +265,7 @@ mod the_list {
     use azlin_secrets::{MemoryKeyring, LOCAL_STORE};
 
     use super::*;
-    use crate::{keeper, scratch::Scratch};
+    use crate::{keeper, rights::Applied, scratch::Scratch};
 
     const VALUE: &str = "the-value-nobody-reads";
 
@@ -304,10 +304,10 @@ mod the_list {
         }
 
         fn ask<T>(&self, has_keyring: bool, ask: impl FnOnce(&Source) -> T) -> T {
-            self.ask_by(has_keyring, &|_| Ok(None), ask)
+            self.ask_by(has_keyring, &|_| Ok(Standing::NoNetwork), ask)
         }
 
-        fn ask_by<T>(&self, has_keyring: bool, rule: &dyn Fn(&str) -> Result<Option<Applied>, Refusal>, ask: impl FnOnce(&Source) -> T) -> T {
+        fn ask_by<T>(&self, has_keyring: bool, rule: &dyn Fn(&str) -> Result<Standing, Refusal>, ask: impl FnOnce(&Source) -> T) -> T {
             let root = self.root();
             let keyring = || -> Box<dyn Keyring> {
                 self.opened.set(self.opened.get() + 1);
@@ -363,14 +363,14 @@ mod the_list {
     }
 
     /// The settings of the network: `open` for each machine, the defaults for one that is not named, and none that can be read for `lost`.
-    fn settings(open: &'static [(&'static str, &'static [&'static str])]) -> impl Fn(&str) -> Result<Option<Applied>, Refusal> {
+    fn settings(open: &'static [(&'static str, &'static [&'static str])]) -> impl Fn(&str) -> Result<Standing, Refusal> {
         move |machine| {
             if machine == "lost" {
                 return Err(Refusal::Unreadable(crate::refusal::Fault::Gone { seen: 3 }));
             }
             let names = open.iter().find(|(name, _)| *name == machine).map(|(_, names)| names.iter().map(|name| name.to_string()).collect());
             let rule = crate::rights::Rule { secrets: names, ..Default::default() };
-            Ok(Some(Applied { rule, version: 3, me: machine.to_string(), keeper: String::new(), agent: false }))
+            Ok(Standing::Member(Applied { rule, version: 3, me: machine.to_string(), keeper: String::new(), agent: false }))
         }
     }
 
@@ -384,6 +384,17 @@ mod the_list {
             assert!(world.ask_by(has_keyring, &rule, |s| s.for_machine(&token(), "lost")).is_err());
             assert_eq!(world.opened.get(), 0, "the keyring was opened for a name that is kept from the machine");
             assert!(!world.home.join("asked").exists(), "AzWorkspace was asked for a name that is kept from the machine");
+        }
+    }
+
+    #[test]
+    fn a_machine_outside_the_network_gets_no_secret_from_any_store() {
+        let stranger = |_: &str| Ok(Standing::Stranger);
+        for (world, has_keyring) in [(World::new("stranger").with_azworkspace(), true), (World::new("stranger-list").with_azworkspace(), false), (World::new("stranger-alone"), true)] {
+            let why = world.ask_by(has_keyring, &stranger, |s| s.for_machine(&token(), "good")).unwrap_err();
+            assert!(is_named(&why) && (an_agent_runs_this() || why.contains("not in the network")), "{why}");
+            assert_eq!(world.opened.get(), 0, "the keyring was opened for a machine outside the network");
+            assert!(!world.home.join("asked").exists(), "AzWorkspace was asked for a machine outside the network");
         }
     }
 

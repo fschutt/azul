@@ -161,15 +161,22 @@ async fn ask(bound: &Bound, home: &Home, target: &Target) -> Result<Value, Strin
     Ok(pong)
 }
 
-/// Signs `rule` for the machine `id` and hands the settings out. What each machine follows afterwards.
-pub fn save(store: &Store, home: &Home, id: &str, rule: Rule) -> Result<Overview, String> {
+/// Signs `rule` for the machine `id` and hands the settings out. `was`: the rule that the change was made from; when another one holds by
+/// now, nothing is signed. What each machine follows afterwards.
+pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Result<Overview, String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
     // a record that this machine lost comes back from the others first: the settings of the other machines stay in it
     let known = look(store, home)?.ok_or("this machine is in no network")?;
     if !known.rows.iter().any(|row| row.id == id) {
         return Err("there is no such machine in the network any more".to_string());
     }
-    rights::commit(home, &owner, |record| record.set(id, rule))?;
+    rights::commit(home, &owner, |record| {
+        if record.rule_of(id) != *was {
+            return Err("somebody else changed the settings of this machine meanwhile".to_string());
+        }
+        record.set(id, rule);
+        Ok(())
+    })?;
     look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
 }
 
