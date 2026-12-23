@@ -21,7 +21,9 @@ use azlin_sdt::{
     pack, pack_checks, parts,
     partfile::PartFile,
     sent::{Bytes, Sent},
-    sitefile, sitefill, siteschema,
+    sitefile, sitefill,
+    sitemeta::Kind,
+    siteschema,
     templates::{self, Template},
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
@@ -127,6 +129,35 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
         text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
     }
     text
+}
+
+/// `--files`: a line for each file, the one with the most bytes for a visitor first: the bytes in the folder, the bytes that go out, and what
+/// became of it. A PHP file runs on the server, so its bytes go to nobody.
+fn files_text(made: &pack::Packaged) -> String {
+    let runs = |file: &&pack::PackedFile| made.kind == Kind::Wasix && file.path.to_ascii_lowercase().ends_with(".php");
+    let (php, mut sent): (Vec<_>, Vec<_>) = made.list.iter().partition(runs);
+    sent.sort_by(|a, b| b.bytes.after.cmp(&a.bytes.after).then_with(|| a.path.cmp(&b.path)));
+    let mut text = format!("{:>12} {:>12}  file\n", "in folder", "sent");
+    for file in sent {
+        let mut said = made.fates.of_file(&file.path);
+        if file.keep.for_a_year() {
+            said.push_str("; kept for a year: the file ");
+            said.push_str(file.keep.text());
+        }
+        text.push_str(&format!("{:>12} {:>12}  {}  {said}\n", file.bytes.before, file.bytes.after, file.path));
+    }
+    if !php.is_empty() {
+        text.push_str(&format!("not sent, because PHP runs on the server: {}\n", count_text(php.len(), "file")));
+    }
+    text
+}
+
+/// Writes what [`package_folder`] made for `package`: the list of `--files`, then the lines that every run has.
+pub(crate) fn say_made(parsed: &Parsed, out: &mut dyn Write, from: &str, to: &str, made: &pack::Packaged) -> Result<(), Failure> {
+    if parsed.has("files") {
+        say(out, &files_text(made))?;
+    }
+    say(out, &made_text(from, to, made, true))
 }
 
 /// The lines that say what [`package_folder`] made.
@@ -301,11 +332,17 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
         if parsed.has("optimize") {
             return Err(Failure::usage("package: --optimize goes with a folder that has an azproxy.json, where it writes what is made smaller"));
         }
+        if parsed.has("files") && parsed.has("dry-run") {
+            return Err(Failure::usage("package: --files lists what is in the .sdt file, and --dry-run makes none"));
+        }
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
     if parsed.has("optimize") && !Path::new(from).is_dir() {
         return Err(Failure::usage("package: --optimize goes with a folder, where it writes into azproxy.json"));
+    }
+    if parsed.has("files") && !Path::new(from).is_dir() {
+        return Err(Failure::usage("package: --files goes with a folder; a file of an earlier version is written again as it is"));
     }
     for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history", "lenient"] {
         if parsed.has(flag) {
@@ -335,8 +372,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     for warning in &built.made.warnings {
         let _ = writeln!(err, "azproxy: warning: {warning}");
     }
-    let made = &built.made;
-    say(out, &made_text(from, to, made, true))?;
+    say_made(parsed, out, from, to, &built.made)?;
     Ok(exit::OK)
 }
 

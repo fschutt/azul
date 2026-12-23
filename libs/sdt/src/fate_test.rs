@@ -17,6 +17,10 @@ fn the_report_counts_every_file_and_names_the_ones_to_look_at() {
         fates.report(),
         "pictures: 1 smaller, 0 already small, 3 left as they are (1 nothing to do for the kind, 2 too small), 1 not understood, 1 failed (1 not enough memory)\n  not understood or failed: /e.jpg, /f.jpg\ncompressed copies: 0 smaller, 1 already small, 0 left as they are, 0 not understood, 0 failed\n"
     );
+    fates.add(Step::Copies, "/a.jpg", Fate::Left(Why::Kind));
+    assert_eq!(fates.of_file("/a.jpg"), "pictures: smaller; compressed copies: nothing to do for the kind");
+    assert_eq!(fates.of_file("/f.jpg"), "pictures: not enough memory");
+    assert_eq!(fates.of_file("/not-here"), "");
 }
 
 #[test]

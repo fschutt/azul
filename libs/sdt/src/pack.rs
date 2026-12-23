@@ -22,7 +22,7 @@ use crate::{
     browser_check,
     error::{Result, SdtError},
     fate::{Fate, Fates, Step, Why},
-    hashed::{self, Years},
+    hashed::{self, Keep, Years},
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
     pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
@@ -251,6 +251,16 @@ fn with_prepend(text: &str, prepend: &str) -> Option<String> {
 /// The tag of the page script in the HTML of a site that a browser keeps.
 pub static START_TAG: &str = "<script src=\"/_azl/start.js\" defer></script>";
 
+/// One file of the folder in the list of what was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackedFile {
+    pub path: String,
+    /// Its bytes in the folder, and the ones that a visitor gets.
+    pub bytes: Bytes,
+    /// Whether a browser keeps it for a year, and why.
+    pub keep: Keep,
+}
+
 /// What [`pack`] made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packaged {
@@ -269,6 +279,8 @@ pub struct Packaged {
     pub places: usize,
     /// What a visitor gets: the bytes of the folder, and the ones that go out.
     pub sent: Sent,
+    /// Each file of the folder, by its path.
+    pub list: Vec<PackedFile>,
     /// The files that a browser keeps for a year without asking.
     pub years: Years,
     /// The bytes of the files unpacked.
@@ -515,8 +527,8 @@ fn unkept_text(unkept: &[ErrorKind]) -> Option<String> {
     Some(format!("{} smaller files could not be kept for the next package ({first}): it makes them again", unkept.len()))
 }
 
-/// What a visitor gets of the files: each in its smallest copy or form.
-fn sent_of(files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Made], forms: &[Extra]) -> Result<Sent> {
+/// What a visitor gets of the files, in all and of each: its smallest copy or form.
+fn sent_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Made], forms: &[Extra]) -> Result<(Sent, Vec<PackedFile>)> {
     let of_file = |file: &crate::pack_walk::Walked| Bytes { before: file.len, after: changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64) };
     let mut all: HashMap<&str, Bytes> = files.iter().map(|file| (file.path.as_str(), of_file(file))).collect();
     // `variants/br/app.js` and `/_azl/pic/avif/photo.jpg`: the path begins behind the kind.
@@ -528,7 +540,8 @@ fn sent_of(files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Ma
         }
     }
     let page = files.iter().find(|file| file.path == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
-    Ok(sent::count(&all, page.as_deref()))
+    let list = files.iter().filter_map(|file| Some(PackedFile { path: file.path.clone(), bytes: *all.get(file.path.as_str())?, keep: hashed::keep(&file.path, &meta.optimize.hashed_names) })).collect();
+    Ok((sent::count(&all, page.as_deref()), list))
 }
 
 /// What the packager changes or adds: the pages with the browser check and the script of the check.
@@ -846,7 +859,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     let mut fates = std::mem::take(&mut smaller.fates);
     fates.extend(copies.fates);
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
-    let sent = sent_of(&found.files, &changed, &variants, &smaller.files)?;
+    let (sent, list) = sent_of(meta, &found.files, &changed, &variants, &smaller.files)?;
     let years = hashed::years(found.files.iter().map(|file| file.path.as_str()), &meta.optimize.hashed_names);
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
@@ -897,6 +910,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         places: smaller.places,
         years,
         sent,
+        list,
         unpacked_bytes: found.total + added.files.iter().map(|extra| extra.bytes.len() as u64).sum::<u64>(),
         size: written.size,
         build_id: written.build_id,

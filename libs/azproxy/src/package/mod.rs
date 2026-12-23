@@ -55,7 +55,7 @@ use crate::{
     cli::{say, Env},
     home::Home,
     limits::Limits,
-    packager::{file_valid_days, made_text, package_folder, FolderRequest, PhpRequest},
+    packager::{file_valid_days, package_folder, say_made, FolderRequest, PhpRequest},
     relay::backend::{BackendKind, ENGINES},
 };
 
@@ -953,7 +953,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     for warning in &built.made.warnings {
         let _ = writeln!(err, "azproxy: warning: {warning}");
     }
-    say(out, &made_text(from, to, &built.made, true))?;
+    say_made(parsed, out, from, to, &built.made)?;
     Ok(exit::OK)
 }
 

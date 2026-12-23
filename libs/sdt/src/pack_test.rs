@@ -575,6 +575,9 @@ fn a_site_that_says_nothing_gets_copies_and_smaller_pictures_and_the_second_pack
     // The photo of 7 bytes goes out as "form", and the page of 20 bytes names it.
     assert_eq!(made.sent.page, Some(Bytes { before: 27, after: 24 }));
     assert!(made.sent.all.after * 10 < made.sent.all.before, "{:?}", made.sent);
+    let photo = made.list.iter().find(|file| file.path == "/img/a.jpg").unwrap();
+    assert_eq!((photo.bytes, photo.keep.for_a_year()), (Bytes { before: 7, after: 4 }, false));
+    assert_eq!(made.list.len(), 23, "20 pages, the first page, the photo and the style: {:?}", made.list);
     assert_eq!(opened.index.find("files/a.css").unwrap().unpacked, 3, "the package has the smaller text");
     assert_eq!(fs::read(dir.path().join("a.css")).unwrap(), b"a  {  }", "and the folder the one of its owner");
     let (again, opened) = pack_it("", &optimizer, "two.sdt");
