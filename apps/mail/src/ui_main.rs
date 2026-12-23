@@ -2050,7 +2050,8 @@ pub(crate) fn sync_line(
         SyncState::Done(_) => (up_to_date(), SyncKind::Connected),
         SyncState::Partly { problem, .. } => (t_label(problem), SyncKind::Partly),
         SyncState::Waiting(text) => (t_label(text), SyncKind::Syncing),
-        SyncState::Stopped(text) => (t_label(text), SyncKind::Connected),
+        // not every folder was looked at
+        SyncState::Stopped(text) => (t_label(text), SyncKind::Partly),
         SyncState::Failed(text) => (t_label(text), SyncKind::Error),
         SyncState::Idle => (up_to_date(), SyncKind::Connected),
     }

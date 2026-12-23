@@ -70,6 +70,44 @@ fn mail_that_waits_in_the_outbox_or_failed_is_a_problem_and_sent_mail_is_news() 
     assert_eq!(outbox((0, 0, 1)), Some(Told::Problem(String::from("Outbox: 0 sent, 0 waiting, 1 failed."))));
 }
 
+/// A mail whose next try is later, and one that failed before, are in no result of the pass: the window said "up to date" beside them.
+#[test]
+fn mail_that_this_pass_did_not_try_is_counted_too() {
+    use crate::send::{OutboxEntry, OutboxState, SendStatus, OUTBOX_FORMAT};
+    let entry = |id: &str, state: OutboxState| OutboxEntry {
+        format: String::from(OUTBOX_FORMAT),
+        version: 1,
+        id: String::from(id),
+        message_id: format!("{id}@example.org"),
+        from: String::from("ada@example.org"),
+        subject: String::from(id),
+        created: 1_790_843_400,
+        attempts: 1,
+        last_attempt: 1_790_843_400,
+        next_attempt: 1_790_843_700,
+        state,
+        recipients: Vec::new(),
+        reported: false,
+        replaces: None,
+    };
+    let left = [entry("later", OutboxState::Queued), entry("tried", OutboxState::Queued), entry("old", OutboxState::Failed)];
+    assert_eq!(crate::outbox_counts(&[], &left), (0, 2, 1), "a pass that tried nothing");
+    let results = [
+        (String::from("gone"), SendStatus::Sent { message_id: String::from("gone@example.org") }),
+        (String::from("tried"), SendStatus::Queued { reason: String::from("no answer") }),
+        (String::from("not-kept"), SendStatus::Failed { reason: String::from("disk") }),
+    ];
+    assert_eq!(crate::outbox_counts(&results, &left), (1, 2, 2), "and nothing is counted twice");
+}
+
+/// Send / Receive, then Cancel: the sidebar said "Up to date" with a full green pie.
+#[test]
+fn a_stopped_pass_is_not_up_to_date() {
+    let _words = crate::l10n::in_english();
+    let (line, kind) = sync_line(&SyncState::Stopped(String::from("Stopped.")), false, || String::from("All folders are up to date."));
+    assert_eq!((line.as_str(), kind), ("Stopped.", SyncKind::Partly));
+}
+
 /// Every step has words of its own, in both languages.
 #[test]
 fn every_step_says_what_was_not_done() {
@@ -81,6 +119,8 @@ fn every_step_says_what_was_not_done() {
                 Problem::SentNotFiled(refused()),
                 Problem::SentTwice(refused()),
                 Problem::NoFolders(refused()),
+                Problem::NotGiven(1),
+                Problem::TooLarge(2),
                 Problem::RuleFolderGone(String::from("Receipts")),
             ],
             ..SyncReport::default()
@@ -97,5 +137,5 @@ fn every_step_says_what_was_not_done() {
         assert_ne!(sentence, &german[n]);
         assert_eq!(english.iter().filter(|other| *other == sentence).count(), 1, "{sentence:?}");
     }
-    assert!(english[5].contains("“Receipts”"), "{:?}", english[5]);
+    assert!(english[7].contains("“Receipts”"), "{:?}", english[7]);
 }

@@ -626,6 +626,14 @@ azmail-sync-old-drafts-stay = Alte Fassungen der Entwürfe sind noch auf dem Ser
 azmail-sync-sent-not-filed = Gesendete E-Mails fehlen im Ordner für Gesendetes auf dem Server: { $why }
 azmail-sync-sent-twice = Einige gesendete E-Mails sind doppelt aufgeführt: { $why }
 azmail-sync-no-folders = Die Ordner auf diesem Computer konnten nicht angelegt werden: { $why }
+azmail-sync-not-given = { $count ->
+    [one] Der Server hat 1 E-Mail nicht herausgegeben. Beim nächsten Senden/Empfangen wird sie wieder angefragt.
+   *[other] Der Server hat { $count } E-Mails nicht herausgegeben. Beim nächsten Senden/Empfangen werden sie wieder angefragt.
+ }
+azmail-sync-too-large = { $count ->
+    [one] 1 E-Mail ist zu groß für AzMail und bleibt auf dem Server.
+   *[other] { $count } E-Mails sind zu groß für AzMail und bleiben auf dem Server.
+ }
 azmail-sent-notice = Gesendet: { $subject }
 
 ## Eigene Ablehnungen von AzMail: ein Ordnerbefehl, den es nicht ausführt, und ein Befehl, der abgebrochen wurde (SyncError::Refused)

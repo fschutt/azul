@@ -103,6 +103,9 @@ pub(crate) fn sync(
             Err(why) => report.rules_problem = Some(why.clone()),
         }
     }
+    let left = source.left_there();
+    problems.extend((left.refused > 0).then_some(Problem::NotGiven(left.refused)));
+    problems.extend((left.too_large > 0).then_some(Problem::TooLarge(left.too_large)));
     source.close();
     if let Ok(report) = result.as_mut() {
         // The copy of a sent mail that the server has now as well is taken out of the folder here.

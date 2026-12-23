@@ -1925,7 +1925,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
             Vec::new(),
         )
     });
-    let outbox = outbox_counts(&results);
+    let outbox = outbox_counts(&results, &outboxes_left(&job.azmail_root, &job.account.id));
     if job.categorize && outcome.is_ok() {
         // The chips count what the pass writes. A panic in it must not keep the window waiting for the last word.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| categorize_inbox(&job))).is_err() {
@@ -2790,17 +2790,33 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
 
 // ==== Send / Receive of Local Folders: the mail written without an account ====
 
-/// How many mails of an Outbox retry went out, still wait, failed.
-fn outbox_counts(results: &[(String, send::SendStatus)]) -> (usize, usize, usize) {
+/// How many mails of an Outbox went out in a retry (`results`), and how many still wait or failed. A mail that this pass did not try is in no
+/// result: its next try is later, it failed before, or the drive sends nothing. So what waits and what failed is counted in `left`, the
+/// Outbox after the pass.
+fn outbox_counts(results: &[(String, send::SendStatus)], left: &[send::OutboxEntry]) -> (usize, usize, usize) {
     let mut counts = (0, 0, 0);
-    for (_, status) in results {
+    for entry in left {
+        match entry.state {
+            send::OutboxState::Queued => counts.1 += 1,
+            send::OutboxState::Failed => counts.2 += 1,
+        }
+    }
+    for (id, status) in results {
+        let is_left = left.iter().any(|entry| entry.id == *id);
         match status {
             send::SendStatus::Sent { .. } => counts.0 += 1,
-            send::SendStatus::Queued { .. } => counts.1 += 1,
-            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += 1,
+            send::SendStatus::Queued { .. } => counts.1 += usize::from(!is_left),
+            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += usize::from(!is_left),
         }
     }
     counts
+}
+
+/// What is in the Outbox of the account and in the one of Local Folders: a pass tries both.
+fn outboxes_left(root: &DriveFolder, account: &str) -> Vec<send::OutboxEntry> {
+    let mut left = send::outbox_entries(root, account);
+    left.extend(send::outbox_entries(root, account::LOCAL_ID));
+    left
 }
 
 /// Every mail waiting in Local Folders' Outbox tried again, from this computer (their own
@@ -2878,7 +2894,8 @@ extern "C" fn local_outbox_thread(mut init: RefAny, mut sender: ThreadSender, _r
     else {
         return;
     };
-    let counts = outbox_counts(&retry_local_outbox(&job.root, &job.tls_memory));
+    let results = retry_local_outbox(&job.root, &job.tls_memory);
+    let counts = outbox_counts(&results, &send::outbox_entries(&job.root, account::LOCAL_ID));
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(LocalOutboxDone { counts }),
         callback: WriteBackCallback {

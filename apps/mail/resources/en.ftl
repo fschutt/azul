@@ -626,6 +626,14 @@ azmail-sync-old-drafts-stay = Old versions of your drafts are still on the serve
 azmail-sync-sent-not-filed = Sent mail is missing from the server's Sent folder: { $why }
 azmail-sync-sent-twice = Some sent mail is listed twice: { $why }
 azmail-sync-no-folders = The folders on this computer could not be created: { $why }
+azmail-sync-not-given = { $count ->
+    [one] The server did not give out 1 message. The next Send/Receive asks for it again.
+   *[other] The server did not give out { $count } messages. The next Send/Receive asks for them again.
+ }
+azmail-sync-too-large = { $count ->
+    [one] 1 message is too large for AzMail and stays on the server.
+   *[other] { $count } messages are too large for AzMail and stay on the server.
+ }
 azmail-sent-notice = Sent: { $subject }
 
 ## AzMail's own refusals: a folder command it will not run, and a command that stopped (SyncError::Refused)
