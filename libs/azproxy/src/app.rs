@@ -69,7 +69,7 @@ use crate::{
         store::{load_config, relay_dir_for, RelayMode},
     },
     rollout::{self, Chosen, Visit},
-    server::{Mode, Shared, Stands, Wire},
+    server::{AppOf, Mode, Shared, Stands, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site},
     sites::{Route, Sites},
@@ -1441,6 +1441,39 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
     }
 }
 
+/// Which version of its app answers a visitor of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    /// Whichever is live.
+    Live,
+    Version(u64),
+    /// None: the app has no such preview, and who follows a preview link must not get into the live one.
+    Nobody,
+}
+
+/// The app may be the one of another site (`www.example.org` beside `example.org`), whose numbers are its own. It is asked for `site` only when it
+/// has the same files under this number and shows them in the same way: else a customer of this site would get into somebody's preview there.
+fn asks(shared: &Shared, site: &Site, stands: Stands, now: u64) -> Asks {
+    let of_live = |live: Option<Arc<Site>>| if live.is_some_and(|live| live.version == site.version) { Asks::Live } else { Asks::Version(site.version) };
+    let there = match shared.app_of() {
+        AppOf::Own => return of_live(shared.get()),
+        AppOf::Other(other) => {
+            let has = other.held().iter().any(|one| one.version == site.version && one.root == site.root);
+            let there = other.on_show().stands(site.version, now).filter(|_| has);
+            if (there, stands) == (Some(Stands::OnSite), Stands::OnSite) {
+                return of_live(other.get());
+            }
+            there
+        }
+        AppOf::NotHere => None,
+    };
+    match (stands, there) {
+        (Stands::OnSite, Some(Stands::OnSite | Stands::Preview) | None) => Asks::Live,
+        (Stands::Preview, Some(Stands::Preview)) => Asks::Version(site.version),
+        (Stands::Preview, Some(Stands::OnSite) | None) => Asks::Nobody,
+    }
+}
+
 /// What is left to do for a visitor whom the kept pages did not answer.
 enum Next {
     Ask,
@@ -1493,7 +1526,6 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         return refuse(in_outage(claim, &site, head, private, secure, &sent, &|| ask_limits(At::App), now), Way::Cache, wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
-    let live = claim.shared.get().map(|live| live.version);
     // Counted before the app is asked, so that many requests at once do not slip through.
     let may = ask_limits(At::App);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
@@ -1565,9 +1597,13 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
     let page = error_page(&site);
+    let asks = asks(&claim.shared, &site, claim.stands, now);
     let passed = Passed {
         site: &host,
-        version: (live != Some(site.version)).then_some(site.version),
+        version: match asks {
+            Asks::Version(version) => Some(version),
+            Asks::Live | Asks::Nobody => None,
+        },
         peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         https: secure,
         body_cap: run.limits.body_mb.saturating_mul(1024 * 1024),
@@ -1581,10 +1617,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
-    let Ran { relayed, same } = match next {
-        Next::Ask => run_app(claim.hub.as_ref(), &claim.socket, &site, claim.stands, &claim.request, private, &mut reader, &mut outlet, &passed),
+    let Ran { relayed, same } = match (next, asks) {
+        (Next::Ask, Asks::Nobody) => Ran { relayed: bridge::refuse_visitor(&mut outlet, 503, "the app of this site has no preview of this version", None, &passed), same: true },
+        (Next::Ask, Asks::Live | Asks::Version(_)) => run_app(claim.hub.as_ref(), &claim.socket, &site, claim.stands, &claim.request, private, &mut reader, &mut outlet, &passed),
         // The runner had the whole request, for the page of everybody.
-        Next::SayOverTime => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
+        (Next::SayOverTime, Asks::Live | Asks::Version(_) | Asks::Nobody) => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
     };
     // No version is at fault when the database went, on this server or on the one that ran the app.
     let fault = if same && !is_away(&claim.shared) { fault_of(&relayed) } else { Fault::None };

@@ -19,8 +19,8 @@
 //! | `sheet-upgrade-lost` | the connection broke after the copy: look at the server |
 //! | `sheet-upgrade-unfinished` | an upgrade that was begun and not ended: continue or go back |
 //! | `sheet-upgrade-resume-confirm` | what "Continue" does |
-//! | `sheet-upgrade-back-confirm` | what "Go back" does |
-//! | `sheet-upgrade-back-done` | after "Go back": the old version runs, the copy was put back |
+//! | `sheet-upgrade-back-confirm` | what "Roll back" does |
+//! | `sheet-upgrade-back-done` | after "Roll back": the old version runs, the copy was put back |
 
 use std::sync::Arc;
 

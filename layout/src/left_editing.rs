@@ -18,14 +18,15 @@ use alloc::{string::String, vec::Vec};
 use azul_core::{
     dom::{DomId, DomNodeId, NodeData, NodeId},
     events::{
-        EventFilter, EventType, FocusEventFilter, PreCallbackFilterResult, SelectionDirection, SelectionMode,
-        SyntheticEvent, SystemChange,
+        ArrowDirection, EventFilter, EventType, FocusEventFilter, PreCallbackFilterResult, SelectionDirection,
+        SelectionMode, SelectionOp, SelectionStep, SyntheticEvent, SystemChange,
     },
     selection::{
         CursorAffinity, DocumentPosition, DocumentSelectionSpan, Selection, SelectionOwner, SelectionRange, TextBlock,
         TextCursor,
     },
     styled_dom::{NodeHierarchyItemId, StyledDom},
+    window::{KeyboardState, VirtualKeyCode},
 };
 
 use azul_css::AzString;
@@ -76,6 +77,16 @@ pub enum PlacedCarets {
     Left,
 }
 
+/// What becomes of the caret when the app applied a structural edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaretAfterEdit {
+    /// It goes to where the edit ends: it was made there.
+    GoesToTheEdit,
+    /// An assistive technology made the edit, in a text nobody has the caret in.
+    #[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+    StaysWhereItIs,
+}
+
 impl LeftEditing {
     /// The same places in the next build of `dom`; `None` when the caret's block is gone.
     pub(crate) fn remapped(mut self, dom: DomId, map: &NodeIdMap) -> Option<Self> {
@@ -121,6 +132,20 @@ pub(crate) fn range_of_bytes(content: &BlockContent, anchor: usize, caret: usize
     Some(SelectionRange { start, end })
 }
 
+/// What a key of the caret (an arrow, Home, End, Backspace, Delete) finds in the text it is pressed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaretKey {
+    /// A place to go to, or a letter to take.
+    Works,
+    /// Nothing: Up and Down in a text of one line, every one of them in a field without a letter.
+    IsIdle,
+}
+
+/// Whether `key` is one the caret of a text takes for itself.
+fn is_caret_key(key: VirtualKeyCode) -> bool {
+    ArrowDirection::from_key(key, false).is_some() || matches!(key, VirtualKeyCode::Back | VirtualKeyCode::Delete)
+}
+
 impl LayoutWindow {
     pub(crate) fn text_of_element(&self, node: DomNodeId) -> Option<String> {
         let id = node.node.into_crate_internal()?;
@@ -129,7 +154,7 @@ impl LayoutWindow {
 
     /// Whether `host` is one of blocks: its app applies the edits that split and join them. A field has text
     /// alone.
-    fn is_host_of_blocks(&self, host: EditHost) -> bool {
+    pub(crate) fn is_host_of_blocks(&self, host: EditHost) -> bool {
         self.layout_results.get(&host.dom()).is_some_and(|lr| {
             lr.styled_dom.node_data.as_container().get(host.node()).is_some_and(|node| {
                 let edits = EventFilter::Focus(FocusEventFilter::DocumentEdit);
@@ -138,10 +163,43 @@ impl LayoutWindow {
         })
     }
 
+    /// Whether `host` is a field whose text stays on one line: no page of blocks, and no text area.
+    fn is_field_of_one_line(&self, host: EditHost) -> bool {
+        !self.is_host_of_blocks(host) && !crate::form::is_multiline(host.dom_node(), &self.layout_results)
+    }
+
+    /// What `op`, a key of seat `seat_id`, finds in the text its caret stands in.
+    fn caret_key_in_a_field(&self, seat_id: u64, op: &SelectionOp) -> CaretKey {
+        let Some(caret) = self.text_edit_manager.caret_of(seat_id) else {
+            return CaretKey::Works;
+        };
+        let content = self.block_content(caret.block);
+        let is_idle = match op.step {
+            // `white-space: pre` can hold more than one line all the same.
+            SelectionStep::VisualLine => !content.flat_text().contains('\n'),
+            SelectionStep::Character | SelectionStep::Word | SelectionStep::Line | SelectionStep::Document => {
+                content.flat_len() == 0
+            }
+        };
+        if is_idle { CaretKey::IsIdle } else { CaretKey::Works }
+    }
+
+    /// Whether the key held down on `keyboard` is one of the caret in the field of one line `focus` is in:
+    /// whatever it finds there, it scrolls no box, moves no focus and joins no blocks.
+    pub(crate) fn is_caret_key_of_a_field(&self, keyboard: &KeyboardState, focus: Option<DomNodeId>) -> bool {
+        keyboard.current_virtual_keycode.into_option().is_some_and(is_caret_key)
+            && focus
+                .and_then(|focus| self.find_contenteditable_host(focus))
+                .is_some_and(|host| self.is_field_of_one_line(host))
+    }
+
     /// Backspace at the start of a line and Delete at its end take no letter: they join two lines, take an item
     /// out of its list, make a paragraph of a heading. The window takes both keys for itself before any
     /// callback runs; there they are given back, to the editor and to the default action, which heard of
     /// neither.
+    ///
+    /// So are the keys that find nothing in a field of one line ([`CaretKey::IsIdle`]). Its app has a use for
+    /// them: Down goes to the suggestions under the field, Backspace takes the last chip in front of it.
     pub fn give_back_the_keys_at_the_edge_of_a_line(
         &self,
         filtered: &mut PreCallbackFilterResult,
@@ -156,9 +214,21 @@ impl LayoutWindow {
             // with these keys it does at the first keyboard's caret.
             let is_one = *seat_id == azul_core::window::PRIMARY_POINTER_SEAT
                 && self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| mc.selections.len() == 1);
-            let is_in_blocks =
-                || is_one && self.find_contenteditable_host(*target).is_some_and(|host| self.is_host_of_blocks(host));
-            if !matches!(op.mode, SelectionMode::Delete) || !is_in_blocks() {
+            let Some(host) = is_one.then(|| self.find_contenteditable_host(*target)).flatten() else {
+                return true;
+            };
+            let pressed = |event: &&SyntheticEvent| {
+                event.event_type == EventType::KeyDown && seat_of_event(event) == *seat_id
+            };
+            if self.is_field_of_one_line(host) {
+                match self.caret_key_in_a_field(*seat_id, op) {
+                    CaretKey::Works => {}
+                    CaretKey::IsIdle => user_events.extend(events.iter().filter(pressed).cloned()),
+                }
+                // The caret has its key as well: one that finds nothing still ends a selection.
+                return true;
+            }
+            if !matches!(op.mode, SelectionMode::Delete) || !self.is_host_of_blocks(host) {
                 return true;
             }
             let is_at_the_edge = self.build_editing_query_state_for_seat(*seat_id, Some(*target)).is_some_and(|caret| {
@@ -168,9 +238,6 @@ impl LayoutWindow {
                 }
             });
             if is_at_the_edge {
-                let pressed = |event: &&SyntheticEvent| {
-                    event.event_type == EventType::KeyDown && seat_of_event(event) == *seat_id
-                };
                 user_events.extend(events.iter().filter(pressed).cloned());
             }
             !is_at_the_edge
@@ -517,23 +584,22 @@ impl LayoutWindow {
 
     /// The editor the focus was in has gone with a rebuild, and `page` has one with the same DOM id: it shows
     /// another document now. Who wrote in the one before goes on in this one, from its top.
-    pub fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) -> bool {
+    pub(crate) fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) {
         let id_of = |node: &NodeData| {
             let ids = node.attributes().as_ref();
             ids.iter().find_map(|attribute| attribute.as_id().map(String::from))
         };
         let Some(id) = id_of(gone).filter(|_| gone.is_contenteditable()) else {
-            return false;
+            return;
         };
         let nodes = page.node_data.as_ref();
         let Some(next) = nodes.iter().position(|node| node.is_contenteditable() && node.has_id(&id)) else {
-            return false;
+            return;
         };
         self.focus_mounted_autofocus(DomNodeId {
             dom,
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(next))),
         });
-        true
     }
 
     /// The focus is in `host` again: the caret, or what was selected, is there again. `false` when nothing

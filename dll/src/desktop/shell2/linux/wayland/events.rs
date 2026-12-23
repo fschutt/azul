@@ -968,6 +968,10 @@ pub(super) extern "C" fn registry_global_remove_handler(
     // Remove secondary seats on unplug; the primary seat is ignored here to avoid dangling `window.seat` consumers.
     if let Some(gone) = window.seats.remove_by_name(name) {
         let seat_id = u64::from(gone.global_name);
+        if gone.keyboard.is_some() {
+            window.handle_seat_keyboard_gone(seat_id);
+        }
+        window.drop_seat_text_input(seat_id);
         for proxy in [gone.pointer, Some(gone.seat)].into_iter().flatten() {
             let dead = proxy.cast::<super::defines::wl_proxy>();
             window.listener_proxies.retain(|p| *p != dead);
@@ -3717,22 +3721,14 @@ pub(super) extern "C" fn text_input_leave_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seat_of_text_input(text_input);
-    if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        if let Some(ref mut lw) = window.common.layout_window {
-            lw.text_edit_manager.clear_preedit_for_seat(seat_id);
-            lw.end_seat_preedit_shaping(seat_id);
-        }
-        return;
+    if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+        log_debug!(
+            LogCategory::Platform,
+            "[Wayland] text_input_v3: leave - IME deactivated"
+        );
+        window.text_input_active = false;
     }
-    log_debug!(
-        LogCategory::Platform,
-        "[Wayland] text_input_v3: leave - IME deactivated"
-    );
-    window.text_input_active = false;
-    // Clear any pending preedit
-    if let Some(ref mut lw) = window.common.layout_window {
-        lw.text_edit_manager.clear_preedit();
-    }
+    window.end_composition(seat_id);
 }
 
 pub(super) extern "C" fn text_input_preedit_string_handler(
@@ -3897,23 +3893,15 @@ pub(super) extern "C" fn text_input_done_handler(
         window.handle_process_event_result(result);
     }
 
-    // Step 3: Update preedit display + request redraw
-    if let Some(ref mut lw) = window.common.layout_window {
-        if let Some(ref preedit) = preedit_text {
-            lw.text_edit_manager
-                .set_preedit(preedit.clone(), preedit_begin, preedit_end);
+    // Step 3: what is being composed now, shown in the text and told to the app
+    let result = window.process_input_method_step("wayland.text_input_done_handler.preedit", |lw| {
+        if let Some(preedit) = preedit_text {
+            lw.ime_set_preedit(preedit, preedit_begin, preedit_end);
         } else {
-            lw.text_edit_manager.clear_preedit();
+            lw.ime_cancel();
         }
-        // Splice/restore composition glyphs in the text cache for visible CJK preedit rendering.
-        if let Some((dom_id, node_id)) = lw
-            .text_edit_manager
-            .get_editing_dom_id()
-            .zip(lw.text_edit_manager.get_editing_node_id())
-        {
-            lw.apply_preedit_to_text_cache(dom_id, node_id);
-        }
-    }
+    });
+    window.handle_process_event_result(result);
     // Preedit changes (set or clear) need a redraw
     window.request_redraw();
 }

@@ -634,7 +634,7 @@ ai-remote-custom = Anderer (OpenAI-kompatibel)
 ai-remote-url = Adresse
 ai-remote-model = Modell
 ai-remote-key = Schlüssel
-ai-remote-key-note = Der Schlüssel liegt im Schlüsselbund des Systems.
+ai-remote-key-note = Der Schlüssel liegt im Schlüsselbund.
 ai-remote-key-saved = Ein Schlüssel ist gespeichert.
 ai-remote-key-none = Es ist kein Schlüssel gespeichert.
 ai-remote-key-not-needed = Dieser Server braucht keinen Schlüssel. Nur auf diesem Computer verwenden.
@@ -653,7 +653,7 @@ ai-remote-error-rejected = Der Anbieter hat den Schlüssel nicht angenommen.
 ai-remote-error-limit = Der Anbieter meldet zu viele Anfragen oder kein Guthaben mehr.
 ai-remote-error-status = Der Anbieter hat mit Status { $code } geantwortet.
 ai-remote-error-format = Die Antwort des Anbieters konnte nicht gelesen werden. Modellnamen prüfen.
-ai-remote-error-keyring = Der Schlüssel konnte im Schlüsselbund des Systems nicht gespeichert oder gelesen werden.
+ai-remote-error-keyring = Der Schlüssel konnte im Schlüsselbund nicht gespeichert oder gelesen werden.
 ai-button-save-key = Schlüssel speichern
 ai-button-remove-key = Schlüssel entfernen
 ai-button-test = Verbindung testen
@@ -696,4 +696,4 @@ kit-abuse-opened = Die Meldung steht in Ihrem Mailprogramm. Senden Sie sie dort 
 kit-abuse-no-mail = Kein Mailprogramm wurde geöffnet. Die Adresse ist { $address }.
 
 ## Die App wird ein zweites Mal gestartet (one_program)
-kit-open-and-hangs = { $app } ist schon offen und antwortet nicht. Beenden Sie es zuerst und öffnen Sie es dann neu.
+kit-open-and-hangs = { $app } ist schon offen, antwortet aber nicht. Beenden Sie es zuerst und öffnen Sie es dann neu.

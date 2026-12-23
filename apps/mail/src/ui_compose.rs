@@ -840,8 +840,8 @@ fn desktop_column(s: &MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
     if c.is_local() {
         document.add_child(local_bar(c));
-    } else if azlin {
-        document.add_child(azlin_bar(c));
+    } else if let Some(bar) = azlin_bar(c).filter(|_| azlin) {
+        document.add_child(bar);
     }
     if let Some(bar) = refused_bar(c) {
         document.add_child(bar);
@@ -1154,17 +1154,13 @@ fn local_bar(c: &Compose) -> Dom {
     bar.dom()
 }
 
-/// An Azlin account's message, under the ribbon: the drive keeps its draft and its copy, the
-/// mail itself leaves from this computer (Azlin never sends mail).
-fn azlin_bar(c: &Compose) -> Dom {
-    let text = match &c.status {
-        ComposeStatus::Queued(reason) => t_args(
-            "azmail-compose-azlin-queued",
-            &[("reason", Arg::from(t_label(reason)))],
-        ),
-        _ => t("azmail-compose-azlin-note"),
+/// An Azlin account's message that waits in the Outbox, under the ribbon: why, and when it goes.
+pub(crate) fn azlin_bar(c: &Compose) -> Option<Dom> {
+    let ComposeStatus::Queued(reason) = &c.status else {
+        return None;
     };
-    InfoBar::create(text).with_icon("info").dom()
+    let text = t_args("azmail-compose-azlin-queued", &[("reason", Arg::from(t_label(reason)))]);
+    Some(InfoBar::create(text).with_icon("info").dom())
 }
 
 /// Who did not get the mail this window writes again, and why.

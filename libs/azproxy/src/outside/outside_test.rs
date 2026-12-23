@@ -10,7 +10,10 @@ use super::{
     smtp::tests::{Mood, Server},
     *,
 };
-use crate::visitor::mail::Step;
+use crate::{
+    fixtures::{container, keyset, open, SITE},
+    visitor::mail::Step,
+};
 
 const HOST: &str = "blog.example.org";
 
@@ -161,13 +164,58 @@ fn a_mail_belongs_to_what_its_process_was_started_as() {
     note(Stands::Preview, 1_002);
     assert_eq!([site, preview].map(|caller| (versions.lets_in(caller, 1_002), versions.whose(caller, 1_002))), [(true, Whose::Site), (true, Whose::NotKnown)]);
     note(Stands::Preview, 1_002 + SETTLES);
-    assert_eq!(versions.whose(preview, 1_002 + SETTLES), Whose::Preview);
+    assert_eq!([1_002 + SETTLES, 1_003 + SETTLES].map(|now| versions.whose(preview, now)), [Whose::NotKnown, Whose::Preview]);
     // An hour later the login of the site is good for nothing, also when the app kept it.
     note(Stands::Preview, 1_002 + STAYS);
-    assert_eq!([site, preview].map(|caller| versions.lets_in(caller, 1_002 + STAYS)), [false, true]);
+    assert_eq!([1_002 + STAYS, 1_003 + STAYS].map(|now| [site, preview].map(|caller| versions.lets_in(caller, now))), [[true, true], [false, true]]);
 }
 
-/// The whole way through the look of the service and what the visitors are shown, with a share that begins between two looks.
+/// Two looks of the loop are up to a day apart (`poll-seconds`): the version of a share has its customers all that time, and one that left the
+/// site between them has its last requests. The time counts from the look that finds it gone.
+#[test]
+fn a_version_on_the_site_keeps_its_doors_however_long_the_next_look_takes() {
+    const DAY: u64 = 86_400;
+    let versions = Versions::default();
+    let site = Caller { version: 8, started: Stands::OnSite };
+    let note = |stands: Option<Stands>, now: u64| versions.note(&std::iter::once((7, Stands::OnSite, Vec::new())).chain(stands.map(|stands| (8, stands, Vec::new()))).collect::<Vec<_>>(), now, &|_| Vec::new());
+    note(Some(Stands::OnSite), 1_000);
+    assert_eq!((versions.lets_in(site, 1_000 + DAY), versions.whose(site, 1_000 + DAY)), (true, Whose::Site));
+    note(None, 1_000 + DAY);
+    assert!(versions.lets_in(site, 1_000 + DAY + STAYS), "its last requests end");
+    note(None, 1_001 + DAY + STAYS);
+    assert!(!versions.lets_in(site, 1_001 + DAY + STAYS) && matches!(versions.listed(8, "h.example.org"), Listed::OldVersion));
+}
+
+/// A share begins between two looks: what the visitors are shown says it, and not the last look. When its process was never started again (the
+/// key of the doors could not be read), the mails of who tries it later are none of the site.
+#[test]
+fn what_the_visitors_are_shown_counts_before_the_last_look() {
+    let dir = TempDir::new("outside");
+    let site = |number: u64| {
+        let keys = keyset();
+        let folder = dir.path().join(number.to_string());
+        crate::fixtures::decode(&open(container(&keys, SITE, number, &[("index.html", b"x")]).0, &keys), &folder).unwrap();
+        Arc::new(Site::load(&folder).unwrap())
+    };
+    let (seven, eight) = (site(7), site(8));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&seven));
+    let versions = Versions { on_show: shared.on_show(), ..Versions::default() };
+    let [of_site, of_preview] = [Stands::OnSite, Stands::Preview].map(|started| Caller { version: 8, started });
+    let link = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: u64::MAX, site: Arc::clone(&eight), of_key: false };
+    let show = |split: Option<crate::rollout::Split>| shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split, previews: vec![link.clone()], ..crate::rollout::Picture::default() });
+    show(None);
+    versions.note(&[(7, Stands::OnSite, Vec::new()), (8, Stands::Preview, Vec::new())], 1_000, &|_| Vec::new());
+    assert_eq!((versions.whose(of_preview, 1_001), versions.lets_in(of_site, 1_001)), (Whose::Preview, false));
+    show(Some(crate::rollout::Split { new: Arc::clone(&eight), old: Arc::clone(&seven), percent: 10 }));
+    assert_eq!((versions.whose(of_preview, 1_001), versions.lets_in(of_site, 1_001), versions.whose(of_site, 1_001)), (Whose::NotKnown, true, Whose::Site));
+    versions.note(&[(7, Stands::OnSite, Vec::new()), (8, Stands::OnSite, Vec::new())], 1_060, &|_| Vec::new());
+    show(None);
+    versions.note(&[(7, Stands::OnSite, Vec::new()), (8, Stands::Preview, Vec::new())], 1_120, &|_| Vec::new());
+    assert_eq!([1_120 + DRAINS, 1_121 + DRAINS].map(|now| versions.whose(of_site, now)), [Whose::Site, Whose::NotKnown]);
+}
+
+/// Through the door itself, with a version that goes live while its app is signed in.
 #[test]
 fn a_preview_that_gets_visitors_of_the_site_hears_that_it_changes() {
     let dir = TempDir::new("outside");
@@ -198,17 +246,19 @@ fn the_version_that_answers_may_use_the_doors_for_as_long_as_it_answers() {
     // Of a version that is in no picture only its folder says which hosts it has.
     let note = |version: u64, now: u64| versions.note(&[(version, Stands::OnSite, vec![format!("h{version}.example.org")])], now, &|_| vec!["disk.example.org".to_string()]);
     note(7, 1_000);
-    note(8, 1_000 + STAYS + 1);
+    note(8, 1_060);
+    note(8, 1_061 + STAYS);
     let is_on = |version: u64, now: u64| versions.lets_in(Caller { version, started: Stands::OnSite }, now);
-    assert_eq!([0, 7, 8].map(|version| is_on(version, 1_000 + STAYS + 1)), [false, false, true]);
+    assert_eq!([0, 7, 8].map(|version| is_on(version, 1_061 + STAYS)), [false, false, true]);
     versions.answering.store(7, Ordering::Relaxed);
-    assert!(is_on(7, 1_000 + STAYS + 1), "at once, also after a new start of the proxy");
+    assert!(is_on(7, 1_061 + STAYS), "at once, also after a new start of the proxy");
     note(8, 100_000);
     versions.answering.store(8, Ordering::Relaxed);
-    note(8, 100_000 + STAYS);
-    assert!(is_on(7, 100_000 + STAYS), "its last requests end");
-    note(8, 100_001 + STAYS);
-    assert!(!is_on(7, 100_001 + STAYS) && is_on(8, 100_001 + STAYS));
+    note(8, 100_100);
+    note(8, 100_100 + STAYS);
+    assert!(is_on(7, 100_100 + STAYS), "its last requests end");
+    note(8, 100_101 + STAYS);
+    assert!(!is_on(7, 100_101 + STAYS) && is_on(8, 100_101 + STAYS));
     assert!(matches!((versions.listed(8, "h8.example.org"), versions.listed(8, "h7.example.org"), versions.listed(7, "h7.example.org")), (Listed::Yes, Listed::No, Listed::OldVersion)));
     versions.answering.store(7, Ordering::Relaxed);
     note(8, 200_000);

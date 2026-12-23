@@ -62,6 +62,8 @@ pub struct DeviceEventManager {
     /// callback per report would swamp an app that only wants to know how far
     /// the pointer moved this frame.
     pending_raw_motion: Option<PendingRawMotion>,
+    /// The raw motion the pass that runs now tells of, which `CallbackInfo::get_raw_mouse_motion` answers.
+    told_raw_motion: Option<PendingRawMotion>,
     /// The session change (the screen locked, the machine sleeps) this pass
     /// tells of. One per pass: `CallbackInfo::get_session_change` answers ONE
     /// change, and a lock then an unlock are two things the app must do.
@@ -146,16 +148,27 @@ impl DeviceEventManager {
         e.device_id = device_id;
     }
 
-    /// Read the accumulated raw motion without consuming it — what a
-    /// callback does while the event is being dispatched.
+    /// Read the accumulated raw motion without consuming it.
     #[must_use]
     pub const fn peek_raw_motion(&self) -> Option<PendingRawMotion> {
         self.pending_raw_motion
     }
 
-    /// Drain the accumulated raw motion.
-    pub const fn take_raw_motion(&mut self) -> Option<PendingRawMotion> {
-        self.pending_raw_motion.take()
+    /// The pass that collected the accumulated raw motion tells the app of it: no later pass does again, and a callback
+    /// of this one reads it ([`Self::told_raw_motion`]).
+    pub const fn tell_raw_motion(&mut self) {
+        self.told_raw_motion = self.pending_raw_motion.take();
+    }
+
+    /// The raw motion a callback of the pass that runs now is told of.
+    #[must_use]
+    pub const fn told_raw_motion(&self) -> Option<PendingRawMotion> {
+        self.told_raw_motion
+    }
+
+    /// The pass is over ([`Self::tell_raw_motion`]).
+    pub const fn forget_told_raw_motion(&mut self) {
+        self.told_raw_motion = None;
     }
 
     /// Whether anything is queued (lets a backend skip the drain entirely).

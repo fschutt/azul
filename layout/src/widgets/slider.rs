@@ -15,6 +15,7 @@ use azul_core::{
     callbacks::{CoreCallbackData, Update},
     dom::{Dom, IdOrClass, IdOrClass::Class, IdOrClassVec, TabIndex},
     refany::RefAny,
+    sound::SystemSound,
 };
 use azul_css::{
     dynamic_selector::{
@@ -463,9 +464,18 @@ fn apply_cursor_value(slider: &mut SliderStateWrapper, info: &mut CallbackInfo) 
     let fraction = (pos.x / width).clamp(0.0, 1.0);
     let min = slider.inner.min;
     let max = slider.inner.max;
+    if tenth(fraction) != tenth(value_to_fraction(slider.inner.value, min, max)) {
+        info.play_control_sound(SystemSound::Tick);
+    }
     slider.inner.value = fraction.mul_add(max - min, min);
 
     commit_value(slider, info, fraction, width)
+}
+
+/// The tenth of the range `fraction` lies in: a drag ticks when it passes into another one, not at every move.
+#[allow(clippy::cast_possible_truncation)] // 0 to 1 in, 0 to 10 out
+fn tenth(fraction: f32) -> i32 {
+    (fraction * 10.0) as i32
 }
 
 /// Move the thumb and tell the app - the ONE commit path, shared by the drag
@@ -526,9 +536,13 @@ pub extern "C" fn on_slider_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
     if !span.is_finite() || span <= 0.0 {
         return Update::DoNothing;
     }
-    let next = dir.mul_add(step_fraction * span, slider.inner.value);
-    slider.inner.value = clamp_to_range(next, min, max);
-    let fraction = value_to_fraction(slider.inner.value, min, max);
+    let next = clamp_to_range(dir.mul_add(step_fraction * span, slider.inner.value), min, max);
+    let fraction = value_to_fraction(next, min, max);
+    // A key at the end of the range moves nothing, and is not heard.
+    if fraction != value_to_fraction(slider.inner.value, min, max) {
+        info.play_control_sound(SystemSound::Tick);
+    }
+    slider.inner.value = next;
 
     let width = info
         .get_hit_node_rect()
@@ -2477,6 +2491,24 @@ mod autotest_generated {
             (0.5 * TRAVEL).round(),
             "the thumb went to the wrong pixel"
         );
+    }
+
+    /// The thumb is heard when it passes into another tenth of the range, not at every pixel.
+    #[test]
+    fn the_thumb_ticks_when_it_passes_into_another_tenth_of_the_range() {
+        let ticks = |value: f32| {
+            let (_, changes, _) = press_at(Slider::create(value, 0.0, 100.0), 100.0);
+            let by_the_slider = azul_core::sound::SoundAskedBy::Control;
+            changes
+                .iter()
+                .filter(|change| {
+                    matches!(change, CallbackChange::PlaySound { sound: SystemSound::Tick, asked_by } if *asked_by == by_the_slider)
+                })
+                .count()
+        };
+        // The press is at the middle of the rail.
+        assert_eq!(ticks(0.0), 1);
+        assert_eq!(ticks(52.0), 0, "it moved within its tenth");
     }
 
     #[test]

@@ -12,17 +12,17 @@ const NEAR: f64 = 5.0;
 /// A window, or the usable part of a screen: its origin and its size, in the system's own units and
 /// direction (AppKit counts from the bottom left).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frame {
+pub struct ScreenFrame {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
 }
 
-impl Frame {
+impl ScreenFrame {
     /// Whether this window covers `usable`, no more and no less.
     #[must_use]
-    pub fn fills(&self, usable: &Frame) -> bool {
+    pub fn fills(&self, usable: &ScreenFrame) -> bool {
         (self.x - usable.x).abs() < NEAR
             && (self.y - usable.y).abs() < NEAR
             && (self.width - usable.width).abs() < NEAR
@@ -30,7 +30,7 @@ impl Frame {
     }
 
     /// Whether a part of this window lies on `usable`.
-    fn touches(&self, usable: &Frame) -> bool {
+    fn touches(&self, usable: &ScreenFrame) -> bool {
         self.x < usable.x + usable.width
             && self.x + self.width > usable.x
             && self.y < usable.y + usable.height
@@ -39,10 +39,10 @@ impl Frame {
 
     /// A window of this size in the middle of `usable`, made smaller where it is larger.
     #[must_use]
-    pub fn centred_in(&self, usable: &Frame) -> Frame {
+    pub fn centred_in(&self, usable: &ScreenFrame) -> ScreenFrame {
         let width = self.width.min(usable.width);
         let height = self.height.min(usable.height);
-        Frame {
+        ScreenFrame {
             x: usable.x + (usable.width - width) / 2.0,
             y: usable.y + (usable.height - height) / 2.0,
             width,
@@ -51,7 +51,7 @@ impl Frame {
     }
 
     /// This window made smaller where it is larger than `usable`, and then in its middle.
-    fn cut_to(self, usable: &Frame) -> Frame {
+    fn cut_to(self, usable: &ScreenFrame) -> ScreenFrame {
         if self.width > usable.width || self.height > usable.height || !self.touches(usable) {
             self.centred_in(usable)
         } else {
@@ -63,18 +63,18 @@ impl Frame {
 /// The frame a window goes back to when it stops filling its screen.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Zoom {
-    back: Option<Frame>,
+    back: Option<ScreenFrame>,
 }
 
 impl Zoom {
     /// A window that fills `usable` from its first frame on; `now` is the frame it was made with.
     #[must_use]
-    pub fn filled_at_start(now: Frame, usable: Frame) -> Zoom {
+    pub fn filled_at_start(now: ScreenFrame, usable: ScreenFrame) -> Zoom {
         Zoom { back: Some(now.cut_to(&usable)) }
     }
 
     /// The frame that fills `usable`. The frame the window has now is kept, unless it fills it already.
-    pub fn fill(&mut self, now: Frame, usable: Frame) -> Frame {
+    pub fn fill(&mut self, now: ScreenFrame, usable: ScreenFrame) -> ScreenFrame {
         if !now.fills(&usable) {
             self.back = Some(now);
         }
@@ -83,11 +83,11 @@ impl Zoom {
 
     /// The frame from before the window filled `usable`. One whose screen is gone comes to this one;
     /// where none was kept (the user dragged the window to this size) it is three quarters of the screen.
-    pub fn go_back(&mut self, usable: Frame) -> Frame {
+    pub fn go_back(&mut self, usable: ScreenFrame) -> ScreenFrame {
         match self.back.take().filter(|back| !back.fills(&usable)) {
             Some(back) if back.touches(&usable) => back,
             Some(back) => back.centred_in(&usable),
-            None => Frame {
+            None => ScreenFrame {
                 width: (usable.width * 0.75).round(),
                 height: (usable.height * 0.75).round(),
                 ..usable
@@ -97,7 +97,7 @@ impl Zoom {
     }
 
     /// What the green button does: fills the screen, or goes back.
-    pub fn toggle(&mut self, now: Frame, usable: Frame) -> Frame {
+    pub fn toggle(&mut self, now: ScreenFrame, usable: ScreenFrame) -> ScreenFrame {
         if now.fills(&usable) {
             self.go_back(usable)
         } else {

@@ -62,7 +62,7 @@ pub(crate) enum DatabasesAct {
     Enter,
     /// Submits the Bind sheet.
     Bind,
-    /// "Unbind" of the question.
+    /// "Disconnect" of the question.
     Unbind { id: String, host: String, alias: String },
     /// Shows the entries of the log with this result, or all.
     AuditResult(LogOf),

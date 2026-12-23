@@ -57,7 +57,7 @@ use azul_css::{
 use crate::text3;
 #[cfg(feature = "text_layout")]
 use crate::text3::cache::{
-    DecorationColor, DecorationLine, InlineShape, LineKind, LineOffset, LinePaint, LineStand,
+    DecorationColor, DecorationLine, InlineImage, InlineShape, LineKind, LineOffset, LinePaint, LineStand,
     DecorationStyle, LineThickness, PositionedItem, UnderlineBase,
 };
 use crate::{
@@ -70,7 +70,7 @@ use crate::{
         getters::{
             get_background_color, get_background_contents, get_border_info, get_border_radius,
             get_break_after, get_break_before, get_caret_style, get_overflow_clip_margin_property,
-            get_overflow_x, get_overflow_y, get_scrollbar_gutter_property,
+            get_overflow_x, get_overflow_y,
             get_scrollbar_info_from_layout, get_scrollbar_style, get_selection_style,
             get_style_border_radius, get_visibility, get_z_index, is_forced_page_break, BorderInfo,
             CaretStyle, ComputedScrollbarStyle, SelectionStyle,
@@ -8167,6 +8167,7 @@ where
                     #[allow(clippy::cast_precision_loss)] // line counts are small
                     let down = line as f32 * rect.size.height;
                     rect.origin.y += down;
+                    rect.origin.x += layout.overflow.blank_lines.at(line);
                     rect
                 }
                 (None, None) => continue,
@@ -11724,7 +11725,8 @@ where
             // produced callback frame (overlay) wins over the immutable DOM's ImageRef.
             let node_data = &self.ctx.styled_dom.node_data.as_container()[dom_id];
             let svg_image = matches!(node_data.get_node_type(), NodeType::SvgImage(_));
-            if svg_image || matches!(node_data.get_node_type(), NodeType::Image(_)) {
+            let image = matches!(node_data.get_node_type(), NodeType::Image(_));
+            if svg_image || (image && !self.line_paints_the_picture(dom_id)) {
                 if let Some(image_ref) = self.ctx.resolved_content().image_for_paint(dom_id) {
                     // An SVG `<image>` draws where its attributes put it in
                     // its `<svg>` (`solver3::svg::image_rect`); its box is the
@@ -12176,66 +12178,8 @@ where
             return Ok(());
         }
 
-        // +spec:overflow:3dfb2c - when scrollbar gutter is present but scrollbar is not,
-        // paint the gutter background as an extension of the padding
-        let scrollbar_gutter = node_id
-            .and_then(|nid| {
-                let node_state =
-                    &self.ctx.styled_dom.styled_nodes.as_container()[nid].styled_node_state;
-                get_scrollbar_gutter_property(self.ctx.styled_dom, nid, node_state).exact()
-            })
-            .unwrap_or_default();
-        let gutter_is_stable = matches!(
-            scrollbar_gutter,
-            azul_css::props::layout::overflow::StyleScrollbarGutter::Stable
-                | azul_css::props::layout::overflow::StyleScrollbarGutter::StableBothEdges
-        );
-        let gutter_both_edges = matches!(
-            scrollbar_gutter,
-            azul_css::props::layout::overflow::StyleScrollbarGutter::StableBothEdges
-        );
-
-        if gutter_is_stable {
-            let gbp = node.box_props.unpack();
-            let border = &gbp.border;
-            let gutter_width = scrollbar_style.visual_width_px;
-            // Paint gutter as padding extension when scrollbar is absent
-            let bg_color = node_id.map_or(ColorU::TRANSPARENT, |nid| {
-                let node_state =
-                    &self.ctx.styled_dom.styled_nodes.as_container()[nid].styled_node_state;
-                get_background_color(self.ctx.styled_dom, nid, node_state)
-            });
-
-            if !scrollbar_info.needs_vertical && gutter_width > 0.0 {
-                // Right-side gutter (inline-end)
-                let gutter_rect = LogicalRect {
-                    origin: LogicalPosition::new(
-                        paint_rect.origin.x + paint_rect.size.width - border.right - gutter_width,
-                        paint_rect.origin.y + border.top,
-                    ),
-                    size: LogicalSize::new(
-                        gutter_width,
-                        (paint_rect.size.height - border.top - border.bottom).max(0.0),
-                    ),
-                };
-                builder.push_rect(gutter_rect, bg_color, BorderRadius::default());
-
-                // Both-edges: also paint left-side gutter (inline-start)
-                if gutter_both_edges {
-                    let left_gutter_rect = LogicalRect {
-                        origin: LogicalPosition::new(
-                            paint_rect.origin.x + border.left,
-                            paint_rect.origin.y + border.top,
-                        ),
-                        size: LogicalSize::new(
-                            gutter_width,
-                            (paint_rect.size.height - border.top - border.bottom).max(0.0),
-                        ),
-                    };
-                    builder.push_rect(left_gutter_rect, bg_color, BorderRadius::default());
-                }
-            }
-        }
+        // +spec:overflow:3dfb2c - a gutter without a bar is an extension of the padding: the box's own background,
+        // painted over its whole padding box, is what shows there.
 
         // Get border dimensions to position scrollbar inside the border-box
         let sbp = node.box_props.unpack();
@@ -13945,6 +13889,41 @@ where
         }
     }
 
+    /// Whether the picture of the image node `image`, which stands in a line, is painted with its line and not by the
+    /// box of its own it has in the tree. One of the two paints it: a see-through picture came out twice as dense, one
+    /// with round corners had its square ones below, and one with `opacity` or a transform a plain copy.
+    ///
+    /// Its box does, which knows its corners, its effects and whether it is hidden. Only in a paragraph broken across
+    /// regions the box has no place in the part it stands in, and the lines of that part have it.
+    fn line_paints_the_picture(&self, image: NodeId) -> bool {
+        let tree = self.positioned_tree.tree;
+        let Some(own_box) = tree.dom_to_layout.get(&image).and_then(|boxes| boxes.first()) else {
+            return true;
+        };
+        if self.painting_region.is_none() {
+            return false;
+        }
+        let mut at = Some(own_box.index());
+        while let Some(index) = at {
+            let flow = tree.warm(LayoutNodeId::new(index)).and_then(|w| w.flow.as_deref());
+            if let Some(flow) = flow.filter(|flow| !flow.fragments.is_empty()) {
+                return flow.fragments.iter().filter_map(|part| part.lines.as_deref()).any(|lines| {
+                    lines.layout.items.iter().any(|item| {
+                        matches!(
+                            &item.item,
+                            ShapedItem::Object {
+                                content: InlineContent::Image(InlineImage { source: ImageSource::Node(node), .. }),
+                                ..
+                            } if *node == image
+                        )
+                    })
+                });
+            }
+            at = tree.get(LayoutNodeId::new(index)).and_then(|n| n.parent);
+        }
+        false
+    }
+
     /// Paints a single inline object (image, shape, or inline-block)
     fn paint_inline_object(
         &self,
@@ -13973,6 +13952,9 @@ where
         match content {
             InlineContent::Image(image) => {
                 if let ImageSource::Node(image_node) = &image.source {
+                    if !self.line_paints_the_picture(*image_node) {
+                        return;
+                    }
                     // Live overlay→DOM resolution: the IFC snapshotted only the
                     // NODE (see fc.rs), so a runtime image swap is visible on
                     // every DL build. Attribute the item to the image node —

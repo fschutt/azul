@@ -11,22 +11,79 @@ use std::path::Path;
 // Configuration types
 // ============================================================================
 
-/// Configuration for reading ZIP archives
-#[derive(Copy, Debug, Clone, Default)]
+/// The most bytes one entry unpacks to unless a program asks for more: 1 GiB, and 256 MiB on a
+/// 32-bit system.
+pub const DEFAULT_MAX_FILE_SIZE: u64 = if cfg!(target_pointer_width = "32") { 256 << 20 } else { 1 << 30 };
+/// The most bytes all entries of an archive unpack to unless a program asks for more: 2 GiB, and
+/// 512 MiB on a 32-bit system.
+pub const DEFAULT_MAX_TOTAL_SIZE: u64 = 2 * DEFAULT_MAX_FILE_SIZE;
+/// The most entries of an archive unless a program asks for more.
+pub const DEFAULT_MAX_ENTRIES: u64 = 100_000;
+
+/// Configuration for reading ZIP archives. An archive of a stranger is small and unpacks to
+/// anything: the limits count what is unpacked, not what the archive says of itself.
+#[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct ZipReadConfig {
-    /// Maximum file size to extract (0 = unlimited)
+    /// The most bytes one entry unpacks to (0 = unlimited)
     pub max_file_size: u64,
-    /// Whether to allow paths with ".." (path traversal) - default: false
+    /// The most bytes all entries together unpack to (0 = unlimited)
+    pub max_total_size: u64,
+    /// The most entries an archive has (0 = unlimited)
+    pub max_entries: u64,
+    /// Whether to allow a path that leaves the folder it is unpacked into (`..`, an absolute path, a drive) - default: false
     pub allow_path_traversal: bool,
     /// Whether to skip encrypted files instead of erroring - default: false  
     pub skip_encrypted: bool,
+}
+
+impl Default for ZipReadConfig {
+    fn default() -> Self {
+        Self {
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
+            max_total_size: DEFAULT_MAX_TOTAL_SIZE,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            allow_path_traversal: false,
+            skip_encrypted: false,
+        }
+    }
 }
 
 impl ZipReadConfig {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub const fn with_max_total_size(mut self, max_size: u64) -> Self {
+        self.max_total_size = max_size;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_entries(mut self, max_entries: u64) -> Self {
+        self.max_entries = max_entries;
+        self
+    }
+
+    /// How many bytes the next entry may unpack to, after `unpacked` bytes of the entries before it.
+    const fn room_for_an_entry(&self, unpacked: u64) -> u64 {
+        let one = if self.max_file_size == 0 { u64::MAX } else { self.max_file_size };
+        if self.max_total_size == 0 {
+            return one;
+        }
+        let left = self.max_total_size.saturating_sub(unpacked);
+        if left < one { left } else { one }
+    }
+
+    /// An archive of `count` entries, unless it has too many.
+    fn accept_entries(&self, count: usize) -> Result<(), ZipReadError> {
+        let count = count as u64;
+        if self.max_entries > 0 && count > self.max_entries {
+            return Err(ZipReadError::TooManyEntries { count, max_entries: self.max_entries });
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -180,6 +237,8 @@ pub enum ZipReadError {
         size: u64,
         max_size: u64,
     },
+    /// More entries than the configuration allows
+    TooManyEntries { count: u64, max_entries: u64 },
 }
 
 impl fmt::Display for ZipReadError {
@@ -196,6 +255,9 @@ impl fmt::Display for ZipReadError {
                 max_size,
             } => {
                 write!(f, "File too large: {path} ({size} > {max_size})")
+            }
+            Self::TooManyEntries { count, max_entries } => {
+                write!(f, "Too many entries: {count} (at most {max_entries})")
             }
         }
     }
@@ -241,6 +303,148 @@ pub struct ZipFile {
     pub entries: ZipFileEntryVec,
 }
 
+/// Why a path does not stay below the folder it is read or written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathRefusal {
+    /// It has a NUL byte.
+    Nul,
+    /// It starts at a root, or a component of it at a drive.
+    Absolute,
+    /// It has a component `..`.
+    LeavesTheFolder,
+}
+
+/// The components of a path below a folder, whichever separator it is written with (empty ones and
+/// `.` are left out), or why it is no such path. `a..b.txt` is a name like any other.
+pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
+    if path.contains('\0') {
+        return Err(PathRefusal::Nul);
+    }
+    if path.starts_with(['/', '\\']) {
+        return Err(PathRefusal::Absolute);
+    }
+    let mut components = Vec::new();
+    for part in path.split(['/', '\\']) {
+        if is_at_a_drive(part, cfg!(windows)) {
+            return Err(PathRefusal::Absolute);
+        }
+        match part {
+            "" | "." => {}
+            // Windows drops the spaces and dots a name ends with: `.. ` is `..` there.
+            up if up.starts_with("..") && up.trim_end_matches([' ', '.']).is_empty() => {
+                return Err(PathRefusal::LeavesTheFolder);
+            }
+            name => components.push(name),
+        }
+    }
+    Ok(components)
+}
+
+/// Whether a component of a path leads to a drive: `C:` everywhere, `C:x` on Windows, where it leaves the
+/// folder that it is pushed onto. Elsewhere that is a name: a Mac keeps "A/B test.txt" as "A:B test.txt".
+fn is_at_a_drive(component: &str, on_windows: bool) -> bool {
+    match component.as_bytes() {
+        [letter, b':'] => letter.is_ascii_alphabetic(),
+        [letter, b':', ..] => on_windows && letter.is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
+/// Unpacks one entry, at most `room` bytes of it. The bytes are counted as they come: the size an
+/// archive states (`stated`) is its own word, and ten stated bytes may be ten gigabytes of zeros.
+/// Nothing is reserved on that word either, and what is handed out holds no more than its bytes.
+/// `unpacked` grows by what was unpacked, of an entry that fails too: the work is done all the same.
+#[cfg(feature = "zip")]
+fn unpack(
+    entry: &mut impl std::io::Read,
+    path: &str,
+    stated: u64,
+    room: u64,
+    unpacked: &mut u64,
+) -> Result<Vec<u8>, ZipReadError> {
+    use std::io::Read;
+
+    let too_large = |size: u64| ZipReadError::FileTooLarge { path: path.to_string(), size, max_size: room };
+    if stated > room {
+        return Err(too_large(stated));
+    }
+    let mut contents = Vec::new();
+    let read = entry.take(room.saturating_add(1)).read_to_end(&mut contents);
+    let size = contents.len() as u64;
+    *unpacked = unpacked.saturating_add(size);
+    read.map_err(|e| ZipReadError::IoError(e.to_string()))?;
+    if size > room {
+        return Err(too_large(size));
+    }
+    contents.shrink_to_fit();
+    Ok(contents)
+}
+
+/// An archive that is read entry by entry: the limits of its configuration count over all entries,
+/// and an entry is unpacked only when it is asked for. Every reader of an archive goes through here.
+#[cfg(feature = "zip")]
+pub(crate) struct ZipReader<R> {
+    archive: zip::ZipArchive<R>,
+    config: ZipReadConfig,
+    /// The bytes of the entries unpacked so far.
+    unpacked: u64,
+}
+
+#[cfg(feature = "zip")]
+impl<R: std::io::Read + std::io::Seek> ZipReader<R> {
+    pub(crate) fn open(reader: R, config: &ZipReadConfig) -> Result<Self, ZipReadError> {
+        let archive = zip::ZipArchive::new(reader).map_err(|e| match e {
+            // An error the system gave is one of the file; any other is one of the archive.
+            zip::result::ZipError::Io(e) if e.raw_os_error().is_some() => ZipReadError::IoError(e.to_string()),
+            e => ZipReadError::InvalidFormat(e.to_string()),
+        })?;
+        config.accept_entries(archive.len())?;
+        Ok(Self { archive, config: *config, unpacked: 0 })
+    }
+
+    /// The number of entries, folders among them.
+    pub(crate) fn len(&self) -> usize {
+        self.archive.len()
+    }
+
+    /// What the archive says of the entry `index`, unless its path is refused.
+    pub(crate) fn describe(&mut self, index: usize) -> Result<ZipPathEntry, ZipReadError> {
+        let file = self
+            .archive
+            .by_index(index)
+            .map_err(|e| ZipReadError::IoError(e.to_string()))?;
+        // zip 9 refuses a name it cannot decode instead of replacing the bad bytes: the archive is malformed.
+        let path = file
+            .name()
+            .map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?
+            .to_string();
+        if !self.config.allow_path_traversal && components_below(&path).is_err() {
+            return Err(ZipReadError::UnsafePath(path));
+        }
+        Ok(ZipPathEntry {
+            path,
+            is_directory: file.is_dir(),
+            size: file.size(),
+            compressed_size: file.compressed_size(),
+            crc32: file.crc32(),
+        })
+    }
+
+    /// Unpacks the entry `index`; a folder has no bytes. `path` is what a refusal names.
+    pub(crate) fn contents(&mut self, index: usize, path: &str) -> Result<Vec<u8>, ZipReadError> {
+        let room = self.config.room_for_an_entry(self.unpacked);
+        let mut file = self
+            .archive
+            .by_index(index)
+            .map_err(|e| ZipReadError::IoError(e.to_string()))?;
+        if file.is_dir() {
+            return Ok(Vec::new());
+        }
+        let stated = file.size();
+        unpack(&mut file, path, stated, room, &mut self.unpacked)
+    }
+}
+
 impl ZipFile {
     /// Create a new empty ZIP archive
     #[must_use]
@@ -263,40 +467,8 @@ impl ZipFile {
     ///
     /// Returns a `ZipReadError` if the archive is malformed or cannot be read.
     pub fn list(data: &[u8], config: &ZipReadConfig) -> Result<ZipPathEntryVec, ZipReadError> {
-        use std::io::Cursor;
-
-        let cursor = Cursor::new(data);
-        let mut archive =
-            zip::ZipArchive::new(cursor).map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?;
-
-        let mut entries = Vec::new();
-
-        for i in 0..archive.len() {
-            let file = archive
-                .by_index(i)
-                .map_err(|e| ZipReadError::IoError(e.to_string()))?;
-
-            // zip 9 refuses a name it cannot decode instead of replacing the bad bytes: the archive is malformed.
-            let path = file
-                .name()
-                .map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?
-                .to_string();
-
-            // Security check
-            if !config.allow_path_traversal && path.contains("..") {
-                return Err(ZipReadError::UnsafePath(path));
-            }
-
-            entries.push(ZipPathEntry {
-                path,
-                is_directory: file.is_dir(),
-                size: file.size(),
-                compressed_size: file.compressed_size(),
-                crc32: file.crc32(),
-            });
-        }
-
-        Ok(entries)
+        let mut archive = ZipReader::open(std::io::Cursor::new(data), config)?;
+        (0..archive.len()).map(|index| archive.describe(index)).collect()
     }
 
     /// Extract a single file from ZIP data
@@ -317,36 +489,22 @@ impl ZipFile {
         entry: &ZipPathEntry,
         config: &ZipReadConfig,
     ) -> Result<Option<Vec<u8>>, ZipReadError> {
-        use std::io::{Cursor, Read};
-
-        // Size check
-        if config.max_file_size > 0 && entry.size > config.max_file_size {
+        let room = config.room_for_an_entry(0);
+        if entry.size > room {
             return Err(ZipReadError::FileTooLarge {
                 path: entry.path.clone(),
                 size: entry.size,
-                max_size: config.max_file_size,
+                max_size: room,
             });
         }
-
-        let cursor = Cursor::new(data);
-        let mut archive =
-            zip::ZipArchive::new(cursor).map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?;
-
-        let mut file = match archive.by_name(&entry.path) {
-            Ok(f) => f,
-            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-            Err(e) => return Err(ZipReadError::IoError(e.to_string())),
-        };
-
-        if file.is_dir() {
-            return Ok(Some(Vec::new()));
+        if !config.allow_path_traversal && components_below(&entry.path).is_err() {
+            return Err(ZipReadError::UnsafePath(entry.path.clone()));
         }
-
-        let mut contents = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
-        file.read_to_end(&mut contents)
-            .map_err(|e| ZipReadError::IoError(e.to_string()))?;
-
-        Ok(Some(contents))
+        let mut archive = ZipReader::open(std::io::Cursor::new(data), config)?;
+        let Some(index) = archive.archive.index_for_name(&entry.path) else {
+            return Ok(None);
+        };
+        archive.contents(index, &entry.path).map(Some)
     }
 
     /// Load a ZIP archive from bytes
@@ -359,54 +517,22 @@ impl ZipFile {
     ///
     /// Returns a `ZipReadError` if the archive is malformed or cannot be read.
     pub fn from_bytes(data: &[u8], config: &ZipReadConfig) -> Result<Self, ZipReadError> {
-        use std::io::{Cursor, Read};
+        Self::read_all(std::io::Cursor::new(data), config)
+    }
 
-        let cursor = Cursor::new(data);
-        let mut archive =
-            zip::ZipArchive::new(cursor).map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?;
-
+    /// Every entry of an archive, unpacked.
+    #[cfg(feature = "zip")]
+    fn read_all<R: std::io::Read + std::io::Seek>(
+        reader: R,
+        config: &ZipReadConfig,
+    ) -> Result<Self, ZipReadError> {
+        let mut archive = ZipReader::open(reader, config)?;
         let mut entries = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive
-                .by_index(i)
-                .map_err(|e| ZipReadError::IoError(e.to_string()))?;
-
-            // zip 9 refuses a name it cannot decode instead of replacing the bad bytes: the archive is malformed.
-            let path = file
-                .name()
-                .map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?
-                .to_string();
-
-            // Security check
-            if !config.allow_path_traversal && path.contains("..") {
-                return Err(ZipReadError::UnsafePath(path));
-            }
-
-            // Size check
-            if config.max_file_size > 0 && file.size() > config.max_file_size {
-                return Err(ZipReadError::FileTooLarge {
-                    path,
-                    size: file.size(),
-                    max_size: config.max_file_size,
-                });
-            }
-
-            let is_directory = file.is_dir();
-            let mut file_data = Vec::new();
-
-            if !is_directory {
-                file.read_to_end(&mut file_data)
-                    .map_err(|e| ZipReadError::IoError(e.to_string()))?;
-            }
-
-            entries.push(ZipFileEntry {
-                path,
-                data: file_data,
-                is_directory,
-            });
+        for index in 0..archive.len() {
+            let ZipPathEntry { path, is_directory, .. } = archive.describe(index)?;
+            let data = archive.contents(index, &path)?;
+            entries.push(ZipFileEntry { path, data, is_directory });
         }
-
         Ok(Self { entries })
     }
 
@@ -416,8 +542,8 @@ impl ZipFile {
     ///
     /// Returns a `ZipReadError` if the archive is malformed or cannot be read.
     pub fn from_file(path: &Path, config: &ZipReadConfig) -> Result<Self, ZipReadError> {
-        let data = std::fs::read(path).map_err(|e| ZipReadError::IoError(e.to_string()))?;
-        Self::from_bytes(&data, config)
+        let file = std::fs::File::open(path).map_err(|e| ZipReadError::IoError(e.to_string()))?;
+        Self::read_all(std::io::BufReader::new(file), config)
     }
 
     /// Write the ZIP archive to bytes
@@ -609,7 +735,9 @@ mod tests {
     #[test]
     fn test_zip_config_defaults() {
         let read_config = ZipReadConfig::default();
-        assert_eq!(read_config.max_file_size, 0);
+        assert_eq!(read_config.max_file_size, DEFAULT_MAX_FILE_SIZE);
+        assert_eq!(read_config.max_total_size, DEFAULT_MAX_TOTAL_SIZE);
+        assert_eq!(read_config.max_entries, DEFAULT_MAX_ENTRIES);
         assert!(!read_config.allow_path_traversal);
 
         let write_config = ZipWriteConfig::default();
@@ -740,7 +868,7 @@ mod autotest_generated {
         assert_eq!(base.max_file_size, def.max_file_size);
         assert_eq!(base.allow_path_traversal, def.allow_path_traversal);
         assert_eq!(base.skip_encrypted, def.skip_encrypted);
-        assert_eq!(base.max_file_size, 0);
+        assert_eq!(base.max_file_size, DEFAULT_MAX_FILE_SIZE);
         assert!(!base.allow_path_traversal);
         assert!(!base.skip_encrypted);
 
@@ -783,7 +911,7 @@ mod autotest_generated {
         // ZipReadConfig is Copy: the "consumed" value is still usable
         let orig = ZipReadConfig::new();
         let _moved = orig.with_max_file_size(99);
-        assert_eq!(orig.max_file_size, 0);
+        assert_eq!(orig.max_file_size, DEFAULT_MAX_FILE_SIZE);
     }
 
     #[test]
@@ -1669,44 +1797,70 @@ mod autotest_generated {
     // security checks: path traversal + size limits
     // ==================================================================
 
+    #[test]
+    fn a_path_is_judged_by_its_components() {
+        for (path, components) in [
+            ("a..b.txt", vec!["a..b.txt"]),
+            ("..hidden/x", vec!["..hidden", "x"]),
+            ("./a//b/", vec!["a", "b"]),
+            ("a\\b.txt", vec!["a", "b.txt"]),
+            ("10:30 notes/ab:c", vec!["10:30 notes", "ab:c"]),
+            ("", vec![]),
+        ] {
+            assert_eq!(components_below(path), Ok(components), "{path:?}");
+        }
+        for (path, why) in [
+            ("..", PathRefusal::LeavesTheFolder),
+            ("a/../../b", PathRefusal::LeavesTheFolder),
+            ("a\\..\\b", PathRefusal::LeavesTheFolder),
+            ("a/.. /b", PathRefusal::LeavesTheFolder),
+            ("/etc/passwd", PathRefusal::Absolute),
+            ("\\\\server\\share", PathRefusal::Absolute),
+            ("C:\\Windows", PathRefusal::Absolute),
+            ("a/c:", PathRefusal::Absolute),
+            ("a\\b/C:\\Windows", PathRefusal::Absolute),
+            ("a\0b", PathRefusal::Nul),
+        ] {
+            assert_eq!(components_below(path), Err(why), "{path:?}");
+        }
+        for (component, windows, elsewhere) in [
+            ("C:", true, true),
+            ("c:x", true, false),
+            ("A:B test.txt", true, false),
+            ("10:30", false, false),
+            ("ab:c", false, false),
+            ("c", false, false),
+        ] {
+            assert_eq!(is_at_a_drive(component, true), windows, "{component:?}");
+            assert_eq!(is_at_a_drive(component, false), elsewhere, "{component:?}");
+        }
+    }
+
+    /// One path that leaves the folder refuses the whole archive; two dots inside a name refuse nothing.
     #[cfg(feature = "zip")]
     #[test]
-    fn autotest_path_traversal_check_is_a_plain_substring_test() {
-        // "a..b.txt" is NOT a traversal, but the check is `path.contains("..")`,
-        // so it is rejected anyway. Asserting the real (over-strict) behaviour.
-        let bytes = build(vec![
-            ZipFileEntry::file("a..b.txt", b"harmless".to_vec()),
-            ZipFileEntry::file("ok.txt", b"ok".to_vec()),
-        ]);
-
+    fn an_archive_with_a_path_that_leaves_the_folder_is_refused() {
         let strict = ZipReadConfig::default();
-        match ZipFile::from_bytes(&bytes, &strict) {
-            Err(ZipReadError::UnsafePath(p)) => assert_eq!(p, "a..b.txt"),
-            other => panic!("expected UnsafePath, got {other:?}"),
+        let loose = strict.with_allow_path_traversal(true);
+
+        let honest = build(vec![
+            ZipFileEntry::file("a..b.txt", b"harmless".to_vec()),
+            ZipFileEntry::file("./a.txt", b"x".to_vec()),
+        ]);
+        let read = ZipFile::from_bytes(&honest, &strict).unwrap();
+        assert_eq!(read.get("a..b.txt").unwrap().data, b"harmless");
+        assert_eq!(ZipFile::list(&honest, &strict).unwrap().len(), 2);
+
+        for path in ["../../etc/passwd", "/etc/passwd", "C:\\Windows\\x.dll"] {
+            let evil = build(vec![
+                ZipFileEntry::file("ok.txt", b"ok".to_vec()),
+                ZipFileEntry::file(path, b"x".to_vec()),
+            ]);
+            // The writer may spell the path in its own way: what counts is that it is refused.
+            assert!(matches!(ZipFile::from_bytes(&evil, &strict), Err(ZipReadError::UnsafePath(_))), "{path}");
+            assert!(matches!(ZipFile::list(&evil, &strict), Err(ZipReadError::UnsafePath(_))), "{path}");
+            assert_eq!(ZipFile::from_bytes(&evil, &loose).unwrap().entries.len(), 2, "{path}");
         }
-        match ZipFile::list(&bytes, &strict) {
-            Err(ZipReadError::UnsafePath(p)) => assert_eq!(p, "a..b.txt"),
-            other => panic!("expected UnsafePath from list(), got {other:?}"),
-        }
-
-        // ...and the whole archive is rejected, not just the offending entry
-        let loose = ZipReadConfig::new().with_allow_path_traversal(true);
-        let round = ZipFile::from_bytes(&bytes, &loose).unwrap();
-        assert_eq!(round.entries.len(), 2);
-        assert_eq!(round.get("a..b.txt").unwrap().data, b"harmless");
-        assert_eq!(ZipFile::list(&bytes, &loose).unwrap().len(), 2);
-
-        // a real traversal path is rejected under the strict config too
-        let evil = build(vec![ZipFileEntry::file("../../etc/passwd", b"x".to_vec())]);
-        assert!(matches!(
-            ZipFile::from_bytes(&evil, &strict),
-            Err(ZipReadError::UnsafePath(_))
-        ));
-        assert!(ZipFile::from_bytes(&evil, &loose).is_ok());
-
-        // a path with a single dot is fine
-        let dotted = build(vec![ZipFileEntry::file("./a.txt", b"x".to_vec())]);
-        assert!(ZipFile::from_bytes(&dotted, &strict).is_ok());
     }
 
     #[cfg(feature = "zip")]
@@ -1777,7 +1931,9 @@ mod autotest_generated {
             Some(Vec::new())
         );
 
-        // missing / junk paths return Ok(None), never Err and never a panic
+        // missing / junk paths return Ok(None), never a panic; one that leaves the folder is refused by the
+        // strict configuration before it is looked for
+        let loose = cfg.with_allow_path_traversal(true);
         for p in nasty_paths() {
             let entry = ZipPathEntry {
                 path: p.clone(),
@@ -1787,10 +1943,15 @@ mod autotest_generated {
                 crc32: 0,
             };
             assert_eq!(
-                ZipFile::get_single_file(&bytes, &entry, &cfg).unwrap(),
+                ZipFile::get_single_file(&bytes, &entry, &loose).unwrap(),
                 None,
                 "expected None for {p:?}"
             );
+            let strict = match components_below(&p) {
+                Ok(_) => Ok(None),
+                Err(_) => Err(ZipReadError::UnsafePath(p.clone())),
+            };
+            assert_eq!(ZipFile::get_single_file(&bytes, &entry, &cfg), strict, "{p:?}");
         }
 
         // malformed archive data surfaces as InvalidFormat
@@ -1846,7 +2007,7 @@ mod autotest_generated {
         ));
 
         // max_file_size == 0 disables the check entirely, even for u64::MAX sizes
-        let unlimited = ZipReadConfig::default();
+        let unlimited = ZipReadConfig::default().with_max_file_size(0).with_max_total_size(0);
         let huge = ZipPathEntry {
             size: u64::MAX,
             ..entry
@@ -1857,75 +2018,135 @@ mod autotest_generated {
         ));
     }
 
+    /// What an archive, or the caller, says of an entry is no measure: the bytes that come out are.
     #[cfg(feature = "zip")]
     #[test]
-    fn autotest_get_single_file_trusts_the_callers_metadata() {
-        // BUG (documented, not fixed): get_single_file checks `entry.size` -- which
-        // the caller (or a hostile archive header) supplies -- instead of the real
-        // entry size, so a lying entry walks straight past max_file_size.
-        let payload = vec![b'z'; 5000];
-        let bytes = build(vec![ZipFileEntry::file("big.bin", payload.clone())]);
-
-        let capped = ZipReadConfig::new().with_max_file_size(10);
-        let liar = ZipPathEntry {
-            path: "big.bin".into(),
+    fn get_single_file_counts_what_it_unpacks_and_refuses_an_unsafe_path() {
+        let bytes = build(vec![ZipFileEntry::file("big.bin", vec![b'z'; 5000])]);
+        let entry = |path: &str, size: u64| ZipPathEntry {
+            path: path.into(),
             is_directory: false,
-            size: 0, // lie: real size is 5000
+            size,
             compressed_size: 0,
             crc32: 0,
         };
-        let got = ZipFile::get_single_file(&bytes, &liar, &capped).unwrap();
-        assert_eq!(
-            got,
-            Some(payload),
-            "the 10-byte cap was bypassed by a lying entry.size"
-        );
-        // ...while from_bytes with the same config correctly refuses:
+        let capped = ZipReadConfig::new().with_max_file_size(10);
         assert!(matches!(
-            ZipFile::from_bytes(&bytes, &capped),
+            ZipFile::get_single_file(&bytes, &entry("big.bin", 0), &capped),
             Err(ZipReadError::FileTooLarge { .. })
         ));
 
-        // BUG (documented, not fixed): get_single_file also performs no path
-        // traversal check at all, unlike list()/from_bytes().
-        let bytes = build(vec![ZipFileEntry::file("../evil.txt", b"pwned".to_vec())]);
+        let evil = build(vec![ZipFileEntry::file("../evil.txt", b"pwned".to_vec())]);
         let strict = ZipReadConfig::default();
         assert!(matches!(
-            ZipFile::from_bytes(&bytes, &strict),
+            ZipFile::get_single_file(&evil, &entry("../evil.txt", 5), &strict),
             Err(ZipReadError::UnsafePath(_))
         ));
-        let entry = ZipPathEntry {
-            path: "../evil.txt".into(),
-            is_directory: false,
-            size: 5,
-            compressed_size: 5,
-            crc32: 0,
-        };
+        let loose = strict.with_allow_path_traversal(true);
         assert_eq!(
-            ZipFile::get_single_file(&bytes, &entry, &strict).unwrap(),
-            Some(b"pwned".to_vec()),
-            "get_single_file has no UnsafePath guard"
+            ZipFile::get_single_file(&evil, &entry("../evil.txt", 5), &loose).unwrap(),
+            Some(b"pwned".to_vec())
         );
     }
 
-    /// BUG (documented, not fixed): `get_single_file` does
-    /// `Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0))` on the
-    /// *declared* size. A hostile archive header (surfaced verbatim by `list()`)
-    /// declaring `u64::MAX` therefore aborts the process with "capacity overflow"
-    /// before a single byte is read. Should be a bounded/incremental read.
-    #[cfg(all(feature = "zip", target_pointer_width = "64"))]
+    /// A stated size of 2^60 bytes reserved that much and ended the program.
+    #[cfg(feature = "zip")]
     #[test]
-    #[should_panic]
-    fn autotest_bug_get_single_file_capacity_overflow_on_declared_size() {
+    fn a_huge_stated_size_reserves_nothing() {
         let bytes = build(vec![ZipFileEntry::file("a.txt", b"AAA".to_vec())]);
-        let entry = ZipPathEntry {
-            path: "a.txt".into(),
-            is_directory: false,
-            size: u64::MAX, // max_file_size == 0 means "unlimited", so this passes the check
-            compressed_size: 3,
-            crc32: 0,
+        let unlimited = ZipReadConfig::default().with_max_file_size(0).with_max_total_size(0);
+        for size in [1 << 60, u64::MAX] {
+            let entry = ZipPathEntry {
+                path: "a.txt".into(),
+                is_directory: false,
+                size,
+                compressed_size: 3,
+                crc32: 0,
+            };
+            assert_eq!(ZipFile::get_single_file(&bytes, &entry, &unlimited).unwrap(), Some(b"AAA".to_vec()));
+            assert!(matches!(
+                ZipFile::get_single_file(&bytes, &entry, &ZipReadConfig::default()),
+                Err(ZipReadError::FileTooLarge { .. })
+            ));
+        }
+    }
+
+    /// An entry that says 10 bytes and unpacks to 10 MB of zeros is refused at the limit, not after the
+    /// 10 MB, and one that says more than there is room for is not unpacked at all.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn an_entry_that_lies_about_its_size_stops_at_the_limit() {
+        use std::io::Read;
+
+        let refused = |size: u64| -> Result<Vec<u8>, ZipReadError> {
+            Err(ZipReadError::FileTooLarge { path: "zeros".to_string(), size, max_size: 1000 })
         };
-        let _ = ZipFile::get_single_file(&bytes, &entry, &ZipReadConfig::default());
+        let mut zeros = std::io::repeat(0).take(10_000_000);
+        let mut unpacked = 5;
+        assert_eq!(unpack(&mut zeros, "zeros", 10, 1000, &mut unpacked), refused(1001));
+        assert_eq!(zeros.limit(), 10_000_000 - 1001, "one byte over the limit is read, and no more");
+        assert_eq!(unpack(&mut zeros, "zeros", 2000, 1000, &mut unpacked), refused(2000));
+        assert_eq!(zeros.limit(), 10_000_000 - 1001, "nothing is read of an entry that says too much");
+        assert_eq!(unpacked, 5 + 1001, "what was unpacked of a refused entry counts");
+        let mut thousand = std::io::repeat(0).take(1000);
+        assert_eq!(unpack(&mut thousand, "zeros", 10, 1000, &mut unpacked), Ok(vec![0; 1000]));
+        // No limit at all is no limit of zero.
+        let mut thousand = std::io::repeat(0).take(1000);
+        assert_eq!(unpack(&mut thousand, "zeros", 10, u64::MAX, &mut unpacked), Ok(vec![0; 1000]));
+        assert_eq!(unpacked, 5 + 1001 + 2000);
+    }
+
+    /// Room that is not counted would be a hole in the limit of all entries together: an entry that says a
+    /// megabyte and has nothing holds nothing.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn an_entry_holds_no_more_room_than_its_bytes() {
+        assert_eq!(unpack(&mut std::io::empty(), "x", 1 << 20, u64::MAX, &mut 0).unwrap().capacity(), 0);
+    }
+
+    /// Who leaves out a broken entry and goes on (an icon pack, a pack of translations) comes to the limit
+    /// of all entries too: an entry with a wrong checksum is unpacked like any other.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn a_broken_entry_counts_toward_the_limit_of_all() {
+        let mut bytes = build((0..20).map(|i| ZipFileEntry::file(format!("{i}"), vec![0; 1000])).collect());
+        let records: Vec<usize> =
+            (0..bytes.len() - 4).filter(|at| bytes[*at..].starts_with(b"PK\x01\x02")).collect();
+        assert_eq!(records.len(), 20, "one record of the directory for each entry");
+        for at in records {
+            bytes[at + 16] ^= 0xff; // the checksum
+        }
+        let config = ZipReadConfig::new().with_max_total_size(5000);
+        let mut archive = ZipReader::open(std::io::Cursor::new(&bytes[..]), &config).unwrap();
+        for index in 0..20 {
+            let refusal = archive.contents(index, "x").expect_err("a wrong checksum");
+            let too_large = matches!(refusal, ZipReadError::FileTooLarge { .. });
+            assert_eq!(too_large, index >= 5, "entry {index}: {refusal}");
+        }
+        assert_eq!(archive.unpacked, 5000);
+    }
+
+    /// The entries of an archive have one limit together, and their number has one.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn many_entries_have_a_limit_together() {
+        let bytes = build((0..20).map(|i| ZipFileEntry::file(format!("{i}"), vec![0; 1000])).collect());
+        let all = |config: ZipReadConfig| ZipFile::from_bytes(&bytes, &config).map(|z| z.entries.len());
+        assert_eq!(all(ZipReadConfig::new().with_max_total_size(20_000)), Ok(20));
+        assert!(matches!(
+            all(ZipReadConfig::new().with_max_total_size(19_999)),
+            Err(ZipReadError::FileTooLarge { max_size: 999, .. })
+        ));
+        assert_eq!(all(ZipReadConfig::new().with_max_entries(20)), Ok(20));
+        assert_eq!(all(ZipReadConfig::new().with_max_entries(0)), Ok(20));
+        let few = ZipReadConfig::new().with_max_entries(19);
+        assert_eq!(all(few), Err(ZipReadError::TooManyEntries { count: 20, max_entries: 19 }));
+        assert!(ZipFile::list(&bytes, &few).is_err(), "a list is as long as the archive says");
+        let one = ZipPathEntry { path: "1".into(), is_directory: false, size: 1000, compressed_size: 0, crc32: 0 };
+        assert!(matches!(
+            ZipFile::get_single_file(&bytes, &one, &few),
+            Err(ZipReadError::TooManyEntries { count: 20, max_entries: 19 })
+        ));
     }
 
     // ==================================================================

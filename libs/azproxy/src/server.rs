@@ -126,6 +126,15 @@ pub(crate) enum Stands {
     Preview,
 }
 
+/// Whose app answers for a site ([`crate::app::name_for`]).
+pub(crate) enum AppOf {
+    Own,
+    /// Another site of the same publisher.
+    Other(Arc<Shared>),
+    /// One that is not loaded here.
+    NotHere,
+}
+
 impl Shared {
     /// What the visitors are shown, to ask for at any time.
     pub(crate) fn on_show(&self) -> OnShow {
@@ -303,15 +312,20 @@ impl Shared {
         *self.app_name.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
     }
 
+    /// Whose app answers for this site.
+    pub(crate) fn app_of(&self) -> AppOf {
+        let Some(name) = self.app_name().filter(|name| **name != *self.kept.host()) else { return AppOf::Own };
+        let other = self.table.get().and_then(Weak::upgrade).and_then(|table| table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).cloned());
+        other.map_or(AppOf::NotHere, AppOf::Other)
+    }
+
     /// The counts for the limits of the site: the ones of its app, for all hosts that the app answers.
     #[must_use]
     pub(crate) fn rates(&self) -> Arc<crate::rates::Asked> {
-        let of_app = self.app_name().filter(|name| **name != *self.kept.host()).and_then(|name| {
-            let table = self.table.get().and_then(Weak::upgrade)?;
-            let rates = table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).map(|shared| Arc::clone(&shared.rates));
-            rates
-        });
-        of_app.unwrap_or_else(|| Arc::clone(&self.rates))
+        match self.app_of() {
+            AppOf::Other(other) => Arc::clone(&other.rates),
+            AppOf::Own | AppOf::NotHere => Arc::clone(&self.rates),
+        }
     }
 
     /// Whether this site is pinned in memory.

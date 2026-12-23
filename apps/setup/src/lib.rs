@@ -13,7 +13,7 @@
 //! the Windows installer's banner (`--frame` picks another).
 //!
 //! Cancel asks first (a `MessageBox` in a `Modal`); F1 opens the About box.
-//! Finish with "Open the AzOffice settings" ticked opens the settings window
+//! Finish with "Open AzOffice settings" ticked opens the settings window
 //! (`ShellSettingsDialog`: every kind of setting, the search across the
 //! categories, Apply / OK / Cancel - or instant on macOS - and the theme and
 //! mode applied from "Appearance"). It installs nothing and writes nothing.
@@ -1164,7 +1164,7 @@ fn setup_window(kit_ref: &RefAny) -> WindowCreateOptions {
     window
 }
 
-/// The settings window, opened by Finish ("Open the AzOffice settings").
+/// The settings window, opened by Finish ("Open AzOffice settings").
 fn settings_window() -> WindowCreateOptions {
     let mut window = WindowCreateOptions::create(settings_layout);
     window.window_state.size.dimensions = LogicalSize::create(920.0, 640.0);

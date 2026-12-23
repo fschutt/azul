@@ -76,9 +76,11 @@ const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const LOG_FILES: usize = 4;
 /// A version that is not on the site any more may use the doors for so many seconds: its last requests end.
 const STAYS: u64 = 3_600;
-/// So many seconds after a version was on the site, its preview may still have a request of a visitor of the site: longer than the runner takes to
+/// So many seconds after a version left the site, its preview may still have a request of a visitor of the site: longer than the runner takes to
 /// end a process.
 const SETTLES: u64 = 60;
+/// So many seconds after a version left the site, the last request of a visitor of the site is over (`drain_seconds` goes up to it).
+const DRAINS: u64 = 600;
 /// A mail server that was not reached is not tried again for this time.
 const STAYS_AWAY: Duration = Duration::from_secs(60);
 /// The lines that are read to know the mails of the last hour.
@@ -203,13 +205,43 @@ fn line_of(host: &str, over: &Over) -> String {
     format!("{host}: mail of version {} to {to}: {}{}{detail}", over.version, over.outcome.kind().word(), if detail.is_empty() { "" } else { ": " })
 }
 
+/// Whether visitors have something, by the looks of the loop. Two looks may be a day apart (`poll-seconds`), so no time counts from a look that
+/// found it there: it may have been there until a moment ago.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Never,
+    /// At the last look.
+    Now,
+    /// Not any more since the look at this time.
+    Until(u64),
+}
+
+impl Shown {
+    /// What a look at `now` makes of it that finds it no more.
+    fn gone(self, now: u64) -> Shown {
+        match self {
+            Shown::Now => Shown::Until(now),
+            before @ (Shown::Never | Shown::Until(_)) => before,
+        }
+    }
+
+    /// Whether they had it at `now` or at most so many seconds before.
+    fn within(self, seconds: u64, now: u64) -> bool {
+        match self {
+            Shown::Never => false,
+            Shown::Now => true,
+            Shown::Until(at) => now.saturating_sub(at) <= seconds,
+        }
+    }
+}
+
 /// A version whose app may use the doors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Version {
-    /// When somebody was shown it last.
-    last: u64,
-    /// When all visitors were; `None` for one that was a preview only.
-    on_site: Option<u64>,
+    /// To anybody.
+    shown: Shown,
+    /// To all visitors; [`Shown::Never`] for one that was a preview only.
+    on_site: Shown,
     /// The hosts that its app reaches.
     hosts: Vec<String>,
 }
@@ -229,48 +261,58 @@ impl Versions {
         version != 0 && self.answering.load(Ordering::Relaxed) == version
     }
 
-    /// Whether a version was on the site at `now` or less than `seconds` before.
-    fn was_on_site(&self, version: u64, now: u64, seconds: u64) -> bool {
-        self.answers(version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).get(&version).and_then(|one| one.on_site).is_some_and(|at| now.saturating_sub(at) <= seconds)
+    /// How it stands on the site by the last look.
+    fn on_site(&self, version: u64) -> Shown {
+        self.seen.read().unwrap_or_else(PoisonError::into_inner).get(&version).map_or(Shown::Never, |one| one.on_site)
+    }
+
+    /// Whether visitors of the site get this version at `now`, whatever the last look saw.
+    fn is_on_site(&self, version: u64, now: u64) -> bool {
+        self.answers(version) || self.on_show.stands(version, now) == Some(Stands::OnSite)
     }
 
     /// Whether an app that signs in is one that visitors are shown, or were until a moment ago.
     fn lets_in(&self, caller: Caller, now: u64) -> bool {
         match caller.started {
-            Stands::OnSite => self.was_on_site(caller.version, now, STAYS),
+            Stands::OnSite => self.is_on_site(caller.version, now) || self.on_site(caller.version).within(STAYS, now),
             Stands::Preview => self.answers(caller.version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).contains_key(&caller.version),
         }
     }
 
     /// Whose mail an app hands over. A process that was started for the site has the requests of its visitors, also the last ones after the
-    /// version has left it. The one of a preview has none, except while its version changes its place.
+    /// version has left it; when it still runs after them, the ones that it gets are of a preview. The process of a preview has no visitor of the
+    /// site, except while its version changes its place.
     fn whose(&self, caller: Caller, now: u64) -> Whose {
+        let (is_on, on_site) = (self.is_on_site(caller.version, now), self.on_site(caller.version));
         match caller.started {
-            Stands::OnSite => Whose::Site,
-            Stands::Preview if self.was_on_site(caller.version, now, SETTLES) || self.on_show.stands(caller.version, now) == Some(Stands::OnSite) => Whose::NotKnown,
-            Stands::Preview => Whose::Preview,
+            Stands::OnSite if is_on || on_site.within(DRAINS, now) || self.on_show.stands(caller.version, now) != Some(Stands::Preview) => Whose::Site,
+            Stands::Preview if !is_on && !on_site.within(SETTLES, now) => Whose::Preview,
+            Stands::OnSite | Stands::Preview => Whose::NotKnown,
         }
     }
 
-    /// The versions that are on the site now. The others stay for a while.
+    /// The versions that visitors have now. The others stay for a while.
     /// `hosts` gives the ones of a version that is in none of the pictures: after a new start only its folder has them.
     fn note(&self, shown: &[(u64, Stands, Vec<String>)], now: u64, hosts: &dyn Fn(u64) -> Vec<String>) {
         let mut seen = self.seen.write().unwrap_or_else(PoisonError::into_inner);
+        for one in seen.values_mut() {
+            (one.shown, one.on_site) = (one.shown.gone(now), one.on_site.gone(now));
+        }
         for (version, stands, hosts) in shown {
             let on_site = match stands {
-                Stands::OnSite => Some(now),
-                Stands::Preview => seen.get(version).and_then(|one| one.on_site),
+                Stands::OnSite => Shown::Now,
+                Stands::Preview => seen.get(version).map_or(Shown::Never, |one| one.on_site),
             };
-            seen.insert(*version, Version { last: now, on_site, hosts: hosts.clone() });
+            seen.insert(*version, Version { shown: Shown::Now, on_site, hosts: hosts.clone() });
         }
         match self.answering.load(Ordering::Relaxed) {
             0 => {}
             version => {
-                let one = seen.entry(version).or_insert_with(|| Version { last: now, on_site: None, hosts: hosts(version) });
-                (one.last, one.on_site) = (now, Some(now));
+                let one = seen.entry(version).or_insert_with(|| Version { shown: Shown::Now, on_site: Shown::Now, hosts: hosts(version) });
+                (one.shown, one.on_site) = (Shown::Now, Shown::Now);
             }
         }
-        seen.retain(|_, version| now.saturating_sub(version.last) <= STAYS);
+        seen.retain(|_, version| version.shown.within(STAYS, now));
     }
 
     /// Whether a version names this host.

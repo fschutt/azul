@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_desktop_a_fraud_is_said_above_the_mail_and_its_links_ask",
-    "description": "AzMail (1280 x 860): the bar of a false sender, of a look-alike address and of a new bank account; the question before a link; an honest newsletter without either. Needs --sample with AZMAIL_SAMPLE_FRAUD=1 (a test build; apps/mail/src/sample_fraud.rs). The links are clicked by position (an inline link has no box of its own), and Escape takes the question away (its window is not the one the scene clicks in).",
+    "description": "AzMail (1280 x 860): the bar of a false sender, of a look-alike address and of a new bank account; the question before a link; an honest newsletter without either. Needs --sample with AZMAIL_SAMPLE_FRAUD=1 (a test build; apps/mail/src/sample_fraud.rs). The first question is answered with its Cancel button, in its own window, the second goes with Escape.",
     "only_on": [
       "linux",
       "macos",
@@ -80,8 +80,7 @@
       },
       {
         "op": "click",
-        "x": 849,
-        "y": 330
+        "text": "Verify now"
       },
       {
         "op": "wait_frame"
@@ -116,15 +115,15 @@
         "op": "take_screenshot"
       },
       {
-        "op": "key_down",
-        "key": "Escape"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "key_up",
-        "key": "Escape"
+        "op": "in_window",
+        "window_id": "azul-transient",
+        "closes": true,
+        "steps": [
+          {
+            "op": "click",
+            "text": "Cancel"
+          }
+        ]
       },
       {
         "op": "wait_frame"
@@ -210,8 +209,7 @@
       },
       {
         "op": "click",
-        "x": 960,
-        "y": 240
+        "text": "https://www.example.org/plan"
       },
       {
         "op": "wait_frame"
@@ -311,7 +309,7 @@
       },
       {
         "op": "click",
-        "text": "The account is right"
+        "text": "Bank Account Is Correct"
       },
       {
         "op": "wait_frame"
@@ -389,7 +387,7 @@
       },
       {
         "op": "click",
-        "text": "This is not a fraud"
+        "text": "Not a Fraud"
       },
       {
         "op": "wait_frame"

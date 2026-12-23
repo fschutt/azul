@@ -5,10 +5,16 @@
 
 use std::io::Read;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::{gpx::child_text, Imported};
+use super::{gpx::child_text, parse_xml, Imported};
 use crate::saved::{slug, ListKind, PlaceList, SavedPlace, SavedRoute};
+
+/// The most bytes the KML of a KMZ unpacks to: 64 MiB, some hundred thousand places. The file is somebody
+/// else's, and one of a few kilobytes unpacks to gigabytes when it was made for that.
+const MAX_KML_BYTES: u64 = 64 << 20;
+/// The most lists a KML file makes.
+const MAX_LISTS: usize = 10_000;
 
 /// KML's coordinates (`lon,lat[,alt]` tuples split by white space) as `(lat, lon)`.
 fn coordinates(text: &str) -> Vec<(f64, f64)> {
@@ -22,24 +28,37 @@ fn coordinates(text: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// The placemarks directly in `container` (a Document or a Folder) into `list`; its folders
-/// into lists of their own.
-fn read_container(container: Node<'_, '_>, list: usize, imported: &mut Imported) {
-    for node in container.children().filter(Node::is_element) {
+/// The placemarks directly in `document` (or in a Document inside it) into the first list; its folders
+/// into lists of their own. A folder without a name belongs to the list it stands in.
+///
+/// The open folders are a list here and not calls of this function: a file may nest them as deep as it
+/// likes, and the stack of a thread is small.
+fn read_document(document: Node<'_, '_>, imported: &mut Imported) -> Result<(), String> {
+    let mut open = vec![(document.children(), 0)];
+    while let Some((children, list)) = open.last_mut() {
+        let list = *list;
+        let Some(node) = children.next() else {
+            open.pop();
+            continue;
+        };
         if node.has_tag_name("Folder") {
             let name = child_text(node, "name");
-            let name = if name.is_empty() { imported.lists[list].name.clone() } else { name };
-            imported
-                .lists
-                .push(PlaceList::new(&slug(&name), &name, ListKind::Named));
-            let folder = imported.lists.len() - 1;
-            read_container(node, folder, imported);
+            if name.is_empty() {
+                open.push((node.children(), list));
+                continue;
+            }
+            if imported.lists.len() >= MAX_LISTS {
+                return Err(format!("it has more than {MAX_LISTS} folders"));
+            }
+            imported.lists.push(PlaceList::new(&slug(&name), &name, ListKind::Named));
+            open.push((node.children(), imported.lists.len() - 1));
         } else if node.has_tag_name("Document") {
-            read_container(node, list, imported);
+            open.push((node.children(), list));
         } else if node.has_tag_name("Placemark") {
             read_placemark(node, list, imported);
         }
     }
+    Ok(())
 }
 
 /// A placemark: its point is a place, its line a route; anything else is skipped.
@@ -75,9 +94,9 @@ fn read_placemark(node: Node<'_, '_>, list: usize, imported: &mut Imported) {
 ///
 /// # Errors
 ///
-/// The file is no XML, or no KML.
+/// The file is no XML, no KML, or has more than [`MAX_LISTS`] folders.
 pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
-    let doc = Document::parse(text).map_err(|e| format!("not XML: {e}"))?;
+    let doc = parse_xml(text)?;
     let root = doc.root_element();
     if !root.has_tag_name("kml") {
         return Err("not a KML file".to_string());
@@ -91,7 +110,7 @@ pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
         lists: vec![PlaceList::new(&slug(&title), &title, ListKind::Named)],
         ..Imported::default()
     };
-    read_container(document.unwrap_or(root), 0, &mut imported);
+    read_document(document.unwrap_or(root), &mut imported)?;
     // A document whose placemarks are all in folders leaves its own list empty.
     if imported.lists.len() > 1 && imported.lists[0].places.is_empty() && imported.lists[0].routes.is_empty() {
         imported.lists.remove(0);
@@ -103,7 +122,7 @@ pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
 ///
 /// # Errors
 ///
-/// The file is no zip, or has no KML in it.
+/// The file is no zip, has no KML in it, or one that is too large ([`MAX_KML_BYTES`]).
 pub fn parse_kmz(bytes: &[u8], name: &str) -> Result<Imported, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a KMZ: {e}"))?;
     // zip 9 reads a name as a Result (a name that is no UTF-8 and has no usable fallback is an error): such an entry is skipped.
@@ -114,11 +133,17 @@ pub fn parse_kmz(bytes: &[u8], name: &str) -> Result<Imported, String> {
         .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().ends_with(".kml")))
         .ok_or_else(|| "the KMZ has no KML in it".to_string())?
         .clone();
-    let mut text = String::new();
-    archive
-        .by_name(&kml)
-        .map_err(|e| format!("{kml}: {e}"))?
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{kml}: {e}"))?;
-    parse_kml(&text, name)
+    let entry = archive.by_name(&kml).map_err(|e| format!("{kml}: {e}"))?;
+    parse_kml(&read_text(entry, MAX_KML_BYTES).map_err(|e| format!("{kml}: {e}"))?, name)
+}
+
+/// The text of `entry`, refused when it is longer than `most` bytes. They are counted as they come:
+/// the size an archive states is its own word.
+pub(super) fn read_text(entry: impl Read, most: u64) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let read = entry.take(most + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if read as u64 > most {
+        return Err(format!("it is larger than {} MB", most >> 20));
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
 }

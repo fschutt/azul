@@ -228,6 +228,7 @@ impl LayoutWindow {
         // Whether a popup held the keyboard when this pass's display list was built: the list
         // rings the invoker only if none did.
         let keyboard_owned_before = self.transient_keyboard_owner().is_some();
+        let menus_before = self.open_menus();
         let presentation = self.effective_presentation(window_state);
         // A menu belongs to the shape of the window it was opened in.
         self.close_stale_menu_overlays(window_state.size.dimensions);
@@ -365,6 +366,7 @@ impl LayoutWindow {
                     *bounds,
                 ));
         }
+        self.sound_the_menus(&menus_before, &diff);
         // Accumulate, never assign: a layout call may run several passes before the backend takes
         // the diff, and an exit that reaches no reconcile (the fingerprint-equal "layout unchanged"
         // path) must not replay an older pass's opened/closed list either - the continuity test

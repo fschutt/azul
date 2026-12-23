@@ -266,10 +266,11 @@ fn a_typo_in_a_filter_is_refused_by_name_and_does_not_pass_for_nothing() {
             { "op": "assert_sound", "class": "loud" },
             { "op": "assert_sound", "sund": "Click" },
             { "op": "assert_no_sound", "count": 0 },
+            { "op": "assert_sound", "asked_by": "button" },
         ]),
     );
     let errors = errors(&result);
-    assert_eq!(errors.len(), 4, "every step is refused: {errors:#?}");
+    assert_eq!(errors.len(), 5, "every step is refused: {errors:#?}");
     assert!(
         errors[0].contains("not a system sound") && errors[0].contains("TabChange"),
         "{errors:#?}"
@@ -283,4 +284,33 @@ fn a_typo_in_a_filter_is_refused_by_name_and_does_not_pass_for_nothing() {
         errors[3].contains("unknown parameter 'count'"),
         "{errors:#?}"
     );
+    assert!(errors[4].contains("`app` or `control`"), "{errors:#?}");
+}
+
+/// A button asks for its click by itself, whatever the app asks for besides, and `set_widget_sounds` decides whether the
+/// buttons are asked at all.
+#[test]
+fn a_button_asks_for_its_click_and_the_app_decides_whether_the_buttons_are_heard() {
+    let result = run(
+        "a button clicks",
+        serde_json::json!([
+            { "op": "mount", "html": ["<button id=\"go\">Go</button><div id=\"page\">Page</div>"] },
+            { "op": "wait_frame" },
+            { "op": "click", "selector": "#page" },
+            { "op": "assert_no_sound" },
+            { "op": "set_widget_sounds", "sounds": "off" },
+            { "op": "click", "selector": "#go" },
+            { "op": "assert_sound", "count": 1 },
+            { "op": "assert_sound", "sound": "Click", "asked_by": "control", "suppressed_by": "controls-silent" },
+            { "op": "set_widget_sounds", "sounds": "on" },
+            { "op": "click", "selector": "#go" },
+            { "op": "assert_sound", "count": 2 },
+            { "op": "assert_sound", "since": 1, "sound": "Click", "asked_by": "control",
+              "route": host_route(SystemSound::Click) },
+            { "op": "assert_no_sound", "asked_by": "app" },
+            { "op": "play", "sound": "Click" },
+            { "op": "assert_sound", "sound": "Click", "asked_by": "app", "count": 1 },
+        ]),
+    );
+    assert_passes(&result);
 }

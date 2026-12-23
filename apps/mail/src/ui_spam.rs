@@ -13,6 +13,7 @@
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
 use azul_appkit::{
     backstage::{command_button, note, page as backstage_page},
+    help::with_help,
     l10n::{self, t, t_args, Arg},
 };
 
@@ -126,7 +127,7 @@ pub(crate) fn looked(s: &mut MailApp, account_id: &str, found: Looked) {
 
 /// The page's content.
 pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
-    let mut children = vec![note("azmail-spam-intro")];
+    let mut children = Vec::new();
     let account = s
         .spam_page
         .as_ref()
@@ -135,7 +136,7 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
         children.push(note("azmail-spam-no-server"));
         return backstage_page("azmail-spam-title", children);
     };
-    children.push(note(&t_args("azmail-spam-of", &[("account", Arg::from(account.sender()))])));
+    children.push(with_help(note(&t_args("azmail-spam-of", &[("account", Arg::from(account.sender()))])), "azmail-spam-intro"));
     if let Some(why) = &state.unreadable {
         children.push(note(&t_args("azmail-spam-unreadable", &[("why", Arg::from(why.as_str()))])));
         return backstage_page("azmail-spam-title", children);

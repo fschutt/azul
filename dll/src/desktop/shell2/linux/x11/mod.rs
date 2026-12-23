@@ -14,7 +14,6 @@
     allow(unreachable_patterns, irrefutable_let_patterns)
 )]
 
-use azul_layout::solver3::LayoutNodeId;
 
 use crate::impl_platform_window_getters;
 
@@ -2756,6 +2755,9 @@ impl X11Window {
         self.release_graphics();
         if self.is_open {
             self.is_open = false;
+            // The tooltip is a window on this display with a graphics context of its own: gone before the
+            // display closes, not when this window is dropped after it.
+            self.tooltip = None;
             unsafe {
                 // Release a menu/popup's pointer grab on close (no-op otherwise).
                 if self.common.current_window_state().flags.window_type
@@ -4457,35 +4459,20 @@ impl X11Window {
                 return;
             }
         }
-        if let Some(ime) = &self.ime_manager {
-            let consumed = ime.filter_event(event);
-            if let Some((preedit, caret)) = ime.drain_preedit() {
-                let mut editing_dom = None;
-                if let Some(ref mut lw) = self.common.layout_window {
-                    match preedit {
-                        Some(t) if !t.is_empty() => {
-                            lw.text_edit_manager.set_preedit(t, caret, caret);
-                        }
-                        _ => lw.text_edit_manager.clear_preedit(),
-                    }
-                    // Splice/restore IME composition glyphs before rebuilding the display list.
-                    if let Some((dom_id, node_id)) = lw
-                        .text_edit_manager
-                        .get_editing_dom_id()
-                        .zip(lw.text_edit_manager.get_editing_node_id())
-                    {
-                        lw.apply_preedit_to_text_cache(dom_id, node_id);
-                    }
-                    editing_dom = lw.text_edit_manager.get_editing_dom_id();
-                }
-                // Rebuild the edited DOM display list and schedule a repaint (XFilterEvent consumes composition keys).
-                if let Some(dom_id) = editing_dom {
-                    if let Some(ref mut lw) = self.common.layout_window {
+        let filtered = self.ime_manager.as_ref().map(|ime| (ime.filter_event(event), ime.drain_preedit()));
+        if let Some((consumed, step)) = filtered {
+            if let Some((preedit, caret)) = step {
+                // (XFilterEvent consumes the keys of a composition: no other pass follows this one.)
+                let result = self.process_input_method_step("x11.handle_event.preedit", |lw| {
+                    // No text is no composition any more.
+                    lw.ime_set_preedit(preedit.unwrap_or_default(), caret, caret);
+                    if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
                         lw.regenerate_display_list_for_dom(dom_id);
                     }
-                    self.common.display_list_dirty = true;
-                    self.request_redraw();
-                }
+                });
+                self.apply_event_result(result);
+                self.common.display_list_dirty = true;
+                self.request_redraw();
             }
             if consumed {
                 return;
@@ -5389,27 +5376,21 @@ impl X11Window {
         found
     }
 
-    /// Measure `size_to_content` overflow extent, resize the window to match, and map it.
+    /// Measure the page of a `size_to_content` window, resize the window to match, and map it.
     fn apply_size_to_content(&mut self) {
         // LogicalSize is already in scope (top-of-file `geom::{LogicalSize, ...}`).
         self.size_to_content_pending = false;
 
-        // 1. Lay out at a tiny viewport (narrower than any real menu) so block children shrink to
-        //    min/content width and the content overflows.
+        // 1. The page, and with it the fonts it needs.
         let orig = self.common.current_window_state().size;
-        let mut tiny = orig;
-        tiny.dimensions = LogicalSize::new(16.0, 16.0);
-        self.common
-            .update_window_state(event::WindowStateSource::Os, |ws| ws.size = tiny);
         let _ = self.regenerate_layout();
 
-        // 2. Read the natural content size (overflow extent of the root node 0).
+        // 2. The size the page asks for.
         let natural = self
             .common
             .layout_window
             .as_ref()
-            .and_then(|lw| lw.layout_results.get(&azul_core::dom::DomId { inner: 0 }))
-            .map(|lr| lr.layout_tree.get_content_size(LayoutNodeId::new(0)));
+            .and_then(LayoutWindow::size_of_the_page);
 
         // 3. Resize to it (≥1px). DPI handled by WindowSize's logical→physical.
         let mut final_size = orig;
@@ -7328,7 +7309,6 @@ impl X11Window {
             match tooltip::TooltipWindow::new(
                 self.xlib.clone(),
                 self.display,
-                self.common.fc_cache.clone(),
             ) {
                 Ok(tooltip_window) => {
                     self.tooltip = Some(tooltip_window);
@@ -7346,9 +7326,10 @@ impl X11Window {
 
         // Show tooltip
         let mapping = self.screen_mapping();
-        if let Some(tooltip) = self.tooltip.as_mut() {
+        let fonts = self.common.layout_window.as_ref().map(|lw| &lw.font_manager);
+        if let (Some(tooltip), Some(fonts)) = (self.tooltip.as_mut(), fonts) {
             tooltip.set_opacity(tip.opacity);
-            if let Err(e) = tooltip.show(tip, mapping) {
+            if let Err(e) = tooltip.show(tip, fonts, mapping) {
                 log_error!(LogCategory::Window, "[X11] Failed to show tooltip: {}", e);
             }
         }

@@ -16,7 +16,7 @@
 //! `#__azmail_azlin_create_drive`.
 //!
 //! An Azlin account (the wizard's first page: "Azlin drive") has a token server, a drive id and
-//! a drive token instead of the IMAP server and the password; "Create a drive" makes one at
+//! a drive token instead of the IMAP server and the password; "Create drive" makes one at
 //! a development token server. Its sending is the same as an IMAP account's: from this computer.
 //!
 //! Account Settings' last category, "Other programs", shows the Azlin Bridge's settings to copy
@@ -38,7 +38,10 @@ use azul::{
     },
 };
 
-use azul_appkit::l10n::{self, t, t_args, Arg};
+use azul_appkit::{
+    help::with_help,
+    l10n::{self, t, t_args, Arg},
+};
 
 use crate::{
     account::{self, Account, AccountForm, Incoming, Secret},
@@ -124,15 +127,15 @@ pub(crate) struct AccountEditor {
     pub(crate) dkim_busy: bool,
     /// What the last "Check DNS" found, one line per record.
     pub(crate) dkim_report: Vec<String>,
-    /// The session of a drive made with "Create a drive" (its first credentials and drive
+    /// The session of a drive made with "Create drive" (its first credentials and drive
     /// token): the account's secret once it is saved.
     pub(crate) azlin_session: Option<Secret>,
-    /// "Create a drive" is asking the token server (on a thread).
+    /// "Create drive" is asking the token server (on a thread).
     pub(crate) azlin_busy: bool,
-    /// The recovery code of the drive "Create a drive" made (encrypted as it was made):
+    /// The recovery code of the drive "Create drive" made (encrypted as it was made):
     /// shown on the page this once. A secret.
     pub(crate) azlin_recovery: Option<Secret>,
-    /// The user said they saved the recovery code ("I saved the code"): the marker that says the code
+    /// The user said they saved the recovery code ("Code written down"): the marker that says the code
     /// may not have been shown goes only then ([`AccountEditor::take_marker_job`]).
     pub(crate) azlin_code_saved: bool,
     /// The job that takes that marker away was started.
@@ -755,7 +758,16 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let mut page = Dom::create_div().with_css("display: flex; flex-direction: column;");
     if !editor.editing {
         // The kind first: an IMAP server's mail, or the user's own Azlin drive.
-        page.add_child(label("azmail-acct-type"));
+        let kind_note = if f.azlin {
+            AZLIN_NOTE
+        } else {
+            match f.incoming {
+                Incoming::Imap => "azmail-acct-imap-note",
+                Incoming::Pop3 => "azmail-acct-pop3-note",
+                Incoming::Jmap => "azmail-acct-jmap-note",
+            }
+        };
+        page.add_child(with_help(label("azmail-acct-type"), kind_note));
         page.add_child(
             Segmented::create(strings(&KINDS))
                 .with_selected_index(kind_index(f))
@@ -764,17 +776,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 .with_id(ids::ACCT_KIND),
         );
     }
-    let intro = if f.azlin {
-        AZLIN_NOTE
-    } else {
-        match f.incoming {
-            Incoming::Imap => "azmail-acct-imap-note",
-            Incoming::Pop3 => "azmail-acct-pop3-note",
-            Incoming::Jmap => "azmail-acct-jmap-note",
-        }
-    };
     let page = page
-        .with_child(note(intro))
         .with_child(label("azmail-acct-your-name"))
         .with_child(input(
             app,
@@ -798,7 +800,11 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         return page;
     }
     let mut page = page
-        .with_child(label(secret_label))
+        // A token runs out: a grant the provider's tool gives is renewed before each sign-in.
+        .with_child(with_help(
+            label(secret_label),
+            if f.xoauth2 { "azmail-acct-oauth-grant-note" } else { "azmail-acct-app-password-note" },
+        ))
         .with_child(input(
             app,
             TextInput::create_password(),
@@ -806,13 +812,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             editor.secret.expose(),
             secret_placeholder,
             ids::ACCT_SECRET,
-        ))
-        // A token runs out: a grant the provider's tool gives is renewed before each sign-in.
-        .with_child(note(if f.xoauth2 {
-            "azmail-acct-oauth-grant-note"
-        } else {
-            "azmail-acct-app-password-note"
-        }));
+        ));
     if !editor.drawn.note.is_empty() {
         // The provider's note in the window's language (azlin-mail-core's English without it).
         let shown = match account::provider_for(&f.email) {
@@ -890,17 +890,15 @@ fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
                         .with_id(ids::AZLIN_CREATE_DRIVE),
                 ),
         );
-        let text = if editor.azlin_busy {
-            t("azmail-acct-asking-drive")
+        page.add_child(note("azmail-acct-new-drive-test-only"));
+        if editor.azlin_busy {
+            page.add_child(note("azmail-acct-asking-drive"));
         } else if editor.azlin_session.is_some() {
-            new_drive_note(
+            page.add_child(note(&new_drive_note(
                 f.drive_id.trim(),
                 editor.azlin_recovery.as_ref().map(Secret::expose),
-            )
-        } else {
-            t("azmail-acct-new-drive-what")
-        };
-        page.add_child(note(&text));
+            )));
+        }
         // The code is on the page: the user says when it is written down.
         if editor.azlin_recovery.is_some() && !editor.azlin_code_saved {
             page.add_child(
@@ -962,8 +960,10 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
         ));
     }
     if f.incoming == Incoming::Pop3 {
-        page.add_child(check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"));
-        page.add_child(note("azmail-acct-pop3-delete-note"));
+        page.add_child(with_help(
+            check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"),
+            "azmail-acct-pop3-delete-note",
+        ));
     }
     page
         .with_child(label("azmail-acct-user-name"))
@@ -1005,7 +1005,7 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 "azmail-acct-server-note",
                 &[("host", Arg::from(host.as_str()))],
             )))
-            .with_child(label("azmail-acct-server-password"))
+            .with_child(with_help(label("azmail-acct-server-password"), "azmail-acct-server-password-note"))
             .with_child(input(
                 app,
                 TextInput::create_password(),
@@ -1013,14 +1013,18 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 &sending.relay_key,
                 if saved { "azmail-acct-keep-saved" } else { "" },
                 ids::RELAY_KEY,
-            ))
-            .with_child(note("azmail-acct-server-password-note"));
+            ));
     }
-    if editor.form.azlin {
-        page.add_child(note(AZLIN_SENDING_NOTE));
-    }
-    let mut page = page
-        .with_child(label("azmail-acct-send-mail"))
+    let direct = !sending.smtp && !sending.submission && !sending.relay;
+    let title = label("azmail-acct-send-mail");
+    let title = match (editor.form.azlin, direct) {
+        (true, true) => with_help(title, &format!("{} {}", t(AZLIN_SENDING_NOTE), t("azmail-acct-direct-note"))),
+        (true, false) => with_help(title, AZLIN_SENDING_NOTE),
+        (false, true) => with_help(title, "azmail-acct-direct-note"),
+        (false, false) => title,
+    };
+    page = page
+        .with_child(title)
         .with_child(
             Segmented::create(strings(&crate::sending::ROUTE_CHOICES))
                 .with_selected_index(sending.route_index())
@@ -1072,8 +1076,6 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(note(&text));
     } else if sending.relay {
         page.add_child(relay_fields(editor, app));
-    } else {
-        page.add_child(note("azmail-acct-direct-note"));
     }
     // A relay's protection is the service's own (implicit TLS or STARTTLS, always on).
     if !sending.relay {
@@ -1144,7 +1146,6 @@ fn relay_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         &format!("relay-secret-{}", service.id),
         service.secret,
     )));
-    page.add_child(note("azmail-relay-key-note"));
     let region = match sending.relay_region.trim() {
         "" => "region",
         typed => typed,
@@ -1202,11 +1203,9 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let sending = &editor.sending;
     let mut page = Dom::create_div()
         .with_css("display: flex; flex-direction: column; margin-top: 16px;")
-        .with_child(check(
-            app,
-            sending.dkim,
-            Flag::Dkim,
-            "azmail-acct-dkim",
+        .with_child(with_help(
+            check(app, sending.dkim, Flag::Dkim, "azmail-acct-dkim"),
+            "azmail-acct-dkim-what",
         ));
     if !sending.dkim {
         return page;
@@ -1271,7 +1270,6 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(note("azmail-acct-working"));
     }
     if public_key.is_empty() {
-        page.add_child(note("azmail-acct-dkim-what"));
         return page;
     }
     let domain = match sending.dkim_domain.trim() {
@@ -1284,7 +1282,10 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     };
     let record_css = "font-family: monospace; font-size: 12px; overflow-wrap: anywhere; \
                       margin-top: 4px;";
-    page.add_child(label("azmail-acct-publish-txt"));
+    page.add_child(with_help(
+        label("azmail-acct-publish-txt"),
+        &["azmail-dkim-note-spf", "azmail-dkim-note-ptr", "azmail-dkim-note-port"].map(t).join(" "),
+    ));
     page.add_child(
         Dom::create_span_with_text(dkim::record_name(&selector, &domain))
             .with_css(record_css)
@@ -1306,31 +1307,14 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     for line in &editor.dkim_report {
         page.add_child(note(line));
     }
-    for line in dkim_notes(&domain, editor.form.email.trim()) {
-        page.add_child(note(&line));
-    }
-    page
+    page.with_child(note(&dmarc_note(&domain, editor.form.email.trim())))
 }
 
-/// What the Sending page says under the DKIM record: DMARC, SPF, reverse DNS and port 25, for
-/// `domain` and the sender `address`. One paragraph per entry.
-fn dkim_notes(domain: &str, address: &str) -> Vec<String> {
+/// The DMARC record to publish, under the DKIM record, for `domain` and the sender `address`.
+fn dmarc_note(domain: &str, address: &str) -> String {
     let domain = dkim::domain_name(domain);
     let (dmarc_name, dmarc_value) = dkim::dmarc_record(&domain, address);
-    vec![
-        t_args(
-            "azmail-dkim-note-dmarc",
-            &[
-                ("name", Arg::from(dmarc_name)),
-                ("value", Arg::from(dmarc_value)),
-                ("domain", Arg::from(domain.as_str())),
-                ("address", Arg::from(address.trim())),
-            ],
-        ),
-        t_args("azmail-dkim-note-spf", &[("domain", Arg::from(domain.as_str()))]),
-        t("azmail-dkim-note-ptr"),
-        t("azmail-dkim-note-port"),
-    ]
+    t_args("azmail-dkim-note-dmarc", &[("name", Arg::from(dmarc_name)), ("value", Arg::from(dmarc_value))])
 }
 
 /// "Check DNS"'s report as the Sending page shows it: one line for DKIM, DMARC and SPF each.
@@ -1362,7 +1346,7 @@ fn dkim_report_lines(report: &dkim::DnsReport) -> Vec<String> {
     vec![dkim, dmarc, spf, asked]
 }
 
-/// "Create a key": a new RSA key on a thread ([`dkim_key_made`] takes it).
+/// "Create key": a new RSA key on a thread ([`dkim_key_made`] takes it).
 extern "C" fn on_dkim_create(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, |s, app| {
         let Some(editor) = s.editor.as_mut() else {
@@ -1440,10 +1424,6 @@ fn finish_summary(editor: &AccountEditor) -> Dom {
     let line = |text: String| Dom::create_span_with_text(text).with_css("margin-top: 6px;");
     Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(
-            Dom::create_span_with_text(l10n::label("azmail-acct-finish-what"))
-                .with_css("font-size: 14px;"),
-        )
         .with_child(line(t_args(
             "azmail-acct-summary-account",
             &[("address", Arg::from(f.email.trim()))],
@@ -1629,7 +1609,7 @@ extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedSta
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive": a drive at the token server, on a thread ([`drive_created`] takes
+/// "Create drive": a drive at the token server, on a thread ([`drive_created`] takes
 /// it). The token server is the typed one, else the one this run was told - in a TEST build; a
 /// shipped build makes the drive at the live token server, whatever is typed (the drive is then
 /// refreshed there and nowhere else: [`azlin::Endpoints::token_url_for`]).
@@ -1670,9 +1650,9 @@ extern "C" fn on_create_drive(mut data: RefAny, mut info: CallbackInfo) -> Updat
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive" is answered: the drive's id goes into its field, and its session (the
+/// "Create drive" is answered: the drive's id goes into its field, and its session (the
 /// first credentials, the drive token) is the account's secret once Finish saves it.
-/// What the account page says of a drive "Create a drive" made: that Finish adds it, and
+/// What the account page says of a drive "Create drive" made: that Finish adds it, and
 /// - "we always encrypt" - its recovery code, shown this once.
 pub(crate) fn new_drive_note(drive_id: &str, recovery_code: Option<&str>) -> String {
     match recovery_code {
@@ -1684,7 +1664,7 @@ pub(crate) fn new_drive_note(drive_id: &str, recovery_code: Option<&str>) -> Str
     }
 }
 
-/// "I saved the code": the recovery code the page shows is written down, so the marker that said it
+/// "Code written down": the recovery code the page shows is written down, so the marker that said it
 /// might not have been shown goes (X-DELTA-SYNC4-15).
 extern "C" fn on_code_saved(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, |s, app| {
@@ -1701,7 +1681,7 @@ extern "C" fn on_code_saved(mut data: RefAny, mut info: CallbackInfo) -> Update 
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
+/// "Create drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
 pub(crate) fn drive_created(
     s: &mut MailApp,
     result: Result<(azlin::AzlinSession, Option<String>), String>,
@@ -1711,9 +1691,9 @@ pub(crate) fn drive_created(
     editor_got_drive(editor, result, &root)
 }
 
-/// What "Create a drive"'s answer does to the editor: the drive, its session and - encrypted as
+/// What "Create drive"'s answer does to the editor: the drive, its session and - encrypted as
 /// it was made - its recovery code, shown on the page. It never takes the marker of that code away
-/// ([`AccountEditor::take_marker_job`]: only the user's "I saved the code" does); the one job it
+/// ([`AccountEditor::take_marker_job`]: only the user's "Code written down" does); the one job it
 /// returns, when the page has a code, writes into the marker that the page showed it
 /// (X-DELTA-APPS3-5), and the caller starts it - so what the receipt starts is this function's
 /// return value and a test asserts it (X-DELTA-APPS3-10).
@@ -1835,22 +1815,15 @@ extern "C" fn on_settings_save(mut data: RefAny, mut info: CallbackInfo) -> Upda
 
 #[cfg(test)]
 mod tests {
-    use super::{dkim_notes, dkim_report_lines, new_drive_note};
+    use super::{dkim_report_lines, dmarc_note, new_drive_note};
     use crate::dkim::{DnsReport, Published};
 
     #[test]
-    fn the_notes_say_what_dmarc_spf_reverse_dns_and_port_25_need() {
+    fn the_dmarc_record_to_publish_is_on_the_page() {
         let _words = crate::l10n::in_english();
-        let notes = dkim_notes("example.org", "ada@example.org").join("\n");
-        assert!(notes.contains("_dmarc.example.org"), "{notes}");
-        assert!(
-            notes.contains("v=DMARC1; p=none; rua=mailto:ada@example.org"),
-            "{notes}"
-        );
-        assert!(notes.contains("SPF"), "{notes}");
-        assert!(notes.contains("~all"), "{notes}");
-        assert!(notes.contains("PTR"), "{notes}");
-        assert!(notes.contains("port 25"), "{notes}");
+        let note = dmarc_note("example.org", "ada@example.org");
+        assert!(note.contains("_dmarc.example.org"), "{note}");
+        assert!(note.contains("v=DMARC1; p=none; rua=mailto:ada@example.org"), "{note}");
     }
 
     /// "We always encrypt": a drive AzMail made is encrypted as it was made, and its page shows
@@ -1874,8 +1847,8 @@ mod tests {
             spf: Some(String::from("v=spf1 mx -all")),
         });
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines[3].starts_with("DNS servers asked: "), "{lines:?}");
-        assert!(lines[0].contains("published"), "{lines:?}");
+        assert!(lines[3].starts_with("DNS servers: "), "{lines:?}");
+        assert!(lines[0].contains("found, with this key"), "{lines:?}");
         assert_eq!(lines[1], "DMARC: v=DMARC1; p=none");
         assert!(lines[2].starts_with("SPF (v=spf1 mx -all)"), "{lines:?}");
         assert!(
@@ -1922,7 +1895,7 @@ mod tests {
         let root = dir.folder();
         let mut editor =
             AccountEditor::create(AccountForm::default(), false, SendSettings::default());
-        // "Create a drive" wrote the marker before it published the recovery wrap, then answered.
+        // "Create drive" wrote the marker before it published the recovery wrap, then answered.
         pending_code::note(&dir.0, "d_1").unwrap();
         let session = crate::azlin::AzlinSession::with_token("d_1", "dt_token");
         let code = String::from("0123A-4567B-89CDE-FGHJK-MNPQRS");
@@ -2004,7 +1977,7 @@ mod tests {
         pending_code::note(&dir.0, "d_1").unwrap();
         let never = crate::pending_code_notice(&root).expect("a marker is a notice");
         assert!(
-            never.contains("never shown") && never.contains("make a new drive"),
+            never.contains("never shown") && never.contains("Create another drive"),
             "{never}"
         );
         assert!(
@@ -2019,7 +1992,7 @@ mod tests {
             shown.contains("d_2") && shown.contains("was shown"),
             "{shown}"
         );
-        for lie in ["never shown", "make a new drive", "is empty", "stopped"] {
+        for lie in ["never shown", "Create another drive", "is empty", "was closed"] {
             assert!(
                 !shown.contains(lie),
                 "{lie:?} is false of a code that was shown: {shown}"

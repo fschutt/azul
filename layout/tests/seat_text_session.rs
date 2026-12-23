@@ -574,6 +574,35 @@ fn a_seats_composition_is_shaped_at_its_caret_and_underlined() {
     assert_eq!(underlines(&lw), 0, "nothing composes any more");
 }
 
+/// The calls every shell makes: a step of a seat's input method is stored and shaped at the seat's caret, and a keyboard
+/// that is unplugged while it composes leaves nothing of it in the text.
+#[test]
+fn a_seat_that_goes_takes_its_composition_with_it() {
+    let mut lw = two_fields();
+    primary_edits(&mut lw, TEXT_A, 1);
+    let seat_b = seat_block(&lw, TEXT_B);
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
+
+    let shaped = |lw: &LayoutWindow| {
+        lw.spliced_text_with_preedits(DomId::ROOT_ID, NodeId::new(TEXT_B))
+            .iter()
+            .map(|c| match c {
+                azul_layout::text3::cache::InlineContent::Text(r) => r.text.to_string(),
+                _ => String::new(),
+            })
+            .collect::<String>()
+    };
+    lw.ime_set_preedit_for_seat(SEAT, "ni".to_string(), 0, 2);
+    assert_eq!(lw.text_edit_manager.seat_preedit(SEAT).map(|p| p.text.as_str()), Some("ni"));
+    assert_eq!(shaped(&lw), "bbbni", "shaped at its caret");
+    assert!(lw.text_edit_manager.preedit().is_none(), "not the primary's");
+
+    assert!(lw.ime_cancel_for_seat(SEAT), "it was composing");
+    assert!(lw.text_edit_manager.seat_preedit(SEAT).is_none());
+    assert_eq!((shaped(&lw), text_of(&lw, TEXT_B)), ("bbb".to_string(), "bbb".to_string()));
+    assert!(!lw.ime_cancel_for_seat(SEAT), "nothing composes any more");
+}
+
 /// 9b-ii-a-i-d-ii-c-ii: the rectangle a seat's input method is told about is
 /// the SEAT caret's, in its own field, not the primary's.
 #[test]

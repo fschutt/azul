@@ -1,0 +1,16 @@
+# The tests that no other command of ours reaches: the workspaces of this repository with a Cargo.lock of their own, and the scenarios of the engine.
+# Read by scripts/ci/own_ci.py (nightly.yml runs them all, push.yml those whose own crates changed) and by scripts/ci/test_targets_gate.py.
+#
+#   least number of passed tests | libazul or - | folder | arguments of `cargo test --locked` there
+#
+# Fewer passed tests than the number is red. A number goes down only with the reason in the commit.
+700 | - | iso | -p azlin-proto
+1400 | - | iso | -p azctl --features dev
+2500 | - | iso | --workspace --exclude azlin-proto --exclude azctl
+380 | libazul | apps/azctl |
+40 | - | libs/localai-candle |
+11 | - | libs/azci-tools/createrepo |
+18 | - | libs/azci-tools/gpg-sign |
+11 | - | libs/azci-tools/luajit-syntax |
+# one test that plays every scenario below e2e/ and layout/tests/e2e_fixtures; rust.yml plays them in slices before a release
+1 | - | . | -p azul-layout --features e2e-json --test e2e_json

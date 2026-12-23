@@ -428,7 +428,7 @@ class Run:
         self.click('Next >')
         self.until('the sending page', lambda: self.shows('Send mail:'))
         self.click('Next >')
-        self.until('the last page', lambda: self.shows('Finish adds the account'))
+        self.until('the last page', lambda: self.shows('Incoming: '))
         self.click('Finish')
 
         first = self.wait_sync(1)
@@ -451,7 +451,7 @@ class Run:
         self.until('its quoted lines', lambda: self.shows('Last year it came early.'))
         self.click('Garden Weekly: bulbs, frost and a sale')
         self.until('the newsletter\'s HTML part', lambda: self.shows('See the sale'))
-        self.until('the pictures bar', lambda: self.shows('Click here to download pictures'))
+        self.until('the pictures bar', lambda: self.shows('Download pictures.'))
         if self.shows('document.write') or self.shows('Sign in'):
             raise Failure('the HTML view shows a script or a form')
         log('the window lists the folders and shows the reply and the newsletter\'s HTML')
@@ -495,8 +495,8 @@ class Run:
             self.click('Pictures inside and outside')
             self.until('the pictures mail', lambda: self.shows('Our own logo:'))
             self.until('its own picture', lambda: 'AZMAIL_PICTURE_SHOWN cid:' in self.output('azmail'))
-            self.until('the pictures bar', lambda: self.shows('Click here to download pictures'))
-            if not self.shows('prevented automatic download of 3 pictures'):
+            self.until('the pictures bar', lambda: self.shows('Download pictures.'))
+            if not self.shows('did not load 3 pictures'):
                 raise Failure('the bar does not name the 3 web pictures the pre-pass found')
             if web.requests:
                 raise Failure(f'fetched before the click: {[r[0] for r in web.requests]}')
