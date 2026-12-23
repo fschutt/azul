@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, fmt, path::Path, sync::Arc};
 
 use azlin_mesh::{
     kept::{Kept, Trouble},
-    list::{List, News, Server, Signed},
+    list::{List, News, Refused, Server, Signed},
     Id,
 };
 use azlin_mesh_requests::MACHINE_NAME_MAX;
@@ -33,7 +33,7 @@ use iroh::EndpointId;
 use serde_json::{json, Value};
 
 use super::{
-    keys::{self, Identity, Owner, MAX_KEYS_BYTES, SUITE},
+    keys::{self, Identity, Owner, MAX_KEYS_BYTES},
     limits::MAX_DEVICES,
     names,
     util::{hex, unhex, Home},
@@ -288,9 +288,14 @@ impl Network {
 
     /// Takes a list that a machine handed over, when the owner signed it and it is newer. [`News::LostChange`] is to be said to the person:
     /// a machine that was taken out may be back.
+    ///
+    /// An older list than the one that is here changes nothing and is no error: the view is the one that holds.
     pub fn offer(&self, text: &str) -> Result<(View, News), String> {
-        let taken = self.kept.offer(text).map_err(|trouble| said(&trouble))?;
-        Ok((View::of(taken.held.list(), &self.owner), taken.news))
+        match self.kept.offer(text) {
+            Ok(taken) => Ok((View::of(taken.held.list(), &self.owner), taken.news)),
+            Err(Trouble::Refused(Refused::Older { .. })) => Ok((self.now()?, News::Same)),
+            Err(trouble) => Err(said(&trouble)),
+        }
     }
 
     /// Changes the list on the machine that holds the owner key. `change` gets it as it is in the file at that moment, under the lock of the
@@ -402,11 +407,14 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     if home.network_file().is_file() {
         return Err("this machine is in a network already: `azci leave` first".to_string());
     }
-    read_first(network, owner, text)?;
+    let first = read_first(network, owner, text)?;
     let made = Network::at(&home.members_file(), network, owner.clone());
     // The list goes first: a machine that stops between the two is in no network, and joins again.
     home.ensure()?;
     let (view, _) = made.offer(text)?;
+    if view.serial != first.serial {
+        return Err(format!("{} holds another list of this network, version {}: take the file away and join again", home.members_file().display(), view.serial));
+    }
     made.write(home)?;
     Ok((made, view))
 }
@@ -452,9 +460,6 @@ pub fn member_verify_keys(home: &Home) -> Result<Vec<VerifyKeys>, String> {
     let all = read_keys(home);
     Ok(view.members.iter().filter_map(|member| keys::keys_of_id(&member.id, all.get(&member.id_text())?).ok()).collect())
 }
-
-/// The suite of the keys of the owner and of every member.
-pub const KEYS_SUITE: azul_crypto::SuiteId = SUITE;
 
 #[cfg(test)]
 #[path = "members_test.rs"]

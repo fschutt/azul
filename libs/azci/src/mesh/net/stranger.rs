@@ -3,7 +3,7 @@
 //!
 //! A message is four bytes of length and JSON. There is no other kind, and the first one of a stream has at most [`MOST_ASKED`] bytes.
 
-use iroh::endpoint::{RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
@@ -47,6 +47,14 @@ pub enum Tells {
     Refused { why: String },
     #[serde(other)]
     NotKnown,
+}
+
+/// 32 bytes that only the two ends of this connection have: a machine in the middle has two connections, which give two others. The signature of a machine that
+/// joins covers them.
+pub fn bind_of(conn: &Connection) -> Result<[u8; 32], String> {
+    let mut bytes = [0u8; 32];
+    conn.export_keying_material(&mut bytes, b"EXPORTER-azci-join-2", &[]).map_err(|_| "the connection gives no exporter".to_string())?;
+    Ok(bytes)
 }
 
 pub async fn send(stream: &mut SendStream, message: &impl Serialize) -> Result<(), String> {

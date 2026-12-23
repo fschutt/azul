@@ -63,7 +63,7 @@ pub struct NoAnswer {
 }
 
 impl NoAnswer {
-    fn never(code: &str, why: impl ToString) -> NoAnswer {
+    pub(super) fn never(code: &str, why: impl ToString) -> NoAnswer {
         NoAnswer { sent: Sent::No, why: Why::new(code, why.to_string()) }
     }
 
@@ -96,6 +96,7 @@ pub struct Link {
     pub conn: Connection,
     /// Who is there. Every stream of the connection gets it from here.
     proven: std::sync::Arc<Open<()>>,
+    own: Id,
 }
 
 impl Link {
@@ -107,7 +108,7 @@ impl Link {
             open::call_on(me, tokio::io::join(recv, send), &exporter_of(&conn)?, network, wanted, Instant::now() + PROOF_TIME).await
         };
         match proving.await {
-            Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn }),
+            Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
             Err(error) => {
                 let none = match closed_with(&conn) {
                     Some(NOT_A_MEMBER) => NoAnswer::never("not-a-member", "it does not have this machine in its list of members"),
@@ -127,7 +128,7 @@ impl Link {
             open::answer_on(me, tokio::io::join(recv, send), &exporter_of(&conn)?, Instant::now() + PROOF_TIME).await
         };
         match proving.await {
-            Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn }),
+            Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
             Err(error) => {
                 conn.close(VarInt::from_u32(NOT_A_MEMBER), b"not a member");
                 Err(error)
@@ -138,6 +139,11 @@ impl Link {
     /// The member at the other end.
     pub fn peer(&self) -> &Id {
         self.proven.peer()
+    }
+
+    /// This machine.
+    pub const fn own(&self) -> &Id {
+        &self.own
     }
 
     pub fn network(&self) -> &str {
@@ -312,6 +318,12 @@ impl Talk {
             }
         }
         first.map(|said| (said, body)).ok_or_else(|| NoAnswer::maybe("not-readable", "an answer without a message"))
+    }
+
+    /// Waits until the other side closes the stream: it is done with what it asked for, or gone. At most `most`.
+    pub async fn until_closed(&mut self, most: Duration) {
+        let until = Instant::now() + most;
+        while self.open.receive(until).await.is_ok() {}
     }
 
     /// Waits until the other side has read everything, or is gone.

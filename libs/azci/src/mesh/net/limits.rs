@@ -16,7 +16,9 @@ pub const MAX_CARRIER_BYTES: u64 = 64 << 20;
 pub const OWN_CARRIER_BYTES: u64 = 4 << 20;
 /// Files that are asked for in one question.
 pub const MAX_FILES_ASKED: usize = 4096;
-/// Files that come at the same time on one connection.
+/// The bytes of the files of one question, unless it is one file. The machine that gives them needs so much of its disk for a while.
+pub const MAX_ASKED_BYTES: u64 = 512 << 20;
+/// Streams on which the pieces of one file come at the same time.
 pub const MAX_FETCHES: usize = 4;
 /// Files in a source tree.
 pub const MAX_TREE_FILES: usize = 200_000;
@@ -24,10 +26,8 @@ pub const MAX_TREE_FILES: usize = 200_000;
 pub const MAX_TREE_BYTES: u64 = 8 << 30;
 /// Files a job sends back.
 pub const MAX_OUTPUT_FILES: usize = 20_000;
-/// Files a job sends back that are named in the message that ends it. A longer list is a file of its own.
-pub const MAX_LISTED_OUTPUTS: usize = 2_000;
-/// The most bytes of such a list.
-pub const MAX_OUTPUT_LIST: u64 = 16 << 20;
+/// The most bytes of the list of them.
+pub const MAX_OUTPUT_LIST: usize = 16 << 20;
 /// Bytes of the files a job sends back.
 pub const MAX_OUTPUT_BYTES: u64 = 4 << 30;
 /// The longest path of a file in a tree.
@@ -72,6 +72,8 @@ pub const MAX_NONCES: usize = 100_000;
 pub const MAX_NONCES_PER_MEMBER: usize = 25_000;
 /// A part file of a transfer that was left alone for this long (seconds) is what a cut transfer or a crash left.
 pub const PART_STALE_S: u64 = 600;
+/// A carrier that was left alone for this long (seconds) belongs to no transfer any more: a day.
+pub const CARRIER_STALE_S: u64 = 24 * 3600;
 /// The longest code of a job that a box names in a message.
 pub const MAX_JOB_CODE: usize = 64;
 /// Jobs of which a box remembers the machine that sent them: the others may not follow or stop a job.

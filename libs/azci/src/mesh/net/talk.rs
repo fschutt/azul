@@ -32,13 +32,17 @@ pub enum Ask {
     Job { keys: String, envelope: usize },
     /// A signed message about a job that was sent.
     Control { req: Value, keys: String },
-    /// The machine that runs a job asks for files of it, by hash: the body has one hash in each line.
+    /// Give me these files: the body has one hash in each line. Only the files that belong to the job or the release on this link are given.
     Files,
+    /// Said on the stream of a job that has ended: its files are here, and the machine that ran it does not have to keep them.
+    Fetched,
+    /// How large are these files? The body is as for [`Ask::Files`].
+    Sizes,
     #[serde(other)]
     NotKnown,
 }
 
-/// What came of a list that was handed over.
+/// What came of a list, or of settings, that were handed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ListNews {
@@ -119,15 +123,6 @@ pub enum Outputs {
     NotKnown,
 }
 
-/// A file that carries others: see `blobs.rs`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Carrier {
-    /// The id of the file for `azlin_mesh::files`, 96 hex digits.
-    pub file: String,
-    /// The files in it, one behind the other: hash and size.
-    pub holds: Vec<(String, u64)>,
-}
-
 /// An answer. What is long goes in the body behind it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
@@ -137,9 +132,9 @@ pub enum Said {
     ListTaken { serial: u64, news: ListNews },
     /// The settings that the machine holds: null for none.
     Rights { rights: Value },
-    RightsTaken { epoch: u64, kept: bool },
-    /// The signed record: null for none. The file of it is given on this connection from now on; `file` is its id there.
-    Release { record: Value, file: Option<String> },
+    RightsTaken { epoch: u64, news: ListNews },
+    /// The signed record: null for none. The file of it is given on this link from now on.
+    Release { record: Value },
     /// The machine with the owner key shows the request.
     RelaySeen { handle: String },
     /// It was accepted. The body is the signed list.
@@ -158,10 +153,10 @@ pub enum Said {
     Failed { why: String, begun: Begun },
     Attached { job: String },
     JobState { job: String, status: JobStatus, exit: Option<i64>, seconds: u64 },
-    /// The job has ended. Its files are given on this connection until the asker says [`Ask`] no more.
+    /// The job has ended. Its files are given on this link until the asker closes the stream.
     Done { status: JobStatus, exit: Option<i64>, seconds: u64, outputs: Outputs },
-    /// Where the files are that were asked for, and the hashes that this machine does not give for this job.
-    Carriers { carriers: Vec<Carrier>, missing: Vec<String> },
+    /// Where the files are that were asked for, and which are not given: the body is a `blobs::Load`.
+    Carriers,
     /// The question was understood, and what it asks for is not done.
     Refused { why: String },
     /// The question has a tag that the machine does not know: its azci is older or newer.
@@ -192,7 +187,7 @@ impl Said {
             | Said::Attached { .. }
             | Said::JobState { .. }
             | Said::Done { .. }
-            | Said::Carriers { .. } => format!("it answered something other than {wanted}"),
+            | Said::Carriers => format!("it answered something other than {wanted}"),
         }
     }
 }
