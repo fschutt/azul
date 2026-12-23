@@ -323,6 +323,14 @@ impl Instance {
         self.lock().state.clone()
     }
 
+    /// How the app stands for a request. While the first process is exchanged, the workers take the requests, or they wait at the gate: that is no
+    /// app that starts.
+    pub fn stands(&self) -> Stands {
+        let others = self.many && self.workers.any_ready();
+        let live = self.lock();
+        if live.state == State::Starting && (live.anew || others) { Stands::Started } else { live.state.stands() }
+    }
+
     /// The loopback port of the app while it answers and nobody asked for a new start. A version with workers that drains answers the requests that
     /// wait at its gate, too. One on a SQLite file does not: the next version has the file open by then, and a process does not see that another one
     /// made it longer.

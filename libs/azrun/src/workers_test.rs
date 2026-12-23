@@ -152,6 +152,7 @@ fn while_the_first_process_is_exchanged_a_worker_answers() {
     instance.restart("asked by the test");
     drop(first);
     soon("the exchange", || instance.port() != Some(first_port));
+    assert_eq!(instance.stands(), crate::stands::Stands::Started, "nobody waits for a start while a worker is there");
     let (_place, reached) = request(&instance).unwrap();
     assert!(instance.admit().is_ok());
     assert_ne!(reached.port(), first_port);

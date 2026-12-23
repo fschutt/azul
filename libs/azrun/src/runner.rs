@@ -510,7 +510,7 @@ impl Runner {
             None => match site.live.and_then(|number| site.versions.get(&number)) {
                 Some(instance) => Ok(Arc::clone(instance)),
                 None => {
-                    let has = |stands: Stands| site.versions.values().any(|instance| instance.state().stands() == stands);
+                    let has = |stands: Stands| site.versions.values().any(|instance| instance.stands() == stands);
                     let (app, text) = if has(Stands::Starting) {
                         (Stands::Starting, format!("the app of {site_name} is starting: try again in a moment"))
                     } else if has(Stands::Failed) {
@@ -551,7 +551,7 @@ impl Runner {
     /// Whether what [`Runner::lookup`] found will soon be an app that answers.
     fn is_coming(&self, site_name: &str, found: &Result<Arc<Instance>, Refusal>) -> bool {
         let stands = match found {
-            Ok(instance) => instance.state().stands(),
+            Ok(instance) => instance.stands(),
             Err(refusal) => refusal.app,
         };
         match stands {

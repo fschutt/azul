@@ -484,7 +484,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return false;
         }
     };
-    let stands = || instance.state().stands();
+    let stands = || instance.stands();
     let Some(_connected) = instance.connect(limits.share_of_a_site()) else {
         refuse(writer, 503, "this site has as many connections as one site gets: try again in a moment", Some(5), Stands::Started);
         return false;
@@ -565,7 +565,12 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
     };
     let Some(reached) = instance.reach(patient_until) else {
-        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5), Stands::Starting);
+        let app = match stands() {
+            // Its process is about to be another one.
+            Stands::Started | Stands::Starting => Stands::Starting,
+            ended @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => ended,
+        };
+        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5), app);
         return true;
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
