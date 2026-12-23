@@ -12,7 +12,7 @@
 //!   lines are copied, and the page before it says so. The press that adds the old lines to the zone
 //!   is on its own page that says what is added, and where.
 //! - "I changed them" stays off while DNSSEC is on at the registry or while a line is not copied.
-//! - The app never deletes the zone at Cloudflare and never touches the old zone. "Go back" shows
+//! - The app never deletes the zone at Cloudflare and never touches the old zone. "Undo move" shows
 //!   the old name servers, and the user puts them back at the seller.
 //! - A look at the wait is only a look. The app asks Cloudflare to check at most once an hour.
 //!
@@ -103,7 +103,7 @@ pub(crate) enum Phase {
     Verify,
     /// Cloudflare looks after the DNS.
     Done,
-    /// What "Go back" does.
+    /// What "Undo move" does.
     ConfirmBack,
     /// The old name servers, to put back at the seller.
     Back,
@@ -240,15 +240,15 @@ pub(crate) enum MoveAct {
     Look,
     /// The new name servers are asked for every line, again.
     Verify,
-    /// What "Go back" does.
+    /// What "Undo move" does.
     AskBack,
-    /// From the page that says what "Go back" does, to the page the user came from.
+    /// From the page that says what "Undo move" does, to the page the user came from.
     CancelBack,
     /// The old name servers are shown, and the state says "gone back".
     Back,
     /// A new key replaces the one in the key store.
     SaveKey,
-    /// After "Go back": the move begins again from the first page. The zone at Cloudflare is reused.
+    /// After "Undo move": the move begins again from the first page. The zone at Cloudflare is reused.
     Again,
 }
 
@@ -873,7 +873,7 @@ fn look(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// "Go back": the old name servers are shown. The zone at Cloudflare stays.
+/// "Undo move": the old name servers are shown. The zone at Cloudflare stays.
 fn go_back(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.mover.phase != Phase::ConfirmBack || ws.running > 0 {
         return;

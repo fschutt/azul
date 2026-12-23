@@ -447,7 +447,7 @@ fn done(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     out
 }
 
-/// What "Go back" does.
+/// What "Undo move" does.
 fn confirm_back(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let ui = &ws.mover;
     let with = |key: &str| t_args(key, &[("domain", arg(&ui.domain))]);
