@@ -164,7 +164,7 @@ fn a_name_below_the_zone_gives_the_zone_and_the_part_left_of_it() {
 fn a_name_without_a_zone_a_single_label_and_a_dns_that_is_down_are_errors() {
     let nothing = StaticDns::new();
     let none = discover(&nothing, &FakeProvider::new(&[]), "nowhere.example", Service::MailStalwart, &limits()).unwrap_err();
-    assert_eq!(none.key, "azworkspace-dc-no-zone");
+    assert_eq!(none.key, "azworkspace-dc-no-servers", "it is no bare ending, and the page does not say so");
     let single = discover(&nothing, &FakeProvider::new(&[]), "localhost", Service::MailStalwart, &limits()).unwrap_err();
     assert_eq!(single.key, "azworkspace-dns-name-invalid");
     let bad = discover(&nothing, &FakeProvider::new(&[]), "not a domain", Service::MailStalwart, &limits()).unwrap_err();

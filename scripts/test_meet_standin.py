@@ -167,7 +167,7 @@ class AllRoomsInOneRequest(unittest.TestCase):
                       "proof": invite.sign(standin.proof_input(room, device.id, dh))}
             self.assertEqual(self.client.call("PUT", "/rooms/%s/members/%s" % (room, device.id), record, device)[0], 200)
         members = sorted(d.id for d in devices)
-        key = {"key_id": "a" * 32, "epoch": 1, "members": members, "envelopes": [],
+        key = {"key_id": "a" * 32, "epoch": 1, "members": members, "envelopes": [{"recipient": m, "sealed": "c2VhbGVk"} for m in members],
                "sig": devices[0].sign(standin.key_input(room, "a" * 32, 1, members))}
         self.assertEqual(self.client.call("POST", "/rooms/%s/keys" % room, key, devices[0])[0], 201)
         return room
@@ -253,6 +253,49 @@ class AllRoomsInOneRequest(unittest.TestCase):
         self.assertEqual(len(kept.messages), 1, "what was read is not stored yet")
         self.ask(ben, [{"room": room, "stored": seq}], node="6" * 64)
         self.assertEqual(kept.messages, [])
+
+    def join(self, room, invite, device):
+        dh, ts = "ab" * 32, int(time.time() * 1000)
+        record = {"dh": dh, "sealed_name": "c2VhbGVk", "ts": ts,
+                  "sig": device.sign(standin.member_input(room, device.id, dh, "c2VhbGVk", None, ts)),
+                  "proof": invite.sign(standin.proof_input(room, device.id, dh))}
+        self.assertEqual(self.client.call("PUT", "/rooms/%s/members/%s" % (room, device.id), record, device)[0], 200)
+
+    def key(self, room, device, key_id, *members):
+        listed = sorted(d.id for d in members)
+        key = {"key_id": key_id, "epoch": 1, "members": listed, "envelopes": [{"recipient": m, "sealed": "c2VhbGVk"} for m in listed],
+               "sig": device.sign(standin.key_input(room, key_id, 1, listed))}
+        self.assertEqual(self.client.call("POST", "/rooms/%s/keys" % room, key, device)[0], 201)
+
+    def send(self, room, device, mid, key_id, refused=None):
+        message = {"id": mid * 32, "key_id": key_id, "body": "aGk=",
+                   "sig": device.sign(standin.message_input(room, mid * 32, key_id, "aGk="))}
+        if refused is not None:
+            message["refused"] = [{"device": d, "reason": why} for d, why in refused]
+        status, answer = self.client.call("POST", "/rooms/%s/messages" % room, message, device)
+        return status, answer.get("error")
+
+    def test_a_message_is_taken_only_under_a_key_for_the_members(self):
+        ada, ben, cleo, invite = Key(), Key(), Key(), Key()
+        room = self.client.call("POST", "/rooms", {"invite_key": invite.id})[1]["room"]
+        self.join(room, invite, ada)
+        self.join(room, invite, ben)
+        both, three = "b" * 32, "c" * 32
+        self.key(room, ada, both, ada, ben)
+        self.assertEqual(self.send(room, ada, "1", both), (201, None))
+        self.join(room, invite, cleo)
+        self.assertEqual(self.send(room, ada, "2", both), (409, "members_changed"))
+        self.assertEqual(self.send(room, ada, "1", both), (200, None), "what is in the log stays there")
+        self.assertEqual(self.send(room, ada, "2", both, [(cleo.id, "bad_signature")]), (201, None))
+        self.key(room, ada, three, ada, ben, cleo)
+        self.assertEqual(self.send(room, ada, "3", three), (201, None))
+        self.assertEqual(self.send(room, ada, "4", three, [(cleo.id, "bad_signature")]), (409, "members_changed"), "in both")
+        self.assertEqual(self.send(room, ada, "4", three, [("9" * 64, "bad_signature")]), (409, "members_changed"), "no member")
+        for bad in ([(ada.id, "bad_signature")], [(cleo.id, "because")], [(cleo.id, "unreadable")] * 2):
+            self.assertEqual(self.send(room, ada, "4", both, bad), (400, "invalid_message"))
+        self.assertEqual(self.client.call("DELETE", "/rooms/%s/members/%s" % (room, cleo.id), None, cleo)[0], 200)
+        self.assertEqual(self.send(room, ada, "4", three), (409, "members_changed"), "she has left")
+        self.assertEqual(self.send(room, ada, "4", both), (201, None))
 
     def test_a_device_speaks_only_for_itself(self):
         ada, ben = Key(), Key()

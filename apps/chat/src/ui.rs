@@ -49,6 +49,7 @@ use azul_room_core::{
     crypto::Identity,
     entry::Entry,
     identity::Source,
+    posting::Standing,
 };
 
 use crate::{
@@ -816,6 +817,15 @@ impl ChatApp {
         self.current.as_ref().and_then(|room| self.unsent.get(room)).is_some_and(|records| records.iter().any(|r| r.id == id))
     }
 
+    /// What a message that has not left this device says.
+    pub(crate) fn unsent_word(&self, id: &str) -> &'static str {
+        let room = self.current.as_deref().unwrap_or_default();
+        match self.net.standing(room, id) {
+            Standing::NotSent(_) => "azmeet-not-sent",
+            Standing::OnItsWay | Standing::Sent => "azchat-sending",
+        }
+    }
+
     pub(crate) fn name_for_records(&self) -> String {
         if self.name.is_empty() {
             t("azchat-default-name")
@@ -913,7 +923,18 @@ impl ChatApp {
 /// the scenes.
 pub(crate) fn load_sample(s: &mut ChatApp) {
     let now = SAMPLE_NOW_MS;
-    let Sample { me, people, index, records } = sample::sample(now);
+    let Sample { me, people, mut index, mut records } = sample::sample(now);
+    let language = azul_appkit::l10n::locale();
+    let say = |text: &mut String| azul_appkit::sample::say(&language, text, crate::sample_de::GERMAN);
+    for space in &mut index.spaces {
+        say(&mut space.title);
+        say(&mut space.topic);
+    }
+    for record in records.values_mut().flatten() {
+        say(&mut record.entry.text);
+        say(&mut record.entry.title);
+        record.entry.files.iter_mut().for_each(|file| say(&mut file.name));
+    }
     s.me = me.device;
     if s.name.is_empty() {
         s.name = me.name;

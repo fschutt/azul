@@ -120,6 +120,15 @@ azproxy site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--pro
 - `status --long`: the whole status of the proxy on each server. `--json`: one JSON object.
 - `site remove` asks once before it acts. `--yes` skips the question; a command without a terminal needs it.
 
+Exit status of a command that goes to servers (`deploy`, `rollback`, `preview`, `site`, `set`, `cert`, `access`, `deploy-key`, `install --network`):
+
+- 0: every server did it. After `deploy` and `rollback`, its visitors get the version that you asked for.
+- 1: a server refused it, or it failed there.
+- 75: a server did not answer, or it is not known how it ended there. Run the command again when the server answers; one that did it already takes it as it is.
+- Another number: the command ended before anything was sent.
+
+The command names each server that did not do it, with the reason and what its visitors get now.
+
 `deploy` takes a public link in place of a folder, see [Follow a link](/pages/proxy/docs/follow-a-link).
 
 `azproxy status` says where the proxy listens, how many sites it has and the memory they may take, and for each site what it follows, whether a version is live, its certificate and the note of the last look. A file that is refused is a line there, with the reason. A refusal is one of: not for this key, not signed by the publisher, an older version, another site, or damaged.

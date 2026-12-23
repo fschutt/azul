@@ -31,6 +31,7 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+azlin-mesh = { workspace = true, features = ["tokio"] }
 azlin-proto = { workspace = true, features = ["approvals"] }
 tokio = { workspace = true }
 hyper = { workspace = true }

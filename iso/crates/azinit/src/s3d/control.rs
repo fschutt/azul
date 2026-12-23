@@ -336,6 +336,9 @@ pub struct Control {
     removed: std::sync::atomic::AtomicBool,
     /// The cluster map, read after every control poll ([`super::map`]); None in tests.
     map: Option<Arc<super::map::MapState>>,
+    /// Rung when another copy of the rows or of the map was taken in: who may have a link is looked up
+    /// again at once.
+    pub(crate) taken_in: tokio::sync::Notify,
     /// State files that did not read at the start ([`Control::unreadable_state`]).
     unreadable: std::sync::Mutex<Vec<String>>,
 }
@@ -444,6 +447,7 @@ impl Control {
             sticky_path,
             removed: std::sync::atomic::AtomicBool::new(false),
             map: None,
+            taken_in: tokio::sync::Notify::new(),
             unreadable: std::sync::Mutex::new(unreadable),
         }
     }
@@ -486,6 +490,7 @@ impl Control {
     async fn poll_map(&self) {
         if let (Some(m), Some(c)) = (&self.map, &self.client) {
             m.poll(c, now()).await;
+            self.taken_in.notify_one();
         }
     }
 
@@ -679,6 +684,15 @@ impl Control {
 
     pub fn is_loaded(&self) -> bool {
         self.get().snap.block.is_some()
+    }
+
+    /// Whether the control plane answered the last look at it. A node without one asked nobody.
+    pub fn reached(&self) -> super::cluster::ControlPlane {
+        let failed = self.last_error.read().unwrap_or_else(|p| p.into_inner());
+        match (&self.client, failed.as_ref()) {
+            (Some(_), None) => super::cluster::ControlPlane::Answered,
+            (None, _) | (Some(_), Some(_)) => super::cluster::ControlPlane::NotReached,
+        }
     }
 
     /// Loads the cache (if any), then polls once. Errors from Turso are logged, not fatal.
@@ -1020,12 +1034,13 @@ impl Control {
             overlap: cfg.overlap,
         };
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
+        self.taken_in.notify_one();
     }
 
     /// The `bucket_frozen` rows of `verified` that a node of the cluster signed ([`nodesig::judge_frozen`]), and the buckets of those
     /// it refuses (X-DELTA-SCHEMA-MONEY2-28): any node token writes any row of the table, so a row counts only with the signature of a
     /// node whose key the node knows from a master-verified row. The signer is a node of this block ([`NodeSignKey::of`]) or, for a
-    /// leader standing in another block of the cluster, a server of the signed cluster map ([`super::placed::map_pins`]: the map is
+    /// leader standing in another block of the cluster, a server of the signed cluster map ([`super::placed::map_keys`]: the map is
     /// signed with the operator's map key, so it vouches for a server's key as the `nodes` rows do). Under legacy trust (no generation
     /// known: no row of the poll was checked) the rows are taken as they are, as every other row is.
     fn judged_frozen(&self, verified: &rowsig::Verified) -> FrozenJudged {
@@ -1040,16 +1055,20 @@ impl Control {
             .map
             .as_ref()
             .and_then(|m| m.current())
-            .map(|c| super::placed::map_pins(&c.map))
-            .unwrap_or_default();
+            .map(|c| super::placed::map_keys(&c.map))
+            .unwrap_or_default()
+            .into_iter()
+            // until the next epoch the map still lists a server that a replace removed
+            .filter(|(id, _)| !verified.was_removed(*id))
+            .collect::<Vec<_>>();
         nodesig::judge_frozen(rows, |node| {
             NodeSignKey::of(verified, node)
                 .map(|k| k.key().to_string())
                 .or_else(|| {
                     map_keys
                         .iter()
-                        .find(|(id, _, _)| *id == node)
-                        .map(|(_, _, key)| azlin_proto::b64(key))
+                        .find(|(id, _)| *id == node)
+                        .map(|(_, key)| azlin_proto::b64(key))
                 })
         })
     }
@@ -1237,7 +1256,7 @@ impl Control {
         let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;
         // The cluster's other blocks (REVIEW27 R03): their buckets, with their keys, shares,
         // revocations and block secrets, load beside this block's. `held` lists them all.
-        let others = self.cluster_blocks(c, &gens, block_id).await?;
+        let (others, cluster_nodes) = self.cluster_rows(c, &gens, block_id).await?;
         let mut all = vec![block_id];
         all.extend_from_slice(&others);
         let held = id_list(&all);
@@ -1469,6 +1488,10 @@ impl Control {
             })
             .collect();
         snap.nodes = res(1).iter().map(row_node).collect();
+        for (n, sig) in cluster_nodes {
+            snap.sigs.insert(rowsig::node_key(n.id), sig);
+            snap.cluster_nodes.push(n);
+        }
         snap.block_key_sealed = res(2).first().map(|r| r.str("sealed_key"));
         snap.block_secrets = res(3)
             .iter()
@@ -1536,19 +1559,20 @@ impl Control {
 
     /// The other blocks of this node's cluster (REVIEW27 R03): those of the servers its cluster
     /// map lists, each known from a `nodes` row a trusted generation signed (any row while no
-    /// generation is known). None without a map: a node of the block store serves its block.
-    async fn cluster_blocks(
+    /// generation is known). None without a map: a node of the block store serves its block. With
+    /// them those rows: this node has links to their servers too.
+    async fn cluster_rows(
         &self,
         c: &ControlClient,
         gens: &[GenerationRow],
         own: i64,
-    ) -> Result<Vec<i64>, ControlError> {
+    ) -> Result<(Vec<i64>, Vec<(Node, rowsig::RowSig)>), ControlError> {
         let Some(map) = self.map.as_ref().and_then(|m| m.current()) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let servers: Vec<i64> = map.map.servers.iter().map(|s| i64::from(s.id)).collect();
         if servers.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let sql = format!(
             "select * from nodes where block_id != ? and id in ({})",
@@ -1557,13 +1581,16 @@ impl Control {
         let found = c.query(&sql, args![own]).await?;
         let (trust, cfg, _) = self.trust_of(gens);
         let t = now();
-        let mut blocks = Vec::new();
+        let (mut blocks, mut nodes) = (Vec::new(), Vec::new());
         for r in found.iter() {
             let n = row_node(r);
             let sig = rows::row_sig(r);
             let msg = rowsig::node_msg(&n, sig.version);
             match trust.check_row(&msg, sig.sig.as_deref(), t, cfg.overlap) {
-                Ok(()) => blocks.push(n.block_id),
+                Ok(()) => {
+                    blocks.push(n.block_id);
+                    nodes.push((n, sig));
+                }
                 Err(why) => self.log_once(format!(
                     "node {} of the cluster map refused ({why}): its block's buckets are not served here",
                     n.id
@@ -1572,7 +1599,7 @@ impl Control {
         }
         blocks.sort_unstable();
         blocks.dedup();
-        Ok(blocks)
+        Ok((blocks, nodes))
     }
 
     /// The block this node's own `nodes` row names, if a trusted generation signed it (any row
@@ -2026,6 +2053,7 @@ mod tests {
             slot: 0,
             name: "s1".into(),
             sign_pubkey: sign,
+            mesh_id: String::new(),
             box_pubkey: boxk,
             cluster_addr: "10.0.0.2:7000".into(),
             public_url: "http://10.0.0.2:9000".into(),

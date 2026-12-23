@@ -19,6 +19,8 @@ use super::budget::Budgets;
 use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
+use crate::s3d::cluster::wrote::Others;
+use crate::s3d::cluster::Wrote;
 
 /// Strays settled at once (a disk has four reader threads).
 const PUSH_PARALLEL: usize = 4;
@@ -403,21 +405,30 @@ async fn copy_home(
         chunk_len,
         chunk_blake3,
     };
-    match members.put_to(req, bytes).await {
-        Ok(_) => {
+    match members.put(req, bytes).await {
+        Wrote::Stored(_) => {
             out.copied = out.copied.saturating_add(1);
             out.bytes = out.bytes.saturating_add(len);
             true
         }
-        Err(f) => {
-            if f.refuses {
-                refusing
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(home);
+        Wrote::NotStored(why) => {
+            match why.others() {
+                Others::MayGo => {}
+                Others::RefusedToo => {
+                    refusing
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(home);
+                }
             }
             out.left = out.left.saturating_add(1);
-            out.error(f.why);
+            out.error(format!("disk {home}: {why}"));
+            false
+        }
+        // the stray stays: only a receipt says that its home has it
+        Wrote::NotKnown(how) => {
+            out.left = out.left.saturating_add(1);
+            out.error(format!("disk {home}: {how}"));
             false
         }
     }

@@ -209,6 +209,16 @@ pub fn delete_jobs(id: &str) -> Vec<FileJob> {
     vec![FileJob::Delete { key: doc_key(id) }, FileJob::Delete { key: original_key(id) }, FileJob::Delete { key: imported_key(id) }]
 }
 
+/// The documents of `--sample` in `language`.
+#[must_use]
+pub fn samples(language: &str) -> &'static [&'static str; 3] {
+    if azul_appkit::sample::is_german(language) {
+        &crate::samples_de::SAMPLES
+    } else {
+        &SAMPLES
+    }
+}
+
 /// The documents of `--sample`, for an empty data folder only. The first is a trip plan with a table, lists, check items and a page break.
 /// Two short documents follow, so that the sidebar has open documents to list. The first is shown. All text is made up.
 pub static SAMPLES: [&str; 3] = [
@@ -291,6 +301,17 @@ mod tests {
         let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, vec!["Apple pie", "Zebra"]);
         assert_eq!(entries[1].id, "b");
+    }
+
+    #[test]
+    fn the_samples_in_german_are_built_like_the_english_ones() {
+        let kinds = |md: &&'static str| -> Vec<std::mem::Discriminant<azul::widgets::RichBlockKind>> {
+            azul::widgets::RichTextDoc::create_from_markdown(*md).blocks.as_slice().iter().map(|b| std::mem::discriminant(&b.kind)).collect()
+        };
+        for (english, german) in samples("en-US").iter().zip(samples("de-DE")) {
+            assert_ne!(english, german);
+            assert_eq!(kinds(english), kinds(german));
+        }
     }
 
     #[test]

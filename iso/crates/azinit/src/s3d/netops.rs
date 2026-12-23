@@ -133,7 +133,7 @@ pub fn status_events(old: Option<&NetStatus>, new: &NetStatus) -> Vec<NetEvent> 
             if new.firewall.minimal {
                 "only the minimal table is in force: the S3 port(s) are open, the cluster port to the peers and the admin port to admin_from; the iroh port is closed and invalid packets are not dropped until the full ruleset applies"
             } else {
-                "the node serves without a filter: the cluster port behind mutual TLS with pinned keys, the admin port behind its token"
+                "the node serves without a filter: the cluster port behind mutual TLS, the admin port behind its token"
             },
         ),
         (

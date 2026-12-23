@@ -1,5 +1,6 @@
 //! The caps of the relay of a site: the advanced part of the Databases page. It is closed until a person opens it.
 
+use azproxy::outcome::{may_have, Answer, Cause};
 use azworkspace_core::words::Words;
 use serde_json::Value;
 
@@ -102,7 +103,7 @@ pub(crate) enum End {
     Looked,
     /// No server took the change.
     Refused,
-    /// At least one server has other caps now.
+    /// At least one server has other caps now, or may have them.
     Settings,
 }
 
@@ -152,21 +153,28 @@ pub(crate) fn update(st: &mut AdvUi, act: AdvAct, may: bool) -> Result<Option<Ad
 
 /// The answer of the first server that gave one; its reason when none did.
 fn first(said: &[Said]) -> Result<&Value, Words> {
-    let why = || said.iter().find_map(|one| one.result.as_ref().err()).map_or_else(|| Words::new("azworkspace-pages-backend-unreachable"), |why| Words::new("azworkspace-site-failed").arg("why", why.as_str()));
-    said.iter().find_map(|one| one.result.as_ref().ok()).ok_or_else(why)
+    let mut why = None;
+    for one in said {
+        match &one.answer {
+            Answer::Done(value) | Answer::Partly { did: value, .. } => return Ok(value),
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => why = why.or_else(|| one.answer.trouble()),
+        }
+    }
+    Err(why.map_or_else(|| Words::new("azworkspace-pages-backend-unreachable"), |why| Words::new("azworkspace-site-failed").arg("why", why)))
 }
 
-/// The servers that missed a call.
+/// The servers that did not do all of a call, or of which nobody knows it, and why the first of them.
 pub(crate) fn missed(said: &[Said]) -> Option<Words> {
-    let names: Vec<&str> = said.iter().filter(|one| one.result.is_err()).map(|one| one.server.as_str()).collect();
-    let why = said.iter().find_map(|one| one.result.as_ref().err())?;
+    let troubles: Vec<(&str, String)> = said.iter().filter_map(|one| Some((one.server.as_str(), one.answer.trouble()?))).collect();
+    let (_, why) = troubles.first()?;
+    let names: Vec<&str> = troubles.iter().map(|(server, _)| *server).collect();
     Some(Words::new("azworkspace-advdb-missed").arg("servers", names.join(", ")).arg("why", why.as_str()))
 }
 
 fn look(backend: &dyn SiteBackend, network: &str, host: &str) -> Result<Held, Words> {
     let said = backend.relay(network, host, &["settings"])?;
-    // A site without a database is an answer too: azproxy refuses with these words (relay/settings.rs).
-    if !said.is_empty() && said.iter().all(|one| one.result.as_ref().is_err_and(|why| why.contains("no database yet"))) {
+    // A site without a database is an answer too.
+    if !said.is_empty() && said.iter().all(|one| matches!(&one.answer, Answer::Refused(reason) if reason.why == Cause::NoDatabase)) {
         return Ok(Held::default());
     }
     let answer = first(&said)?;
@@ -187,7 +195,7 @@ pub(crate) fn run(backend: &dyn SiteBackend, network: &str, host: &str, call: Ad
             let line: Vec<&str> = std::iter::once("settings").chain(words.iter().map(String::as_str)).collect();
             match backend.relay(network, host, &line) {
                 Err(words) => (End::Refused, Some(words)),
-                Ok(said) if said.iter().any(|one| one.result.is_ok()) => (End::Settings, Some(missed(&said).unwrap_or_else(|| Words::new("azworkspace-advdb-saved")))),
+                Ok(said) if said.iter().any(|one| may_have(&one.answer)) => (End::Settings, Some(missed(&said).unwrap_or_else(|| Words::new("azworkspace-advdb-saved")))),
                 Ok(said) => (End::Refused, Some(missed(&said).unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")))),
             }
         }

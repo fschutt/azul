@@ -27,6 +27,15 @@ fn accept_waits_for_a_running_server_and_not_for_one_that_does_not_run() {
     // A version whose pages are made first is not waited for.
     holder.tell(Gives { next: live(13).live, ..live(12) });
     assert_eq!((read(&store), wait_for(&store, 13, Duration::from_secs(5)), wait_for(&store, 14, quick)), (Some(12), Taken::Prepares, Taken::NotYet));
+    assert_eq!(wait_ready(&store, 13, quick, quick), Taken::Prepares, "its time is over");
+    // A deploy with a key waits for it: the server goes live with it when the pages are made.
+    let made = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        holder.tell(live(13));
+        holder
+    });
+    assert_eq!(wait_ready(&store, 13, quick, Duration::from_secs(20)), Taken::Answers);
+    let mut holder = made.join().unwrap();
     holder.tell(live(12));
     // The server takes the version a moment later, while accept waits.
     let later = std::thread::spawn(move || {

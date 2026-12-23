@@ -310,8 +310,9 @@ revocation or install software.
 - **The drive token** is spent once: a refresh rotates it, and a rotated token presented again revokes the family.
 - **Node TLS:** each node makes its own key and publishes a signing request; the token server drives ACME with
   DNS-01 in a delegated challenge zone. No TLS private key is in the control plane.
-- **Ports:** S3 to anyone; the cluster port to the block's peers (mutual TLS pinned to the block's keys); the
-  admin port 9100 to `admin_from` only (TLS with the node's own key, a 90-day bearer token).
+- **Ports:** S3 to anyone; the cluster port to the block's servers (a link of `libs/mesh`: both ends prove the keys
+  whose id stands in their signed rows, and every request asks the list again); the admin port 9100 to
+  `admin_from` only (TLS with the node's own key, a 90-day bearer token).
 
 ### 4.5 Deletes, retention, unpaid drives, privacy
 

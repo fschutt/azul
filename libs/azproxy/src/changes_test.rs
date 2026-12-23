@@ -205,9 +205,10 @@ fn a_network_is_asked_server_by_server() {
     let homes = vec![server(&dir, "web1", &of(1), 0), server(&dir, "web2", &of(2), 0)];
     let home = home_with(&dir, &["web1", "web2", "web3"], &keys);
     let ssh = LocalServer { keys, homes, scripts: std::sync::Mutex::default() };
-    let (logs, missed) = fetch(&ssh, &home, &Servers::Network("main".to_string()), Some(SITE), 50).unwrap();
+    let answers = fetch(&ssh, &home, &Servers::Network("main".to_string()), Some(SITE), 50).unwrap();
+    let logs: Vec<Log> = answers.split().done.into_iter().map(|(_, log)| log.clone()).collect();
     assert_eq!(joined(&logs).iter().map(|(server, entry)| (*server, entry.seq)).collect::<Vec<_>>(), [("web2", 2), ("web1", 1)]);
-    assert_eq!(missed, ["web3"]);
+    assert_eq!((answers.split().others, answers.end().code()), (vec!["web3"], 75));
     let asked = std::fs::read_to_string(dir.path().join("web1/args")).unwrap();
     assert!(asked.starts_with("changes\n--limit\n50\n--json\n--site\nwp.example.org\n--root\n"), "{asked}");
 }

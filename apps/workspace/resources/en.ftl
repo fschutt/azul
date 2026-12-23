@@ -225,6 +225,7 @@ azworkspace-dns-answer-malformed = The name server's answer could not be read.
 
 ## Problems of the administration core: the link to your name provider
 azworkspace-dc-no-zone = { $name } is a top-level domain ending. Enter your full domain name, such as example.org.
+azworkspace-dc-no-servers = No name servers were found for { $name }. Check the spelling, or buy the domain first.
 azworkspace-dc-endpoint-invalid = The provider gave an address that cannot be used.
 azworkspace-dc-url-not-https = The provider's page is not an https address. It was not opened.
 azworkspace-dc-settings-unreadable = The provider's answer could not be read.
@@ -4286,6 +4287,8 @@ azworkspace-databases-access-ro = Read-only
 azworkspace-databases-access-rw = Read-write
 azworkspace-databases-alias-invalid = Enter an alias using letters, digits, _ or - (up to 40 characters, not starting with -).
 azworkspace-databases-audit = Audit
+azworkspace-databases-unsure = It is not known whether { $servers } took the change. Try again.
+azworkspace-databases-password-may-stay = The website no longer uses the database on { $servers }. The settings there were damaged, so the password may still be among these secrets: { $secrets }. Delete the ones that you do not need.
 azworkspace-databases-unbind = Unbind
 azworkspace-databases-unbind-ask = { $host } no longer uses { $name }. Its servers forget the address and the password, and the app goes back to its own SQLite file. The database stays at its provider.
 azworkspace-databases-done-unbind = { $host } no longer uses the database.
@@ -4383,6 +4386,7 @@ azworkspace-databases-stmt-disabled = Disabled
 azworkspace-databases-stmt-disabled-done = Statement disabled
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } hits
 azworkspace-databases-stmt-pending = Pending
+azworkspace-databases-stmt-refused = Refused
 
 # One site: Monitor, Versions, Health
 azworkspace-view-site-visitors = Visitors

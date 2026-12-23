@@ -197,7 +197,7 @@ extern "C" fn on_read(mut app: RefAny, mut reply: RefAny, _info: CallbackInfo) -
         s.contacts.take(reply.outcomes);
         // The pictures and the scenarios of --sample show people, as AzContacts' own --sample does.
         if s.contacts.contacts.is_empty() && is_sample(s) {
-            s.contacts.contacts = azcontacts_core::sample::sample_book();
+            s.contacts.contacts = azcontacts_core::sample::sample_book_in(&azul_appkit::l10n::locale());
         }
         let own = own_domains(s);
         s.contacts.know(own);

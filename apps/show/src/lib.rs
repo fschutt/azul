@@ -64,6 +64,7 @@ pub mod quick;
 pub mod render;
 mod ribbon;
 mod show;
+mod sample_de;
 pub mod storage;
 pub mod structure;
 pub mod template;
@@ -920,7 +921,7 @@ pub fn start(args: Args) {
         crate::app::PresenterMonitor::parse(value.as_deref())
     };
     if args.sample() {
-        let deck = model::showcase_deck(&commands::new_deck_id());
+        let deck = model::showcase_deck_in(&commands::new_deck_id(), &azul_appkit::l10n::locale());
         commands::open_deck(&mut st, deck, HashMap::new(), false);
     } else if args.starts_with_a_blank_deck() {
         // Nothing to open: a blank presentation, as File > New > Create makes it (one title

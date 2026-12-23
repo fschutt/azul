@@ -63,7 +63,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use openraft::BasicNode;
 
-use self::cluster::{Client as ClusterClient, Pins, RpcHandler};
+use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::raft::{ProposeError, RaftNode};
@@ -378,8 +378,9 @@ pub struct Node {
     pub sm: meta::StateMachine,
     /// The RPC client to the block's other nodes.
     pub cluster: Arc<ClusterClient>,
-    /// The keys the cluster TLS accepts, refreshed from the `nodes` rows on every poll.
-    pub pins: Arc<Pins>,
+    /// Who this node is on the links to the other servers, and who they are: the list is written again from
+    /// the `nodes` rows on every poll.
+    pub net: cluster::Net,
     /// The node is draining (an upgrade, a shutdown, `/admin/drain`). It then reports not ready, so
     /// the load balancer and its peers' upgrade gates see it, and its background work stops.
     pub draining: AtomicBool,
@@ -1458,11 +1459,22 @@ impl Node {
         cluster::caller::admit(&self.refusals, rpc, self.caller_node(peer), claimed)
     }
 
-    /// The node of the block a connection proved to be, by its certificate's key.
+    /// The node of the block a connection proved to be, by its id.
     fn caller_node(&self, peer: cluster::Peer) -> Option<u64> {
         match peer {
-            cluster::Peer::Key(key) => self.pins.node_of(&key),
+            cluster::Peer::Server(id) => self.net.nodes().node_of(&id),
             cluster::Peer::Plain => None,
+        }
+    }
+
+    /// Whether node `id` answers this one, for the status.
+    pub(crate) fn link_of(&self, id: i64) -> azlin_proto::admin_doc::PeerLink {
+        use azlin_proto::admin_doc::PeerLink;
+        match u64::try_from(id) {
+            Ok(id) if id == self.node_id => PeerLink::ThisNode,
+            Ok(id) => self.cluster.standing(id),
+            // no server has a number below zero
+            Err(_) => PeerLink::NotListed,
         }
     }
 
@@ -1490,7 +1502,17 @@ impl Node {
             }
             ("POST", "/raft/vote") => {
                 let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
-                self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
+                let candidate = req.vote.leader_id.voted_for();
+                self.speaks_for_itself(peer, "raft vote", candidate)?;
+                let map = self.control.map().and_then(|map| map.current());
+                let map = map.as_ref().map(|current| &current.map);
+                let known = self.raft.knows_voters();
+                if candidate.is_some_and(|c| !placed::may_vote_for(map, known, c)) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "this node knows no voters and gives a removed server no vote".into(),
+                    ));
+                }
                 // through the node: a node that lost its vote waits before it grants one (R37)
                 let r = self.raft.vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -1531,10 +1553,10 @@ impl Node {
             ("POST", "/rpc/piece/garbage") => {
                 // garbage notes steer the block store's compaction: only a node of the block
                 // sends them (K12-1)
-                if matches!(peer, cluster::Peer::Key(_)) && self.caller_node(peer).is_none() {
+                if matches!(peer, cluster::Peer::Server(_)) && self.caller_node(peer).is_none() {
                     return Err((
                         StatusCode::FORBIDDEN,
-                        "a garbage note from a key no node of the block has".into(),
+                        "a garbage note from an id that no single node of the block has".into(),
                     ));
                 }
                 let loc: Locator = rpc::decode(&body).map_err(bad)?;
@@ -1560,7 +1582,7 @@ impl Node {
                         cluster::caller::authorize(
                             &self.refusals,
                             caller,
-                            matches!(peer, cluster::Peer::Key(_)),
+                            matches!(peer, cluster::Peer::Server(_)),
                             request,
                             |n| members.contains(&n),
                             |slot| self.node_for_slot(slot),
@@ -2008,12 +2030,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let identity = cfg.seed.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
-    let admin_tls = cluster::tls::admin_server_config(
-        cert.clone(),
-        key.clone_key(),
-        cluster::tls::AdminClients::Anyone,
-    )
-    .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
+    let admin_tls =
+        cluster::tls::admin_server_config(cert, key, cluster::tls::AdminClients::Anyone)
+            .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
     let admin_tls = tokio_rustls::TlsAcceptor::from(admin_tls);
     let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
     let admin_listener =
@@ -2160,16 +2179,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
     // cluster transport
-    let pins = Arc::new(Pins::default());
-    refresh_pins(&control, &pins);
-    let server_tls = cluster::tls::server_config(cert.clone(), key.clone_key(), pins.clone())
-        .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
-    let client_tls = cluster::tls::client_config(cert, key, pins.clone())
-        .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
-    let cluster_client = Arc::new(
-        ClusterClient::new(control.clone(), Some(client_tls))
-            .map_err(|e| anyhow::anyhow!("cluster client: {e}"))?,
-    );
+    let net = cluster::Net::new(&cfg.seed)?;
+    let mut roster = cluster::roster::Roster::default();
+    // the core does not run yet: a removed server that it still needs comes back in with the first look of roster_loop
+    roster.refresh(&control, &raft::Voters::NoCore, &net);
+    // who is in was asked above, or the control plane was not reached: from here on the others are answered
+    net.begin(control.reached());
+    let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(net.clone())));
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
@@ -2302,7 +2318,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         raft: raft.clone(),
         sm,
         cluster: cluster_client,
-        pins: pins.clone(),
+        net,
         draining: AtomicBool::new(false),
         preparing: AtomicBool::new(false),
         started_at: now(),
@@ -2364,11 +2380,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
-    let door = cluster::Door {
-        tls: server_tls,
-        pins: node.pins.clone(),
-    };
-    tokio::spawn(cluster::serve(cluster_listener, Some(door), handler));
+    tokio::spawn(cluster::serve(
+        cluster_listener,
+        Some(node.net.clone()),
+        handler,
+    ));
     if node.cfg.tls.enabled {
         let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(node.tls.clone()));
         tokio::spawn(tls_loop(node.clone()));
@@ -2402,6 +2418,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's own certificate: its key, its request, the chain the token server orders
     tokio::spawn(tls_node::run(node.clone()));
 
+    // read before the bootstrap marks the disks
+    let earlier = raft::earlier_group(&dirs, node.node_id);
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only when every member answers without a log, else the running block's leader adds
     // it
@@ -2409,7 +2427,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    tokio::spawn(pins_loop(node.clone()));
+    tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
@@ -2815,6 +2833,12 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
             earlier = raft::earlier_group(&data_dirs, node.node_id);
         }
         match node.raft.is_initialized().await {
+            // a vote alone makes no member: a new node is one once a leader has sent it the voters. Marked before that, it would count
+            // as one that lost its log when it starts again, and refuse the leader that still has to send them
+            Ok(true) if !node.raft.knows_voters() => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             Ok(true) => {
                 raft::mark_group(&data_dirs, node.node_id);
                 return;
@@ -3101,38 +3125,31 @@ async fn membership_loop(node: Arc<Node>) {
     }
 }
 
-fn refresh_pins(control: &Control, pins: &Pins) {
-    let st = control.get();
-    // a node's key at each address it answers at: its cluster_addr and its vSwitch address
-    let nodes: Vec<(u64, String, [u8; 32])> = st
-        .snap
-        .nodes
-        .iter()
-        .filter_map(|n| {
-            let id = u64::try_from(n.id).ok()?;
-            let key = azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey).ok()?;
-            let key = key.to_bytes();
-            let addrs = azlin_proto::netops::cluster_addrs(&st.snap, n);
-            Some(addrs.into_iter().map(move |a| (id, a, key)))
-        })
-        .flatten()
-        .collect();
-    // the map's servers the block's rows do not name: each at its map address with its map key
-    let mut nodes = nodes;
-    if let Some(cur) = control.map().and_then(|m| m.current()) {
-        for (id, addr, key) in placed::map_pins(&cur.map) {
-            if !nodes.iter().any(|(n, _, _)| *n == id) {
-                nodes.push((id, addr, key));
-            }
-        }
-    }
-    pins.set_nodes(nodes);
-}
-
-async fn pins_loop(node: Arc<Node>) {
+/// Which servers this node lets in and calls: looked up as soon as another copy of the rows or of the
+/// map was taken in, and once in a poll's time whatever happens, as when the Raft voters were changed.
+async fn roster_loop(
+    node: Arc<Node>,
+    mut roster: cluster::roster::Roster,
+    data_dirs: Vec<PathBuf>,
+    mut earlier: raft::Earlier,
+) {
     loop {
-        tokio::time::sleep(node.control.poll_interval).await;
-        refresh_pins(&node.control, &node.pins);
+        // a disk that could not be looked at is looked at again, as in bootstrap_loop. That one marks the disks only when the voters are
+        // known, so a mark that is found here is from an earlier run
+        if matches!(earlier, raft::Earlier::Unknown(_)) && !node.raft.knows_voters() {
+            earlier = raft::earlier_group(&data_dirs, node.node_id);
+        }
+        let voters = node.raft.voters(&earlier);
+        roster.refresh(&node.control, &voters, &node.net);
+        // as long as the core has not said who votes, a removed server may be let in, or be missed: that is looked at again soon
+        let pause = match voters {
+            raft::Voters::Are(_) => node.control.poll_interval,
+            raft::Voters::Newcomer | raft::Voters::NotSaid | raft::Voters::NoCore => {
+                node.control.poll_interval.min(Duration::from_secs(1))
+            }
+        };
+        // drop: both ends mean the same, look now
+        let _ = tokio::time::timeout(pause, node.control.taken_in.notified()).await;
     }
 }
 
@@ -4563,6 +4580,7 @@ mod tests {
             slot,
             name: format!("n{id}"),
             sign_pubkey: String::new(),
+            mesh_id: String::new(),
             box_pubkey: String::new(),
             cluster_addr: format!("10.0.0.{id}:7000"),
             public_url: String::new(),

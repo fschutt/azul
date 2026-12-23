@@ -83,9 +83,11 @@ azctl map apply
 azctl server remove s4
 ```
 
+The other servers refuse a removed server as soon as they have read the new map. When the servers that stay are not a majority, for example one of two, the plan tells you to leave the removed server on until the Raft voters are changed.
+
 A server that is dead and cannot drain is removed with `server remove s4 --force`.
 
-Replace a lost server by registering a new one in its place. It takes the lost server's slot, and the data comes back from the off-site copy or from the other servers:
+Replace a lost server by registering a new one in its place. It takes the lost server's slot, and the data comes back from the off-site copy or from the other servers. Do the same with a stolen server: a replaced server cannot come back with its old keys.
 
 ```bash
 azctl server add --name s1b --dc ams1 --profile <profile> --replace s1

@@ -38,7 +38,6 @@ azmeet-share-link-title = Join my AzMeet room
 azmeet-open-busy = A meeting is on: leave it first to open another room's link.
 azmeet-your-safety-code = Your safety code
 azmeet-compare-codes = Compare it with the code each member sees for you, and theirs with yours, then mark them verified.
-azmeet-sealed-failed = { $before } sealed before you joined, { $failed } that failed a check.
 azmeet-members-count = Members ({ $count })
 azmeet-join-call = Join call
 azmeet-leave-room = Leave room
@@ -142,14 +141,6 @@ azmeet-room-key = { $count ->
  }
 azmeet-room-key-later = A room key is made with the first message.
 azmeet-chat-encrypted = End-to-end encrypted
-azmeet-chat-sealed-before = { $count ->
-    [one] { $count } earlier message sealed before you joined
-   *[other] { $count } earlier messages sealed before you joined
- }
-azmeet-chat-unreadable = { $count ->
-    [one] { $count } could not be read
-   *[other] { $count } could not be read
- }
 azmeet-identity-loading = loading...
 azmeet-server-none-set = none set
 azmeet-recordings-nowhere = disabled (temporary session does not save files)

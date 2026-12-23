@@ -257,6 +257,7 @@ fn three_servers(epoch: u64) -> ClusterMap {
             dc: 1,
             name: format!("n{id}"),
             sign_pubkey: format!("key{id}"),
+            state: Default::default(),
             cluster_addr: format!("10.0.0.{id}:9100"),
             public_url: String::new(),
         });
@@ -507,6 +508,7 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
                     dc,
                     name: format!("s{id}"),
                     sign_pubkey: format!("key{id}"),
+                    state: Default::default(),
                     cluster_addr: format!("10.0.0.{id}:9001"),
                     public_url: String::new(),
                 },

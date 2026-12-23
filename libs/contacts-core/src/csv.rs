@@ -111,58 +111,80 @@ pub fn parse(text: &str) -> Result<Table, String> {
     azul_appkit::csv::read_table(text)
 }
 
-/// The field a column named `header` most likely holds (Outlook's and Google's names, any
-/// case); `Skip` for one nobody knows.
+/// The field a column named `header` most likely holds (Outlook's and Google's names in
+/// English and German, any case); `Skip` for one nobody knows.
 #[must_use]
 pub fn guess(header: &str) -> Field {
     let h = header.trim().to_lowercase();
     let has = |w: &str| h.contains(w);
     match h.as_str() {
-        "first name" | "given name" | "firstname" => return Field::Given,
-        "last name" | "family name" | "surname" | "lastname" => return Field::Family,
-        "name" | "full name" | "display name" => return Field::FullName,
-        "nickname" => return Field::Nickname,
-        "company" | "organization" | "organisation" => return Field::Org,
-        "job title" | "organization 1 - title" => return Field::Title,
-        "birthday" => return Field::Birthday,
-        "notes" | "note" => return Field::Notes,
-        "categories" | "group membership" | "groups" => return Field::Groups,
+        "first name" | "given name" | "firstname" | "vorname" => return Field::Given,
+        "last name" | "family name" | "surname" | "lastname" | "nachname" | "familienname" => {
+            return Field::Family
+        }
+        "name" | "full name" | "display name" | "vollständiger name" => return Field::FullName,
+        "nickname" | "spitzname" => return Field::Nickname,
+        "company" | "organization" | "organisation" | "firma" | "unternehmen" => return Field::Org,
+        "job title" | "organization 1 - title" | "position" | "berufsbezeichnung" => {
+            return Field::Title
+        }
+        "birthday" | "geburtstag" => return Field::Birthday,
+        "notes" | "note" | "notizen" | "notiz" => return Field::Notes,
+        "categories" | "group membership" | "groups" | "kategorien" | "gruppen" => {
+            return Field::Groups
+        }
         _ => {}
     }
     // Not the person's own: a value's type or label, the assistant's, the manager's, a fax.
-    if ["type", "assistant", "manager", "spouse", "children", "display", "fax", "label"]
-        .iter()
-        .any(|w| has(w))
+    if [
+        "type",
+        "assistant",
+        "manager",
+        "spouse",
+        "children",
+        "display",
+        "fax",
+        "label",
+        "typ",
+        "assistent",
+        "vorgesetzte",
+        "partner",
+        "kinder",
+        "anzeigename",
+    ]
+    .iter()
+    .any(|w| has(w))
     {
         return Field::Skip;
     }
     if has("e-mail") || has("email") {
         Field::Email
-    } else if has("mobile") || has("cell") {
+    } else if has("mobil") || has("cell") || has("handy") {
         Field::MobilePhone
-    } else if has("phone") {
-        if has("business") || has("work") || has("company") {
+    } else if has("phone") || has("telefon") {
+        if has("business") || has("work") || has("company") || has("geschäftlich") || has("firma")
+        {
             Field::WorkPhone
-        } else if has("home") {
+        } else if has("home") || has("privat") {
             Field::HomePhone
         } else {
             Field::MobilePhone
         }
     } else if has("organization") && has("name") {
         Field::Org
-    } else if has("department") {
+    } else if has("department") || has("abteilung") {
         Field::Department
-    } else if has("street") {
+    } else if has("street") || has("straße") || has("strasse") {
         Field::Street
-    } else if has("city") {
+    } else if has("city") || h == "ort" || h.starts_with("ort ") || h == "stadt" {
         Field::City
-    } else if has("country") {
+    } else if has("country") || h == "land" || h.starts_with("land/") || h.starts_with("land ") {
         Field::Country
-    } else if has("state") || has("region") {
+    } else if has("state") || has("region") || has("bundesland") {
         Field::Region
-    } else if has("postal") || has("zip") || has("postcode") {
+    } else if has("postal") || has("zip") || has("postcode") || has("postleitzahl") || h == "plz" {
         Field::PostalCode
-    } else if has("web page") || has("website") || has("url") {
+    } else if has("web page") || has("website") || has("webseite") || has("url") {
         Field::Url
     } else {
         Field::Skip
@@ -172,9 +194,9 @@ pub fn guess(header: &str) -> Field {
 /// The label of a value from a column named `header`: `home` / `other`, else `work`.
 fn label_of(header: &str) -> &'static str {
     let h = header.to_lowercase();
-    if h.contains("home") || h.contains("personal") {
+    if h.contains("home") || h.contains("personal") || h.contains("privat") {
         "home"
-    } else if h.contains("other") {
+    } else if h.contains("other") || h.contains("weitere") {
         "other"
     } else {
         "work"
@@ -307,7 +329,10 @@ mod tests {
         // Excel's semicolons; a short row is filled up; LF line ends.
         let t = parse("Name;E-mail\nAda Lovelace;ada@example.org\nBo\n").unwrap();
         assert_eq!(t.headers, ["Name", "E-mail"]);
-        assert_eq!(t.rows, [vec!["Ada Lovelace", "ada@example.org"], vec!["Bo", ""]]);
+        assert_eq!(
+            t.rows,
+            [vec!["Ada Lovelace", "ada@example.org"], vec!["Bo", ""]]
+        );
         let t = parse("Name\tEmail\r\nAda\tada@example.org").unwrap();
         assert_eq!(t.rows, [vec!["Ada", "ada@example.org"]]);
         assert!(parse("").is_err(), "no header");
@@ -360,6 +385,34 @@ mod tests {
     }
 
     #[test]
+    fn the_columns_a_german_outlook_writes_are_mapped_by_their_names() {
+        for (header, field) in [
+            ("Vorname", Field::Given),
+            ("Nachname", Field::Family),
+            ("E-Mail-Adresse", Field::Email),
+            ("Mobiltelefon", Field::MobilePhone),
+            ("Telefon geschäftlich", Field::WorkPhone),
+            ("Telefon privat", Field::HomePhone),
+            ("Firma", Field::Org),
+            ("Abteilung", Field::Department),
+            ("Position", Field::Title),
+            ("Geburtstag", Field::Birthday),
+            ("Straße geschäftlich", Field::Street),
+            ("Ort privat", Field::City),
+            ("Bundesland/Kanton privat", Field::Region),
+            ("Postleitzahl geschäftlich", Field::PostalCode),
+            ("Land/Region geschäftlich", Field::Country),
+            ("Webseite", Field::Url),
+            ("Notizen", Field::Notes),
+            ("Kategorien", Field::Groups),
+            ("E-Mail-Typ", Field::Skip),
+        ] {
+            assert_eq!(guess(header), field, "{header:?}");
+        }
+        assert_eq!(label_of("Telefon privat"), "home");
+    }
+
+    #[test]
     fn each_row_becomes_a_contact_by_the_mapping() {
         let t = parse(OUTLOOK).unwrap();
         let mapping: Vec<Field> = t.headers.iter().map(|h| guess(h)).collect();
@@ -367,12 +420,21 @@ mod tests {
         assert_eq!(problems, Vec::<Text>::new());
         assert_eq!(cs.len(), 2, "the empty row is left out");
         let ada = &cs[0];
-        assert_eq!((ada.given.as_str(), ada.family.as_str()), ("Ada", "Lovelace"));
-        assert_eq!((ada.org.as_str(), ada.title.as_str()), ("Analytical Engines", "Programmer"));
+        assert_eq!(
+            (ada.given.as_str(), ada.family.as_str()),
+            ("Ada", "Lovelace")
+        );
+        assert_eq!(
+            (ada.org.as_str(), ada.title.as_str()),
+            ("Analytical Engines", "Programmer")
+        );
         assert_eq!(ada.emails, [Labeled::new("work", "ada@example.org")]);
         assert_eq!(
             ada.phones,
-            [Labeled::new("mobile", "+44 20 1234"), Labeled::new("work", "+44 20 9876")]
+            [
+                Labeled::new("mobile", "+44 20 1234"),
+                Labeled::new("work", "+44 20 9876")
+            ]
         );
         assert_eq!(ada.addresses.len(), 1);
         assert_eq!(ada.addresses[0].street, "12 St James's Square");
@@ -387,7 +449,10 @@ mod tests {
         // The user maps the columns otherwise: the company is skipped, a full name is split.
         let t = parse("Name,Company\nAda King Lovelace,Engines\n").unwrap();
         let (cs, _) = contacts(&t, &[Field::FullName, Field::Skip]);
-        assert_eq!((cs[0].given.as_str(), cs[0].family.as_str()), ("Ada King", "Lovelace"));
+        assert_eq!(
+            (cs[0].given.as_str(), cs[0].family.as_str()),
+            ("Ada King", "Lovelace")
+        );
         assert_eq!(cs[0].org, "");
         // A birthday that is no date is said, the person kept.
         let t = parse("First Name,Birthday\nAda,someday\n").unwrap();
@@ -396,7 +461,9 @@ mod tests {
         assert_eq!(cs[0].birthday, None);
         assert_eq!(problems.len(), 1);
         assert_eq!(
-            problems[0].phrase("azcontacts-csv-birthday-no-date").and_then(|p| p.get("value")),
+            problems[0]
+                .phrase("azcontacts-csv-birthday-no-date")
+                .and_then(|p| p.get("value")),
             Some(&Arg::from("someday")),
             "{problems:?}"
         );

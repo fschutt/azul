@@ -19,3 +19,35 @@ azmeet-request-too-large-service = The meeting server rejected the request as to
 azmeet-room-too-many-members = This room has { $members } members, exceeding the server limit of { $limit }, so a new room key cannot be created.
 azmeet-room-full-limit = This room is full (limit: { $limit } members).
 azmeet-service-too-old = This meeting server is too old to store keys for this app. Ask the server administrator to update it.
+
+# Messages that did not go out, and devices a room lists but the app does not accept
+
+azmeet-not-sent = Not sent
+azmeet-not-sent-count = { $count ->
+    [one] 1 message was not sent: people keep joining and leaving.
+   *[other] { $count } messages were not sent: people keep joining and leaving.
+ }
+azmeet-not-sent-key = { $count ->
+    [one] 1 message was not sent: the meeting server does not have its key.
+   *[other] { $count } messages were not sent: the meeting server does not have their key.
+ }
+azmeet-send-again = Send again
+azmeet-messages-on-their-way = { $count ->
+    [one] 1 message is on its way
+   *[other] { $count } messages are on their way
+ }
+azmeet-messages-damaged = { $count ->
+    [one] 1 message could not be read
+   *[other] { $count } messages could not be read
+ }
+azmeet-own-record-refused = Other members cannot check this device.
+azmeet-own-record-missing = The meeting server does not list this device any more.
+azmeet-left-out-by = These members do not accept this device: { $names }.
+azmeet-register-again = Register again
+azmeet-not-accepted = Not accepted
+azmeet-not-accepted-signature = Signature does not match
+azmeet-not-accepted-old = Registration is out of date
+azmeet-not-accepted-unreadable = Registration cannot be read
+azmeet-not-accepted-keys = Keys have changed
+azmeet-not-accepted-not-let-in = Not let in by a member
+azmeet-not-accepted-version = Other app version

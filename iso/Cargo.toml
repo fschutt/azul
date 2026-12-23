@@ -68,6 +68,8 @@ azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 azlin-cbor = { path = "../libs/cbor" }
 azlin-keys = { path = "../libs/keys", default-features = false }
 azul-crypto = { package = "azlin-crypto", path = "../libs/crypto", default-features = false }
+# The links between the servers: who is there is proved with suite 3, over TLS 1.3 with hybrid key exchange.
+azlin-mesh = { path = "../libs/mesh" }
 azlin-seams = { path = "../libs/seams" }
 azlin-regbase = { path = "../libs/regbase" }
 azlin-creds = { path = "../libs/creds" }

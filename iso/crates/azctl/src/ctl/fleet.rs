@@ -1538,7 +1538,8 @@ impl Fence {
         self.rekey(ctl, p).await
     }
 
-    /// The node's rows gone in one transaction. The removal is the replace's point of no return:
+    /// The node's rows gone in one transaction, with the signed word that it was removed: the other
+    /// nodes keep that for good, so the row put back lets nobody in. The removal is the replace's point of no return:
     /// it is written only while the replace's lease is this run's, checked in the removal's own
     /// transaction. An error here means the rows are still there, except a [`RemovalUnknown`]: the
     /// COMMIT was sent and its answer did not come back, so they may be gone, and nothing that
@@ -1549,11 +1550,17 @@ impl Fence {
         p: &mut Progress,
         op: Option<&Operation>,
     ) -> anyhow::Result<()> {
+        let master = ctl.token_master()?;
         let mut removal = Tx::new();
         if let Some(op) = op {
             removal.check(op.held(), "the replace's lease is not this run's any more");
         }
         removal.extend(remove_node_stmts(self.node.id));
+        removal.push(azlin_proto::rowsig::node_removed_stmt(
+            &master,
+            self.node.id,
+            azinit::util::now(),
+        ));
         if let Err(e) = ctl.client.commit(&removal).await {
             return Err(if e.may_have_applied() {
                 anyhow::Error::new(RemovalUnknown(e))
@@ -3774,22 +3781,11 @@ pub fn blocks_speak(
 }
 
 /// The servers of a cluster map's metadata group: its voters (`meta_voters`, every server when it
-/// names none, as the nodes form the group) and every server it lists but a retired one (each of
-/// its disks out): each applies the group's entries, and each takes a request for any bucket of
+/// names none, as the nodes form the group) and every server it lists but a removed one: each applies the group's entries, and each takes a request for any bucket of
 /// the cluster, so each must read a move's entries and honour its freeze's knob.
 pub fn map_group(map: &azlin_proto::placement::map::ClusterMap) -> Vec<i64> {
-    use azlin_proto::placement::map::DiskState;
-    let retired = |id: u32| {
-        let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
-        disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
-    };
     let mut out: Vec<i64> = map.meta_voters.iter().map(|v| i64::from(*v)).collect();
-    out.extend(
-        map.servers
-            .iter()
-            .filter(|s| !retired(s.id))
-            .map(|s| i64::from(s.id)),
-    );
+    out.extend(map.members().map(|s| i64::from(s.id)));
     out.sort_unstable();
     out.dedup();
     out
@@ -5473,6 +5469,7 @@ mod move_tests {
             dc: 0,
             name: format!("s{id}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         };
@@ -5852,16 +5849,17 @@ mod move_tests {
 
     /// The protocol a move needs is waited for on every node of the metadata groups its entries
     /// go through: each published cluster map that lists a node of either block brings its voters
-    /// and every server it lists (a retired one aside), not only the two blocks' nodes; a block no
+    /// and every server it lists (a removed one aside), not only the two blocks' nodes; a block no
     /// map lists brings its own nodes.
     #[test]
     fn a_move_waits_for_every_voter_of_the_clusters_of_both_blocks() {
-        use azlin_proto::placement::map::{Disk, DiskState, Server};
+        use azlin_proto::placement::map::{Disk, DiskState, Server, ServerState};
         let server = |id: u32| Server {
             id,
             dc: 0,
             name: format!("s{id}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         };
@@ -5873,15 +5871,18 @@ mod move_tests {
         let mut a = map("eu1", &[1, 2, 3]);
         a.meta_voters = vec![1, 2, 3, 4];
         let mut b = map("eu2", &[10, 11, 12, 13]);
-        // 13 is retired: every one of its disks is out
-        b.disks = vec![Disk {
-            id: 1,
-            server: 13,
-            tag: "t".into(),
-            capacity_gb: 1,
-            state: DiskState::Out,
-            weight_milli: 0,
-        }];
+        // 13 is removed. The only disk of 12 is out for another one, and it goes on
+        b.disks = [(1, 13), (2, 12)]
+            .map(|(id, server)| Disk {
+                id,
+                server,
+                tag: format!("t{id}"),
+                capacity_gb: 1,
+                state: DiskState::Out,
+                weight_milli: 0,
+            })
+            .to_vec();
+        b.servers[3].state = ServerState::Removed;
         let c = map("eu3", &[20]);
         let maps = [a, b, c];
         assert_eq!(
