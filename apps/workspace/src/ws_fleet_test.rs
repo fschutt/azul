@@ -203,6 +203,19 @@ fn a_server_without_the_app_runner_gets_it_and_runs_apps_from_then_on() {
     assert!(fleet.calls().contains(&"runner vps2".to_string()));
 }
 
+/// "Try again" for a change that no server had.
+#[test]
+fn a_list_that_nobody_could_be_asked_for_is_said_and_sent_again() {
+    let (stage, mut model, mut st, fleet) = imported(FakeFleet::up_to_date());
+    let network = mesh(&model);
+    let answer = Answer::Listed { network: "mesh".to_string(), result: Err(FleetError::NobodyAnswers), seen: Vec::new(), at: Stage::NOW };
+    let cmds = apply(&mut st, &mut model, &stage.facts(), answer);
+    assert_eq!((said(&cmds), model.network(&network).unwrap().sent), (Some("azworkspace-networks-unsent-silent"), Sent::NotYet(NotYet::Silent)));
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Publish(network.clone()));
+    assert_eq!((said(&cmds), model.network(&network).unwrap().sent), (Some("azworkspace-fleet-list-done"), Sent::Yes));
+    assert!(fleet.calls().contains(&"list mesh".to_string()));
+}
+
 #[test]
 fn a_release_without_an_engine_says_so_and_changes_nothing() {
     let (stage, mut model, mut st, _) = imported(FakeFleet::up_to_date().without_engine());

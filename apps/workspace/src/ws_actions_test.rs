@@ -677,6 +677,18 @@ fn the_button_of_a_line_that_needs_a_fix_on_the_server_runs_it() {
     assert_eq!(jobs(&effects), vec!["server-fix"]);
 }
 
+#[test]
+fn the_button_of_a_change_that_no_server_knows_sends_it_again() {
+    use azworkspace_core::networks::{NetworkKind, NotYet, Sent};
+    let mut ws = finished();
+    let (model, _) = azworkspace_core::networks_sample::sample_world();
+    ws.workspace.networks = model.networks;
+    ws.workspace.note_sent(NetworkKind::Pages, "main", Sent::NotYet(NotYet::Silent));
+    let line = ws.lines().into_iter().find(|line| line.id.ends_with(":unsent")).expect("a line");
+    assert!(repairs(&ws, &line.id), "it needs the right to manage servers");
+    assert_eq!(jobs(&reduce(&mut ws, Act::Fix(line.id))), vec!["fleet"]);
+}
+
 /// The sheet with the imported keys moved by a line under the pointer, because a look of the timer took the words above its buttons away.
 #[test]
 fn a_look_of_the_timer_takes_no_words_away() {

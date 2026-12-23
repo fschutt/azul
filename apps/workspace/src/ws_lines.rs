@@ -31,6 +31,8 @@ pub(crate) enum Place {
     Fleet,
     /// Access of a person that is still open somewhere.
     People,
+    /// A network of the pages whose servers do not know its last change.
+    Network(String),
 }
 
 impl Place {
@@ -41,11 +43,19 @@ impl Place {
             Place::Domain(_) => Section::Domains,
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
-            Place::Page(_) => Section::Pages,
+            Place::Page(_) | Place::Network(_) => Section::Pages,
             Place::Alerts => Section::Overview,
             Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
+        }
+    }
+
+    /// Whether it is about the mail: the servers, the names and the mail itself.
+    pub(crate) fn is_of_mail(&self) -> bool {
+        match self {
+            Place::Server(_) | Place::Versions | Place::Domain(_) | Place::Mail => true,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People => false,
         }
     }
 }
@@ -72,6 +82,7 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::GetCertificate => Some("azworkspace-fix-certificate"),
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
         Fix::AddKey => Some("azworkspace-first-login-button"),
+        Fix::SendAgain => Some("azworkspace-try-again"),
         Fix::AtTheHost => None,
     }
 }
@@ -216,6 +227,18 @@ pub(crate) fn lines(workspace: &Workspace, updates_ready: usize) -> Vec<Line> {
             }),
         }
     }
+    for network in &workspace.networks.list {
+        if let Some(words) = network.sent.words() {
+            out.push(Line {
+                id: format!("network:{}:unsent", network.id),
+                level: Level::Warn,
+                source: network.name.clone(),
+                words,
+                fix: Some(Fix::SendAgain),
+                place: Place::Network(network.id.clone()),
+            });
+        }
+    }
     if updates_ready > 0 {
         out.push(Line {
             id: "updates".to_string(),
@@ -255,7 +278,7 @@ pub(crate) fn to_look_at(lines: &[Line]) -> usize {
 /// servers, the names, the mail itself; not the updates), the first of them when several are as
 /// bad. `None` when there is nothing to complain about.
 pub(crate) fn worst_for_mail(lines: &[Line]) -> Option<&Line> {
-    let about_mail = || lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People) && l.level != Level::Ok);
+    let about_mail = || lines.iter().filter(|l| l.place.is_of_mail() && l.level != Level::Ok);
     let level = about_mail().map(|l| l.level).max()?;
     about_mail().find(|l| l.level == level)
 }

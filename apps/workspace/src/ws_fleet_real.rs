@@ -44,6 +44,7 @@ fn error_of(failure: &Failure) -> FleetError {
     let words = |key: &str| FleetError::Refused(Words::new(key));
     match failure.code.as_str() {
         azproxy::outcome::SSH_UNREACHABLE | azproxy::outcome::SSH_LOST => FleetError::Unreachable,
+        "nobody-says" => FleetError::NobodyAnswers,
         "source-unreachable" => FleetError::NoRelease,
         "no-release-key" => FleetError::NoKey,
         "needs-newer" => FleetError::NeedsNewer,
@@ -313,7 +314,8 @@ impl FleetBackend for AzproxyFleet {
         home.control_keys(false).map_err(|failure| error_of(&failure))?;
         let done = azproxy::proxylist::publish_now(self.ssh.as_ref(), &home, network).map_err(|failure| error_of(&failure))?;
         let learned = Learned::of(shown, &azproxy::proxylist::members(&home, network));
-        Ok(ListSent { signed: done.list.issued, missed: done.failed.into_iter().map(|(name, _)| name).collect(), learned })
+        let sent = crate::ws_pages_real::sent_of(&home, network).map_err(|failure| error_of(&failure))?;
+        Ok(ListSent { signed: done.list.issued, missed: done.failed.into_iter().map(|(name, _)| name).collect(), sent, learned })
     }
 }
 

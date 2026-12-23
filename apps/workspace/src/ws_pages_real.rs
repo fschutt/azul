@@ -23,7 +23,7 @@ use azproxy::{
 use azlin_sdt::workflow::Cannot;
 use azworkspace_core::{
     connect::OWN_PAIR,
-    networks::{Learned, MemberChange, NetworkKind, NetworkSync},
+    networks::{self, Learned, MemberChange, NetworkKind, NetworkSync},
     new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan, SiteBinding},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
@@ -132,6 +132,15 @@ impl AzproxyPages {
         let delivery = delivery_of(&ran, &members)?;
         Ok((delivery, ran))
     }
+}
+
+/// Whether a server of `network` knows its last change, as azproxy notes it in its home.
+pub(crate) fn sent_of(home: &azproxy::home::Home, network: &str) -> Result<networks::Sent, azproxy::Failure> {
+    use azproxy::proxylist::Change;
+    Ok(match azproxy::proxylist::last_change(home, network)? {
+        Change::OnServers => networks::Sent::Yes,
+        Change::HereOnly => networks::Sent::NotYet(networks::NotYet::Other),
+    })
 }
 
 /// What azproxy said, for a sentence: the last line of what it wrote, or why it ended.
@@ -591,30 +600,41 @@ impl PagesBackend for AzproxyPages {
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
         let is_made = || home.network_names().contains(&sync.name);
         let is_in = |server: &str| azproxy::proxylist::members(&home, &sync.name).iter().any(|member| member == server);
+        // What azproxy says of the servers and of earlier removals.
+        let mut notes: Vec<String> = Vec::new();
         // `is_so`: each command asks the servers first, and may hear that another computer did the same already
-        let call = |verb: &str, server: Option<&str>, is_so: &dyn Fn() -> bool| -> Result<(), PagesError> {
+        let mut call = |verb: &str, server: Option<&str>, is_so: &dyn Fn() -> bool| -> Result<(), PagesError> {
             let args: Vec<String> = ["network", verb, sync.name.as_str()].into_iter().chain(server).map(str::to_string).collect();
             let ran = self.azproxy.run(self.keychain()?, &args, None);
             match ran.status {
-                // a server that was off when the list went out is named below; the network is changed all the same
-                0 | LATER => Ok(()),
+                // a server that was off when the list went out is named below; when all were, the change waits here ([`PagesBackend::sent`])
+                0 | LATER => {
+                    notes.extend(ran.notes);
+                    Ok(())
+                }
                 REFUSED if is_so() => Ok(()),
                 _ => Err(PagesError::Failed(ran.why)),
             }
         };
-        let make = || if is_made() { Ok(()) } else { call("create", None, &is_made) };
+        if let MemberChange::Joined(server) = change {
+            home.record(server).map_err(|_| PagesError::Unreachable)?;
+        }
+        if matches!(change, MemberChange::Made | MemberChange::Joined(_)) && !is_made() {
+            call("create", None, &is_made)?;
+        }
         match change {
-            MemberChange::Made => make()?,
-            MemberChange::Joined(server) => {
-                home.record(server).map_err(|_| PagesError::Unreachable)?;
-                make()?;
-                call("add", Some(server), &|| false)?;
-            }
+            MemberChange::Made => {}
+            MemberChange::Joined(server) => call("add", Some(server), &|| false)?,
             MemberChange::Left(server) => call("remove", Some(server), &|| !is_in(server))?,
         }
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
         let (missed, done): (Vec<String>, Vec<String>) = self.members(&sync.name)?.into_iter().partition(|name| late.contains(name));
-        Ok(Synced { delivery: Delivery { done, missed, ..Delivery::default() }, learned: Learned::of(&sync.members, &azproxy::proxylist::members(&home, &sync.name)) })
+        Ok(Synced { delivery: Delivery { done, missed, notes, unsure: Vec::new() }, learned: Learned::of(&sync.members, &azproxy::proxylist::members(&home, &sync.name)) })
+    }
+
+    fn sent(&self, name: &str) -> Result<networks::Sent, PagesError> {
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        sent_of(&home, name).map_err(|failure| PagesError::Failed(failure.message))
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {

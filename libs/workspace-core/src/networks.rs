@@ -111,6 +111,43 @@ pub struct Network {
     /// Whether the network updates by itself, and the release it does not take.
     #[serde(default, skip_serializing_if = "crate::fleet::UpdateRule::is_default")]
     pub updates: crate::fleet::UpdateRule,
+    /// Whether its servers know the last change. It is about this computer, so it is not saved: a look finds it.
+    #[serde(skip)]
+    pub sent: Sent,
+}
+
+/// Whether the servers of a network know what was changed last about it.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sent {
+    /// Nobody looked yet.
+    #[default]
+    NotKnown,
+    /// One of them does, and tells the others; or nothing was changed.
+    Yes,
+    /// None does. The change waits on this computer, and a server that was taken out keeps its access.
+    NotYet(NotYet),
+}
+
+/// Why no server knows of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotYet {
+    /// None answers.
+    Silent,
+    /// One answers now, or none was asked since.
+    Other,
+}
+
+impl Sent {
+    /// The words of a change that waits; none when there is nothing to say.
+    #[must_use]
+    pub fn words(self) -> Option<Words> {
+        match self {
+            Sent::NotKnown | Sent::Yes => None,
+            Sent::NotYet(NotYet::Silent) => Some(Words::new("azworkspace-networks-unsent-silent")),
+            Sent::NotYet(NotYet::Other) => Some(Words::new("azworkspace-networks-unsent")),
+        }
+    }
 }
 
 /// The saved networks.
@@ -377,7 +414,7 @@ impl Workspace {
         }
         let id = format!("net-{}", self.networks.counter);
         self.networks.counter += 1;
-        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
+        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default(), sent: Sent::NotKnown });
         self.networks.rev += 1;
         Ok(Added { id, notes: Vec::new() })
     }
@@ -519,7 +556,7 @@ impl Workspace {
                 None if self.networks.list.len() < limits.networks && valid_name(&network.name) => {
                     let id = format!("net-{}", self.networks.counter);
                     self.networks.counter += 1;
-                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
+                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default(), sent: Sent::NotKnown });
                 }
                 None => {}
             }
@@ -551,6 +588,13 @@ impl Workspace {
         self.resync_pages();
         self.networks.rev += 1;
         Some(words)
+    }
+
+    /// Notes whether the servers of the network `name` of a kind know its last change.
+    pub fn note_sent(&mut self, kind: NetworkKind, name: &str, sent: Sent) {
+        if let Some(network) = self.networks.list.iter_mut().find(|network| network.kind == kind && network.name == name) {
+            network.sent = sent;
+        }
     }
 
     // ---- what follows from a change ----

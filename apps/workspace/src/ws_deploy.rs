@@ -25,9 +25,9 @@ use azlin_sdt::{
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
-    networks::{Learned, MemberChange, NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
-    pages_backend::{Delivery, NetworkRead, PagesBackend},
+    pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
@@ -482,6 +482,8 @@ pub(crate) struct Answer {
     pub(crate) links: Vec<ShownLink>,
     /// What the machines held when they were looked at after the call.
     pub(crate) reads: Vec<NetworkRead>,
+    /// Whether the machines know the last change of the networks that were looked at, by the name of the network.
+    pub(crate) sent: Vec<(String, Sent)>,
     /// Why a look could not be made.
     pub(crate) look: Result<(), Words>,
     pub(crate) at: u64,
@@ -489,7 +491,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -696,7 +698,15 @@ pub(crate) fn run(job: Job) -> Answer {
     answer.result = got.finish();
     let mut first_error: Option<Words> = None;
     for name in &job.looks {
-        match backend.read_sites(name) {
+        let read = backend.read_sites(name);
+        let sent = match backend.sent(name) {
+            Ok(Sent::NotYet(_)) if read == Err(PagesError::Unreachable) => Sent::NotYet(NotYet::Silent),
+            Ok(sent) => sent,
+            // drop: it is asked again at the next look
+            Err(_) => Sent::NotKnown,
+        };
+        answer.sent.push((name.clone(), sent));
+        match read {
             Ok(sites) => answer.reads.push(NetworkRead { network: name.clone(), sites }),
             Err(error) => {
                 first_error.get_or_insert_with(|| error.words());
@@ -1292,6 +1302,9 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
         st.folder = FolderState::Unseen;
     } else {
         st.looked_at = answer.at;
+        for (network, sent) in &answer.sent {
+            model.note_sent(NetworkKind::Pages, network, *sent);
+        }
     }
     match &answer.result {
         Err(words) => {
@@ -1309,11 +1322,15 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
                 delivery.words(&name_of)
             };
             let learned = answer.learned.as_ref().and_then(|(network, learned)| model.learn(NetworkKind::Pages, network, learned, f.limits));
+            // after a change that no machine knows, a machine that was taken out is shown again: no other computer put it in
+            let waits = answer.learned.as_ref().and_then(|(network, _)| answer.sent.iter().find(|(name, _)| name == network)).and_then(|(_, sent)| sent.words());
             if let Some(words) = &learned {
                 cmds.push(Cmd::Save);
-                cmds.push(Cmd::Log(answer.at, words.clone()));
+                if waits.is_none() {
+                    cmds.push(Cmd::Log(answer.at, words.clone()));
+                }
             }
-            if let Some(words) = missed.or(learned).or_else(|| done_words(&answer)) {
+            if let Some(words) = waits.or(missed).or(learned).or_else(|| done_words(&answer)) {
                 cmds.push(Cmd::Notice(Some(words)));
             }
         }
