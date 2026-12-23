@@ -1075,6 +1075,9 @@ fn the_calls_of_scripts_that_one_job_follows_are_budgeted_with_a_diagnostic() {
     let first = all.first().map(|(cell, ..)| cell.clone());
     let late: Vec<_> = all.iter().filter(|(cell, ..)| Some(cell) != first.as_ref()).collect();
     assert!(matches!(late.as_slice(), [(_, what, Verdict::Unsure)] if what == "b.sh"), "{all:?}");
+    // each later step has its own line: a step that is left out takes only its own away
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n      - run: ./b.sh\n      - run: ./b.sh\n", Some(&root));
+    assert_eq!(of(&report).iter().filter(|(_, what, verdict)| what == "b.sh" && *verdict == Verdict::Unsure).count(), 2);
 }
 
 #[test]
