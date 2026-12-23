@@ -12,7 +12,7 @@
 # says what is missing. The library of the job has the engine's E2E scripting. The app needs no scripted build.
 #
 # The scenes run a second time in German (`--lang de`). A step that names a word of the app has the German word in `text_de`.
-# The sample content is the same in both.
+# The sample content is the same in both, and so are the names of the commands behind a slash.
 #
 # `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
 # The sample content is fake. It has no real names, addresses, keys or prices.
@@ -293,7 +293,7 @@ steps = [
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
   { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "/chart", text_de = "/Diagramm" },
+  { op = "text_input", text = "/chart" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
 ]
@@ -372,7 +372,7 @@ steps = [
   { op = "key_down", key = "Down", modifiers = { shift = true } },
   { op = "key_up", key = "Down" },
   { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "/conditional formatting", text_de = "/Bedingte Formatierung" },
+  { op = "text_input", text = "/conditional formatting" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "assert_exists", selector = "#__azsheets_rule-code" },
@@ -512,7 +512,7 @@ data = "scripts/site_screens/samples/notes-history"
 steps = [
   { op = "key_down", key = "f", modifiers = { ctrl = true } },
   { op = "key_up", key = "f" },
-  { op = "text_input", text = "/history", text_de = "/Verlauf" },
+  { op = "text_input", text = "/history" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "click", selector = "#__aznotes_version-1" },
