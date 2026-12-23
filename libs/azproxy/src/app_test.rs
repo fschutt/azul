@@ -469,7 +469,7 @@ fn the_version_that_goes_on_answering_keeps_its_way_to_the_mail() {
     doors.look(&store, &shared, None, 100, &mut |line| panic!("{line}"));
     sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
     let sign_in = |version: u64| {
-        let way = crate::outside::link(&store, HOST, version, &[]).unwrap().mail;
+        let way = crate::outside::link(&store, HOST, version, Stands::OnSite, &[]).unwrap().mail;
         let stream = std::os::unix::net::UnixStream::connect(&way.socket).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut reader = BufReader::new(stream);
@@ -484,7 +484,7 @@ fn the_version_that_goes_on_answering_keeps_its_way_to_the_mail() {
     assert_eq!([5, 6, 4].map(sign_in), ["235", "235", "535"]);
 }
 
-/// What counts as a preview is read when a mail comes, and not at the last look: a preview that went live a moment ago has real customers.
+/// It is read from what the visitors are shown, and not from the last look: a preview that went live a moment ago has real customers.
 #[test]
 fn the_deployment_says_at_every_moment_which_version_is_a_preview() {
     let dir = TempDir::new("app");
@@ -513,7 +513,7 @@ fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some
     let store = store_of(&dir);
     let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
     let state = |outside: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"{outside}}}]}}}}}}"#);
-    let now = crate::outside::link(&store, HOST, 1, &[]).unwrap().id();
+    let now = crate::outside::link(&store, HOST, 1, Stands::OnSite, &[]).unwrap().id();
     // A runner of an earlier version does not say; it would never have them.
     for (outside, again) in [(String::new(), false), (format!(r#","outside":"{now}""#), false), (r#","outside":null"#.to_string(), true), (r#","outside":"another""#.to_string(), true)] {
         let before = fake.seen().len();
@@ -521,6 +521,37 @@ fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some
         sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
         assert_eq!(fake.seen()[before..].iter().any(|line| line.contains("stop")), again, "{outside}: {:?}", fake.seen());
     }
+}
+
+/// The process says to the mail door what it was started as, so it never changes its place as it is: the preview that goes live starts again, and
+/// so does the version that is a preview again. The one that the runner has live is never stopped for it, or the site would have no app.
+#[test]
+fn a_version_that_changes_its_place_starts_again_with_the_login_of_the_new_one() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 2)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let id = |number: u64, started: Stands| crate::outside::link(&store, HOST, number, started, &[]).unwrap().id();
+    assert_ne!(id(2, Stands::OnSite), id(2, Stands::Preview));
+    // Whether version 2 is stopped, and whether it is switched to.
+    let look = |live: u64, versions: &[(u64, Stands)]| {
+        let rows: Vec<String> = versions.iter().map(|(number, started)| format!(r#"{{"version":{number},"state":"ready","outside":"{}"}}"#, id(*number, *started))).collect();
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{}]}}}}}}"#, rows.join(",")));
+        let before = fake.seen().len();
+        sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+        let seen = fake.seen()[before..].join("\n");
+        [r#"/v1/stop {"#, r#"/v1/switch {"#].map(|call| seen.lines().any(|line| line.contains(call) && line.contains(r#""version":2"#)))
+    };
+    // Version 2 was a preview and goes live beside 1: it is not switched to as it is.
+    assert_eq!(look(1, &[(1, Stands::OnSite), (2, Stands::Preview)]), [true, false]);
+    assert_eq!(look(1, &[(1, Stands::OnSite), (2, Stands::OnSite)]), [false, true]);
+    // Back to 1, with a link of 2 that is open: 2 goes on for the visitors of the site until 1 is ready.
+    let two = shared.get().unwrap();
+    shared.set_arc(Arc::new(version(&dir, 1)));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: two, of_key: false }], ..crate::rollout::Picture::default() });
+    assert!(!look(2, &[(2, Stands::OnSite)])[0]);
+    assert!(look(1, &[(1, Stands::OnSite), (2, Stands::OnSite)])[0]);
+    assert!(!look(1, &[(1, Stands::OnSite), (2, Stands::Preview)])[0]);
 }
 
 /// A preview of a deploy key had the number of the version that the owner put live after it: its program never answers for the site.
@@ -1416,10 +1447,28 @@ fn a_path_that_the_version_that_runs_keeps_from_visitors_is_denied_whoever_asks(
     let dir = TempDir::new("app-denied");
     let shared = Shared::new(Some(version(&dir, 1)));
     let asked = |target: &str| raw::read_request(&mut Cursor::new(format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n\r\n")), 4096).unwrap();
-    let reach = |version: Option<u64>, target: &str| reach(&shared, version, &asked(target), false, 100);
-    assert_eq!([reach(None, "/xmlrpc.php"), reach(Some(1), "/xmlrpc.php?a=1"), reach(Some(1), "/%78mlrpc.php")], [Reach::Denied; 3]);
-    assert_eq!([reach(None, "/index.php"), reach(Some(1), "/any/page")], [Reach::Open; 2]);
-    assert_eq!([reach(Some(9), "/index.php"), reach(Some(9), "/xmlrpc.php")], [Reach::NoVersion; 2], "a version that nobody is shown");
+    let reach = |which: pass::Which, target: &str| reach(&shared, which, &asked(target), false, 100);
+    let (live, one, nine) = (pass::Which::Live, pass::Which::OnSite(1), pass::Which::OnSite(9));
+    assert_eq!([reach(live, "/xmlrpc.php"), reach(one, "/xmlrpc.php?a=1"), reach(one, "/%78mlrpc.php")], [Reach::Denied; 3]);
+    assert_eq!([reach(live, "/index.php"), reach(one, "/any/page")], [Reach::Open; 2]);
+    assert_eq!([reach(nine, "/index.php"), reach(nine, "/xmlrpc.php")], [Reach::NoVersion; 2], "a version that nobody is shown");
+}
+
+/// Another server has the version for others than this one: its app would work on other files, and a mail would go where it does not belong.
+#[test]
+fn a_preview_answers_no_visitor_of_the_site_of_another_server_and_the_site_no_preview() {
+    let dir = TempDir::new("app-which");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let (two, three) = (Arc::new(version(&dir, 2)), Arc::new(version(&dir, 3)));
+    let request = raw::read_request(&mut Cursor::new(format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n")), 4096).unwrap();
+    let preview = |site: &Arc<Site>, until: u64| crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(site), of_key: false };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview(&two, 1_000), preview(&three, 50), preview(&shared.get().unwrap(), 1_000)], ..crate::rollout::Picture::default() });
+    let reach = |which: pass::Which| reach(&shared, which, &request, false, 100);
+    assert_eq!([pass::Which::Live, pass::Which::OnSite(1), pass::Which::Preview(2)].map(reach), [Reach::Open; 3]);
+    assert_eq!([pass::Which::OnSite(2), pass::Which::Preview(1), pass::Which::Preview(3), pass::Which::OnSite(3)].map(reach), [Reach::NoVersion; 4], "the link of 3 has ended");
+    // The version gets a share: it is one of the site for everybody.
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new: Arc::clone(&two), old: shared.get().unwrap(), percent: 10 }), previews: vec![preview(&two, 1_000)], ..crate::rollout::Picture::default() });
+    assert_eq!([pass::Which::OnSite(2), pass::Which::Preview(2)].map(reach), [Reach::Open, Reach::NoVersion]);
 }
 
 #[test]

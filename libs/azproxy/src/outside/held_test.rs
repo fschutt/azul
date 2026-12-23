@@ -52,3 +52,12 @@ fn a_damaged_list_is_no_empty_one_and_the_next_mail_begins_it_anew() {
     add(&store, 7, "anna@example.net", NOW).unwrap();
     assert_eq!(read(&store, NOW).unwrap(), [held(7, 1, NOW, "anna@example.net")]);
 }
+
+#[test]
+fn a_list_that_cannot_be_read_is_not_begun_anew() {
+    let (_dir, store) = store();
+    // A folder in its place stands for a disk that fails for a moment.
+    fs::create_dir_all(store.mail_held_file()).unwrap();
+    assert!(read(&store, NOW).is_err() && add(&store, 7, "anna@example.net", NOW).is_err());
+    assert!(store.mail_held_file().is_dir());
+}

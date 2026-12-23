@@ -32,22 +32,27 @@ fn hear(reader: &mut BufReader<UnixStream>) -> String {
 #[test]
 fn a_password_belongs_to_one_version_of_one_site_at_one_door() {
     let key = "0123456789abcdef";
-    let password = password_of(key, "mail", HOST, 7);
-    assert_eq!(version_of(key, "mail", HOST, "v7", &password), Some(7));
-    for (door, host, user) in [("mail", HOST, "v8"), ("mail", HOST, "7"), ("mail", HOST, "v07"), ("mail", HOST, "v+7"), ("mail", "shop.example.org", "v7"), ("hosts", HOST, "v7")] {
-        assert_eq!(version_of(key, door, host, user, &password), None, "{door} {host} {user}");
+    let seven = Caller { version: 7, started: Stands::OnSite };
+    let password = seven.password(key, "mail", HOST);
+    assert_eq!(Caller::of(key, "mail", HOST, "v7", &password), Some(seven));
+    // The preview of the same version has another login, and neither of them can say that it is the other.
+    let preview = Caller { version: 7, started: Stands::Preview };
+    assert_eq!(Caller::of(key, "mail", HOST, "p7", &preview.password(key, "mail", HOST)), Some(preview));
+    assert_eq!(Caller::of(key, "mail", HOST, "v7", &preview.password(key, "mail", HOST)), None);
+    for (door, host, user) in [("mail", HOST, "p7"), ("mail", HOST, "v8"), ("mail", HOST, "7"), ("mail", HOST, "v07"), ("mail", HOST, "v+7"), ("mail", HOST, "\u{e4}7"), ("mail", HOST, ""), ("mail", "shop.example.org", "v7"), ("hosts", HOST, "v7")] {
+        assert_eq!(Caller::of(key, door, host, user, &password), None, "{door} {host} {user}");
     }
-    assert_eq!(version_of("another key", "mail", HOST, "v7", &password), None);
-    assert_eq!(version_of(key, "mail", HOST, "v7", ""), None);
+    assert_eq!(Caller::of("another key", "mail", HOST, "v7", &password), None);
+    assert_eq!(Caller::of(key, "mail", HOST, "v7", ""), None);
 }
 
 #[test]
 fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let one = link(&store, HOST, 1, &[]).unwrap();
-    assert_eq!(one, link(&store, HOST, 1, &[]).unwrap(), "an app that runs goes on when the proxy starts again");
-    let two = link(&store, HOST, 2, &[]).unwrap();
+    let one = link(&store, HOST, 1, Stands::OnSite, &[]).unwrap();
+    assert_eq!(one, link(&store, HOST, 1, Stands::OnSite, &[]).unwrap(), "an app that runs goes on when the proxy starts again");
+    let two = link(&store, HOST, 2, Stands::OnSite, &[]).unwrap();
     assert!(one.mail.password != two.mail.password && one.id() != two.id() && one.mail.socket == two.mail.socket);
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     assert!(!one.mail.password.contains(key.as_str()));
@@ -65,7 +70,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let service = Service { host: HOST.to_string(), key, ..Service::default() };
     let door = service.open_mail(&store, None).unwrap();
-    let way = link(&store, HOST, 4, &[]).unwrap().mail;
+    let way = link(&store, HOST, 4, Stands::OnSite, &[]).unwrap().mail;
     assert_eq!(way.socket, door.socket());
     let mut stream = UnixStream::connect(&way.socket).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -73,7 +78,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(hear(&mut reader).ends_with("azl-mail=not-set-up\r\n"));
     let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("535 "), "the version is not on the site");
-    service.versions.note(&[(4, Stands::OnSite, Vec::new())], 1_800_000_000, &|_| Vec::new());
+    service.versions.note(&[(4, Stands::OnSite, Vec::new())], crate::clock::now(), &|_| Vec::new());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("235 "));
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("554 5.3.5 "));
     // The owner sets the server: the next mail goes out, on the same connection.
@@ -106,9 +111,10 @@ fn a_mail_of_a_preview_reaches_nobody_until_the_owner_wants_it() {
     let server = Server::new(Mood::Good);
     settings::keep(store.proxy_root(), HOST, &server.settings()).unwrap();
     let _door = service.open_mail(&store, None).unwrap();
-    service.versions.note(&[(4, Stands::OnSite, Vec::new()), (5, Stands::Preview, Vec::new())], 1_800_000_000, &|_| Vec::new());
+    let stands = |version: u64| if version == 5 { Stands::Preview } else { Stands::OnSite };
+    service.versions.note(&[(4, stands(4), Vec::new()), (5, stands(5), Vec::new())], crate::clock::now(), &|_| Vec::new());
     let send = |version: u64, to: &str| {
-        let way = link(&store, HOST, version, &[]).unwrap().mail;
+        let way = link(&store, HOST, version, stands(version), &[]).unwrap().mail;
         let mut stream = UnixStream::connect(&way.socket).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -134,18 +140,55 @@ fn a_mail_of_a_preview_reaches_nobody_until_the_owner_wants_it() {
     assert!(server.heard(2).iter().any(|text| text.contains("dora@example.net")));
 }
 
-/// A version that nobody knows is no version of the site, and the one that the runner has live always is.
+/// The process says whose mail it is, and not the place that its version has by now: a customer's order that began before the owner went back is
+/// one of the site, and nothing of a preview is ever passed off as one.
 #[test]
-fn a_version_stands_as_it_did_last() {
+fn a_mail_belongs_to_what_its_process_was_started_as() {
     let versions = Versions::default();
-    assert_eq!([0, 7].map(|version| versions.stands(version, 1)), [Stands::Preview; 2]);
-    versions.note(&[(7, Stands::OnSite, Vec::new()), (8, Stands::Preview, Vec::new())], 1, &|_| Vec::new());
-    assert_eq!([7, 8].map(|version| versions.stands(version, 1)), [Stands::OnSite, Stands::Preview]);
+    let [site, preview] = [Stands::OnSite, Stands::Preview].map(|started| Caller { version: 8, started });
+    let note = |stands: Stands, now: u64| versions.note(&[(7, Stands::OnSite, Vec::new()), (8, stands, Vec::new())], now, &|_| Vec::new());
+    // Nobody was shown it: neither gets in.
+    assert_eq!([site, preview].map(|caller| versions.lets_in(caller, 1_000)), [false; 2]);
+    note(Stands::Preview, 1_000);
+    assert_eq!([site, preview].map(|caller| versions.lets_in(caller, 1_000)), [false, true], "it was never on the site");
+    assert_eq!(versions.whose(preview, 1_000), Whose::Preview);
+    // It goes live. Until its process has started again nobody knows who sends: nothing goes out, and nothing is called taken.
     versions.answering.store(8, Ordering::Relaxed);
-    assert_eq!(versions.stands(8, 1), Stands::OnSite, "at once");
-    versions.note(&[(9, Stands::OnSite, Vec::new())], 2, &|_| Vec::new());
-    versions.answering.store(9, Ordering::Relaxed);
-    assert_eq!([7, 8, 9].map(|version| versions.stands(version, 2)), [Stands::OnSite; 3], "their last requests end");
+    assert_eq!([site, preview].map(|caller| versions.whose(caller, 1_001)), [Whose::Site, Whose::NotKnown], "at once, without a look");
+    note(Stands::OnSite, 1_001);
+    // The owner goes back, and a link of 8 is open: the last orders of its process are the ones of customers.
+    versions.answering.store(7, Ordering::Relaxed);
+    note(Stands::Preview, 1_002);
+    assert_eq!([site, preview].map(|caller| (versions.lets_in(caller, 1_002), versions.whose(caller, 1_002))), [(true, Whose::Site), (true, Whose::NotKnown)]);
+    note(Stands::Preview, 1_002 + SETTLES);
+    assert_eq!(versions.whose(preview, 1_002 + SETTLES), Whose::Preview);
+    // An hour later the login of the site is good for nothing, also when the app kept it.
+    note(Stands::Preview, 1_002 + STAYS);
+    assert_eq!([site, preview].map(|caller| versions.lets_in(caller, 1_002 + STAYS)), [false, true]);
+}
+
+/// The whole way through the look of the service and what the visitors are shown, with a share that begins between two looks.
+#[test]
+fn a_preview_that_gets_visitors_of_the_site_hears_that_it_changes() {
+    let dir = TempDir::new("outside");
+    let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
+    let service = Service { host: HOST.to_string(), key: made_secret(store.proxy_root(), HOST, KEY).unwrap(), ..Service::default() };
+    let server = Server::new(Mood::Good);
+    settings::keep(store.proxy_root(), HOST, &server.settings()).unwrap();
+    let _door = service.open_mail(&store, None).unwrap();
+    service.versions.note(&[(5, Stands::Preview, Vec::new())], crate::clock::now(), &|_| Vec::new());
+    let way = link(&store, HOST, 5, Stands::Preview, &[]).unwrap().mail;
+    let mut stream = UnixStream::connect(&way.socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    hear(&mut reader);
+    let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
+    assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("235 "));
+    service.versions.answering.store(5, Ordering::Relaxed);
+    assert!(ask(&mut stream, &mut reader, "MAIL FROM:<shop@b.example>").starts_with("451 4.3.2 "));
+    let last = crate::relay::audit::newest(&store.mail_log_file(), 10).unwrap();
+    assert_eq!((last.len(), last[0].kind.as_str()), (1, "changing"));
+    assert!(held::read(&store, crate::clock::now()).unwrap().is_empty() && server.heard(0).is_empty());
 }
 
 /// A new version that does not start: the one before goes on answering, for days if nobody looks.
@@ -156,15 +199,16 @@ fn the_version_that_answers_may_use_the_doors_for_as_long_as_it_answers() {
     let note = |version: u64, now: u64| versions.note(&[(version, Stands::OnSite, vec![format!("h{version}.example.org")])], now, &|_| vec!["disk.example.org".to_string()]);
     note(7, 1_000);
     note(8, 1_000 + STAYS + 1);
-    assert_eq!([0, 7, 8].map(|version| versions.is_on(version)), [false, false, true]);
+    let is_on = |version: u64, now: u64| versions.lets_in(Caller { version, started: Stands::OnSite }, now);
+    assert_eq!([0, 7, 8].map(|version| is_on(version, 1_000 + STAYS + 1)), [false, false, true]);
     versions.answering.store(7, Ordering::Relaxed);
-    assert!(versions.is_on(7), "at once, also after a new start of the proxy");
+    assert!(is_on(7, 1_000 + STAYS + 1), "at once, also after a new start of the proxy");
     note(8, 100_000);
     versions.answering.store(8, Ordering::Relaxed);
     note(8, 100_000 + STAYS);
-    assert!(versions.is_on(7), "its last requests end");
+    assert!(is_on(7, 100_000 + STAYS), "its last requests end");
     note(8, 100_001 + STAYS);
-    assert!(!versions.is_on(7) && versions.is_on(8));
+    assert!(!is_on(7, 100_001 + STAYS) && is_on(8, 100_001 + STAYS));
     assert!(matches!((versions.listed(8, "h8.example.org"), versions.listed(8, "h7.example.org"), versions.listed(7, "h7.example.org")), (Listed::Yes, Listed::No, Listed::OldVersion)));
     versions.answering.store(7, Ordering::Relaxed);
     note(8, 200_000);
@@ -176,17 +220,18 @@ fn the_version_that_answers_may_use_the_doors_for_as_long_as_it_answers() {
 fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    assert!(link(&store, HOST, 1, &[]).unwrap().hosts.is_none(), "a version without a list has no such door");
+    let stands = |version: u64| if version == 5 { Stands::Preview } else { Stands::OnSite };
+    assert!(link(&store, HOST, 1, stands(1), &[]).unwrap().hosts.is_none(), "a version without a list has no such door");
     let names = ["localhost".to_string()];
-    let way = link(&store, HOST, 4, &names).unwrap().hosts.unwrap();
-    assert_eq!((way.names.as_slice(), way.door.password == link(&store, HOST, 4, &names).unwrap().mail.password), (&names[..], false));
+    let way = link(&store, HOST, 4, stands(4), &names).unwrap().hosts.unwrap();
+    assert_eq!((way.names.as_slice(), way.door.password == link(&store, HOST, 4, stands(4), &names).unwrap().mail.password), (&names[..], false));
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
-    service.versions.note(&[(4, Stands::OnSite, names.to_vec()), (5, Stands::Preview, Vec::new())], 1, &|_| Vec::new());
+    service.versions.note(&[(4, stands(4), names.to_vec()), (5, stands(5), Vec::new())], crate::clock::now(), &|_| Vec::new());
     service.note(&store).unwrap();
     let _door = service.open_hosts(&store, None).unwrap();
     let ask = |version: u64, target: &str| {
-        let door = link(&store, HOST, version, &names).unwrap().hosts.unwrap().door;
+        let door = link(&store, HOST, version, stands(version), &names).unwrap().hosts.unwrap().door;
         let login = azlin_sdt::text::base64_std(format!("{}:{}", door.user, door.password).as_bytes());
         let mut stream = UnixStream::connect(&door.socket).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();

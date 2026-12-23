@@ -4743,6 +4743,7 @@ azworkspace-outside-kept-back = { $count ->
     [one] Eine E-Mail aus Vorschauen nicht gesendet, an { $to }
    *[other] { $count } E-Mails aus Vorschauen nicht gesendet, die letzte an { $to }
 }
+azworkspace-outside-kept-back-unknown = E-Mails aus Vorschauen: Anzahl nicht lesbar
 azworkspace-outside-save = Speichern
 azworkspace-outside-saved = Mailserver auf allen Servern gespeichert.
 azworkspace-outside-off = Entfernen
@@ -4759,6 +4760,7 @@ azworkspace-outside-save-first = Speichern Sie zuerst: Der Test nimmt, was gespe
 azworkspace-outside-no-address = Geben Sie eine Mailadresse für den Test ein.
 azworkspace-outside-sent = Gesendet
 azworkspace-outside-held = Vorschau, nicht gesendet
+azworkspace-outside-changing = Version wechselte gerade, nicht gesendet
 azworkspace-outside-refused = Vom Mailserver abgelehnt
 azworkspace-outside-refused-here = Keine gültige E-Mail
 azworkspace-outside-away = Mailserver antwortet nicht

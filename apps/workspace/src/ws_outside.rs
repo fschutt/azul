@@ -51,7 +51,7 @@ pub(crate) struct MailServer {
 pub(crate) enum Stand {
     NotSetUp,
     Set(MailServer),
-    Unreadable { why: String },
+    Unreadable,
     /// Its azproxy says it with a word that this program does not know.
     NotKnown,
     /// The server, or the network with this name, did not say.
@@ -84,12 +84,14 @@ pub(crate) struct Line {
 }
 
 /// The mails of previews that went to nobody, of all servers together.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KeptBack {
-    pub(crate) mails: u64,
-    /// The newest of them: when it came, and the address of its last recipient.
-    pub(crate) at: u64,
-    pub(crate) to: String,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeptBack {
+    #[default]
+    None,
+    /// So many. The newest of them: when it came, and the address of its last recipient.
+    Mails { mails: u64, at: u64, to: String },
+    /// A server cannot read its list.
+    NotKnown,
 }
 
 /// Why the app did not get to a host.
@@ -125,7 +127,7 @@ pub(crate) struct Held {
     pub(crate) stands: Vec<(String, Stand)>,
     /// The newest mails of all servers.
     pub(crate) last: Vec<Line>,
-    pub(crate) kept_back: Option<KeptBack>,
+    pub(crate) kept_back: KeptBack,
     pub(crate) reach: Reach,
 }
 
@@ -140,14 +142,14 @@ impl Held {
     pub(crate) fn server(&self) -> Option<&MailServer> {
         self.stands.iter().find_map(|(_, stand)| match stand {
             Stand::Set(server) => Some(server),
-            Stand::NotSetUp | Stand::Unreadable { .. } | Stand::NotKnown | Stand::Silent { .. } => None,
+            Stand::NotSetUp | Stand::Unreadable | Stand::NotKnown | Stand::Silent { .. } => None,
         })
     }
 
     /// Whether there is something to take away.
     pub(crate) fn has_any(&self) -> bool {
         self.stands.iter().any(|(_, stand)| match stand {
-            Stand::Set(_) | Stand::Unreadable { .. } | Stand::NotKnown | Stand::Silent { .. } => true,
+            Stand::Set(_) | Stand::Unreadable | Stand::NotKnown | Stand::Silent { .. } => true,
             Stand::NotSetUp => false,
         })
     }
@@ -429,21 +431,24 @@ fn stand_of(answer: &Value) -> Stand {
     match (answer["is"].as_str().and_then(Is::of_word), answer["settings"]["previews"].as_str().and_then(Previews::of_word)) {
         (Some(Is::NotSetUp), _) => Stand::NotSetUp,
         (Some(Is::Set), Some(previews)) if server.is_object() => Stand::Set(MailServer { host: text(&server["host"]), port: server["port"].as_u64().unwrap_or(0), user: text(&server["user"]), from: text(&server["from"]), per_hour: answer["settings"]["per_hour"].as_u64().unwrap_or(0), previews }),
-        (Some(Is::Unreadable), _) => Stand::Unreadable { why: text(&answer["message"]) },
+        (Some(Is::Unreadable), _) => Stand::Unreadable,
         // Settings of which it is not known what becomes of the mails of a preview are not shown as if it were.
         (Some(Is::Set) | None, _) => Stand::NotKnown,
     }
 }
 
 /// The mails of previews that went to nobody, from the answers of the servers.
-fn kept_back(answers: &[&Value]) -> Option<KeptBack> {
-    let all: Vec<KeptBack> = answers
+fn kept_back(answers: &[&Value]) -> KeptBack {
+    if answers.iter().any(|answer| !answer["held"].is_array()) {
+        return KeptBack::NotKnown;
+    }
+    let all: Vec<(u64, u64, String)> = answers
         .iter()
         .flat_map(|answer| answer["held"].as_array().into_iter().flatten().take(64))
-        .filter_map(|one| Some(KeptBack { mails: one["mails"].as_u64()?, at: one["at"].as_u64()?, to: one["to"].as_str()?.chars().take(MOST_TYPED).collect() }))
+        .filter_map(|one| Some((one["mails"].as_u64()?, one["at"].as_u64()?, one["to"].as_str()?.chars().take(MOST_TYPED).collect())))
         .collect();
-    let mails = all.iter().fold(0, |sum: u64, one| sum.saturating_add(one.mails));
-    all.into_iter().max_by_key(|one| one.at).map(|newest| KeptBack { mails, ..newest })
+    let mails = all.iter().fold(0, |sum: u64, (mails, _, _)| sum.saturating_add(*mails));
+    all.into_iter().max_by_key(|(_, at, _)| *at).map_or(KeptBack::None, |(_, at, to)| KeptBack::Mails { mails, at, to })
 }
 
 /// The hosts of the app, from the answers of the servers.

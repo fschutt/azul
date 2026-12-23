@@ -24,6 +24,7 @@ use azul_crypto::ct::ct_eq;
 use super::{
     outcome::{Limit, No, Outcome, Reason},
     settings::{MailSettings, Previews, Stand},
+    Caller, Whose,
 };
 use crate::{
     acme::unbase64,
@@ -32,7 +33,6 @@ use crate::{
         counts::{Counts, Rate, Who},
         mail::{coded_words, is_address},
     },
-    server::Stands,
     visitor::{
         access::{mail_address, Mail},
         mail::{Fault, Handing},
@@ -84,8 +84,8 @@ pub struct Over {
     pub outcome: Outcome,
 }
 
-/// Whether a user name and a password are the ones of an app of this site: the version of the app.
-pub type Login = Arc<dyn Fn(&str, &str) -> Option<u64> + Send + Sync>;
+/// Whether a user name and a password are the ones of an app of this site: which one it is.
+pub type Login = Arc<dyn Fn(&str, &str) -> Option<Caller> + Send + Sync>;
 
 /// What the door needs. A test hands in its own.
 #[derive(Clone)]
@@ -93,8 +93,8 @@ pub struct Desk {
     pub site: String,
     pub login: Login,
     pub stand: Arc<dyn Fn() -> Stand + Send + Sync>,
-    /// How a version stands at this moment. The deployment says it, and nothing that the app says or sends.
-    pub(crate) stands: Arc<dyn Fn(u64) -> Stands + Send + Sync>,
+    /// Whose mail an app hands over at this moment. The deployment says it, and nothing that the app says or sends.
+    pub(crate) whose: Arc<dyn Fn(Caller) -> Whose + Send + Sync>,
     /// What is known of a mail server that is not asked now, because it was not reached a moment ago.
     pub away: Arc<dyn Fn(&Mail) -> Option<Fault> + Send + Sync>,
     pub open: Arc<dyn Fn(&Mail) -> Result<Handing, Fault> + Send + Sync>,
@@ -111,21 +111,16 @@ enum Goes {
     Out,
     /// To nobody.
     Nowhere,
+    /// Back to the app: nobody knows where it has to go.
+    Back,
 }
 
 impl Goes {
-    fn of(stands: Stands, previews: Previews) -> Goes {
-        match (stands, previews) {
-            (Stands::OnSite, Previews::Hold | Previews::Send) | (Stands::Preview, Previews::Send) => Goes::Out,
-            (Stands::Preview, Previews::Hold) => Goes::Nowhere,
-        }
-    }
-
-    /// What its recipients are counted under: the mails that go nowhere use up nothing of the hour of the site.
-    const fn counted(self) -> &'static str {
-        match self {
-            Goes::Out => "mail",
-            Goes::Nowhere => "held",
+    fn of(whose: Whose, previews: Previews) -> Goes {
+        match (whose, previews) {
+            (Whose::Site | Whose::Preview | Whose::NotKnown, Previews::Send) | (Whose::Site, Previews::Hold) => Goes::Out,
+            (Whose::Preview, Previews::Hold) => Goes::Nowhere,
+            (Whose::NotKnown, Previews::Hold) => Goes::Back,
         }
     }
 }
@@ -138,10 +133,12 @@ enum Way {
 }
 
 impl Way {
-    const fn goes(&self) -> Goes {
+    /// Whether the site has so many recipients left in this hour, and counts them. The mails that go nowhere use up nothing of it and have no
+    /// limit: the app is to see nothing of all this.
+    fn spend(&self, counts: &Counts, recipients: u64, hour: Rate, now_ms: u64) -> Result<(), Limit> {
         match self {
-            Way::Out(_) => Goes::Out,
-            Way::Nowhere { .. } => Goes::Nowhere,
+            Way::Out(_) => counts.spend("mail", recipients, &[(Who::Site, hour)], now_ms).map_err(|_| Limit::Hour),
+            Way::Nowhere { .. } => Ok(()),
         }
     }
 
@@ -189,7 +186,7 @@ struct Session<'a> {
     reader: BufReader<&'a UnixStream>,
     out: &'a UnixStream,
     began: Instant,
-    version: Option<u64>,
+    caller: Option<Caller>,
     begun: Option<Begun>,
 }
 
@@ -211,7 +208,7 @@ pub fn serve(stream: &UnixStream, guest: &Guest, desk: &Desk) {
     if stream.set_read_timeout(Some(SIGN_IN)).and_then(|()| stream.set_write_timeout(Some(SILENT))).is_err() {
         return;
     }
-    let mut session = Session { desk, guest, reader: BufReader::new(stream), out: stream, began: Instant::now(), version: None, begun: None };
+    let mut session = Session { desk, guest, reader: BufReader::new(stream), out: stream, began: Instant::now(), caller: None, begun: None };
     // A connection that broke ends the session, wherever it was.
     let talked = session.talk();
     if session.begun.is_some() {
@@ -294,7 +291,7 @@ impl Session<'_> {
 
     /// The end of this connection.
     fn until(&self) -> Instant {
-        self.began + if self.version.is_some() { LIFE } else { SIGN_IN }
+        self.began + if self.caller.is_some() { LIFE } else { SIGN_IN }
     }
 
     fn talk(&mut self) -> io::Result<()> {
@@ -400,11 +397,11 @@ impl Session<'_> {
             }
             _ => None,
         };
-        self.version = pair.and_then(|(user, password)| (self.desk.login)(&user, &password));
-        if self.version.is_some() {
+        self.caller = pair.and_then(|(user, password)| (self.desk.login)(&user, &password));
+        if self.caller.is_some() {
             self.out.set_read_timeout(Some(SILENT))?;
         }
-        Ok(self.version.is_some())
+        Ok(self.caller.is_some())
     }
 
     /// Ends the mail that is on the way, with what became of it.
@@ -437,7 +434,7 @@ impl Session<'_> {
     }
 
     fn sender(&mut self, rest: &str) -> io::Result<Go> {
-        let Some(version) = self.version else {
+        let Some(caller) = self.caller else {
             self.say("530 5.7.0 Sign in first")?;
             return Ok(Go::On);
         };
@@ -451,8 +448,9 @@ impl Session<'_> {
         };
         let size = parameters.split_whitespace().find_map(|word| word.get(..5).filter(|head| head.eq_ignore_ascii_case("SIZE=")).and(word.get(5..)?.parse::<u64>().ok()));
         if size.is_some_and(|size| size > MOST_MAIL as u64) {
-            return self.no_mail(version, Outcome::LimitReached(Limit::Size));
+            return self.no_mail(caller.version, Outcome::LimitReached(Limit::Size));
         }
+        let version = caller.version;
         let settings = match (self.desk.stand)() {
             Stand::Set(settings) => settings,
             Stand::NotSetUp => return self.no_mail(version, Outcome::NotSetUp),
@@ -461,13 +459,13 @@ impl Session<'_> {
         // A site whose hour is used up, and an app that begins one mail after the other, do not reach the mail server.
         let (hour, begins) = (hour_of(settings.per_hour), hour_of(settings.per_hour.saturating_add(MORE_BEGUN)));
         let now = (self.desk.now_ms)();
-        let goes = Goes::of((self.desk.stands)(version), settings.previews);
-        if self.desk.counts.is_full(goes.counted(), &Who::Site, hour, now) {
-            return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
-        }
-        let way = match goes {
+        let way = match Goes::of((self.desk.whose)(caller), settings.previews) {
             Goes::Nowhere => Way::Nowhere { to: String::new() },
+            Goes::Back => return self.no_mail(version, Outcome::Changing),
             Goes::Out => {
+                if self.desk.counts.is_full("mail", &Who::Site, hour, now) {
+                    return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
+                }
                 if let Some(fault) = (self.desk.away)(&settings.server) {
                     return self.no_mail(version, outcome_of(fault, &settings, None));
                 }
@@ -536,8 +534,8 @@ impl Session<'_> {
         }
         let Begun { version, settings, mut way, domains, taken, asked, .. } = begun;
         let over = |desk: &Desk, outcome: Outcome| (desk.over)(&Over { version, domains: domains.clone(), recipients: taken, refused: asked - taken, outcome });
-        if self.desk.counts.spend(way.goes().counted(), taken as u64, &[(Who::Site, hour_of(settings.per_hour))], (self.desk.now_ms)()).is_err() {
-            let outcome = Outcome::LimitReached(Limit::Hour);
+        if let Err(limit) = way.spend(&self.desk.counts, taken as u64, hour_of(settings.per_hour), (self.desk.now_ms)()) {
+            let outcome = Outcome::LimitReached(limit);
             let reply = outcome.reply();
             over(self.desk, outcome);
             self.say(&reply)?;

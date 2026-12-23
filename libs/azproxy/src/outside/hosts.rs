@@ -201,7 +201,7 @@ fn version_of(lines: &[String], login: &Login) -> Option<u64> {
     }
     let pair = String::from_utf8(unbase64(text.trim(), false)?).ok()?;
     let (user, password) = pair.split_once(':')?;
-    login(user, password)
+    login(user, password).map(|caller| caller.version)
 }
 
 /// The host and the port of `CONNECT NAME:PORT HTTP/1.1`.

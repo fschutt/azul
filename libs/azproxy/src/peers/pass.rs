@@ -37,11 +37,34 @@ const MOST_STEPS: usize = 8;
 /// The most bytes of the words of a refusal.
 const MOST_REFUSAL: usize = 4096;
 
+/// The version that another server is asked for, and for whom: its preview runs on a copy of the files, and its mails go to nobody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The one that is live there, whatever its number is.
+    Live,
+    /// This one, for a visitor of the site.
+    OnSite(u64),
+    /// This one, for a browser with the link of its preview.
+    Preview(u64),
+}
+
+impl Which {
+    #[must_use]
+    pub const fn number(self) -> Option<u64> {
+        match self {
+            Which::Live => None,
+            Which::OnSite(version) | Which::Preview(version) => Some(version),
+        }
+    }
+}
+
 /// A request and what the visitor is shown.
 pub struct Work<'a> {
     pub hub: &'a Arc<Hub>,
     pub app: &'a str,
     pub version: u64,
+    /// How the version stands on this server.
+    pub(crate) stands: crate::server::Stands,
     pub root: [u8; 32],
     pub request: &'a Request,
     /// The visitor has signed in here and may see the path ([`crate::app::reach`]).
@@ -248,10 +271,12 @@ impl Write for Pieces<'_> {
 /// The question that offers a request to another server: what it needs to know, an empty line, and the head of the request. Headers that
 /// only servers may send are taken out; the runner's side sets them from the lines above.
 #[must_use]
-pub fn question(app: &str, version: Option<u64>, request: &Request, signed_in: bool, visit: &Visit<'_>, offer: bool) -> String {
+pub fn question(app: &str, which: Which, request: &Request, signed_in: bool, visit: &Visit<'_>, offer: bool) -> String {
     let mut text = format!("pass {app}\naddress {}\nhttps {}\nbody {}\nwait {}\n", visit.peer, u8::from(visit.https), visit.body_cap, visit.wait.as_secs());
-    if let Some(version) = version {
-        text.push_str(&format!("version {version}\n"));
+    match which {
+        Which::Live => {}
+        Which::OnSite(version) => text.push_str(&format!("version {version}\n")),
+        Which::Preview(version) => text.push_str(&format!("preview {version}\n")),
     }
     if offer {
         text.push_str("offer\n");
@@ -289,10 +314,10 @@ fn refusal_of(reply: &str) -> Option<Refused> {
 /// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes. The second value of an error says that the link had
 /// waited in the pool and may have ended with the server that was there before: a new one is worth a try.
 #[allow(clippy::too_many_arguments)]
-fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: Option<u64>, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, bool)> {
+fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, bool)> {
     let framing = raw::framing(&request.headers).unwrap_or(Framing::None);
     let offer = framing != Framing::None || !is_safe(&request.method);
-    let text = question(app, version, request, signed_in, visit, offer);
+    let text = question(app, which, request, signed_in, visit, offer);
     if text.len() > MOST_QUESTION {
         peer.ended(app, None);
         return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), false));
@@ -362,7 +387,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
     match refused {
         Some(refused) => Err((Stopped::Refused(refused), false)),
         None if nothing_came => Err((Stopped::Broken { ran: true }, false)),
-        None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, content: bridge::Content::Made, body_read: true, whole, version }),
+        None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, content: bridge::Content::Made, body_read: true, whole, version: which.number() }),
     }
 }
 
@@ -397,12 +422,12 @@ fn copy_body<R: BufRead>(reader: &mut Once<'_, R>, length: u64, sink: &mut dyn W
 
 /// Has `peer` run the request; a link that waited too long is replaced by a new one once.
 #[allow(clippy::too_many_arguments)]
-fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: Option<u64>, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, Stopped> {
+fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, Stopped> {
     peer.passed.fetch_add(1, Ordering::Relaxed);
     let mut fresh = false;
     loop {
         peer.sent(app);
-        let (stopped, waited) = match try_there(hub, peer, app, version, request, signed_in, reader, writer, visit, fresh) {
+        let (stopped, waited) = match try_there(hub, peer, app, which, request, signed_in, reader, writer, visit, fresh) {
             Ok(relayed) => {
                 if !relayed.whole {
                     peer.failed.fetch_add(1, Ordering::Relaxed);
@@ -459,6 +484,10 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
     // Whether the last refusal is one of the runner of this server, which had the whole request: that counts against the version here.
     let mut last_whole = false;
     let mut reader = Once { inner: reader, used: false };
+    let this = match work.stands {
+        crate::server::Stands::OnSite => Which::OnSite(work.version),
+        crate::server::Stands::Preview => Which::Preview(work.version),
+    };
     // The servers that broke off are not asked for the same request again: whatever broke them would do it once more.
     let mut broke: Vec<Arc<Peer>> = Vec::new();
     let mut steps = hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS).peekable();
@@ -479,7 +508,7 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                     again
                 }
             },
-            Step::There { peer, exact } => match run_there(hub, &peer, app, exact.then_some(work.version), request, work.signed_in, &mut reader, writer, visit) {
+            Step::There { peer, exact } => match run_there(hub, &peer, app, if exact { this } else { Which::Live }, request, work.signed_in, &mut reader, writer, visit) {
                 Ok(relayed) => return Ran { relayed, same: exact },
                 Err(Stopped::Refused(refused)) => {
                     let again = refused.again;

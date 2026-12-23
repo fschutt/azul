@@ -39,9 +39,12 @@ pub enum No {
 pub enum Outcome {
     /// The mail server has it, with its answer.
     Sent { answer: String },
-    /// It is a mail of a preview: nobody gets it, and the app does not know that. `to` is the address of its last recipient, for the owner; it is
-    /// in no log.
+    /// It is a mail of a preview: nobody gets it. The app gets the code of a mail that was sent. `to` is the address of its last recipient, for
+    /// the owner; it is in no log.
     Held { to: String },
+    /// The version goes from a preview to the site or back at this moment, so nobody knows whether a visitor of the site waits for the mail. It
+    /// was not sent.
+    Changing,
     Refused(No),
     /// The mail server is not reached or broke off before it had the mail.
     Away { step: Step, why: String },
@@ -71,6 +74,7 @@ impl From<Fault> for Outcome {
 pub enum Kind {
     Sent,
     Held,
+    Changing,
     RefusedHere,
     RefusedByServer,
     Away,
@@ -84,13 +88,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [Kind::Sent, Kind::Held, Kind::RefusedHere, Kind::RefusedByServer, Kind::Away, Kind::NotSetUp, Kind::Unreadable, Kind::LimitHour, Kind::LimitRecipients, Kind::LimitSize, Kind::Unknown, Kind::GivenUp];
+    pub const ALL: [Kind; 13] = [Kind::Sent, Kind::Held, Kind::Changing, Kind::RefusedHere, Kind::RefusedByServer, Kind::Away, Kind::NotSetUp, Kind::Unreadable, Kind::LimitHour, Kind::LimitRecipients, Kind::LimitSize, Kind::Unknown, Kind::GivenUp];
 
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             Kind::Sent => "sent",
             Kind::Held => "held",
+            Kind::Changing => "changing",
             Kind::RefusedHere => "refused-here",
             Kind::RefusedByServer => "refused-by-server",
             Kind::Away => "away",
@@ -117,6 +122,7 @@ impl Outcome {
         match self {
             Outcome::Sent { .. } => Kind::Sent,
             Outcome::Held { .. } => Kind::Held,
+            Outcome::Changing => Kind::Changing,
             Outcome::Refused(No::Door(_)) => Kind::RefusedHere,
             Outcome::Refused(No::Server { .. }) => Kind::RefusedByServer,
             Outcome::Away { .. } => Kind::Away,
@@ -142,6 +148,7 @@ impl Outcome {
         match self {
             Outcome::Sent { answer } => answer.clone(),
             Outcome::Held { .. } => "it is a mail of a preview, and nobody gets it".to_string(),
+            Outcome::Changing => "the version goes from a preview to the site or back, and its app starts again".to_string(),
             Outcome::Refused(No::Server { step, code, words }) => Fault::Refused { step: *step, code: *code, words: words.clone() }.to_string(),
             Outcome::Refused(No::Door(Reason::Address)) => "a recipient is no mail address".to_string(),
             Outcome::Refused(No::Door(Reason::Form)) => "the head of the mail or one of its lines is too long".to_string(),
@@ -159,6 +166,7 @@ impl Outcome {
                 words => format!("250 2.0.0 {words}"),
             },
             Outcome::Held { .. } => "250 2.0.0 Taken. This is a preview, so nobody gets the mail".to_string(),
+            Outcome::Changing => "451 4.3.2 This version goes from a preview to the site or back: try again in a minute".to_string(),
             Outcome::Refused(No::Server { step: Step::Recipient | Step::Text | Step::Sender, code, words }) if (400..600).contains(code) => format!("{code} {words} (the mail server of this site)"),
             Outcome::Refused(No::Server { .. }) => "451 4.3.0 The mail server of this site does not take mails from it".to_string(),
             Outcome::Refused(No::Door(Reason::Address)) => "553 5.1.3 This is no mail address".to_string(),

@@ -7,15 +7,20 @@ fn what_one_server_asks_is_what_the_other_reads_and_a_visitor_cannot_forge_it() 
     let request = raw::read_request(&mut Cursor::new(head), 65536).unwrap();
     let add = [("Set-Cookie".to_string(), "azp-bucket=1".to_string()), ("Bad".to_string(), "x\r\nInjected: 1".to_string())];
     let visit = Visit { site: "blog.example", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 77, wait: Duration::from_secs(9), add_headers: &add, error_page: None, ahead: None, patient: false };
-    let text = question("blog.example", Some(4), &request, true, &visit, true);
+    let text = question("blog.example", Which::OnSite(4), &request, true, &visit, true);
     let (first, rest) = text.split_once('\n').unwrap();
     assert_eq!(first, "pass blog.example");
     let passed = read_pass(rest).unwrap();
     assert!(passed.signed_in && !read_pass(&rest.replace("signed-in\n", "")).unwrap().signed_in);
-    assert_eq!((passed.version, passed.address, passed.https, passed.body_cap, passed.wait, is_offer(rest)), (Some(4), visit.peer, true, 77, visit.wait, true));
+    assert_eq!((passed.asked, passed.address, passed.https, passed.body_cap, passed.wait, is_offer(rest)), (Which::OnSite(4), visit.peer, true, 77, visit.wait, true));
+    // For whom the version is asked goes along.
+    for which in [Which::Live, Which::OnSite(4), Which::Preview(4)] {
+        let text = question("blog.example", which, &request, true, &visit, true);
+        assert_eq!(read_pass(text.split_once('\n').unwrap().1).unwrap().asked, which);
+    }
     assert_eq!(passed.add, add[..1]);
     assert_eq!((passed.request.method.as_str(), passed.request.target.as_str()), ("POST", "/save?a=1"));
-    assert!(!is_offer(&question("blog.example", None, &request, false, &visit, false)), "a header of the visitor is no word of a server");
+    assert!(!is_offer(&question("blog.example", Which::Live, &request, false, &visit, false)), "a header of the visitor is no word of a server");
     let names: Vec<&str> = passed.request.headers.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["Host", "Cookie", "offer", "Content-Length"]);
 }

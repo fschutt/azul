@@ -87,18 +87,18 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
     let root = proxy.proxy_root();
-    let note = |name: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more: "" });
+    let note = |name: &str, more: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more });
     let answer = match verb {
         Verb::Set => {
             let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
             let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
             settings::keep(root, host, &settings)?;
-            note(&settings.server.host);
+            note(&settings.server.host, of_previews(settings.previews));
             json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}; {}", settings.server.host, settings.server.from, of_previews(settings.previews)) })
         }
         Verb::Off => {
             settings::forget(root, host)?;
-            note("off");
+            note("off", "");
             json!({ "ok": true, "message": format!("{host} has no mail server") })
         }
         Verb::Test => {
@@ -119,7 +119,7 @@ fn tested(outcome: &Outcome) -> Value {
     let left = match outcome {
         Outcome::Sent { .. } => return json!({ "ok": true, "outcome": outcome.to_json(), "message": words }),
         Outcome::Unknown { .. } => Left::Open(reason),
-        Outcome::Held { .. } | Outcome::Refused(_) | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::Away { .. } | Outcome::GivenUp => Left::Undone(reason),
+        Outcome::Held { .. } | Outcome::Changing | Outcome::Refused(_) | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::Away { .. } | Outcome::GivenUp => Left::Undone(reason),
     };
     json!({ "ok": true, "outcome": outcome.to_json(), "message": "the test mail", "left": [rows::left_to_value(&left)] })
 }
@@ -216,10 +216,10 @@ pub fn test(stand: &Stand, host: &str, to: &str, now: u64) -> Result<Outcome, Fa
     Ok(sent.map_or_else(Outcome::from, |answer| Outcome::Sent { answer }))
 }
 
-/// What becomes of the mails of the previews, in words.
+/// What becomes of the mails of the previews, in words. The version of a preview that visitors of the site get as well has one app for both.
 const fn of_previews(previews: Previews) -> &'static str {
     match previews {
-        Previews::Hold => "the mails of its previews go to nobody",
+        Previews::Hold => "the mails of a version that only a preview shows go to nobody",
         Previews::Send => "the mails of its previews go out, too",
     }
 }
@@ -235,9 +235,14 @@ fn status(site: &Store, stand: &Stand, host: &str, limit: usize, now: u64) -> Re
         Stand::Unreadable { why } => (Value::Null, format!("the mail settings of {host} cannot be read: {why}")),
     };
     let lines: Vec<String> = last.iter().filter(|line| line.alias == "mail").map(|line| format!("\n{} {} to {} ({}) {}", crate::http::http_date(line.ts), line.kind, if line.stmt.is_empty() { "nobody" } else { &line.stmt }, line.count, line.reason)).collect();
-    let held = held::read(site, now)?;
-    let held_lines: Vec<String> = held.iter().map(|one| format!("\nheld {} of the preview of version {}, the last one on {} to {}", if one.mails == 1 { "1 mail".to_string() } else { format!("{} mails", one.mails) }, one.version, crate::http::http_date(one.at), one.to)).collect();
-    let held: Vec<Value> = held.iter().map(Held::to_json).collect();
+    // A list that cannot be read is no empty one, and the rest is said all the same.
+    let (held, held_lines) = match held::read(site, now) {
+        Ok(held) => {
+            let lines: Vec<String> = held.iter().map(|one| format!("\nheld {} of the preview of version {}, the last one on {} to {}", if one.mails == 1 { "1 mail".to_string() } else { format!("{} mails", one.mails) }, one.version, crate::http::http_date(one.at), one.to)).collect();
+            (Value::Array(held.iter().map(Held::to_json).collect()), lines)
+        }
+        Err(why) => (Value::Null, vec![format!("\nhow many mails of its previews were held is not known: {}", why.message)]),
+    };
     Ok(json!({ "ok": true, "is": stand.is().word(), "settings": settings, "last": rows, "held": held, "message": format!("{words}{}{}", held_lines.concat(), lines.concat()) }))
 }
 

@@ -12,7 +12,7 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_groups_ui::gbutton,
+    ws_groups_ui::{advanced_toggle, gbutton},
     ws_look::{ago_seconds, button, card, controls, danger, dot, field, heading, muted, plain, say, secret_field},
     ws_outside::{Became, Held, KeptBack, Line, NotReached, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Trouble, Why},
     ws_runners_ui::switch,
@@ -30,6 +30,7 @@ fn became(became: Became) -> (Level, &'static str) {
     match became {
         Became::Known(Kind::Sent) => (Level::Ok, "azworkspace-outside-sent"),
         Became::Known(Kind::Held) => (Level::Warn, "azworkspace-outside-held"),
+        Became::Known(Kind::Changing) => (Level::Warn, "azworkspace-outside-changing"),
         Became::Known(Kind::RefusedHere) => (Level::Fail, "azworkspace-outside-refused-here"),
         Became::Known(Kind::RefusedByServer) => (Level::Fail, "azworkspace-outside-refused"),
         Became::Known(Kind::Away) => (Level::Fail, "azworkspace-outside-away"),
@@ -67,7 +68,7 @@ fn stand(stand: &Stand) -> (Level, String) {
             let words = format!("{}:{}, {}", server.host, server.port, server.from);
             (Level::Ok, if is_on(server.previews) { format!("{words}, {}", t("azworkspace-outside-previews-too")) } else { words })
         }
-        Stand::Unreadable { why } => (Level::Fail, with_words(&t("azworkspace-outside-unreadable"), why)),
+        Stand::Unreadable => (Level::Fail, t("azworkspace-outside-unreadable")),
         Stand::NotKnown => (Level::Warn, t("azworkspace-outside-not-known")),
         Stand::Silent { why } => (Level::Fail, trouble(why)),
     }
@@ -124,9 +125,13 @@ fn last(lines: &[Line], now: u64) -> Dom {
 }
 
 /// How many mails of previews went to nobody, and the last address.
-fn kept_back(one: &KeptBack, now: u64) -> Dom {
-    let what = t_args("azworkspace-outside-kept-back", &[("count", Arg::from(one.mails)), ("to", Arg::from(one.to.as_str()))]);
-    line(Level::Warn, &format!("{what}, {}", ago_seconds(now.saturating_sub(one.at)))).with_id("workspace-outside-kept-back")
+fn kept_back(back: &KeptBack, now: u64) -> Option<Dom> {
+    let text = match back {
+        KeptBack::None => return None,
+        KeptBack::Mails { mails, at, to } => format!("{}, {}", t_args("azworkspace-outside-kept-back", &[("count", Arg::from(*mails)), ("to", Arg::from(to.as_str()))]), ago_seconds(now.saturating_sub(*at))),
+        KeptBack::NotKnown => t("azworkspace-outside-kept-back-unknown"),
+    };
+    Some(line(Level::Warn, &text).with_id("workspace-outside-kept-back"))
 }
 
 /// Whether the switch for the mails of the previews is on.
@@ -202,7 +207,7 @@ fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not
         switch(app, "workspace-outside-previews", &t("azworkspace-outside-previews"), is_on(st.previews()), act(OutAct::Previews), may),
         controls(buttons),
     ];
-    rows.extend(held.kept_back.as_ref().map(|one| kept_back(one, f.now)));
+    rows.extend(kept_back(&held.kept_back, f.now));
     if held.server().is_some() {
         rows.push(pieces::flex_row(
             "gap: 10px; flex-wrap: wrap; align-items: flex-end; min-width: 0px;",
@@ -218,9 +223,9 @@ fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not
 /// The part of the Health page.
 pub(crate) fn part(ui: &SiteUi, shown: &Site, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     let is_open = ui.out.open;
-    let toggle = button(app, if is_open { "azworkspace-advdb-close" } else { "azworkspace-advdb-open" }, "workspace-outside-toggle", act(OutAct::Toggle));
+    let toggle = advanced_toggle(app, "workspace-outside-toggle", is_open, 0, act(OutAct::Toggle));
     if !is_open {
-        return controls(vec![toggle]).with_id("workspace-outside");
+        return toggle.with_id("workspace-outside");
     }
     let running = ui.out.running.contains(&shown.host);
     let may = f.may_manage_servers(model) && !running;

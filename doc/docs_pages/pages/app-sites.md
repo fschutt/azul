@@ -76,7 +76,9 @@ azproxy mail test --site blog.example.org --to me@example.org --proxy pages
 
 AzWorkspace has the same form under Advanced on the Health page of the site.
 
-A [preview](/pages/proxy/docs/update-and-rollback) of the site sends no mails: somebody can try a shop in it, and the customers of the shop hear nothing. The app gets a good answer, and `azproxy mail status` shows how many mails there were and the last address. With `azproxy mail set --site blog.example.org --previews send --proxy pages` they go out like the ones of the site.
+A version that only a [preview](/pages/proxy/docs/update-and-rollback) shows sends no mails: somebody can try a shop in it, and azproxy sends the customers of the shop nothing. The app gets a good answer, and `azproxy mail status` shows how many mails there were and the last address. With `azproxy mail set --site blog.example.org --previews send --proxy pages` they go out like the ones of the site.
+
+A link to the live version, or to one that a share of the visitors gets, opens the app of the site: its mails go out, and `azproxy preview` says so. A preview on a database outside the servers writes into the database of the live site, also what a plugin puts there to mail later. A mail service that the app reaches by its address, one of the hosts in `reach`, gets the calls of a preview like the ones of the site.
 
 Reach a host, such as the one of a payment provider: add `"reach": ["https://api.stripe.com"]` to `run`, and confirm the host when you deploy. `azproxy hosts --site blog.example.org --proxy pages` shows the hosts of each version, and the ones that the app asked for and did not get to.
 

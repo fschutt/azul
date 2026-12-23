@@ -7,10 +7,12 @@
 //!   that is on the site names one.
 //!
 //! All apps of a server share the loopback of the runner, so a door asks for the password that only the app of its site was given. It is
-//! made of a key that stays with the proxy and of the number of the version, so the proxy knows which version asks.
+//! made of a key that stays with the proxy, of the number of the version and of what it was started as, for the site or as a preview
+//! ([`Caller`]), so the proxy knows whose process asks.
 //!
-//! The mails of a preview go nowhere, unless the owner wants them to ([`settings::Previews`], [`held`]). What is a preview is read from what the
-//! visitors are shown at that moment ([`crate::server::OnShow`]).
+//! The mails of a preview go nowhere, unless the owner wants them to ([`settings::Previews`], [`held`]). The process of a preview never becomes
+//! the one of the site: a version that changes its place starts again with the login of the new one ([`crate::app`]), and until then a mail of
+//! which nobody can say whose it is gets a refusal that says so ([`Whose::NotKnown`]).
 //!
 //! What became of each mail is an [`outcome::Outcome`], and one line in the log of the site, with the domains of its recipients.
 
@@ -74,6 +76,9 @@ const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const LOG_FILES: usize = 4;
 /// A version that is not on the site any more may use the doors for so many seconds: its last requests end.
 const STAYS: u64 = 3_600;
+/// So many seconds after a version was on the site, its preview may still have a request of a visitor of the site: longer than the runner takes to
+/// end a process.
+const SETTLES: u64 = 60;
 /// A mail server that was not reached is not tried again for this time.
 const STAYS_AWAY: Duration = Duration::from_secs(60);
 /// The lines that are read to know the mails of the last hour.
@@ -81,20 +86,51 @@ const MOST_LATELY: usize = 20_000;
 /// The lines of the log in one hour for mails that were not sent.
 const LINES: Rate = smtp::hour_of(2_000);
 
-/// The user name with which version `version` signs in at a door.
-fn user_of(version: u64) -> String {
-    format!("v{version}")
+/// The app that signs in at a door: a version, and what its process was started as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub(crate) version: u64,
+    pub(crate) started: Stands,
 }
 
-/// The password of a version for the door `door`.
-fn password_of(key: &str, door: &str, host: &str, version: u64) -> String {
-    azlin_sdt::text::hex(&Suite::DEFAULT.digest(&[b"azl-door\0", key.as_bytes(), b"\0", door.as_bytes(), b"\0", host.as_bytes(), b"\0", version.to_string().as_bytes()]))
+/// Whose mail it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Whose {
+    Site,
+    Preview,
+    /// Of a preview whose version is on the site, or was a moment ago: it may be the mail of a visitor of the site or of somebody who tries it.
+    NotKnown,
 }
 
-/// The version that signs in with this pair; `None` for one that no version of this site was given.
-fn version_of(key: &str, door: &str, host: &str, user: &str, password: &str) -> Option<u64> {
-    let version = user.strip_prefix('v')?.parse::<u64>().ok()?;
-    (user == user_of(version) && smtp::same(password, &password_of(key, door, host, version))).then_some(version)
+impl Caller {
+    /// The user name with which it signs in.
+    fn user(self) -> String {
+        match self.started {
+            Stands::OnSite => format!("v{}", self.version),
+            Stands::Preview => format!("p{}", self.version),
+        }
+    }
+
+    /// The one that has this user name, whatever its password is.
+    fn of_user(user: &str) -> Option<Caller> {
+        let (started, number) = match user.split_at_checked(1)? {
+            ("v", number) => (Stands::OnSite, number),
+            ("p", number) => (Stands::Preview, number),
+            _ => return None,
+        };
+        Some(Caller { version: number.parse().ok()?, started }).filter(|caller| caller.user() == user)
+    }
+
+    /// Its password for the door `door`.
+    fn password(self, key: &str, door: &str, host: &str) -> String {
+        azlin_sdt::text::hex(&Suite::DEFAULT.digest(&[b"azl-door\0", key.as_bytes(), b"\0", door.as_bytes(), b"\0", host.as_bytes(), b"\0", self.user().as_bytes()]))
+    }
+
+    /// The one that signs in with this pair; `None` for a pair that no app of this site was given.
+    fn of(key: &str, door: &str, host: &str, user: &str, password: &str) -> Option<Caller> {
+        Caller::of_user(user).filter(|caller| smtp::same(password, &caller.password(key, door, host)))
+    }
 }
 
 /// The hosts that the signed file of a version names.
@@ -115,14 +151,15 @@ fn hosts_on_disk(store: &Store, version: u64) -> Vec<String> {
     }
 }
 
-/// The ways out that the runner is told for a version of the site that names these hosts.
+/// The ways out that the runner is told for a version of the site that starts as `started` and names these hosts.
 ///
 /// # Errors
 ///
 /// A sentence when the key of the doors cannot be made.
-pub(crate) fn link(store: &Store, host: &str, version: u64, names: &[String]) -> Result<Outside, String> {
+pub(crate) fn link(store: &Store, host: &str, version: u64, started: Stands, names: &[String]) -> Result<Outside, String> {
     let key = made_secret(store.proxy_root(), host, KEY)?;
-    let door = |word: &str, socket| DoorLink { socket, user: user_of(version), password: password_of(&key, word, host, version), port: None };
+    let caller = Caller { version, started };
+    let door = |word: &str, socket| DoorLink { socket, user: caller.user(), password: caller.password(&key, word, host), port: None };
     let hosts = (!names.is_empty()).then(|| Hosts { door: door("hosts", store.hosts_socket(host)), names: names.to_vec() });
     Ok(Outside { mail: door("mail", store.mail_socket(host)), hosts })
 }
@@ -142,7 +179,7 @@ fn event_of(host: &str, over: &Over) -> AuditEvent {
         Outcome::Sent { .. } => Decision::Allow,
         Outcome::Held { .. } | Outcome::Refused(No::Door(_)) | Outcome::NotSetUp | Outcome::LimitReached(Limit::Recipients | Limit::Size) => Decision::Deny,
         Outcome::LimitReached(Limit::Hour) => Decision::Busy,
-        Outcome::Refused(No::Server { .. }) | Outcome::Away { .. } | Outcome::Unreadable { .. } | Outcome::Unknown { .. } | Outcome::GivenUp => Decision::Error,
+        Outcome::Refused(No::Server { .. }) | Outcome::Changing | Outcome::Away { .. } | Outcome::Unreadable { .. } | Outcome::Unknown { .. } | Outcome::GivenUp => Decision::Error,
     };
     let detail = without_addresses(&over.outcome.detail());
     AuditEvent {
@@ -169,10 +206,10 @@ fn line_of(host: &str, over: &Over) -> String {
 /// A version whose app may use the doors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Version {
-    /// When it was on the site last.
+    /// When somebody was shown it last.
     last: u64,
-    /// How it stood then.
-    stands: Stands,
+    /// When all visitors were; `None` for one that was a preview only.
+    on_site: Option<u64>,
     /// The hosts that its app reaches.
     hosts: Vec<String>,
 }
@@ -187,29 +224,50 @@ struct Versions {
 }
 
 impl Versions {
-    fn is_on(&self, version: u64) -> bool {
-        (version != 0 && self.answering.load(Ordering::Relaxed) == version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).contains_key(&version)
+    /// Whether the runner has this version live.
+    fn answers(&self, version: u64) -> bool {
+        version != 0 && self.answering.load(Ordering::Relaxed) == version
     }
 
-    /// How a version stands at this moment, and not at the last look: a preview that has just gone live has real customers.
-    fn stands(&self, version: u64, now: u64) -> Stands {
-        if version != 0 && self.answering.load(Ordering::Relaxed) == version {
-            return Stands::OnSite;
+    /// Whether a version was on the site at `now` or less than `seconds` before.
+    fn was_on_site(&self, version: u64, now: u64, seconds: u64) -> bool {
+        self.answers(version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).get(&version).and_then(|one| one.on_site).is_some_and(|at| now.saturating_sub(at) <= seconds)
+    }
+
+    /// Whether an app that signs in is one that visitors are shown, or were until a moment ago.
+    fn lets_in(&self, caller: Caller, now: u64) -> bool {
+        match caller.started {
+            Stands::OnSite => self.was_on_site(caller.version, now, STAYS),
+            Stands::Preview => self.answers(caller.version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).contains_key(&caller.version),
         }
-        // The last requests of one that has left are the ones of before. One that nobody knows sends nothing.
-        self.on_show.stands(version, now).or_else(|| self.seen.read().unwrap_or_else(PoisonError::into_inner).get(&version).map(|one| one.stands)).unwrap_or(Stands::Preview)
+    }
+
+    /// Whose mail an app hands over. A process that was started for the site has the requests of its visitors, also the last ones after the
+    /// version has left it. The one of a preview has none, except while its version changes its place.
+    fn whose(&self, caller: Caller, now: u64) -> Whose {
+        match caller.started {
+            Stands::OnSite => Whose::Site,
+            Stands::Preview if self.was_on_site(caller.version, now, SETTLES) || self.on_show.stands(caller.version, now) == Some(Stands::OnSite) => Whose::NotKnown,
+            Stands::Preview => Whose::Preview,
+        }
     }
 
     /// The versions that are on the site now. The others stay for a while.
     /// `hosts` gives the ones of a version that is in none of the pictures: after a new start only its folder has them.
     fn note(&self, shown: &[(u64, Stands, Vec<String>)], now: u64, hosts: &dyn Fn(u64) -> Vec<String>) {
         let mut seen = self.seen.write().unwrap_or_else(PoisonError::into_inner);
-        seen.extend(shown.iter().map(|(version, stands, hosts)| (*version, Version { last: now, stands: *stands, hosts: hosts.clone() })));
+        for (version, stands, hosts) in shown {
+            let on_site = match stands {
+                Stands::OnSite => Some(now),
+                Stands::Preview => seen.get(version).and_then(|one| one.on_site),
+            };
+            seen.insert(*version, Version { last: now, on_site, hosts: hosts.clone() });
+        }
         match self.answering.load(Ordering::Relaxed) {
             0 => {}
             version => {
-                let one = seen.entry(version).or_insert_with(|| Version { last: now, stands: Stands::OnSite, hosts: hosts(version) });
-                (one.last, one.stands) = (now, Stands::OnSite);
+                let one = seen.entry(version).or_insert_with(|| Version { last: now, on_site: None, hosts: hosts(version) });
+                (one.last, one.on_site) = (now, Some(now));
             }
         }
         seen.retain(|_, version| now.saturating_sub(version.last) <= STAYS);
@@ -321,13 +379,13 @@ impl Service {
     fn login(&self, door: &'static str) -> smtp::Login {
         let (key, host, versions, said) = (self.key.clone(), self.host.clone(), self.versions.clone(), Counts::default());
         Arc::new(move |user, password| {
-            let version = version_of(&key, door, &host, user, password)?;
-            let is_on = versions.is_on(version);
+            let caller = Caller::of(&key, door, &host, user, password)?;
+            let is_on = versions.lets_in(caller, crate::clock::now());
             // Said once in an hour: its app runs, and nobody knows why it has no way out.
             if !is_on && said.spend(user, 1, &[(Who::Site, smtp::hour_of(1))], now_ms()).is_ok() {
-                eprintln!("azproxy: {host}: {door}: version {version} is not on the site any more and is not let in");
+                eprintln!("azproxy: {host}: {door}: version {} is not on the site any more and is not let in", caller.version);
             }
-            is_on.then_some(version)
+            is_on.then_some(caller)
         })
     }
 
@@ -347,7 +405,7 @@ impl Service {
             site: self.host.clone(),
             login: self.login("mail"),
             stand: Arc::new(move || settings::stand(&root, &of_stand)),
-            stands: Arc::new(move |version| versions.stands(version, crate::clock::now())),
+            whose: Arc::new(move |caller| versions.whose(caller, crate::clock::now())),
             away: Arc::new(move |server| away_lately(&known_away, server, Instant::now())),
             open: Arc::new(move |server| noted(&away, server, Handing::open(server, &|| mail_tls(&server.host)))),
             over: Arc::new(move |over| {
@@ -466,18 +524,19 @@ impl Lately {
 }
 
 /// Whether a mail gets its line in the log. One that somebody may have got always does, and the hour of the site is its limit. The others
-/// have a limit of their own, so that an app that tries without an end fills no disk.
+/// have a limit of their own, so that an app that tries without an end fills no disk, and the ones of the previews have another one, so that a
+/// preview uses up no line of the site.
 fn is_written(host: &str, lines: &Counts, outcome: &Outcome, now_ms: u64) -> bool {
-    match outcome {
-        Outcome::Sent { .. } | Outcome::Unknown { .. } => true,
-        Outcome::Held { .. } | Outcome::Refused(_) | Outcome::Away { .. } | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::GivenUp => {
-            let fits = lines.spend("line", 1, &[(Who::Site, LINES)], now_ms).is_ok();
-            if !fits && lines.spend("left out", 1, &[(Who::Site, smtp::hour_of(1))], now_ms).is_ok() {
-                eprintln!("azproxy: {host}: more than {} mails were not sent in this hour: the others of them have no line", LINES.most);
-            }
-            fits
-        }
+    let (line, left_out, what) = match outcome {
+        Outcome::Sent { .. } | Outcome::Unknown { .. } => return true,
+        Outcome::Held { .. } => ("held line", "held left out", "mails of previews were held"),
+        Outcome::Refused(_) | Outcome::Changing | Outcome::Away { .. } | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::GivenUp => ("line", "left out", "mails were not sent"),
+    };
+    let fits = lines.spend(line, 1, &[(Who::Site, LINES)], now_ms).is_ok();
+    if !fits && lines.spend(left_out, 1, &[(Who::Site, smtp::hour_of(1))], now_ms).is_ok() {
+        eprintln!("azproxy: {host}: more than {} {what} in this hour: the others of them have no line", LINES.most);
     }
+    fits
 }
 
 /// The recipients of this hour and of the one before, from the log: when, and how many. The oldest come first, as they were counted.

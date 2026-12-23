@@ -5,6 +5,7 @@ fn all() -> Vec<Outcome> {
     vec![
         Outcome::Sent { answer: "250 2.0.0 Ok: queued as 4XYZ".to_string() },
         Outcome::Held { to: "anna@example.net".to_string() },
+        Outcome::Changing,
         Outcome::Refused(No::Door(Reason::Address)),
         Outcome::Refused(No::Door(Reason::Form)),
         Outcome::Refused(No::Server { step: Step::Recipient, code: 550, words: "5.1.1 no such user".to_string() }),

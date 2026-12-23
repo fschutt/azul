@@ -22,7 +22,7 @@ use super::{
     hub::Hub,
     neighbour,
     numbers::Word,
-    pass::{run_here, status_of, Refused},
+    pass::{run_here, status_of, Refused, Which},
     peer::{lock, HANDSHAKE_TIME},
 };
 use crate::{app::Reach, http, limits::Limits, server::Wire};
@@ -195,6 +195,8 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
 /// What the other server says about a request it passes.
 #[derive(Debug, PartialEq, Eq)]
 struct Passed {
+    asked: Which,
+    /// The number that the runner here is asked for; `None` is the one that it has live.
     version: Option<u64>,
     address: IpAddr,
     https: bool,
@@ -215,10 +217,11 @@ fn is_offer(text: &str) -> bool {
 fn read_pass(text: &str) -> Option<Passed> {
     let (lines, head) = text.split_once("\n\n")?;
     let request = raw::read_request(&mut Cursor::new(head), MOST_QUESTION).ok()?;
-    let mut passed = Passed { version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), signed_in: false, patient: false, request };
+    let mut passed = Passed { asked: Which::Live, version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), signed_in: false, patient: false, request };
     for line in lines.lines() {
         match line.split_once(' ').unwrap_or((line, "")) {
-            ("version", number) => passed.version = Some(number.parse().ok()?),
+            ("version", number) => passed.asked = Which::OnSite(number.parse().ok()?),
+            ("preview", number) => passed.asked = Which::Preview(number.parse().ok()?),
             ("address", address) => passed.address = address.parse().ok()?,
             ("signed-in", "") => passed.signed_in = true,
             ("patient", "") => passed.patient = true,
@@ -312,11 +315,12 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
         return Err(not_here());
     }
     let (state, runs_here) = (hub.app(app).state(), hub.app(app).runs_here());
-    let version = match state.stands(passed.version) {
-        Stands::Started => passed.version.or(state.live),
+    let asked = passed.asked.number();
+    let version = match state.stands(asked) {
+        Stands::Started => asked.or(state.live),
         // The one who asks has nobody else: the runner lets the request wait for the app, as one of a visitor of this server. It may also know
         // more than the last look at it.
-        Stands::Starting | Stands::NotKnown if passed.patient => passed.version,
+        Stands::Starting | Stands::NotKnown if passed.patient => asked,
         Stands::Starting => return Err(Refused { app: Stands::Starting, ..refused(503, "the app is starting: try again in a moment", true) }),
         gone @ (Stands::Unset | Stands::Stopped | Stands::Failed | Stands::NotKnown) => return Err(Refused { app: gone, ..not_here() }),
     };
@@ -324,10 +328,11 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     if !runs_here {
         return Err(not_here());
     }
-    match crate::app::reach(&shared, passed.version, &passed.request, passed.signed_in, hub.now()) {
+    match crate::app::reach(&shared, passed.asked, &passed.request, passed.signed_in, hub.now()) {
         Reach::Open => {}
         Reach::Denied => return Err(refused(403, "this path is not public", false)),
-        // It went live with another version a moment ago: the one who asks tries the next server, or asks for whatever is live.
+        // It went live with another version a moment ago, or has this one for others: the one who asks tries the next server, or asks for whatever is
+        // live.
         Reach::NoVersion => return Err(not_here()),
     }
     if let Some(limits) = shared.get().and_then(|live| live.meta.as_ref().and_then(|meta| meta.run.as_ref().map(|run| run.limits.clone()))) {

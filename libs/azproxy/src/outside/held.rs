@@ -35,34 +35,54 @@ impl Held {
     }
 }
 
+/// What the file has.
+enum Kept {
+    List(Vec<Held>),
+    /// This program did not write it.
+    Damaged,
+}
+
+/// Reads the file. One that is not there has no mails; one that cannot be looked at is a failure.
+fn kept(store: &Store, now: u64) -> Result<Kept, Failure> {
+    let file = store.mail_held_file();
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => {}
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::List(Vec::new())),
+        Err(why) => return Err(Failure::new(exit::FAILED, "mail-held", format!("{}: {why}", file.display()))),
+    }
+    let list = serde_json::from_slice::<Value>(&perm::read_capped(&file, MOST_BYTES)?).ok();
+    let list: Option<Vec<Held>> = list.as_ref().and_then(Value::as_array).and_then(|list| list.iter().map(Held::of_json).collect());
+    let Some(mut list) = list else { return Ok(Kept::Damaged) };
+    list.retain(|one| now.saturating_sub(one.at) < KEPT);
+    list.sort_by(|a, b| b.at.cmp(&a.at));
+    Ok(Kept::List(list))
+}
+
 /// What is kept at `now`, the newest first.
 ///
 /// # Errors
 ///
 /// The failure of the disk, and one for a file that this program did not write.
 pub(super) fn read(store: &Store, now: u64) -> Result<Vec<Held>, Failure> {
-    let file = store.mail_held_file();
-    if !file.is_file() {
-        return Ok(Vec::new());
+    match kept(store, now)? {
+        Kept::List(list) => Ok(list),
+        Kept::Damaged => Err(Failure::new(exit::FAILED, "mail-held", format!("{} is no list of mails", store.mail_held_file().display()))),
     }
-    let list = serde_json::from_slice::<Value>(&perm::read_capped(&file, MOST_BYTES)?).ok();
-    let list: Option<Vec<Held>> = list.as_ref().and_then(Value::as_array).and_then(|list| list.iter().map(Held::of_json).collect());
-    let mut list = list.ok_or_else(|| Failure::new(exit::FAILED, "mail-held", format!("{} is no list of mails", file.display())))?;
-    list.retain(|one| now.saturating_sub(one.at) < KEPT);
-    list.sort_by(|a, b| b.at.cmp(&a.at));
-    Ok(list)
 }
 
-/// Counts one more mail of a version. A file that cannot be read is begun anew, and that is said in the log. One call at a time.
+/// Counts one more mail of a version. A damaged file is begun anew, and that is said in the log. One call at a time.
 ///
 /// # Errors
 ///
-/// The failure of the disk.
+/// The failure of the disk; what was counted before stays.
 pub(super) fn add(store: &Store, version: u64, to: &str, now: u64) -> Result<(), Failure> {
-    let mut list = read(store, now).unwrap_or_else(|why| {
-        eprintln!("azproxy: the mails of the previews are counted anew: {}", why.message);
-        Vec::new()
-    });
+    let mut list = match kept(store, now)? {
+        Kept::List(list) => list,
+        Kept::Damaged => {
+            eprintln!("azproxy: the mails of the previews are counted anew: {} is no list of mails", store.mail_held_file().display());
+            Vec::new()
+        }
+    };
     let before = list.iter().position(|one| one.version == version).map_or(0, |at| list.remove(at).mails);
     list.insert(0, Held { version, mails: before.saturating_add(1), at: now, to: to.to_string() });
     list.truncate(MOST_VERSIONS);

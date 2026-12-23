@@ -731,6 +731,12 @@ impl SiteInfo {
         self.rollout.as_ref().filter(|rollout| rollout.percent > 0 && rollout.percent < 100)
     }
 
+    /// Whether visitors of the site get this version, whatever link they have: the live one, and both of a share that is on.
+    #[must_use]
+    pub fn gives_to_visitors(&self, version: u64) -> bool {
+        self.live.as_ref().is_some_and(|live| live.version == version) || self.share_is_on().is_some_and(|share| [share.new_version, share.old_version].contains(&Some(version)))
+    }
+
     /// The version a rollout gives to a share when none was named: the one of the share that is on, else the newest of the
     /// staged versions.
     ///

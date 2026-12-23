@@ -97,10 +97,11 @@ fn the_mails_of_the_previews_go_out_only_when_the_switch_is_on_and_saved() {
 fn the_mails_of_previews_that_went_to_nobody_are_counted_over_all_servers() {
     let one = json!({ "held": [{ "version": 8, "mails": 2, "at": 50, "to": "anna@example.net" }, { "version": 7, "mails": 1, "at": 40, "to": "bob@example.net" }] });
     let two = json!({ "held": [{ "version": 8, "mails": 4, "at": 60, "to": "carla@example.net" }] });
-    assert_eq!(kept_back(&[&one, &two]), Some(KeptBack { mails: 7, at: 60, to: "carla@example.net".to_string() }));
-    assert_eq!((kept_back(&[&json!({ "held": [] })]), kept_back(&[])), (None, None));
+    assert_eq!(kept_back(&[&one, &two]), KeptBack::Mails { mails: 7, at: 60, to: "carla@example.net".to_string() });
+    assert_eq!((kept_back(&[&json!({ "held": [] })]), kept_back(&[])), (KeptBack::None, KeptBack::None));
+    assert_eq!(kept_back(&[&one, &json!({ "held": null })]), KeptBack::NotKnown, "a server that cannot read its list has not none");
     let st = opened(&SampleSite::new(1_800_000_000, false));
-    assert_eq!(st.held.unwrap().kept_back, Some(KeptBack { mails: 4, at: 1_800_000_000 - 900, to: "anna@example.net".to_string() }));
+    assert_eq!(st.held.unwrap().kept_back, KeptBack::Mails { mails: 4, at: 1_800_000_000 - 900, to: "anna@example.net".to_string() });
 }
 
 #[test]
@@ -258,7 +259,7 @@ fn a_status_that_is_not_known_or_not_readable_is_no_empty_form() {
         odd["settings"]["previews"] = word;
         assert_eq!(stand_of(&odd), Stand::NotKnown);
     }
-    assert_eq!(stand_of(&json!({ "is": "unreadable", "message": "damaged" })), Stand::Unreadable { why: "damaged".to_string() });
+    assert_eq!(stand_of(&json!({ "is": "unreadable", "message": "damaged" })), Stand::Unreadable);
 }
 
 /// The answers of azproxy itself are read as they are written.

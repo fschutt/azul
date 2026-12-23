@@ -226,13 +226,17 @@ pub(crate) fn shown(shared: &Shared, now: u64) -> Vec<Arc<Site>> {
     wanted(shared, now).into_iter().map(|(site, _)| site).collect()
 }
 
-/// [`shown`], with how each of them stands.
-pub(crate) fn standing(shared: &Shared, now: u64) -> Vec<(Arc<Site>, Stands)> {
-    let stands = |mode| match mode {
+/// How a version stands that the runner starts this way.
+const fn stands_as(mode: AppMode) -> Stands {
+    match mode {
         AppMode::Live | AppMode::Candidate => Stands::OnSite,
         AppMode::Preview => Stands::Preview,
-    };
-    wanted(shared, now).into_iter().map(|(site, mode)| (site, stands(mode))).collect()
+    }
+}
+
+/// [`shown`], with how each of them stands.
+pub(crate) fn standing(shared: &Shared, now: u64) -> Vec<(Arc<Site>, Stands)> {
+    wanted(shared, now).into_iter().map(|(site, mode)| (site, stands_as(mode))).collect()
 }
 
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
@@ -753,13 +757,16 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
             continue;
         }
+        // The one that is live in the runner has the visitors of the site until another one is ready, whatever it is to be then.
+        let started = if live == Some(version) { Stands::OnSite } else { stands_as(*mode) };
         // An app whose door has no key (the disk is full) runs without it.
-        let outside = crate::outside::link(store, &host, version, crate::outside::hosts_of(site));
+        let outside = crate::outside::link(store, &host, version, started, crate::outside::hosts_of(site));
         let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let other = other_database || other_ways;
         if other && have.is_some_and(Known::is_up) {
-            // It was started with another database, or before there was one: its environment is fixed, so it starts again.
+            // It was started with another database, before there was one, or as a preview and is on the site now: its environment is fixed, so it
+            // starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
             if other_database {
@@ -768,7 +775,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                     shared.kept.purge();
                 });
             }
-            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail and its hosts is" }));
+            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "its login for its mail and its hosts is" }));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -1174,7 +1181,8 @@ impl App for OwnApp {
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let began = Instant::now();
-        let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
+        let stands = stands_now(&self.shared, site, crate::clock::now());
+        let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, stands, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         if missed != self::missed(&self.shared) {
             // A question of the page got no answer: whatever the app made of that, a part is missing or wrong.
@@ -1271,16 +1279,24 @@ pub struct Claim {
     /// The version this visitor is given (the live one, the new one of a share, the one of a preview link), the `Set-Cookie` lines that go
     /// with it, and whether the answer is private to the visitor.
     site: Arc<Site>,
+    stands: Stands,
     cookies: Vec<String>,
     between: bool,
     /// The other servers of the network, when there are any.
     hub: Option<Arc<Hub>>,
 }
 
+/// How a version stands at `now`. The one that is made ready to go live is one of the site, and one that has just left is not passed off as one.
+fn stands_now(shared: &Shared, site: &Site, now: u64) -> Stands {
+    let is_next = || shared.kept.next().is_some_and(|(next, _)| next.version == site.version);
+    shared.on_show().stands(site.version, now).unwrap_or_else(|| if is_next() { Stands::OnSite } else { Stands::Preview })
+}
+
 /// Has the app answer a request: on this server, or on another one of its network ([`crate::peers::pass`]).
-fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
+#[allow(clippy::too_many_arguments)]
+fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, stands: Stands, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
     match hub.filter(|hub| hub.decides(passed.site)) {
-        Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, signed_in, visit: passed }, reader, writer),
+        Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, stands, root: site.root, request, signed_in, visit: passed }, reader, writer),
         None => {
             let _running = hub.map(|hub| hub.begin(passed.site));
             let whose = hub.map(|hub| hub.whose(passed.site, request));
@@ -1357,7 +1373,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     // The session is between the visitor and the proxy: the app does not get it.
     crate::visitor::front::without_own_cookies(&mut request.headers);
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
-    Some(Claim { shared, socket, request, probe, extras, site, cookies, between, hub: sites.hub().cloned() })
+    let stands = stands_now(&shared, &site, now);
+    Some(Claim { shared, socket, request, probe, extras, site, stands, cookies, between, hub: sites.hub().cloned() })
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
@@ -1565,7 +1582,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
     let Ran { relayed, same } = match next {
-        Next::Ask => run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed),
+        Next::Ask => run_app(claim.hub.as_ref(), &claim.socket, &site, claim.stands, &claim.request, private, &mut reader, &mut outlet, &passed),
         // The runner had the whole request, for the page of everybody.
         Next::SayOverTime => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
     };
@@ -1594,22 +1611,28 @@ pub enum Reach {
     Open,
     /// The version keeps the path from visitors.
     Denied,
-    /// This server shows no such version to anybody (any more).
+    /// This server shows no such version to anybody (any more), or only to others: the preview of a version answers no visitor of the site, and
+    /// the site nobody who tries a preview, or the mails of the one would go where the ones of the other belong.
     NoVersion,
 }
 
 /// `signed_in` says that the other server let the visitor in as somebody who may see the path. Without it the sign-in settings of this server
 /// are asked for a stranger: the settings of the other one may be older, or missing.
 ///
-/// How the path of `request` stands in the version `version` (or the live one) of the site of `shared`. A server that passed the request
+/// How the path of `request` stands in the version that is asked for of the site of `shared`. A server that passed the request
 /// looked at its own version, which may be another one. A path of `preview_only` is open to a visitor with a preview link.
 #[must_use]
-pub fn reach(shared: &Shared, version: Option<u64>, request: &raw::Request, signed_in: bool, now: u64) -> Reach {
+pub fn reach(shared: &Shared, asked: pass::Which, request: &raw::Request, signed_in: bool, now: u64) -> Reach {
     let picture = shared.picture();
-    let mut all: Vec<Arc<Site>> = shared.get().into_iter().collect();
-    all.extend(picture.split.iter().flat_map(|split| [Arc::clone(&split.new), Arc::clone(&split.old)]));
-    all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
-    let Some(site) = all.iter().find(|site| version.is_none_or(|version| site.version == version)) else { return Reach::NoVersion };
+    // In the order of [`crate::server::OnShow::stands`]: a version of the site is none of a preview, though a link names it.
+    let mut all: Vec<(Arc<Site>, Stands)> = shared.get().into_iter().map(|site| (site, Stands::OnSite)).collect();
+    all.extend(picture.split.iter().flat_map(|split| [&split.new, &split.old]).map(|site| (Arc::clone(site), Stands::OnSite)));
+    all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| (Arc::clone(&preview.site), Stands::Preview)));
+    let Some((site, stands)) = all.iter().find(|(site, _)| asked.number().is_none_or(|version| site.version == version)) else { return Reach::NoVersion };
+    match (asked, stands) {
+        (pass::Which::Live | pass::Which::OnSite(_), Stands::OnSite) | (pass::Which::Preview(_), Stands::Preview) => {}
+        (pass::Which::Live | pass::Which::OnSite(_), Stands::Preview) | (pass::Which::Preview(_), Stands::OnSite) => return Reach::NoVersion,
+    }
     let Ok(probe) = http::parse(format!("GET {} HTTP/1.1\r\nHost: x", request.target).as_bytes()) else { return Reach::Denied };
     if !signed_in && matches!(crate::visitor::front::guard(shared, &probe, &request.method, &http::Extras::default(), now), crate::visitor::front::Guard::Refused(_)) {
         return Reach::Denied;

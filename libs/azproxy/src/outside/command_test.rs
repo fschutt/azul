@@ -48,7 +48,7 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
     let rig = rig();
     assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
     let (code, text) = rig.go("set --site blog.example.org --host mail.example.org --user blog --from blog@example.org", Some("the-password\n"));
-    assert_eq!((code, text.as_str()), (Ok(0), "blog.example.org sends its mails through mail.example.org as blog@example.org; the mails of its previews go to nobody\n"));
+    assert_eq!((code, text.as_str()), (Ok(0), "blog.example.org sends its mails through mail.example.org as blog@example.org; the mails of a version that only a preview shows go to nobody\n"));
     let status = rig.json("status --site blog.example.org");
     assert_eq!((status["is"].as_str(), status["settings"]["server"]["port"].as_u64(), status["settings"]["per_hour"].as_u64()), (Some("set"), Some(587), Some(200)));
     assert!(!status.to_string().contains("the-password"));
@@ -107,6 +107,12 @@ fn the_owner_sees_how_many_mails_of_a_preview_went_to_nobody() {
     assert_eq!(status["held"], json!([{ "version": 8, "mails": 2, "at": 1_799_999_908, "to": "carla@example.net" }, { "version": 7, "mails": 1, "at": 1_799_999_907, "to": "anna@example.net" }]));
     let (code, text) = rig.go("status --site blog.example.org", None);
     assert!(code == Ok(0) && text.contains("held 2 mails of the preview of version 8, the last one on ") && text.contains(" to carla@example.net\nheld 1 mail of the preview of version 7,"), "{text}");
+    // A damaged list takes nothing else away, and it is no empty one.
+    std::fs::write(site.mail_held_file(), "{").unwrap();
+    let status = rig.json("status --site blog.example.org");
+    assert_eq!((status["is"].as_str(), &status["held"]), (Some("not-set-up"), &Value::Null));
+    let (code, text) = rig.go("status --site blog.example.org", None);
+    assert!(code == Ok(0) && text.contains("how many mails of its previews were held is not known"), "{text}");
 }
 
 #[test]

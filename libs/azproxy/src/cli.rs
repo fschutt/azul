@@ -3585,11 +3585,14 @@ enum Database {
 }
 
 /// Asks the servers that took the preview links of `host` until they have loaded them, for at most [`PREVIEW_LOADS`], and puts what is left into
-/// their rows: one that still loads is open with [`Cause::Preparing`].
-fn previews_loaded(env: &Env, home: &Home, answers: Answers<()>, host: &str, links: usize) -> (Answers<()>, Database) {
+/// their rows: one that still loads is open with [`Cause::Preparing`]. The last part names those of `versions` whose app has visitors of the site
+/// on one of the servers.
+fn previews_loaded(env: &Env, home: &Home, answers: Answers<()>, host: &str, versions: &[u64]) -> (Answers<()>, Database, Vec<u64>) {
+    let links = versions.len();
     let began = std::time::Instant::now();
     let took: Vec<String> = answers.split().done.into_iter().map(|(server, ())| server.to_string()).collect();
     let mut database = Database::NotSeen;
+    let mut visited: Vec<u64> = Vec::new();
     loop {
         let listing = listing_of(env, home, &took, host);
         let look = |server: &str| -> Option<Left> {
@@ -3614,11 +3617,13 @@ fn previews_loaded(env: &Env, home: &Home, answers: Answers<()>, host: &str, lin
             if outside {
                 database = Database::Shared;
             }
+            let infos: Vec<&sitelist::SiteInfo> = listing.proxies.iter().filter_map(|one| one.sites.as_ref().ok()).flatten().filter(|info| info.host == host && info.services.app.is_some()).collect();
+            visited = versions.iter().copied().filter(|version| infos.iter().any(|info| info.gives_to_visitors(*version))).collect();
         }
         let loads = left.iter().any(|(_, left)| matches!(left, Some(Left::Open(reason)) if reason.why == Cause::Preparing));
         if !loads || began.elapsed() >= PREVIEW_LOADS {
             let seen = answers.then(|server, ()| Answer::with_left((), left.iter().find(|(name, _)| *name == server).and_then(|(_, left)| left.clone()).into_iter().collect()));
-            return (seen, database);
+            return (seen, database, visited);
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
@@ -3636,7 +3641,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let host = host.as_str();
     let versions = parsed.values("version");
     let mut grants: Vec<PreviewGrant> = Vec::new();
-    let mut links: Vec<(String, String)> = Vec::new();
+    let mut links: Vec<(u64, String)> = Vec::new();
     let mut minutes = 0u64;
     if parsed.has("revoke") {
         if !versions.is_empty() || parsed.has("minutes") {
@@ -3667,7 +3672,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         for (number, root) in named {
             let token = random::hex_token(&mut azul_crypto::rng::OsRng, 16)?;
             grants.push(PreviewGrant { root, token: plan::token_hash(host, &token), until });
-            links.push((format!("version {number}"), format!("https://{host}/?azp-preview={token}")));
+            links.push((number, format!("https://{host}/?azp-preview={token}")));
         }
     }
     let aims = aims_of("preview", parsed, &home)?;
@@ -3684,7 +3689,8 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         answers
     } else {
         // Records that go to a file, or to a folder on this computer, wait for a proxy that nobody asks here.
-        let (seen, database) = if parsed.has("out") || parsed.has("root") { (answers, Database::NotSeen) } else { previews_loaded(env, &home, answers, host, links.len()) };
+        let numbers: Vec<u64> = links.iter().map(|(number, _)| *number).collect();
+        let (seen, database, visited) = if parsed.has("out") || parsed.has("root") { (answers, Database::NotSeen, Vec::new()) } else { previews_loaded(env, &home, answers, host, &numbers) };
         env.heard.note(&seen);
         let loads = |answer: &Answer<()>| matches!(answer, Answer::Partly { left, .. } if left.iter().any(|part| part.reason().why == Cause::Preparing));
         let late: Vec<&str> = seen.rows().iter().filter(|(_, answer)| loads(answer)).map(|(server, _)| server.as_str()).collect();
@@ -3699,8 +3705,11 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             next_line(out, &format!("azproxy status{}", scope_words(parsed)))?;
             return Ok(seen.end().code());
         }
-        for (what, link) in &links {
-            say(out, &format!("{what}: {link}\n"))?;
+        for (number, link) in &links {
+            say(out, &format!("version {number}: {link}\n"))?;
+        }
+        for number in visited {
+            say(out, &format!("Visitors of the site get version {number} as well, so it is no copy: what is done with its link is done on the live site, and its mails go out.\n"))?;
         }
         if database == Database::Shared {
             say(out, "This site has a database outside its servers, and the preview uses the same one: what is written or deleted in the preview is so on the live site, at once.\n")?;
