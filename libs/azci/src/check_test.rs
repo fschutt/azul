@@ -1066,8 +1066,15 @@ fn the_calls_of_scripts_that_one_job_follows_are_budgeted_with_a_diagnostic() {
     let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n", Some(&root));
     assert!(report.diagnostics.contains(&"a: scripts were called more than 10000 times: the calls after that stay unread".to_string()), "{:?}", report.diagnostics);
     assert!(report.diagnostics.contains(&"a.sh: called 9999 times in step 1 of a: it is read once".to_string()), "{:?}", report.diagnostics);
-    assert_eq!(report.findings.iter().filter(|f| f.what == "a.sh").count(), 1);
+    let of = |report: &Report| report.findings.iter().filter(|f| f.kind == Need::Script).map(|f| (f.cell.clone(), f.what.clone(), f.verdict)).collect::<Vec<_>>();
+    assert_eq!(of(&report).iter().filter(|(_, what, verdict)| what == "a.sh" && *verdict == Verdict::Unsure).count(), 1, "one line for all calls after the bound");
     assert_eq!(finding(&report, "ls").via.as_deref(), Some("a.sh"));
+    // the first cell uses all of it up: the second one is not known, and not ready
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        n: [1, 2]\n    steps:\n      - run: ./b.sh\n", Some(&root));
+    let all = of(&report);
+    let first = all.first().map(|(cell, ..)| cell.clone());
+    let late: Vec<_> = all.iter().filter(|(cell, ..)| Some(cell) != first.as_ref()).collect();
+    assert!(matches!(late.as_slice(), [(_, what, Verdict::Unsure)] if what == "b.sh"), "{all:?}");
 }
 
 #[test]

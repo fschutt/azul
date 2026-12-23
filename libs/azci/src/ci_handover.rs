@@ -249,14 +249,15 @@ pub fn find_all(built: Built<'_>, entries: &[Entry]) -> Files {
     entries.iter().filter_map(|entry| Some((entry.id.clone(), find(built, &entry.pages.as_ref()?.uploaded)))).collect()
 }
 
-/// The name of the file at the top of the pages that azproxy would take for the one of the site.
-fn own_file(folder: &Path) -> Result<Option<String>, String> {
-    let failed = |e: std::io::Error| crate::fsio::io_error(folder, &e);
-    for item in fs::read_dir(folder).map_err(failed)? {
-        let name = item.map_err(failed)?.file_name().to_string_lossy().into_owned();
-        // a disk that does not tell large and small letters apart finds every spelling
-        if [NAME, OLD_NAME].iter().any(|known| name.eq_ignore_ascii_case(known)) {
-            return Ok(Some(name));
+/// The name under which azproxy would find a file of the site in the copy. It asks the disk as azproxy does: one that does not tell large and small
+/// letters apart finds the file under other spellings too, `azproxy.j\u{17f}on` among them.
+fn found_in(place: &Path) -> Result<Option<&'static str>, String> {
+    for name in [NAME, OLD_NAME] {
+        let path = place.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(crate::fsio::io_error(&path, &e)),
         }
     }
     Ok(None)
@@ -267,10 +268,7 @@ fn own_file(folder: &Path) -> Result<Option<String>, String> {
 pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid, String> {
     let root = match file {
         SiteFile::There { root, .. } => root.as_str(),
-        SiteFile::None { .. } => match own_file(folder)? {
-            Some(name) => return Err(format!("a job made the {name} of the pages, and it would say how they are served: commit the {NAME} of the project")),
-            None => "",
-        },
+        SiteFile::None { .. } => "",
     };
     let pages = dir.join("pages");
     crate::private::make_folder(&pages).map_err(|e| crate::fsio::io_error(&pages, &e))?;
@@ -281,7 +279,12 @@ pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid,
     let to = place.join(root);
     fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
     copy_pages(folder, &to)?;
-    let SiteFile::There { text, .. } = file else { return Ok(laid) };
+    let SiteFile::There { text, .. } = file else {
+        return match found_in(&place)? {
+            Some(name) => Err(format!("a job made the {name} of the pages, and it would say how they are served: commit the {NAME} of the project")),
+            None => Ok(laid),
+        };
+    };
     // the pages of a project that is its own output folder hold a file of this name: the one of the commit counts
     let target = place.join(NAME);
     if fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_dir()) {

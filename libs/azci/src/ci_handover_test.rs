@@ -154,9 +154,16 @@ fn the_pages_are_laid_where_the_file_says_and_the_copy_goes_after_the_deploy() {
     // the commit has none: the one that a job made does not count, whatever its name is spelled like
     assert!(lay(&dir, "deploy", &made, &NOTHING).unwrap_err().contains("azproxy.json"));
     fs::remove_file(made.join("azproxy.json")).unwrap();
-    for name in ["Azproxy.JSON", "sdt.toml"] {
+    fs::write(made.join("sdt.toml"), "old").unwrap();
+    assert!(lay(&dir, "deploy", &made, &NOTHING).unwrap_err().contains("sdt.toml"));
+    fs::remove_file(made.join("sdt.toml")).unwrap();
+    // another spelling counts where the disk takes it for the name: what matters is what azproxy finds in the copy
+    for name in ["Azproxy.JSON", "azproxy.j\u{17f}on", "\u{17f}dt.toml"] {
         fs::write(made.join(name), "old").unwrap();
-        assert!(lay(&dir, "deploy", &made, &NOTHING).unwrap_err().contains(name), "{name}");
+        match lay(&dir, "deploy", &made, &NOTHING) {
+            Ok(laid) => assert!(["azproxy.json", "sdt.toml"].iter().all(|known| fs::symlink_metadata(laid.folder().join(known)).is_err()), "{name}"),
+            Err(why) => assert!(why.contains("a job made the"), "{name}: {why}"),
+        }
         fs::remove_file(made.join(name)).unwrap();
     }
     // azproxy writes into the copy, and the artifact stays as it was made
