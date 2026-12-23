@@ -229,7 +229,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         }
     };
-    let written = |text: &str| answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
+    let written = |text: &str| answers.counted(&answers.tables_written(text, tables_of(text))).map_or(Tables::Unknown, Tables::Known);
     let writes_now = |text: &str, is_done: bool| {
         if is_done {
             seen_by_all(&written(text));
@@ -281,7 +281,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let flags = login.flags.to_le_bytes();
         let own = [login.charset];
         let key = key_of([&flags[..], &own[..]].into_iter().chain(sets.iter().map(String::as_bytes)).chain([&b"|"[..], text.as_bytes()]));
-        let does = judge::does(&text);
+        let does = match judge::does(&text) {
+            Does::Reads { tables, counts } if !tables.is_empty() => match answers.tables_read(&text, &tables) {
+                Some(tables) => Does::Reads { tables, counts },
+                None => Does::Passes,
+            },
+            does => does,
+        };
         match &does {
             // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
             // WordPress without settings offers its installation.
@@ -612,11 +618,12 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
         let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
         Ok(dialect::lines(&conn.com_query(sql, MOST_NAMES)?.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
     };
+    let tables = names("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
     let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
     let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
     more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
     line.rest(target);
-    Ok(Behind { views, more })
+    Ok(Behind { database: target.database().to_string(), tables, views, more })
 }
 
 /// Asks again what is old, all at the same time as far as there are connections.

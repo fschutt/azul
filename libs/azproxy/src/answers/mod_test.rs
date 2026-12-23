@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
+    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
     answers
 }
 
@@ -150,7 +150,7 @@ fn an_answer_over_a_view_that_is_known_later_goes() {
     let answers = Answers::new(1 << 20);
     answers.set_behind(Some(Behind::default()));
     keep(&answers, "a", 10, 1);
-    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), more: HashSet::new() }));
+    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), ..Behind::default() }));
     assert_eq!(answers.get(&key("a")), None);
 }
 
@@ -220,4 +220,20 @@ fn a_sample_that_changed_without_a_write_says_that_somebody_else_wrote() {
     let (key, tick, new) = ask(12);
     assert!(answers.sampled(&key, tick, new));
     assert!(answers.take_sample().is_none(), "one that changes by itself does not say it again and again");
+}
+
+/// No grammar decides which tables a question reads: each name in it that is a table counts.
+#[test]
+fn every_table_whose_name_stands_in_a_question_counts() {
+    let answers = answers(1 << 20);
+    let of = |text: &str, read: &[&str]| answers.tables_read(text, &read.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
+    let all = |names: &[&str]| Some(names.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
+    assert_eq!(of("SELECT a FROM posts WHERE b = 'options'", &["posts"]), all(&["posts"]), "a text is no name");
+    // A place that the reader of the tables did not know: it still counts.
+    assert_eq!(of("SELECT a FROM posts SOMETHING NEW `Options` WHERE x IN (TABLE terms)", &["posts"]), all(&["options", "posts", "terms"]));
+    assert_eq!(of("SELECT a FROM posts, \"terms\"", &["posts"]), all(&["posts", "terms"]));
+    assert_eq!(of("SELECT p.options FROM shop.posts AS p", &["posts"]), all(&["options", "posts"]), "one too many is no harm");
+    assert_eq!((of("SELECT a FROM archive.posts", &["posts"]), of("SELECT a FROM made_now", &["made_now"])), (None, None));
+    assert_eq!(answers.tables_written("INSERT INTO posts SELECT * FROM terms", Tables::Known(vec!["posts".to_string()])), Tables::Known(vec!["posts".to_string(), "terms".to_string()]));
+    assert_eq!(answers.tables_written("CALL p()", Tables::Unknown), Tables::Unknown);
 }

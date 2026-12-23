@@ -88,6 +88,17 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
         put(sock, &mut seq, &eof(2))?;
         return Ok(true);
     }
+    // The tables that the tests ask for.
+    if message[0] == COM_QUERY && text.starts_with("SELECT table_name FROM information_schema.tables") {
+        put(sock, &mut seq, &[1])?;
+        put(sock, &mut seq, &column("n"))?;
+        put(sock, &mut seq, &eof(2))?;
+        for name in ["wp_options", "wp_posts", "wp_users", "wp_orders", "wp_stock", "wp_jobs", "wp_x", "wp_y", "settings", "t"] {
+            put(sock, &mut seq, &[&[name.len() as u8][..], name.as_bytes()].concat())?;
+        }
+        put(sock, &mut seq, &eof(2))?;
+        return Ok(true);
+    }
     match message[0] {
         COM_QUIT => return Ok(false),
         COM_STMT_CLOSE | COM_STMT_SEND_LONG_DATA => {}

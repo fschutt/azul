@@ -24,7 +24,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sqlgate::resultcache::Tables;
+use crate::sqlgate::{
+    resultcache::Tables,
+    tokens::{placed, Token},
+};
 
 /// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
 pub const LONGEST: Duration = Duration::from_secs(300);
@@ -127,9 +130,13 @@ impl Entry {
     }
 }
 
-/// What stands behind the names of the tables.
+/// What the database has, and what stands behind the names of its tables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
+    /// The name of the database.
+    pub database: String,
+    /// Every table and view, in small letters.
+    pub tables: HashSet<String>,
     /// Views: what they read is not known here.
     pub views: HashSet<String>,
     /// A write to one of these writes others too.
@@ -201,6 +208,25 @@ pub struct Answers {
 pub fn ends_silently(sql: &str) -> bool {
     let start: String = sql.trim_start().chars().take(200).collect::<String>().to_ascii_uppercase();
     start.starts_with("SET") && start.contains("AUTOCOMMIT")
+}
+
+/// Every word of a text that may be the name of a table, in small letters, and whether it stands behind a dot. A text in double quotes is a name for a
+/// session that says so.
+fn names_in(text: &str) -> Vec<(String, bool)> {
+    let tokens = placed(text, judge::USUAL);
+    let mut out = Vec::new();
+    for (at, (token, range)) in tokens.iter().enumerate() {
+        let name = match token {
+            Token::Word { text, .. } => text.to_lowercase(),
+            Token::Value => match text.get(range.clone()).and_then(|part| part.strip_prefix('"')?.strip_suffix('"')) {
+                Some(name) if name.len() <= 256 => name.to_lowercase(),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        out.push((name, at > 0 && tokens[at - 1].0 == Token::Dot));
+    }
+    out
 }
 
 /// The bytes of memory that the server has; 1 GB where it does not say.
@@ -335,6 +361,41 @@ impl Answers {
         self.missed.load(Ordering::SeqCst)
     }
 
+    /// The tables that a question reads, of which `read` were found in their places. A question reads no table whose name does not stand in it, so every
+    /// name in it that is one of a table counts, wherever it stands and in whatever quotes: that is one too many now and then, and none too few. What a
+    /// view or a function reads is not in the text; those are not kept ([`Answers::may_keep`], [`judge`]). `None` when a name is no table of this
+    /// database: it was made a moment ago, or belongs to another one.
+    pub(crate) fn tables_read(&self, text: &str, read: &[String]) -> Option<Vec<String>> {
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(behind) = behind.as_ref() else { return Some(read.to_vec()) };
+        if !read.iter().all(|name| behind.tables.contains(name)) {
+            self.look.store(true, Ordering::SeqCst);
+            return None;
+        }
+        let words = names_in(text);
+        // `other.posts`: a table of the same name in another database.
+        let is_elsewhere = words.windows(2).any(|pair| {
+            let [(before, _), (name, is_part)] = pair else { return false };
+            *is_part && read.contains(name) && *before != behind.database.to_lowercase() && !behind.tables.contains(before)
+        });
+        (!is_elsewhere).then(|| {
+            let mut all: BTreeSet<String> = words.into_iter().map(|(name, _)| name).filter(|name| behind.tables.contains(name)).collect();
+            all.extend(read.iter().cloned());
+            all.into_iter().collect()
+        })
+    }
+
+    /// The tables that a statement writes, of which `written` were found in their places: every other one whose name stands in it counts too.
+    pub(crate) fn tables_written(&self, text: &str, written: Tables) -> Tables {
+        let Tables::Known(written) = written else { return written };
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let mut all: BTreeSet<String> = written.into_iter().collect();
+        if let Some(behind) = behind.as_ref() {
+            all.extend(names_in(text).into_iter().map(|(name, _)| name).filter(|name| behind.tables.contains(name)));
+        }
+        Tables::Known(all.into_iter().collect())
+    }
+
     /// Whether an answer over these tables may be kept.
     #[must_use]
     pub fn may_keep(&self, tables: &[String]) -> bool {
@@ -423,6 +484,7 @@ impl Answers {
         use crate::kept::marks::{effect, Effect};
         match effect(sql) {
             Effect::Writes(tables) => {
+                let tables = self.tables_written(sql, tables);
                 self.wrote(&tables);
                 // Not a write of rows: the tables, views or triggers themselves.
                 if tables == Tables::Unknown {
