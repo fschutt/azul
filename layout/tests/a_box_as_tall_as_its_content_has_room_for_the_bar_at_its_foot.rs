@@ -72,3 +72,17 @@ fn a_given_height_holds_the_bar() {
     let item = rect(&lw, "item").size.height;
     assert!((item - (80.0 - bar)).abs() < 0.5, "the item is {item} px high beside a bar of {bar}");
 }
+
+/// The padding of a row, a column or a grid is no content to scroll to: a container in a block got a bar for it.
+#[test]
+fn a_padded_container_whose_content_fits_has_no_bar() {
+    for css in ["display: flex; flex-direction: row", "display: flex; flex-direction: column", "display: grid"] {
+        for height in ["", "height: 80px;"] {
+            let lw = body(&format!(
+                "<div style=\"width: 300px\"><div style=\"overflow: auto; -azul-scrollbar-visibility: always; padding: 10px; \
+                 box-sizing: border-box; {height} {css}\"><div style=\"width: 200px; height: 50px; flex-shrink: 0\"></div></div></div>"
+            ));
+            assert!(bars(&lw).is_empty(), "{css:?} {height:?}: {:?}", bars(&lw));
+        }
+    }
+}

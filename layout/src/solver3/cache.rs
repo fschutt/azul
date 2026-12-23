@@ -6025,6 +6025,16 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             )
         });
 
+    let (is_container, is_root) = tree
+        .get(LayoutNodeId::new(node_index))
+        .map_or((false, false), |n| {
+            let container = matches!(
+                n.formatting_context,
+                FormattingContext::Flex | FormattingContext::Grid
+            );
+            (container, n.parent.is_none())
+        });
+
     if should_use_content_height(&css_height) || percentage_height_is_auto {
         let skip_expansion = scrolls_vertically
             && height_given_from_outside
@@ -6033,12 +6043,6 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
 
         if !skip_expansion {
             // A flex or grid container has taken the bar into its own size (`taffy_bridge`).
-            let is_container = tree.get(LayoutNodeId::new(node_index)).is_some_and(|n| {
-                matches!(
-                    n.formatting_context,
-                    FormattingContext::Flex | FormattingContext::Grid
-                )
-            });
             let bar = match dom_id {
                 Some(id) if !is_container && writing_mode == LayoutWritingMode::HorizontalTb => {
                     horizontal_bar_at_the_foot(
@@ -6106,6 +6110,19 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             }
         }
     }
+
+    // The bars, and how far the box scrolls, are read off the extent of its content in the CONTENT box, as `layout_bfc`
+    // reports it. `layout_flex_grid` reports it in the padding box: a container in block flow with `padding: 10px;
+    // overflow: auto` got a bar for its own 20 px of padding, with nothing to scroll to. The root's extent is the
+    // viewport's (`viewport_scroll_extent`), its padding included.
+    let content_size = if is_container && !is_root {
+        LogicalSize::new(
+            (content_size.width - box_props.padding.left - box_props.padding.right).max(0.0),
+            (content_size.height - box_props.padding.top - box_props.padding.bottom).max(0.0),
+        )
+    } else {
+        content_size
+    };
 
     // Phase 3: Scrollbar handling
     // Anonymous boxes don't have scrollbars
