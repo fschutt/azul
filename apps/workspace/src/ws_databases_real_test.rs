@@ -7,12 +7,12 @@ use azul_storage::{
 use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
     databases::{DbAccess, Engine},
-    databases_backend::{AuditFormat, BindPlan, DatabasesBackend, DatabasesError, StatementState},
+    databases_backend::{AuditFormat, BindPlan, DatabasesBackend, DatabasesError, SiteNeed, StatementState},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
 };
 
-use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
+use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, needs_in, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 fn ran(status: i32, out: &str, why: &str) -> Ran {
@@ -208,4 +208,20 @@ fn a_call_refuses_invalid_inputs_and_a_website_that_no_server_has_and_touches_no
     assert_eq!(refused(backend.check(HOST, "main").unwrap_err()), "azworkspace-databases-no-server");
     assert_eq!(refused(backend.set_secret(HOST, "--bad", &Secret::new("top-secret")).unwrap_err()), "azworkspace-databases-secret-name-invalid");
     assert_eq!(keyring.operations(), 0, "a database needs no key of the owner");
+}
+
+#[test]
+fn the_need_of_a_site_is_read_from_the_list_of_its_proxies() {
+    use azproxy::app_database::Need;
+    let site = |need: &str| format!(r#"{{"sites":[{{"host":"{HOST}","services":{{"database":"{need}"}}}},{{"host":"other.test","services":{{"database":"writes"}}}}]}}"#);
+    let of = |json: &str| needs_in(json.as_bytes(), HOST);
+    // the words of azproxy and the ones read here are the same
+    for (need, here) in [(Need::Nothing, SiteNeed::NotSaid), (Need::Reads, SiteNeed::Reads), (Need::NotSaid, SiteNeed::NotSaid), (Need::Writes, SiteNeed::Writes)] {
+        assert_eq!(of(&site(need.word())), [here]);
+    }
+    let several = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}},{}]}}"#, site("reads"), site("writes"));
+    assert_eq!(of(&several).into_iter().max(), Some(SiteNeed::Writes), "one of two servers has a version that writes");
+    // a proxy of an earlier version does not say it
+    assert_eq!(of(&format!(r#"{{"sites":[{{"host":"{HOST}","services":{{}}}},{{"host":"{HOST}"}}]}}"#)), [SiteNeed::NotSaid, SiteNeed::NotSaid]);
+    assert!(of("nothing").is_empty());
 }
