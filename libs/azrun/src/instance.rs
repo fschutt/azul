@@ -33,7 +33,7 @@ use crate::{
     engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
-    jobs::{JobStand, LastRun},
+    jobs::JobStand,
     limits::Limits,
     logs::Logs,
     mounts::{self, MountPath},
@@ -44,6 +44,7 @@ use crate::{
     ports::PortPool,
     setup::Desk,
     stands::Stands,
+    words::LastRun,
     workers::{Closed, Crews, Hold, Workers},
 };
 

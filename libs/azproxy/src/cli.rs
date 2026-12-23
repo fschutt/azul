@@ -1227,8 +1227,8 @@ fn await_order(parsed: &Parsed, env: &Env, host: &str, order: &firstrun_order::P
 }
 
 /// `site setup HOST setup.json` and `site password HOST ADMIN`: a one-off order for the app of a site that is on the servers.
-fn site_order(parsed: &Parsed, env: &Env, rest: &[&str], what: azrun::setup::Do, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let is_setup = what == azrun::setup::Do::Setup;
+fn site_order(parsed: &Parsed, env: &Env, rest: &[&str], what: azrun::words::Do, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let is_setup = what == azrun::words::Do::Setup;
     let command = if is_setup { "site setup" } else { "site password" };
     let [host, more] = rest else {
         return Err(Failure::usage(format!("{command}: say the host and {}: azproxy {command} HOST {}. Try: azproxy help site", if is_setup { "the file with the values" } else { "the name of the admin" }, if is_setup { "setup.json" } else { "ADMIN" })));
@@ -3275,8 +3275,8 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
         ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
-        ["setup", rest @ ..] => site_order(parsed, env, rest, azrun::setup::Do::Setup, out, err),
-        ["password", rest @ ..] => site_order(parsed, env, rest, azrun::setup::Do::Password, out, err),
+        ["setup", rest @ ..] => site_order(parsed, env, rest, azrun::words::Do::Setup, out, err),
+        ["password", rest @ ..] => site_order(parsed, env, rest, azrun::words::Do::Password, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
         [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pause, go-on, approve, setup, password, pin, pinned or client. Try: azproxy help site"))),

@@ -458,7 +458,7 @@ impl Upload<'_> {
         }
         let wish = firstrun::Wish::from_json(&body).ok_or_else(|| refuse("deploy-ticket", "the order cannot be read"))?;
         // Every server of the site gets the same ticket, so the order has one number on all of them.
-        let sealed = firstrun::seal(&self.site.bridge_public()?, &ticket.site, azrun::setup::Do::Setup, ticket.nonce, &wish, &mut azul_crypto::rng::OsRng)?;
+        let sealed = firstrun::seal(&self.site.bridge_public()?, &ticket.site, azrun::words::Do::Setup, ticket.nonce, &wish, &mut azul_crypto::rng::OsRng)?;
         self.uploads.note(format!("{}: the deploy key {} ordered the setup of the site", ticket.site, key.name));
         firstrun::take(self.site, &ticket.site, &sealed, firstrun::Giver::Key, ticket.issued, now)?;
         Ok(answer(200, &json!({"v": 1, "did": "setup", "id": hex(&ticket.nonce)}), now))

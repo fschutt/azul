@@ -31,15 +31,6 @@ fn a_cap_never_lies_below_the_gentle_limit_that_it_stands_behind() {
 }
 
 #[test]
-fn every_standing_has_a_word_of_its_own_and_says_whether_the_cap_is_in_force() {
-    for standing in Standing::ALL {
-        assert_eq!(Standing::of_word(standing.word()), Some(standing));
-        assert_eq!(standing.sentence().to_lowercase().starts_with("not in force"), !matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
-    }
-    assert_eq!(Standing::of_word("in force"), None);
-}
-
-#[test]
 fn a_runner_that_a_person_started_has_no_caps() {
     let of = |set: &[(&str, &str)]| {
         let set: Vec<(String, String)> = set.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();

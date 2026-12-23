@@ -74,61 +74,6 @@ pub fn of(program: &Path, tools: &Path, cache: &Path, plan: &Plan, mounts: &[Mou
     Walls { run: vec![program.to_path_buf()], read, write, bind: port.into_iter().collect(), connect: port.into_iter().chain(doors).collect() }
 }
 
-/// What the kernel keeps each app of a runner to.
-#[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
-    /// The apps run as plain programs, without an engine: no walls are asked for.
-    NotAsked,
-    /// The kernel gives no Landlock: an app has the walls of its engine only.
-    EngineOnly,
-    /// Its own files (Landlock 1 to 3).
-    Files,
-    /// Its own files and its own ports (from Landlock 4 on).
-    FilesAndPorts,
-}
-
-impl Kept {
-    pub const ALL: [Kept; 4] = [Kept::NotAsked, Kept::EngineOnly, Kept::Files, Kept::FilesAndPorts];
-
-    /// What a kernel with this version of Landlock keeps; 0 is a kernel without it.
-    pub const fn of_landlock(version: u32) -> Kept {
-        match version {
-            0 => Kept::EngineOnly,
-            1..=3 => Kept::Files,
-            4.. => Kept::FilesAndPorts,
-        }
-    }
-
-    /// The word in the state of the runner.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Kept::NotAsked => "not asked",
-            Kept::EngineOnly => "engine only",
-            Kept::Files => "files",
-            Kept::FilesAndPorts => "files and ports",
-        }
-    }
-
-    /// The one with this word; `None` is a word that this version does not know, and never a good answer.
-    #[must_use]
-    pub fn of_word(word: &str) -> Option<Kept> {
-        Kept::ALL.into_iter().find(|kept| kept.word() == word)
-    }
-
-    /// The sentence for the log of the runner and the status of the proxy.
-    #[must_use]
-    pub const fn sentence(self) -> &'static str {
-        match self {
-            Kept::NotAsked => "none: the apps run without an engine",
-            Kept::EngineOnly => "of the engine only: this kernel gives no Landlock (Linux 5.13 or newer has it)",
-            Kept::Files => "the kernel keeps each app to its own files (from Linux 6.7 on to its own ports too)",
-            Kept::FilesAndPorts => "the kernel keeps each app to its own files and ports",
-        }
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 #[path = "walls_test.rs"]
 mod tests;

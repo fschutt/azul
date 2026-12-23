@@ -19,6 +19,7 @@ use crate::{
     logs::redact,
     mounts,
     setup::Talk,
+    words::LastRun,
 };
 
 /// The time a new process has to be ready while the requests wait at the gate.
@@ -39,61 +40,18 @@ impl JobResult {
     pub fn ok(&self) -> bool {
         self.code == Some(0) && !self.timed_out && !self.skipped
     }
-}
 
-/// How the last run of a job of a live version ended. Its word goes over the link of the runner ([`Instance::view`]) to the proxy.
-#[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LastRun {
-    /// It did not run since this version started: its time has not come.
-    NotYet,
-    /// Another server of the network runs it and knows how it ended.
-    Elsewhere,
-    /// It ended with 0.
-    Done,
-    /// It ended with another code, or its engine did.
-    Failed,
-    /// It was ended because it ran over its time.
-    OverTime,
-    /// It never began: the site was busy or is not set up, the engine did not start, or a job before it failed.
-    NotStarted,
-    /// The runner has no thread for the jobs of this version: none of them runs.
-    NoClock,
-}
-
-impl LastRun {
-    pub const ALL: [LastRun; 7] = [LastRun::NotYet, LastRun::Elsewhere, LastRun::Done, LastRun::Failed, LastRun::OverTime, LastRun::NotStarted, LastRun::NoClock];
-
-    pub fn of(result: &JobResult) -> LastRun {
-        if result.skipped {
+    /// How the run counts for the job.
+    pub fn last(&self) -> LastRun {
+        if self.skipped {
             LastRun::NotStarted
-        } else if result.timed_out {
+        } else if self.timed_out {
             LastRun::OverTime
-        } else if result.code == Some(0) {
+        } else if self.code == Some(0) {
             LastRun::Done
         } else {
             LastRun::Failed
         }
-    }
-
-    /// The word in the state of the runner and in the state file of the proxy.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            LastRun::NotYet => "not-yet",
-            LastRun::Elsewhere => "elsewhere",
-            LastRun::Done => "done",
-            LastRun::Failed => "failed",
-            LastRun::OverTime => "over-time",
-            LastRun::NotStarted => "not-started",
-            LastRun::NoClock => "no-clock",
-        }
-    }
-
-    /// The one with this word; `None` is a word that this version does not know, and never a good answer.
-    #[must_use]
-    pub fn of_word(word: &str) -> Option<LastRun> {
-        LastRun::ALL.into_iter().find(|last| last.word() == word)
     }
 }
 
@@ -293,7 +251,7 @@ impl Schedule {
             return;
         }
         for result in &results {
-            instance.job_stands(&result.name, LastRun::of(result), &result.note);
+            instance.job_stands(&result.name, result.last(), &result.note);
         }
         if let Some(failed) = results.last().filter(|result| !result.ok()) {
             instance.logs().line("job", &format!("{}: the after-start jobs stop here", failed.name));
@@ -326,7 +284,7 @@ impl Schedule {
                 if self.is_stopped() {
                     return;
                 }
-                instance.job_stands(&job.name, LastRun::of(&result), &result.note);
+                instance.job_stands(&job.name, result.last(), &result.note);
             }
             if let When::Every(seconds) = job.when {
                 next[at].0 = Instant::now() + Duration::from_secs(seconds);

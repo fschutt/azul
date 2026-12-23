@@ -6,7 +6,7 @@
 use std::{fs, io, path::Path};
 
 use azdrive_cli::tools::{exit::Failure, perm};
-use azrun::jobs::LastRun;
+use azrun::words::LastRun;
 use serde_json::{json, Value};
 
 use crate::{

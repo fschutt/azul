@@ -786,7 +786,7 @@ impl Site {
         if crate::webclient::is_file(request_path) {
             return request_path.strip_prefix('/') == Some(file.path.as_str());
         }
-        !azrun::forward::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
+        !azrun::words::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
     }
 
     /// What a browser may keep of this version; `None` for a site that has nothing for it.
