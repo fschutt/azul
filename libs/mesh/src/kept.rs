@@ -129,6 +129,15 @@ pub enum Stored {
     Not(Arc<Trouble>),
 }
 
+/// What [`Kept::leave`] found.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Now,
+    /// There was no file.
+    Before,
+}
+
 /// What came of a list that was offered.
 #[must_use]
 #[derive(Clone, Debug)]
@@ -497,10 +506,7 @@ impl Kept {
             // A list that could not be stored yet is not gone with its file.
             Err(error) if error.kind() == io::ErrorKind::NotFound && last.file == Seen::Never && matches!(last.held, Held::NotStored(..)) => return last.held.clone(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !matches!(last.held, Held::NoFile) {
-                    *lock(&self.others) = Others::default();
-                }
-                (last.stamp, last.file, last.held) = (None, Seen::Never, Held::NoFile);
+                self.is_gone(&mut last);
                 return Held::NoFile;
             }
             Err(error) => {
@@ -521,7 +527,11 @@ impl Kept {
                     last.note(&known, taken.news);
                     (Some(stamp), self.with_file(known, lacks, &last.held))
                 }
-                Ok(None) => (None, Held::NoFile),
+                // Between the look and the opening.
+                Ok(None) => {
+                    self.is_gone(&mut last);
+                    (None, Held::NoFile)
+                }
                 // The same bytes are no better the next time.
                 Err(Trouble::Refused(Refused::OtherOrigin)) => {
                     *lock(&self.others) = Others::default();
@@ -534,6 +544,14 @@ impl Kept {
             };
         }
         last.held.clone()
+    }
+
+    /// The file was there and is not any more. What this program has checked stays known: no answer that is still on its way brings an older list in.
+    fn is_gone(&self, last: &mut Last) {
+        if !matches!(last.held, Held::NoFile) {
+            *lock(&self.others) = Others::default();
+        }
+        (last.stamp, last.file, last.held) = (None, Seen::Never, Held::NoFile);
     }
 
     fn old_file(&self) -> Trouble {
@@ -587,6 +605,10 @@ impl Kept {
     /// the folder itself: a file for it would belong to whoever came first, and a person may type the command as another user than the service.
     fn lock(&self) -> Result<File, Trouble> {
         self.look_at_folder()?;
+        self.lock_folder()
+    }
+
+    fn lock_folder(&self) -> Result<File, Trouble> {
         #[cfg(unix)]
         let (path, file) = (self.folder().to_path_buf(), File::open(self.folder()));
         // Windows locks no folder.
@@ -653,12 +675,35 @@ impl Kept {
         Ok(())
     }
 
-    /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one.
-    fn store(&self, held: &Known) -> Result<Known, Trouble> {
+    /// Takes this server out of the network, here: the file goes, and no answer of another server brings it back. A program does not remove the file by itself,
+    /// since a list that is just being written would come after that. The owner takes the server out of the list as well ([`Kept::change`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Trouble::NotSafe`]: the file is gone, and may be there again after a power cut. Every other one: this server is still in.
+    pub fn leave(&self) -> Result<Left, Trouble> {
+        // Also in a folder that others can open.
+        let _lock = self.lock_folder()?;
+        let left = match fs::remove_file(&self.path) {
+            Ok(()) => Left::Now,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Left::Before,
+            Err(error) => return Err(self.io(error)),
+        };
+        self.is_gone(&mut lock(&self.last));
+        self.sync().map(|()| left)
+    }
+
+    /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one. `before` is what the caller saw: when
+    /// that was a list and there is none now, the file was taken away while this one waited for the lock.
+    fn store(&self, held: &Known, before: &Held) -> Result<Known, Trouble> {
         let _lock = self.lock()?;
+        let is_taken_away = {
+            let last = lock(&self.last);
+            last.file == Seen::Once || (before.known().is_some() && matches!(last.held, Held::NoFile))
+        };
         let file = match self.read_stamped(None)? {
             Some((file, _)) => file.held,
-            None if lock(&self.last).file == Seen::Once => return Err(Refused::NoNetwork.into()),
+            None if is_taken_away => return Err(Refused::NoNetwork.into()),
             None => {
                 self.write(held)?;
                 return Ok(held.clone());
@@ -693,6 +738,15 @@ impl Kept {
         self.offered(text, By::Owner)
     }
 
+    /// The same for a list that another server has sent by itself: it does not bring back a server whose file was taken away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kept::offer`], and [`Refused::NoNetwork`].
+    pub fn offer_from_server(&self, text: &str) -> Result<Offered, Refused> {
+        self.offered(text, By::Server)
+    }
+
     fn offered(&self, text: &str, by: By) -> Result<Offered, Refused> {
         let held = self.held();
         match &held {
@@ -705,7 +759,7 @@ impl Kept {
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
-        let (known, stored) = match self.store(&taken.held) {
+        let (known, stored) = match self.store(&taken.held, &held) {
             Ok(known) => (known, Stored::Safe),
             // The file was replaced or taken away meanwhile: nothing of this list counts, and `held` says what does.
             Err(Trouble::Refused(refused @ (Refused::OtherOrigin | Refused::NoNetwork))) => return Err(refused),
