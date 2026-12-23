@@ -49,7 +49,9 @@ impl Part {
 /// Why a proof is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoProof {
-    /// It is not written as one, or in a form that this program does not know.
+    /// It has the number of another form of the first message: the other side is another version.
+    OtherForm,
+    /// It is not written as one.
     Malformed,
     /// The signature is not one of these keys for this connection.
     NotSigned,
@@ -58,6 +60,7 @@ pub enum NoProof {
 impl fmt::Display for NoProof {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
+            NoProof::OtherForm => "its proof is one of another version",
             NoProof::Malformed => "its proof cannot be read",
             NoProof::NotSigned => "its proof does not hold for this connection",
         })
@@ -108,13 +111,13 @@ pub struct Claim {
 impl Claim {
     /// # Errors
     ///
-    /// [`NoProof::Malformed`].
+    /// [`NoProof::OtherForm`] or [`NoProof::Malformed`].
     pub fn read(proof: &[u8]) -> Result<Claim, NoProof> {
+        if proof.first().is_some_and(|form| *form != FORM) {
+            return Err(NoProof::OtherForm);
+        }
         let read = || {
             let (head, rest) = proof.split_first_chunk::<2>()?;
-            if head[0] != FORM {
-                return None;
-            }
             let (network, rest) = rest.split_at_checked(usize::from(head[1]))?;
             let network = std::str::from_utf8(network).ok().filter(|name| valid_name(name))?.to_string();
             let (keys, signature) = rest.split_at_checked(sig_public_len(SUITE).ok()?)?;

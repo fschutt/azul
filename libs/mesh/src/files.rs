@@ -9,6 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -16,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{digest, hex, record::Reply, unhex, Digest, Id};
+use crate::{digest, hex, peer::Failed, record::Reply, unhex, Digest, Id};
 
 /// The bytes of a piece.
 pub const PIECE: usize = 1024 * 1024;
@@ -128,6 +129,32 @@ enum Piece {
     Here,
 }
 
+/// What came of a piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Put {
+    Here,
+    /// It is not the piece, and was not written.
+    Wrong,
+}
+
+/// The pieces of a file in an order of this server's own: the servers that fetch it at the same time have different ones for each other then, and take most of
+/// the file from each other and not from the one that has it. The numbers of splitmix64 are good enough for it, and the same after a new start.
+fn order(own: &Id, id: &Digest, count: usize) -> Vec<usize> {
+    let seed = digest("azlin-mesh-order-1", &[own.bytes().as_slice(), id].concat());
+    let mut state = seed.iter().take(8).fold(0u64, |state, byte| state << 8 | u64::from(*byte));
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    };
+    let mut order: Vec<usize> = (0..count).collect();
+    for last in (1..count).rev() {
+        order.swap(last, usize::try_from(next() % (last as u64 + 1)).unwrap_or(last));
+    }
+    order
+}
+
 #[derive(Debug)]
 struct Coming {
     file: File,
@@ -140,8 +167,8 @@ pub struct Getting {
     sheet: Sheet,
     to: PathBuf,
     part: PathBuf,
-    /// Where this server begins, so that the servers that fetch at the same time have different pieces for each other.
-    first: usize,
+    /// The order in which they are asked for.
+    order: Vec<usize>,
     coming: Mutex<Coming>,
 }
 
@@ -175,9 +202,8 @@ impl Getting {
             pieces.push(if is_here { Piece::Here } else { Piece::Missing });
         }
         file.set_len(sheet.size)?;
-        let start = digest("azlin-mesh-first-1", &[own.bytes().as_slice(), &id].concat());
-        let first = usize::from(u16::from_be_bytes([start[0], start[1]])) % sheet.pieces.len().max(1);
-        Ok(Getting { sheet, to: to.to_path_buf(), part, first, coming: Mutex::new(Coming { file, pieces }) })
+        let order = order(own, &id, sheet.pieces.len());
+        Ok(Getting { sheet, to: to.to_path_buf(), part, order, coming: Mutex::new(Coming { file, pieces }) })
     }
 
     #[must_use]
@@ -199,8 +225,7 @@ impl Getting {
     /// A piece that is missing and that the asked server has; it is on its way then.
     fn choose(&self, has: &dyn Fn(usize) -> bool) -> Option<usize> {
         let pieces = &mut lock(&self.coming).pieces;
-        let count = pieces.len();
-        let number = (0..count).map(|step| (self.first + step) % count).find(|number| pieces[*number] == Piece::Missing && has(*number))?;
+        let number = self.order.iter().copied().find(|number| pieces[*number] == Piece::Missing && has(*number))?;
         pieces[number] = Piece::OnItsWay;
         Some(number)
     }
@@ -213,40 +238,47 @@ impl Getting {
         }
     }
 
-    /// Writes a piece when it is the right one; whether it was.
-    fn take(&self, number: usize, bytes: &[u8]) -> io::Result<bool> {
+    /// Writes a piece when it is the right one.
+    fn take(&self, number: usize, bytes: &[u8]) -> io::Result<Put> {
         if !self.sheet.is_piece(number, bytes) {
-            return Ok(false);
+            return Ok(Put::Wrong);
         }
         let mut coming = lock(&self.coming);
         coming.file.seek(SeekFrom::Start(number as u64 * PIECE as u64))?;
         coming.file.write_all(bytes)?;
         coming.pieces[number] = Piece::Here;
-        Ok(true)
+        Ok(Put::Here)
     }
 
-    fn piece(&self, number: usize) -> io::Result<Option<Vec<u8>>> {
+    /// `None` for a piece that is not here yet.
+    fn piece(&self, number: usize) -> Option<io::Result<Vec<u8>>> {
         let mut coming = lock(&self.coming);
-        if coming.pieces.get(number) != Some(&Piece::Here) {
-            return Ok(None);
-        }
-        read_piece(&mut coming.file, &self.sheet, number)
+        (coming.pieces.get(number) == Some(&Piece::Here)).then(|| read_piece(&mut coming.file, &self.sheet, number))
+    }
+
+    /// The reason that an error of [`Source::next`] is.
+    #[must_use]
+    pub fn disk(&self, error: io::Error) -> NotFetched {
+        NotFetched::Disk(self.part.clone(), error)
     }
 
     /// Gives the whole file its name.
     ///
     /// # Errors
     ///
-    /// The error of the disk, or `NotFound` when pieces are missing; then it can be gone on with.
-    pub fn finish(&self) -> io::Result<()> {
-        if !self.is_whole() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "pieces of the file are missing"));
+    /// [`Unfinished`].
+    pub fn finish(&self) -> Result<(), Unfinished> {
+        let coming = lock(&self.coming);
+        let pieces = coming.pieces.iter().filter(|piece| **piece != Piece::Here).count();
+        if pieces > 0 {
+            return Err(Unfinished::Missing { pieces });
         }
-        lock(&self.coming).file.sync_all()?;
-        fs::rename(&self.part, &self.to)?;
+        coming.file.sync_all().map_err(|error| Unfinished::Disk(self.part.clone(), error))?;
+        let to = |error| Unfinished::Disk(self.to.clone(), error);
+        fs::rename(&self.part, &self.to).map_err(to)?;
         #[cfg(unix)]
         if let Some(folder) = self.to.parent().filter(|folder| !folder.as_os_str().is_empty()) {
-            File::open(folder)?.sync_all()?;
+            File::open(folder).and_then(|folder| folder.sync_all()).map_err(to)?;
         }
         Ok(())
     }
@@ -264,17 +296,17 @@ impl Getting {
     }
 }
 
-fn read_piece(file: &mut File, sheet: &Sheet, number: usize) -> io::Result<Option<Vec<u8>>> {
+fn read_piece(file: &mut File, sheet: &Sheet, number: usize) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0u8; sheet.length(number)];
     file.seek(SeekFrom::Start(number as u64 * PIECE as u64))?;
-    let count = fill(file, &mut bytes)?;
-    Ok((count == bytes.len()).then_some(bytes))
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The first word of the questions about files.
 pub static WORD: &str = "mesh-file";
 
-/// The question for the sheet of a file. The answer is `sheet` with the sheet, or `none`.
+/// The question for the sheet of a file; [`sheet_in`] reads the answer.
 #[must_use]
 pub fn ask_sheet(id: &Digest) -> Vec<u8> {
     format!("{WORD} sheet {}", hex(id)).into_bytes()
@@ -288,23 +320,126 @@ fn ask_piece(id: &Digest, number: usize) -> Vec<u8> {
     format!("{WORD} piece {} {number}", hex(id)).into_bytes()
 }
 
+/// Why a server is of no use for a file any more.
+#[derive(Debug)]
+pub enum NoSource {
+    /// It has not got the file.
+    HasNot,
+    /// It gave a wrong piece, or a wrong sheet: what it has is damaged, or it lies.
+    Wrong,
+    /// It says something that this version does not know.
+    Odd,
+    /// It has the file and cannot read it.
+    TheirDisk,
+    /// It did not answer.
+    Failed(Failed),
+    /// It has some of the file, and the time was over before the rest was here.
+    Late,
+    /// This program ended early while it asked.
+    Ended,
+}
+
+impl NoSource {
+    /// What the first word of an answer means that brings nothing.
+    fn said(word: &[u8]) -> NoSource {
+        match word {
+            b"none" => NoSource::HasNot,
+            b"unread" => NoSource::TheirDisk,
+            _ => NoSource::Odd,
+        }
+    }
+}
+
+impl fmt::Display for NoSource {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoSource::HasNot => out.write_str("it has not got the file"),
+            NoSource::Wrong => out.write_str("what it gave is not the file"),
+            NoSource::Odd => out.write_str("its answer says something that this version does not know"),
+            NoSource::TheirDisk => out.write_str("it cannot read the file"),
+            NoSource::Failed(failed) => failed.fmt(out),
+            NoSource::Late => out.write_str("the file did not come in time"),
+            NoSource::Ended => out.write_str("this program ended early while it asked"),
+        }
+    }
+}
+
+impl std::error::Error for NoSource {}
+
+/// Why a file is not here. What came of it stays, and the next try goes on with it.
+#[derive(Debug)]
+pub enum NotFetched {
+    /// Of the servers that were asked, by name, why each one gives no more. Empty when there was none to ask.
+    From(Vec<(String, NoSource)>),
+    /// This server's own disk.
+    Disk(PathBuf, io::Error),
+}
+
+impl fmt::Display for NotFetched {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotFetched::From(reasons) if reasons.is_empty() => out.write_str("there is no server to get the file from"),
+            NotFetched::From(reasons) => out.write_str(&reasons.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("; ")),
+            NotFetched::Disk(path, error) => write!(out, "{}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for NotFetched {}
+
+/// Why a file did not get its name.
+#[derive(Debug)]
+pub enum Unfinished {
+    /// So many are not here yet: it can be gone on with.
+    Missing { pieces: usize },
+    Disk(PathBuf, io::Error),
+}
+
+impl fmt::Display for Unfinished {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unfinished::Missing { pieces } => write!(out, "{pieces} pieces of the file are missing"),
+            Unfinished::Disk(path, error) => write!(out, "{}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for Unfinished {}
+
 /// The sheet in the answer to [`ask_sheet`].
-#[must_use]
-pub fn sheet_in(id: &Digest, answer: &Reply) -> Option<Sheet> {
-    (answer.first == b"sheet").then(|| Sheet::read(id, &answer.body)).flatten()
+///
+/// # Errors
+///
+/// Why there is none in it.
+pub fn sheet_in(id: &Digest, answer: &Reply) -> Result<Sheet, NoSource> {
+    match answer.first.as_slice() {
+        b"sheet" => Sheet::read(id, &answer.body).ok_or(NoSource::Wrong),
+        word => Err(NoSource::said(word)),
+    }
+}
+
+/// What came of the last [`Step`].
+#[derive(Debug, Default)]
+pub enum Came {
+    /// The start, or a wait that is over.
+    #[default]
+    Nothing,
+    Reply(Reply),
+    Failed(Failed),
 }
 
 /// What to do next with one server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+#[derive(Debug)]
 pub enum Step {
-    /// Put this question to it; the body of the answer has at most [`Step::MOST`] bytes. Then [`Source::next`] with the answer.
+    /// Put this question to it; the body of the answer has at most [`Step::MOST`] bytes. Then [`Source::next`] with what came.
     Ask(Vec<u8>),
-    /// Wait this long, then [`Source::next`] without an answer.
+    /// Wait this long, then [`Source::next`] with [`Came::Nothing`].
     Wait(Duration),
     /// All pieces are here.
     Whole,
     /// This server is of no use for the file any more.
-    Leave(String),
+    Leave(NoSource),
 }
 
 impl Step {
@@ -319,14 +454,32 @@ enum Asked {
     Piece(usize),
 }
 
+/// The pieces that a server says it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Has {
+    /// It has to be asked.
+    NotKnown,
+    All,
+    /// One bit for each.
+    Some(Vec<u8>),
+}
+
+impl Has {
+    fn piece(&self, number: usize) -> bool {
+        match self {
+            Has::NotKnown => false,
+            Has::All => true,
+            Has::Some(bits) => bits.get(number / 8).is_some_and(|bits| bits >> (number % 8) & 1 == 1),
+        }
+    }
+}
+
 /// One server from which a file comes. Several can be asked for the same [`Getting`] at the same time.
 #[derive(Debug)]
 pub struct Source {
     getting: Arc<Getting>,
     id: Digest,
-    /// The pieces it has, one bit each; everything when it has the whole file.
-    has: Option<Vec<u8>>,
-    has_all: bool,
+    has: Has,
     asked: Asked,
     failures: u32,
 }
@@ -335,82 +488,104 @@ impl Source {
     #[must_use]
     pub fn new(getting: Arc<Getting>) -> Source {
         let id = getting.sheet.id();
-        Source { getting, id, has: None, has_all: false, asked: Asked::Nothing, failures: 0 }
+        Source { getting, id, has: Has::NotKnown, asked: Asked::Nothing, failures: 0 }
     }
 
-    /// The answer to the last question came, or a failure instead of it (`None` after a wait and at the start): what next?
+    /// What next, after `came`?
     ///
     /// # Errors
     ///
-    /// The error of this server's own disk.
-    pub fn next(&mut self, answer: Option<Result<Reply, String>>) -> io::Result<Step> {
+    /// The error of this server's own disk ([`Getting::disk`] makes the reason of it).
+    pub fn next(&mut self, came: Came) -> io::Result<Step> {
         let asked = std::mem::replace(&mut self.asked, Asked::Nothing);
-        let failure = match (asked, answer) {
-            (Asked::Has, Some(Ok(answer))) => {
-                self.has_all = answer.first == b"all";
-                match answer.first.as_slice() {
-                    b"all" | b"some" => self.has = Some(answer.body),
-                    _ => return Ok(Step::Leave("it has not got the file".to_string())),
-                }
+        let failure = match (asked, came) {
+            (Asked::Nothing, _) => None,
+            (asked, Came::Nothing) => {
+                self.give_back(asked);
                 None
             }
-            (Asked::Piece(number), Some(Ok(answer))) if answer.first == b"piece" => match self.getting.take(number, &answer.body) {
-                Ok(true) => {
+            (asked, Came::Failed(failed)) => {
+                self.give_back(asked);
+                Some(NoSource::Failed(failed))
+            }
+            (Asked::Has, Came::Reply(reply)) => match reply.first.as_slice() {
+                b"all" => {
+                    self.has = Has::All;
+                    None
+                }
+                b"some" => {
+                    self.has = Has::Some(reply.body);
+                    None
+                }
+                word => match NoSource::said(word) {
+                    why @ NoSource::TheirDisk => Some(why),
+                    why => return Ok(Step::Leave(why)),
+                },
+            },
+            (Asked::Piece(number), Came::Reply(reply)) if reply.first == b"piece" => match self.getting.take(number, &reply.body) {
+                Ok(Put::Here) => {
                     self.failures = 0;
                     None
                 }
-                Ok(false) => {
-                    self.getting.give_back(number);
-                    // Bytes got lost on no way: the link would have seen it. It has a damaged file, or lies.
-                    return Ok(Step::Leave("it gave a wrong piece".to_string()));
+                Ok(Put::Wrong) => {
+                    self.give_back(asked);
+                    // Bytes got lost on no way: the link would have seen it.
+                    return Ok(Step::Leave(NoSource::Wrong));
                 }
                 Err(error) => {
-                    self.getting.give_back(number);
+                    self.give_back(asked);
                     return Err(error);
                 }
             },
-            (asked, answer) => {
-                if let Asked::Piece(number) = asked {
-                    self.getting.give_back(number);
-                }
-                match (asked, answer) {
-                    (Asked::Nothing, _) | (_, None) => None,
-                    (_, Some(Err(why))) => Some(why),
-                    (_, Some(Ok(_))) => Some("it has the piece no more".to_string()),
+            (Asked::Piece(_), Came::Reply(reply)) => {
+                self.give_back(asked);
+                match NoSource::said(&reply.first) {
+                    why @ NoSource::Odd => return Ok(Step::Leave(why)),
+                    // It had the piece when it was asked what it has.
+                    why => Some(why),
                 }
             }
         };
         if let Some(why) = failure {
             self.failures += 1;
-            (self.has, self.has_all) = (None, false);
+            self.has = Has::NotKnown;
             return Ok(if self.failures >= MOST_FAILURES { Step::Leave(why) } else { Step::Wait(REST) });
         }
         if self.getting.is_whole() {
             return Ok(Step::Whole);
         }
-        let Some(has) = &self.has else { return Ok(self.ask(Asked::Has)) };
-        let has_all = self.has_all;
-        if let Some(number) = self.getting.choose(&|number| has_all || has.get(number / 8).is_some_and(|bits| bits >> (number % 8) & 1 == 1)) {
+        if self.has == Has::NotKnown {
+            return Ok(self.ask(Asked::Has));
+        }
+        if let Some(number) = self.getting.choose(&|number| self.has.piece(number)) {
             return Ok(self.ask(Asked::Piece(number)));
         }
         // The rest is on its way from others, or this server has not got it yet.
-        if !self.has_all {
-            self.has = None;
+        if self.has != Has::All {
+            self.has = Has::NotKnown;
         }
         Ok(Step::Wait(REST))
     }
 
+    fn give_back(&self, asked: Asked) {
+        match asked {
+            Asked::Piece(number) => self.getting.give_back(number),
+            Asked::Nothing | Asked::Has => {}
+        }
+    }
+
     fn ask(&mut self, asked: Asked) -> Step {
         self.asked = asked;
-        Step::Ask(if let Asked::Piece(number) = asked { ask_piece(&self.id, number) } else { ask_has(&self.id) })
+        match asked {
+            Asked::Piece(number) => Step::Ask(ask_piece(&self.id, number)),
+            Asked::Nothing | Asked::Has => Step::Ask(ask_has(&self.id)),
+        }
     }
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Asked::Piece(number) = self.asked {
-            self.getting.give_back(number);
-        }
+        self.give_back(self.asked);
     }
 }
 
@@ -458,39 +633,47 @@ impl Shelf {
     }
 
     /// Answers a question about a file: the first record and the body. `None` for a question about something else.
+    ///
+    /// Without what was asked for, the first record is `none` when it is not here, `unread` when this server cannot read it, and `odd` for a question that this
+    /// version does not know.
     #[must_use]
     pub fn answer(&self, network: &str, question: &[u8]) -> Option<(&'static str, Vec<u8>)> {
         let words = std::str::from_utf8(question).ok()?.strip_prefix(WORD)?.strip_prefix(' ')?;
-        Some(self.look(network, &words.split(' ').collect::<Vec<_>>()).unwrap_or(("none", Vec::new())))
+        Some(self.look(network, &words.split(' ').collect::<Vec<_>>()))
     }
 
-    fn look(&self, network: &str, words: &[&str]) -> Option<(&'static str, Vec<u8>)> {
-        let id = Digest::try_from(unhex(words.get(1)?)?).ok()?;
-        let holding = lock(&self.0).get(&(network.to_string(), id))?.clone();
+    fn look(&self, network: &str, words: &[&str]) -> (&'static str, Vec<u8>) {
+        let but = |word| (word, Vec::new());
+        let Some(id) = words.get(1).and_then(|id| Digest::try_from(unhex(id)?).ok()) else { return but("odd") };
+        let Some(holding) = lock(&self.0).get(&(network.to_string(), id)).cloned() else { return but("none") };
         let sheet = match &holding {
             Holding::Whole { sheet, .. } => sheet,
             Holding::Coming(getting) => &getting.sheet,
         };
         match (words, &holding) {
-            (["sheet", _], _) => Some(("sheet", sheet.bytes())),
-            (["has", _], Holding::Whole { .. }) => Some(("all", Vec::new())),
+            (["sheet", _], _) => ("sheet", sheet.bytes()),
+            (["has", _], Holding::Whole { .. }) => but("all"),
             (["has", _], Holding::Coming(getting)) => {
                 let coming = lock(&getting.coming);
                 let mut bits = vec![0u8; coming.pieces.len().div_ceil(8)];
                 for (number, _) in coming.pieces.iter().enumerate().filter(|(_, piece)| **piece == Piece::Here) {
                     bits[number / 8] |= 1 << (number % 8);
                 }
-                Some(("some", bits))
+                ("some", bits)
             }
             (["piece", _, number], holding) => {
-                let number: usize = number.parse().ok().filter(|number| *number < sheet.pieces.len())?;
+                let Some(number) = number.parse().ok().filter(|number| *number < sheet.pieces.len()) else { return but("odd") };
                 let piece = match holding {
-                    Holding::Whole { path, sheet } => read_piece(&mut File::open(path).ok()?, sheet, number),
+                    Holding::Whole { path, sheet } => Some(File::open(path).and_then(|mut file| read_piece(&mut file, sheet, number))),
                     Holding::Coming(getting) => getting.piece(number),
                 };
-                piece.ok().flatten().map(|bytes| ("piece", bytes))
+                match piece {
+                    Some(Ok(bytes)) => ("piece", bytes),
+                    Some(Err(_)) => but("unread"),
+                    None => but("none"),
+                }
             }
-            _ => None,
+            _ => but("odd"),
         }
     }
 }

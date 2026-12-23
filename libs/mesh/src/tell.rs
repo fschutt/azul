@@ -154,6 +154,41 @@ pub enum Turn {
     Again,
 }
 
+/// Why changes get no number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoWord {
+    /// There are none.
+    Empty,
+    /// More than [`MOST_LINES`].
+    TooMany,
+    /// This one of them, counted from 0, is empty, too long, or no single line.
+    Line(usize),
+}
+
+impl std::fmt::Display for NoWord {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoWord::Empty => out.write_str("there is no change to tell"),
+            NoWord::TooMany => write!(out, "more than {MOST_LINES} changes at once"),
+            NoWord::Line(at) => write!(out, "change {} is empty, too long, or more than one line", at + 1),
+        }
+    }
+}
+
+impl std::error::Error for NoWord {}
+
+/// What a server can give to one that missed something.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missed {
+    /// The first part of it. The rest is asked for again.
+    Word(Word),
+    /// It is not here any more, or is from before the last start: whoever missed it calls [`Numbers::give_up`].
+    Gone,
+    /// These are no numbers that this server has given.
+    NotMine,
+}
+
 /// The numbers of this server and of all others.
 #[derive(Debug)]
 pub struct Numbers {
@@ -181,28 +216,43 @@ impl Numbers {
         (self.boot, self.last)
     }
 
-    /// Numbers changes that happened here. The word is what the others are told; `None` when a line is none, or there are none or too many.
-    pub fn note(&mut self, lines: Vec<String>) -> Option<Word> {
-        if lines.is_empty() || lines.len() > MOST_LINES || !lines.iter().all(|line| fits(line)) {
-            return None;
+    /// Numbers changes that happened here. The word is what the others are told.
+    ///
+    /// # Errors
+    ///
+    /// [`NoWord`]; nothing is numbered then.
+    pub fn note(&mut self, lines: Vec<String>) -> Result<Word, NoWord> {
+        if lines.is_empty() {
+            return Err(NoWord::Empty);
+        }
+        if lines.len() > MOST_LINES {
+            return Err(NoWord::TooMany);
+        }
+        if let Some(at) = lines.iter().position(|line| !fits(line)) {
+            return Err(NoWord::Line(at));
         }
         let first = self.last + 1;
-        self.last += u64::try_from(lines.len()).ok()?;
+        self.last += lines.len() as u64;
         self.kept.extend(lines.iter().cloned());
         self.kept.drain(..self.kept.len().saturating_sub(MOST_KEPT));
-        Some(Word { origin: Arc::clone(&self.own), boot: self.boot, first, lines })
+        Ok(Word { origin: Arc::clone(&self.own), boot: self.boot, first, lines })
     }
 
-    /// The first part of what another server missed of this one; `None` when it is not here any more. The rest is asked for again.
-    #[must_use]
-    pub fn missed(&self, gap: &Gap) -> Option<Word> {
-        let oldest = self.last - u64::try_from(self.kept.len()).ok()? + 1;
-        if gap.origin != self.own || gap.boot != self.boot || gap.first < oldest || gap.first > gap.last || gap.last > self.last {
-            return None;
+    /// What another server missed of this one.
+    pub fn missed(&self, gap: &Gap) -> Missed {
+        let oldest = self.last - self.kept.len() as u64 + 1;
+        if gap.origin != self.own || gap.first == 0 || gap.first > gap.last {
+            return Missed::NotMine;
         }
-        let from = usize::try_from(gap.first - oldest).ok()?;
-        let count = usize::try_from(gap.last - gap.first).ok()?.saturating_add(1).min(MOST_LINES);
-        Some(Word { origin: Arc::clone(&self.own), boot: self.boot, first: gap.first, lines: self.kept.iter().skip(from).take(count).cloned().collect() })
+        if gap.boot != self.boot || gap.first < oldest {
+            return Missed::Gone;
+        }
+        if gap.last > self.last {
+            return Missed::NotMine;
+        }
+        let from = usize::try_from(gap.first - oldest).unwrap_or(usize::MAX);
+        let count = usize::try_from(gap.last - gap.first).map_or(MOST_LINES, |more| more.saturating_add(1).min(MOST_LINES));
+        Missed::Word(Word { origin: Arc::clone(&self.own), boot: self.boot, first: gap.first, lines: self.kept.iter().skip(from).take(count).cloned().collect() })
     }
 
     /// The server as it is known, made new when it is not, or when it was started again. `before` is the last number that nobody told here.

@@ -31,7 +31,7 @@ use std::{
 use azul_crypto::{
     policy::Policy,
     sig::{self, sigset_len, SigSet, SigningKeys, VerifyKeys},
-    Rng,
+    CryptoError, Rng,
 };
 
 use crate::{digest, hex, unhex, valid_name, Digest, Id, SUITE};
@@ -47,11 +47,80 @@ pub const MOST_BYTES: usize = 128 * 1024;
 /// How many lists before it a list names.
 pub const MOST_BEFORE: usize = 8;
 
-/// Why a list is not taken.
+/// What is wrong with a list that is not written as one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    NotText,
+    /// More than [`MOST_BYTES`].
+    TooLong,
+    /// The line break at the end is not there: a part of it is missing.
+    NoEnd,
+    /// The last line is no signature.
+    NoSignature,
+    /// It does not start as a list of this version does.
+    Header,
+    /// The line with this word is missing.
+    NoLine(&'static str),
+    /// What stands behind this word is no number.
+    NoNumber(&'static str),
+    /// A list before it is not named by 96 hexadecimal digits.
+    NoDigest,
+    /// A line after the head that is not one of a server.
+    NoServerLine,
+    NetworkName(String),
+    ServerName(String),
+    /// The id of this server is not written as one.
+    ServerId(String),
+    /// This is no address with a port.
+    Address { server: String, address: String },
+    /// More than [`MOST_BEFORE`].
+    ManyBefore,
+    /// More than [`MOST_SERVERS`].
+    ManyServers,
+    /// This server has more than [`MOST_ADDRESSES`].
+    ManyAddresses(String),
+    /// The note of this server is longer than [`MOST_NOTE`], or no single line.
+    Note(String),
+    /// A server is there twice, or not in the order of the names.
+    Order,
+    /// Two servers with one id.
+    SameId(String, String),
+    /// It says the same as a list, and in another way than the one way to write it.
+    OtherWriting,
+}
+
+impl fmt::Display for Wrong {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Wrong::NotText => out.write_str("it is no text"),
+            Wrong::TooLong => write!(out, "it has more than {MOST_BYTES} bytes"),
+            Wrong::NoEnd => out.write_str("it does not end with a line break"),
+            Wrong::NoSignature => out.write_str("the last line is no signature"),
+            Wrong::Header => write!(out, "it does not start with {HEADER:?}"),
+            Wrong::NoLine(word) => write!(out, "there is no line {word:?}"),
+            Wrong::NoNumber(word) => write!(out, "the {word} is no number"),
+            Wrong::NoDigest => out.write_str("a list before it is named by 96 hexadecimal digits"),
+            Wrong::NoServerLine => out.write_str("a line after the head starts with \"server\""),
+            Wrong::NetworkName(name) => write!(out, "{name:?} cannot name a network"),
+            Wrong::ServerName(name) => write!(out, "{name:?} cannot name a server"),
+            Wrong::ServerId(name) => write!(out, "the id of {name:?} is 96 hexadecimal digits"),
+            Wrong::Address { server, address } => write!(out, "{address:?} of {server:?} is no address with a port"),
+            Wrong::ManyBefore => write!(out, "a list names at most {MOST_BEFORE} lists before it"),
+            Wrong::ManyServers => write!(out, "a network has at most {MOST_SERVERS} servers"),
+            Wrong::ManyAddresses(name) => write!(out, "{name} has more than {MOST_ADDRESSES} addresses"),
+            Wrong::Note(name) => write!(out, "the note of {name} is one line of at most {MOST_NOTE} bytes"),
+            Wrong::Order => out.write_str("each server is listed once, in the order of the names"),
+            Wrong::SameId(one, other) => write!(out, "{one} and {other} have the same id"),
+            Wrong::OtherWriting => out.write_str("it is not written the one way a list is written"),
+        }
+    }
+}
+
+/// Why a list is not taken, or not signed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// It is not written as a list is written.
-    Malformed(String),
+    Malformed(Wrong),
     /// The owner did not sign it.
     NotSigned,
     /// It is the list of another network.
@@ -60,6 +129,10 @@ pub enum Refused {
     Older { serial: u64, held: u64 },
     /// The one that is held has this serial and another content.
     Conflict { serial: u64 },
+    /// The owner signs with keys of suite 3, and these are others.
+    OtherSuite,
+    /// It could not be signed.
+    NotMade(CryptoError),
 }
 
 impl fmt::Display for Refused {
@@ -70,14 +143,18 @@ impl fmt::Display for Refused {
             Refused::OtherNetwork(name) => write!(out, "this is the list of the network {name}"),
             Refused::Older { serial, held } => write!(out, "the list of servers has the number {serial}, and number {held} is here already"),
             Refused::Conflict { serial } => write!(out, "there are two different lists of servers with the number {serial}: the one that is here stays. Change the network once more, then all have the same list"),
+            Refused::OtherSuite => out.write_str("the owner signs a list of servers with keys of suite 3"),
+            Refused::NotMade(error) => write!(out, "the list of servers could not be signed: {error}"),
         }
     }
 }
 
 impl std::error::Error for Refused {}
 
-fn malformed(why: impl Into<String>) -> Refused {
-    Refused::Malformed(why.into())
+impl From<Wrong> for Refused {
+    fn from(wrong: Wrong) -> Refused {
+        Refused::Malformed(wrong)
+    }
 }
 
 /// One server.
@@ -103,17 +180,27 @@ impl Server {
         line
     }
 
-    fn parse(line: &str) -> Result<Server, Refused> {
+    fn parse(line: &str) -> Result<Server, Wrong> {
         let (fields, note) = line.split_once(" | ").unwrap_or((line, ""));
         let mut words = fields.split(' ');
         let (first, name, id) = (words.next(), words.next().unwrap_or_default(), words.next().unwrap_or_default());
         if first != Some("server") {
-            return Err(malformed("a line after the head starts with \"server\""));
+            return Err(Wrong::NoServerLine);
         }
-        let id = Id::parse(id).ok_or_else(|| malformed(format!("the id of {name:?} is 96 hexadecimal digits")))?;
-        let addresses = words.map(|word| word.parse().map_err(|_| malformed(format!("{word:?} is no address with a port")))).collect::<Result<Vec<SocketAddr>, Refused>>()?;
+        let id = Id::parse(id).ok_or_else(|| Wrong::ServerId(name.to_string()))?;
+        let addresses = words.map(|word| word.parse().map_err(|_| Wrong::Address { server: name.to_string(), address: word.to_string() })).collect::<Result<Vec<SocketAddr>, Wrong>>()?;
         Ok(Server { name: name.to_string(), id, addresses, note: note.to_string() })
     }
+}
+
+/// What came of taking a server out of a list.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TakenOut {
+    /// It was this one.
+    Server(Server),
+    /// No server has the name.
+    NotThere,
 }
 
 /// The servers of a network.
@@ -156,11 +243,9 @@ impl List {
         self.servers.insert(at, server);
     }
 
-    /// Takes the server of this name out. Whether there was one.
-    pub fn take_out(&mut self, name: &str) -> bool {
-        let before = self.servers.len();
-        self.servers.retain(|have| have.name != name);
-        self.servers.len() != before
+    /// Takes the server of this name out.
+    pub fn take_out(&mut self, name: &str) -> TakenOut {
+        self.servers.iter().position(|have| have.name == name).map_or(TakenOut::NotThere, |at| TakenOut::Server(self.servers.remove(at)))
     }
 
     fn body(&self) -> String {
@@ -184,56 +269,56 @@ impl List {
     }
 
     /// What must hold for every list, one that is read and one that is about to be signed.
-    fn check(&self) -> Result<(), Refused> {
+    fn check(&self) -> Result<(), Wrong> {
         if !valid_name(&self.network) {
-            return Err(malformed(format!("{:?} cannot name a network", self.network)));
+            return Err(Wrong::NetworkName(self.network.clone()));
         }
         if self.before.len() > MOST_BEFORE {
-            return Err(malformed(format!("a list names at most {MOST_BEFORE} lists before it")));
+            return Err(Wrong::ManyBefore);
         }
         if self.servers.len() > MOST_SERVERS {
-            return Err(malformed(format!("a network has at most {MOST_SERVERS} servers")));
+            return Err(Wrong::ManyServers);
         }
         for (at, server) in self.servers.iter().enumerate() {
             let name = &server.name;
             if !valid_name(name) {
-                return Err(malformed(format!("{name:?} cannot name a server")));
+                return Err(Wrong::ServerName(name.clone()));
             }
             if server.addresses.len() > MOST_ADDRESSES {
-                return Err(malformed(format!("{name} has more than {MOST_ADDRESSES} addresses")));
+                return Err(Wrong::ManyAddresses(name.clone()));
             }
             if server.note.len() > MOST_NOTE || server.note.trim() != server.note || server.note.chars().any(char::is_control) {
-                return Err(malformed(format!("the note of {name} is one line of at most {MOST_NOTE} bytes")));
+                return Err(Wrong::Note(name.clone()));
             }
             let others = self.servers.iter().skip(at + 1);
             for other in others {
                 if other.name <= *name {
-                    return Err(malformed("each server is listed once, in the order of the names"));
+                    return Err(Wrong::Order);
                 }
                 if other.id == server.id {
-                    return Err(malformed(format!("{name} and {} have the same id", other.name)));
+                    return Err(Wrong::SameId(name.clone(), other.name.clone()));
                 }
             }
         }
         Ok(())
     }
 
-    fn parse(body: &str) -> Result<List, Refused> {
+    fn parse(body: &str) -> Result<List, Wrong> {
         let mut lines = body.lines();
         if lines.next() != Some(HEADER) {
-            return Err(malformed(format!("it does not start with {HEADER:?}")));
+            return Err(Wrong::Header);
         }
-        let mut field = |name: &str| lines.next().and_then(|line| line.strip_prefix(name)?.strip_prefix(' ')).ok_or_else(|| malformed(format!("there is no line {name:?}")));
+        let mut field = |name: &'static str| lines.next().and_then(|line| line.strip_prefix(name)?.strip_prefix(' ')).ok_or(Wrong::NoLine(name));
         let network = field("network")?.to_string();
-        let mut number = |name: &str| field(name)?.parse::<u64>().map_err(|_| malformed(format!("the {name} is no number")));
+        let mut number = |name: &'static str| field(name)?.parse::<u64>().map_err(|_| Wrong::NoNumber(name));
         let (serial, issued) = (number("serial")?, number("issued")?);
-        let before = lines.next().and_then(|line| line.strip_prefix("before")).ok_or_else(|| malformed("there is no line \"before\""))?;
-        let before = before.split(' ').skip(1).take(MOST_BEFORE + 1).map(|word| unhex(word)?.try_into().ok()).collect::<Option<Vec<Digest>>>().ok_or_else(|| malformed("a list before it is named by 96 hexadecimal digits"))?;
-        let servers = lines.take(MOST_SERVERS + 1).map(Server::parse).collect::<Result<Vec<Server>, Refused>>()?;
+        let before = lines.next().and_then(|line| line.strip_prefix("before")).ok_or(Wrong::NoLine("before"))?;
+        let before = before.split(' ').skip(1).take(MOST_BEFORE + 1).map(|word| unhex(word)?.try_into().ok()).collect::<Option<Vec<Digest>>>().ok_or(Wrong::NoDigest)?;
+        let servers = lines.take(MOST_SERVERS + 1).map(Server::parse).collect::<Result<Vec<Server>, Wrong>>()?;
         let list = List { network, serial, issued, before, servers };
         list.check()?;
         if list.body() != body {
-            return Err(malformed("it is not written the one way a list is written"));
+            return Err(Wrong::OtherWriting);
         }
         Ok(list)
     }
@@ -251,17 +336,17 @@ impl Signed {
     ///
     /// # Errors
     ///
-    /// [`Refused::Malformed`] for a list that no server would take, keys of another suite, or when the system gives no randomness.
+    /// [`Refused::Malformed`] for a list that no server would take, [`Refused::OtherSuite`], [`Refused::NotMade`].
     pub fn sign(list: List, owner: &SigningKeys, rng: &mut dyn Rng) -> Result<Signed, Refused> {
         list.check()?;
         if owner.suite() != SUITE {
-            return Err(malformed("the owner signs with keys of suite 3"));
+            return Err(Refused::OtherSuite);
         }
         let body = list.body();
-        let set = sig::sign(&Policy::strongest(), owner, DOMAIN, body.as_bytes(), rng).map_err(|error| malformed(format!("it could not be signed: {error}")))?;
+        let set = sig::sign(&Policy::strongest(), owner, DOMAIN, body.as_bytes(), rng).map_err(Refused::NotMade)?;
         let text = format!("{body}sig {}\n", hex(&set.to_bytes()));
         if text.len() > MOST_BYTES {
-            return Err(malformed(format!("a list has at most {MOST_BYTES} bytes")));
+            return Err(Wrong::TooLong.into());
         }
         Ok(Signed { list, text })
     }
@@ -273,12 +358,12 @@ impl Signed {
     /// Every [`Refused`] but the ones that compare it with a list that is held.
     pub fn open(text: &str, owner: &VerifyKeys) -> Result<Signed, Refused> {
         if text.len() > MOST_BYTES {
-            return Err(malformed(format!("it has more than {MOST_BYTES} bytes")));
+            return Err(Wrong::TooLong.into());
         }
-        let lines = text.strip_suffix('\n').ok_or_else(|| malformed("it does not end with a line break"))?;
+        let lines = text.strip_suffix('\n').ok_or(Wrong::NoEnd)?;
         let at = lines.rfind('\n').map_or(0, |at| at + 1);
         let (body, last) = lines.split_at(at);
-        let signature = last.strip_prefix("sig ").and_then(unhex).ok_or_else(|| malformed("the last line is no signature"))?;
+        let signature = last.strip_prefix("sig ").and_then(unhex).ok_or(Wrong::NoSignature)?;
         let policy = Policy::strongest();
         let set = SigSet::from_bytes(&signature, &policy.limits).map_err(|_| Refused::NotSigned)?;
         // No more than the signature: whoever hands a list on could put something of his own behind it.
@@ -344,6 +429,7 @@ pub fn better(held: Option<&Signed>, said: Stand) -> Option<&Signed> {
 }
 
 /// What a list that was offered changes.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
     /// Nothing: it was here already.

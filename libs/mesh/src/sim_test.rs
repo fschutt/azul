@@ -7,7 +7,7 @@ use azul_crypto::sig::{SigningKeys, VerifyKeys};
 
 use crate::{
     help::{id, keys, list, server, signed},
-    list::{better, judge, List, News, Refused, Signed, Stand},
+    list::{better, judge, List, News, Refused, Signed, Stand, TakenOut},
     Digest, Id,
 };
 
@@ -67,7 +67,7 @@ impl Signings {
             lists.push(of(serial, before, &secret));
         }
         let mut twin = lists[4].list().clone();
-        twin.take_out("s0");
+        assert!(matches!(twin.take_out("s0"), TakenOut::Server(_)));
         let mut foreign = lists[8].list().clone();
         (foreign.serial, foreign.network) = (900, "mail".to_string());
         let text = lists[4].text();

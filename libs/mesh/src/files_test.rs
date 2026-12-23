@@ -32,8 +32,13 @@ fn a_sheet_reads_back_and_a_changed_one_is_none() {
         let mut changed = sheet.bytes();
         changed[7] ^= 1;
         assert_eq!(Sheet::read(&sheet.id(), &changed), None);
-        // A sheet whose size does not fit its pieces, with the right id.
-        assert_eq!(Sheet::read(&digest("azlin-mesh-file-1", &[&changed[..], &[0; 48]].concat()), &[&changed[..], &[0; 48]].concat()).is_some(), size == PIECE - 1, "{size}");
+        // One whose size does not fit its pieces is none, also with the right id.
+        let whole = sheet.bytes();
+        let more = [&whole[..], &[0; 48]].concat();
+        assert_eq!(Sheet::read(&digest("azlin-mesh-file-1", &more), &more), None);
+        if let Some(less) = whole.len().checked_sub(48).filter(|less| *less >= 8) {
+            assert_eq!(Sheet::read(&digest("azlin-mesh-file-1", &whole[..less]), &whole[..less]), None);
+        }
     }
 }
 
@@ -44,15 +49,15 @@ fn a_file_comes_from_several_servers_and_each_piece_once() {
     let (shelf, id) = there(&folder, &content);
     let getting = getting(&shelf, &id, &folder.path().join("here"), 1);
     let mut sources = [Source::new(Arc::clone(&getting)), Source::new(Arc::clone(&getting)), Source::new(Arc::clone(&getting))];
-    let mut answers: [Option<Result<Reply, String>>; 3] = [None, None, None];
+    let mut answers: [Came; 3] = Default::default();
     let (mut pieces, mut done) = (0, 0);
     while done < 3 {
         done = 0;
         for (source, answer) in sources.iter_mut().zip(&mut answers) {
-            match source.next(answer.take()).unwrap() {
+            match source.next(std::mem::take(answer)).unwrap() {
                 Step::Ask(words) => {
                     pieces += usize::from(words.starts_with(b"mesh-file piece"));
-                    *answer = Some(Ok(ask(&shelf, &words)));
+                    *answer = Came::Reply(ask(&shelf, &words));
                 }
                 Step::Wait(_) => {}
                 Step::Whole => done += 1,
@@ -74,14 +79,14 @@ fn a_file_goes_on_from_where_it_was_and_does_not_trust_the_disk() {
     let to = folder.path().join("here");
     let first = getting(&shelf, &id, &to, 1);
     let mut source = Source::new(Arc::clone(&first));
-    let mut answer = None;
+    let mut answer = Came::Nothing;
     // The question what it has, four pieces, and a fifth one that never comes.
     for _ in 0..6 {
-        let Step::Ask(words) = source.next(answer.take()).unwrap() else { panic!() };
-        answer = Some(Ok(ask(&shelf, &words)));
+        let Step::Ask(words) = source.next(answer).unwrap() else { panic!() };
+        answer = Came::Reply(ask(&shelf, &words));
     }
     assert_eq!(first.bytes_here(), 4 * PIECE as u64);
-    assert_eq!(first.finish().unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(matches!(first.finish(), Err(Unfinished::Missing { pieces: 2 })));
     let part = first.part.clone();
     drop((source, first));
     // One of them went bad on the disk.
@@ -100,35 +105,48 @@ fn a_server_that_lies_or_fails_is_left_and_its_piece_comes_from_another() {
     let (shelf, id) = there(&folder, &content);
     let getting = getting(&shelf, &id, &folder.path().join("here"), 1);
     let mut liar = Source::new(Arc::clone(&getting));
-    let Step::Ask(words) = liar.next(None).unwrap() else { panic!() };
-    let Step::Ask(words) = liar.next(Some(Ok(ask(&shelf, &words)))).unwrap() else { panic!() };
+    let Step::Ask(words) = liar.next(Came::Nothing).unwrap() else { panic!() };
+    let Step::Ask(words) = liar.next(Came::Reply(ask(&shelf, &words))).unwrap() else { panic!() };
     let mut answer = ask(&shelf, &words);
     answer.body[PIECE - 1] ^= 1;
-    assert!(matches!(liar.next(Some(Ok(answer))).unwrap(), Step::Leave(_)));
+    assert!(matches!(liar.next(Came::Reply(answer)).unwrap(), Step::Leave(NoSource::Wrong)));
 
     let mut broken = Source::new(Arc::clone(&getting));
-    let mut answer = None;
+    let mut answer = Came::Nothing;
     let mut waits = 0;
     loop {
-        match broken.next(answer.take()).unwrap() {
-            Step::Ask(_) => answer = Some(Err("no link".to_string())),
-            Step::Wait(_) => waits += 1,
-            Step::Leave(why) => break assert_eq!(why, "no link"),
+        answer = match broken.next(answer).unwrap() {
+            Step::Ask(_) => Came::Failed(Failed::Busy),
+            Step::Wait(_) => {
+                waits += 1;
+                Came::Nothing
+            }
+            Step::Leave(why) => break assert!(matches!(why, NoSource::Failed(Failed::Busy))),
             Step::Whole => panic!(),
         }
     }
     assert_eq!(waits, MOST_FAILURES - 1);
 
+    // What a server says that has it not, cannot read it, or speaks another version.
+    let says = |word: &str| {
+        let mut source = Source::new(Arc::clone(&getting));
+        assert!(matches!(source.next(Came::Nothing).unwrap(), Step::Ask(_)));
+        source.next(Came::Reply(Reply { first: word.as_bytes().to_vec(), body: Vec::new(), end: Vec::new() })).unwrap()
+    };
+    assert!(matches!(says("none"), Step::Leave(NoSource::HasNot)));
+    assert!(matches!(says("later"), Step::Leave(NoSource::Odd)));
+    assert!(matches!(says("unread"), Step::Wait(_)), "it is asked once more");
+
     // One that hangs with a piece, and is given up.
     let mut hangs = Source::new(Arc::clone(&getting));
-    let Step::Ask(words) = hangs.next(None).unwrap() else { panic!() };
-    assert!(matches!(hangs.next(Some(Ok(ask(&shelf, &words)))).unwrap(), Step::Ask(_)));
+    let Step::Ask(words) = hangs.next(Came::Nothing).unwrap() else { panic!() };
+    assert!(matches!(hangs.next(Came::Reply(ask(&shelf, &words))).unwrap(), Step::Ask(_)));
     drop(hangs);
 
     let mut good = Source::new(Arc::clone(&getting));
-    let mut answer = None;
-    while let Step::Ask(words) = good.next(answer.take()).unwrap() {
-        answer = Some(Ok(ask(&shelf, &words)));
+    let mut answer = Came::Nothing;
+    while let Step::Ask(words) = good.next(answer).unwrap() {
+        answer = Came::Reply(ask(&shelf, &words));
     }
     getting.finish().unwrap();
     assert!(fs::read(folder.path().join("here")).unwrap() == content);
@@ -151,19 +169,19 @@ fn servers_that_fetch_the_same_file_give_each_other_what_they_have() {
         })
         .collect();
     // Each asks the origin and the two others, one question each in a turn.
-    let mut asks: Vec<(usize, usize, Source, Option<Result<Reply, String>>)> = Vec::new();
+    let mut asks: Vec<(usize, usize, Source, Came)> = Vec::new();
     for me in 0..3 {
         for from in (0..4).filter(|from| *from != me) {
-            asks.push((me, from, Source::new(Arc::clone(&gettings[me])), None));
+            asks.push((me, from, Source::new(Arc::clone(&gettings[me])), Came::Nothing));
         }
     }
     let mut from_origin = 0;
     for _ in 0..200 {
         for (_, from, source, answer) in &mut asks {
-            if let Step::Ask(words) = source.next(answer.take()).unwrap() {
+            if let Step::Ask(words) = source.next(std::mem::take(answer)).unwrap() {
                 let shelf = if *from == 3 { &origin } else { &shelves[*from] };
                 from_origin += usize::from(*from == 3 && words.starts_with(b"mesh-file piece"));
-                *answer = Some(Ok(ask(shelf, &words)));
+                *answer = Came::Reply(ask(shelf, &words));
             }
         }
     }
@@ -182,16 +200,16 @@ fn a_file_is_given_to_its_network_alone_and_odd_questions_get_none() {
     assert!(shelf.answer("main", b"health").is_none(), "that is a question of the program");
     assert!(shelf.answer("main", b"mesh-files x").is_none());
     assert_eq!(shelf.answer("other", &ask_sheet(&id)).unwrap().0, "none");
-    for words in ["sheet", "sheet zz", "piece", "has", "", "piece 00 0"] {
-        assert_eq!(shelf.answer("main", format!("{WORD} {words}").as_bytes()).unwrap().0, "none", "{words}");
+    for words in ["sheet".to_string(), "sheet zz".to_string(), "piece".to_string(), "has".to_string(), String::new(), "piece 00 0".to_string(), format!("give {hexed}")] {
+        assert_eq!(shelf.answer("main", format!("{WORD} {words}").as_bytes()).unwrap().0, "odd", "{words}");
     }
     for number in ["2", "-1", "x", "18446744073709551616"] {
-        assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} {number}").as_bytes()).unwrap().0, "none", "{number}");
+        assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} {number}").as_bytes()).unwrap().0, "odd", "{number}");
     }
     assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 1").as_bytes()).unwrap().1.len(), 1);
     // The file is shorter than it was: no piece, and not a wrong one.
     fs::write(folder.path().join("there"), b"x").unwrap();
-    assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 0").as_bytes()).unwrap().0, "none");
+    assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 0").as_bytes()).unwrap().0, "unread");
     shelf.take_off("main", &id);
     assert_eq!(shelf.answer("main", &ask_sheet(&id)).unwrap().0, "none");
 }
