@@ -4751,6 +4751,12 @@ const app = {
                     var snapshot = app.state.snapshots[alias];
                     if (!snapshot) throw new Error('Snapshot not found: ' + alias);
                     res = await app.api.post({ op: 'set_app_state', state: snapshot });
+                } else if (step.op.indexOf('assert_') === 0) {
+                    // An assertion is no op of its own: the engine checks it as a test of one step
+                    var checked = await app.api.postE2e({ name: step.op, steps: [Object.assign({ op: step.op }, step.params || {})] });
+                    var said = checked.results && checked.results[0] && checked.results[0].steps && checked.results[0].steps[0];
+                    if (!said) throw new Error(checked.message || 'The assertion was not checked');
+                    res = { status: 'ok', data: { type: 'assertion', value: { passed: said.status === 'pass', message: said.error } } };
                 } else {
                     res = await app.api.post({ op: step.op, ...step.params });
                 }
