@@ -26,6 +26,7 @@ pub mod html;
 pub mod iban;
 pub mod words;
 
+use html::Extent;
 use words::{asks, Asks};
 
 /// Points from which a mail is taken for suspicious: its links ask, and it is suggested for Junk (the same number as
@@ -205,6 +206,16 @@ pub enum Sign {
     Model,
 }
 
+/// What a person should know of a mail although it is no warning.
+#[must_use]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Note {
+    #[default]
+    None,
+    /// Beside what its sender used before it names a bank account that is new for them ([`iban::Accounts::Beside`]).
+    AccountBeside,
+}
+
 /// What a look found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
@@ -212,8 +223,11 @@ pub struct Look {
     /// Each once, in their order.
     pub signs: Vec<Sign>,
     pub points: i32,
-    /// The bank accounts the sender wrote, to be remembered when nothing is wrong ([`iban::Memory`]).
-    pub accounts: Vec<String>,
+    /// The bank accounts it names. Whether one is new for its sender knows only [`iban::Memory`].
+    pub named: iban::Named,
+    pub note: Note,
+    /// Whether all of its text was looked at.
+    pub extent: Extent,
     /// The sender's address, lower case; empty when it is unclear.
     pub sender: String,
     /// It went to many: a newsletter, a list.
@@ -264,6 +278,11 @@ impl Look {
     pub fn add_new_account(&mut self) {
         self.warn(Warning::NewAccount);
     }
+
+    /// A bank account that is new for this sender stands beside a known one.
+    pub fn add_account_beside(&mut self) {
+        self.note = Note::AccountBeside;
+    }
 }
 
 /// An attachment, as far as it matters here.
@@ -285,7 +304,13 @@ struct Mail {
     text: String,
     /// What the sender wrote themself, as far as that can be told from what they quote.
     own_text: String,
+    /// Of that, what a person sees; and the bank accounts that stand where nobody sees them. What a page quotes, as it is
+    /// read for numbers ([`html::Page::quoted`]).
+    seen: String,
+    hidden: Vec<String>,
+    quoted: String,
     page: html::Page,
+    extent: Extent,
     links: Vec<html::Anchor>,
     files: Vec<File>,
     /// Sent to a list or by a program for many.
@@ -299,14 +324,33 @@ struct Mail {
     answers: bool,
 }
 
-/// Who a mail is from, the bank accounts its sender wrote into it, and whether its text speaks of a new one, without the rest
-/// of the look.
+/// The bank accounts of a mail, without the rest of the look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bank {
+    /// The sender's address, lower case; empty when it is unclear.
+    pub sender: String,
+    pub named: iban::Named,
+}
+
+/// Who a mail is from and which bank accounts it names.
 #[must_use]
-pub fn accounts_of(bytes: &[u8]) -> (String, Vec<String>, bool) {
+pub fn bank_of(bytes: &[u8]) -> Bank {
     let mail = read(bytes);
-    let accounts = iban::find(&mail.own_text);
-    let says_new = !accounts.is_empty() && asks(&mail.own_text).new_account;
-    (mail.sender, accounts, says_new)
+    let named = named(&mail);
+    Bank { sender: mail.sender, named }
+}
+
+fn named(mail: &Mail) -> iban::Named {
+    // an answer has the subject of the mail it answers
+    let (own, answered) = if mail.answers { ("", mail.subject.as_str()) } else { (mail.subject.as_str(), "") };
+    let shown = iban::find(&format!("{}\n\n{own}", mail.seen));
+    let mut hidden = mail.hidden.clone();
+    hidden.retain(|number| !shown.contains(number));
+    let mut quoted = iban::find(&format!("{}\n\n{}\n\n{answered}", mail.text, mail.quoted));
+    quoted.retain(|number| !shown.contains(number) && !hidden.contains(number));
+    let mut named = iban::Named { shown, hidden, quoted, says_new: false };
+    named.says_new = !named.is_empty() && asks(&format!("{own}\n{}", mail.own_text)).new_account;
+    named
 }
 
 /// When the last mail server took a mail, in seconds since 1970: the date in the topmost `Received` line, which that server
@@ -380,6 +424,7 @@ pub fn look_shown(bytes: &[u8], shown: Shown<'_>, around: &Surroundings) -> Look
     let mut mail = read(bytes);
     if !shown.documents.is_empty() {
         (mail.text, mail.own_text, mail.page, mail.links, mail.files) = Default::default();
+        (mail.seen, mail.hidden, mail.quoted, mail.extent) = Default::default();
     }
     for inner in shown.documents.iter().map(|document| read(document)) {
         // the real subject stands inside
@@ -390,8 +435,14 @@ pub fn look_shown(bytes: &[u8], shown: Shown<'_>, around: &Surroundings) -> Look
         mail.text.push('\n');
         mail.own_text.push_str(&inner.own_text);
         mail.own_text.push('\n');
+        mail.seen.push_str(&inner.seen);
+        mail.seen.push('\n');
+        mail.quoted.push_str(&inner.quoted);
+        mail.quoted.push('\n');
+        mail.hidden.extend(inner.hidden);
         mail.page.password |= inner.page.password;
         mail.page.cut |= inner.page.cut;
+        mail.extent = both(mail.extent, inner.extent);
         mail.page.letters += inner.page.letters;
         mail.page.pictures += inner.page.pictures;
         mail.links.extend(inner.links);
@@ -409,22 +460,40 @@ pub fn look_shown(bytes: &[u8], shown: Shown<'_>, around: &Surroundings) -> Look
             mail.text.push('\n');
             mail.own_text.push_str(&page.own_text);
             mail.own_text.push('\n');
+            mail.hidden.extend(iban::find(&page.hidden));
         }
+    }
+    // a number that is shown counts, however little more is shown than was read
+    for page in &pages {
+        mail.seen.push('\n');
+        mail.seen.push_str(&page.seen);
+        mail.quoted.push('\n');
+        mail.quoted.push_str(&page.quoted);
     }
     let read: std::collections::HashSet<html::Anchor> = mail.links.iter().cloned().collect();
     for page in pages {
         mail.page.cut |= page.cut;
+        mail.extent = both(mail.extent, page.extent);
         mail.links
             .extend(page.links.into_iter().filter(|link| !read.contains(link)));
     }
     look_at(&mail, around, shown.codes)
 }
 
+/// How much was looked at of two texts.
+fn both(one: Extent, other: Extent) -> Extent {
+    match (one, other) {
+        (Extent::Whole, Extent::Whole) => Extent::Whole,
+        (Extent::Part, _) | (_, Extent::Part) => Extent::Part,
+    }
+}
+
 fn look_at(mail: &Mail, around: &Surroundings, codes: &[String]) -> Look {
     let mut look = Look {
         sender: mail.sender.clone(),
         bulk: mail.bulk,
-        accounts: iban::find(&mail.own_text),
+        named: named(mail),
+        extent: mail.extent,
         ..Look::default()
     };
     let wants = asks(&format!("{}\n{}", mail.subject, mail.text));
@@ -1345,7 +1414,11 @@ fn read(bytes: &[u8]) -> Mail {
         subject,
         text: String::new(),
         own_text: String::new(),
+        seen: String::new(),
+        hidden: Vec::new(),
+        quoted: String::new(),
         page: html::Page::default(),
+        extent: Extent::Whole,
         links: Vec::new(),
         files: Vec::new(),
         bulk,
@@ -1372,20 +1445,32 @@ fn read(bytes: &[u8]) -> Mail {
             .body_text(0)
             // drop: a mail without a text part has no text; one whose text cannot be read is `Body::NotRead`
             .unwrap_or_default()
-            .chars()
-            .take(MOST_TEXT)
-            .collect()
+            .into_owned()
+    };
+    let text = match text.char_indices().nth(MOST_TEXT) {
+        Some((end, _)) => {
+            mail.extent = Extent::Part;
+            text[..end].to_string()
+        }
+        None => text,
     };
     mail.own_text = own_text(&text);
     mail.text = text;
     if message.html_bodies().any(|part| part.is_text_html()) {
         mail.page = html::read(&message.body_html(0).unwrap_or_default());
         mail.links = std::mem::take(&mut mail.page.links);
+        mail.extent = both(mail.extent, mail.page.extent);
+        let in_page = [iban::find(&mail.page.text), iban::find(&mail.page.quoted)].concat();
+        mail.hidden = iban::find(&mail.page.hidden);
+        mail.hidden.extend(iban::find(&mail.text).into_iter().filter(|number| !in_page.contains(number)));
         // the page is what is shown; a harmless text beside it is for filters
         mail.text.push('\n');
         mail.text.push_str(&mail.page.text);
         mail.own_text = mail.page.own_text.clone();
+        mail.seen = std::mem::take(&mut mail.page.seen);
+        mail.quoted = std::mem::take(&mut mail.page.quoted);
     } else {
+        mail.seen.clone_from(&mail.own_text);
         mail.page.letters = mail.text.chars().filter(|c| !c.is_whitespace()).count();
         let own: std::collections::HashSet<&str> = mail.own_text.split_whitespace().collect();
         mail.links = mail

@@ -18,7 +18,7 @@ use cpal::{
 };
 
 use super::as_asked::AsAsked;
-use azul_layout::widgets::capture_common::{AudioRead, MicClosed};
+use azul_layout::widgets::capture_common::{AudioRead, DeviceClosed};
 
 /// Live capture state behind the seam's `u64` handle. The cpal `Stream` is
 /// `!Send`, but the mic worker calls `open`/`read`/`close` all on one thread,
@@ -36,7 +36,7 @@ const MOST_SECONDS: usize = 4;
 
 /// Open the input device called `name` (empty, or gone: the default one). The device chooses its own format; what is read is in `rate` and
 /// `channels`.
-pub fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, MicClosed> {
+pub fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, DeviceClosed> {
     let host = cpal::default_host();
     let chosen = if name.is_empty() {
         None
@@ -44,12 +44,12 @@ pub fn mic_open(rate: u32, channels: u16, name: &str) -> Result<u64, MicClosed> 
         host.input_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
     };
     let own = || host.default_input_device();
-    super::chosen_or_own("microphone", name, chosen, own, MicClosed::NoDevice, |device| open_device(&device, rate, channels.max(1)))
+    super::chosen_or_own("microphone", name, chosen, own, DeviceClosed::NoDevice, |device| open_device(&device, rate, channels.max(1)))
 }
 
 /// `device` running, as the handle of [`mic_open`].
-fn open_device(device: &cpal::Device, rate: u32, channels: u16) -> Result<u64, MicClosed> {
-    let refused = |why: String| MicClosed::Refused(why);
+fn open_device(device: &cpal::Device, rate: u32, channels: u16) -> Result<u64, DeviceClosed> {
+    let refused = |why: String| DeviceClosed::Refused(why);
     let config = device.default_input_config().map_err(|e| refused(e.to_string()))?;
     let fmt = config.sample_format();
     let cfg: cpal::StreamConfig = config.into();

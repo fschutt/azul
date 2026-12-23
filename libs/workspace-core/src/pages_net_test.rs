@@ -690,11 +690,16 @@ fn the_arguments_of_a_call_are_the_words_of_the_line_unquoted() {
     assert_eq!(rollout.args(), words(rollout.command()));
     let preview = PreviewPlan { site: site.clone(), label: "v3".to_string(), version: 3, minutes: 60 };
     assert_eq!(preview.args(), words(preview.command()));
-    let deploy = DeployPlan { site, version: 4, staged: false };
+    let mut deploy = DeployPlan { site, version: 4, staged: false, smaller: None };
     // a folder with a space is one argument, and quoted only in the line
     let folder = DeploySource::Folder("/home/anna/my site".to_string());
     assert_eq!(deploy.args(&folder), ["deploy", "/home/anna/my site", "--network", "main", "--site", HOST, "--version", "4"]);
     assert!(deploy.command(&folder).contains("'/home/anna/my site'"));
+    for (on, words) in [(&Smaller::ALL[..], "all"), (&[], "none"), (&[Smaller::Texts, Smaller::Copies], "texts,copies")] {
+        deploy.smaller = Some(on.to_vec());
+        assert!(deploy.command(&folder).ends_with(&format!(" --version 4 --optimize {words}")), "{}", deploy.command(&folder));
+        assert!(!deploy.command(&DeploySource::Sdt("a.sdt".to_string())).contains("--optimize"), "a file is made already");
+    }
 }
 
 #[test]

@@ -286,7 +286,7 @@ fn deliver(s: &mut ChatApp, from: &str, text: &str) -> Result<String, String> {
     s.logs.entry(room.clone()).or_default().apply(&record);
     s.typing.retain(|(r, d, _)| *r != room || d != from);
     if let Some(sp) = s.index.find_mut(&room) {
-        sp.active = sp.active.max(record.entry.ts);
+        sp.heard([&record]);
     }
     let at_end = s.at_end;
     crate::engine::follow(s, true, at_end);

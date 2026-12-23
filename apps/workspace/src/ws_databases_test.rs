@@ -139,13 +139,15 @@ fn a_typed_text_goes_to_its_own_draft() {
 fn a_change_that_went_through_names_the_network_that_said_nothing() {
     let (mut model, stage) = world();
     let mut st = DatabasesUi::default();
-    for (what, all, silent) in [
-        (What::Bind, "azworkspace-databases-done-bind", "azworkspace-databases-bind-silent"),
-        (What::SetSecret, "azworkspace-databases-done-secret", "azworkspace-databases-secret-silent"),
+    for (what, all, silent, missed) in [
+        (What::Bind, "azworkspace-databases-done-bind", "azworkspace-databases-bind-silent", "azworkspace-databases-bind-partial-silent"),
+        (What::SetSecret, "azworkspace-databases-done-secret", "azworkspace-databases-secret-silent", "azworkspace-databases-secret-partial-silent"),
     ] {
         let answer = Answer::new(what, "shop.example.org".to_string(), None);
         let cmds = apply(&mut st, &mut model, &stage.facts(), answer.clone());
         assert_eq!(said(&cmds), Some(all));
+        let both = Answer { silent: vec!["old".to_string()], missed: vec!["web2".to_string()], ..answer.clone() };
+        assert_eq!(said(&apply(&mut st, &mut model, &stage.facts(), both)), Some(missed));
         let cmds = apply(&mut st, &mut model, &stage.facts(), Answer { silent: vec!["old".to_string()], ..answer });
         assert_eq!(said(&cmds), Some(silent));
         assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Notice(Some(words)) if words.to_string().contains("old"))));

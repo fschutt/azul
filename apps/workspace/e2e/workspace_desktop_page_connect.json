@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_page_connect",
-    "description": "Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.",
+    "description": "Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, one sheet with the host shop.example.com, its DNS found at Cloudflare, the field for the token and the one for the folder, the token pasted, the choice of the servers, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered on servers that had the site, for which nobody was asked for a folder, and the stop No owner key on this computer with Import key.",
     "only_on": [
       "linux",
       "windows",
@@ -97,7 +97,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-find"
+        "selector": "#workspace-connect-token"
       },
       {
         "op": "assert_exists",
@@ -105,7 +105,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-next"
+        "selector": "#workspace-connect-servers"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-source"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-start"
       },
       {
         "op": "azworkspace_state"
@@ -113,11 +121,11 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "page-connect-domain"
+        "equals": "page-connect"
       },
       {
         "op": "print",
-        "text": "SHOT shop.example.com typed: its DNS is at Cloudflare"
+        "text": "SHOT Connect on shop.example.com: its DNS is at Cloudflare, the servers are ready, the token and the folder are missing"
       },
       {
         "op": "take_screenshot"
@@ -141,11 +149,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-way-cloudflare"
+        "selector": "#workspace-connect-provider"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-way-manual"
+        "selector": "#workspace-connect-change-way"
       },
       {
         "op": "assert_exists",
@@ -153,7 +161,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-next"
+        "selector": "#workspace-connect-start"
       },
       {
         "op": "azworkspace_state"
@@ -161,7 +169,7 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "page-connect-credentials"
+        "equals": "page-connect"
       },
       {
         "op": "print",
@@ -189,7 +197,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-way-provider"
+        "selector": "#workspace-connect-provider"
       },
       {
         "op": "assert_exists",
@@ -201,7 +209,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-next"
+        "selector": "#workspace-connect-start"
       },
       {
         "op": "assert_not_exists",
@@ -213,7 +221,7 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "page-connect-credentials"
+        "equals": "page-connect"
       },
       {
         "op": "print",
@@ -257,11 +265,11 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "page-connect-target"
+        "equals": "page-connect"
       },
       {
         "op": "print",
-        "text": "SHOT The network main of two servers, and the folder of the shop"
+        "text": "SHOT Change pressed beside the servers: every network and server to pick from, and the folder of the shop"
       },
       {
         "op": "take_screenshot"
@@ -445,7 +453,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Registered: Already served (the network main has the site); every row green"
+        "text": "SHOT Registered: the servers had the site already; every row green"
       },
       {
         "op": "take_screenshot"

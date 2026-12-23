@@ -13,7 +13,7 @@ use azworkspace_core::{admin_model::Workspace, connect::Step, connect_fake::Fake
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::Act,
-    ws_connect::{ConnectAct, ConnectField, ConnectSheet},
+    ws_connect::{Choosing, ConnectAct, ConnectField},
     ws_e2e::{press, reset},
     ws_fakes::{CASE_SHOP_HOST, CASE_SHOP_ZONE, SAMPLE_ZONE_TOKEN, SHOP_ADDRESSES},
     ws_nav::Section,
@@ -101,21 +101,17 @@ fn shop(ws: &mut Ws) -> String {
     id
 }
 
-/// The shop with "Connect" pressed and its provider found; `upto` is the sheet the scene stops on.
+/// The shop with "Connect" pressed: its provider is found and its servers answered. `upto` is what is filled in then.
 fn shop_connect(ws: &mut Ws, upto: &str) -> String {
     let id = shop(ws);
     press(ws, Act::PageConnect(ConnectAct::Open { page: id.clone() }));
     if upto == "domain" {
-        press(ws, Act::PageConnect(ConnectAct::Find));
         return id;
     }
-    press(ws, Act::PageConnect(ConnectAct::Find));
-    press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Credentials { page: id.clone() })));
     ws.connect_ui.drafts.set(ConnectField::Token, SAMPLE_ZONE_TOKEN);
     if upto == "token" {
         return id;
     }
-    press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Target { page: id.clone() })));
     ws.connect_ui.drafts.set(ConnectField::Source, "~/Sites/shop");
     id
 }
@@ -233,6 +229,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "sheet-page-connect-target" => {
             shop_connect(ws, "target");
+            press(ws, Act::PageConnect(ConnectAct::Choose(Choosing::Servers)));
         }
         "sheet-page-connect-progress" => {
             shop_connect(ws, "target");
@@ -255,16 +252,16 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.services.connect_dns = Arc::new(
                 StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["hydrogen.ns.hetzner.com", "oxygen.ns.hetzner.com"]).with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES),
             );
-            press(ws, Act::PageConnect(ConnectAct::Open { page: id.clone() }));
-            press(ws, Act::PageConnect(ConnectAct::Find));
-            press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Credentials { page: id })));
+            press(ws, Act::PageConnect(ConnectAct::Open { page: id }));
         }
         "sheet-page-connect-served" => {
-            shop_connect(ws, "target");
-            // the network main serves shop.example.com already: Registered sends nothing
+            // the network main serves shop.example.com already: nobody asks where it comes from, and Registered sends nothing
+            let id = shop(ws);
             let fake = FakeConnect::new();
             fake.serve_already(CASE_SHOP_HOST);
             ws.services.backends.connect = Arc::new(fake);
+            press(ws, Act::PageConnect(ConnectAct::Open { page: id }));
+            ws.connect_ui.drafts.set(ConnectField::Token, SAMPLE_ZONE_TOKEN);
             press(ws, Act::PageConnect(ConnectAct::Start));
         }
         "sheet-page-connect-ask-token" => {

@@ -385,8 +385,8 @@ azdrive-delete-warning = { $count ->
     } aus „{ $drive }“.
 azdrive-delete-button = Löschen
 azdrive-forget-title = Laufwerk „{ $name }“ entfernen?
-azdrive-forget-what = AzDrive meldet diesen Computer vom Laufwerk ab, entfernt dessen Schlüssel aus dem Schlüsselbund sowie lokale Kopien, Indizes und Einstellungen. Schlüssel bleiben nur erhalten, wenn ein Schlüsselwechsel noch offen ist oder bezahlte Monate nur lokal vorliegen. Andere Apps, die diese Schlüssel nutzen (AzMail, die Bridge), verlieren ebenfalls den Zugriff.
-azdrive-forget-what-keys-stay = AzDrive meldet diesen Computer vom Laufwerk ab und entfernt lokale Kopien, Indizes und Einstellungen. Schlüssel und bezahlte Monate bleiben vorerst, da der Wiederherstellungscode nie geprüft wurde und der einzige Zugang sein könnte. Sobald der Code geprüft ist, kein Schlüsselwechsel offen ist und die Monate im Laufwerk liegen, werden sie entfernt.
+azdrive-forget-what = AzDrive meldet diesen Computer vom Laufwerk ab, entfernt dessen Schlüssel aus dem Schlüsselbund sowie lokale Kopien, Indizes und Einstellungen. Schlüssel bleiben nur erhalten, wenn ein Schlüsselwechsel noch offen ist oder bezahlte Monate nur lokal vorliegen. Die Azlin-Brücke verlässt das Laufwerk, und andere Apps, die diese Schlüssel nutzen (AzMail), verlieren den Zugriff.
+azdrive-forget-what-keys-stay = AzDrive meldet diesen Computer vom Laufwerk ab und entfernt lokale Kopien, Indizes und Einstellungen. Schlüssel und bezahlte Monate bleiben vorerst, da der Wiederherstellungscode nie geprüft wurde und der einzige Zugang sein könnte. Sobald der Code geprüft ist, kein Schlüsselwechsel offen ist und die Monate im Laufwerk liegen, werden sie entfernt. Die Azlin-Brücke verlässt das Laufwerk.
 azdrive-forget-files-stay = Seine Dateien bleiben, wo sie sind.
 azdrive-forget-button = Entfernen
 azdrive-location-folder = Ordner (zuerst der Name des Laufwerks: Home/docs)
@@ -524,6 +524,8 @@ azdrive-voucher-added-until = Der Gutschein hat „{ $name }“ um { $days ->
     } verlängert: Es ist bis { $until } bezahlt.
 azdrive-voucher-failed = Der Gutschein konnte nicht eingelöst werden:
 azdrive-options-device = Gerät { $device }
+azdrive-options-bridge = Azlin-Brücke von { $device }
+azdrive-options-bridge-here = Azlin-Brücke dieses Computers
 azdrive-options-remove-device = Entfernen
 azdrive-device-removed-title = Gerät entfernt
 azdrive-device-removed = { $device } wurde aus „{ $name }“ entfernt und kann sich nicht mehr anmelden; die Links, die es für 30 Tage oder ein Jahr erstellt hat, sind beendet. Da es noch den aktuellen Schlüssel und bereits geladene Dateien hat, lässt es sich nur mit neuen Schlüsseln komplett aussperren (Laufwerksmenü > Ich wurde gehackt: neue Schlüssel).
@@ -1149,9 +1151,15 @@ azdrive-keyring-enter-keys = Seine Schlüssel erneut eingeben.
 azdrive-keyring-not-forgotten = Ein Schlüssel des entfernten Laufwerks konnte nicht aus dem Schlüsselbund genommen werden:
 azdrive-keyring-forget-by-hand = Er kann dort bleiben: Kein Programm verwendet ihn mehr.
 azdrive-forget-keys-kept = Die Schlüssel von „{ $name }“ und die dafür bezahlten Monate bleiben auf diesem Computer: Diese könnten der einzige Weg ins Laufwerk sein. Diese gehen erst, wenn sein Wiederherstellungscode geprüft und dem Azlin-Server bekannt ist, keine Schlüsseländerung offen ist und die bezahlten Monate auch im Laufwerk liegen. Das Laufwerk erneut hinzufügen, abschließen, was offen ist, den Code prüfen und das Laufwerk dann noch einmal entfernen. Wenn eine nie abgeschlossene Schlüsseländerung sie festhält, beendet nur eine neue Schlüsseländerung das: im Menü des Laufwerks „Ich wurde gehackt: neue Schlüssel“.
+azdrive-forget-bridge-busy = Die Brücke arbeitet noch. Entfernen Sie das Laufwerk, wenn sie fertig ist.
 azdrive-forget-busy-title = Laufwerk wird entfernt
 azdrive-forget-busy = Entferne „{ $name }“ von diesem Computer: Schlüssel, Kopien, Indizes und Einstellungen.
 azdrive-forget-failed = „{ $name }“ steht noch in der Liste: { $why }. Noch einmal entfernen, um den Rest zu versuchen.
+azdrive-forget-bridge-mail = { $n ->
+    [one] „{ $name }“ bleibt: Die Azlin-Brücke hat eine nicht gesendete E-Mail. Schalten Sie die Brücke zuerst aus.
+   *[other] „{ $name }“ bleibt: Die Azlin-Brücke hat { $n } nicht gesendete E-Mails. Schalten Sie die Brücke zuerst aus.
+}
+azdrive-forget-bridge-on = „{ $name }“ bleibt: Die Azlin-Brücke hat sich nicht beendet. { $why }
 azdrive-forget-grant-kept = Ein anderes Laufwerk ist bei { $provider } angemeldet, deshalb blieb die Anmeldung dieses Laufwerks bestehen: Es kann dieselbe sein. Um sie zu beenden, die App unter den Apps mit Zugriff im eigenen { $provider }-Konto entfernen.
 azdrive-forget-grant-in-account = { $provider } kann eine Anmeldung nicht von hier aus beenden. Um die dieses Laufwerks zu beenden, die App unter den Apps mit Zugriff im eigenen Konto entfernen: { $page }
 azdrive-forget-grant-not-ended = Die Anmeldung bei { $provider } konnte nicht beendet werden ({ $why }): Die Anmeldung bleibt gültig, bis die App unter den Apps mit Zugriff im eigenen { $provider }-Konto entfernt wird.
@@ -1259,12 +1267,38 @@ azdrive-bridge-computer = Das richten Sie in AzDrive auf einem Computer ein.
 azdrive-bridge-what-more = Andere Programme auf diesem Computer erhalten über sie Ihre E-Mails und Kalender.
 azdrive-bridge-change = Ändern
 azdrive-bridge-off = Ausschalten
+azdrive-bridge-remove = Entfernen
+azdrive-bridge-leave-again = Erneut versuchen
+azdrive-bridge-still-in = Die Brücke hat „{ $name }“ verlassen, ihr Zugriff ist aber noch nicht beendet.
+azdrive-bridge-still-in-why = Grund: { $why }
+azdrive-bridge-drives-not-read = Die Laufwerksliste der Brücke lässt sich nicht lesen: { $why }
+azdrive-bridge-device-left = Die Brücke steht noch in der Geräteliste des Laufwerks. Entfernen Sie sie dort. { $why }
 azdrive-bridge-new-password = Neues Passwort
 azdrive-bridge-working = Einen Moment…
 azdrive-bridge-failed = Das hat nicht geklappt:
 azdrive-bridge-no-sending = Um aus anderen Programmen E-Mails zu senden, richten Sie diese Adresse zuerst in AzMail ein. Drücken Sie danach hier „Ändern“ und „Einrichten“.
 azdrive-bridge-running = Die Azlin-Brücke läuft auf diesem Computer: Mit diesen Einstellungen und dem Passwort der Brücke verbinden (Finder: Gehe zu > Mit Server verbinden; Explorer: Netzlaufwerk verbinden).
 azdrive-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nicht.
+azdrive-bridge-start-failed = Die Brücke ist nicht gestartet: { $why }
+azdrive-bridge-port-taken = Ein anderes Programm benutzt Port { $port } dieses Computers. Die Brücke kann nicht starten und bekommt beim nächsten Start ein neues Passwort.
+azdrive-bridge-renewed = Die Brücke hat ein neues Passwort. Tragen Sie es in Ihren anderen Programmen ein.
+azdrive-bridge-new-port = Ein anderes Programm benutzt Port { $before }. Die Brücke hat jetzt Port { $port }: Ändern Sie ihn zuerst in Ihren anderen Programmen.
+azdrive-bridge-mail-waits = { $n ->
+    [one] Eine E-Mail ist noch nicht gesendet.
+   *[other] { $n } E-Mails sind noch nicht gesendet.
+}
+azdrive-bridge-not-sent = { $n ->
+    [one] Eine E-Mail konnte nicht gesendet werden. { $why }
+   *[other] { $n } E-Mails konnten nicht gesendet werden. { $why }
+}
+azdrive-bridge-still-sending = Die Brücke sendet noch. Schalten Sie sie in einigen Minuten aus.
+azdrive-bridge-mail-later = { $n ->
+    [one] Eine E-Mail wartet hier. Sie wird gesendet, wenn Sie die Brücke starten.
+   *[other] { $n } E-Mails warten hier. Sie werden gesendet, wenn Sie die Brücke starten.
+}
+azdrive-bridge-mail-not-counted = Ob E-Mails auf das Senden warten, ist nicht bekannt: { $why }
+azdrive-bridge-send-first = Zuerst senden
+azdrive-bridge-off-keep = Ausschalten, später senden
 azdrive-bridge-files = Dateien (Finder, Explorer)
 azdrive-bridge-mail = E-Mail (Apple Mail, Thunderbird, Outlook)
 azdrive-bridge-calendars = Kalender und Kontakte
@@ -2884,6 +2918,7 @@ azdrive-page-made = { $files ->
         [one] „{ $name }“ ist eine Seite aus einer Datei ({ $size }), Version { $version }, für den Proxy { $proxy }.
        *[other] „{ $name }“ ist eine Seite aus { $files } Dateien ({ $size }), Version { $version }, für den Proxy { $proxy }.
     }
+azdrive-page-sent = An Besucher gehen { $after } statt { $before }.
 azdrive-page-next-place = Die Seite ist die Datei { $file } im Laufwerk „{ $drive }“. Der Proxy { $proxy } folgt „{ $object }“ in diesem Laufwerk und holt die Seite dort ab. Er antwortet unter { $address }.
 azdrive-page-next-link = Die Seite ist die Datei { $file }. Veröffentlichen Sie sie unter { $link }, dort folgt ihr der Proxy { $proxy }.
 azdrive-page-next-upload = Die Seite wurde als { $file } gemacht und im Laufwerk „{ $drive }“ unter „{ $object }“ hochgeladen. Der Proxy { $proxy } folgt ihr dort und holt sie ab. Er antwortet unter { $address }.

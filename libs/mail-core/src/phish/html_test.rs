@@ -203,3 +203,87 @@ fn a_page_of_nothing_but_comments_does_not_take_long() {
         start.elapsed()
     );
 }
+
+#[test]
+fn what_a_style_hides_is_apart_from_what_is_seen() {
+    for html in [
+        "a<div style=\"display:none\">x<div>x</div>x</div>b",
+        "a<span style='DISPLAY : NONE !important'>x</span>b",
+        "a<p style=\"visibility:hidden\">x<p>b",
+        "a<div hidden>x</div>b",
+        "a<div style=\"max-height:0;overflow:hidden\">x</div>b",
+        "a<div style=\"opacity:0\">x</div>b",
+        "a<font style=\"font-size:0px\">x</font>b",
+        "<style>.pre, #q { display: none } p { color: red }</style>a<div class=\"m pre\">x</div><i id=q>x</i>b",
+        // a tag alone, a sheet behind the text, a group for every screen
+        "<style>u{display:none}</style>a<u>x</u>b",
+        "a<div class=pre>x</div>b<STYLE type=text/css>.pre{display:none}</STYLE>",
+        "<style>@media screen { .pre { display:none } }</style>a<div class=pre>x</div>b",
+        "<style>@media print, all{#q{visibility:hidden}}</style>a<i id=q>x</i>b",
+    ] {
+        let page = read(html);
+        let seen: String = page.seen.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        assert_eq!(seen, "ab", "{html}");
+        assert!(page.hidden.contains('x') && !page.hidden.contains('a') && !page.hidden.contains('b'), "{html}: {}", page.hidden);
+        assert!(page.text.contains('x') && page.own_text.contains('x'), "{html}: it is still in the page");
+    }
+}
+
+#[test]
+fn what_a_newsletter_shows_is_not_taken_for_hidden() {
+    for html in [
+        // the outer table of a builder has no letters of its own
+        "<td style=\"font-size:0px;padding:20px 0\"><div style=\"font-size:0\"><table><td style=\"font-size:13px\">x</td></table></div></td>",
+        // hidden on a phone only
+        "<style>@media (max-width:480px) { .wide { display:none } }</style><div class=wide>x</div>",
+        "<style>.a.b { display:none } .a:hover { display:none }</style><div class=a>x</div>",
+        // what hides a tag in one place hides it in no other
+        "<style>.phone td { display:none } @media print { td { display:none } }</style><td>x</td>",
+        // for Outlook, which reads the comment
+        "<!--[if mso]><style>.a{display:none}</style><![endif]--><div class=a>x</div>",
+        "<img style=\"display:none\">x",
+        "<div style=\"overflow:hidden;width:600px\">x</div>",
+        "<div style=\"display:block;opacity:1;height:0\">x</div>",
+    ] {
+        let page = read(html);
+        assert!(page.seen.contains('x') && page.hidden.trim().is_empty(), "{html}: {:?}", page.hidden);
+    }
+}
+
+/// Filler that nobody sees does not keep the text behind it from being read, and what is not read is said.
+#[test]
+fn what_is_not_read_of_a_long_page_is_said() {
+    let hidden = format!("<div style=\"display:none\">{}</div>", "filler ".repeat(200_000));
+    let page = read(&format!("{hidden}<p>the end</p>"));
+    assert!(page.seen.contains("the end") && page.own_text.contains("the end"));
+    assert_eq!(page.extent, Extent::Whole, "all in one piece: read to its end");
+    let page = read(&format!("{hidden}<div hidden>more</div><p>the end</p>"));
+    assert!(page.seen.contains("the end") && !page.hidden.contains("more"));
+    assert_eq!(page.extent, Extent::Part);
+    let page = read(&format!("<p>{}</p>  <p>the end</p>", "shown ".repeat(200_000)));
+    assert_eq!((page.extent, page.seen.contains("the end")), (Extent::Part, false));
+    assert_eq!(read("<p>short</p>").extent, Extent::Whole);
+}
+
+#[test]
+fn many_names_and_open_style_sheets_take_no_time() {
+    let start = std::time::Instant::now();
+    let _ = read(&"<style ".repeat(200_000));
+    let _ = read(&"<style>@media all{".repeat(50_000));
+    let names: String = (0..5_000).map(|n| format!(".n{n}{{display:none}}")).collect();
+    let classes = "c ".repeat(100_000);
+    let _ = read(&format!("<style>{names}</style>{}", format!("<p class=\"{classes}\">x").repeat(20)));
+    assert!(start.elapsed().as_secs() < 15, "{:?} without optimisation", start.elapsed());
+}
+
+/// The words for a picture are shown while it is not loaded: they are read for numbers, and count for nothing else.
+#[test]
+fn the_words_for_a_picture_are_read_for_numbers_only() {
+    let page = read("<p>a</p><img src=x alt=\"one &amp; two\"><blockquote><img alt=old></blockquote><img style=display:none alt=gone>");
+    assert!(page.seen.contains("one & two") && !page.seen.contains("old") && !page.seen.contains("gone"), "{:?}", page.seen);
+    assert!(page.quoted.contains("old") && page.hidden.contains("gone"));
+    assert_eq!((page.text.contains("one"), page.letters), (false, 1));
+    // what stands in two tags is apart, and the text of the page is as it was
+    let page = read("KONTO1<span>GB82</span>");
+    assert_eq!((page.seen.as_str(), page.text.as_str()), ("KONTO1\u{2063}GB82\u{2063}", "KONTO1GB82"));
+}

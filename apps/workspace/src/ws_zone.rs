@@ -329,6 +329,14 @@ pub(crate) enum Answer {
 }
 
 impl Answer {
+    /// Whether the token in the keychain may be another one after this. An error counts: a part may have been done before it.
+    pub(crate) fn touched_keychain(&self) -> bool {
+        match self {
+            Answer::Kept(_) | Answer::Removed(_) => true,
+            Answer::Loaded(_) | Answer::CheckedTyped(..) | Answer::CheckedSaved(_) | Answer::Listed(_) | Answer::Added(..) | Answer::Changed(_) | Answer::Deleted(..) => false,
+        }
+    }
+
     /// What a person has to know who closed the part, or signed out: a token or a record that is not as it was asked for.
     pub(crate) fn not_done(self) -> Option<Words> {
         match self {

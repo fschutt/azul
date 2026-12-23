@@ -67,6 +67,7 @@ mod vat;
 pub mod credits;
 pub mod dbtokens;
 pub mod links;
+pub mod members;
 pub mod native;
 pub mod signed;
 

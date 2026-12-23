@@ -774,7 +774,6 @@ impl DnsWriter for ProviderWriter<'_> {
     }
 
     fn write(&self, wanted: &Wanted) -> Outcome<WriteReport> {
-        let provider = self.api.id();
         let (existing, plan) = self.plan(wanted)?;
         let mut written = Written::default();
         let mut removals: Vec<&ProviderRecord> = Vec::new();
@@ -795,49 +794,61 @@ impl DnsWriter for ProviderWriter<'_> {
                 Change::Replace(record, _) | Change::Conflict(record, _) => written.conflicts.push(label_of(record)),
             }
         }
-        let total = removals.len() + creates.len();
-        if total > MAX_PROVIDER_CHANGES {
-            return Err(Words::new("azworkspace-prov-too-many").arg("provider", provider.name()).arg("count", total).arg("max", MAX_PROVIDER_CHANGES));
-        }
-        let mut done = 0usize;
-        let partial = |error: Words, done: usize| {
-            if done == 0 {
-                error
-            } else {
-                Words::new("azworkspace-prov-partial").arg("provider", provider.name()).arg("done", done).arg("total", total).arg("why", error.to_string())
-            }
-        };
-        // the records that are in the way go first, one by one: a provider has no batch
-        removals.sort_by(|a, b| a.id.cmp(&b.id));
-        removals.dedup_by(|a, b| a.id == b.id);
-        let mut failure: Option<Words> = None;
-        'work: {
-            for record in removals {
-                if let Err(error) = self.api.remove(&wanted.zone, record) {
-                    failure = Some(error);
-                    break 'work;
-                }
-                done += 1;
-            }
-            for record in creates {
-                if let Err(error) = self.api.add(&wanted.zone, record) {
-                    failure = Some(error);
-                    break 'work;
-                }
-                done += 1;
-            }
-        }
-        // what was changed is put into force even when a later change failed
-        if done > 0 {
-            if let Err(error) = self.api.finish(&wanted.zone) {
-                failure.get_or_insert(error);
-            }
-        }
-        if let Some(error) = failure {
-            return Err(partial(error, done));
-        }
+        swap(self.api, &wanted.zone, removals, creates)?;
         Ok(WriteReport { kind: WriterKind::Provider, written, handoff: Handoff::Nothing, notes: self.api.notes() })
     }
+}
+
+/// Deletes `removals` and creates `creates` at the provider. The caller has read the records and picked them; nothing is planned here.
+/// A provider has no batch: when a change fails, the ones before it stay, and the words say how many.
+///
+/// # Errors
+///
+/// More changes than [`MAX_PROVIDER_CHANGES`] (nothing is written), or the provider refused one.
+pub(crate) fn swap<'r>(api: &dyn ProviderApi, zone: &str, mut removals: Vec<&ProviderRecord>, creates: impl IntoIterator<Item = &'r Expected>) -> Outcome<()> {
+    let creates: Vec<&Expected> = creates.into_iter().collect();
+    let total = removals.len() + creates.len();
+    if total > MAX_PROVIDER_CHANGES {
+        return Err(Words::new("azworkspace-prov-too-many").arg("provider", api.id().name()).arg("count", total).arg("max", MAX_PROVIDER_CHANGES));
+    }
+    let mut done = 0usize;
+    let partial = |error: Words, done: usize| {
+        if done == 0 {
+            error
+        } else {
+            Words::new("azworkspace-prov-partial").arg("provider", api.id().name()).arg("done", done).arg("total", total).arg("why", error.to_string())
+        }
+    };
+    // the records that are in the way go first, one by one: a provider has no batch
+    removals.sort_by(|a, b| a.id.cmp(&b.id));
+    removals.dedup_by(|a, b| a.id == b.id);
+    let mut failure: Option<Words> = None;
+    'work: {
+        for record in removals {
+            if let Err(error) = api.remove(zone, record) {
+                failure = Some(error);
+                break 'work;
+            }
+            done += 1;
+        }
+        for record in creates {
+            if let Err(error) = api.add(zone, record) {
+                failure = Some(error);
+                break 'work;
+            }
+            done += 1;
+        }
+    }
+    // what was changed is put into force even when a later change failed
+    if done > 0 {
+        if let Err(error) = api.finish(zone) {
+            failure.get_or_insert(error);
+        }
+    }
+    if let Some(error) = failure {
+        return Err(partial(error, done));
+    }
+    Ok(())
 }
 
 /// The client of `id` with the key `key`, calling `site`. Every value of the key (except the region

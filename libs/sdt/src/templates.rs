@@ -143,6 +143,7 @@ pub static TEMPLATES: [Template; 12] = [
             TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/wordpress/app/azrun-router.php") },
             TemplateFile { path: "app/wp-config.php", text: include_str!("../templates/wordpress/app/wp-config.php") },
             TemplateFile { path: "app/wp-content/mu-plugins/azrun.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azrun.php") },
+            TemplateFile { path: "app/wp-content/mu-plugins/azl-pictures.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azl-pictures.php") },
             TemplateFile { path: "app/wp-content/mu-plugins/azl-live.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azl-live.php") },
             TemplateFile { path: "app/azrun-health.php", text: include_str!("../templates/wordpress/app/azrun-health.php") },
             TemplateFile { path: "app/azrun-503.html", text: include_str!("../templates/wordpress/app/azrun-503.html") },

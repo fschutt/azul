@@ -37,6 +37,17 @@ fn the_list_puts_pinned_first_then_the_newest_then_the_title() {
 }
 
 #[test]
+fn the_newest_message_says_where_a_conversation_stands_in_the_list() {
+    let mut space = named("a", SpaceKind::Channel, "alpha", 5);
+    let at = |entry: Entry, ts: u64| Record { id: format!("r{ts}"), sender: String::from("anna"), entry: Entry { ts, ..entry } };
+    let said = [at(Entry::message("one", None, 0), 7), at(Entry::message("two", None, 0), 9), at(Entry::place(place::TOPIC, "alpha", "", None, true, 0), 12)];
+    space.heard(&said);
+    assert_eq!(space.active, 9, "what a conversation says of itself does not move it");
+    space.heard(&said[..1]);
+    assert_eq!(space.active, 9, "an older one neither");
+}
+
+#[test]
 fn a_space_without_a_title_is_named_after_the_others() {
     let mut s = Space::new("x", SpaceKind::Group, "");
     s.people = vec![

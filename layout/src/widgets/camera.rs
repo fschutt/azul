@@ -36,10 +36,11 @@ use azul_core::{
 use azul_css::AzString;
 
 use super::capture_common::{
-    camera_backend, frame_resampler, present_captured, preview_size_for_node, run_capture_loop,
-    send_capture_targets, test_pattern_vtable, CaptureRequest, CaptureSession, CaptureTargets,
-    CapturedFrames, OnConsumerFrame, OnConsumerFrameCallback, OnVideoFrame, OnVideoFrameCallback,
-    OptionOnConsumerFrame, OptionOnVideoFrame, TestPattern, REOPEN_COOLDOWN_MS,
+    camera_backend, frame_resampler, present_captured, present_no_picture, preview_size_for_node,
+    run_capture_loop, send_capture_targets, test_pattern_vtable, CaptureRequest, CaptureSession,
+    CaptureTargets, CapturedFrames, OnConsumerFrame, OnConsumerFrameCallback, OnVideoFrame,
+    OnVideoFrameCallback, OptionOnConsumerFrame, OptionOnVideoFrame, TestPattern, WhenGone,
+    LOOK_AGAIN_MS, REOPEN_COOLDOWN_MS,
 };
 use crate::{
     callbacks::{Callback, CallbackInfo, CallbackType},
@@ -407,8 +408,8 @@ extern "C" fn camera_on_resize(mut data: RefAny, info: CallbackInfo) -> Update {
 }
 
 /// Background worker: the shared capture loop over the registered camera
-/// backend (v4l2 / `AVFoundation` / Media Foundation / Camera2), else the
-/// colour-cycle test pattern — see `capture_common::run_capture_loop`.
+/// backend (v4l2 / `AVFoundation` / Media Foundation / Camera2); in a build
+/// without one the colour-cycle test pattern — see `capture_common::run_capture_loop`.
 extern "C" fn camera_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
     let (targets, session) = match init.downcast_ref::<CameraThreadInit>() {
         Some(i) => (
@@ -429,7 +430,8 @@ extern "C" fn camera_worker(mut init: RefAny, mut sender: ThreadSender, mut recv
     run_capture_loop(session, targets, &mut sender, &mut recv);
 }
 
-/// The camera's capture session: platform backend + colour-cycle fallback.
+/// The camera's capture session: the platform backend, and the colour-cycle
+/// pattern for a build without one.
 fn camera_session(
     (index, facing): (u32, CameraFacing),
     fps: u32,
@@ -440,6 +442,7 @@ fn camera_session(
     CaptureSession {
         backend: camera_backend(),
         test_pattern: test_pattern_vtable(TestPattern::ColourCycle),
+        when_gone: WhenGone::LookAgain { after_ms: LOOK_AGAIN_MS },
         request: CaptureRequest {
             index,
             facing,
@@ -487,6 +490,7 @@ extern "C" fn camera_writeback(
             },
         );
     let Some(mut captured) = frame_data.downcast_mut::<CapturedFrames>() else {
+        present_no_picture(&mut info, marker, &mut frame_data);
         return Update::DoNothing;
     };
     present_captured(

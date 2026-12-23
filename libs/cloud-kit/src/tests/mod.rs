@@ -33,6 +33,7 @@ mod fuzz_entry;
 mod grants;
 mod hello;
 mod lane;
+mod leave;
 mod lock;
 mod lockdown;
 /// A new order is on the keyring's list before it is sent: a lost answer leaves a record, no

@@ -387,8 +387,8 @@ azdrive-delete-warning = { $count ->
     } from “{ $drive }”.
 azdrive-delete-button = Delete
 azdrive-forget-title = Remove drive “{ $name }”?
-azdrive-forget-what = AzDrive signs this computer out of the drive, removes its keys from the keychain, and deletes local copies, indexes, and settings. Keys stay only if a key change is unfinished or paid months exist only locally. Other local apps using these keys (such as AzMail or the Bridge) also lose access.
-azdrive-forget-what-keys-stay = AzDrive signs this computer out of the drive and deletes local copies, indexes, and settings. The keys and paid months stay because the recovery code was never verified and may be your only access. They are removed once the code is verified, no key change is pending, and paid months are saved on the drive.
+azdrive-forget-what = AzDrive signs this computer out of the drive, removes its keys from the keychain, and deletes local copies, indexes, and settings. Keys stay only if a key change is unfinished or paid months exist only locally. The Azlin Bridge leaves the drive, and other local apps using these keys (such as AzMail) lose access.
+azdrive-forget-what-keys-stay = AzDrive signs this computer out of the drive and deletes local copies, indexes, and settings. The keys and paid months stay because the recovery code was never verified and may be your only access. They are removed once the code is verified, no key change is pending, and paid months are saved on the drive. The Azlin Bridge leaves the drive.
 azdrive-forget-files-stay = Its files stay where they are.
 azdrive-forget-button = Remove
 azdrive-location-folder = Folder (name of the drive first: Home/docs)
@@ -526,6 +526,8 @@ azdrive-voucher-added-until = The voucher added { $days ->
     } to “{ $name }”: it is paid until { $until }.
 azdrive-voucher-failed = The voucher could not be redeemed:
 azdrive-options-device = Device { $device }
+azdrive-options-bridge = Azlin Bridge of { $device }
+azdrive-options-bridge-here = Azlin Bridge of this computer
 azdrive-options-remove-device = Remove
 azdrive-device-removed-title = Device removed
 azdrive-device-removed = Removed { $device } from “{ $name }”: it can no longer sign in, and the links of 30 days or a year that it made have ended. It still holds the current drive key and cached files. To revoke all file access too, rotate keys via Drive menu > I was hacked: new keys.
@@ -1151,9 +1153,15 @@ azdrive-keyring-enter-keys = Enter its keys again.
 azdrive-keyring-not-forgotten = A key of the removed drive could not be taken out of the keychain:
 azdrive-keyring-forget-by-hand = It can stay there: no program uses it any more.
 azdrive-forget-keys-kept = The keys of “{ $name }” and the months paid for it stay on this computer: they may be the only way into the drive. They go once its recovery code is checked and known to the Azlin server, no key change is unfinished, and the months paid are in the drive too. Add the drive again, finish what is open, check the code, then remove the drive once more. If a key change that was never finished is what keeps them, only a new key change ends it: the drive's menu, “I was hacked: new keys”.
+azdrive-forget-bridge-busy = The bridge is still busy. Remove the drive when it is done.
 azdrive-forget-busy-title = Removing drive
 azdrive-forget-busy = Taking “{ $name }” off this computer: its keys, copies, indexes and settings.
 azdrive-forget-failed = “{ $name }” is still on the list: { $why }. Remove it again to try the rest.
+azdrive-forget-bridge-mail = { $n ->
+    [one] “{ $name }” stays: the Azlin Bridge has an unsent e-mail. Turn the bridge off first.
+   *[other] “{ $name }” stays: the Azlin Bridge has { $n } unsent e-mails. Turn the bridge off first.
+}
+azdrive-forget-bridge-on = “{ $name }” stays: the Azlin Bridge did not stop. { $why }
 azdrive-forget-grant-kept = Another drive of yours is signed in at { $provider }, so this drive's sign-in was kept: it may be the same one. To end it, remove the app under the apps with access in your { $provider } account.
 azdrive-forget-grant-in-account = { $provider } cannot end a sign-in from here. To end this drive's, remove the app under the apps with access in your account: { $page }
 azdrive-forget-grant-not-ended = The sign-in to { $provider } could not be ended ({ $why }): it stays valid until you remove the app under the apps with access in your { $provider } account.
@@ -1261,12 +1269,38 @@ azdrive-bridge-computer = You set this up in AzDrive on a computer.
 azdrive-bridge-what-more = Other programs on this computer get your mail and calendars through it.
 azdrive-bridge-change = Change
 azdrive-bridge-off = Turn off
+azdrive-bridge-remove = Remove
+azdrive-bridge-leave-again = Try again
+azdrive-bridge-still-in = The bridge has left “{ $name }”, but its access has not ended yet.
+azdrive-bridge-still-in-why = Reason: { $why }
+azdrive-bridge-drives-not-read = The bridge's list of drives cannot be read: { $why }
+azdrive-bridge-device-left = The bridge is still in the drive's list of devices. Remove it there. { $why }
 azdrive-bridge-new-password = New password
 azdrive-bridge-working = One moment…
 azdrive-bridge-failed = That did not work:
 azdrive-bridge-no-sending = To send mail from other programs, set up this address in AzMail first and then press Change and Set up here.
 azdrive-bridge-running = The Azlin Bridge is running on this computer: connect to it with these settings and the bridge's password (Finder: Go > Connect to Server; Explorer: Map network drive).
 azdrive-bridge-not-running = The Azlin Bridge is set up but not running.
+azdrive-bridge-start-failed = The bridge did not start: { $why }
+azdrive-bridge-port-taken = Another program uses port { $port } of this computer. The bridge cannot start, and gets a new password at its next start.
+azdrive-bridge-renewed = The bridge has a new password. Copy it into your other programs.
+azdrive-bridge-new-port = Another program uses port { $before }. The bridge now has port { $port }: change it in your other programs first.
+azdrive-bridge-mail-waits = { $n ->
+    [one] One e-mail is not sent yet.
+   *[other] { $n } e-mails are not sent yet.
+}
+azdrive-bridge-not-sent = { $n ->
+    [one] One e-mail could not be sent. { $why }
+   *[other] { $n } e-mails could not be sent. { $why }
+}
+azdrive-bridge-still-sending = The bridge is still sending. Turn it off in a few minutes.
+azdrive-bridge-mail-later = { $n ->
+    [one] One e-mail waits here. It is sent when you start the bridge.
+   *[other] { $n } e-mails wait here. They are sent when you start the bridge.
+}
+azdrive-bridge-mail-not-counted = It is not known whether e-mails wait to be sent: { $why }
+azdrive-bridge-send-first = Send first
+azdrive-bridge-off-keep = Turn off, send later
 azdrive-bridge-files = Files (Finder, Explorer)
 azdrive-bridge-mail = Mail (Apple Mail, Thunderbird, Outlook)
 azdrive-bridge-calendars = Calendars and contacts
@@ -2886,6 +2920,7 @@ azdrive-page-made = { $files ->
         [one] “{ $name }” is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
        *[other] “{ $name }” is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
     }
+azdrive-page-sent = Sent to visitors: { $after } instead of { $before }.
 azdrive-page-next-place = The page is the file { $file }, in the drive “{ $drive }”. Proxy { $proxy } follows “{ $object }” in that drive and takes the page from there. It answers on { $address }.
 azdrive-page-next-link = The page is the file { $file }. Publish it at { $link }, where proxy { $proxy } follows it.
 azdrive-page-next-upload = The page was made as { $file } and uploaded to “{ $object }” in the drive “{ $drive }”. Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.

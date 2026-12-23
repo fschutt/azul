@@ -152,9 +152,9 @@ pub struct BrowserPhp<'a> {
 }
 
 impl ForBrowser for BrowserPhp<'_> {
-    fn add(&self, meta: &SiteMeta, files: &[Walked], limits: &SdtLimits) -> azlin_sdt::Result<Added> {
+    fn add(&self, meta: &SiteMeta, files: &[Walked], sizes: &BTreeMap<String, u64>, limits: &SdtLimits) -> azlin_sdt::Result<Added> {
         let Some(run) = &meta.run else { return Ok(Added::default()) };
-        let site = Code::new(meta, run, files, limits);
+        let site = Code::new(meta, run, files, sizes, limits);
         let stays = |why: &str| Added { files: Vec::new(), warnings: vec![format!("the PHP of this site runs on the server: {why}")], prepend: None };
         if let Some(why) = site.not_for_a_browser() {
             return Ok(stays(why));
@@ -250,6 +250,8 @@ struct Code<'a> {
     /// Whether the command names the served folder, and that is one of the package.
     served_known: bool,
     files: BTreeMap<&'a str, &'a Walked>,
+    /// The bytes of the files that go into the package with other bytes, by the path in the site (`/style.css`).
+    sizes: &'a BTreeMap<String, u64>,
     wordpress: bool,
 }
 
@@ -269,7 +271,7 @@ struct Found {
 }
 
 impl<'a> Code<'a> {
-    fn new(meta: &'a SiteMeta, run: &'a Run, files: &'a [Walked], limits: &'a SdtLimits) -> Code<'a> {
+    fn new(meta: &'a SiteMeta, run: &'a Run, files: &'a [Walked], sizes: &'a BTreeMap<String, u64>, limits: &'a SdtLimits) -> Code<'a> {
         let root = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or("/app", |mount| mount.guest.trim_end_matches('/'));
         // A path that does not begin with `/` starts in the folder that the program starts in.
         let served = after(&run.command, "-t").map(|dir| if dir.starts_with('/') { tidy(dir) } else { tidy(&format!("{}/{dir}", run.workdir)) });
@@ -279,7 +281,7 @@ impl<'a> Code<'a> {
         let docroot = if docroot.is_empty() { String::new() } else { format!("{docroot}/") };
         let files: BTreeMap<&str, &Walked> = files.iter().map(|file| (file.path.trim_start_matches('/'), file)).collect();
         let wordpress = files.contains_key(format!("{docroot}wp-includes/version.php").as_str());
-        Code { meta, run, limits, root, docroot, served_known, files, wordpress }
+        Code { meta, run, limits, root, docroot, served_known, files, sizes, wordpress }
     }
 
     /// `path` of WordPress, or of the served folder, as a path of the archive.
@@ -562,7 +564,7 @@ impl<'a> Code<'a> {
             items.insert(path.to_string(), item);
         }
         for (path, file) in self.files.iter().filter(|(path, _)| !is_code(path) && !self.stays(path) && self.is_public(path)) {
-            items.entry((*path).to_string()).or_insert(Item::Named(file.len));
+            items.entry((*path).to_string()).or_insert(Item::Named(self.sizes.get(&file.path).copied().unwrap_or(file.len)));
         }
         items.insert(".azl/prelude.php".to_string(), Item::Here(self.prelude().into_bytes()));
         items.insert(".azl/site.json".to_string(), Item::Here(self.site_json(&used).into_bytes()));

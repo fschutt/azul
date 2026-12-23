@@ -266,13 +266,15 @@ pub fn csp_with_hash(policy: &str, hash: &str) -> Option<String> {
 
 /// The keys of `[package]` that only the folder's `sdt.toml` has.
 pub static AUTHOR_KEYS: [&str; 3] = ["browser_check", "browser_baseline", "busy_banner"];
+/// The keys of `[optimize]` that are for the packager only.
+pub static OPTIMIZE_AUTHOR_KEYS: [&str; 2] = ["pictures", "texts"];
 
-/// The text of an `sdt.toml` without the [`AUTHOR_KEYS`] of `[package]` (a multi-line array value is taken out whole). The other
+/// The text of an `sdt.toml` without the [`AUTHOR_KEYS`] of `[package]` and the [`OPTIMIZE_AUTHOR_KEYS`] of `[optimize]` (a multi-line array value is taken out whole). The other
 /// lines stay byte for byte.
 #[must_use]
 pub fn strip_author_keys(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_package = false;
+    let mut author_keys: &[&str] = &[];
     let mut skipping_array = false;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
@@ -283,11 +285,15 @@ pub fn strip_author_keys(text: &str) -> String {
             continue;
         }
         if trimmed.starts_with('[') {
-            in_package = trimmed.trim_start_matches('[').trim_end_matches(']').trim() == "package" && !trimmed.starts_with("[[");
+            author_keys = match trimmed.trim_start_matches('[').trim_end_matches(']').trim() {
+                "package" if !trimmed.starts_with("[[") => &AUTHOR_KEYS,
+                "optimize" if !trimmed.starts_with("[[") => &OPTIMIZE_AUTHOR_KEYS,
+                _ => &[],
+            };
         }
-        if in_package {
+        if !author_keys.is_empty() {
             let key = trimmed.split('=').next().unwrap_or("").trim();
-            if trimmed.contains('=') && AUTHOR_KEYS.contains(&key) {
+            if trimmed.contains('=') && author_keys.contains(&key) {
                 let value = trimmed.split_once('=').map_or("", |(_, value)| value).split('#').next().unwrap_or("").trim();
                 if value.starts_with('[') && !value.contains(']') {
                     skipping_array = true;

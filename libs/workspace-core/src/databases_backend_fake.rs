@@ -15,7 +15,7 @@ use azul_crypto::hash::{hash_role, HashRole};
 use crate::{
     databases::{read_address, valid_alias, valid_secret_name, valid_site_host, DbAccess, Engine},
     databases_backend::{
-        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow, StatementState,
+        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow, StatementState,
     },
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -47,6 +47,8 @@ struct SiteWorld {
 struct World {
     now: u64,
     sites: BTreeMap<String, SiteWorld>,
+    /// What the files of the sites say; one that is not here says nothing.
+    needs: BTreeMap<String, SiteNeed>,
     fail: Option<DatabasesError>,
     calls: Vec<String>,
 }
@@ -171,6 +173,7 @@ impl FakeDatabases {
     pub fn sample(now: u64) -> FakeDatabases {
         let fake = FakeDatabases::new(now);
         let host = "wp.azlin.io";
+        fake.seed_need(host, SiteNeed::Writes);
         fake.seed_binding(host, "main", Engine::Postgres, "postgres://db.example.net:5432/wp", DbAccess::ReadWrite, Some("WP_DB_PASS"));
         fake.add_statement(
             host,
@@ -218,6 +221,11 @@ impl FakeDatabases {
 
     fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the file of `host` says about its database.
+    pub fn seed_need(&self, host: &str, need: SiteNeed) {
+        self.world().needs.insert(host.to_ascii_lowercase(), need);
     }
 
     /// Seeds a binding without recording a call line.
@@ -323,6 +331,13 @@ impl World {
 impl DatabasesBackend for FakeDatabases {
     fn is_sample(&self) -> bool {
         true
+    }
+
+    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError> {
+        let host = host.to_ascii_lowercase();
+        let mut world = self.world();
+        world.start(format!("need {host}"))?;
+        Ok(world.needs.get(&host).copied().unwrap_or(SiteNeed::NotSaid))
     }
 
     fn bind(&self, plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {

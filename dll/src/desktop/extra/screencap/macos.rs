@@ -108,7 +108,7 @@ unsafe fn is_complete_frame(sample_buffer: &CMSampleBuffer) -> bool {
     }
 }
 
-use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
+use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
 
 use crate::desktop::extra::capture_slot::CaptureSlot;
 
@@ -345,14 +345,14 @@ unsafe fn make_config(
     Some(config)
 }
 
-/// Opens display `index` (clamped) or `request.window` and starts an `SCStream`, returning a boxed handle or `0` on failure.
-pub(super) fn open(request: &CaptureRequest) -> u64 {
+/// Opens display `index` (clamped) or `request.window` and starts an `SCStream`, returning a boxed handle.
+pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     let (index, width, height) = (request.index, request.width, request.height);
     if !ensure_sck_loaded() {
-        return 0;
+        return Err(DeviceClosed::refused("ScreenCaptureKit cannot be loaded"));
     }
     if !ensure_screen_access() {
-        return 0;
+        return Err(DeviceClosed::NotAllowed);
     }
     let (sc_content, sc_filter, sc_config, sc_stream) = match (
         sck_class("SCShareableContent"),
@@ -362,8 +362,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
     ) {
         (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
         _ => {
-            crate::plog_warn!("[screencap] ScreenCaptureKit classes missing — cannot capture");
-            return 0;
+            return Err(DeviceClosed::refused("ScreenCaptureKit has not what is needed"));
         }
     };
 
@@ -389,31 +388,25 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         let content: Retained<AnyObject> = match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(ptr)) => match Retained::from_raw(ptr.0) {
                 Some(c) => c,
-                None => return 0,
+                None => return Err(DeviceClosed::refused("no list of the screens")),
             },
             Ok(Err(e)) => {
-                crate::plog_warn!(
-                    "[screencap] SCShareableContent failed: {} (Screen-Recording permission?)",
-                    e
-                );
-                return 0;
+                return Err(DeviceClosed::refused(format_args!("no list of the screens (is recording the screen allowed?): {e}")));
             }
             Err(_) => {
-                crate::plog_warn!("[screencap] SCShareableContent timed out");
-                return 0;
+                return Err(DeviceClosed::refused("the system did not list the screens in time"));
             }
         };
 
         // 2. Pick display
         let displays: *mut AnyObject = msg_send![&*content, displays];
         if displays.is_null() {
-            return 0;
+            return Err(DeviceClosed::NoDevice);
         }
         let displays = &*(displays as *const NSArray<AnyObject>);
         let count = displays.count();
         if count == 0 {
-            crate::plog_warn!("[screencap] no shareable displays");
-            return 0;
+            return Err(DeviceClosed::NoDevice);
         }
         // The display by the system's own id when one is asked for (a display that is gone: the primary
         // display, said), else by index.
@@ -519,12 +512,12 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         }
         let filter = match Retained::from_raw(filter) {
             Some(f) => f,
-            None => return 0,
+            None => return Err(DeviceClosed::refused("no filter for the screen")),
         };
 
         let config = match make_config(sc_config, out_w, out_h, request.fps, request.format, request.show_cursor) {
             Some(c) => c,
-            None => return 0,
+            None => return Err(DeviceClosed::refused("no settings for the stream")),
         };
 
         // 4. Stream + output delegate
@@ -538,7 +531,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         ];
         let stream = match Retained::from_raw(stream) {
             Some(s) => s,
-            None => return 0,
+            None => return Err(DeviceClosed::refused("no stream")),
         };
 
         ScreenCapOutput::attach_protocol();
@@ -570,8 +563,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         )
         .as_bool();
         if !ok {
-            crate::plog_warn!("[screencap] addStreamOutput failed: {}", error_desc(err));
-            return 0;
+            return Err(DeviceClosed::refused(error_desc(err)));
         }
 
         // 5. Start stream (async completion handler -> channel)
@@ -587,12 +579,10 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         match srx.recv_timeout(Duration::from_secs(10)) {
             Ok(e) if e.is_empty() => {}
             Ok(e) => {
-                crate::plog_warn!("[screencap] startCapture failed: {}", e);
-                return 0;
+                return Err(DeviceClosed::refused(e));
             }
             Err(_) => {
-                crate::plog_warn!("[screencap] startCapture timed out");
-                return 0;
+                return Err(DeviceClosed::refused("the stream did not start in time"));
             }
         }
 
@@ -611,14 +601,14 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
                 ""
             }
         );
-        Box::into_raw(Box::new(SckScreen {
+        Ok(Box::into_raw(Box::new(SckScreen {
             stream,
             _output: output,
             _queue: queue,
             slot,
             last_seq: 0,
             source_size: (disp_w.max(1) as usize, disp_h.max(1) as usize),
-        })) as u64
+        })) as u64)
     }
 }
 

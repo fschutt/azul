@@ -557,6 +557,7 @@ pub(crate) fn build(tile: Tile, look: &TileLook) -> Dom {
     let mut skin = look.tile.clone();
     if is_selected {
         skin.extend(look.tile_selected.iter().cloned());
+        skin.extend(crate::widgets::themes::decl::selected_mark());
     }
     let mut classes: Vec<IdOrClass> = TILE_CLASS.to_vec();
     if let Some(marker) = look.marker {

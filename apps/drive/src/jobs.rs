@@ -1134,7 +1134,7 @@ pub(crate) enum Outcome {
     #[cfg(feature = "encryption")]
     Links(crate::links::LinkOutcome),
     #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
-    Bridge(Result<(), Text>),
+    Bridge(Result<crate::ui_bridge::Done, Text>),
     #[cfg(feature = "encryption")]
     Versions(crate::versions::VersionOutcome),
     /// What a sync job did (a pass's progress while it runs).

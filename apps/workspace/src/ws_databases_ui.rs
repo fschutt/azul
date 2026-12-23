@@ -13,7 +13,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     databases::{valid_site_host, Database, DbAccess, SiteBinding},
-    databases_backend::{AuditFormat, AuditSummary, AuditVerify, DbHealth, StatementRow, StatementState},
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, DbHealth, SiteNeed, StatementRow, StatementState},
     pages::PageMode,
 };
 
@@ -21,12 +21,12 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, LogOf, LogSince},
+    ws_databases::{AccessDraft, DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, LogOf, LogSince, Start, CHOOSE_ACCESS},
     ws_graphs::when,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_guide::Step,
-    ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, secret_field},
+    ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, say, secret_field},
     ws_overview::{cards, CARD},
 };
 
@@ -244,17 +244,41 @@ fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
         "gap: 3px;",
     ));
     rows.extend(access_choice(st, app));
-    rows.push(foot(app, vec![primary(app, "azworkspace-databases-add", "workspace-database-add-go", act(DatabasesAct::Add))]));
+    rows.push(foot(app, vec![go_button(st, app, "azworkspace-databases-add", "workspace-database-add-go", DatabasesAct::Add)]));
     rows
 }
 
-/// What the page may do with the database: read, or read and write.
+/// What the page may do with the database: read, or read and write. It starts on what the page says that it does, so there is nothing to choose
+/// before a page is named.
 fn access_choice(st: &DatabasesUi, app: &RefAny) -> Vec<Dom> {
-    let one = |access: DbAccess, id: &str| chip(app, &t(access.label_key()), id, act(DatabasesAct::Access(access)), st.access == access);
-    vec![
+    if st.host().is_empty() {
+        return Vec::new();
+    }
+    let start = st.access.start(&st.host());
+    let one = |access: DbAccess, id: &str| chip(app, &t(access.label_key()), id, act(DatabasesAct::Access(access)), start == Start::With(access));
+    let mut rows = vec![
         heading(&t("azworkspace-databases-access")),
         pieces::flex_row("gap: 8px; flex-wrap: wrap;", vec![one(DbAccess::ReadOnly, "workspace-database-access-ro"), one(DbAccess::ReadWrite, "workspace-database-access-rw")]),
-    ]
+    ];
+    let of = |key: &str, host: &str| t_args(key, &[("host", Arg::from(host))]);
+    let line = match &st.access {
+        AccessDraft::Open | AccessDraft::Chosen { .. } => None,
+        AccessDraft::Asked { host } => Some(of("azworkspace-databases-access-asking", host)),
+        AccessDraft::Said { host, need: SiteNeed::Reads } => Some(of("azworkspace-databases-access-reads", host)),
+        AccessDraft::Said { host, need: SiteNeed::Writes } => Some(of("azworkspace-databases-access-writes", host)),
+        AccessDraft::Said { host, need: SiteNeed::NotSaid } => Some(of("azworkspace-databases-access-not-said", host)),
+        AccessDraft::NoAnswer { host: _, why } => Some(say(why)),
+    };
+    rows.extend(line.map(|line| muted(&line).with_id("workspace-database-access-says")));
+    rows
+}
+
+/// The button of a form that binds a page. It waits while a page is named and nobody knows what it may do.
+fn go_button(st: &DatabasesUi, app: &RefAny, label: &str, id: &str, go: DatabasesAct) -> Dom {
+    match st.access.start(&st.host()) {
+        Start::Waits if !st.host().is_empty() => idle_button(app, label, id, act(go), CHOOSE_ACCESS),
+        Start::With(_) | Start::Waits => primary(app, label, id, act(go)),
+    }
 }
 
 /// The question before a database leaves the list. Its provider keeps it.
@@ -315,7 +339,7 @@ fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, i
         "gap: 3px;",
     ));
     rows.extend(access_choice(st, app));
-    rows.push(foot(app, vec![primary(app, "azworkspace-databases-bind-go", "workspace-database-bind-go", act(DatabasesAct::Bind))]));
+    rows.push(foot(app, vec![go_button(st, app, "azworkspace-databases-bind-go", "workspace-database-bind-go", DatabasesAct::Bind)]));
     rows
 }
 

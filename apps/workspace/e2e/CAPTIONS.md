@@ -1184,33 +1184,33 @@ The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at
 
 ## workspace_desktop_page_connect
 
-Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
+Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, one sheet with the host shop.example.com, its DNS found at Cloudflare, the field for the token and the one for the folder, the token pasted, the choice of the servers, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered on servers that had the site, for which nobody was asked for a folder, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename and Remove
-2. shop.example.com typed: its DNS is at Cloudflare
+2. Connect on shop.example.com: its DNS is at Cloudflare, the servers are ready, the token and the folder are missing
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
-5. The network main of two servers, and the folder of the shop
+5. Change pressed beside the servers: every network and server to pick from, and the folder of the shop
 6. Token, Records, Resolves, Registered, Certificate: all green
 7. Registered is red: a server did not answer; Try again
 8. After Try again: Registered and Certificate are green
-9. Registered: Already served (the network main has the site); every row green
+9. Registered: the servers had the site already; every row green
 10. Registered is red: No owner key on this computer; the key field and Import key
 11. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 
 ## workspace_phone_page_connect
 
-Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
+Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, one sheet with the host shop.example.com, its DNS found at Cloudflare, the field for the token and the one for the folder, the token pasted, the choice of the servers, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered on servers that had the site, for which nobody was asked for a folder, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename and Remove
-2. shop.example.com typed: its DNS is at Cloudflare
+2. Connect on shop.example.com: its DNS is at Cloudflare, the servers are ready, the token and the folder are missing
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
-5. The network main of two servers, and the folder of the shop
+5. Change pressed beside the servers: every network and server to pick from, and the folder of the shop
 6. Token, Records, Resolves, Registered, Certificate: all green
 7. Registered is red: a server did not answer; Try again
 8. After Try again: Registered and Certificate are green
-9. Registered: Already served (the network main has the site); every row green
+9. Registered: the servers had the site already; every row green
 10. Registered is red: No owner key on this computer; the key field and Import key
 11. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 1. The first start: Create new account leads, Log in beside it
@@ -1351,7 +1351,7 @@ Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name,
 
 ## workspace_desktop_from_nothing
 
-The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
+The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1360,7 +1360,7 @@ The first minutes of a new owner on a desktop window (1280 x 800, flora): the wo
 5. The same new owner may add a page
 6. And a database
 7. The page of the first site: its servers show a self-signed certificate that was made by hand
-8. Connect: the servers are too old, so nothing is started and the way to Updates is there
+8. Connect: the servers are too old, and Update servers stands right there
 9. Updates: both servers run the newest release now
 10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
 11. All green: a certificate of Let's Encrypt, renewed by the server
@@ -1390,7 +1390,7 @@ Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says
 
 ## workspace_phone_from_nothing
 
-The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
+The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1399,10 +1399,9 @@ The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flor
 5. The same new owner may add a page
 6. And a database
 7. The page of the first site: its servers show a self-signed certificate that was made by hand
-8. Connect: the servers are too old, so nothing is started and the way to Updates is there
-9. Updates: both servers run the newest release now
-10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
-11. All green: a certificate of Let's Encrypt, renewed by the server
+8. Connect: the servers are too old, and Update servers stands right there
+9. The certificate that was made by hand stops the last step; Replace orders one that the server renews
+10. All green: a certificate of Let's Encrypt, renewed by the server
 
 ## workspace_desktop_access
 

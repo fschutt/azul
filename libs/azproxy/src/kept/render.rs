@@ -117,6 +117,14 @@ impl Haste {
             Haste::Nobody | Haste::Deploy => 9,
         }
     }
+
+    /// The quality for a page that came out as it was before: it stays, so the time for the best quality is spent on it once, when nobody waits.
+    fn quality_again(self, bytes: usize) -> u32 {
+        match self {
+            Haste::Visitor => Haste::Visitor.quality(bytes),
+            Haste::Nobody | Haste::Deploy => Haste::Deploy.quality(bytes),
+        }
+    }
 }
 
 /// What is known of a render when it is over.
@@ -257,8 +265,10 @@ fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, h
     parts.varies = Varies { phone: parts.varies.phone || differs.phone, language: parts.varies.language || differs.language };
     let before = kept.before(id, class);
     let changed = before.as_ref().is_none_or(|before| !parts.same_as(before));
-    if changed {
-        parts.pack(haste.quality(parts.plain.len()));
+    let bytes = parts.plain.len();
+    let quality = if changed { haste.quality(bytes) } else { haste.quality_again(bytes) };
+    if quality > parts.quality {
+        parts.pack(quality);
     }
     let reads = kept.reads(id, class, kept.marks.read_since(tick));
     let (due, gone) = match plan.again {

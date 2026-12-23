@@ -634,6 +634,32 @@ pub(crate) fn themed_shadow(
     )
 }
 
+/// The bar at the left edge of a selected row, for a person who has the system
+/// tell things apart without colour (`differentiate-without-color: active`): the
+/// selection is a shape then too. Inside the row, so nothing moves.
+#[must_use]
+pub(crate) fn selected_mark() -> [CssPropertyWithConditions; 2] {
+    use azul_css::{accessibility::AccessibilityCondition, dynamic_selector::{BoolCondition, DynamicSelectorVec, ModeCondition}};
+    static LIGHT: &[DynamicSelector] =
+        &[DynamicSelector::Accessibility(AccessibilityCondition::DifferentiateWithoutColor(BoolCondition::True))];
+    static DARK: &[DynamicSelector] = &[
+        DynamicSelector::Mode(ModeCondition::Dark),
+        DynamicSelector::Accessibility(AccessibilityCondition::DifferentiateWithoutColor(BoolCondition::True)),
+    ];
+    let bar = |ink: ColorU| {
+        CssProperty::box_shadow_left(StyleBoxShadow {
+            offset_x: PixelValueNoPercent {
+                inner: PixelValue::const_px(4),
+            },
+            ..box_shadow(0, 0, 0, ink, true)
+        })
+    };
+    [
+        CssPropertyWithConditions::with_conditions(bar(ColorU::rgb(0, 0, 0)), DynamicSelectorVec::from_const_slice(LIGHT)),
+        CssPropertyWithConditions::with_conditions(bar(ColorU::rgb(255, 255, 255)), DynamicSelectorVec::from_const_slice(DARK)),
+    ]
+}
+
 /// The focus ring for a node WITHOUT a border: a 2px halo on
 /// `:focus-visible` (a spread shadow, so it follows the corner radius and
 /// moves nothing), with its dark twin. The keyboard-only `outline: 2px solid var(--focus-color)`
@@ -1487,3 +1513,7 @@ pub(crate) fn classes(names: &[&'static str]) -> azul_core::dom::IdOrClassVec {
             .collect(),
     )
 }
+
+#[cfg(test)]
+#[path = "decl_test.rs"]
+mod decl_test;

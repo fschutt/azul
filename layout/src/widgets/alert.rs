@@ -636,6 +636,11 @@ impl Alert {
 /// while the user has the system tell things apart without colour (`differentiate-without-color: active`). `None` for the plain
 /// notice, which is the one without a sign. Its ink is the message's; its name is a word of the engine (`engine_words`).
 pub(crate) fn kind_sign(kind: AlertKind) -> Option<Dom> {
+    kind_sign_in(kind, "font-size: 18px; margin-right: 8px;")
+}
+
+/// [`kind_sign`] with the size and the air it has where it stands (`place`: CSS).
+pub(crate) fn kind_sign_in(kind: AlertKind, place: &str) -> Option<Dom> {
     use azul_core::a11y::{AccessibilityInfo, AccessibilityRole};
     let (glyph, name) = match kind {
         AlertKind::Info => return None,
@@ -647,8 +652,11 @@ pub(crate) fn kind_sign(kind: AlertKind) -> Option<Dom> {
         Dom::create_icon(AzString::from_const_str(glyph))
             .with_class(AzString::from_const_str("__azul-native-kind-sign"))
             .with_css(
-                "display: none; flex-shrink: 0; font-size: 18px; margin-right: 8px; \
-                 @media (differentiate-without-color: active) { display: block; }",
+                alloc::format!(
+                    "display: none; flex-shrink: 0; {place} \
+                     @media (differentiate-without-color: active) {{ display: block; }}"
+                )
+                .as_str(),
             )
             .with_accessibility_info(AccessibilityInfo::named(AzString::tr(name), AccessibilityRole::Graphic)),
     )

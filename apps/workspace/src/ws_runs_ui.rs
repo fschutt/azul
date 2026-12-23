@@ -35,9 +35,15 @@ fn word(state: RunState) -> String {
     ws_look::say(&state.label())
 }
 
-/// A row: the mark, a bold line, a quiet line under it, and what stands at its end.
-fn row(app: &RefAny, id: &str, state: RunState, title: &str, below: &str, end: &str, picked: bool, press: Option<Act>) -> Dom {
-    let lines = vec![pieces::block(&format!("font-weight: bold; font-size: 13px; {ONE_LINE}"), pieces::text(title)), pieces::block(&format!("font-size: 12px; opacity: 0.75; {ONE_LINE}"), pieces::text(below))];
+/// A quiet line of a row; what does not fit is cut.
+fn quiet(text: &str) -> Dom {
+    pieces::block(&format!("font-size: 12px; opacity: 0.75; {ONE_LINE}"), pieces::text(text))
+}
+
+/// A row: the mark, a bold line, the lines under it, and what stands at its end.
+fn row(app: &RefAny, id: &str, state: RunState, title: &str, below: Vec<Dom>, end: &str, picked: bool, press: Option<Act>) -> Dom {
+    let mut lines = vec![pieces::block(&format!("font-weight: bold; font-size: 13px; {ONE_LINE}"), pieces::text(title))];
+    lines.extend(below);
     let mut cells = vec![mark(state), pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", lines)];
     if !end.is_empty() {
         cells.push(pieces::block("font-size: 12px; opacity: 0.75; flex-shrink: 0;", pieces::text(end)));
@@ -60,7 +66,7 @@ fn place(run: &Run) -> String {
 
 fn run_row(app: &RefAny, run: &Run, index: usize, now: u64, picked: bool) -> Dom {
     let below = format!("{} · {}", place(run), ago_seconds(now.saturating_sub(run.started_at)));
-    row(app, &format!("workspace-run-{index}"), run.state, &run.title, &below, &clock(run.seconds), picked, Some(act(RunsAct::OpenRun(run.code.clone()))))
+    row(app, &format!("workspace-run-{index}"), run.state, &run.title, vec![quiet(&below)], &clock(run.seconds), picked, Some(act(RunsAct::OpenRun(run.code.clone()))))
 }
 
 fn job_row(app: &RefAny, job: &RunJob, index: usize, picked: bool) -> Dom {
@@ -68,14 +74,19 @@ fn job_row(app: &RefAny, job: &RunJob, index: usize, picked: bool) -> Dom {
     if !job.node.is_empty() {
         below = format!("{below} · {}", job.node);
     }
+    let mut lines = vec![quiet(&below)];
+    // a job that never started cannot be opened: why is said here
+    if job.code.is_none() && !job.reason.is_empty() {
+        lines.push(pieces::block("font-size: 12px; min-width: 0px; word-break: break-word;", pieces::text(job.reason.as_str())).with_id(format!("workspace-run-job-why-{index}")));
+    }
     let end = if job.code.is_some() { clock(job.seconds) } else { String::new() };
-    row(app, &format!("workspace-run-job-{index}"), job.state, &job.name, &below, &end, picked, job.code.is_some().then(|| act(RunsAct::OpenJob(index))))
+    row(app, &format!("workspace-run-job-{index}"), job.state, &job.name, lines, &end, picked, job.code.is_some().then(|| act(RunsAct::OpenJob(index))))
 }
 
 fn step_row(app: &RefAny, step: &RunStep, index: usize, picked: bool) -> Dom {
     let press = step.code.is_some().then(|| act(RunsAct::OpenStep(index)));
     let below = if step.reason.is_empty() { word(step.state) } else { format!("{} · {}", word(step.state), step.reason) };
-    row(app, &format!("workspace-run-step-{index}"), step.state, &step.label, &below, &clock(step.seconds), picked, press)
+    row(app, &format!("workspace-run-step-{index}"), step.state, &step.label, vec![quiet(&below)], &clock(step.seconds), picked, press)
 }
 
 /// The head of the open run: what it is, how it stands, and Stop while it goes.

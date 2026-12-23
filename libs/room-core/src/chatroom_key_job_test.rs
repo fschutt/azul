@@ -41,7 +41,7 @@ pub(super) fn room_with(me: &Identity, others: &[(String, &Identity)]) -> ChatRo
 pub(super) fn room_in(room: &str, invite: Invite, me: &Identity, others: &[(String, &Identity)]) -> ChatRoom {
     let mut chat = ChatRoom::new("http://meet.test", room, "", RoomKind::Chat, Some(invite), "Ada");
     chat.state = Membership::Member;
-    chat.rotate = true;
+    chat.new_key = NewKey::Now;
     chat.members_read_at = Some(NOW);
     chat.members.insert(me.device().to_string(), member_of(me, me.device()));
     chat.known.insert(me.device().to_string(), member_of(me, me.device()));
@@ -114,7 +114,7 @@ fn the_answer_to_a_key_sealed_off_the_thread_is_taken_as_before() {
     assert_eq!(changes.keys.len(), 1);
     assert!(changes.keys[0].made_here);
     assert_eq!(changes.keys[0].members, 5);
-    assert!(!chat.rotate, "the rotation is done");
+    assert_eq!(chat.new_key, NewKey::NotAsked, "the rotation is done");
     assert!(chat.pending_key.is_none() && chat.in_flight.is_none());
     assert!(chat.keys.contains_key(&changes.keys[0].key_id), "the key is held now");
 }

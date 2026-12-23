@@ -18,7 +18,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     pages::{Page, PageMode, PageRow},
-    pages_net::{ProxyReport, ROLLOUT_STEPS},
+    pages_net::{ProxyReport, Smaller, ROLLOUT_STEPS},
 };
 
 use crate::{
@@ -230,8 +230,29 @@ fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: 
         rows.push(switch(app, "workspace-deploy-staged", &t("azworkspace-pages-deploy-staged"), ui.staged, act(DeployAct::Staged(!ui.staged)), true));
         rows.push(muted(&t(if ui.staged { "azworkspace-pages-deploy-staged-note" } else { "azworkspace-pages-deploy-live-note" })));
     }
+    if st.source == SourceKind::Folder {
+        rows.extend(advanced(st, app));
+    }
     rows.extend(command_lines(st, model, f, app, sheet));
     rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy))]));
+    rows
+}
+
+/// What is made smaller: behind "Advanced" until the folder was read.
+fn advanced(st: &DeployUi, app: &RefAny) -> Vec<Dom> {
+    let Some(on) = st.advanced.of(st.drafts.path.trim()) else {
+        return vec![button(app, &t("azworkspace-pages-advanced"), "workspace-deploy-advanced", act(DeployAct::Advanced))];
+    };
+    let mut rows = vec![heading(&t("azworkspace-pages-smaller"))];
+    rows.extend(Smaller::ALL.iter().map(|part| {
+        let label = match part {
+            Smaller::Pictures => "azworkspace-pages-smaller-pictures",
+            Smaller::Texts => "azworkspace-pages-smaller-texts",
+            Smaller::Copies => "azworkspace-pages-smaller-copies",
+        };
+        let is_on = on.contains(part);
+        switch(app, &format!("workspace-deploy-smaller-{}", part.word()), &t(label), is_on, act(DeployAct::Smaller(*part, !is_on)), true)
+    }));
     rows
 }
 

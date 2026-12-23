@@ -27,7 +27,7 @@ fn a_desktop_shows_the_runs_the_jobs_and_the_log_side_by_side() {
     let mut m = manager(FakeRuns::sample(1_800_000_000));
     crate::ws_runs::look_now(&mut m.ws);
     let dom = page(&m, &app());
-    for id in ["workspace-runs-list", "workspace-run-0", "workspace-run-4", "workspace-run-jobs", "workspace-run-job-3", "workspace-run-step-2", "workspace-run-reason", "workspace-run-log"] {
+    for id in ["workspace-runs-list", "workspace-run-0", "workspace-run-4", "workspace-run-jobs", "workspace-run-job-3", "workspace-run-job-why-3", "workspace-run-step-2", "workspace-run-reason", "workspace-run-log"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-run-back") && !has_id(&dom, "workspace-run-stop"), "the open run has ended");

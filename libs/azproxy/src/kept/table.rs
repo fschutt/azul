@@ -129,13 +129,13 @@ impl View {
             return None;
         }
         if let Some(file) = self.files.get(ask.path) {
-            return Some(file);
+            return Some(file.shown(ask.accept));
         }
         if let Some(rules) = &self.rules {
             if let Some(page) = address(&rules.ignored, ask.path, ask.query, text).then(|| self.pages.get(text)).flatten() {
                 return page.copy(ask, self.ports.door(secure, ask.port)?).filter(|_| ask.only_cookies(&rules.cookies));
             }
         }
-        self.older.get(ask.path)
+        self.older.get(ask.path).map(|file| file.shown(ask.accept))
     }
 }

@@ -57,3 +57,16 @@ fn two_alphabets_in_one_word_are_noticed() {
     assert!(!is_mixed("почта"));
     assert!(!is_mixed("日本shop"));
 }
+
+#[test]
+fn a_letter_of_another_alphabet_is_read_as_the_ascii_one() {
+    for (c, read) in [
+        ('a', 'A'), ('7', '7'), ('Е', 'E'), ('е', 'E'), ('В', 'B'), ('М', 'M'), ('Т', 'T'), ('Ι', 'I'), ('І', 'I'),
+        ('\u{ff24}', 'D'), ('\u{ff18}', '8'), ('\u{1d7d6}', '8'), ('\u{1d403}', 'D'),
+    ] {
+        assert_eq!(read_as_ascii(c), Some(read), "{c}");
+    }
+    for c in ['ä', 'É', '-', ' ', '中', 'Ж', 'ß'] {
+        assert_eq!(read_as_ascii(c), None, "{c}");
+    }
+}

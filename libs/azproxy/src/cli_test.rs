@@ -236,11 +236,11 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     let (code, out, err) = go(&env, &format!("package {} {} --version 7", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 3, "{out}");
     assert!(lines[0].starts_with(&format!("packaged {}: 4 files, 0 variants, ", site.display())) && lines[0].contains(", version 7, root "), "{out}");
     let pk = "a link to this page ends with #pk=";
     assert!(lines[1].starts_with(pk) && lines[1].len() == pk.len() + 64, "{out}");
-    assert_eq!(lines[2], format!("Next: azproxy deploy {}", file.display()));
+    assert!(lines.iter().any(|line| line.starts_with("compressed copies: 0 smaller, ")), "{out}");
+    assert_eq!(*lines.last().unwrap(), format!("Next: azproxy deploy {}", file.display()));
     assert_eq!(&std::fs::read(&file).unwrap()[..2], b"PK", "the file is a zip");
     let built: Vec<u64> = builds::read(&home, "pages.test").unwrap().iter().map(|build| build.version).collect();
     assert_eq!(built, [7], "the build is in the list of the host");
@@ -268,6 +268,24 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     let (code, _, err) = go(&env, &format!("package {} {} --allow .env", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert!(builds::read(&home, "pages.test").unwrap().iter().any(|build| build.version == 9));
+
+    // Who wants to know gets a line for each file, and only then.
+    std::fs::write(site.join("app-0a1b2c3d4e5f.js"), "let a = 1;\n".repeat(400)).unwrap();
+    let (code, out, err) = go(&env, &format!("package {} {} --allow .env --files", site.display(), file.display()));
+    let script = out.lines().find(|line| line.contains("  /app-0a1b2c3d4e5f.js  ")).unwrap_or_else(|| panic!("{code} {out} {err}"));
+    let numbers: Vec<u64> = script.split_whitespace().take(2).map(|word| word.parse().unwrap()).collect();
+    assert!(numbers[0] == 4400 && numbers[1] < 440 && script.ends_with("kept for a year: the file has a hash of hexadecimal digits in its name"), "{script}");
+    let (code, out, err) = go(&env, &format!("package {} {} --allow .env", site.display(), file.display()));
+    assert!(code == 0 && !out.contains("/app-0a1b2c3d4e5f.js"), "{out} {err}");
+
+    // What is made smaller is written into the file of the folder and holds for the next build.
+    let settings = || std::fs::read_to_string(site.join("azproxy.json")).unwrap();
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env --optimize texts,copies", site.display(), file.display()));
+    assert!(code == 0 && settings().contains("\"pictures\": false"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env --optimize all", site.display(), file.display()));
+    assert!(code == 0 && !settings().contains("\"pictures\""), "{err}");
+    let (code, _, err) = go(&env, &format!("package {} {} --optimize photos", site.display(), file.display()));
+    assert!(code == 64 && err.contains("\"photos\" is not known here"), "{err}");
 
     for line in ["package", "package x", "package x y --version many", "package x y --proxy web", "package x y --site pages.test", "package x y z"] {
         assert_eq!(go(&env, line).0, 64, "{line}");

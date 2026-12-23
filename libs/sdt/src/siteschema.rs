@@ -47,6 +47,7 @@ fn members(shape: &Shape) -> Vec<(&'static str, Node)> {
         Shape::Size(example) => pattern(SIZE_PATTERN, example),
         Shape::Int(least, most, _) => range(*least, *most),
         Shape::Flag(_) => vec![("type", text("boolean"))],
+        Shape::Off => vec![("enum", list([Node::Bool(false)]))],
         Shape::Texts(example) => vec![("type", text("array")), ("items", object(vec![("type", text("string")), ("examples", list([text(example)]))]))],
         Shape::Words(all) => vec![("type", text("array")), ("items", object(vec![("enum", words(all))]))],
         Shape::Ints(least, most, _) => vec![("type", text("array")), ("items", object(range(*least, *most)))],

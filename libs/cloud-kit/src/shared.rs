@@ -21,7 +21,7 @@ use azul_storage::{
 };
 use zeroize::Zeroizing;
 
-use azlin_contract::IdempotentScope;
+use azlin_contract::{members::MemberName, IdempotentScope};
 
 use crate::{
     account::JoinCode,
@@ -518,6 +518,25 @@ impl Joined {
     }
 }
 
+/// The join code of the new member that the token server answered with.
+fn code_of(server: &TokenServer<'_>, drive_id: &str, name: &str, answer: &serde_json::Value) -> CloudResult<JoinCode> {
+    let drive_token = answer["drive_token"].as_str().unwrap_or_default().trim();
+    if drive_token.is_empty() {
+        return Err(CloudError::failed(
+            "the token server's member answer has no drive token",
+        ));
+    }
+    Ok(JoinCode {
+        drive_id: drive_id.trim().to_string(),
+        drive_token: drive_token.to_string(),
+        member: answer["member"].as_str().unwrap_or("member").to_string(),
+        name: name.trim().to_string(),
+        token_url: server.base().to_string(),
+        key_seal: None,
+        key_id: None,
+    })
+}
+
 impl SharedKeyring {
     /// A join code for another device of the drive `drive_id` (`name`: the drive's name there):
     /// a new member family made with the keyring's newest drive token, under the drive's lock
@@ -541,21 +560,31 @@ impl SharedKeyring {
                 server.until_final(|| server.add_member(drive_id, token, member, key))
             })
         })??;
-        let drive_token = answer["drive_token"].as_str().unwrap_or_default().trim();
-        if drive_token.is_empty() {
-            return Err(CloudError::failed(
-                "the token server's member answer has no drive token",
-            ));
+        code_of(server, drive_id, name, &answer)
+    }
+
+    /// A join code for the Azlin Bridge of this device: a member of its own that goes when this device goes. As
+    /// [`SharedKeyring::invite`].
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedKeyring::invite`]; a token server that knows no bridges, and made a device of it: that one is taken out
+    /// again.
+    pub fn invite_bridge(&self, server: &TokenServer<'_>, drive_id: &str, name: &str) -> CloudResult<JoinCode> {
+        let outbox = self.outbox();
+        let answer = self.with_drive_token(drive_id, |token| {
+            outbox.send(IdempotentScope::AddMember, drive_id, "kind:bridge", |key| {
+                server.until_final(|| server.add_bridge(drive_id, token, key))
+            })
+        })??;
+        let code = code_of(server, drive_id, name, &answer)?;
+        match MemberName::of(&code.member) {
+            MemberName::BridgeOf(_) => Ok(code),
+            MemberName::Device => {
+                self.remove_member(server, drive_id, &code.member)?;
+                Err(CloudError::failed("the storage service of this drive does not know the bridge yet"))
+            }
         }
-        Ok(JoinCode {
-            drive_id: drive_id.trim().to_string(),
-            drive_token: drive_token.to_string(),
-            member: answer["member"].as_str().unwrap_or("member").to_string(),
-            name: name.trim().to_string(),
-            token_url: server.base().to_string(),
-            key_seal: None,
-            key_id: None,
-        })
     }
 
     /// Joins the drive of `code` on this device: the code's token spent once for this

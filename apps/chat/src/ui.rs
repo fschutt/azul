@@ -29,6 +29,7 @@ use azul_appkit::{
     args::{AppArgs, AppSpec},
     form::{form_from_env, initial_sidebar, touch_platform},
     l10n::{label, t, t_args, Arg},
+    one_program,
     pieces::column,
     settings::AppSettings,
     shortcuts::Shortcut,
@@ -42,7 +43,7 @@ use azul_chat_core::{
     record::Record,
     sample::{self, Sample},
     space::{read_chat_link, Index, Space, SpaceKind, SpaceState, Team},
-    store::{Store, StoreError},
+    store::Store,
 };
 use azul_directory::{Directory, EmptyDirectory};
 use azul_pim::write_queue::{CloseHold, MainClose};
@@ -211,6 +212,8 @@ pub(crate) struct BackupState {
 pub struct ChatApp {
     pub kit: RefAny,
     pub data_root: PathBuf,
+    /// This program alone writes there; from the start on until the window is up, which keeps it then.
+    pub holder: Option<one_program::Holder>,
     pub sample: bool,
     /// The name others see.
     pub name: String,
@@ -327,6 +330,8 @@ pub struct ChatApp {
     pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
     /// Conversations of an earlier run are kept on this device: they wait for the person's Unlock.
     pub(crate) kept: bool,
+    /// The open form asks for the person's name: there was none when it opened (`my_name.rs`).
+    pub(crate) asks_name: bool,
     /// What the person asked for before the device's key was here: it is done once it is.
     pub(crate) then: Option<Action>,
     /// The gate in front of the keyring: closed at the start, opened by the person's Unlock. Until then the keyring is not asked.
@@ -355,10 +360,8 @@ pub(crate) struct Unkept {
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kept {
-    /// They are, and so is the list of the conversations.
+    /// They are.
     Whole,
-    /// They are, and the list of the conversations could not be written; why.
-    NoList(String),
     /// They are not; why.
     Not(String),
     /// This run keeps nothing (the sample, a device without a key).
@@ -453,6 +456,7 @@ impl ChatApp {
         ChatApp {
             kit: kit_ref,
             data_root,
+            holder: None,
             sample: args.sample,
             name,
             me: String::new(),
@@ -523,6 +527,7 @@ impl ChatApp {
             voice: crate::voice_run::VoiceDesk::default(),
             keyring_step: None,
             kept,
+            asks_name: false,
             then: None,
             gate: azul_storage::keyring::KeyringGate::closed(),
             win: ListWindow::at_end(),
@@ -821,8 +826,8 @@ impl ChatApp {
         }
         self.logs.entry(room.clone()).or_default().apply(&record);
         let said = matches!(record.entry.kind, azul_room_core::entry::Kind::Msg | azul_room_core::entry::Kind::Call);
-        if let Some(sp) = self.index.find_mut(&room).filter(|_| said) {
-            sp.active = sp.active.max(record.entry.ts);
+        if let Some(sp) = self.index.find_mut(&room) {
+            sp.heard([&record]);
         }
         // what it could not write waits in `unkept`, and the window says why
         let _kept = self.keep(&room, std::slice::from_ref(&record));
@@ -880,7 +885,6 @@ impl ChatApp {
         let kept = self.write_down(room, &all);
         let left = match &kept {
             Kept::Whole | Kept::NoStore => None,
-            Kept::NoList(why) => Some(Unkept { records: Vec::new(), why: why.clone() }),
             Kept::Not(why) => Some(Unkept { records: all, why: why.clone() }),
         };
         if let Some(left) = left {
@@ -898,15 +902,17 @@ impl ChatApp {
         }
     }
 
-    /// Writes `records` and the list of the conversations.
+    /// Writes `records`. The window waits for it, so it is one file: what a message changes in the list of the conversations comes from
+    /// the messages again at the next start ([`Space::heard`]).
     pub(crate) fn write_down(&mut self, room: &str, records: &[Record]) -> Kept {
         let Some(store) = self.store.as_mut() else { return Kept::NoStore };
-        let failed = |e: StoreError| t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
         match store.append(room, records) {
-            Ok(segments) => self.backup.waiting += segments,
-            Err(e) => return Kept::Not(failed(e)),
+            Ok(segments) => {
+                self.backup.waiting += segments;
+                Kept::Whole
+            }
+            Err(e) => Kept::Not(t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))])),
         }
-        store.write_index(&self.index).map_or_else(|e| Kept::NoList(failed(e)), |()| Kept::Whole)
     }
 
     /// What could not be written is tried again.
@@ -1124,9 +1130,12 @@ pub fn start() {
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
-    let app = ChatApp::new(kit_ref.clone(), &args);
+    let mut app = ChatApp::new(kit_ref.clone(), &args);
     let mut config = kit::app_config(&kit_ref);
     let _words = crate::l10n::register(&mut config);
+    if !app.sample {
+        app.holder = one_program::hold_or_end("AzChat", &app.data_root, "chat");
+    }
     crate::e2e_ops::register_ops(&mut config);
     // The phone's layout asked for on a desktop (`AZCHAT_FORM=phone`: the scenarios and the pictures) is a phone's window.
     let (size, minimum) = if app.form == FormFactor::Phone {
@@ -1158,6 +1167,7 @@ extern "C" fn on_lifecycle(mut data: RefAny, info: CallbackInfo) -> Update {
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     info.set_lifecycle_handler(data.clone(), on_lifecycle);
+    info.set_open_handler(data.clone(), crate::open::on_open);
     crate::net_http::start_tick(&mut info, &data);
     crate::peer_link::start_pump(&mut info, &data);
     crate::backup_run::start_timer(&mut info, &data);
@@ -1165,6 +1175,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
+    if let Some(holder) = s.holder.take() {
+        one_program::watch(holder, &mut info);
+    }
     kit::on_window_created(&s.kit, &mut info);
     azul_appkit::background::offer(&s.kit, &mut info);
     if s.sample {
@@ -1705,7 +1718,7 @@ fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSet
 
 extern "C" fn on_name_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
-        s.name = limits::cap_name(state.get_text().as_str()).0;
+        crate::my_name::typed(&mut s, &state);
     }
     typed()
 }
@@ -1713,10 +1726,8 @@ extern "C" fn on_name_text(mut data: RefAny, _info: CallbackInfo, state: TextInp
 /// The name field was left: the name is kept in the settings.
 extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
     with_app_if(&mut data, &mut info, |s, info, _| {
-        s.name = limits::cap_name(state.get_text().as_str()).0;
-        kit::set_value(&s.kit, info, "name", &s.name);
-        let shown = s.name_for_records();
-        s.net.rename(&shown);
+        crate::my_name::typed(s, &state);
+        crate::my_name::keep(s, info);
         false
     })
 }
