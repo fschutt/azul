@@ -120,6 +120,8 @@ pub struct Copy {
     plain: Form,
     gzip: Option<Form>,
     br: Option<Form>,
+    /// The other forms of a picture by their content type, the smallest first ([`Copy::shown`]).
+    pub pictures: Vec<(String, Arc<Copy>)>,
     /// The seconds since 1970 of the last request, not newer than eight seconds: all cores write it, so they write it rarely.
     asked: AtomicU64,
     /// Set when somebody said that the page is out of date.
@@ -194,6 +196,12 @@ impl Copy {
         (!same && !ask.head_only).then_some(&form.body)
     }
 
+    /// The copy that answers a browser with this `Accept`: the first form of the picture that it names, else the picture as it is.
+    #[must_use]
+    pub fn shown<'c>(self: &'c Arc<Copy>, accept: &str) -> &'c Arc<Copy> {
+        self.pictures.iter().find(|(kind, _)| azlin_sdt::text::accepts(accept, kind)).map_or(self, |(_, form)| form)
+    }
+
     /// Whether the form that `ask` takes is here.
     #[must_use]
     pub fn has_form(&self, ask: &Ask<'_>) -> bool {
@@ -257,7 +265,7 @@ impl Copy {
     #[must_use]
     pub fn bytes(&self) -> usize {
         let forms = [Some(&self.plain), self.gzip.as_ref(), self.br.as_ref()];
-        forms.into_iter().flatten().map(|form| form.head.len() + form.unchanged.len() + form.block.len() + form.unchanged_block.len() + form.body.len()).sum::<usize>() + OVERHEAD
+        forms.into_iter().flatten().map(|form| form.head.len() + form.unchanged.len() + form.block.len() + form.unchanged_block.len() + form.body.len()).sum::<usize>() + OVERHEAD + self.pictures.iter().map(|(_, form)| form.bytes()).sum::<usize>()
     }
 
     /// Takes over who asked last from the copy that this one replaces, as a request from before this one was made.
@@ -301,6 +309,8 @@ pub struct Parts {
     /// The headers that go with a 304 too (the ones of the site).
     pub added: Vec<(String, String)>,
     pub varies: Varies,
+    /// Whether the file is a picture with other forms, or one of these forms.
+    pub is_picture: bool,
     /// The body of a file that is not in memory as it is, only packed: whoever takes no packed form gets it elsewhere.
     pub no_plain: bool,
     pub plain: Arc<[u8]>,
@@ -341,7 +351,7 @@ impl Parts {
         let mut shared = String::new();
         line(&mut shared, "ETag", &format!("\"{tag}\""));
         line(&mut shared, "Cache-Control", if self.cache_control.is_empty() { "no-cache" } else { &self.cache_control });
-        let vary: Vec<&str> = [(self.gzip.is_some() || self.br.is_some(), "Accept-Encoding"), (self.varies.phone, "User-Agent"), (self.varies.language, "Accept-Language")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+        let vary: Vec<&str> = [(self.is_picture, "Accept"), (self.gzip.is_some() || self.br.is_some(), "Accept-Encoding"), (self.varies.phone, "User-Agent"), (self.varies.language, "Accept-Language")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
         line(&mut shared, "Vary", &vary.join(", "));
         for (name, value) in &self.added {
             line(&mut shared, name, value);
@@ -373,6 +383,7 @@ impl Parts {
             plain: self.form(&tag, None, &self.plain),
             gzip: self.gzip.as_ref().map(|body| self.form(&tag, Some("gzip"), body)),
             br: self.br.as_ref().map(|body| self.form(&tag, Some("br"), body)),
+            pictures: Vec::new(),
             asked: AtomicU64::new(0),
             old: AtomicBool::new(false),
             parts: self,

@@ -122,8 +122,17 @@ fn body(site: &Site, file: &SiteFile, form: Option<Encoding>, from_disk: bool) -
     (bytes.len() as u64 == size).then(|| Arc::from(bytes))
 }
 
-/// The copy of a file for one address, with the headers that every other way to it gives as well; `None` when a form of it is not there.
+/// The copy of a file for one address, with the other forms of a picture; `None` when one of them is not there.
 fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: Option<&Pins>) -> Option<Copy> {
+    let mut copy = one_of(site, file, file, address, from_disk, pins)?;
+    for form in site.forms_of(file) {
+        copy.pictures.push((form.content_type.clone(), Arc::new(one_of(site, file, form, address, from_disk, pins)?)));
+    }
+    Some(copy)
+}
+
+/// The copy of `file`, which is `of` or another form of it, with the headers that every other way to it gives as well.
+fn one_of(site: &Site, of: &SiteFile, file: &SiteFile, address: &str, from_disk: bool, pins: Option<&Pins>) -> Option<Copy> {
     let read = |form| body(site, file, form, from_disk).map(|bytes| if let Some(pins) = pins { pins.one(bytes) } else { bytes });
     let (plain, br, gzip) = (read(None), read(Some(Encoding::Br)), read(Some(Encoding::Gzip)));
     if br.is_none() != file.br.is_none() || gzip.is_none() != file.gzip.is_none() || (plain.is_none() && br.is_none() && gzip.is_none()) {
@@ -131,7 +140,7 @@ fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: O
     }
     // A large file that has packed copies is in memory as those only.
     let (no_plain, plain) = (plain.is_none(), plain.unwrap_or_default());
-    let dress = site.dress(file, address);
+    let dress = site.dress(of, address);
     // The folder of a runtime and of an archive has the digest of its content in its name; the service worker has not.
     let cache_control = match is_runtime(&file.path) {
         true if file.path.starts_with("_azl/sw") => REVALIDATE.to_string(),
@@ -143,7 +152,7 @@ fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: O
     if file.content_type.starts_with("text/html") {
         added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
     }
-    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), no_plain, plain, gzip, br };
+    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), is_picture: site.has_forms(of), no_plain, plain, gzip, br };
     let made = Made { at: 0, due: u64::MAX, gone: u64::MAX, tick: 0, reads: Reads::default(), on_write: false, listed: true };
     Some(parts.copy(Class::default(), Kind::File, made))
 }
@@ -155,10 +164,6 @@ pub fn files_of(site: &Site, loads: &BTreeSet<String>, pins: &Pins) -> Files {
     let (mut bytes, mut loaded) = (0usize, 0usize);
     let mut add = |file: &SiteFile, from_disk: bool, shared: bool| -> usize {
         let mut size = 0;
-        // Which form of a picture goes out is said by the `Accept` of each browser: `http::respond` looks at it.
-        if site.has_forms(file) {
-            return size;
-        }
         for address in addresses(site, file) {
             let Some(copy) = copy_of(site, file, &address, from_disk, shared.then_some(pins)) else { continue };
             size = copy.bytes();

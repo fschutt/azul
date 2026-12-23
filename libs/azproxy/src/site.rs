@@ -712,12 +712,17 @@ impl Site {
         self.forms.contains_key(&file.number)
     }
 
+    /// The other forms of a picture, the smallest first.
+    pub fn forms_of(&self, file: &SiteFile) -> impl Iterator<Item = &SiteFile> {
+        self.forms.get(&file.number).into_iter().flatten().map(move |&form| &self.files[form])
+    }
+
     /// The smallest form of a picture that a browser with this `Accept` header says it can show; `None` is the picture as it is. A browser
     /// names the kinds it knows: `*/*` and `image/*` are said by those too that know none of them.
     #[must_use]
     pub fn form_for(&self, file: &SiteFile, accept: Option<&str>) -> Option<&SiteFile> {
-        let (forms, accept) = (self.forms.get(&file.number)?, accept?);
-        forms.iter().map(|&form| &self.files[form]).find(|form| azlin_sdt::text::accepts(accept, &form.content_type))
+        let accept = accept?;
+        self.forms_of(file).find(|form| azlin_sdt::text::accepts(accept, &form.content_type))
     }
 
     /// The headers for an answer with `file` to a request for `request_path`: the ones made at the load when the request is for the

@@ -108,7 +108,7 @@ pub(super) fn decode(bytes: &[u8], now: u64) -> Option<Read> {
     language.get_mut(..line["language"].as_str()?.len())?.copy_from_slice(line["language"].as_str()?.as_bytes());
     let class = Class { door: Door { secure: flag("secure")?, port: u16::try_from(number("port")?).ok()? }, phone: flag("phone")?, language };
     let varies = Varies { phone: flag("varies_phone")?, language: flag("varies_language")? };
-    let parts = Parts { tag: String::new(), content_type: text("type")?, cache_control: text("cache")?, headers: pairs(&line["headers"])?, added: pairs(&line["added"])?, varies, no_plain: false, plain, gzip, br };
+    let parts = Parts { tag: String::new(), content_type: text("type")?, cache_control: text("cache")?, headers: pairs(&line["headers"])?, added: pairs(&line["added"])?, varies, is_picture: false, no_plain: false, plain, gzip, br };
     // A clock that was ahead when the page was made: the page is as old as it can be at most.
     let made = Made { at: number("at")?.min(now), due: number("due")?, gone: number("gone")?, tick: 0, reads: Reads::default(), on_write: flag("on_write")?, listed: flag("listed")? };
     Some(Read { text: text("text")?, varies, class, parts, made, is_ours: text("program")? == env!("CARGO_PKG_VERSION") })
