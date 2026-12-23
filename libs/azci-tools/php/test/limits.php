@@ -4,7 +4,7 @@ function say(string $what, $got) { echo $what, ': ', is_string($got) ? $got : js
 function may(callable $f) { try { return $f(); } catch (Throwable $e) { return get_class($e) . ' ' . preg_replace('/\d+ bytes/', 'N bytes', substr($e->getMessage(), 0, 70)); } }
 foreach (['php://memory', 'php://temp'] as $n) {
   $m = fopen($n, 'w+'); fwrite($m, '0123456789abcdef');
-  $r = [fseek($m, 4294967280), @fwrite($m, str_repeat('X', 32)), fseek($m, 0), stream_get_contents($m) === '0123456789abcdef' . str_repeat('X', 32) || 'other'];
+  $r = [fseek($m, 4294967280), @fwrite($m, str_repeat('X', 32)), fseek($m, 0), stream_get_contents($m) === '0123456789abcdef' . str_repeat('X', 32) ?: 'other'];
   $m = fopen($n, 'w+'); fwrite($m, '0123456789abcdef'); foreach ([[4294967296, SEEK_SET], [4294967296, SEEK_CUR], [4294967296, SEEK_END], [2147483647, SEEK_END], [-17, SEEK_END], [-1, SEEK_SET]] as [$o, $w]) $r[] = fseek($m, $o, $w);
   $r[] = fseek($m, 20); $r[] = ftell($m); $r[] = fwrite($m, 'Y'); rewind($m); $r[] = bin2hex(substr(stream_get_contents($m), 14)); say("$n beyond 4 GiB", $r);
 }

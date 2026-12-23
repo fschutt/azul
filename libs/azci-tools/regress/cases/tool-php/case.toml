@@ -1,5 +1,5 @@
 id = "tool-php"
-title = "the smoke test of tools.json for php 8.3.2102 still gives what it expects"
+title = "the smoke test of tools.json for php 8.3.38 still gives what it expects"
 guards = ["php"]
 kind = "tool"
 owner = "tools"

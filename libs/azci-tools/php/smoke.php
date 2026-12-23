@@ -26,5 +26,5 @@ if ((new NumberFormatter('de_DE', NumberFormatter::DECIMAL))->format(1234.5) !==
 if (PHP_INT_SIZE !== 8 || intdiv(PHP_INT_MAX, 3) !== 3074457345618258602) { $bad[] = 'whole numbers have no 64 bits'; }
 if (array_diff(['GIF', 'JPEG', 'PNG', 'WEBP'], Imagick::queryFormats())) { $bad[] = 'the picture formats'; }
 if (array_intersect(['MSL', 'MVG', 'MSVG', 'SVG', 'PS', 'EPS', 'PDF', 'URL', 'HTTPS', 'TEXT', 'PICT'], Imagick::queryFormats())) { $bad[] = 'picture formats that are programs or read other files'; }
-if (Imagick::getResourceLimit(Imagick::RESOURCETYPE_MEMORY) != 512 * 1024 * 1024) { $bad[] = 'the limits of ImageMagick'; }
+if (Imagick::getResourceLimit(Imagick::RESOURCETYPE_MEMORY) != 416 * 1024 * 1024) { $bad[] = 'the limits of ImageMagick'; }
 echo implode("\n", $bad), $bad ? "\n" : '', $bad ? 'bad' : 'done', "\n"; exit($bad ? 1 : 0);

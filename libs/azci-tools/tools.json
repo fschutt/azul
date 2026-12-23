@@ -2071,7 +2071,7 @@
     {
       "name": "php",
       "version": "8.3.38",
-      "needs_engine": "7.6.0-p83",
+      "needs_engine": "7.6.0-p101",
       "license": {
         "spdx": "PHP-3.01 AND Zend-2.0 AND LGPL-2.1 AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 AND MIT AND curl AND Zlib AND Unicode-3.0 AND PostgreSQL AND ImageMagick AND FTL AND libpng-2.0 AND ISC",
         "files": "the package holds the licence of every part at /usr/share/licenses/php",

@@ -9,6 +9,10 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797465600   # the day of PHP 8.3.38
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); [ "${1:-}" != ingest ] || export WORK=$PWD/work JOBS=${AZCI_JOBS:-4} COMPOSER=$PWD/composer.phar; : "${WORK:?set WORK to a folder of its own}"
 HOME_OF_FILES=$PWD; mkdir -p "$WORK"/{dl,src,obj,lib/lib,lib/include,bin,log,out}; WORK=$(cd "$WORK" && pwd); L=$WORK/lib; S=$WORK/src; J=${JOBS:-4}
+# A folder belongs to one recipe: what stands there is not patched or built again, so with another recipe a patch or a flag would be missing without a word. OTHER_RECIPE=yes for a trial
+RECIPE=$(cat "$HERE/build.sh" "$HERE/sources.tsv" "$HERE"/patches/*.patch "$HERE"/magick/* | sha256sum | cut -c1-64)
+if [ -f "$WORK/.recipe" ]; then OLD=$(cat "$WORK/.recipe"); elif [ -n "$(ls -A "$WORK/obj" "$WORK/src" | grep -v :)" ]; then OLD=unknown; else OLD=$RECIPE; echo "$RECIPE" > "$WORK/.recipe"; fi
+[ "$OLD" = "$RECIPE" ] || [ "${OTHER_RECIPE:-no}" = yes ] || { echo "WORK=$WORK was begun with another recipe ($OLD): take an empty folder" >&2; exit 5; }
 # One way of exceptions for everything: objects of two kinds do not fit into one program
 export WASIXCC_WASM_EXCEPTIONS=${EH:-legacy} WASIXCC_RUN_WASM_OPT=no
 export PATH=$WORK/native/bin:$PATH

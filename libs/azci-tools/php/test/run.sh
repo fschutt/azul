@@ -29,8 +29,9 @@ export WASMER_DIR=$J/wasmer WASMER_CACHE_DIR=${WASMER_CACHE_DIR:-$J/cache}; O=$J
 php() { "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }
 exec_php() { exec "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }   # in the background: the engine itself is the process that is ended
 V=(--volume "$H:/test" --volume "$K:/keys" --env "TLS_GOOD=$T" --env "TLS_BAD=$T" --env "PLAIN=$(cat "$J/plain.port")")
-{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/fibers.php 2>&1 || echo "fibers.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; } | grep -v '^peak of memory' > "$O"
-cp "$H/live-up.php" "$J/app/index.php"; cp "$H/fibers-page.php" "$J/app/fibers.php"; V=(--volume "$J/app:/app")
+{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/fibers.php 2>&1 || echo "fibers.php ended with $?"; php /test/limits.php 2>&1 || echo "limits.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; } | grep -v '^peak of memory' > "$O"
+cp "$H/live-up.php" "$J/app/index.php"; cp "$H/fibers-page.php" "$J/app/fibers.php"; cp "$H/big.php" "$H/limits.php" "$J/app/"; mkdir "$J/pictures"
+V=(--volume "$H:/test" --volume "$J/pictures:/pictures"); php -d memory_limit=512M /test/big.php /pictures 2>&1 | grep -v '^made$' >> "$O"; V=(--volume "$J/app:/app" --volume "$J/pictures:/pictures")
 exec_php -d upload_max_filesize=300M -d post_max_size=310M -d opcache.enable_cli=1 -d session.save_path=/tmp -S "127.0.0.1:$PORT" -t /app > "$J/php.log" 2>&1 & P+=($!)
 U=http://127.0.0.1:$PORT C=PHPSESSID=abcdefabcdefabcdefabcdef12
 for _ in $(seq 240); do curl -s -o "$J/first" "$U/" && break; sleep 0.5; done
@@ -40,6 +41,11 @@ head -c 150000000 /dev/zero | openssl enc -aes-128-ctr -K 00112233445566778899aa
   echo "session after 40 at once: $(curl -s -b "$C" "$U/?count=1")"; curl -s -o "$J/limit" "$U/?limit=1"; echo "above the memory limit: $(grep -c 'Allowed memory size of 67108864 bytes exhausted' "$J/php.log" "$J/limit" | cut -d: -f2 | sort -n | tail -1)"
   # Ten times a thousand fibers alive at once, each request leaves one behind. A stack is 1 MiB, the server may hold 200 MiB more in the end
   M=$(rss); F=$(for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s "$U/fibers.php"; done | sort | uniq -c | tr -s ' '); N=$(rss); echo "10 requests with 1000 fibers:$F, $([ $((N - M)) -lt 204800 ] && echo "little memory" || echo "$((N - M)) KiB more")"
+  # Recursions without an end, then the pictures one after the other: a site has 1152 MiB, and PHP with many plugins takes 600 of them before the first picture
+  A=$(curl -s "$U/limits.php" | md5sum); [ "$A" = "$(curl -s "$U/limits.php" | md5sum)" ] && echo "too deep and too large, twice in the server: the same answers"
+  M=$(rss); for f in $(ls "$J/pictures"); do curl -s -D "$J/head" "$U/big.php?f=$f"; echo; echo "$f: $(tr -d '\r' < "$J/head" | grep -E '^X-(Why|Ms)' | tr '\n' ' ') $(rss) KiB" >> "$J/pictures.txt"; done
+  N=$(sed -n 's/^VmHWM:[^0-9]*\([0-9]*\).*/\1/p' "/proc/${P[2]}/status"); echo "memory for pictures: $([ $((N - M)) -lt 532480 ] && echo "under 520 MiB" || echo "$((N - M)) KiB")"
   echo "the server lives: $(curl -s "$U/" | sed 's/ peak .*//')"; } >> "$O"
+cat "$J/pictures.txt"; echo "at most $((N - M)) KiB for pictures"
 [ -z "${3:-}" ] || { cp "$O" "$3"; exit 0; }
 if diff "$H/answers.txt" "$O"; then echo "PHP ok: $(wc -l < "$O") answers"; else echo "PHP red"; exit 1; fi
