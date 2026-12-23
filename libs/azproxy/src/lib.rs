@@ -108,6 +108,7 @@ pub mod peers;
 pub mod place;
 pub mod service_state;
 pub mod serving;
+pub mod shows;
 pub mod pool;
 pub mod position;
 pub mod proxy_protocol;
