@@ -18,7 +18,7 @@ fn named(version: u64) -> VersionRef {
 
 /// A server that gives `gives` and holds the versions `kept` beside it.
 fn row(gives: Option<Gives>, live: u64, kept: &[u64]) -> SiteInfo {
-    SiteInfo { host: HOST.to_string(), mode: "staged".to_string(), live: Some(named(live)), staged: kept.iter().filter(|one| **one > live).map(|one| named(*one)).collect(), older: kept.iter().filter(|one| **one < live).map(|one| named(*one)).collect(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 1, changed: 1, follows: None, certificate: None, problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Monitor { gives, ..Monitor::default() } }
+    SiteInfo { host: HOST.to_string(), mode: "staged".to_string(), live: Some(named(live)), staged: kept.iter().filter(|one| **one > live).map(|one| named(*one)).collect(), older: kept.iter().filter(|one| **one < live).map(|one| named(*one)).collect(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 1, changed: 1, follows: None, certificate: None, problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Monitor { gives: gives.map_or(Runs::NoServer, Runs::Gives), ..Monitor::default() } }
 }
 
 fn live(version: u64) -> Gives {
@@ -123,6 +123,27 @@ fn a_server_that_did_not_take_the_order_is_not_asked_and_keeps_its_row() {
     assert!(matches!(&answers.rows()[1].1, Answer::Refused(reason) if reason.why == Cause::MemoryFull));
 }
 
+/// A server of an earlier version does not say what visitors get. That is no "it does not run", and asking again changes nothing.
+#[test]
+fn a_server_that_does_not_say_what_it_gives_is_not_known_and_is_asked_once() {
+    let unsaid = |kept: &[u64]| SiteInfo { monitor: Monitor::default(), ..row(None, 4, kept) };
+    let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
+    let (answers, asked) = after(&["a"], &want, |_, _| Ok(vec![unsaid(&[5])]));
+    assert_eq!((answers.end(), asked.len()), (End::NotKnown, 1));
+    let words = words_of(HOST, &answers);
+    assert!(words.contains("too old to say what visitors get") && !words.contains("does not run"), "{words}");
+    // the version is not among those that it holds: that much it says
+    assert_eq!(after(&["a"], &want, |_, _| Ok(vec![unsaid(&[])])).0.end(), End::NotDone);
+}
+
+#[test]
+fn a_version_that_waits_for_a_share_does_not_come_by_itself() {
+    let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
+    let (answers, asked) = after(&["a"], &want, |_, _| Ok(vec![row(Some(live(4)), 4, &[5])]));
+    assert_eq!((answers.end(), asked.len()), (End::NotDone, 1));
+    assert!(words_of(HOST, &answers).contains("in the mode staged there, so v5 waits for a share and visitors get v4 (azproxy deploy --percent 100 --site a.test)"));
+}
+
 /// The commands themselves, for the servers of a network behind an ssh.
 #[cfg(feature = "install")]
 mod commands {
@@ -151,6 +172,8 @@ mod commands {
         Off,
         /// The line breaks after the command went out.
         Breaks,
+        /// It takes the order and gives v5 still when it is looked at for the first time after it.
+        Slow,
     }
 
     struct Net {
@@ -159,6 +182,8 @@ mod commands {
         servers: Vec<(&'static str, Mood, SiteInfo)>,
         /// The servers that got a record.
         ordered: Mutex<Vec<String>>,
+        /// The slow servers that were looked at after it.
+        looked: Mutex<Vec<String>>,
     }
 
     impl SshTransport for Net {
@@ -168,7 +193,14 @@ mod commands {
         fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
             let (name, mood, site) = self.servers.iter().find(|(name, _, _)| *name == target.user).unwrap();
             if script.contains("AZ-JSON=") {
-                let listing = Listing { proxies: vec![super::server(name, Ok(vec![site.clone()]))] };
+                let mut looked = self.looked.lock().unwrap();
+                let first = *mood == Mood::Slow && self.ordered.lock().unwrap().iter().any(|one| one == name) && !looked.iter().any(|one| one == name);
+                let mut site = site.clone();
+                if first {
+                    looked.push((*name).to_string());
+                    site.monitor.gives = Runs::Gives(live(5));
+                }
+                let listing = Listing { proxies: vec![super::server(name, Ok(vec![site]))] };
                 return output(0, &format!("AZ-RC=0\nAZ-JSON={}\n", serde_json::to_string(&listing.to_json()).unwrap()), "");
             }
             if !script.contains("records.txt") {
@@ -176,7 +208,7 @@ mod commands {
             }
             self.ordered.lock().unwrap().push((*name).to_string());
             match mood {
-                Mood::Takes => output(0, "AZ-RC=0\nAZ-LINE=applied\n", ""),
+                Mood::Takes | Mood::Slow => output(0, "AZ-RC=0\nAZ-LINE=applied\n", ""),
                 Mood::Refuses => output(0, "AZ-RC=2\nAZ-LINE=refused: no\n", ""),
                 Mood::Off => Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host).arg("user", &target.user)),
                 Mood::Breaks => Err(Words::new("azworkspace-ssh-failed").arg("host", &target.host).arg("user", &target.user)),
@@ -199,7 +231,7 @@ mod commands {
         std::fs::create_dir_all(home.networks_dir()).unwrap();
         home.save_network(&network).unwrap();
         home.control_keys(true).unwrap();
-        let net = Net { key: Scripted::new(1), servers, ordered: Mutex::default() };
+        let net = Net { key: Scripted::new(1), servers, ordered: Mutex::default(), looked: Mutex::default() };
         pin(&home.known_hosts(), &net.key.key).unwrap();
         let env = Env { home: Some(home.dir().to_path_buf()), now: 1_800_000_000, ssh: Some(OwnSsh(Arc::new(net))), patience: QUICK, ..Env::default() };
         let args: Vec<String> = line.split_whitespace().map(ToString::to_string).collect();
@@ -235,6 +267,16 @@ mod commands {
             assert_eq!((status, heard), (code, rows(&[("a", "done"), ("b", word)])), "{text}");
             assert!(!text.contains("everybody is back"), "{text}");
         }
+    }
+
+    /// a missed that the site goes on. It is ready at the first look, and the second one asks only b.
+    #[test]
+    fn a_site_that_is_paused_on_one_server_is_not_said_to_be_open_when_another_one_is_ready_later() {
+        let good = || row(Some(live(4)), 5, &[4]);
+        let paused = SiteInfo { paused: Some(1_800_000_000), ..good() };
+        let (status, text, _) = go(BACK, vec![("a", Mood::Takes, paused), ("b", Mood::Slow, good())]);
+        assert_eq!(status, 0, "{text}");
+        assert!(text.contains("a.test: the site is paused; when it goes on"), "{text}");
     }
 
     #[test]

@@ -2002,6 +2002,21 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     assert!(out.contains("pages.test: the site is paused; when it goes on (azproxy site go-on pages.test --network NAME): v2 is live for everybody\n"), "{out}");
 }
 
+/// The mode staged comes after the file and needs the control key: without it nothing goes out, instead of a version that is live beside a
+/// failure about a key.
+#[test]
+fn a_first_deploy_without_a_control_key_sends_nothing() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    assert_eq!(go(&env, &format!("keygen --root {}", root.display())).0, 0);
+    let site = static_site(&env, &dir, "pages.test");
+    let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
+    assert_ne!(code, 0, "{out}{err}");
+    assert_eq!(Store::new(&root).site("pages.test").unwrap().current().unwrap(), None, "{out}{err}");
+    assert!(!out.contains("is live"), "{out}");
+}
+
 /// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.
 #[test]
 fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {

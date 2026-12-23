@@ -132,6 +132,28 @@ fn which_machines_took_a_call_is_a_row_for_each_and_one_that_may_have_it_is_not_
     assert_eq!(delivery_of(&ran(64, &[]), &members), Err(PagesError::Failed("what azproxy said".to_string())));
 }
 
+#[test]
+fn a_server_that_was_not_asked_missed_the_call_and_one_that_is_new_in_the_network_counts() {
+    let members = names(&["web1", "web9"]);
+    let done = || Answer::Done(());
+    let some = delivery_of(&ran(0, &[("web1", done())]), &members).unwrap();
+    assert_eq!((some.complete(), some.done, some.missed), (false, names(&["web1"]), names(&["web9"])));
+    let new = delivery_of(&ran(1, &[("web1", done()), ("web9", done()), ("web2", Answer::Refused(Reason::new(Cause::Busy, "at work")))]), &members).unwrap();
+    assert_eq!((new.complete(), new.missed), (false, names(&["web2"])));
+}
+
+#[test]
+fn a_command_that_failed_beside_what_every_server_did_is_not_complete() {
+    let members = names(&["web1", "web2"]);
+    let rows = [("web1", Answer::Done(())), ("web2", Answer::Done(()))];
+    for status in [1, 75] {
+        assert_eq!(delivery_of(&ran(status, &rows), &members), Err(PagesError::Failed("what azproxy said".to_string())));
+    }
+    // a server that has it is named although another one has no room
+    let some = delivery_of(&ran(1, &[("web1", Answer::Done(())), ("web2", Answer::Refused(Reason::new(Cause::PinBudget, "no room")))]), &members).unwrap();
+    assert_eq!((some.done, some.missed), (names(&["web1"]), names(&["web2"])));
+}
+
 fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
     let version = |version: u64| VersionRef { version, root: format!("{version:02}").repeat(32) };
     SiteInfo {
@@ -200,6 +222,8 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     assert_eq!(pin_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-pin-budget")));
     let full_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::MemoryFull, "no room")))]), &members).unwrap_err();
     assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
+    let old = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::Unsupported, "an unknown kind of record")))]), &members).unwrap_err();
+    assert_eq!(old, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-requests-old-server")));
     let mut pinned = site("shop.example.org", 3, &[]);
     pinned.pinned = true;
     pinned.memory_index_bytes = 512;

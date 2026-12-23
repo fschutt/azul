@@ -212,11 +212,50 @@ pub struct SiteInfo {
 /// HTTP/2. A list that names one site has the 288 steps of the day too. Nothing from a proxy of an earlier version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Monitor {
-    /// What the running server gives the visitors; `None` when no server runs for the site. The files (`live`, `rollout`) say what is wanted.
-    pub gives: Option<Gives>,
+    /// What the running server gives the visitors. The files (`live`, `rollout`) say what is wanted.
+    pub gives: Runs,
     pub traffic: Option<Value>,
     pub rolled_back: Option<Value>,
     pub http2: crate::http2::Said,
+}
+
+/// Whether a server runs for a site, and what it gives the visitors then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Runs {
+    Gives(Gives),
+    /// No server runs for the site: nobody gets anything.
+    NoServer,
+    /// The azproxy there is of an earlier version and does not say it, or says it in words that this program does not know.
+    #[default]
+    NotSaid,
+}
+
+impl Runs {
+    /// What the visitors get, when that is known.
+    #[must_use]
+    pub const fn gives(&self) -> Option<&Gives> {
+        match self {
+            Runs::Gives(gives) => Some(gives),
+            Runs::NoServer | Runs::NotSaid => None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Runs::Gives(gives) => gives_json(gives),
+            Runs::NoServer => Value::Null,
+            Runs::NotSaid => json!("not-said"),
+        }
+    }
+
+    /// Reads what [`Runs::to_json`] wrote. Only `null` says that no server runs.
+    fn from_json(value: Option<&Value>) -> Runs {
+        match value {
+            Some(Value::Null) => Runs::NoServer,
+            Some(row) => gives_of(row).map_or(Runs::NotSaid, Runs::Gives),
+            None => Runs::NotSaid,
+        }
+    }
 }
 
 /// Live proxy-wide memory accounting reported alongside a proxy's site listing.
@@ -413,7 +452,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_body_bytes,
         app_cache_bytes,
         services,
-        monitor: Monitor { gives: serving::given(store), traffic: None, rolled_back, http2: crate::http2::said(store) },
+        monitor: Monitor { gives: serving::given(store).map_or(Runs::NoServer, Runs::Gives), traffic: None, rolled_back, http2: crate::http2::said(store) },
     }
 }
 
@@ -479,7 +518,7 @@ impl SiteInfo {
             "memory_body_bytes": self.memory_body_bytes,
             "app_cache_bytes": self.app_cache_bytes,
             "services": self.services.to_json(),
-            "gives": self.monitor.gives.as_ref().map(gives_json),
+            "gives": self.monitor.gives.to_json(),
             "traffic": self.monitor.traffic,
             "rolled_back": self.monitor.rolled_back,
             "http2": self.monitor.http2.word(),
@@ -518,7 +557,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { gives: value.get("gives").and_then(gives_of), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)) },
+            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)) },
         })
     }
 
