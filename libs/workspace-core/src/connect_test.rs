@@ -259,9 +259,9 @@ fn a_registration_that_fails_once_works_the_second_time() {
     let fake = FakeConnect::new();
     fake.fail_register_once();
     let folder = Points::Folder("site".to_string());
-    let stop = register(&fake, &network(), HOST, &folder).unwrap_err();
+    let stop = register(&fake, &network(), HOST, Some(&folder)).unwrap_err();
     assert_eq!((stop.step, stop.fix), (Step::Registered, ConnectFix::TryAgain));
-    assert_eq!(register(&fake, &network(), HOST, &folder), Ok(Registration::New));
+    assert_eq!(register(&fake, &network(), HOST, Some(&folder)), Ok(Registration::New));
     assert_eq!(fake.registered(), [HOST]);
     assert_eq!(fake.calls(), ["register www.example.org --network main", "register www.example.org --network main"]);
 }
@@ -271,7 +271,17 @@ fn a_site_the_network_serves_is_not_registered_again() {
     let fake = FakeConnect::new();
     fake.serve_already(HOST);
     let folder = Points::Folder("site".to_string());
-    assert_eq!(register(&fake, &network(), HOST, &folder), Ok(Registration::AlreadyServed));
+    assert_eq!(register(&fake, &network(), HOST, Some(&folder)), Ok(Registration::AlreadyServed));
+    assert_eq!(register(&fake, &network(), HOST, None), Ok(Registration::AlreadyServed), "no source is needed");
+    assert!(fake.calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn a_site_that_is_not_there_and_has_no_source_stops_and_asks_for_one() {
+    let fake = FakeConnect::new();
+    let stop = register(&fake, &network(), HOST, None).unwrap_err();
+    assert_eq!((stop.step, stop.fix), (Step::Registered, ConnectFix::NameSource));
+    assert_eq!((stop.words.get("host"), stop.words.get("servers")), (Some(HOST), Some("main")));
     assert!(fake.calls().is_empty(), "nothing was sent");
 }
 
@@ -289,7 +299,7 @@ fn no_owner_key_stops_with_the_import_and_never_falls_back() {
     let fake = FakeConnect::new();
     fake.lose_owner_key();
     let folder = Points::Folder("site".to_string());
-    let stop = register(&fake, &network(), HOST, &folder).unwrap_err();
+    let stop = register(&fake, &network(), HOST, Some(&folder)).unwrap_err();
     assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Registered, ConnectFix::ImportKey, NO_OWNER_KEY));
     // the certificate stops too, and does not try the DNS proof instead
     let stop = certify(&fake, &network(), HOST, true, Some(&Secret::new("t")), Yes::default()).unwrap_err();
@@ -297,7 +307,7 @@ fn no_owner_key_stops_with_the_import_and_never_falls_back() {
     assert!(fake.calls().is_empty(), "nothing was sent");
     assert!(fake.import_owner_key(&Secret::new("not a key")).is_err());
     fake.import_owner_key(&Secret::new("azproxy-owner-key 1\nsuite 3\n")).expect("imported");
-    assert_eq!(register(&fake, &network(), HOST, &folder), Ok(Registration::New));
+    assert_eq!(register(&fake, &network(), HOST, Some(&folder)), Ok(Registration::New));
 }
 
 struct StubSigner;
