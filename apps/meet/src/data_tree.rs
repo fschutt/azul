@@ -439,7 +439,8 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
         Some(mut guard) => {
             let mut jobs = watch::jobs(&mut guard, focused);
             jobs.extend(chat_jobs(&mut guard));
-            (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard))
+            let recorded = record_run::pump(&mut guard);
+            (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard) || recorded)
         }
         None => (Vec::new(), None, false),
     };
