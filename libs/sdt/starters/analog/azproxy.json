@@ -5,7 +5,7 @@
   "routes": { "index": ["index.html"] },
   "cache": [
     { "match": "/assets/*", "ttl": "1y", "immutable": true },
-    { "match": "/*.html", "ttl": "0", "revalidate": true }
+    { "match": "*.html", "ttl": "0", "revalidate": true }
   ],
   "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/assets/*"] }
 }

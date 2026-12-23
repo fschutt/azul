@@ -29,7 +29,7 @@ fn names(query: &str) -> Vec<&'static str> {
 fn every_framework_is_offered_or_has_its_reason() {
     for row in &ROWS {
         let offered = STARTERS.iter().filter(|starter| starter.with == MadeWith::Framework(row.framework)).count();
-        let left = NOT_OFFERED.iter().filter(|(framework, _)| *framework == row.framework).count();
+        let left = NOT_OFFERED.iter().filter(|(with, _)| *with == MadeWith::Framework(row.framework)).count();
         assert_eq!(offered + left, 1, "{} is offered {offered} times and left out {left} times", row.name);
     }
 }
@@ -41,7 +41,10 @@ fn every_folder_of_files_has_its_row_and_every_row_has_files() {
     // Pages in HTML are finished as they lie: the files of their template are all there is.
     let bare: Vec<&str> = ids.difference(&folders).copied().collect();
     assert_eq!(bare, ["static"]);
-    assert!(folders.is_subset(&ids), "{:?}", folders.difference(&ids).collect::<Vec<_>>());
+    // Laravel is ready and not offered.
+    let left: Vec<&str> = folders.difference(&ids).copied().collect();
+    assert_eq!(left, ["laravel"]);
+    assert!(left.iter().all(|id| NOT_OFFERED.iter().any(|(with, _)| with.id() == *id)));
     assert_eq!(ids.len(), STARTERS.len(), "an id stands there twice");
 }
 
@@ -96,13 +99,18 @@ fn a_starter_with_packages_names_their_versions_and_brings_its_lock_file() {
             assert_eq!(resolved, lock.matches("\"resolved\": \"https://registry.npmjs.org/").count(), "{id}");
             assert_eq!(resolved, lock.matches("\"integrity\": \"sha512-").count(), "{id}");
             assert!(resolved > 0, "{id}");
+            // Nothing that a package brings runs at the installation.
+            assert!(text(id, ".npmrc").is_some_and(|own| own.contains("ignore-scripts=true")), "{id}");
         }
         if let Some(list) = text(id, "requirements.txt") {
             let packages = list.lines().filter(|line| line.contains("==")).count();
             assert!(packages > 0 && list.matches("--hash=sha256:").count() >= packages, "{id}");
         }
         if text(id, "Gemfile").is_some() {
-            assert!(text(id, "Gemfile.lock").is_some(), "{id}");
+            assert!(text(id, "Gemfile.lock").is_some_and(|lock| lock.contains("\nCHECKSUMS\n")), "{id}");
+        }
+        if FILES.iter().any(|(starter, path, _)| *starter == id && path.ends_with(".csproj")) {
+            assert!(text(id, "packages.lock.json").is_some_and(|lock| lock.contains("\"contentHash\"")), "{id}");
         }
         if let Some(composer) = text(id, "composer.json") {
             assert!(text(id, "composer.lock").is_some() && !composer.contains("\"^"), "{id}");

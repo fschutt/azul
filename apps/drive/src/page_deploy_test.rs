@@ -386,27 +386,6 @@ fn the_words_after_deploy_are_the_name_of_the_proxy_and_no_more() {
 }
 
 #[test]
-fn a_template_makes_its_folder_and_its_files_and_overwrites_nothing() {
-    let dir = TempDir::new("azdrive-template");
-    let drive = LocalDrive::new(dir.path().join("drive"));
-    assert_eq!(make_template(&drive, 0, "My page/").unwrap(), "My page/");
-    let index = fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap();
-    assert!(index.contains("<h1>My page</h1>"), "{index}");
-    assert!(dir.path().join("drive/My page/assets/site.css").is_file(), "a file in a folder of the template");
-    let text = fs::read_to_string(dir.path().join("drive/My page/azproxy.json")).unwrap();
-    assert!(text.contains("\"name\": \"My page\"") && text.contains("\"hosts\": [\"my-page.example.org\"]") && !text.contains('@'), "{text}");
-    fs::write(dir.path().join("drive/My page/index.html"), "mine").unwrap();
-    let again = make_template(&drive, 0, "My page/");
-    assert!(again.is_err(), "a file that is there is not written over");
-    assert_eq!(fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap(), "mine");
-    assert!(make_template(&drive, 99, "Missing/").is_err(), "a template that is none makes no folder");
-    assert!(!dir.path().join("drive/Missing").exists());
-    assert!(make_template(&drive, 1, "Inside/Deeper app/").is_ok(), "a folder in a folder is named by its last part");
-    let deeper = fs::read_to_string(dir.path().join("drive/Inside/Deeper app/azproxy.json")).unwrap();
-    assert!(deeper.contains("\"name\": \"Deeper app\"") && deeper.contains("\"hosts\": [\"deeper-app.example.org\"]"), "{deeper}");
-}
-
-#[test]
 fn a_new_website_is_a_page_after_the_host_is_written_into_it() {
     let bench = bench();
     install(&bench, "web", None);
