@@ -50,9 +50,23 @@ async function release(site) {
   return { engine: made, v };
 }
 
-const STATE = `caches.open("azl-state").then((cache) => cache.match("/_azl/state")).then((found) => found ? found.json() : null)`;
-const KEPT = `(async () => { const names = await (await caches.open("azl-files")).keys(); const lists = (await (await caches.open("azl-state")).keys()).filter(({ url }) => url.includes("/_azl/m/")); let bytes = 0; for (const name of names) bytes += (await (await (await caches.open("azl-files")).match(name)).arrayBuffer()).byteLength; return { files: names.length, lists: lists.length, bytes }; })()`;
-const FORGET = `caches.open("azl-state").then((cache) => cache.delete("/_azl/asked"))`;
+const STATE = `caches.match("/_azl/state").then((found) => found ? found.json() : null)`;
+const KEPT = `(async () => {
+  const kept = { files: 0, lists: 0, bytes: 0 };
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name);
+    for (const at of await cache.keys()) {
+      if (at.url.includes("/_azl/m/")) kept.lists += 1;
+      if (!at.url.includes("/_azl/f/")) continue;
+      kept.files += 1;
+      kept.bytes += (await (await cache.match(at)).arrayBuffer()).byteLength;
+    }
+  }
+  return kept;
+})()`;
+const FORGET = `caches.keys().then((names) => Promise.all(names.map(async (name) => (await caches.open(name)).delete("/_azl/asked")))).then(() => true)`;
+/** The browser asks for a new sw.js by itself a moment after a navigation. Here it does so now, and the answer is whether the newest one is at work. */
+const NEWEST = `navigator.serviceWorker.getRegistration("/").then(async (found) => { await found?.update(); return !found || (!found.installing && !found.waiting && found.active?.state === "activated"); })`;
 const WORKER = `navigator.serviceWorker.getRegistration("/").then((found) => Boolean(found?.active))`;
 const TEXT = `document.querySelector("p").textContent`;
 const CSS = `getComputedStyle(document.body).getPropertyValue("--css").trim()`;
@@ -88,7 +102,10 @@ const plant = (what) => `(async function plant() {
 
 let browser;
 let profiles = 0;
-const current = (tab, v) => until(`the version ${v} in the browser`, async () => (await browser.run(tab, STATE))?.cur === v);
+async function current(tab, v) {
+  await until(`the version ${v} in the browser`, async () => (await browser.run(tab, STATE))?.cur === v);
+  await until("the newest worker", () => browser.run(tab, NEWEST));
+}
 /** Opens a page the way a person does who comes back after a while: the version is asked for again. */
 async function visit(tab, where, v) {
   if ((await browser.run(tab, "location.origin")) === ORIGIN) await browser.run(tab, FORGET);
@@ -276,6 +293,20 @@ const rounds = {
     await until("no cache", async () => (await browser.run(tab, "caches.keys()")).length === 0);
     await proxy.switch("on");
     await visit(tab, "/", v);
+    return {};
+  },
+  async clean(tab) {
+    const { v } = await said();
+    await visit(tab, "/", v);
+    const before = await browser.run(tab, "caches.keys()");
+    assert.ok(before.length >= 2);
+    await proxy.clean();
+    await visit(tab, "/", v);
+    await until("nothing of before is left", async () => (await browser.run(tab, "caches.keys()")).every((name) => !before.includes(name)));
+    asked();
+    await browser.go(tab, `${ORIGIN}/`);
+    assert.equal(await browser.run(tab, "self.engine"), ENGINE);
+    assert.deepEqual(beyond(asked()), [], "the site is here again");
     return {};
   },
   /** A script was planted in the caches through a hole of the site. The hole is closed by a new version, and nothing of the script runs any more. */

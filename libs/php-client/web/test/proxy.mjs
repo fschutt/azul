@@ -79,6 +79,12 @@ export class Proxy {
     this.run("site", "client", this.host, word, "--root", this.root, "--yes");
     await until(`the switch: ${word}`, async () => ((await this.said()).kill?.do ?? "on") === word);
   }
+  /** Every browser starts clean. */
+  async clean() {
+    const before = (await this.said()).clean ?? 0;
+    this.run("site", "client", this.host, "clean", "--root", this.root, "--yes");
+    await until("the number of the clean start", async () => ((await this.said()).clean ?? 0) > before);
+  }
   stop() {
     this.child?.kill();
   }

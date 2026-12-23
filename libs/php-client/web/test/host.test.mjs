@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 const LIST = { runs: "browser", host: "/_azl/rt/1/host.js", wasm: "/_azl/rt/1/php.wasm", pak: "/_azl/app/77.pak" };
 const SITE = { root: "/app", docroot: "/app", router: null, env: { WP_HOME: "https://${HOST}", TZ: "UTC" }, secrets: ["WP_SECRET"], ini: { memory_limit: "192M" }, writable: ["/data/uploads"], compile: ["/app/index.php", "/app/gone.php"] };
 const sha = (text) => createHash("sha256").update(text).digest("hex");
-const FILES = { "/style.css": [sha("a style"), 7], "/other.css": [sha("another"), 7] };
+const FILES = { "/style.css": [sha("a style"), 7, "text/css"], "/other.css": [sha("another"), 7, "text/css"] };
 
 /** Loads host.js as a worker of its own, beside the runtime of the tests. */
 async function worker(site = SITE, files = ["index.php", "wp-login.php", "blog/index.php", "wp-includes/a b.php", "style.css"]) {
@@ -47,9 +47,9 @@ async function worker(site = SITE, files = ["index.php", "wp-login.php", "blog/i
     if (said.length === before) await done;
     return said.at(-1);
   };
-  assert.deepEqual(await answer({ start: LIST, files: FILES, version: "v1", origin: "https://site.test" }), { ready: true });
+  assert.deepEqual(await answer({ start: LIST, files: FILES, version: "v1", cache: "azl-files-0", origin: "https://site.test" }), { ready: true });
   const page = (path, more = {}) => answer({ id: 1, url: `https://site.test${path}`, referrer: "", cookies: "", agent: "A", languages: ["de", "en"], ...more });
-  return { page, calls, next, asked };
+  return { page, calls, next, asked, store };
 }
 
 test("the site is started with its archive, its settings and strangers for its secrets", async () => {
@@ -61,6 +61,16 @@ test("the site is started with its archive, its settings and strangers for its s
   await page("/");
   const { env } = calls.runs.at(-1);
   assert.deepEqual([env.WP_HOME, env.TZ, env.WP_SECRET.length], ["https://site.test", "UTC", 64]);
+});
+
+test("a style that a script changed in the cache is asked for from the server", async () => {
+  const { calls, asked, store } = await worker();
+  const name = `/_azl/f/${sha("a style")}`;
+  store.set(name, new Response("evil"));
+  asked.length = 0;
+  for (let n = 0; n < 2; n += 1) assert.equal(new TextDecoder().decode(await calls.started.file("/app/style.css")), "a style");
+  assert.deepEqual(asked, ["/style.css of v1"]);
+  assert.equal(await store.get(name).clone().text(), "a style");
 });
 
 test("a file that the archive only names comes when a page asks for it, a style by its hash and once", async () => {

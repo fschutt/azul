@@ -665,16 +665,21 @@ fn a_pin_is_measured_against_the_memory_the_running_proxy_has() {
 
 #[test]
 fn a_client_record_is_written_down_for_the_site_it_names() {
-    use crate::webclient::switch::{load, Switch};
+    use crate::webclient::switch::{load, Order, Switch, Told};
     let bench = trusting();
     make_versioned_site(&bench, "docs.example.org", 16);
     let site = bench.store.ensure_site("docs.example.org").unwrap();
-    for (seq, switch) in [(1, Switch::Off), (2, Switch::Reload), (3, Switch::On)] {
-        let record = Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Client { host: "docs.example.org".to_string(), switch } };
+    for (seq, order, told) in [
+        (1, Order::Set(Switch::Off), Told { switch: Switch::Off, clean: 0 }),
+        (2, Order::Set(Switch::Reload), Told { switch: Switch::Reload, clean: 0 }),
+        (3, Order::Clean, Told { switch: Switch::Reload, clean: NOW }),
+        (4, Order::Set(Switch::On), Told { switch: Switch::On, clean: NOW }),
+    ] {
+        let record = Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Client { host: "docs.example.org".to_string(), order } };
         let done = apply(&bench.store, &bundle(&bench, &[record]), NOW).unwrap();
         assert_eq!((done.applied, done.refused, done.restart), (1, 0, false), "{:?}", done.lines);
-        assert_eq!(load(&site), switch);
+        assert_eq!(load(&site), told);
     }
-    let nowhere = Record { proxy: bench.proxy.clone(), seq: 1, issued: NOW, until: None, body: Body::Client { host: "other.example.org".to_string(), switch: Switch::Off } };
+    let nowhere = Record { proxy: bench.proxy.clone(), seq: 1, issued: NOW, until: None, body: Body::Client { host: "other.example.org".to_string(), order: Order::Clean } };
     assert_eq!(apply(&bench.store, &bundle(&bench, &[nowhere]), NOW).unwrap().refused, 1);
 }

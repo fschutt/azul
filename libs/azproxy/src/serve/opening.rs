@@ -105,7 +105,7 @@ impl Ready {
 #[must_use]
 pub fn take_plan(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&MemoryPool>) -> Option<String> {
     let note = rollout::take_with_memory(store, limits, shared, memory);
-    shared.desk.set_switch(crate::webclient::switch::load(store));
+    shared.desk.tell(crate::webclient::switch::load(store));
     note
 }
 

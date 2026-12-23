@@ -5,8 +5,9 @@
 // It waits until the page is painted and the browser is idle. A visitor who reads one page and leaves pays for nothing.
 (() => {
   "use strict";
-  const FILES = "azl-files";
-  const STATE = "azl-state";
+  const CLEAN = 0; //           the server writes this number (SITE.clean of sw.js)
+  const FILES = `azl-files-${CLEAN}`;
+  const STATE = `azl-state-${CLEAN}`;
   const EVERY = 60000; //        the version is asked for once in this time, by all tabs together
   const AFTER_SLEEP = 600000; // a tab that was hidden for this long asks when it is seen again
   const AT_ONCE = 4; //          downloads
@@ -28,33 +29,45 @@
     return answer;
   }
 
-  /** The list of a version: its name is the first half of the hash of its bytes, so a wrong one is found. */
-  async function list(version) {
+  /** The list of a version from the cache. Every script of the site can write there: it counts when its name is the first half of the hash of its bytes. */
+  async function known(version) {
     const path = `/_azl/m/${version}.json`;
-    const have = await read(path);
+    const cache = await state();
+    const bytes = version && (await (await cache.match(path))?.arrayBuffer());
+    if (!bytes) return null;
+    if ((await digest(bytes)).startsWith(version)) return JSON.parse(new TextDecoder().decode(bytes));
+    await cache.delete(path);
+    return null;
+  }
+
+  /** The list of a version that the server named, from the cache or from the server. */
+  async function list(version) {
+    const have = await known(version);
     if (have) return have;
+    const path = `/_azl/m/${version}.json`;
     const bytes = await (await get(path)).arrayBuffer();
     if (!(await digest(bytes)).startsWith(version)) throw new Error("The list of the version is not the one that was named.");
+    await (await state()).put(path, new Response(bytes, { headers: { "Content-Type": "application/json" } }));
     return JSON.parse(new TextDecoder().decode(bytes));
   }
 
-  /** Loads one file into the cache, once, under its hash. */
-  async function load(files, path, [hash], version) {
+  /** Loads one file into the cache, once, under its hash. `sure`: what lies there was checked when it came or by the worker, which deletes a wrong one. */
+  async function load(files, path, [hash], version, sure) {
     const at = `/_azl/f/${hash}`;
-    if (await files.match(at)) return 0;
-    const answer = await get(path, version);
-    const bytes = await answer.arrayBuffer();
+    const have = await files.match(at);
+    if (have && (sure || (await digest(await have.arrayBuffer())) === hash)) return;
+    const bytes = await (await get(path, version)).arrayBuffer();
     if ((await digest(bytes)) !== hash) throw new Error(`${path} is not the file of this version.`);
-    await files.put(at, new Response(bytes, { headers: { "Content-Type": answer.headers.get("Content-Type") || "application/octet-stream" } }));
-    return bytes.byteLength;
+    await files.put(at, new Response(bytes));
   }
 
-  /** Loads a version completely, then makes it current. A stop anywhere before the one write leaves the version of before whole. */
+  /** Loads a version completely, then says that it is whole. A stop anywhere before the one write leaves the version of before whole. Of a version that
+   *  is whole already it loads again what was thrown away since. */
   async function prepare(version) {
     const now = await read("/_azl/state");
-    if (now?.cur === version) return now;
+    const whole = now?.cur === version;
     const next = await list(version);
-    const before = now && (await read(`/_azl/m/${now.cur}.json`));
+    const before = whole ? null : await known(now?.cur);
     const files = await caches.open(FILES);
     const wanted = new Set(next.start);
     // What this visitor has used of the version of before is wanted of the new one as well.
@@ -64,12 +77,14 @@
     const paths = [...wanted];
     await Promise.all(
       Array.from({ length: AT_ONCE }, async () => {
-        for (let path = paths.shift(); path; path = paths.shift()) await load(files, path, next.files[path], version);
+        for (let path = paths.shift(); path; path = paths.shift()) await load(files, path, next.files[path], version, whole);
       }),
     );
-    await write(`/_azl/m/${version}.json`, next);
+    if (whole) return now;
     const flipped = { cur: version, prev: now?.cur ?? null };
     await write("/_azl/state", flipped);
+    // The worker answers from the version that its own text names. The browser asks for that text after a navigation; a page that stays open asks here.
+    await (await navigator.serviceWorker.getRegistration("/"))?.update().catch(() => {});
     return flipped;
   }
 
@@ -78,13 +93,10 @@
     const lists = await state();
     const named = new Set();
     for (const request of await lists.keys()) {
-      const version = /\/_azl\/m\/([0-9a-f]+)\.json$/.exec(request.url)?.[1];
+      const version = /\/_azl\/m\/([^/]+)\.json$/.exec(request.url)?.[1];
       if (!version) continue;
-      if (version !== cur && version !== prev) await lists.delete(request);
-      else {
-        const list = await (await lists.match(request)).json();
-        for (const [hash] of [...Object.values(list.files), ...Object.values(list.forms || {}).flat()]) named.add(hash);
-      }
+      const list = version === cur || version === prev ? await known(version) : void (await lists.delete(request));
+      if (list) for (const [hash] of [...Object.values(list.files), ...Object.values(list.forms || {}).flat()]) named.add(hash);
     }
     const files = await caches.open(FILES);
     for (const request of await files.keys()) if (!named.has(request.url.slice(request.url.lastIndexOf("/") + 1))) await files.delete(request);
@@ -99,7 +111,8 @@
     for (const name of await caches.keys()) if (name.startsWith("azl-")) await caches.delete(name);
   }
 
-  /** What the server says: `{ "v": VERSION, "kill": { "do": "reload" | "off" }, "server": true }`; the last one for a visitor with a session. */
+  /** What the server says: `{ "v": VERSION, "clean": NUMBER, "kill": { "do": "reload" | "off" }, "server": true }`; the last one for a visitor with a
+   *  session, the number when the owner ever had the browsers start clean. */
   async function ask() {
     const answer = await fetch("/_azl/version", { cache: "no-cache", credentials: "same-origin" });
     if (answer.status !== 200) throw new Error(`/_azl/version: ${answer.status}`);
@@ -110,15 +123,20 @@
   const worker = async () => navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration("/"))?.active;
 
   /** The version that this page is of. The worker knows it for every page that it saw; the server writes it into the answer (Server-Timing) for
-   *  the first page of a visitor. `null`: nobody knows. */
+   *  the first page of a visitor. `null`: nobody knows. `sure`: the name is one that the server gave, and not one out of the cache. */
   let version = null;
+  let sure = false;
   async function whichVersion() {
     const said = performance.getEntriesByType("navigation")[0]?.serverTiming?.find((entry) => entry.name === "azl")?.description || null;
+    sure = Boolean(said);
     const target = navigator.serviceWorker.controller;
     if (!target) return said;
     const { port1, port2 } = new MessageChannel();
     const answer = new Promise((done) => {
-      port1.onmessage = ({ data }) => done(data.version || said);
+      port1.onmessage = ({ data }) => {
+        sure = data.named || (sure && data.version === said);
+        done(data.version || said);
+      };
       setTimeout(done, 1000, said);
     });
     target.postMessage({ azl: "hello", version: said }, [port2]);
@@ -129,7 +147,7 @@
 
   /** Starts the PHP of this tab with the files of `version`. A visitor whose pages the server gives needs none. */
   async function startPhp(version) {
-    const own = version && !(await read("/_azl/who"))?.server && (await read(`/_azl/m/${version}.json`));
+    const own = sure && !(await read("/_azl/who"))?.server && (await known(version));
     if (!own?.php || php) return;
     const engine = new Worker(own.php.host, { type: "module" });
     php = { version, worker: engine, ready: false, waiting: new Map(), next: 1 };
@@ -145,7 +163,7 @@
       for (const port of php.waiting.values()) port.postMessage({ no: true });
       php = { version, worker: null, ready: false, waiting: new Map() }; // once is enough for this page: the server goes on
     };
-    engine.postMessage({ start: own.php, files: own.files, version, origin: location.origin });
+    engine.postMessage({ start: own.php, files: own.files, version, cache: FILES, origin: location.origin });
   }
 
   function answerWorker({ data, ports }) {
@@ -157,20 +175,29 @@
     php.worker.postMessage({ id, url: data.url, referrer: data.referrer, cookies: document.cookie, agent: navigator.userAgent, languages: navigator.languages });
   }
 
-  /** `known` is called when it is clear who gives this visitor the pages. */
-  async function check(force, known) {
+  /** Loads this page again, once for `why`. */
+  function again(why) {
+    if (sessionStorage.getItem("azl-reload") === why) return;
+    sessionStorage.setItem("azl-reload", why);
+    location.reload();
+  }
+
+  /** `settled` is called when it is clear who gives this visitor the pages. */
+  async function check(force, settled) {
     const asked = await read("/_azl/asked");
     const who = await read("/_azl/who");
     // The clock of a visitor may have been wrong when the time was written down.
     if (!force && !who?.unsure && asked && Math.abs(Date.now() - asked.at) < EVERY) return;
     await write("/_azl/asked", { at: Date.now() });
-    const { v, kill, server } = await ask();
+    const { v, kill, server, clean = 0 } = await ask();
     if (kill?.do === "off") {
       await clear();
       return;
     }
+    // The owner has every browser start clean: this page and its script are from before.
+    if (clean !== CLEAN) return again(`clean ${clean}`);
     if (who || server) await write("/_azl/who", { server: Boolean(server) });
-    known?.();
+    settled?.();
     const failed = await read("/_azl/failed");
     if (failed?.v === v && Math.abs(Date.now() - failed.at) < TOO_LATE) return;
     let now;
@@ -182,10 +209,7 @@
     }
     await sweep(now);
     // The owner took a version back that is broken: a tab that shows another version than the current one loads its page again, once.
-    if (kill?.do === "reload" && version && version !== v && sessionStorage.getItem("azl-reload") !== v) {
-      sessionStorage.setItem("azl-reload", v);
-      location.reload();
-    }
+    if (kill?.do === "reload" && version && version !== v) again(v);
   }
 
   async function go() {
@@ -195,7 +219,7 @@
     serviceWorker.startMessages();
     version = await whichVersion(); // before anything changes
     const first = !(await read("/_azl/state"));
-    const once = (force, known) => navigator.locks.request("azl-version", { ifAvailable: true }, (lock) => (lock ? check(force, known) : undefined));
+    const once = (force, settled) => navigator.locks.request("azl-version", { ifAvailable: true }, (lock) => (lock ? check(force, settled) : undefined));
     if (first) await once(true); // the files first: a worker without a version has nothing to answer from
     if (!(await read("/_azl/state"))) return;
     // The browser itself asks for a newer sw.js after each navigation; registering again would ask a second time.
@@ -204,7 +228,7 @@
       await serviceWorker.ready;
     }
     if (first) {
-      version ??= (await read("/_azl/state")).cur; // a browser without Server-Timing: the page is seconds old
+      if (!version) [version, sure] = [(await read("/_azl/state")).cur, true]; // a browser without Server-Timing: the page is seconds old
       (await serviceWorker.ready).active?.postMessage({ azl: "hello", version });
     }
     const start = () => startPhp(version).catch((error) => console.debug("azl:", error?.message || error));

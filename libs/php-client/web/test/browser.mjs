@@ -7,6 +7,16 @@ import vm from "node:vm";
 export const ORIGIN = "https://site.test";
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const code = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+const kindOf = (path) => ({ css: "text/css", html: "text/html", wasm: "application/wasm", png: "image/png" })[path.split(".").pop()] || "application/octet-stream";
+
+const ports = [];
+/** A channel of the scripts. A browser forgets a port that nobody holds; Node waits for each one, so the tests close them at the end. */
+function Channel() {
+  const channel = new MessageChannel();
+  ports.push(channel.port1, channel.port2);
+  return channel;
+}
+export const closePorts = () => ports.splice(0).forEach((port) => port.close());
 
 class Cache {
   constructor(browser) {
@@ -60,12 +70,17 @@ export class Browser {
     return bytes;
   }
 
+  /** The cache `azl-files` or `azl-state` under the number of the clean start that the server says. */
+  store(name) {
+    return this.stores.get(`${name}-${this.server.clean}`);
+  }
+
   files() {
-    return [...(this.stores.get("azl-files")?.map.keys() || [])].map((url) => url.split("/").pop()).sort();
+    return [...(this.store("azl-files")?.map.keys() || [])].map((url) => url.split("/").pop()).sort();
   }
 
   async state() {
-    const found = await this.stores.get("azl-state")?.match("/_azl/state");
+    const found = await this.store("azl-state")?.match("/_azl/state");
     return found ? found.json() : null;
   }
 
@@ -86,7 +101,7 @@ export class Browser {
         matchAll: async () => this.tabs.filter((tab) => tab.open).map((tab) => tab.client),
       },
     };
-    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, MessageChannel, fetch: (request, init) => this.network(request, init), crypto: globalThis.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON });
+    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: globalThis.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON });
     vm.runInContext(text, worker.context);
     await this.fire(worker, "install", {});
     this.worker = worker;
@@ -183,7 +198,7 @@ export class Browser {
         get ready() {
           return Promise.resolve({ active: browser.worker && tab.toWorker });
         },
-        getRegistration: async () => (browser.worker ? { active: tab.toWorker } : undefined),
+        getRegistration: async () => (browser.worker ? { active: tab.toWorker, update: () => browser.update() } : undefined),
         getRegistrations: async () => (browser.worker ? [{ active: { scriptURL: `${ORIGIN}/_azl/sw.js` }, unregister: async () => void (browser.worker = null) }] : []),
       };
       const document = { readyState: "complete", visibilityState: "visible", cookie: "", addEventListener: (name, handler) => listeners.set(name, handler) };
@@ -191,7 +206,7 @@ export class Browser {
       const version = tab.answer.headers.get("Azl-Version");
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
-        MessageChannel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
+        MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
         location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => (tab.reloads += 1) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },
@@ -211,7 +226,8 @@ export class Browser {
         requestIdleCallback: (work) => (tab.idle = work()),
       });
       context.self = context;
-      vm.runInContext(code("start.js"), context);
+      tab.script ??= browser.server.script(); // a page goes on with the script that it came with
+      vm.runInContext(tab.script, context);
       await tab.idle;
       await new Promise((done) => setTimeout(done, 5));
     };
@@ -235,13 +251,34 @@ export class Server {
   constructor(kind = "php") {
     this.kind = kind;
     this.versions = new Map();
-    this.current = null;
+    this.now = null;
+    this.before = null; // the version that was live before the current one
+    this.clean = 0; //     the number of the clean start
+    this.line = true; //   the server writes its line into the worker
     this.log = [];
     this.kill = undefined;
     this.off = false;
     this.session = false; //  the visitor sends the cookie of a login
     this.broken = null; // (path) => true: the answer is cut
     this.rendered = 0;
+  }
+
+  get current() {
+    return this.now;
+  }
+  set current(version) {
+    if (this.now !== version) this.before = this.now;
+    this.now = version;
+  }
+
+  /** The worker and the page script, with what the server writes into them. */
+  worker() {
+    const digest = (version) => sha(this.versions.get(version).text);
+    const site = `const SITE = { now: "${digest(this.current)}", before: ${JSON.stringify(this.before ? [digest(this.before).slice(32)] : [])}, clean: ${this.clean} };`;
+    return this.line ? code("sw.js").replace('const SITE = { now: "", before: [], clean: 0 };', site) : code("sw.js");
+  }
+  script() {
+    return code("start.js").replace("const CLEAN = 0;", `const CLEAN = ${this.clean};`);
   }
 
   /** Makes a version: `site` are its files, `framework` the ones below /_azl/rt/ or /az/fw/, `forms` the other forms of a picture: [[kind, text]]. */
@@ -252,7 +289,7 @@ export class Server {
     const wasm = this.kind === "php" ? `${dir}/php.wasm` : `${dir}/engine-${sha(engine).slice(0, 16)}.wasm`;
     files.set(wasm, engine);
     for (const [path, text] of Object.entries(site)) files.set(path, Buffer.from(text));
-    const list = { azl: 1, kind: this.kind, files: Object.fromEntries([...files].sort().map(([path, bytes]) => [path, [sha(bytes), bytes.length]])), start: [wasm, ...start], pages, routes, headers, never };
+    const list = { azl: 1, kind: this.kind, files: Object.fromEntries([...files].sort().map(([path, bytes]) => [path, [sha(bytes), bytes.length, kindOf(path)]])), start: [wasm, ...start], pages, routes, headers, never };
     if (Object.keys(forms).length) list.forms = Object.fromEntries(Object.entries(forms).map(([path, all]) => [path, all.map(([kind, text]) => [sha(text), text.length, kind])]));
     if (this.kind === "php") list.php = { runs: "browser", host: `${dir}/host.js`, wasm };
     const text = JSON.stringify(list);
@@ -273,15 +310,15 @@ export class Server {
     this.log.push(pathname);
     if (this.away) throw new TypeError("offline");
     if (this.broken?.(pathname)) return new Response("half", { status: 200 });
-    if (pathname === "/_azl/sw.js") return new Response(code(this.off ? "off.js" : "sw.js"));
-    if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });
+    if (pathname === "/_azl/sw.js") return new Response(this.off ? code("off.js") : this.worker());
+    if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.clean && { clean: this.clean }), ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });
     const list = /^\/_azl\/m\/([0-9a-f]{32})\.json$/.exec(pathname);
     if (list) return this.versions.has(list[1]) ? new Response(this.versions.get(list[1]).text) : new Response("", { status: 404 });
     const version = this.versions.get(request.headers.get("Azl-Version")) || this.versions.get(this.current);
     const form = version?.forms[pathname]?.find(([kind]) => (request.headers.get("Accept") || "").includes(kind));
     if (form) return new Response(form[1], { headers: { "Content-Type": form[0] } });
     const file = version?.files.get(pathname);
-    if (file && (request.headers.has("Azl-Version") || !pathname.endsWith(".html"))) return new Response(file, { headers: { "Content-Type": pathname.endsWith(".css") ? "text/css" : "application/wasm" } });
+    if (file && (request.headers.has("Azl-Version") || !pathname.endsWith(".html"))) return new Response(file, { headers: { "Content-Type": kindOf(pathname) } });
     this.rendered += 1;
     return new Response(`server ${pathname}`, { headers: { "Content-Type": "text/html", "Azl-Version": this.current } });
   }
