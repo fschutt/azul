@@ -264,6 +264,8 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
     // The label of the key follows at once when it was read in this run, else at the next sign-in.
     if ws.login.account().is_some() {
         let job = Job { is_forgotten: false, keyring: ws.services.keyring.clone(), id: id.to_string(), entry: ws.services.chosen.get(), dir: ws.dir.clone() };
+        // it has no words of its own; its answer ends one that runs, like every other
+        ws.running += 1;
         out.push(Effect::Job(Box::new(WsJob::Account(Box::new(job)))));
     }
 }

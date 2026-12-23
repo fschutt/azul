@@ -90,6 +90,16 @@ pub(crate) enum AccessAct {
     Tick,
 }
 
+/// How the last save of the workspace ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LastSave {
+    /// It is on the disk, or nothing had to be saved yet.
+    #[default]
+    Kept,
+    /// It is not. Until it is, nothing is taken away from anybody, and the window says it.
+    Failed { at: u64, why: Words },
+}
+
 /// What the window keeps while it runs.
 #[derive(Default)]
 pub(crate) struct AccessUi {
@@ -106,8 +116,7 @@ pub(crate) struct AccessUi {
     ready: bool,
     /// The kept mailbox whose release waits for the second press.
     pub(crate) release: Option<String>,
-    /// When the workspace could not be written. Until it is, nothing is taken away.
-    unwritten: Option<u64>,
+    pub(crate) last_save: LastSave,
     /// When the log could not be written.
     unlogged: Option<u64>,
     pub(crate) owner: Option<String>,
@@ -318,7 +327,7 @@ fn write(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     let now = ws.clock();
     // nothing starts that is not on the disk, and nothing after somebody signed out
-    if ws.access_ui.unwritten.is_some() || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
+    if ws.access_ui.last_save != LastSave::Kept || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
         return;
     }
     let started = ws.workspace.next_access(ws.today(), now);
@@ -347,17 +356,28 @@ fn next_of(ws: &mut Ws, effects: Vec<Effect>, save: bool) -> Next {
 
 /// The workspace was written, or could not be. `again`: it changed since, and the newer state is written next. The
 /// steps start with the newest state on the disk: what is taken away is never something a restart forgets.
-pub(crate) fn saved(ws: &mut Ws, written: bool, again: bool) -> Next {
-    if !written {
-        ws.access_ui.unwritten = Some(ws.clock());
+pub(crate) fn saved(ws: &mut Ws, result: Result<(), Words>, again: bool) -> Next {
+    if let Err(why) = result {
+        ws.notice = Some(why.clone());
+        ws.access_ui.last_save = LastSave::Failed { at: ws.clock(), why };
         return Next::nothing();
     }
     if again {
         return Next::nothing();
     }
-    ws.access_ui.unwritten = None;
+    // a save that is tried again by itself opens no keyring: the steps then wait for the person, the file does not
+    let may_start = match std::mem::take(&mut ws.access_ui.last_save) {
+        LastSave::Kept => true,
+        LastSave::Failed { why, .. } => {
+            // "could not be saved" is over
+            if ws.notice.as_ref() == Some(&why) {
+                ws.notice = None;
+            }
+            ws.services.keys_ready()
+        }
+    };
     let mut out = Vec::new();
-    if std::mem::take(&mut ws.access_ui.ready) {
+    if std::mem::take(&mut ws.access_ui.ready) && may_start {
         start(ws, &mut out);
         // somebody signed out in between: the timer goes on with the next sign-in
     }
@@ -431,14 +451,19 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 /// Whether something is due by itself. The keyring is never opened for it: a server whose key is there
 /// waits until the person did something that opens it.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.login.shown() || !ws.services.gate.is_open() {
+    if ws.services.sample_dns.is_some() || ws.onboarding_open || ws.login.shown() {
+        return false;
+    }
+    match &ws.access_ui.last_save {
+        // a save needs no key and disturbs no other work
+        LastSave::Failed { at, .. } => return !ws.saving && now.abs_diff(*at) >= WRITE_AGAIN_SECS,
+        LastSave::Kept => {}
+    }
+    if ws.running > 0 || !ws.services.gate.is_open() {
         return false;
     }
     let book = &ws.workspace.access;
     let looked = !ws.workspace.servers.is_empty() && now.saturating_sub(ws.access_ui.looked_at) >= LOOK_EVERY_SECS;
-    if let Some(at) = ws.access_ui.unwritten {
-        return now.abs_diff(at) >= WRITE_AGAIN_SECS;
-    }
     let log = !book.log.is_empty() && ws.access_ui.unlogged.is_none_or(|at| now.abs_diff(at) >= LOG_AGAIN_SECS);
     book.is_due(now) || log || book.day != ws.today() || looked
 }
@@ -623,7 +648,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
         }
         AccessAct::Tick => {
             // what was decided is not on the disk yet: that comes before everything else
-            if ws.access_ui.unwritten.is_some() {
+            if ws.access_ui.last_save != LastSave::Kept {
                 write(ws, out);
                 return;
             }
