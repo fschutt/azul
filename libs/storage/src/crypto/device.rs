@@ -513,7 +513,7 @@ fn keyring_error(entry: &str, e: KeyringError) -> DriveError {
         KeyringError::Deferred => DriveError::Denied {
             message: format!("the keyring is not opened yet ({entry})"),
         },
-        KeyringError::Denied => DriveError::Denied {
+        KeyringError::Denied | KeyringError::NotAsked | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut => DriveError::Denied {
             message: format!("the keyring refused {entry}"),
         },
         KeyringError::Unavailable => DriveError::Unsupported(String::from(

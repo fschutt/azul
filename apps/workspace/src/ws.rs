@@ -36,7 +36,7 @@ use azworkspace_core::{
 use crate::{
     ws_jobs::WsJob,
     ws_fakes,
-    ws_keystore::{ChosenEntry, OfAccount, StoreSsh},
+    ws_keystore::{OfAccount, StoreSsh},
     ws_lines::{self, Line},
     ws_nav::{Section, View},
 };
@@ -66,8 +66,8 @@ pub(crate) struct Services {
     /// The same of the keys that sign pages, and of the secrets of builds.
     pub(crate) timer_owner: Arc<dyn KeyringStore>,
     pub(crate) timer_ci: Option<Arc<dyn KeyringStore>>,
-    /// The entry of the account that is chosen on the page that signs in.
-    pub(crate) chosen: ChosenEntry,
+    /// Makes the services of another workspace of this computer, and those of a new session. None in a sample run: it has one workspace.
+    pub(crate) maker: Option<Maker>,
     /// The gate of both: closed until the person's first action that reaches for a credential.
     pub(crate) gate: KeyringGate,
     /// The keyring of azproxy's keys (service `io.azlin.azproxy`: the owner key and the control key, shared with the command
@@ -102,16 +102,29 @@ pub(crate) fn production_signer(http: Arc<dyn Transport>) -> Arc<dyn UrlSigner> 
     Arc::new(azworkspace_core::signer_client::HttpSigner::production(http))
 }
 
+/// Makes the services behind a gate for the workspace in a folder, whose account's key is the entry of that name.
+pub(crate) type Maker = Arc<dyn Fn(&KeyringGate, &Path, &str) -> Services + Send + Sync>;
+
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
         // The start reaches for no credential: the gate opens with the person's first action that does.
-        Services::real_behind(KeyringGate::closed(), None, ChosenEntry::default())
+        let maker: Maker = Arc::new(|gate, dir, entry| Services::real_behind(gate.clone(), Some(dir), entry).with_secret_stores(dir));
+        Services { maker: Some(maker), ..Services::real_behind(KeyringGate::closed(), None, azworkspace_core::account::ACCOUNT_KEY_NAME) }
     }
 
-    /// The same for the workspace in `dir`: a key that is kept is copied for its recovery code.
-    pub(crate) fn real_for(dir: &Path) -> Services {
-        Services::real_behind(KeyringGate::closed(), Some(dir), ChosenEntry::default())
+    /// The services of the workspace in `dir`, whose account's key is `entry`: a key that is kept there is copied for its recovery code.
+    /// Their keyrings belong to the session of the gate that runs now.
+    pub(crate) fn at(&self, dir: &Path, entry: &str) -> Services {
+        match &self.maker {
+            Some(make) => {
+                // the signed list of the approved mail servers was read at the start or looked up since: it is the same for everybody
+                let mut next = Services { maker: self.maker.clone(), approved: self.approved.clone(), ..make(&self.gate, dir, entry) };
+                next.secrets.keep_question(self.secrets.system.clone());
+                next
+            }
+            None => self.clone(),
+        }
     }
 
     /// The keyrings that hold the keys of the workspace.
@@ -126,12 +139,12 @@ impl Services {
 
     /// The real world behind `gate`. The keyrings belong to the session of the gate as it is now: after it was closed they
     /// read nothing any more, and the next sign-in makes new ones.
-    fn real_behind(gate: KeyringGate, dir: Option<&Path>, chosen: ChosenEntry) -> Services {
+    fn real_behind(gate: KeyringGate, dir: Option<&Path>, entry: &str) -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         // each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again
-        let of_account = |keyring| OfAccount::new(keyring, chosen.clone());
+        let of_account = |keyring| OfAccount::new(keyring, entry);
         let keyring = of_account(gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action"))));
         let owner_keyring = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")));
         let timer_keyring = of_account(gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::Never))));
@@ -159,7 +172,7 @@ impl Services {
             timer_backends: crate::ws_backends::Backends::real(timer_keyring.clone(), timer_keyring.clone(), timer_owner.clone()),
             timer_owner,
             timer_ci: None,
-            chosen,
+            maker: None,
             owner_keyring: owner_keyring.clone(),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
@@ -239,7 +252,7 @@ impl Services {
             owner_keyring: Arc::new(ws_fakes::SampleKeyring::default()),
             timer_owner: Arc::new(ws_fakes::SampleKeyring::default()),
             timer_ci: None,
-            chosen: ChosenEntry::default(),
+            maker: None,
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
@@ -739,8 +752,12 @@ pub(crate) const ACTIVITY_MAX: usize = 200;
 
 /// The state of the workspace window.
 pub(crate) struct Ws {
-    /// Where `workspace.json` is.
+    /// Where `workspace.json` is: the folder of the account that is chosen or signed in.
     pub(crate) dir: PathBuf,
+    /// Where the list of the accounts is. The first account has this folder for its workspace too.
+    pub(crate) home: PathBuf,
+    /// Raised when the window opens the workspace of another account: what was found for the one before is not put into this one.
+    pub(crate) turn: u64,
     pub(crate) workspace: Workspace,
     pub(crate) limits: Limits,
     pub(crate) services: Services,
@@ -892,6 +909,7 @@ impl Ws {
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             Sheet::Recovery => crate::ws_recovery::closed(self),
+            Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
@@ -944,10 +962,10 @@ impl Ws {
     }
 
     /// The computer slept, or the app was held, for more than five seconds: the person signs in again. Answers whether somebody
-    /// was signed in.
+    /// was signed in, or had shown that an account to remove is his.
     pub(crate) fn suspended(&mut self) -> bool {
         if !self.login.suspend(&self.dir) {
-            return false;
+            return crate::ws_accounts::slept(self);
         }
         self.lock();
         true
@@ -969,7 +987,8 @@ impl Ws {
         self.drafts = Drafts::default();
         self.field = Field::None;
         self.pending_key = None;
-        self.proving = None;
+        crate::ws_host_login::nobody_waits(self);
+        crate::ws_accounts::closed(self);
         self.connect_ui.forget();
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
@@ -979,21 +998,58 @@ impl Ws {
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::signed_out(self);
         self.let_go();
+        self.close_keyring();
+    }
+
+    /// The keyring is closed, and what was read of it is forgotten, also what a question that is still open brings later. The next press
+    /// opens it again, and the system decides anew whether it asks.
+    pub(crate) fn close_keyring(&mut self) {
         let gate = self.services.gate.clone();
         gate.close();
         self.services.proven.set(None);
         if self.services.is_real() {
-            // the signed list of the approved mail servers was read at the start or looked up since: it is no secret, and it stays
-            let approved = self.services.approved.clone();
-            let chosen = self.services.chosen.clone();
-            let question = self.services.secrets.system.clone();
-            self.services = Services { approved, ..Services::real_behind(gate, Some(&self.dir), chosen).with_secret_stores(&self.dir) };
-            self.services.secrets.keep_question(question);
+            self.services = self.services.at(&self.dir, &self.login.entry());
         }
     }
 
-    /// A window on the workspace in `dir`, read now (at the start, before a window exists).
-    pub(crate) fn open(dir: PathBuf, services: Services) -> Ws {
+    /// The window goes to the workspace of the account that `login` has chosen. What belongs to the window stays; everything of the
+    /// workspace before is gone.
+    pub(crate) fn go_to(&mut self, login: crate::ws_login::LoginUi) {
+        let mut next = Ws::in_folder(self.home.clone(), login, self.services.clone());
+        next.turn = self.turn.wrapping_add(1);
+        (next.phone, next.seen_phone, next.width, next.form) = (self.phone, self.seen_phone, self.width, self.form);
+        (next.login_art, next.login_art_tried) = (self.login_art.take(), self.login_art_tried);
+        (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
+        // what still runs of the workspace before ends by itself; a window that closes now waits for it
+        (next.running, next.holds) = (self.running, self.holds);
+        *self = next;
+    }
+
+    /// A window on the workspaces in `home`, read now (at the start, before a window exists): on the one of the account that was used last.
+    pub(crate) fn open(home: PathBuf, services: Services) -> Ws {
+        if services.is_real() {
+            azworkspace_core::account_remove::go_on(&home);
+            let login = crate::ws_login::LoginUi::at_start(&home, azul_appkit::form::touch_platform());
+            Ws::in_folder(home, login, services)
+        } else {
+            Ws::read(home.clone(), home, services)
+        }
+    }
+
+    /// The same on the workspace of the account that `login` has chosen. A real run starts on the login screen. It reads the files of the
+    /// account and asks the keyring nothing: the keyring is reached after a press of the screen.
+    fn in_folder(home: PathBuf, login: crate::ws_login::LoginUi, services: Services) -> Ws {
+        let dir = login.dir_in(&home);
+        let services = services.at(&dir, &login.entry());
+        let mut ws = Ws::read(home, dir, services);
+        ws.login = login;
+        // An earlier start signed in, and nothing was made since: the workspace is his.
+        ws.claim();
+        ws.look_recovery();
+        ws
+    }
+
+    fn read(home: PathBuf, dir: PathBuf, mut services: Services) -> Ws {
         let limits = Limits::default();
         let (workspace, notice, unreadable) = match admin_model::load(&dir, &limits) {
             Ok(loaded) => (loaded.workspace, loaded.notice, None),
@@ -1001,7 +1057,6 @@ impl Ws {
         };
         let releases = Releases { cache: load_releases(&dir), last: None, asked_at: 0 };
         let real = services.sample_dns.is_none();
-        let mut services = services.with_secret_stores(&dir);
         if real {
             let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
             services.approved = Arc::new(Approved::default().with_list(crate::ws_mail_release::load(&dir, now)));
@@ -1017,15 +1072,7 @@ impl Ws {
         // a relay of a version that did not plan the line
         let _changed = crate::ws_mail_relay::plan_spf(&mut ws);
         ws.notice = notice;
-        // A real run starts on the login screen. It reads `account.json` (a file) and asks the keyring nothing: the
-        // keyring is reached after a press of the screen.
-        if real {
-            ws.login = crate::ws_login::LoginUi::at_start(&ws.dir, azul_appkit::form::touch_platform());
-            ws.services.chosen.set(&ws.login.entry());
-            // An earlier start signed in, and nothing was made since: the workspace is his.
-            ws.claim();
-            ws.look_recovery();
-        }
+        ws.home = home;
         ws
     }
 
@@ -1043,6 +1090,8 @@ impl Ws {
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
         let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
+            home: dir.clone(),
+            turn: 0,
             dir,
             onboarding_open: false,
             workspace,
