@@ -10,21 +10,21 @@ use std::collections::HashSet;
 
 use azlin_sdt::{
     parts::{self, Known, Part},
-    starters::{self, Group, Starter, STARTERS},
+    starters::{self, Group, Starter},
     SdtError,
 };
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType},
+    dom::{DomId, DomNodeId, ScrollIntoViewOptions, VirtualKeyCode},
     prelude::*,
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
-    window::VirtualKeyCode,
 };
 use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
 use azul_storage::{CallLimits, Drive, DriveError, HttpCall, ListRequest, Method, Precondition, Transport};
 
 use crate::{
-    actions, fileops, hot_row, key,
+    fileops, hot_row, key,
     l10n::drive_error_text,
     look,
     jobs::Job,
@@ -353,7 +353,7 @@ fn reveal(info: &mut CallbackInfo, starter: &Starter) {
     let dom = DomId { inner: 0 };
     let node = info.get_node_id_by_id_attribute(dom, AzString::from(row_id(starter)));
     if node.into_raw() != 0 {
-        info.scroll_node_into_view(DomNodeId { dom, node }, ScrollIntoViewOptions::default());
+        info.scroll_node_into_view(DomNodeId { dom, node }, ScrollIntoViewOptions::nearest());
     }
 }
 

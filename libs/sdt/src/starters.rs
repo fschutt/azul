@@ -16,7 +16,7 @@ use crate::{
 include!(concat!(env!("OUT_DIR"), "/starters.rs"));
 
 /// Where a website stands in the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
     Websites,
     Documentation,
@@ -39,6 +39,19 @@ pub enum MadeWith {
     WordPress,
 }
 
+impl MadeWith {
+    /// The folder of its files, and its word in an address or a test.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            MadeWith::Framework(framework) => framework.id(),
+            MadeWith::Laravel => "laravel",
+            MadeWith::Php => "php",
+            MadeWith::WordPress => "wordpress",
+        }
+    }
+}
+
 /// A row of the list.
 #[derive(Debug)]
 pub struct Starter {
@@ -49,7 +62,7 @@ pub struct Starter {
 }
 
 /// The list, in the order it is shown.
-pub static STARTERS: [Starter; 29] = [
+pub static STARTERS: [Starter; 28] = [
     Starter { with: MadeWith::Framework(Framework::StaticHtml), name: "HTML", group: Group::Websites },
     Starter { with: MadeWith::Framework(Framework::Analog), name: "Analog", group: Group::Websites },
     Starter { with: MadeWith::Framework(Framework::Angular), name: "Angular", group: Group::Websites },
@@ -76,20 +89,22 @@ pub static STARTERS: [Starter; 29] = [
     Starter { with: MadeWith::Framework(Framework::Jekyll), name: "Jekyll", group: Group::Blogs },
     Starter { with: MadeWith::Framework(Framework::Pelican), name: "Pelican", group: Group::Blogs },
     Starter { with: MadeWith::Framework(Framework::Zola), name: "Zola", group: Group::Blogs },
-    Starter { with: MadeWith::Laravel, name: "Laravel", group: Group::Servers },
     Starter { with: MadeWith::Php, name: "PHP", group: Group::Servers },
     Starter { with: MadeWith::WordPress, name: "WordPress", group: Group::Servers },
 ];
 
-/// Why a framework has no starter.
+/// Why something is not offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotYet {
+    /// Every version of a package it needs either has a known hole or is younger than 14 days. Laravel: from 5 January 2027 on, when
+    /// league/commonmark 2.11.1 is old enough; its lock file is made then, and its row goes into [`STARTERS`].
+    YoungPackages,
     /// Its pages are made on a server that runs JavaScript, and no proxy runs that yet.
     ServerForm,
 }
 
-/// The frameworks that are not offered.
-pub static NOT_OFFERED: [(Framework, NotYet); 1] = [(Framework::Hono, NotYet::ServerForm)];
+/// What is not offered.
+pub static NOT_OFFERED: [(MadeWith, NotYet); 2] = [(MadeWith::Framework(Framework::Hono), NotYet::ServerForm), (MadeWith::Laravel, NotYet::YoungPackages)];
 
 /// The languages that a WordPress starts in: the language of the app, and the word of WordPress for it.
 static WORDPRESS_LANGUAGES: [(&str, &str); 1] = [("de", "de_DE_formal")];
@@ -105,12 +120,7 @@ impl Starter {
     /// The folder of its files, and its word in an address or a test.
     #[must_use]
     pub fn id(&self) -> &'static str {
-        match self.with {
-            MadeWith::Framework(framework) => framework.id(),
-            MadeWith::Laravel => "laravel",
-            MadeWith::Php => "php",
-            MadeWith::WordPress => "wordpress",
-        }
+        self.with.id()
     }
 
     /// Whether its pages are finished as they lie. The others come with a `README.md` that names the commands of their tools.
