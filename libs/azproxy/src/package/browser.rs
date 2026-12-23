@@ -743,7 +743,7 @@ fn values_beside_names(tokens: &[Token], source: &[u8]) -> Vec<usize> {
     let word = |at: usize, wanted: &str| matches!(tokens.get(at), Some(Token { tok: Tok::Ident(word), .. }) if word.eq_ignore_ascii_case(wanted));
     // A value that is written here: a text that is not a word of the program, one with a variable in it, a long number.
     let value = |at: usize| match tokens.get(at) {
-        Some(Token { tok: Tok::Str(Some(text)), .. }) => !text.trim().is_empty() && !secrets::is_word_of_code("password", text.as_bytes()),
+        Some(Token { tok: Tok::Str(Some(text)), .. }) => !text.trim().is_empty() && !secrets::is_word_of_code("password", text.as_bytes(), false),
         Some(Token { tok: Tok::Str(None), .. }) => true,
         Some(number @ Token { tok: Tok::Num, .. }) => number.end - number.start >= 5,
         _ => false,
