@@ -325,6 +325,8 @@ pub struct Kept {
     by_itself: AtomicBool,
     /// The database of the app does not answer: the pages stay as they are, and each is given with a word about it ([`crate::outage`]).
     down: AtomicBool,
+    /// The owner paused the site: nothing is given from memory ([`crate::pause`]).
+    paused: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -345,6 +347,7 @@ impl Default for Kept {
             told: AtomicBool::new(false),
             by_itself: AtomicBool::new(false),
             down: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -374,7 +377,7 @@ impl Kept {
 
     /// Makes the view of what `inner` holds the one that the threads read.
     fn publish(&self, inner: &Inner) {
-        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down(), ..View::default() };
+        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down() && !self.paused.load(Ordering::SeqCst), ..View::default() };
         if let Some(set) = inner.live() {
             view.root = set.site.root;
             view.version = set.site.version;
@@ -433,6 +436,14 @@ impl Kept {
         let mut inner = self.lock();
         if inner.open != open {
             inner.open = open;
+            self.publish(&inner);
+        }
+    }
+
+    /// Whether the owner paused the site: then every request takes the long way, where the page of the pause answers.
+    pub fn set_paused(&self, paused: bool) {
+        let inner = self.lock();
+        if self.paused.swap(paused, Ordering::SeqCst) != paused {
             self.publish(&inner);
         }
     }
@@ -890,7 +901,8 @@ impl Kept {
     /// While a share of two versions is on, the pages of both are looked after.
     pub fn due(&self, now: u64, now_ms: u64, room: usize) -> Vec<Due> {
         // No page is made again without the database, and none goes because of its age.
-        if self.is_down() {
+        // Nor is one made while the site is paused: the app is asked for nothing.
+        if self.is_down() || self.paused.load(Ordering::SeqCst) {
             return Vec::new();
         }
         // The gate belongs to somebody else: it is asked outside the lock.

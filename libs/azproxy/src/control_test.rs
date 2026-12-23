@@ -124,18 +124,17 @@ fn a_record_that_fails_a_check_changes_nothing_takes_no_counter_and_does_not_sto
     make_site(&bench, "b.example.org");
     let other_proxy = Record { proxy: "ff".repeat(16), ..removal(&bench, 1, "a.example.org") };
     let future = Record { issued: NOW + MAX_SKEW_SECONDS + 1, ..removal(&bench, 1, "a.example.org") };
-    let live = Record { body: Body::Page { host: "a.example.org".to_string(), state: PageState::Paused }, ..removal(&bench, 1, "a.example.org") };
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let forged = sign(&stranger, &removal(&bench, 1, "a.example.org"), NOW, &mut OsRng).unwrap();
-    let mut entries: Vec<Entry> = [&other_proxy, &future, &live].iter().map(|record| sign(&bench.secret, record, NOW, &mut OsRng).unwrap()).collect();
+    let mut entries: Vec<Entry> = [&other_proxy, &future].iter().map(|record| sign(&bench.secret, record, NOW, &mut OsRng).unwrap()).collect();
     entries.push(forged);
     entries.push(sign(&bench.secret, &removal(&bench, 1, "b.example.org"), NOW, &mut OsRng).unwrap());
     let report = apply(&bench.store, &bundle_text(&entries), NOW).unwrap();
-    assert_eq!((report.applied, report.refused), (1, 4), "{:?}", report.lines);
-    for (line, code) in report.lines.iter().zip(["record-proxy", "record-future", "record-unsupported", "record-signature"]) {
+    assert_eq!((report.applied, report.refused), (1, 3), "{:?}", report.lines);
+    for (line, code) in report.lines.iter().zip(["record-proxy", "record-future", "record-signature"]) {
         assert!(line.starts_with("refused:") && line.contains(code), "{line}");
     }
-    assert!(report.lines[4].starts_with("applied page seq 1"), "{:?}", report.lines);
+    assert!(report.lines[3].starts_with("applied page seq 1"), "{:?}", report.lines);
     assert_eq!(bench.store.site_names(), ["a.example.org"], "only the good record did anything");
     let seen = Seen::load(&bench.store).unwrap();
     assert_eq!((seen.get("page:a.example.org"), seen.get("page:b.example.org")), (0, 1), "a refused record takes no counter");

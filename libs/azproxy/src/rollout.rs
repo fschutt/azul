@@ -193,6 +193,15 @@ fn preview_token<'a>(query: Option<&'a str>, cookie: Option<&'a str>) -> Option<
     preview_parameter(query).or_else(|| cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)))
 }
 
+/// Whether the request comes with a preview link of the owner, or its cookie, that is open now. One of a deploy key does not count: a CI job
+/// makes those, and it does not decide who sees a paused site.
+#[must_use]
+pub fn has_open_preview(shared: &Shared, query: Option<&str>, cookie: Option<&str>, now: u64) -> bool {
+    let picture = shared.picture();
+    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now && !preview.of_key).collect();
+    preview_token(query, cookie).is_some_and(|token| find_grant(&picture.host, &active, token).is_some())
+}
+
 /// The answer for a request with a preview link, or its cookie, that no open grant of the site has: a page that says so, and never the live
 /// version, whatever the method and the path. `None` for every other request. The listener asks before anything else looks at the request, so
 /// there is no way round it: the app, the files, the memory, the sign-in, the database and the sockets come after it.

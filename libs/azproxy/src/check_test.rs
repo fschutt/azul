@@ -28,6 +28,7 @@ fn info(version: u64, byte: char) -> SiteInfo {
         publisher: Some("7".repeat(64)),
         approval: None,
         pinned: false,
+        paused: None,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
         app_cache_bytes: 0, services: crate::service_state::Services::default(),
