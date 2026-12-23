@@ -52,53 +52,55 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
     let (public, secret) = keys();
     let good = full().body();
     let first = format!("server fra1 {} 203.0.113.10:443\n", id(1));
+    let name = |name: &str| name.to_string();
     let bad = [
-        good.replace("serial 4", "serial 04"),
-        good.replace("serial 4", "serial +4"),
-        good.replace("serial 4", "serial 4 "),
-        good.replace("network main\n", ""),
-        good.replace("before 1111", "before  1111"),
-        good.replace("before 1111", "beforex 1111"),
-        good.replace("before 1111", "before 111"),
-        good.replace("before", &format!("before{}", format!(" {}", "33".repeat(48)).repeat(7))),
-        good.replace("network main", "network ../main"),
-        good.replace("azlin-servers 1", "azlin-servers 2"),
-        good.replace("\n", "\r\n"),
-        good.replace(&first, &format!("{first}{first}")),
-        good.replace("server fra1", "server fra1 "),
-        good.replace("203.0.113.10:443", "203.0.113.10"),
-        good.replace("203.0.113.10:443", "203.0.113.10:0443"),
-        good.replace(&id(1).to_string(), &id(1).to_string().to_uppercase().replace("01", "0A")),
-        good.replace(&id(1).to_string(), &id(2).to_string()),
-        good.replace("server fra1", "server zzz"),
-        good.replace(" | place", " |  place"),
-        format!("{good}\n"),
-        good.trim_end().to_string(),
+        (good.replace("serial 4", "serial 04"), Wrong::OtherWriting),
+        (good.replace("serial 4", "serial +4"), Wrong::OtherWriting),
+        (good.replace("serial 4", "serial 4 "), Wrong::NoNumber("serial")),
+        (good.replace("network main\n", ""), Wrong::NoLine("network")),
+        (good.replace("before 1111", "before  1111"), Wrong::NoDigest),
+        (good.replace("before 1111", "beforex 1111"), Wrong::OtherWriting),
+        (good.replace("before 1111", "before 111"), Wrong::NoDigest),
+        (good.replace("before", &format!("before{}", format!(" {}", "33".repeat(48)).repeat(7))), Wrong::ManyBefore),
+        (good.replace("network main", "network ../main"), Wrong::NetworkName(name("../main"))),
+        (good.replace("azlin-servers 1", "azlin-servers 2"), Wrong::Header),
+        (good.replace('\n', "\r\n"), Wrong::OtherWriting),
+        (good.replace(&first, &format!("{first}{first}")), Wrong::Order),
+        (good.replace("server fra1", "server fra1 "), Wrong::ServerId(name("fra1"))),
+        (good.replace("203.0.113.10:443", "203.0.113.10"), Wrong::Address { server: name("fra1"), address: name("203.0.113.10") }),
+        (good.replace("203.0.113.10:443", "203.0.113.10:0443"), Wrong::OtherWriting),
+        (good.replace(&id(1).to_string(), &id(1).to_string().to_uppercase().replace("01", "0A")), Wrong::ServerId(name("fra1"))),
+        (good.replace(&id(1).to_string(), &id(2).to_string()), Wrong::SameId(name("fra1"), name("sfo1"))),
+        (good.replace("server fra1", "server zzz"), Wrong::Order),
+        (good.replace(" | place", " |  place"), Wrong::Note(name("sfo1"))),
+        (format!("{good}\n"), Wrong::NoServerLine),
+        (good.trim_end().to_string(), Wrong::NoSignature),
     ];
-    for body in bad {
+    for (body, wrong) in bad {
         assert_ne!(body, good);
         let set = sig::sign(&Policy::strongest(), &secret, DOMAIN, body.as_bytes(), &mut OsRng).unwrap();
         let text = format!("{body}sig {}\n", hex(&set.to_bytes()));
-        assert!(matches!(Signed::open(&text, &public), Err(Refused::Malformed(_))), "{body}");
+        assert_eq!(Signed::open(&text, &public), Err(Refused::Malformed(wrong)), "{body}");
     }
 }
 
 #[test]
 fn nobody_signs_a_list_that_no_server_takes() {
     let secret = keys().1;
-    let refused = |change: &dyn Fn(&mut List)| {
+    let name = |name: &str| name.to_string();
+    let refused = |wrong: Wrong, change: &dyn Fn(&mut List)| {
         let mut list = full();
         change(&mut list);
-        assert!(matches!(Signed::sign(list.clone(), &secret, &mut OsRng), Err(Refused::Malformed(_))), "{list:?}");
+        assert_eq!(Signed::sign(list.clone(), &secret, &mut OsRng), Err(Refused::Malformed(wrong)), "{list:?}");
     };
-    refused(&|list| list.network = "a b".to_string());
-    refused(&|list| list.servers[0].name = "a\nserver b".to_string());
-    refused(&|list| list.servers[0].note = "two\nlines".to_string());
-    refused(&|list| list.servers[0].note = "x".repeat(MOST_NOTE + 1));
-    refused(&|list| list.servers[1].id = id(3));
-    refused(&|list| list.servers.swap(0, 1));
-    refused(&|list| list.servers[0].addresses = vec!["203.0.113.10:443".parse().unwrap(); MOST_ADDRESSES + 1]);
-    refused(&|list| list.servers = (0..=MOST_SERVERS as u8).map(|number| server(&format!("s{number:03}"), id(number))).collect());
+    refused(Wrong::NetworkName(name("a b")), &|list| list.network = name("a b"));
+    refused(Wrong::ServerName(name("a\nserver b")), &|list| list.servers[0].name = name("a\nserver b"));
+    refused(Wrong::Note(name("ams.2")), &|list| list.servers[0].note = name("two\nlines"));
+    refused(Wrong::Note(name("ams.2")), &|list| list.servers[0].note = "x".repeat(MOST_NOTE + 1));
+    refused(Wrong::SameId(name("ams.2"), name("fra1")), &|list| list.servers[1].id = id(3));
+    refused(Wrong::Order, &|list| list.servers.swap(0, 1));
+    refused(Wrong::ManyAddresses(name("ams.2")), &|list| list.servers[0].addresses = vec!["203.0.113.10:443".parse().unwrap(); MOST_ADDRESSES + 1]);
+    refused(Wrong::ManyServers, &|list| list.servers = (0..=MOST_SERVERS as u8).map(|number| server(&format!("s{number:03}"), id(number))).collect());
 }
 
 #[test]
@@ -198,8 +200,8 @@ fn a_server_is_put_in_once_and_taken_out() {
     list.put(server("fra1", id(8)));
     assert_eq!(list.servers.len(), 3);
     assert!(list.server(&id(1)).is_none());
-    assert!(list.take_out("fra1"));
-    assert!(!list.take_out("fra1"));
+    assert_eq!(list.take_out("fra1"), TakenOut::Server(server("fra1", id(8))));
+    assert_eq!(list.take_out("fra1"), TakenOut::NotThere);
     assert_eq!(list.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["ams.2", "sfo1"]);
 }
 

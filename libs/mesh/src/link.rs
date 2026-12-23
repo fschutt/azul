@@ -25,9 +25,10 @@ use std::{
 use rustls::{pki_types::ServerName, ClientConnection, Connection, ServerConnection};
 
 use crate::{
+    fault::{Fault, Odd},
     me::{Me, Proven, PROTOCOL},
     proof::{self, EXPORTER, EXPORTER_BYTES},
-    record::{bad, head, late, read_head, Reply, Gathered, Kind, HEAD, PIECE, PROOF},
+    record::{head, read_head, Gathered, Kind, Reply, HEAD, PIECE, PROOF},
     Id,
 };
 pub use crate::{me::LIFE, record::MOST_RECORD};
@@ -42,12 +43,12 @@ struct Wire {
 
 impl Wire {
     fn left(&self) -> io::Result<Option<Duration>> {
-        self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).map(Some).ok_or_else(late)
+        self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).map(Some).ok_or_else(|| Fault::Late.into())
     }
 }
 
 fn patience(error: io::Error) -> io::Error {
-    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) { late() } else { error }
+    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) { Fault::Late.into() } else { error }
 }
 
 impl Read for Wire {
@@ -85,39 +86,39 @@ struct Unproven {
 
 impl Unproven {
     /// Does the handshake of TLS.
-    fn open(tls: Connection, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> io::Result<Unproven> {
+    fn open(tls: Connection, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> Result<Unproven, Fault> {
         let mut open = Unproven { tls, wire: Wire { stream, held, deadline } };
         while open.tls.is_handshaking() {
             open.tls.complete_io(&mut open.wire)?;
         }
         if open.tls.alpn_protocol() != Some(PROTOCOL) {
-            return Err(bad("the other side speaks another protocol"));
+            return Err(Fault::OtherVersion);
         }
         Ok(open)
     }
 
-    fn exporter(&self) -> io::Result<[u8; EXPORTER_BYTES]> {
-        self.tls.export_keying_material([0u8; EXPORTER_BYTES], EXPORTER, None).map_err(bad)
+    fn exporter(&self) -> Result<[u8; EXPORTER_BYTES], Fault> {
+        Ok(self.tls.export_keying_material([0u8; EXPORTER_BYTES], EXPORTER, None)?)
     }
 
     /// The bytes inside the TLS.
-    fn inside<T>(&mut self, run: impl FnOnce(&mut dyn Both) -> io::Result<T>) -> io::Result<T> {
+    fn inside<T>(&mut self, run: impl FnOnce(&mut dyn Both) -> Result<T, Fault>) -> Result<T, Fault> {
         match &mut self.tls {
             Connection::Client(tls) => run(&mut rustls::Stream::new(tls, &mut self.wire)),
             Connection::Server(tls) => run(&mut rustls::Stream::new(tls, &mut self.wire)),
         }
     }
 
-    fn send(&mut self, kind: u8, bytes: &[u8]) -> io::Result<()> {
+    fn send(&mut self, kind: u8, bytes: &[u8]) -> Result<(), Fault> {
         let head = head(kind, bytes.len())?;
         self.inside(|tls| {
             tls.write_all(&head)?;
             tls.write_all(bytes)?;
-            tls.flush()
+            Ok(tls.flush()?)
         })
     }
 
-    fn receive(&mut self, most: usize) -> io::Result<(u8, Vec<u8>)> {
+    fn receive(&mut self, most: usize) -> Result<(u8, Vec<u8>), Fault> {
         self.inside(|tls| {
             let mut head = [0u8; HEAD];
             tls.read_exact(&mut head)?;
@@ -128,10 +129,10 @@ impl Unproven {
         })
     }
 
-    fn proof(&mut self) -> io::Result<Vec<u8>> {
+    fn proof(&mut self) -> Result<Vec<u8>, Fault> {
         match self.receive(proof::most_bytes())? {
             (PROOF, bytes) => Ok(bytes),
-            _ => Err(bad("the other side does not say who it is")),
+            _ => Err(Fault::Odd(Odd::Unsaid)),
         }
     }
 }
@@ -148,20 +149,24 @@ impl std::fmt::Debug for Link {
     }
 }
 
+/// The caller has said who it is, and the other side ends the connection instead of an answer.
+pub(crate) fn turned_away(fault: Fault) -> Fault {
+    if matches!(fault, Fault::Closed) { Fault::TurnedAway } else { fault }
+}
+
 /// Opens a link on `stream` to the server `wanted` of `network`, until `deadline` at the latest.
 ///
 /// # Errors
 ///
-/// `PermissionDenied` when `wanted` is no member, another server is there or its proof does not hold; else the error of the connection. A server that does not
-/// know this one closes the connection without a word.
-pub fn call(me: &Me, stream: TcpStream, network: &str, wanted: &Id, deadline: Instant) -> io::Result<Link> {
+/// [`Fault`]. A server that does not know this one ends the connection without a word: [`Fault::TurnedAway`].
+pub fn call(me: &Me, stream: TcpStream, network: &str, wanted: &Id, deadline: Instant) -> Result<Link, Fault> {
     me.may_call(network, wanted)?;
     let name = ServerName::IpAddress(stream.peer_addr()?.ip().into());
-    let tls = ClientConnection::new(Arc::clone(&me.calls), name).map_err(bad)?;
+    let tls = ClientConnection::new(Arc::clone(&me.calls), name)?;
     let mut open = Unproven::open(tls.into(), stream, Vec::new(), deadline)?;
     let exporter = open.exporter()?;
     open.send(PROOF, &me.call(network, wanted, &exporter)?)?;
-    let who = me.meet(&open.proof()?, network, wanted, &exporter)?;
+    let who = me.meet(&open.proof().map_err(turned_away)?, network, wanted, &exporter)?;
     Ok(Link { open, who })
 }
 
@@ -169,9 +174,9 @@ pub fn call(me: &Me, stream: TcpStream, network: &str, wanted: &Id, deadline: In
 ///
 /// # Errors
 ///
-/// `PermissionDenied` for a caller that is no member or does not prove it; else the error of the connection.
-pub fn answer(me: &Me, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> io::Result<Link> {
-    let tls = ServerConnection::new(Arc::clone(&me.answers)).map_err(bad)?;
+/// [`Fault`].
+pub fn answer(me: &Me, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> Result<Link, Fault> {
+    let tls = ServerConnection::new(Arc::clone(&me.answers))?;
     let mut open = Unproven::open(tls.into(), stream, held, deadline)?;
     let proof = open.proof()?;
     let (who, own) = me.admit(&proof, &open.exporter()?)?;
@@ -204,9 +209,8 @@ impl Link {
     ///
     /// # Errors
     ///
-    /// The error of the connection; `PermissionDenied` when the other side is no member now; `TimedOut` for a question on a link past its [`LIFE`]; a record over
-    /// [`MOST_RECORD`].
-    pub fn send(&mut self, kind: Kind, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    /// [`Fault`]: also when the other side is no member now, for a question on a link past its [`LIFE`], and for a record over [`MOST_RECORD`].
+    pub fn send(&mut self, kind: Kind, bytes: &[u8], deadline: Instant) -> Result<(), Fault> {
         self.open.wire.deadline = deadline;
         let sent = self.who.allows(kind).and_then(|()| self.open.send(kind.byte(), bytes));
         self.who.note(sent)
@@ -217,11 +221,11 @@ impl Link {
     /// # Errors
     ///
     /// As [`Link::send`], or a record that is none.
-    pub fn receive(&mut self, deadline: Instant) -> io::Result<(Kind, Vec<u8>)> {
+    pub fn receive(&mut self, deadline: Instant) -> Result<(Kind, Vec<u8>), Fault> {
         self.open.wire.deadline = deadline;
-        let read = if self.who.is_broken { Err(io::ErrorKind::NotConnected.into()) } else { self.open.receive(MOST_RECORD) };
+        let read = if self.who.is_broken { Err(Fault::Broken) } else { self.open.receive(MOST_RECORD) };
         let read = read.and_then(|(kind, bytes)| {
-            let kind = Kind::of(kind).ok_or_else(|| bad("a record is of no known kind"))?;
+            let kind = Kind::of(kind).ok_or(Fault::Odd(Odd::Kind))?;
             self.who.allows(kind).map(|()| (kind, bytes))
         });
         self.who.note(read)
@@ -232,17 +236,17 @@ impl Link {
     /// # Errors
     ///
     /// As [`Link::receive`].
-    pub fn question(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
-        let read = self.receive(deadline).and_then(|(kind, question)| if kind == Kind::Ask { Ok(question) } else { Err(bad("a question does not start as one")) });
+    pub fn question(&mut self, deadline: Instant) -> Result<Vec<u8>, Fault> {
+        let read = self.receive(deadline).and_then(|(kind, question)| if kind == Kind::Ask { Ok(question) } else { Err(Fault::Odd(Odd::NoQuestion)) });
         self.who.note(read)
     }
 
     /// Answers one question after the other until the link ends, and says why it ended. `answer` sends the answer to its end; an error of it ends the link.
     /// Between two questions at most `wait` passes.
-    pub fn serve(&mut self, wait: Duration, answer: &mut dyn FnMut(&mut Link, Vec<u8>) -> io::Result<()>) -> io::Error {
+    pub fn serve(&mut self, wait: Duration, answer: &mut dyn FnMut(&mut Link, Vec<u8>) -> Result<(), Fault>) -> Fault {
         loop {
-            if let Err(error) = self.question(Instant::now() + wait).and_then(|question| answer(self, question)) {
-                return error;
+            if let Err(fault) = self.question(Instant::now() + wait).and_then(|question| answer(self, question)) {
+                return fault;
             }
         }
     }
@@ -252,7 +256,7 @@ impl Link {
     /// # Errors
     ///
     /// As [`Link::send`].
-    pub fn reply(&mut self, first: &[u8], body: &[u8], end: &[u8], deadline: Instant) -> io::Result<()> {
+    pub fn reply(&mut self, first: &[u8], body: &[u8], end: &[u8], deadline: Instant) -> Result<(), Fault> {
         self.send(Kind::Reply, first, deadline)?;
         for piece in body.chunks(PIECE) {
             self.send(Kind::Data, piece, deadline)?;
@@ -265,7 +269,7 @@ impl Link {
     /// # Errors
     ///
     /// As [`Link::receive`], or an answer that is none or too long.
-    pub fn ask(&mut self, words: &[u8], most: usize, deadline: Instant) -> io::Result<Reply> {
+    pub fn ask(&mut self, words: &[u8], most: usize, deadline: Instant) -> Result<Reply, Fault> {
         self.send(Kind::Ask, words, deadline)?;
         let mut gathered = Gathered::new(most);
         loop {

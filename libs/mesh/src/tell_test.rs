@@ -43,13 +43,24 @@ fn who_missed_something_gets_it_from_the_one_who_did_it() {
         there.note(vec![format!("line {}", number + 1)]).expect("a line");
     }
     let gap = |first, last| Gap { origin: Arc::from("s1"), boot: 7, first, last };
-    let part = there.missed(&gap(4_000, 4_999)).expect("it is kept");
+    let missed = |gap: Gap| match there.missed(&gap) {
+        Missed::Word(word) => word,
+        gone => panic!("{gone:?}"),
+    };
+    let part = missed(gap(4_000, 4_999));
     assert_eq!((part.first, part.lines[0].as_str(), part.last()), (4_000, "line 4000", Some(4_999)));
-    assert_eq!(there.missed(&gap(1_000, 5_000)).and_then(|word| word.last()), Some(1_000 + 1_024 - 1), "a long one comes in parts");
-    assert_eq!(there.missed(&gap(904, 904)), None, "the oldest are gone");
-    assert!(there.missed(&gap(905, 905)).is_some());
-    assert_eq!(there.missed(&gap(5_000, 5_001)), None);
-    assert_eq!(there.missed(&Gap { boot: 8, ..gap(4_000, 4_000) }), None);
+    assert_eq!(missed(gap(1_000, 5_000)).last(), Some(1_000 + 1_024 - 1), "a long one comes in parts");
+    assert_eq!(there.missed(&gap(904, 904)), Missed::Gone, "the oldest are gone");
+    assert_eq!(missed(gap(905, 905)).lines, ["line 905"]);
+    assert_eq!(there.missed(&Gap { boot: 8, ..gap(4_000, 4_000) }), Missed::Gone, "from before the last start");
+    for (first, last) in [(5_000, 5_001), (4_001, 4_000), (0, 4_000)] {
+        assert_eq!(there.missed(&gap(first, last)), Missed::NotMine);
+    }
+    assert_eq!(there.missed(&Gap { origin: Arc::from("s2"), ..gap(4_000, 4_000) }), Missed::NotMine);
+    assert_eq!(there.note(Vec::new()), Err(NoWord::Empty));
+    assert_eq!(there.note(vec!["x".to_string(); MOST_LINES + 1]), Err(NoWord::TooMany));
+    assert_eq!(there.note(vec!["x".to_string(), "two\nlines".to_string()]), Err(NoWord::Line(1)));
+    assert_eq!(there.says(), (7, 5_000), "what is no change gets no number");
 }
 
 #[test]

@@ -3,20 +3,20 @@
 
 use std::{
     collections::BTreeMap,
-    io,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
 use crate::{
-    files::{self, Getting, Shelf, Source, Step},
-    kept::{Kept, Trouble},
+    fault::Fault,
+    files::{self, Came, Getting, NoSource, NotFetched, Shelf, Source, Step, Unfinished},
+    kept::{Kept, NotCompared, Trouble},
     link::Link,
     list::{News, Refused, Signed, MOST_BYTES},
     me::Me,
-    peer::{lock, Failed, Peer, Question},
+    peer::{lock, Peer, Question},
     Digest, Id,
 };
 
@@ -33,6 +33,20 @@ struct Roster {
     peers: BTreeMap<Id, Arc<Peer>>,
 }
 
+/// Whether the servers that were asked have the list that is here. The owner must hear the last two: his change may be lost.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Agreement {
+    /// None has answered yet.
+    #[default]
+    NotCompared,
+    Agree,
+    /// Two changes were made at the same time, and one of them is lost: he looks at his servers and makes it again. It stays until the next change.
+    LostChange,
+    /// Another server has another list with the number of this one. It stays until the next change.
+    Conflict { serial: u64 },
+}
+
 /// A network with this server in it.
 #[derive(Debug)]
 pub struct Net {
@@ -42,13 +56,13 @@ pub struct Net {
     /// The files that this server gives to the others.
     pub shelf: Shelf,
     roster: Mutex<Roster>,
-    warning: Mutex<Option<String>>,
+    agreement: Mutex<Agreement>,
 }
 
 impl Net {
     #[must_use]
     pub fn new(me: Arc<Me>, kept: Arc<Kept>, network: &str) -> Net {
-        Net { me, kept, network: network.to_string(), shelf: Shelf::default(), roster: Mutex::default(), warning: Mutex::default() }
+        Net { me, kept, network: network.to_string(), shelf: Shelf::default(), roster: Mutex::default(), agreement: Mutex::default() }
     }
 
     #[must_use]
@@ -69,7 +83,7 @@ impl Net {
     /// The other servers, in the order of their ids. One that the list names no more has no links from this moment on, one with other addresses is a new one.
     #[must_use]
     pub fn peers(&self) -> Vec<Arc<Peer>> {
-        let held = self.kept.held();
+        let held = self.kept.held().list().cloned();
         let mut roster = lock(&self.roster);
         let is_same = match (&roster.of, &held) {
             (Some(of), Some(held)) => Arc::ptr_eq(of, held),
@@ -99,16 +113,14 @@ impl Net {
         self.peers().into_iter().find(|peer| peer.id == *id)
     }
 
-    /// What the owner must hear about his list: two changes at once. It stays until a newer list comes without one.
-    #[must_use]
-    pub fn warning(&self) -> Option<String> {
-        self.warning.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    pub fn agreement(&self) -> Agreement {
+        *lock(&self.agreement)
     }
 
     /// Answers the questions of another server until the link ends. The ones of the crate (the list, files) are answered here, every other goes to `program`.
-    pub fn serve(&self, link: &mut Link, wait: Duration, program: &mut dyn FnMut(&mut Link, Vec<u8>) -> io::Result<()>) -> io::Error {
+    pub fn serve(&self, link: &mut Link, wait: Duration, program: &mut dyn FnMut(&mut Link, Vec<u8>) -> Result<(), Fault>) -> Fault {
         if link.network() != self.network {
-            return io::Error::new(io::ErrorKind::InvalidInput, "the link is one of another network");
+            return Fault::OtherNetwork;
         }
         link.serve(wait, &mut |link, question| match self.answer(&question) {
             Some((first, body)) => link.reply(first.as_bytes(), &body, b"", Instant::now() + LONG),
@@ -126,20 +138,19 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// No answer, or [`Trouble`] with what it gave.
-    pub fn compare(&self, peer: &Arc<Peer>) -> Result<News, String> {
+    /// [`NotCompared`].
+    pub fn compare(&self, peer: &Arc<Peer>) -> Result<News, NotCompared> {
         let question = Question { words: &self.kept.question(), most: MOST_BYTES, wait: SHORT, may_repeat: true };
-        let answer = peer.ask(&self.me, &question).map_err(|failed| failed.to_string())?;
+        let answer = peer.ask(&self.me, &question).map_err(NotCompared::Failed)?;
         let taken = self.kept.take(&answer);
-        let warning = match &taken {
-            Ok(News::Same) => return Ok(News::Same),
-            Ok(News::Newer) => None,
-            Ok(News::LostChange) => Some(format!("two changes of the network {} were made at the same time, and one of them is lost: look at its servers and make the change again", self.network)),
-            Err(Trouble::Refused(refused @ Refused::Conflict { .. })) => Some(refused.to_string()),
-            Err(trouble) => return Err(trouble.to_string()),
+        let mut agreement = lock(&self.agreement);
+        *agreement = match (&taken, *agreement) {
+            (Ok(News::Same), Agreement::NotCompared) | (Ok(News::Newer), _) => Agreement::Agree,
+            (Ok(News::LostChange), _) => Agreement::LostChange,
+            (Err(NotCompared::Trouble(Trouble::Refused(Refused::Conflict { serial }))), _) => Agreement::Conflict { serial: *serial },
+            (Ok(News::Same) | Err(_), before) => before,
         };
-        *lock(&self.warning) = warning;
-        taken.map_err(|trouble| trouble.to_string())
+        taken
     }
 
     /// Fetches the file `id` to the place `to`, from every server of `from` at the same time, until `deadline` at the latest. The servers that fetch it as well
@@ -147,45 +158,77 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// Why it is not there: the last reason of a server, or the disk.
-    pub fn fetch(&self, id: &Digest, to: &Path, from: &[Arc<Peer>], deadline: Instant) -> Result<(), String> {
+    /// Why it is not there: a reason of each server, or the disk.
+    pub fn fetch(&self, id: &Digest, to: &Path, from: &[Arc<Peer>], deadline: Instant) -> Result<(), NotFetched> {
+        let mut reasons = Reasons::default();
         let sheet = from.iter().find_map(|peer| {
             let question = Question { words: &files::ask_sheet(id), most: files::MOST_SHEET, wait: SHORT, may_repeat: true };
-            peer.ask(&self.me, &question).ok().and_then(|answer| files::sheet_in(id, &answer))
+            let sheet = peer.ask(&self.me, &question).map_err(NoSource::Failed).and_then(|answer| files::sheet_in(id, &answer));
+            sheet.map_err(|why| reasons.note(&peer.name, why)).ok()
         });
-        let sheet = sheet.ok_or("no server has the file")?;
-        let getting = Arc::new(Getting::new(sheet, to, self.me.id()).map_err(|error| format!("{}: {error}", to.display()))?);
+        let Some(sheet) = sheet else { return Err(NotFetched::From(reasons.0)) };
+        let getting = Arc::new(Getting::new(sheet, to, self.me.id()).map_err(|error| NotFetched::Disk(to.to_path_buf(), error))?);
         self.shelf.put_coming(&self.network, &getting);
-        let why = thread::scope(|threads| {
-            let sources: Vec<_> = from.iter().flat_map(|peer| std::iter::repeat_n(peer, SOURCES)).map(|peer| threads.spawn(|| self.source(peer, &getting, deadline))).collect();
-            sources.into_iter().filter_map(|source| source.join().unwrap_or_else(|_| Err("a thread ended".to_string())).err()).last()
+        let ends: Vec<Result<(), NotFetched>> = thread::scope(|threads| {
+            let sources: Vec<_> = from.iter().flat_map(|peer| std::iter::repeat_n(peer, SOURCES)).map(|peer| (peer, threads.spawn(|| self.source(peer, &getting, deadline)))).collect();
+            sources.into_iter().map(|(peer, source)| source.join().unwrap_or_else(|_| Err(NotFetched::From(vec![(peer.name.clone(), NoSource::Ended)])))).collect()
         });
         match getting.finish() {
             Ok(()) => {
                 self.shelf.put_whole(&self.network, &getting);
-                Ok(())
+                return Ok(());
             }
-            Err(error) => {
+            Err(Unfinished::Disk(path, error)) => {
                 self.shelf.take_off(&self.network, id);
-                Err(why.unwrap_or_else(|| error.to_string()))
+                return Err(NotFetched::Disk(path, error));
+            }
+            Err(Unfinished::Missing { .. }) => self.shelf.take_off(&self.network, id),
+        }
+        for end in ends {
+            match end {
+                Ok(()) => {}
+                Err(disk @ NotFetched::Disk(..)) => return Err(disk),
+                Err(NotFetched::From(more)) => more.into_iter().for_each(|(name, why)| reasons.note(&name, why)),
             }
         }
+        Err(NotFetched::From(reasons.0))
     }
 
-    fn source(&self, peer: &Arc<Peer>, getting: &Arc<Getting>, deadline: Instant) -> Result<(), String> {
+    fn source(&self, peer: &Arc<Peer>, getting: &Arc<Getting>, deadline: Instant) -> Result<(), NotFetched> {
+        let leave = |why| NotFetched::From(vec![(peer.name.clone(), why)]);
         let mut source = Source::new(Arc::clone(getting));
-        let mut answer = None;
+        let mut came = Came::Nothing;
         loop {
-            let left = deadline.checked_duration_since(Instant::now()).ok_or("the file did not come in time")?;
-            match source.next(answer.take()).map_err(|error| error.to_string())? {
+            let step = source.next(came).map_err(|error| getting.disk(error))?;
+            let left = deadline.checked_duration_since(Instant::now()).ok_or_else(|| leave(NoSource::Late))?;
+            came = match step {
                 Step::Ask(words) => {
                     let question = Question { words: &words, most: Step::MOST, wait: LONG.min(left), may_repeat: true };
-                    answer = Some(peer.ask(&self.me, &question).map_err(|failed: Failed| failed.to_string()));
+                    match peer.ask(&self.me, &question) {
+                        Ok(reply) => Came::Reply(reply),
+                        Err(failed) => Came::Failed(failed),
+                    }
                 }
-                Step::Wait(rest) => thread::sleep(rest.min(left)),
+                Step::Wait(rest) => {
+                    thread::sleep(rest.min(left));
+                    Came::Nothing
+                }
                 Step::Whole => return Ok(()),
-                Step::Leave(why) => return Err(format!("{}: {why}", peer.name)),
-            }
+                Step::Leave(why) => return Err(leave(why)),
+            };
+        }
+    }
+}
+
+/// The last reason of each server, by name.
+#[derive(Default)]
+struct Reasons(Vec<(String, NoSource)>);
+
+impl Reasons {
+    fn note(&mut self, name: &str, why: NoSource) {
+        match self.0.iter_mut().find(|(have, _)| have == name) {
+            Some(held) => held.1 = why,
+            None => self.0.push((name.to_string(), why)),
         }
     }
 }

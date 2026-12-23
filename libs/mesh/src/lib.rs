@@ -7,6 +7,7 @@
 //! - [`tell`]: the changes of each server by number, so that nobody misses one.
 //! - [`files`]: large files in pieces, each with its digest, from every server that has some.
 //! - [`answer`]: what came of a command that several servers got, one row for each.
+//! - [`fault`]: why a link is none, or ended.
 //!
 //! What is made of it:
 //! - [`kept`]: the list as a file, changed by one program at a time.
@@ -33,6 +34,7 @@ use azul_crypto::{
 };
 
 pub mod answer;
+pub mod fault;
 pub mod files;
 pub mod kept;
 pub mod link;
@@ -47,7 +49,7 @@ pub mod record;
 pub mod standing;
 pub mod tell;
 
-pub use me::{Me, Members};
+pub use me::{Me, Member, Members};
 
 /// The suite of every signature here: a classical and a post-quantum one, and both must verify.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;

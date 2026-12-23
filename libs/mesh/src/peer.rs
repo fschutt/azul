@@ -12,12 +12,13 @@ use std::{
 };
 
 use crate::{
-    answer::{Answer, Sent, Why},
+    answer::{Answer, Cause, Net, Reason, Sent},
+    fault::Fault,
     link::{call, Link},
     list::Server,
     me::Me,
     record::{Reply, MOST_RECORD},
-    standing::Standing,
+    standing::{Change, Standing, Watch},
     Id,
 };
 
@@ -34,53 +35,81 @@ pub const CONNECT_TIME: Duration = Duration::from_millis(if cfg!(test) { 15_000 
 pub const HANDSHAKE_TIME: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 3_000 });
 
 /// Why a question has no answer.
+///
+/// [`Failed::sent`] says whether the server may have got it.
+#[must_use]
 #[derive(Debug)]
 pub enum Failed {
-    /// Nobody listens at its addresses, or no way leads there: this counts against the server. It has not got the question.
-    Unreachable(String),
-    /// There is no link for another reason: its places are taken, the time was too short, this server has no socket left. It has not got the question.
-    NoLink(String),
+    /// The signed list names no address of this server.
+    NoAddress,
+    /// Nobody listens at its addresses, or no way leads there.
+    Unreachable(io::Error),
+    /// The signed list names it no more.
+    Removed,
+    /// Too many questions waited for a link to it.
+    Busy,
+    /// The question is longer than one may be.
+    LongQuestion,
+    /// This server has no socket for it.
+    NoSocket(io::Error),
+    /// Somebody took the connection, and it became no link.
+    NoLink(Fault),
     /// The question went out and no whole answer came back: the server may have done what it was asked for.
-    NoAnswer(io::Error),
+    NoAnswer(Fault),
+    /// The question went out on a link that waited and broke under it (`first`), and then there was no new link for it (`then`).
+    Cut { first: Fault, then: Box<Failed> },
 }
 
 impl Failed {
-    /// Whether the server has certainly not got the question, so that it can be put again, here or to another one.
+    /// [`Sent::No`]: the server has certainly not got the question, so it can be put again, here or to another one.
     #[must_use]
-    pub const fn was_not_asked(&self) -> bool {
-        matches!(self, Failed::Unreachable(_) | Failed::NoLink(_))
+    pub const fn sent(&self) -> Sent {
+        match self {
+            Failed::NoAddress | Failed::Unreachable(_) | Failed::Removed | Failed::Busy | Failed::LongQuestion | Failed::NoSocket(_) | Failed::NoLink(_) => Sent::No,
+            Failed::NoAnswer(_) | Failed::Cut { .. } => Sent::Maybe,
+        }
     }
 }
 
 impl fmt::Display for Failed {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failed::Unreachable(why) | Failed::NoLink(why) => out.write_str(why),
-            Failed::NoAnswer(error) => write!(out, "no answer: {error}"),
+            Failed::NoAddress => out.write_str("the signed list names no address of this server"),
+            Failed::Unreachable(error) => write!(out, "nobody answers there: {error}"),
+            Failed::Removed => out.write_str("it is no server of the network any more"),
+            Failed::Busy => out.write_str("too many questions wait for a link to it"),
+            Failed::LongQuestion => out.write_str("the question is too long"),
+            Failed::NoSocket(error) => write!(out, "this server has no connection for it: {error}"),
+            Failed::NoLink(fault) => write!(out, "no link: {fault}"),
+            Failed::NoAnswer(fault) => write!(out, "no answer: {fault}"),
+            Failed::Cut { first, then } => write!(out, "no answer: {first}, and then {then}"),
         }
     }
 }
 
 impl std::error::Error for Failed {}
 
-impl<T> From<Failed> for Answer<T> {
-    fn from(failed: Failed) -> Answer<T> {
-        let (sent, code) = match &failed {
-            Failed::Unreachable(_) => (Sent::No, "unreachable"),
-            Failed::NoLink(_) => (Sent::No, "no-link"),
-            Failed::NoAnswer(error) if error.kind() == io::ErrorKind::TimedOut => (Sent::Maybe, "timeout"),
-            Failed::NoAnswer(_) => (Sent::Maybe, "link-lost"),
+impl<T, W: Cause> From<Failed> for Answer<T, W> {
+    fn from(failed: Failed) -> Answer<T, W> {
+        let text = failed.to_string();
+        let why = match &failed {
+            Failed::NoAddress | Failed::Unreachable(_) => Net::Unreachable,
+            Failed::Removed | Failed::Busy | Failed::LongQuestion | Failed::NoSocket(_) | Failed::NoLink(_) => Net::NoLink,
+            // An answer came: nobody has to ask whether the question arrived.
+            Failed::NoAnswer(Fault::Odd(_)) => return Answer::NotKnown(Reason::new(Net::Unreadable.into(), text)),
+            Failed::NoAnswer(Fault::Late) | Failed::Cut { first: Fault::Late, .. } => Net::TimedOut,
+            Failed::NoAnswer(_) | Failed::Cut { .. } => Net::LinkLost,
         };
-        Answer::NoAnswer { sent, why: Why::new(code, failed.to_string()) }
+        Answer::NoAnswer { sent: failed.sent(), reason: Reason::new(why.into(), text) }
     }
 }
 
 /// The failure of a question that was put a second time, after the first try ended with `first`: what went out then stays sent, also when there is no link now.
-fn after(first: &io::Error, second: Failed) -> Failed {
-    Failed::NoAnswer(match second {
-        Failed::Unreachable(why) | Failed::NoLink(why) => io::Error::new(first.kind(), format!("{first}, and then no link: {why}")),
-        Failed::NoAnswer(error) => error,
-    })
+fn after(first: Fault, second: Failed) -> Failed {
+    match second.sent() {
+        Sent::No => Failed::Cut { first, then: Box::new(second) },
+        Sent::Maybe => second,
+    }
 }
 
 /// A question.
@@ -103,10 +132,6 @@ fn nobody_there(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable | io::ErrorKind::TimedOut | io::ErrorKind::AddrNotAvailable)
 }
 
-fn gone() -> Failed {
-    Failed::NoLink("it is no server of the network any more".to_string())
-}
-
 /// A place among the links that are being opened; free again when this is dropped.
 struct Opening<'a>(&'a Peer);
 
@@ -124,9 +149,7 @@ pub struct Peer {
     pub id: Id,
     pub network: String,
     pub addresses: Vec<SocketAddr>,
-    standing: Mutex<Standing>,
-    /// Why the last question about its health failed.
-    problem: Mutex<Option<String>>,
+    watch: Mutex<Watch>,
     /// The links that wait: number, link, since when.
     idle: Mutex<Vec<(u64, Link, Instant)>>,
     /// The link of the health question.
@@ -157,9 +180,9 @@ pub struct Lease {
 impl Lease {
     /// # Errors
     ///
-    /// A closed link.
-    pub fn link(&mut self) -> io::Result<&mut Link> {
-        self.link.as_mut().ok_or_else(|| io::ErrorKind::NotConnected.into())
+    /// [`Fault::Broken`].
+    pub fn link(&mut self) -> Result<&mut Link, Fault> {
+        self.link.as_mut().ok_or(Fault::Broken)
     }
 
     /// The question was answered to its end: the link can carry the next one.
@@ -176,7 +199,7 @@ impl Lease {
         }
     }
 
-    fn exchange(&mut self, question: &Question<'_>) -> io::Result<Reply> {
+    fn exchange(&mut self, question: &Question<'_>) -> Result<Reply, Fault> {
         self.link()?.ask(question.words, question.most, Instant::now() + question.wait)
     }
 }
@@ -197,8 +220,7 @@ impl Peer {
             id: server.id,
             network: network.to_string(),
             addresses: server.addresses.clone(),
-            standing: Mutex::default(),
-            problem: Mutex::default(),
+            watch: Mutex::default(),
             idle: Mutex::default(),
             health: Mutex::default(),
             opening: Mutex::default(),
@@ -210,26 +232,25 @@ impl Peer {
         }
     }
 
-    #[must_use]
     pub fn standing(&self) -> Standing {
-        lock(&self.standing).clone()
+        if self.is_gone() { Standing::Removed } else { lock(&self.watch).standing().clone() }
     }
 
-    /// Why it did not answer the last question about its health; `None` when it did, or was not asked yet.
+    /// Whether the next answers decide something ([`Watch::is_turning`]): it is asked again soon, not at the next turn.
     #[must_use]
-    pub fn problem(&self) -> Option<String> {
-        lock(&self.problem).clone()
+    pub fn is_turning(&self, now: u64) -> bool {
+        !self.is_gone() && lock(&self.watch).is_turning(now)
     }
 
-    /// Notes whether the server answered the question about its health; returns the new state when it changed. A server that went down loses its links, so
-    /// a question that waits on one ends now and can be put elsewhere.
-    pub fn note(&self, result: Result<(), String>, now: u64) -> Option<bool> {
-        let changed = lock(&self.standing).note(result.is_ok(), now);
-        *lock(&self.problem) = result.err();
-        if changed == Some(false) {
-            self.cut();
+    /// Notes what came of the question about its health; an answer that is not good is a failure ([`Fault::Odd`] when it cannot be read). A server that went down
+    /// loses its links, so a question that waits on one ends now and can be put elsewhere.
+    pub fn note(&self, result: Result<(), Failed>, now: u64) -> Change {
+        let change = lock(&self.watch).note(result, now);
+        match change {
+            Change::Down => self.cut(),
+            Change::Same | Change::Up => {}
         }
-        changed
+        change
     }
 
     /// It is no server of the network any more: its links end, and none is opened again, also by a question that is on its way.
@@ -299,12 +320,12 @@ impl Peer {
     ///
     /// # Errors
     ///
-    /// [`Failed::Unreachable`] or [`Failed::NoLink`].
+    /// [`Failed`]; the server has not got anything then.
     pub fn lease(self: &Arc<Peer>, me: &Me, fresh: bool) -> Result<Lease, Failed> {
         let deadline = Instant::now() + CONNECT_TIME + HANDSHAKE_TIME;
         loop {
             if self.is_gone() {
-                return Err(gone());
+                return Err(Failed::Removed);
             }
             // The one that waited the shortest is taken, so that the others run out of their time when there is little to do.
             while let Some((number, mut link, since)) = if fresh { None } else { let next = lock(&self.idle).pop(); next } {
@@ -323,7 +344,7 @@ impl Peer {
                 continue;
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
-                return Err(Failed::NoLink("too many questions wait for a link to it".to_string()));
+                return Err(Failed::Busy);
             };
             drop(self.bell.wait_timeout(opening, left).unwrap_or_else(PoisonError::into_inner));
         }
@@ -333,7 +354,7 @@ impl Peer {
 
     /// A new link, over the first of its addresses that takes one.
     fn connect(self: &Arc<Peer>, me: &Me) -> Result<Lease, Failed> {
-        let mut last = Failed::Unreachable("the signed list names no address of this server".to_string());
+        let mut last = Failed::NoAddress;
         for address in &self.addresses {
             match self.connect_to(address, me) {
                 Ok(lease) => return Ok(lease),
@@ -344,14 +365,13 @@ impl Peer {
     }
 
     fn connect_to(self: &Arc<Peer>, address: &SocketAddr, me: &Me) -> Result<Lease, Failed> {
-        let stream = TcpStream::connect_timeout(address, CONNECT_TIME).map_err(|error| if nobody_there(&error) { Failed::Unreachable(error.to_string()) } else { Failed::NoLink(error.to_string()) })?;
-        let no_link = |error: io::Error| Failed::NoLink(error.to_string());
-        stream.set_nodelay(true).map_err(no_link)?;
+        let stream = TcpStream::connect_timeout(address, CONNECT_TIME).map_err(|error| if nobody_there(&error) { Failed::Unreachable(error) } else { Failed::NoSocket(error) })?;
+        stream.set_nodelay(true).map_err(Failed::NoSocket)?;
         let number = self.links.fetch_add(1, Ordering::Relaxed);
-        lock(&self.open).insert(number, stream.try_clone().map_err(no_link)?);
+        lock(&self.open).insert(number, stream.try_clone().map_err(Failed::NoSocket)?);
         let opened = call(me, stream, &self.network, &self.id, Instant::now() + HANDSHAKE_TIME);
         // Taken off the list while the link was opened: `cut` may have run before this socket was there.
-        let link = opened.map_err(no_link).and_then(|link| if self.is_gone() { Err(gone()) } else { Ok(link) });
+        let link = opened.map_err(Failed::NoLink).and_then(|link| if self.is_gone() { Err(Failed::Removed) } else { Ok(link) });
         if link.is_err() {
             lock(&self.open).remove(&number);
         }
@@ -367,7 +387,7 @@ impl Peer {
         let mut kept = lock(&self.health);
         if self.is_gone() {
             *kept = None;
-            return Err(gone());
+            return Err(Failed::Removed);
         }
         let mut first = None;
         if let Some(mut lease) = kept.take().filter(|lease| lease.link.as_ref().is_some_and(|link| !link.is_due())) {
@@ -376,11 +396,11 @@ impl Peer {
                     *kept = Some(lease);
                     return Ok(answer);
                 }
-                Err(error) => first = Some(error),
+                Err(fault) => first = Some(fault),
             }
         }
         // There was no link, or the server on the other side is a new one.
-        let mut lease = self.connect(me).map_err(|why| match &first {
+        let mut lease = self.connect(me).map_err(|why| match first {
             Some(first) => after(first, why),
             None => why,
         })?;
@@ -396,14 +416,14 @@ impl Peer {
     /// [`Failed`], which says whether the server may have got the question.
     pub fn ask(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Reply, Failed> {
         if question.words.len() > MOST_RECORD {
-            return Err(Failed::NoLink("the question is too long".to_string()));
+            return Err(Failed::LongQuestion);
         }
         let mut lease = self.lease(me, false)?;
         let answer = match lease.exchange(question) {
             // A link that waited may have ended with the server on the other side; the server that is there now gets the question.
-            Err(first) if question.may_repeat && lease.reused && first.kind() != io::ErrorKind::TimedOut => {
+            Err(first) if question.may_repeat && lease.reused && !matches!(first, Fault::Late) => {
                 drop(lease);
-                lease = self.lease(me, true).map_err(|why| after(&first, why))?;
+                lease = self.lease(me, true).map_err(|why| after(first, why))?;
                 lease.exchange(question)
             }
             answer => answer,

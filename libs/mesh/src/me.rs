@@ -2,7 +2,7 @@
 //! ([`crate::link`]) and for tokio (`crate::open`).
 
 use std::{
-    io,
+    fmt,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -21,8 +21,9 @@ use rustls::{
 };
 
 use crate::{
+    fault::Fault,
     proof::{self, Claim, Part, EXPORTER_BYTES},
-    record::{bad, denied, Kind},
+    record::Kind,
     Id, SUITE,
 };
 
@@ -35,9 +36,63 @@ static HYBRID: [u16; 3] = [0x11EB, 0x11EC, 0x11ED];
 /// What stands before the 32 bytes of an Ed25519 key in its private (PKCS 8) form.
 static PRIVATE: [u8; 16] = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 
+/// Whether a server is in a network now.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Member {
+    Yes,
+    No,
+    /// The list cannot be read. Nobody gets in by that, and a person hears another reason than "no".
+    NotKnown,
+}
+
+impl Member {
+    pub(crate) const fn admit(self) -> Result<(), Fault> {
+        match self {
+            Member::Yes => Ok(()),
+            Member::No => Err(Fault::NotMember),
+            Member::NotKnown => Err(Fault::MemberNotKnown),
+        }
+    }
+}
+
 /// Whether a network, by its name, has the server with this id as a member now. It is asked for every link and for every record on it, so it looks at the list that
-/// holds at that moment ([`crate::kept::Kept::held`]) and at no copy.
-pub type Members = Arc<dyn Fn(&str, &Id) -> bool + Send + Sync>;
+/// holds at that moment ([`crate::kept::Held::member`]) and at no copy.
+pub type Members = Arc<dyn Fn(&str, &Id) -> Member + Send + Sync>;
+
+/// Why this server cannot make links.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoMe {
+    /// Its signing keys are of another suite.
+    OtherSuite,
+    /// The TLS provider has a key exchange that is not hybrid, or none. It is refused and not left out: the program would believe that it is used.
+    NotHybrid,
+    /// The system gave no randomness.
+    NoRandomness,
+    /// The provider does not give the public part of its key.
+    NoKey,
+    Tls(rustls::Error),
+}
+
+impl fmt::Display for NoMe {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoMe::OtherSuite => out.write_str("a server signs with keys of suite 3"),
+            NoMe::NotHybrid => out.write_str("the TLS of a link takes hybrid key exchange only"),
+            NoMe::NoRandomness => out.write_str("the system gave no randomness"),
+            NoMe::NoKey => out.write_str("the TLS provider does not give the public part of its key"),
+            NoMe::Tls(error) => error.fmt(out),
+        }
+    }
+}
+
+impl std::error::Error for NoMe {}
+
+impl From<rustls::Error> for NoMe {
+    fn from(error: rustls::Error) -> NoMe {
+        NoMe::Tls(error)
+    }
+}
 
 /// Takes every key of TLS that signed its handshake: who the server is says the proof that follows, not this key.
 #[derive(Debug)]
@@ -85,31 +140,29 @@ impl Me {
     ///
     /// # Errors
     ///
-    /// Keys of another suite, a provider with a key exchange that is not hybrid (it is refused, not left out: the program would believe that it is used), or
-    /// one that knows no Ed25519.
-    pub fn new(keys: SigningKeys, provider: Arc<CryptoProvider>, members: Members) -> Result<Me, String> {
+    /// [`NoMe`].
+    pub fn new(keys: SigningKeys, provider: Arc<CryptoProvider>, members: Members) -> Result<Me, NoMe> {
         if keys.suite() != SUITE {
-            return Err("a server signs with keys of suite 3".to_string());
+            return Err(NoMe::OtherSuite);
         }
         if provider.kx_groups.is_empty() || provider.kx_groups.iter().any(|group| !HYBRID.contains(&u16::from(group.name()))) {
-            return Err("the TLS of a link takes hybrid key exchange only".to_string());
+            return Err(NoMe::NotHybrid);
         }
-        let text = |error: rustls::Error| error.to_string();
         let mut private = PRIVATE.to_vec();
         let mut seed = [0u8; 32];
-        OsRng.fill(&mut seed).map_err(|_| "the system gave no randomness".to_string())?;
+        OsRng.fill(&mut seed).map_err(|_| NoMe::NoRandomness)?;
         private.extend_from_slice(&seed);
-        let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private))).map_err(text)?;
-        let public = key.public_key().ok_or("the TLS provider does not give the public part of its key")?.as_ref().to_vec();
+        let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private)))?;
+        let public = key.public_key().ok_or(NoMe::NoKey)?.as_ref().to_vec();
         let key = CertifiedKey::new(vec![CertificateDer::from(public)], key);
 
         let only = &[&rustls::version::TLS13];
-        let mut calls = ClientConfig::builder_with_provider(Arc::clone(&provider)).with_protocol_versions(only).map_err(text)?.dangerous().with_custom_certificate_verifier(Arc::new(AnyKey(Arc::clone(&provider)))).with_no_client_auth();
+        let mut calls = ClientConfig::builder_with_provider(Arc::clone(&provider)).with_protocol_versions(only)?.dangerous().with_custom_certificate_verifier(Arc::new(AnyKey(Arc::clone(&provider)))).with_no_client_auth();
         calls.alpn_protocols = vec![PROTOCOL.to_vec()];
         calls.enable_sni = false;
         // Each link has a key exchange and proofs of its own, and nothing comes on a link that nobody asked for ([`crate::link::Link::is_stale`]).
         calls.resumption = Resumption::disabled();
-        let mut answers = ServerConfig::builder_with_provider(provider).with_protocol_versions(only).map_err(text)?.with_no_client_auth().with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(key))));
+        let mut answers = ServerConfig::builder_with_provider(provider).with_protocol_versions(only)?.with_no_client_auth().with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(key))));
         answers.alpn_protocols = vec![PROTOCOL.to_vec()];
         answers.send_tls13_tickets = 0;
         answers.session_storage = Arc::new(NoServerSessionStorage {});
@@ -121,45 +174,42 @@ impl Me {
     pub const fn id(&self) -> &Id {
         &self.id
     }
-    /// Whether the network has this server as a member now, for a program that speaks something of its own on a link that is open (HTTP): it asks for every request.
-    #[must_use]
-    pub fn is_member(&self, network: &str, id: &Id) -> bool {
-        *id != self.id && (self.members)(network, id)
+    /// Whether the network has this other server as a member now, for a program that speaks something of its own on a link that is open (HTTP): it asks for every
+    /// request.
+    pub fn member(&self, network: &str, id: &Id) -> Member {
+        if *id == self.id { Member::No } else { (self.members)(network, id) }
     }
 
     /// The proof of this server to the server `other`.
-    pub(crate) fn prove(&self, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES]) -> io::Result<Vec<u8>> {
-        proof::make(&self.keys, part, network, other, exporter, &mut OsRng).map_err(bad)
+    pub(crate) fn prove(&self, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<Vec<u8>, Fault> {
+        proof::make(&self.keys, part, network, other, exporter, &mut OsRng).map_err(Fault::Own)
     }
 
     /// The caller's proof to the server `wanted`.
-    pub(crate) fn call(&self, network: &str, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> io::Result<Vec<u8>> {
+    pub(crate) fn call(&self, network: &str, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<Vec<u8>, Fault> {
         self.prove(Part::Caller, network, wanted, exporter)
     }
 
     /// Whether a link to the server `wanted` may be begun.
-    pub(crate) fn may_call(&self, network: &str, wanted: &Id) -> io::Result<()> {
-        if !self.is_member(network, wanted) {
-            return Err(denied("this is no other server of the network"));
-        }
-        Ok(())
+    pub(crate) fn may_call(&self, network: &str, wanted: &Id) -> Result<(), Fault> {
+        self.member(network, wanted).admit()
     }
 
     /// Judges the proof with which the server `wanted` answered.
-    pub(crate) fn meet(&self, proof: &[u8], network: &str, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> io::Result<Proven> {
-        let claim = Claim::read(proof).map_err(bad)?;
+    pub(crate) fn meet(&self, proof: &[u8], network: &str, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<Proven, Fault> {
+        let claim = Claim::read(proof)?;
         if claim.id != *wanted || claim.network != network {
-            return Err(denied("another server is at this address than the list names"));
+            return Err(Fault::OtherServer);
         }
-        claim.check(Part::Answerer, &self.id, exporter).map_err(|why| denied(&why.to_string()))?;
+        claim.check(Part::Answerer, &self.id, exporter)?;
         Ok(self.proven(claim))
     }
 
     /// Judges the proof of a caller, and makes the one that answers it. Whether it is a member is asked before its signature is checked.
-    pub(crate) fn admit(&self, proof: &[u8], exporter: &[u8; EXPORTER_BYTES]) -> io::Result<(Proven, Vec<u8>)> {
-        let claim = Claim::read(proof).map_err(bad)?;
+    pub(crate) fn admit(&self, proof: &[u8], exporter: &[u8; EXPORTER_BYTES]) -> Result<(Proven, Vec<u8>), Fault> {
+        let claim = Claim::read(proof)?;
         self.may_call(&claim.network, &claim.id)?;
-        claim.check(Part::Caller, &self.id, exporter).map_err(|why| denied(&why.to_string()))?;
+        claim.check(Part::Caller, &self.id, exporter)?;
         let proof = self.prove(Part::Answerer, &claim.network, &claim.id, exporter)?;
         Ok((self.proven(claim), proof))
     }
@@ -183,21 +233,19 @@ pub(crate) struct Proven {
 impl Proven {
     /// Whether a record of this kind may go to the other side, or come from it. A server that was taken out gets and says nothing from that moment on, in the
     /// middle of an answer too; a link past its [`LIFE`] ends the question that runs and takes no other.
-    pub(crate) fn allows(&self, kind: Kind) -> io::Result<()> {
+    pub(crate) fn allows(&self, kind: Kind) -> Result<(), Fault> {
         if self.is_broken {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "the link broke before"));
+            return Err(Fault::Broken);
         }
-        if !(self.members)(&self.network, &self.peer) {
-            return Err(denied("the other side is no server of this network any more"));
-        }
+        (self.members)(&self.network, &self.peer).admit()?;
         if kind == Kind::Ask && self.since.elapsed() >= LIFE {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the link is too old"));
+            return Err(Fault::TooOld);
         }
         Ok(())
     }
 
     /// Notes whether something went wrong.
-    pub(crate) fn note<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+    pub(crate) fn note<T>(&mut self, result: Result<T, Fault>) -> Result<T, Fault> {
         self.is_broken |= result.is_err();
         result
     }
