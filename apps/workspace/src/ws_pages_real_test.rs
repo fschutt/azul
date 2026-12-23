@@ -100,6 +100,15 @@ fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let changed = pages.sync_network(&sync("main", &["elsewhere", "web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("taken out");
     assert_eq!((members(), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
     assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
+    // it is out already: that is what the person asked for
+    pages.sync_network(&sync("main", &["web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("out as before");
+    // nobody can say who is in the network now, so nothing changes, and the window does not say that it is done
+    std::fs::write(home.join("lists/main.txt"), "torn").unwrap();
+    for change in [joined("web1"), MemberChange::Left("web2".to_string())] {
+        let refused = pages.sync_network(&sync("main", &["web2", "web3"]), &change);
+        assert!(matches!(&refused, Err(PagesError::Failed(why)) if why.contains("the server list of main on this computer is damaged")), "{refused:?}");
+    }
+    assert_eq!(members(), names(&["web2", "web3"]));
     assert_eq!(pages.sync_network(&sync("other", &["nobody"]), &joined("nobody")), Err(PagesError::Unreachable), "this computer has no login for it");
 }
 

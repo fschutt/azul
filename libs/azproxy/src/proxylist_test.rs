@@ -333,8 +333,8 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     assert_eq!(std::fs::read_to_string(&path).unwrap(), signed);
     let mut alone = network.clone();
     alone.remove("two").unwrap();
-    assert_eq!(build(&home, &alone, &[], &["two"], resolve, NOW).unwrap().members.len(), 1);
-    assert_eq!(build(&home, &alone, &[], &[], resolve, NOW).unwrap().members.len(), 2, "only the command that takes a server out takes it out");
+    assert_eq!(build(&home, &alone, &asked(), &["two"], resolve, NOW).unwrap().members.len(), 1);
+    assert_eq!(build(&home, &alone, &asked(), &[], resolve, NOW).unwrap().members.len(), 2, "only the command that takes a server out takes it out");
     // A server that was set up anew has another key, and one that moved another address, port or place.
     let member = |done: Renewed| match done {
         Renewed::Signed(published) => published.list.members.into_iter().find(|member| member.name == "two").unwrap(),
@@ -346,14 +346,16 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     assert_eq!(member(again().0).id, fingerprint(&[9; 32]));
     is_now(ProxyRecord { peer_port: Some(8080), ..two.clone() });
     assert_eq!(member(again().0).port, Some(8080));
-    is_now(ProxyRecord { login: "deploy@192.0.2.77".to_string(), ..two.clone() });
+    // Where it does not answer it is not: this computer may have an address from before, and the list stands.
+    is_now(ProxyRecord { login: "deploy@192.0.2.77".to_string(), ..two });
+    assert_eq!(member(again().0).addresses, ["192.0.2.12".parse::<IpAddr>().unwrap()]);
+    servers.moves("two", "192.0.2.77", &home);
     assert_eq!(member(again().0).addresses, ["192.0.2.77".parse::<IpAddr>().unwrap()]);
-    is_now(two);
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 7 && published.failed.is_empty()));
+    assert!(matches!(again().0, Renewed::Same));
     // One that joined here and that no list names yet.
     network.add("three").unwrap();
     home.save_network(&network).unwrap();
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.members.len() == 3 && published.list.serial == 8));
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.members.len() == 3 && published.list.serial == 8 && published.failed.is_empty()));
     assert!(matches!(again().0, Renewed::Same));
     // A file here that is no list, or longer than one: the servers have the list.
     let signed = std::fs::read_to_string(&path).unwrap();
@@ -364,14 +366,30 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
         assert_eq!(std::fs::read_to_string(&path).unwrap(), signed);
         assert!(torn.starts_with(&std::fs::read_to_string(path.with_extension("damaged")).unwrap()));
     }
-    // When no server answers its number is not known, so the time takes its place, and the servers take a higher one.
+    // A server that has lost its list is alone until it has one.
+    servers.loses_its_list("three");
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 9 && published.given.len() == 3));
+    assert_eq!(servers.held("three"), servers.held("one"));
+    // When no server answers either, nobody knows who is in the network, and nothing is signed.
     std::fs::write(&path, "torn").unwrap();
     let silence = |is_silent: bool| ["one", "three", "two"].iter().for_each(|name| servers.silence(name, is_silent));
     silence(true);
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == NOW && published.failed.len() == 3));
+    let (done, given) = again();
+    assert!(matches!(&done, Renewed::NotSigned(failure) if failure.code == "nobody-says" && failure.message.contains("is damaged") && failure.message.contains("(one, three)")) && given.is_empty(), "{done:?}");
+    // The word of the server that the command is about is none about the others.
+    servers.silence("two", false);
+    servers.loses_its_list("two");
+    assert!(matches!(again().0, Renewed::NotSigned(failure) if failure.code == "nobody-says"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "torn");
     silence(false);
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == NOW + 1 && published.failed.is_empty()));
-    assert_eq!(servers.held("two").unwrap().0, NOW + 1);
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 10 && published.failed.is_empty()));
+    assert_eq!(servers.held("two"), servers.held("one"));
+}
+
+/// What [`catch_up`] says when every server was asked and none knew anything new.
+#[cfg(feature = "install")]
+fn asked() -> CaughtUp {
+    CaughtUp { found: Found::NothingNewer, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: Vec::new(), bare: Vec::new(), fresh: Vec::new() }
 }
 
 #[cfg(feature = "install")]
@@ -385,9 +403,8 @@ fn a_server_that_leaves_is_told_and_the_last_ones_get_the_empty_list() {
     network.add("one").unwrap();
     network.add("two").unwrap();
     let change = |network: &Network, left: &[&str]| {
-        let caught = CaughtUp { found: Found::NothingNewer, silent: Vec::new(), disputed: Vec::new(), fresh: Vec::new() };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let done = publish_change(&servers, &home, network, caught, left, |_: &str| Vec::new(), NOW, &mut OsRng, &mut out, &mut err).unwrap();
+        let done = publish_change(&servers, &home, network, asked(), left, |_: &str| Vec::new(), NOW, &mut OsRng, &mut out, &mut err).unwrap();
         (done, servers.given(), String::from_utf8(out).unwrap())
     };
     // Nothing was ever signed: the last server of a network leaves without a list, on a computer without a control key too.
