@@ -158,8 +158,8 @@ pub(crate) struct SceneView {
     pub show_hidden: bool,
     pub show_extensions: bool,
     pub sidebar: SidebarMode,
-    pub preview_pane: bool,
-    pub details_pane: bool,
+    pub pane_shows: PaneShows,
+    pub pane_when: PaneWhen,
     pub density: Density,
 }
 
@@ -173,8 +173,8 @@ impl Default for SceneView {
             show_hidden: s.show_hidden,
             show_extensions: s.show_extensions,
             sidebar: s.sidebar,
-            preview_pane: s.preview_pane,
-            details_pane: s.details_pane,
+            pane_shows: s.pane_shows,
+            pane_when: s.pane_when,
             density: s.density,
         }
     }
@@ -582,8 +582,8 @@ impl DriveScene {
                 show_hidden: state.settings.show_hidden,
                 show_extensions: state.settings.show_extensions,
                 sidebar: state.settings.sidebar,
-                preview_pane: state.settings.preview_pane,
-                details_pane: state.settings.details_pane,
+                pane_shows: state.settings.pane_shows,
+                pane_when: state.settings.pane_when,
                 density: state.settings.density,
             },
             tabs,
@@ -721,8 +721,8 @@ impl DriveScene {
         settings.show_hidden = view.show_hidden;
         settings.show_extensions = view.show_extensions;
         settings.sidebar = view.sidebar;
-        settings.preview_pane = view.preview_pane;
-        settings.details_pane = view.details_pane && !view.preview_pane;
+        settings.pane_shows = view.pane_shows;
+        settings.pane_when = view.pane_when;
         settings.density = view.density;
         let (form, phone) = match self.form {
             SceneForm::Auto => (azul::widgets::FormFactor::Auto, false),

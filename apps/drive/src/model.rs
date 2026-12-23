@@ -936,6 +936,40 @@ pub struct Pinned {
     pub name: String,
 }
 
+/// What the pane beside the files shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneShows {
+    /// The file itself.
+    Preview,
+    /// Its size, its dates, its place.
+    Details,
+}
+
+/// When the pane beside the files is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneWhen {
+    /// It comes for one selected item that it can show, and goes again (`pane`).
+    Auto,
+    Always,
+    Off,
+}
+
+impl PaneWhen {
+    pub const ALL: [PaneWhen; 3] = [PaneWhen::Auto, PaneWhen::Always, PaneWhen::Off];
+
+    /// The key of its words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            PaneWhen::Auto => "azdrive-pane-auto",
+            PaneWhen::Always => "azdrive-pane-always",
+            PaneWhen::Off => "azdrive-pane-off",
+        }
+    }
+}
+
 /// Where a new window opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -960,8 +994,9 @@ pub struct Settings {
     pub item_checkboxes: bool,
     /// The left sidebar's state; it starts as the rail, as every app does.
     pub sidebar: SidebarMode,
-    pub preview_pane: bool,
-    pub details_pane: bool,
+    /// What the pane beside the files shows, and when it is there.
+    pub pane_shows: PaneShows,
+    pub pane_when: PaneWhen,
     /// The preview pane's width at the window's right (px; 0: the widget's default) and its
     /// height at a phone's foot, as the user last dragged them.
     pub preview_width: f32,
@@ -1027,8 +1062,8 @@ impl Default for Settings {
             show_extensions: true,
             item_checkboxes: false,
             sidebar: SidebarMode::Rail,
-            preview_pane: true,
-            details_pane: false,
+            pane_shows: PaneShows::Preview,
+            pane_when: PaneWhen::Auto,
             preview_width: 0.0,
             preview_height: 0.0,
             columns: ColumnLayout::default(),
@@ -1349,16 +1384,14 @@ mod tests {
         assert_eq!(ta.push('x', 12_400), "x", "900 ms later: a new search");
     }
 
-    /// The defaults are the user's settings of the design: the navigation and preview panes
-    /// (the details pane shares the preview's side and is off), File contents on, and the
-    /// search over the open folder's drive.
+    /// The defaults are the user's settings of the design: a preview that comes and goes by itself, File contents on, and the search over the
+    /// open folder's drive.
     #[test]
     fn the_defaults_are_the_users_final_settings() {
         let settings = Settings::default();
         assert_eq!(settings.sidebar, SidebarMode::Rail, "every app starts as the rail");
         assert!(!settings.navigation_pane());
-        assert!(settings.preview_pane);
-        assert!(!settings.details_pane);
+        assert_eq!((settings.pane_shows, settings.pane_when), (PaneShows::Preview, PaneWhen::Auto));
         assert!(settings.search_contents, "File contents is on");
         assert_eq!(settings.search_scope, crate::find::SearchScope::Drive);
         assert_eq!(settings.density, Density::Normal);
@@ -1475,7 +1508,7 @@ mod tests {
     fn settings_round_trip_through_json_and_unknown_fields_fall_back_to_defaults() {
         let mut settings = Settings::default();
         assert_eq!(settings.layout, ViewLayout::Details);
-        assert!(!settings.navigation_pane() && settings.preview_pane && !settings.details_pane);
+        assert!(!settings.navigation_pane());
         settings.layout = ViewLayout::LargeIcons;
         settings.group_by = GroupBy::Type;
         settings.sort = Sort {

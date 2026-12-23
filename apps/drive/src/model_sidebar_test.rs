@@ -1,5 +1,5 @@
 use crate::model::{
-    box_scale, clamped_preview_size, grown, grown_by, Density, Settings, SidebarMode, MAX_BOX_SCALE, PREVIEW_SIZE_MAX,
+    box_scale, clamped_preview_size, grown, grown_by, Density, PaneWhen, Settings, SidebarMode, MAX_BOX_SCALE, PREVIEW_SIZE_MAX,
     TOUCH_ROW_PX,
 };
 
@@ -10,7 +10,7 @@ fn a_settings_file_without_the_sidebar_starts_as_the_rail() {
     let old: Settings = serde_json::from_str(r#"{"navigation_pane": true, "preview_pane": false}"#)
         .expect("an old file still reads");
     assert_eq!(old.sidebar, SidebarMode::Rail);
-    assert!(!old.preview_pane, "what the file does say is kept");
+    assert_eq!(old.pane_when, PaneWhen::Auto, "an old switch for the preview says nothing any more");
     assert_eq!(Settings::default().sidebar, SidebarMode::Rail);
 }
 

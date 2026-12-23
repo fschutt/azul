@@ -97,7 +97,7 @@
 //! On stdout, for scripts: `AZDRIVE_PLACE quick-access | this-pc | <drive id> <prefix or />`,
 //! `AZDRIVE_LISTED <drive id> <prefix or /> <entries>`, `AZDRIVE_TREE <drive id>
 //! <prefix or /> <folders>`, `AZDRIVE_SELECTED <n> <first key or ->`, `AZDRIVE_LAYOUT <name>`,
-//! `AZDRIVE_SORT <column> <asc|desc>`, `AZDRIVE_GROUP <name>`, `AZDRIVE_PANES <nav> <preview> <details>`,
+//! `AZDRIVE_SORT <column> <asc|desc>`, `AZDRIVE_GROUP <name>`, `AZDRIVE_PANES <nav> <preview> <details> <auto|always|off>`,
 //! `AZDRIVE_TRANSFER <id> planned|conflict|done|failed|cancelled <n>`, `AZDRIVE_DONE <what> <key>`,
 //! `AZDRIVE_DELETED <n>`, `AZDRIVE_RENAMING <key>`, `AZDRIVE_PREVIEW <kind> <key>`,
 //! `AZDRIVE_CLIPBOARD copy|cut <n>`, `AZDRIVE_TESTED ok|error`, `AZDRIVE_ADDED <drive id>`,
@@ -380,6 +380,7 @@ mod ui_dialogs;
 mod ui_find;
 mod ui_panes;
 mod follow;
+mod pane;
 mod share;
 mod ui_frame;
 mod ui_location;
@@ -1437,6 +1438,8 @@ pub(crate) struct DriveState {
     /// What the folder view's scroll remembers: a phone's selection and preview follow the row at
     /// its top edge (`follow`).
     pub follow: follow::Follow,
+    /// The pane beside the files while it comes and goes by itself.
+    pub pane: pane::Pane,
     /// The system's text scale as the last build read it (1.0 the default): the lists whose lines are
     /// fixed boxes grow their lines with it (`model::grown`), the text itself the engine scales.
     pub text_scale: f32,
@@ -1760,6 +1763,10 @@ impl DriveState {
     /// first item. On a phone the selection is the row at the top edge of the folder view - it
     /// follows the list's scroll (`follow`) - so the preview does too.
     pub fn preview_subject(&self) -> Option<&Entry> {
+        // A pane that comes and goes keeps its item until it goes.
+        if let Some(entry) = self.pane.item().filter(|_| self.settings.pane_when == PaneWhen::Auto).and_then(|key| self.entry(key)) {
+            return Some(entry);
+        }
         follow::subject(self.selected_entries().into_iter().next(), self.first_visible())
     }
 
@@ -1941,9 +1948,23 @@ impl DriveState {
         }
     }
 
-    /// Whether the preview pane (or the details pane, which takes its place) shows.
+    /// Whether the pane beside the files shows: the preview, or the details in its place.
     pub fn preview_shown(&self) -> bool {
-        self.settings.preview_pane || self.settings.details_pane
+        match self.settings.pane_when {
+            PaneWhen::Auto => self.pane.is_there() && self.has_room_for_pane(),
+            PaneWhen::Always => true,
+            PaneWhen::Off => false,
+        }
+    }
+
+    /// Whether the window has room for the pane.
+    pub(crate) fn has_room_for_pane(&self) -> bool {
+        pane::has_room(self.phone, (self.window_width, self.window_height), self.sidebar_px(), self.preview_px())
+    }
+
+    /// Whether the selection follows the scroll: on a phone, while the sheet shows what lies at the top edge.
+    pub(crate) fn follows_scroll(&self) -> bool {
+        follow::follows_scroll(self.phone) && self.preview_shown()
     }
 
     /// What the content pane has of a window `width` px wide: the window less the sidebar's
@@ -2195,6 +2216,7 @@ pub(crate) fn stop_find(s: &mut DriveState) -> bool {
     };
     find.cancel.store(true, Ordering::SeqCst);
     s.selection = Selection::default();
+    s.pane.leave();
     s.clear_preview();
     true
 }
@@ -2759,6 +2781,7 @@ pub(crate) fn go(
     s.selection = Selection::default();
     s.selected_pin = None;
     s.grid_view = IconGridView::create();
+    s.pane.leave();
     s.clear_preview();
     s.thumbnails.clear();
     s.thumbnails_pending.clear();
@@ -3454,7 +3477,7 @@ fn scanned(
         ui_view::reveal_item(info, s, &key);
     }
     // A phone's list opens with its top row selected (the selection follows the top edge).
-    if follow::follows_scroll(s.phone) && s.selection.is_empty() {
+    if s.follows_scroll() && s.selection.is_empty() {
         if let Some(first) = keys.first() {
             s.selection.click(first);
             s.print_selection();
@@ -4642,6 +4665,7 @@ impl DriveState {
             sheet: None,
             can_share: false,
             follow: follow::Follow::default(),
+            pane: pane::Pane::default(),
             text_scale: 1.0,
             renaming: None,
             column_drag: None,
@@ -4890,10 +4914,6 @@ pub fn start() {
     let mut settings = settings_base.clone();
     if let Some(layout) = args.layout {
         settings.layout = layout;
-    }
-    // The preview pane and the details pane share the right side (an older build showed both).
-    if settings.preview_pane && settings.details_pane {
-        settings.details_pane = false;
     }
     // A pane size from the file is capped, never trusted: a number that is no size is the widget's
     // default, one beyond the limit is the limit (the widget keeps the pane inside the window).
