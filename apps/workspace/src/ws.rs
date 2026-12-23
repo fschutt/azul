@@ -791,6 +791,8 @@ pub(crate) struct Ws {
     pub(crate) home: PathBuf,
     /// Raised when the window opens the workspace of another account: what was found for the one before is not put into this one.
     pub(crate) turn: u64,
+    /// A folder that another program wants deployed. It waits here while the window asks who is there.
+    pub(crate) handed: Option<String>,
     pub(crate) workspace: Workspace,
     pub(crate) limits: Limits,
     pub(crate) services: Services,
@@ -1095,6 +1097,7 @@ impl Ws {
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
         next.takes_over(self);
+        next.handed = self.handed.take();
         *self = next;
     }
 
@@ -1173,6 +1176,7 @@ impl Ws {
             home: dir.clone(),
             turn: 0,
             dir,
+            handed: None,
             onboarding_open: false,
             workspace,
             limits,
