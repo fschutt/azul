@@ -152,11 +152,18 @@ pub fn after_look(before: &[JobState], seen: Vec<JobState>) -> Vec<JobState> {
     rows.collect()
 }
 
-/// The rows of the file `path`: none when there is no file or it is damaged (the next look writes it again).
-#[must_use]
-pub fn load(path: &Path) -> Vec<JobState> {
-    let Ok(text) = Store::read_text(path) else { return Vec::new() };
-    parse(&text).unwrap_or_default()
+/// The rows of the file `path`; none when there is no file.
+///
+/// # Errors
+///
+/// An IO failure (74), a config failure (78) for a damaged file: a job that failed may stand in it.
+pub fn load(path: &Path) -> Result<Vec<JobState>, Failure> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
+        Ok(_) => {}
+    }
+    parse(&Store::read_text(path)?)
 }
 
 fn parse(text: &str) -> Result<Vec<JobState>, Failure> {

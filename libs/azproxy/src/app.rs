@@ -708,7 +708,8 @@ fn note_jobs(store: &Store, result: &Result<Done, String>, nothing_here: bool, l
     let rows = match result {
         Ok(_) if nothing_here && live == 0 => return Ok(()),
         Ok(_) if nothing_here => Vec::new(),
-        Ok(Done { jobs: Some(rows), .. }) => app_jobs::after_look(&app_jobs::load(&file), rows.iter().filter_map(|row| JobState::of_runner(row, now)).collect()),
+        // A damaged file is written anew, from what the runner says.
+        Ok(Done { jobs: Some(rows), .. }) => app_jobs::after_look(app_jobs::load(&file).as_deref().unwrap_or(&[]), rows.iter().filter_map(|row| JobState::of_runner(row, now)).collect()),
         Ok(Done { jobs: None, .. }) | Err(_) => return Ok(()),
     };
     app_jobs::note_in(&rows, &file).map_err(|failure| failure.message)

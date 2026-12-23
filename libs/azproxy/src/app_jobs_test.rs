@@ -12,13 +12,16 @@ fn the_rows_are_read_back_as_they_were_written_and_no_rows_are_no_file() {
     let file = dir.path().join("jobs.txt");
     let rows = vec![job("backup", "failed", 100, "exit code 1 (of the engine)"), job("odd", "a-new-word", 7, ""), job("cron", "done", 200, "")];
     note_in(&rows, &file).unwrap();
-    assert_eq!(load(&file), rows);
+    assert_eq!(load(&file).unwrap(), rows);
     assert_eq!(rows_of(Some(&Value::Array(rows.iter().map(JobState::to_json).collect()))), rows);
     note_in(&[], &file).unwrap();
     assert!(!file.exists());
     note_in(&[], &file).unwrap();
-    fs::write(&file, "something else\n").unwrap();
-    assert_eq!(load(&file), Vec::new());
+    assert_eq!(load(&file).unwrap(), Vec::new());
+    for damaged in ["something else\n", "", "azproxy-jobs 1\njob backup\n", "azproxy-jobs 1\njob backup failed soon -\n"] {
+        fs::write(&file, damaged).unwrap();
+        assert!(load(&file).is_err(), "{damaged:?} is not a file without jobs");
+    }
 }
 
 #[test]

@@ -139,7 +139,11 @@ const MOST_SENTENCES: usize = 20;
 impl Services {
     #[must_use]
     pub fn load(store: &Store) -> Services {
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs: app_jobs::load(&store.jobs_state_file()), site: Vec::new() }
+        let (jobs, site) = match app_jobs::load(&store.jobs_state_file()) {
+            Ok(jobs) => (jobs, Vec::new()),
+            Err(failure) => (Vec::new(), vec![format!("how the jobs of the app stand cannot be read: {}", failure.message)]),
+        };
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs, site }
     }
 
     /// The jobs whose last run asks for somebody to look.
