@@ -9435,9 +9435,17 @@ pub fn get_scrollbar_style_with(
     // system scrollbar and kept (`ScrollbarBaseMemo`, keyed by their VALUES, so a
     // theme switch or another window's context makes it anew); it was made for
     // every node of every layout pass.
-    let sys = system_style.and_then(|s| s.scrollbar.as_deref());
-    let sys_key: ScrollbarBaseKey =
-        sys.map(|s| (s.thumb_color, s.track_color, s.handle_width, s.handle_radius));
+    //
+    // The shape of the desktop's bar is right in either mode, its colours in the
+    // desktop's own only: in a window that is dark on a light desktop the UA
+    // sheet's colours for the mode stay, as `system:` colours do
+    // (`SystemStyle::colors_for_theme`).
+    let sys_key: ScrollbarBaseKey = system_style.and_then(|s| {
+        let bar = s.scrollbar.as_deref()?;
+        let (thumb, track) =
+            if s.mode == ctx.mode { (bar.thumb_color, bar.track_color) } else { (None, None) };
+        Some((thumb, track, bar.handle_width, bar.handle_radius))
+    });
     let build_base = || {
     #[cfg(test)]
     SCROLLBAR_BASE_BUILDS.with(|n| n.set(n.get() + 1));
@@ -9462,23 +9470,23 @@ pub fn get_scrollbar_style_with(
     // reached the screen. A detected palette outranks a hardcoded UA constant;
     // AUTHOR css still wins, because it is applied in the steps below.
     {
-        if let Some(sys) = sys {
-            if let Some(thumb) = sys.thumb_color {
+        if let Some((thumb, track, handle_width, handle_radius)) = sys_key {
+            if let Some(thumb) = thumb {
                 result.thumb_color = thumb;
             }
-            if let Some(track) = sys.track_color {
+            if let Some(track) = track {
                 result.track_color = track;
-                // The buttons and the corner are part of the track furniture.
-                result.button_color = track;
-                result.corner_color = track;
             }
+            // The buttons and the corner are part of the track furniture.
+            result.button_color = result.track_color;
+            result.corner_color = result.track_color;
             // The platform's HANDLE geometry — a Breeze handle is 6px in a
             // 21px groove, not a pill filling the track.
-            if sys.handle_width.is_some() {
-                result.handle_width_px = sys.handle_width;
+            if handle_width.is_some() {
+                result.handle_width_px = handle_width;
             }
-            if sys.handle_radius.is_some() {
-                result.handle_radius_px = sys.handle_radius;
+            if handle_radius.is_some() {
+                result.handle_radius_px = handle_radius;
             }
         }
     }

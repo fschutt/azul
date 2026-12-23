@@ -471,3 +471,29 @@ fn the_ends_of_a_scroll_bar_have_the_colour_of_its_track() {
     assert_eq!(of("scrollbar-color: #808080 #202122; -azul-scrollbar-button: #ff0000;"), (dark, red, dark));
     assert_eq!(of("scrollbar-color: #808080 #202122; -azul-scrollbar-corner: #ff0000;"), (dark, dark, red));
 }
+
+/// The desktop's bar in a window of the other mode: its colours are the desktop's mode's, so a dark window on a light
+/// desktop had a white track in every list. The shape of the handle is the desktop's in both.
+#[test]
+fn a_window_in_the_other_mode_does_not_take_the_colours_of_the_desktops_scroll_bar() {
+    let white = ColorU { r: 255, g: 255, b: 255, a: 255 };
+    for window in THEMES {
+        let probe = Probe::new("width: 10px;", window);
+        for desktop in THEMES {
+            let mut style = (*preset(desktop)).clone();
+            style.scrollbar = Some(Box::new(azul_css::props::style::scrollbar::ComputedScrollbarStyle {
+                thumb_color: Some(white),
+                track_color: Some(white),
+                handle_width: Some(6.0),
+                ..Default::default()
+            }));
+            let bar = getters::get_scrollbar_style(&probe.sd, DIV, &probe.state(), Some(&style));
+            let sheet = getters::get_scrollbar_style(&probe.sd, DIV, &probe.state(), None);
+            let colours = if window == desktop { (white, white) } else { (sheet.thumb_color, sheet.track_color) };
+            assert_eq!((bar.thumb_color, bar.track_color), colours, "{window:?} on {desktop:?}");
+            assert_eq!((bar.button_color, bar.corner_color), (colours.1, colours.1), "{window:?} on {desktop:?}");
+            assert_eq!(bar.handle_width_px, Some(6.0), "{window:?} on {desktop:?}");
+            assert_ne!(sheet.thumb_color, white, "premise: the sheet's own colours are others");
+        }
+    }
+}
