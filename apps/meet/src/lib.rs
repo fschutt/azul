@@ -222,7 +222,7 @@ mod l10n;
 mod l10n_tests;
 mod pace;
 mod peer_chat;
-mod mic_state;
+mod device_state;
 mod nav;
 mod notes;
 mod rate;
@@ -882,8 +882,10 @@ struct MeetState {
     camera_denied: bool,
     /// The system refused the microphone: the level meter says so instead of sitting at zero.
     mic_denied: bool,
-    /// When it was switched on and heard last (`mic_state.rs`).
-    mic_clock: mic_state::MicClock,
+    /// When it was switched on and heard last (`device_state.rs`).
+    mic_clock: device_state::DeviceClock,
+    /// The same of the camera and its pictures.
+    cam_clock: device_state::DeviceClock,
     /// A still of the test pattern, made once with `pattern_video`: the own camera tile and the
     /// waiting room's preview show it as a camera would show its picture.
     pattern_still: Option<ImageRef>,
@@ -1150,7 +1152,8 @@ impl MeetState {
             pattern_video: false,
             camera_denied: false,
             mic_denied: false,
-            mic_clock: mic_state::MicClock::default(),
+            mic_clock: device_state::DeviceClock::default(),
+            cam_clock: device_state::DeviceClock::default(),
             pattern_still: None,
             pattern_clocks: [
                 video_wire::PatternClock::new(video_wire::PATTERN_FPS),
@@ -1346,6 +1349,14 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         s.window_width = info.get_window_width();
     }
     meet_layout(data, &info)
+}
+
+/// The "track" of the camera's pictures that nobody gets: they say that the camera runs, also while no one looks at it.
+const CAMERA_WATCH: u32 = 0xff;
+
+/// The capture consumer behind [`CAMERA_WATCH`], 16 by 9 pixels.
+fn watch_consumer() -> FrameConsumer {
+    feed_consumer(CAMERA_WATCH, 9)
 }
 
 /// The capture consumer cutting `track`'s frames at the `height` rendition (16:9).
@@ -1871,8 +1882,8 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         speaker_view: s.view == ViewMode::Speaker,
         tone_mic: s.tone_mic,
         pattern_video: s.pattern_video,
-        camera_denied: s.camera_denied,
-        microphone: mic_state::state(s),
+        microphone: device_state::microphone(s),
+        camera: device_state::camera(s),
         pattern_still: s.pattern_still.clone(),
         mirror: s.mirror,
         screen_renditions: my_renditions(s, SCREEN_TRACK),
@@ -2209,7 +2220,12 @@ extern "C" fn send_feed_frame(
 ) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         let (track, height) = consumer_stream(frame.consumer.id);
-        send_video(&mut s, track, height, frame.frame);
+        if track == CAMERA_WATCH {
+            let now = now_ms(&s);
+            s.cam_clock.heard(now);
+        } else {
+            send_video(&mut s, track, height, frame.frame);
+        }
     }
     Update::DoNothing
 }
