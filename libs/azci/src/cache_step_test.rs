@@ -363,6 +363,18 @@ fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive
 }
 
 #[test]
+fn a_pool_list_that_asks_for_two_hosts_vouches_for_no_step() {
+    let (a, b) = (Signing::generate().unwrap().verify_keys(), Signing::generate().unwrap().verify_keys());
+    let id = a.bundle_id().to_hex();
+    let believes = |quorum: usize| {
+        let trust = Trust::new(quorum, None, Ok(Pool::new(1, 0, &[a.clone(), b.clone()])));
+        ListTrust::new(None, ListTrust::alone(&trust)).believes(&id)
+    };
+    assert!(believes(1), "one signer is enough for this list");
+    assert!(!believes(2), "a step has one signature, and the list asks for two");
+}
+
+#[test]
 fn a_key_list_that_holds_the_signer_makes_its_entry_usable_on_another_node() {
     let (root, cache) = (checkout("list-root"), folder("list-cache"));
     let spec = codegen();

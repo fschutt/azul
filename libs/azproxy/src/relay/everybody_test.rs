@@ -125,6 +125,36 @@ fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
     assert_eq!(bed.asked(), Vec::<String>::new());
 }
 
+/// A visitor with a cart: what the page asks of the products is the same as for everybody, and what it asks for him alone is kept for nobody.
+#[test]
+fn a_visitor_gets_the_kept_answers_and_leaves_none() {
+    const CART: &str = "SELECT session_value FROM wp_woocommerce_sessions WHERE session_key = 't_1'";
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    bed.says(CART, "two things");
+    let visitor = format!("{APP_USER}.{}", super::super::front::VISITOR);
+    for _ in 0..3 {
+        bed.page(&visitor);
+    }
+    assert_eq!(bed.answers.counts().entries, 0, "asked three times, and nobody else asked");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    let entries = bed.answers.counts().entries;
+    bed.asked();
+    assert_eq!(bed.page(&visitor), first);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+    let mut app = bed.app(&visitor);
+    for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (CART, 5), (CART, 5), (CART, 5)] {
+        app.query(text, count);
+    }
+    assert_eq!(bed.asked().iter().filter(|line| line.contains(CART)).count(), 3);
+    assert_eq!(bed.answers.counts().entries, entries);
+    // What he writes is seen by his next question.
+    bed.says(OPTIONS, "Our shop");
+    app.query("UPDATE wp_options SET option_value = 'Our shop' WHERE option_name = 'blogname'", 1);
+    assert!(String::from_utf8_lossy(&app.query(OPTIONS, 5).concat()).contains("Our shop"));
+}
+
 /// A person who is signed in gets what the database says at that moment, and leaves nothing for others.
 #[test]
 fn a_person_gets_no_kept_answer_and_leaves_none() {
@@ -539,4 +569,29 @@ fn a_transaction_is_done_as_a_whole_or_not_at_all() {
     let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
     let has = |start: &str| texts.iter().any(|text| text.starts_with(start));
     assert!(has("INSERT") || !has("COMMIT"), "the INSERT got {:02x} and never came to the database; it saw {texts:?}", said[0][0]);
+}
+
+/// WordPress signs in again after a question without an answer, and takes a yes for a database that is there. A shop would then take the cart that it
+/// does not get for an empty one, and write that down when the database is back.
+#[test]
+fn an_app_that_lost_its_database_signs_in_again_only_when_it_is_back() {
+    use std::sync::atomic::Ordering::SeqCst;
+    static CART: &str = "SELECT session_value FROM wp_woocommerce_sessions WHERE session_key = 't_1'";
+    let bed = bed();
+    let person = "0a1b2c3d4e5f60718293";
+    let _ann = open_as_ann(&bed, person);
+    for name in [super::super::front::VISITOR, person] {
+        let user = format!("{APP_USER}.{name}");
+        let mut app = bed.app(&user);
+        bed.db.away.store(true, SeqCst);
+        let lost = app.query(CART, 1);
+        assert_eq!((lost[0][0], u16::from_le_bytes([lost[0][1], lost[0][2]])), (0xFF, 2006), "{}", text_of(&lost));
+        let again = || App::login(&bed.front, &user, PASSWORD, Some("wp"), "mysql_native_password").1;
+        assert_eq!((again()[0], again()[0]), (0xFF, 0xFF), "{user}");
+        // The page of everybody is thrown away when something is missing in it, so it is made as far as the kept answers go.
+        bed.app(EVERYBODY);
+        bed.db.away.store(false, SeqCst);
+        let there = bed.app(&user).query(CART, 5);
+        assert_ne!(there[0][0], 0xFF, "{}", text_of(&there));
+    }
 }

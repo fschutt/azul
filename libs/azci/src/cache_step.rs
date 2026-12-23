@@ -1162,10 +1162,21 @@ impl ListTrust {
         ListTrust { own: own.map(|keys| (keys.bundle_id().to_hex(), keys)), listed }
     }
 
+    /// The keys of the pool list that may vouch for a step: the entry of a step has one signature, so a list that asks for more hosts than
+    /// one vouches for none, and only the key of this machine is believed.
+    fn alone(trust: &Trust) -> Result<Pool, String> {
+        let pool = trust.pool()?;
+        let hosts = trust.quorum_for(&pool);
+        if hosts > 1 {
+            return Err(format!("the pool list asks for {hosts} hosts that agree, and the entry of a step has one signature"));
+        }
+        Ok(pool)
+    }
+
     /// The key file of this machine and the pool list of the cache folder (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`).
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> ListTrust {
         let own = NodeSigner::from_env(get).ok().flatten().and_then(|signer| signer.verify_keys().ok());
-        ListTrust::new(own, Trust::from_get(get, dir).pool())
+        ListTrust::new(own, ListTrust::alone(&Trust::from_get(get, dir)))
     }
 
     fn keys(&self, key_id: &str) -> Result<&VerifyKeys, String> {

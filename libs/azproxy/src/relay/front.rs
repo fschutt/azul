@@ -37,10 +37,16 @@ use zeroize::Zeroizing;
 use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
+    everybody::Reader,
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ends_silently, rows::LONGEST_TEXT, Answers},
+    answers::{
+        ends_silently,
+        rows::LONGEST_TEXT,
+        Answers,
+    },
+    kept::marks::{self, Before},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
 
@@ -49,6 +55,9 @@ pub static APP_USER: &str = "azl";
 /// The name for a page that is made for everybody: nothing of any visitor is in the request, so it may get kept answers ([`super::everybody`]).
 /// The runner writes it for a request that says so ([`azrun::bridge::RENDERER`]).
 pub static EVERYBODY: &str = "azl.e";
+/// The name, behind `azl.`, of every request of a visitor who is nobody the app knows ([`crate::peers::ahead`]). It has the form of the other names, which
+/// are drawn by lot ([`azrun::phpwire`]).
+pub const VISITOR: &str = "00000000000000000000";
 /// The most connections of the app that are open at once, whether they have a database connection yet or not.
 const MAX_CLIENTS: usize = 128;
 /// The longest command of the app.
@@ -65,6 +74,8 @@ const LONG_TIME: Duration = Duration::from_secs(60);
 const MAX_HELD: usize = 128 * 1024 * 1024;
 /// How long a connection of the app may be silent between two commands.
 const SILENT_MOST: Duration = Duration::from_secs(600);
+/// How long after a connection failed an app that signs in needs one that answers ([`super::everybody::line_for`]).
+const DOUBT: Duration = Duration::from_secs(30);
 /// The shortest time a packet of the database may take from its first byte to its last, and the time the app has to take one.
 pub(super) const ANSWER_LEAST: Duration = Duration::from_secs(60);
 
@@ -177,6 +188,8 @@ pub struct Target {
     version: Mutex<Option<String>>,
     /// A connection to the database failed since somebody looked: the owner is told soon and not at the next round.
     failed: AtomicBool,
+    /// When a connection failed the last time.
+    last_failure: Mutex<Option<Instant>>,
     /// Called with the text of each statement that writes.
     wrote: Box<dyn Fn(&str) + Send + Sync>,
     /// Called when somebody wrote past every proxy.
@@ -228,7 +241,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, foreign: None, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -335,6 +348,13 @@ impl Target {
     /// The database went away in the middle of something.
     pub(super) fn has_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
+        *self.last_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Whether a connection failed a moment ago. One that works says nothing about the next: a database that is full, or one of several behind one address
+    /// that is down, takes some and not others.
+    pub(super) fn is_in_doubt(&self) -> bool {
+        self.last_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|at| at.elapsed() < DOUBT)
     }
 
     /// Whether a connection failed since the last call.
@@ -343,7 +363,7 @@ impl Target {
     }
 
     pub(super) fn dial(&self, login: Login) -> Result<MySqlConn, RelayError> {
-        let mut conn = self.dialer.dial(login).inspect_err(|_| self.failed.store(true, Ordering::Relaxed))?;
+        let mut conn = self.dialer.dial(login).inspect_err(|_| self.has_failed())?;
         *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(conn.version().to_string());
         self.keep_read_only(&mut conn)?;
         Ok(conn)
@@ -939,7 +959,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     seq = seq.wrapping_add(1);
     let known = ct_eq(&native_scramble(shared.password.as_bytes(), &salt), &hello.auth);
-    // `azl.ID`: a request that something is asked ahead for.
+    // `azl.NAME`: a request that something is asked ahead for, or one of a visitor.
     let named = hello.user.strip_prefix(APP_USER).and_then(|rest| rest.strip_prefix('.')).filter(|_| hello.user != EVERYBODY);
     if !known || (hello.user != APP_USER && hello.user != EVERYBODY && named.is_none()) || shared.password.is_empty() {
         shared.refused.fetch_add(1, Ordering::Relaxed);
@@ -955,11 +975,20 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
-    let visit = named.and_then(|id| target.answers.as_ref()?.ahead.find(id));
-    if (hello.user == EVERYBODY || visit.is_some()) && target.answers.is_some() {
+    let reader = match (&target.answers, named) {
+        (Some(_), _) if hello.user == EVERYBODY => Some(Reader::Everybody),
+        (Some(_), Some(VISITOR)) => Some(Reader::Visitor),
+        (Some(answers), Some(id)) => answers.ahead.find(id).map(Reader::Person),
+        (Some(_) | None, None) | (None, Some(_)) => None,
+    };
+    if let Some(reader) = reader {
+        let line = match super::everybody::line_for(&target, login, &reader) {
+            Ok(line) => line,
+            Err(error) => return send(&mut out, seq, &failed(&error)),
+        };
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), visit.as_ref());
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader, line);
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
@@ -1041,6 +1070,8 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
     let mut words = Translator::new(conn.server());
+    // What this app wrote since its last `COMMIT`. What it did before it came here is not known.
+    let mut unseen = if begun.is_some() { Unseen::Since(Instant::now()) } else { Unseen::Nothing };
     loop {
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
@@ -1070,6 +1101,9 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             continue;
         }
         let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(LONGEST_TEXT + 1)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
+        // A transaction that begins ends the one before it without a word.
+        let (writes, now) = unseen.after(command, writes, !prepared.is_empty());
+        unseen = now;
         match (command, &writes) {
             (COM_STMT_PREPARE, Some(text)) if prepared.len() < MAX_PREPARED_WRITES => prepared.push(text.clone()),
             // More than anybody prepares: an empty text names no table, and every answer goes.
@@ -1110,7 +1144,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             // The database went away, or said something that is no answer: the app gets the error that its driver knows as "connect again".
             // It is sent only when nothing of an answer was, else the app would read it as a row.
             shared.failed.fetch_add(1, Ordering::Relaxed);
-            target.failed.store(true, Ordering::Relaxed);
+            target.has_failed();
             shared.missed();
             // The answer is lost, and the write may be done.
             wrote();
@@ -1125,6 +1159,36 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         out.flush()?;
         if command == COM_RESET_CONNECTION && target.keep_read_only(conn).is_err() {
             return Ok(false);
+        }
+    }
+}
+
+/// What an app wrote that others may not see yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unseen {
+    Nothing,
+    /// The first write was then.
+    Since(Instant),
+}
+
+impl Unseen {
+    /// What `command` makes of it, and the text to tell: the one of the app, or the end of a transaction. `text` is the one of the app when it may
+    /// write, and `has_prepared` says that it prepared one that does.
+    fn after(self, command: u8, text: Option<String>, has_prepared: bool) -> (Option<String>, Unseen) {
+        let more = match self {
+            Unseen::Nothing => Unseen::Since(Instant::now()),
+            Unseen::Since(_) => self,
+        };
+        match (command, &text) {
+            // It names only its number: it may be the write.
+            (COM_STMT_EXECUTE, _) if has_prepared => (text, more),
+            (COM_RESET_CONNECTION, _) => (text, Unseen::Nothing),
+            (COM_QUERY, Some(said)) => match (marks::before(said), self) {
+                (Before::Ends, Unseen::Since(first)) => (Some(marks::end_of(first.elapsed()).to_string()), Unseen::Nothing),
+                (Before::Grows, _) => (text, more),
+                (Before::Ends, Unseen::Nothing) | (Before::Stays, _) => (text, self),
+            },
+            _ => (text, self),
         }
     }
 }
