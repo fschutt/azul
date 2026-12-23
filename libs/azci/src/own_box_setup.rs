@@ -9,6 +9,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const RESTRICTED: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
@@ -73,8 +74,15 @@ pub fn command() -> Result<u8, String> {
     crate::say(&format!("the services of {user} go on when nobody is logged in"));
     run("loginctl", &["enable-linger", &user])?;
     let given = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers");
-    // the user has services since the line above, so a file that cannot be read is an error
-    let given = fs::read_to_string(&given).map_err(|e| format!("{given}: {e}"))?;
+    // the systemd of a user who was not logged in starts with the line above, and takes a moment
+    let until = Instant::now() + Duration::from_secs(20);
+    let given = loop {
+        match fs::read_to_string(&given) {
+            Ok(text) => break text,
+            Err(e) if Instant::now() > until => return Err(format!("{given}: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    };
     if !given.split_whitespace().any(|name| name == "cpu") {
         crate::say(&format!("{DELEGATED}: users give out processors to their services; it counts after the next start of the machine"));
         put(Path::new(DELEGATED), "# Written by `sudo azci native box`.\n[Service]\nDelegate=cpu cpuset io memory pids\n")?;
