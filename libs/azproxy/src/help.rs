@@ -287,7 +287,7 @@ static CHANGES_FLAGS: [Flag; 7] = [
 
 const ALLOW_FOUND_FLAG: Flag = Flag { name: "allow-found", value: None, help: "with a folder: you have looked at the files that the packager lists as secrets, and they belong to the site: each is written into package.allow of azproxy.json. A .env, an id_* and .git/ still need --allow" };
 const OPTIMIZE_FLAG: Flag = Flag { name: "optimize", value: Some("LIST"), help: "with a folder: what is made smaller, written into optimize of azproxy.json: all (the default), none, or some of pictures, texts and copies with commas between them" };
-static PACKAGE_FLAGS: [Flag; 17] = [
+static PACKAGE_FLAGS: [Flag; 18] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) or like a copy or a backup, and goes into the page on purpose, as /PATH; can be given more than once" },
     ALLOW_FOUND_FLAG,
