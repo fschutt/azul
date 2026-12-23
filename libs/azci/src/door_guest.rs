@@ -444,7 +444,9 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
     let depth = std::env::var(DEPTH).ok().and_then(|text| text.parse::<usize>().ok()).unwrap_or(0);
     let family = std::env::var(crate::ci_run::FAMILY).ok().filter(|name| !name.is_empty()).or_else(run_of_this);
     let dispatch = {
-        let (store, root) = (store.clone(), root.clone());
+        let store = store.clone();
+        // a run starts in the repository itself. One without files has none, and then in the checkout
+        let from = Some(crate::ci_run::main_worktree(ask.clone)).filter(|from| from != ask.clone).unwrap_or_else(|| root.clone());
         move |file: &str, reference: &str, inputs: &[(String, String)]| {
             if depth >= DEEPEST {
                 return Err(format!("a run that was started by a run that was started by a run starts no other ({DEEPEST} at most)"));
@@ -452,7 +454,7 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
             if started.fetch_add(1, Ordering::AcqRel) >= MOST_STARTS {
                 return Err(format!("a job starts at most {MOST_STARTS} runs"));
             }
-            crate::ci_run::start_dispatch(&store, &root, file, reference, inputs, depth + 1, family.as_deref())
+            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, depth + 1, family.as_deref())
         }
     };
     let origin = crate::github::origin(ask.clone);

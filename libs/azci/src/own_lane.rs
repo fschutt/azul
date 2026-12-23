@@ -344,11 +344,12 @@ pub(crate) fn git_that_looks(dir: &Path) -> Command {
     command
 }
 
-/// What both have. The two about fetching are variables: a setting of the repository wins over one of the command line that is less exact
-/// (`protocol.file.allow` over `protocol.allow`), and over a variable none does. An old git knows the second one only.
+/// What both have: git starts no hook, no watcher of files, no program for a signature and nothing that fetches. The two about fetching are variables: a
+/// setting of the repository wins over one of the command line that is less exact (`protocol.file.allow` over `protocol.allow`), and over a variable none
+/// does. An old git knows the second one only.
 pub(crate) fn starts_little(command: &mut Command, dir: &Path) {
     command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
-    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).arg("-C").arg(dir);
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]).arg("-C").arg(dir);
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {

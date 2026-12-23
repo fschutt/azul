@@ -163,6 +163,21 @@ fn what_is_not_known_is_said_by_name_and_never_made_up() {
 }
 
 #[test]
+fn a_command_in_a_worktree_is_answered_out_of_the_folder_of_the_repository() {
+    let mut bed = bed("common");
+    let (head, main) = (git(&bed.local.root, &["rev-parse", "HEAD"]), git(&bed.local.root, &["rev-parse", "main"]));
+    let tree = bed.root.join("tree");
+    git(&bed.local.root, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), "main"]);
+    // what git says in the worktree does not count: a job beside the command can have changed it
+    fs::write(tree.join(".git"), "gitdir: /nowhere\n").unwrap();
+    bed.local.clone = bed.local.root.join(".git");
+    bed.local.root = tree;
+    bed.local.facts.set("sha", main.clone());
+    assert_eq!((bed.local.commit_in_the_clone("HEAD"), bed.local.commit_in_the_clone("change")), (Some(main), Some(head)));
+    assert_eq!(bed.get("/commits/change")["files"][0]["filename"], "b.txt");
+}
+
+#[test]
 fn commits_branches_tags_and_files_come_from_the_clone() {
     let bed = bed("git");
     let head = git(&bed.local.root, &["rev-parse", "HEAD"]);
