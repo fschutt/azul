@@ -600,6 +600,12 @@ impl Visit {
         self.turned.notify_all();
     }
 
+    /// Whether the answer to `key` is asked ahead at this moment, so that [`Visit::take`] waits for it.
+    #[must_use]
+    pub fn is_on_its_way(&self, key: &Key) -> bool {
+        self.lock().slots.get(key).is_some_and(|slot| slot.rows.is_none())
+    }
+
     /// The answer for the app, when it was asked ahead: once, and as long as it is good. One that is on its way is waited for.
     #[must_use]
     pub fn take(&self, key: &Key) -> Option<Arc<[u8]>> {
