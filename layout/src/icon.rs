@@ -1152,7 +1152,10 @@ fn load_images_up_to(zip_bytes: &[u8], max_pixel_bytes: u64) -> Vec<(String, Ima
 
     let mut result = Vec::new();
     let mut pixel_bytes = 0_u64;
-    let mut archive = match ZipReader::open(std::io::Cursor::new(zip_bytes), &ZipReadConfig::default()) {
+    // Smaller limits than those of an archive of documents: a broken picture is unpacked and decoded for
+    // nothing, and a pack may have many.
+    let config = ZipReadConfig::default().with_max_file_size(64 << 20).with_max_total_size(256 << 20);
+    let mut archive = match ZipReader::open(std::io::Cursor::new(zip_bytes), &config) {
         Ok(archive) => archive,
         Err(why) => {
             eprintln!("[azul][icons] the icon ZIP is not opened: {why}");

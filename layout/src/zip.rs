@@ -31,7 +31,7 @@ pub struct ZipReadConfig {
     pub max_total_size: u64,
     /// The most entries an archive has (0 = unlimited)
     pub max_entries: u64,
-    /// Whether to allow a path that leaves the folder it is unpacked into (`..`, an absolute path) - default: false
+    /// Whether to allow a path that leaves the folder it is unpacked into (`..`, an absolute path, a drive) - default: false
     pub allow_path_traversal: bool,
     /// Whether to skip encrypted files instead of erroring - default: false  
     pub skip_encrypted: bool,
@@ -315,8 +315,7 @@ pub(crate) enum PathRefusal {
 }
 
 /// The components of a path below a folder, whichever separator it is written with (empty ones and
-/// `.` are left out), or why it is no such path. `a..b.txt` is a name like any other. A drive counts
-/// in every component: on Windows `x:y` leaves the folder that it is pushed onto.
+/// `.` are left out), or why it is no such path. `a..b.txt` is a name like any other.
 pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
     if path.contains('\0') {
         return Err(PathRefusal::Nul);
@@ -326,7 +325,7 @@ pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
     }
     let mut components = Vec::new();
     for part in path.split(['/', '\\']) {
-        if matches!(part.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        if is_at_a_drive(part, cfg!(windows)) {
             return Err(PathRefusal::Absolute);
         }
         match part {
@@ -339,6 +338,16 @@ pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
         }
     }
     Ok(components)
+}
+
+/// Whether a component of a path leads to a drive: `C:` everywhere, `C:x` on Windows, where it leaves the
+/// folder that it is pushed onto. Elsewhere that is a name: a Mac keeps "A/B test.txt" as "A:B test.txt".
+fn is_at_a_drive(component: &str, on_windows: bool) -> bool {
+    match component.as_bytes() {
+        [letter, b':'] => letter.is_ascii_alphabetic(),
+        [letter, b':', ..] => on_windows && letter.is_ascii_alphabetic(),
+        _ => false,
+    }
 }
 
 /// Unpacks one entry, at most `room` bytes of it. The bytes are counted as they come: the size an
@@ -1808,12 +1817,22 @@ mod autotest_generated {
             ("/etc/passwd", PathRefusal::Absolute),
             ("\\\\server\\share", PathRefusal::Absolute),
             ("C:\\Windows", PathRefusal::Absolute),
-            ("c:x", PathRefusal::Absolute),
-            ("a/c:x", PathRefusal::Absolute),
+            ("a/c:", PathRefusal::Absolute),
             ("a\\b/C:\\Windows", PathRefusal::Absolute),
             ("a\0b", PathRefusal::Nul),
         ] {
             assert_eq!(components_below(path), Err(why), "{path:?}");
+        }
+        for (component, windows, elsewhere) in [
+            ("C:", true, true),
+            ("c:x", true, false),
+            ("A:B test.txt", true, false),
+            ("10:30", false, false),
+            ("ab:c", false, false),
+            ("c", false, false),
+        ] {
+            assert_eq!(is_at_a_drive(component, true), windows, "{component:?}");
+            assert_eq!(is_at_a_drive(component, false), elsewhere, "{component:?}");
         }
     }
 
