@@ -245,6 +245,11 @@ mod swap {
         path
     }
 
+    /// [`install`] with the digest that the file has.
+    fn swap_in(file: &Path, exe: &Path, version: &str) -> Result<PathBuf, NotReplaced> {
+        install(file, exe, version, Digest::Id(&blobs::id_of_file(file).unwrap()))
+    }
+
     #[test]
     fn a_file_that_is_busy_for_a_moment_is_run_when_it_is_free() {
         // a program that another thread started holds a copy of the write handle for a moment: the kernel answers "text file busy"
@@ -264,7 +269,7 @@ mod swap {
         let dir = scratch("release-install");
         let exe = program(&dir, "azci", "0.1.0");
         let new = program(&dir, "downloaded", "0.1.1");
-        let prev = install(&new, &exe, &release("0.1.1")).unwrap();
+        let prev = swap_in(&new, &exe, "0.1.1").unwrap();
         assert_eq!(prev, dir.join("azci.prev"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
@@ -273,6 +278,58 @@ mod swap {
         rollback(&exe).unwrap();
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.1"));
+        // one that was ended after the program was back and before the other one had its name
+        fs::rename(dir.join("azci.prev"), dir.join("azci.swap")).unwrap();
+        rollback(&exe).unwrap();
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0"));
+        // what lies there does not run: the program stays
+        fs::write(dir.join("azci.prev"), "a part of a pro").unwrap();
+        assert!(rollback(&exe).unwrap_err().contains("nothing was changed"));
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+        let left: Vec<_> = fs::read_dir(&*dir).unwrap().flatten().map(|entry| entry.file_name()).filter(|name| [".part", ".swap", ".new"].iter().any(|end| name.to_string_lossy().ends_with(end))).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn there_is_a_program_at_every_moment_of_a_swap() {
+        let dir = scratch("release-moment");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = program(&dir, "downloaded", "0.1.1");
+        let (ends, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            let look = scope.spawn(|| {
+                let mut gone = 0;
+                while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                    gone += usize::from(!exe.is_file());
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                gone
+            });
+            for _ in 0..10 {
+                swap_in(&new, &exe, "0.1.1").unwrap();
+                rollback(&exe).unwrap();
+            }
+            ends.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(look.join().unwrap(), 0);
+        });
+        assert!(seen.into_inner() > 0);
+    }
+
+    #[test]
+    fn a_copy_with_other_bytes_is_not_started() {
+        let dir = scratch("release-bytes");
+        let exe = program(&dir, "azci", "0.1.0");
+        let mark = dir.join("started");
+        let new = dir.join("downloaded");
+        crate::scratch::write_exe(&new, &format!("#!/bin/sh\n: > '{}'\necho azci 0.1.1\n", mark.display())).unwrap();
+        let sha256 = crate::runtime::sha256(&new).unwrap();
+        for other in [Digest::Sha256(&"0".repeat(64)), Digest::Id("sha384:0")] {
+            assert_eq!(install(&new, &exe, "0.1.1", other), Err(NotReplaced::OtherBytes(dir.join("azci.new"))));
+            assert!(!mark.exists() && !dir.join("azci.new").exists() && !dir.join("azci.prev").exists());
+        }
+        install(&new, &exe, "0.1.1", Digest::Sha256(&sha256)).unwrap();
+        assert!(mark.exists());
     }
 
     #[test]
@@ -287,7 +344,7 @@ mod swap {
                 let new = program(&dir, "downloaded", "0.1.1");
                 // SAFETY: umask sets the mask of this process; the old mask is put back right after the install.
                 let saved = unsafe { libc::umask(umask) };
-                let done = install(&new, &exe, &release("0.1.1"));
+                let done = swap_in(&new, &exe, "0.1.1");
                 // SAFETY: as above.
                 unsafe { libc::umask(saved) };
                 done.unwrap();
@@ -316,8 +373,8 @@ mod swap {
         let dir = scratch("release-wrong");
         let exe = program(&dir, "azci", "0.1.0");
         let new = program(&dir, "downloaded", "0.0.9");
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains("nothing was changed"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
         assert!(!dir.join("azci.prev").exists());
@@ -329,7 +386,7 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0+gunknown");
         let new = program(&dir, "downloaded", "0.1.1+g1a2b3c4d5e6f");
         assert_eq!(version_of(&new).unwrap(), "0.1.1");
-        install(&new, &exe, &release("0.1.1")).unwrap();
+        swap_in(&new, &exe, "0.1.1").unwrap();
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1+g1a2b3c4d5e6f"));
         assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0+gunknown"));
     }
@@ -339,13 +396,13 @@ mod swap {
         let dir = scratch("release-commit-wrong");
         let exe = program(&dir, "azci", "0.1.0+gunknown");
         let new = program(&dir, "downloaded", "0.1.2+gunknown");
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains("nothing was changed"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
         assert!(!dir.join("azci.new").exists());
         assert!(!dir.join("azci.prev").exists());
         let said_nothing = program(&dir, "plain", "");
-        assert!(install(&said_nothing, &exe, &release("0.1.1")).is_err());
+        assert!(swap_in(&said_nothing, &exe, "0.1.1").is_err());
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
     }
 
@@ -355,14 +412,15 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0");
         let new = dir.join("downloaded");
         crate::scratch::write_exe(&new, "#!/bin/sh\nkill -ILL $$\n").unwrap();
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains(ILLEGAL_INSTRUCTION) && why.contains("the program is unchanged"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert_eq!(why, NotReplaced::IllegalInstruction);
+        assert!(why.to_string().contains("the program is unchanged"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
         // a file that does not run for another reason does not say it
         fs::write(&new, "#!/bin/sh\nexit 3\n").unwrap();
-        let other = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(!other.contains(ILLEGAL_INSTRUCTION), "{other}");
+        let other = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(other, NotReplaced::DoesNotFit(_)), "{other}");
     }
 
     #[test]
@@ -371,7 +429,7 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0");
         let new = dir.join("downloaded");
         fs::write(&new, b"not a program").unwrap();
-        assert!(install(&new, &exe, &release("0.1.1")).is_err());
+        assert!(swap_in(&new, &exe, "0.1.1").is_err());
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
     }
