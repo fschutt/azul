@@ -1,12 +1,13 @@
 //! "Connect an address" on the Pages page: a host name in a zone at Cloudflare is pointed at the servers of a network, and the
 //! page gets its certificate. The steps, in this order:
 //!
-//! 1. [`Step::Token`]: the token is active and sees the zone of the host ([`Connector::token`]).
+//! 1. [`Step::Token`]: the token is active, sees the zone of the host and may change its DNS records ([`Connector::token`]).
 //! 2. [`Step::Records`]: the address records of the host, one per server, not proxied, TTL 300 ([`Connector::records`]). A
 //!    record of somebody else at the host (another address, an alias, or one behind Cloudflare's proxy, the orange cloud) is
 //!    replaced only when the person said so ([`Plan::replace`]); records of Azlin with an address that is no server any more go.
 //! 3. [`Step::Resolves`]: DNS answers with exactly those addresses ([`resolves`]); asked again until [`RESOLVE_WAIT_SECONDS`].
-//! 4. [`Step::Registered`]: azproxy takes the site (`deploy LINK|FOLDER --site HOST --network NET`, [`deploy_args`]).
+//! 4. [`Step::Registered`]: azproxy takes the site (`deploy LINK|FOLDER --site HOST --network NET`, [`deploy_args`]), unless the
+//!    machines serve it already.
 //! 5. [`Step::Certificate`]: the proof over HTTP when port 80 of the servers is reached, else the DNS proof with the same token
 //!    ([`proof_for`], [`cert_args`]). The servers renew it by themselves; for the DNS proof they keep the token, in a file that only
 //!    their service reads. So the step stops and asks before a token goes there ([`ConnectFix::SendToken`]), whatever the reason of
@@ -28,6 +29,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cf_access::{check_token, Inactive, Right, TokenCheck, ZoneSeen, RIGHT_DNS_EDIT, RIGHT_DNS_READ, RIGHT_ZONE_READ},
     cloudflare::{CfRecord, Change, Cloudflare},
     cloudflare_edge::is_cloudflare_edge,
     dns::DnsLookup,
@@ -178,6 +180,8 @@ pub enum ConnectFix {
     SendToken,
     /// A server holds a certificate of a person: replace it (the person says so).
     ReplaceCertificate,
+    /// The machines do not have the site: name the folder, file or link it comes from.
+    NameSource,
 }
 
 impl ConnectFix {
@@ -195,6 +199,7 @@ impl ConnectFix {
             ConnectFix::ImportKey => "azworkspace-connect-fix-import-key",
             ConnectFix::SendToken => "azworkspace-connect-fix-send-token",
             ConnectFix::ReplaceCertificate => "azworkspace-connect-fix-replace-certificate",
+            ConnectFix::NameSource => "azworkspace-connect-fix-name-source",
         })
     }
 }
@@ -205,14 +210,17 @@ pub struct Stop {
     pub step: Step,
     pub words: Words,
     pub fix: ConnectFix,
+    /// With [`ConnectFix::ReplaceCertificate`]: the certificates of a person that a yes takes away, by the name of the machine.
+    pub goes: Vec<(String, CertKind)>,
 }
 
 /// The key of the words a backend answers with when this computer has no owner key: the flow stops and offers the import.
 pub const NO_OWNER_KEY: &str = "azworkspace-connect-no-owner-key";
 
 impl Stop {
-    fn new(step: Step, words: Words, fix: ConnectFix) -> Stop {
-        Stop { step, words, fix }
+    #[must_use]
+    pub fn new(step: Step, words: Words, fix: ConnectFix) -> Stop {
+        Stop { step, words, fix, goes: Vec::new() }
     }
 
     /// A refusal of the backend on `step`: no owner key stops with [`ConnectFix::ImportKey`], anything else with
@@ -346,17 +354,32 @@ impl<'a> Connector<'a> {
         Connector { cf }
     }
 
-    /// Step 1: the token is active, and a zone of it holds the host and is active.
+    /// Step 1: the token is active, a zone of it holds the host and is active, and it may change the DNS records there. A right that
+    /// Cloudflare does not tell counts as there: the records step shows it.
     ///
     /// # Errors
     ///
-    /// A [`Stop`] with the fix.
+    /// A [`Stop`] with the fix. A right that is missing is named as Cloudflare names it.
     pub fn token(&self, plan: &Plan) -> Result<ZoneFound, Stop> {
-        self.cf.verify_token().map_err(|words| Stop::of_cloudflare(Step::Token, words))?;
-        let zone = self.cf.find_zone(&plan.host).map_err(|words| Stop::of_cloudflare(Step::Token, words))?;
-        let zone = zone.ok_or_else(|| Stop::new(Step::Token, Words::new("azworkspace-connect-no-zone").arg("host", &plan.host), ConnectFix::AddZone))?;
+        let stop = |words: Words, fix: ConnectFix| Stop::new(Step::Token, words, fix);
+        let lacks = |right: &str| stop(Words::new("azworkspace-connect-token-lacks").arg("right", right), ConnectFix::TokenPermission);
+        let zone = match check_token(self.cf, &plan.host).map_err(|words| stop(words, ConnectFix::TryAgain))? {
+            TokenCheck::Unknown => return Err(stop(Words::new("azworkspace-connect-token-unknown"), ConnectFix::NewToken)),
+            TokenCheck::Inactive(Inactive::Disabled) => return Err(stop(Words::new("azworkspace-connect-token-disabled"), ConnectFix::NewToken)),
+            TokenCheck::Inactive(Inactive::Expired) => return Err(stop(Words::new("azworkspace-connect-token-expired"), ConnectFix::NewToken)),
+            TokenCheck::Inactive(Inactive::Other) => return Err(stop(Words::new("azworkspace-connect-token-inactive"), ConnectFix::NewToken)),
+            TokenCheck::Active { zone: ZoneSeen::NotListed, .. } => {
+                return Err(stop(Words::new("azworkspace-connect-not-listed").arg("host", &plan.host).arg("right", RIGHT_ZONE_READ), ConnectFix::AddZone));
+            }
+            TokenCheck::Active { zone: ZoneSeen::Found { zone, read, change, .. }, .. } => match (read, change) {
+                // the right to edit holds the one to read
+                (_, Right::No) => return Err(lacks(RIGHT_DNS_EDIT)),
+                (Right::No, Right::Yes | Right::NotKnown) => return Err(lacks(RIGHT_DNS_READ)),
+                (Right::Yes | Right::NotKnown, Right::Yes | Right::NotKnown) => zone,
+            },
+        };
         if zone.status != "active" {
-            return Err(Stop::new(Step::Token, Words::new("azworkspace-connect-zone-pending").arg("zone", &zone.name).arg("servers", zone.name_servers.join(", ")), ConnectFix::SwitchNameServers));
+            return Err(stop(Words::new("azworkspace-connect-zone-pending").arg("zone", &zone.name).arg("servers", zone.name_servers.join(", ")), ConnectFix::SwitchNameServers));
         }
         Ok(ZoneFound { id: zone.id, name: zone.name })
     }
@@ -739,17 +762,22 @@ pub enum Registration {
     AlreadyServed,
 }
 
-/// Step 4 through the backend: skipped when the machines already serve the site. When they cannot be asked, the site is
-/// registered (that call says what is wrong).
+/// Step 4 through the backend: skipped when the machines already serve the site. `points` is where the site comes from, when the
+/// person named it. When the machines cannot be asked, a site with a source is registered (that call says what is wrong).
 ///
 /// # Errors
 ///
-/// A [`Stop`] on the Registered row ([`Stop::of_backend`]).
-pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: &Points) -> Result<Registration, Stop> {
-    if matches!(backend.serves(serve, host), Ok(true)) {
-        return Ok(Registration::AlreadyServed);
-    }
-    backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::of_backend(Step::Registered, words))
+/// A [`Stop`] on the Registered row: [`ConnectFix::NameSource`] when a machine does not have the site and nobody named a source, else
+/// [`Stop::of_backend`].
+pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: Option<&Points>) -> Result<Registration, Stop> {
+    let refused = |words: Words| Stop::of_backend(Step::Registered, words);
+    let points = match (backend.serves(serve, host), points) {
+        (Ok(true), _) => return Ok(Registration::AlreadyServed),
+        (Ok(false) | Err(_), Some(points)) => points,
+        (Ok(false), None) => return Err(Stop::new(Step::Registered, Words::new("azworkspace-connect-site-not-there").arg("host", host).arg("servers", serve.name()), ConnectFix::NameSource)),
+        (Err(words), None) => return Err(refused(words)),
+    };
+    backend.register(serve, host, points).map(|()| Registration::New).map_err(refused)
 }
 
 /// The stop for the first machine whose certificate is not one that browsers trust and that it renews; `None` when all are fine.
@@ -768,7 +796,8 @@ fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
         CertKind::Untrusted { by } | CertKind::ByHand { by } => words.arg("by", by),
         _ => words,
     };
-    Some(Stop::new(Step::Certificate, words, fix))
+    let goes = kinds.iter().filter(|(_, kind)| kind.in_the_way()).cloned().collect();
+    Some(Stop { goes, ..Stop::new(Step::Certificate, words, fix) })
 }
 
 /// The key of the words of a backend for a certificate that has to wait: the weekly limit of the authority, or a server or an

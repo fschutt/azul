@@ -24,6 +24,13 @@ pub const TOKENS_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens";
 /// The longest token that is taken (a token of Cloudflare has 40 to 60 characters).
 pub const MAX_TOKEN_CHARS: usize = 256;
 
+/// The right that lists the zone, as the page of the tokens names it.
+pub const RIGHT_ZONE_READ: &str = "Zone / Zone / Read";
+/// The right to read the DNS records, as the page of the tokens names it.
+pub const RIGHT_DNS_READ: &str = "Zone / DNS / Read";
+/// The right to change the DNS records, as the page of the tokens names it.
+pub const RIGHT_DNS_EDIT: &str = "Zone / DNS / Edit";
+
 const DNS_READ: &str = "#dns_records:read";
 const DNS_EDIT: &str = "#dns_records:edit";
 
