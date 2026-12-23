@@ -3498,6 +3498,13 @@ fn build(sb: Sidebar) -> Dom {
             }
             nav.extend(buttons);
         }
+        // in a window too short for the rail the tools strip below it gives way first (its `flex-shrink`), so the
+        // navigation keeps two buttons whole, or as many as it has; then it scrolls, and the foot stays in the window
+        let kept_h = match nav.len() {
+            0 => 0.0,
+            1 => ctx.slot_h(),
+            _ => 2.0 * ctx.slot_h(),
+        };
         kids.push(
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
@@ -3505,10 +3512,7 @@ fn build(sb: Sidebar) -> Dom {
                     "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: {}px; \
                      width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: {}px 0px;",
                     edge.align_start(),
-                    // in a window too short for the rail the tools strip below it gives way first (its
-                    // `flex-shrink`), so the navigation keeps its buttons whole as long as it can; then it scrolls, and
-                    // the foot stays in the window
-                    2.0 * ctx.slot_h(),
+                    kept_h,
                     if phone { 0 } else { 4 }
                 ),
             )

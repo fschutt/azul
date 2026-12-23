@@ -30,6 +30,7 @@ use azul_core::{
     callbacks::{CoreCallbackData, Update},
     dom::{Dom, IdOrClass, IdOrClass::Class, IdOrClassVec, TabIndex},
     refany::RefAny,
+    sound::SystemSound,
 };
 use azul_css::{
     dynamic_selector::{
@@ -488,6 +489,20 @@ fn in_column(mut card: Dom) -> Dom {
 /// node at the card's place is never hidden by an old timer.
 struct ToastMark {
     token: AzString,
+}
+
+/// A toast appeared: it has the sound of its kind.
+extern "C" fn on_toast_shown(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let kind = data.downcast_ref::<ToastKind>().map(|kind| *kind);
+    if let Some(kind) = kind {
+        info.play_control_sound(match kind {
+            ToastKind::Info => SystemSound::Notification,
+            ToastKind::Success => SystemSound::Success,
+            ToastKind::Warning => SystemSound::Warning,
+            ToastKind::Danger => SystemSound::Error,
+        });
+    }
+    Update::DoNothing
 }
 
 /// What an auto-dismissing card's mount hears: the toast's state (shared with
@@ -1169,26 +1184,27 @@ impl Toast {
             .with_css_props(container_style)
             .with_children(children.into())
             .with_key(identity);
+        let mounted = |cb: usize, refany: RefAny| CoreCallbackData {
+            event: EventFilter::Component(azul_core::dom::ComponentEventFilter::AfterMount),
+            callback: CoreCallback { cb, ctx: OptionRefAny::None },
+            refany,
+        };
+        let sound = mounted(on_toast_shown as usize, RefAny::new(self.kind));
         if self.auto_dismiss_ms == 0 {
-            return card;
+            return card.with_callbacks(alloc::vec![sound].into());
         }
         let token = next_toast_token();
         card.with_dataset(OptionRefAny::Some(RefAny::new(ToastMark {
             token: token.clone(),
         })))
             .with_callbacks(
-                alloc::vec![CoreCallbackData {
-                    event: EventFilter::Component(azul_core::dom::ComponentEventFilter::AfterMount),
-                    callback: CoreCallback {
-                        cb: on_toast_mounted as usize,
-                        ctx: OptionRefAny::None,
-                    },
-                    refany: RefAny::new(ToastClock {
-                        state,
-                        ms: self.auto_dismiss_ms,
-                        token,
-                    }),
-                }]
+                alloc::vec![
+                    mounted(
+                        on_toast_mounted as usize,
+                        RefAny::new(ToastClock { state, ms: self.auto_dismiss_ms, token }),
+                    ),
+                    sound,
+                ]
                 .into(),
             )
     }
@@ -2443,6 +2459,13 @@ mod autotest_generated {
     // Toast::dom
     // ------------------------------------------------------------------
 
+    const MOUNTED: EventFilter = EventFilter::Component(azul_core::dom::ComponentEventFilter::AfterMount);
+
+    /// The events `node` hears.
+    fn hears(node: &azul_core::dom::NodeData) -> Vec<EventFilter> {
+        node.get_callbacks().as_ref().iter().map(|callback| callback.event).collect()
+    }
+
     #[test]
     fn dom_of_a_default_toast_is_a_container_with_message_and_close() {
         // The flat card.
@@ -2451,10 +2474,7 @@ mod autotest_generated {
         let dom = toast.dom();
 
         assert!(dom.root.has_class("__azul-native-toast"));
-        assert!(
-            dom.root.get_callbacks().as_ref().is_empty(),
-            "the container itself must carry no live callback"
-        );
+        assert_eq!(hears(&dom.root), [MOUNTED], "the container itself hears no input, only that it appeared");
         assert_eq!(
             dom.root.style.iter_inline_properties().count(),
             style.len(),
@@ -2628,7 +2648,7 @@ mod autotest_generated {
         assert_eq!(children.len(), 1, "no close button without `dismissible`");
         assert!(children[0].root.has_class("__azul-native-toast-message"));
         assert!(children[0].root.get_callbacks().as_ref().is_empty());
-        assert!(dom.root.get_callbacks().as_ref().is_empty());
+        assert_eq!(hears(&dom.root), [MOUNTED]);
     }
 
     #[test]
@@ -3186,13 +3206,28 @@ mod auto_dismiss_and_stack_tests {
         let ms = Duration::System(SystemTimeDiff::from_millis(3200));
         assert_eq!(timer.delay.into_option(), Some(ms), "it fires after 3.2 s");
         assert_eq!(timer.interval.into_option(), Some(ms), "and does not wake the window before");
-        // A toast that stays has no clock.
-        let stays = StyledDom::create_from_dom(Toast::create(AzString::from("Hi")).dom());
-        assert!(stays.node_data.as_ref().iter().all(|n| n
-            .get_callbacks()
-            .as_ref()
-            .iter()
-            .all(|cb| cb.event != EventFilter::Component(ComponentEventFilter::AfterMount))));
+    }
+
+    /// A toast that appears has the sound of its kind, asked for by the widget and not by the app; one that stays starts
+    /// no clock.
+    #[test]
+    fn a_toast_that_appears_has_the_sound_of_its_kind() {
+        use azul_core::sound::{SoundAskedBy, SystemSound as S};
+        for (kind, wanted) in [
+            (ToastKind::Info, S::Notification),
+            (ToastKind::Success, S::Success),
+            (ToastKind::Warning, S::Warning),
+            (ToastKind::Danger, S::Error),
+        ] {
+            let styled = StyledDom::create_from_dom(Toast::with_kind(AzString::from("Hi"), kind).dom());
+            let card = styled.node_data.as_ref().iter().position(|n| n.has_class("__azul-native-toast")).expect("the card");
+            let mounted = EventFilter::Component(ComponentEventFilter::AfterMount);
+            let (_, changes) = rv::fire(&styled, node(card), mounted).expect("the card hears its mount");
+            assert!(
+                matches!(changes.as_slice(), [CallbackChange::PlaySound { sound, asked_by: SoundAskedBy::Control }] if *sound == wanted),
+                "{kind:?}: {changes:?}"
+            );
+        }
     }
 
     /// How many auto-dismissing cards mount (and start their clock) when a

@@ -415,8 +415,8 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
     let said = crate::azlin_sync::drive_sentences(&report);
     assert!(
         said.iter().any(
-            |sentence| sentence.starts_with("Incoming mail waits in the drive")
-                && sentence.contains("Finish rotating keys in AzDrive")
+            |sentence| sentence.starts_with("New mail waits in the drive")
+                && sentence.contains("finish the key change in AzDrive")
         ),
         "{said:?}"
     );
@@ -466,7 +466,7 @@ fn x_delta_keys5_4_the_report_carries_exactly_the_wait_the_drops_reported() {
         let said = crate::azlin_sync::drive_sentences(&report);
         assert_eq!(
             said.iter()
-                .filter(|sentence| sentence.starts_with("Incoming mail"))
+                .filter(|sentence| sentence.starts_with("New mail"))
                 .count(),
             usize::from(filed.waiting.is_some()),
             "{filed:?}: {said:?}"

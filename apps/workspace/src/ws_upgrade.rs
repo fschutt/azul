@@ -13,7 +13,7 @@
 //!   button starts the work. A release whose notes ask to be read first needs a tick first.
 //! - A step that was started is never started again by the app. After a failure the user looks at
 //!   the server again and decides.
-//! - "Go back" and "Continue" of an upgrade that was begun and not ended are each on a step of
+//! - "Roll back" and "Continue" of an upgrade that was begun and not ended are each on a step of
 //!   their own with their explanation.
 //!
 //! The progress of the steps is sent while the job runs. The answer at the end carries the steps

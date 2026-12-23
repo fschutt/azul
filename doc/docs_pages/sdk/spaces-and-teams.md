@@ -48,6 +48,7 @@ On the new device, pass that code to `SyncClient.join(service, join_code)`; it r
 - Join each server as its own member, so one lost server can be removed alone with `remove_member` ([Keys and encryption](/sdk/docs/keys-and-encryption)).
 - Give a backup or scan station the role `Uploader`: it holds no key that opens your files.
 - Read who changed what with `open_log("audit")`.
+- Look at `held_files()` after you removed somebody: files of theirs that may have arrived too late wait there. Take one in with `take_held_file` or delete it with `refuse_held_file`. The sender may not send files here any more, and only the sender says when the file was sent, so ask before you take one in.
 - Limit what a part of your program can touch with `StorageDrive.scoped(prefix, read_only)`: a read-only scope refuses every write.
 
 ## Reference
@@ -65,6 +66,9 @@ SyncClient.list_spaces() -> strings or SyncError
 StorageSpace.members() -> list StorageSpaceMember or SyncError
 StorageSpace.grant(principal: string, role: StorageSpaceRole) -> nothing or SyncError
 StorageSpace.revoke(principal: string) -> nothing or SyncError
+StorageSpace.held_files() -> list StorageHeldFile or SyncError
+StorageSpace.take_held_file(id: string) -> StorageObjectInfo or SyncError
+StorageSpace.refuse_held_file(id: string) -> nothing or SyncError
 StorageSpace.open_log(name: string) -> StorageLog or SyncError
 StorageDrive.scoped(prefix: string, read_only: bool) -> StorageDrive
 StorageDrive.space(name: string) -> StorageSpace or SyncError

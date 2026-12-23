@@ -643,7 +643,7 @@ ai-remote-custom = Other (OpenAI-compatible)
 ai-remote-url = Address
 ai-remote-model = Model
 ai-remote-key = Key
-ai-remote-key-note = The key is kept in the system keyring.
+ai-remote-key-note = The key is kept in the keychain.
 ai-remote-key-saved = A key is saved.
 ai-remote-key-none = No key is saved.
 ai-remote-key-not-needed = This server requires no key. Use it only on this computer.
@@ -662,7 +662,7 @@ ai-remote-error-rejected = The provider did not accept the key.
 ai-remote-error-limit = The provider reported too many requests or no remaining credit.
 ai-remote-error-status = The provider returned status { $code }.
 ai-remote-error-format = The answer of the provider could not be read. Check the model name.
-ai-remote-error-keyring = Could not save or read the key in the system keyring.
+ai-remote-error-keyring = Could not save or read the key in the keychain.
 ai-button-save-key = Save key
 ai-button-remove-key = Remove key
 ai-button-test = Test connection
@@ -705,4 +705,4 @@ kit-abuse-opened = The report is in your mail program. Send it there to { $addre
 kit-abuse-no-mail = No mail program opened. The address is { $address }.
 
 ## The app is started a second time (one_program)
-kit-open-and-hangs = { $app } is open already and does not answer. End it first, then open it again.
+kit-open-and-hangs = { $app } is already open but does not answer. Quit it first, then open it again.

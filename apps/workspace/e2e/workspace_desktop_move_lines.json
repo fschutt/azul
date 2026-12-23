@@ -125,7 +125,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 1 of 4: Copy the lines"
+        "text": "Step 1 of 4: Copy DNS records"
       },
       {
         "op": "assert_response",

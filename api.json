@@ -32126,6 +32126,28 @@
                                 },
                                 "fn_body": "object.set_sounds_muted(muted)"
                             },
+                            "set_widget_sounds": {
+                                "doc": [
+                                    "Sets whether buttons, switches, sliders, menus and messages make their sounds by themselves, in every window of the app.",
+                                    "",
+                                    "- `Native` (the default) does what the platform's own toolkit does; `On` asks for every sound, `Off` for none.",
+                                    "- The system's own switches (\"Touch sounds\", ringer mode) still apply, and `play_system_sound` is not affected."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "sounds": "WidgetSounds"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "sounds": [
+                                        "Sounds parameter (`WidgetSounds`, passed as `WidgetSounds`)."
+                                    ]
+                                },
+                                "fn_body": "object.set_widget_sounds(sounds)"
+                            },
                             "get_sound_route": {
                                 "doc": [
                                     "Returns the active route for `play_system_sound` (e.g. `system:android:FX_KEY_CLICK`, `ringtone:android:notification`, `media-action:android:SHUTTER_CLICK`, `haptic:Selection`, or `none:<reason>` such as `none:no-system-route`, `none:app-muted`, or `none:os:input-feedback-sounds-off`)."
@@ -172408,6 +172430,9 @@
                             "The collapsed rail of a desktop shows one account button, which opens the sidebar."
                         ],
                         "external": "azul_layout::widgets::sidebar::SidebarUser",
+                        "custom_impls": [
+                            "Default"
+                        ],
                         "derive": [
                             "Debug",
                             "Clone",
@@ -246089,6 +246114,219 @@
                             "returns": null
                         },
                         "repr": "C"
+                    },
+                    "StorageHeldFileVec": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageHeldFile",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "StorageHeldFileVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `StorageHeldFileVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `StorageHeldFileVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_held_file_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_held_file_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "storage_held_file_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `StorageHeldFileVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "StorageHeldFile"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `StorageHeldFileVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const StorageHeldFile"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionStorageHeldFile"
+                                },
+                                "fn_body": "storage_held_file_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `StorageHeldFileVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVecSlice"
+                                },
+                                "fn_body": "storage_held_file_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVecSlice"
+                                },
+                                "fn_body": "storage_held_file_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageHeldFileVecDestructor": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "StorageHeldFileVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "StorageHeldFileVecDestructorType": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "StorageHeldFileVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
                     }
                 }
             },
@@ -258463,6 +258701,30 @@
                             }
                         ],
                         "repr": "C, u8"
+                    },
+                    "OptionStorageHeldFile": {
+                        "external": "azul_storage_sdk::types::OptionStorageHeldFile",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "StorageHeldFile",
+                                    "doc": [
+                                        "Some value of type StorageHeldFile"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
                     }
                 }
             },
@@ -262460,6 +262722,24 @@
                             {
                                 "Ok": {
                                     "type": "StorageAccountDeviceVec"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageHeldFileVecSyncError": {
+                        "external": "azul_storage_sdk::types::ResultStorageHeldFileVecSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageHeldFileVec"
                                 },
                                 "Err": {
                                     "type": "SyncError"
@@ -271810,7 +272090,8 @@
                             },
                             "from_bytes": {
                                 "doc": [
-                                    "Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature."
+                                    "Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path, a drive). Returns a handle without an archive (`is_valid` is false) for one that is refused or malformed, and without the `zip` feature: it takes no files and `to_file` writes nothing, so what could not be read is never replaced by an empty archive.",
+                                    "An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all (a quarter of both on a 32-bit system), or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits."
                                 ],
                                 "fn_args": [
                                     {
@@ -271830,9 +272111,49 @@
                                 },
                                 "fn_body": "azul_dll::unified::zip::Zip::from_bytes(bytes)"
                             },
+                            "from_bytes_with_limits": {
+                                "doc": [
+                                    "Parses a ZIP archive as `from_bytes` does, with limits of the program's own: an archive that goes over one of them is refused (`is_valid` is false). `0` is no limit."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "bytes": "U8Vec"
+                                    },
+                                    {
+                                        "max_file_size": "u64"
+                                    },
+                                    {
+                                        "max_total_size": "u64"
+                                    },
+                                    {
+                                        "max_entries": "u64"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "bytes": [
+                                        "Raw byte slice/buffer (`U8Vec`, for example `b\"\\x89PNG...\"`)."
+                                    ],
+                                    "max_file_size": [
+                                        "The most bytes one entry unpacks to (for example `4_294_967_296`)."
+                                    ],
+                                    "max_total_size": [
+                                        "The most bytes all entries together unpack to (for example `8_589_934_592`)."
+                                    ],
+                                    "max_entries": [
+                                        "The most entries the archive has (for example `100_000`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Zip",
+                                    "doc": [
+                                        "A new `Zip` instance initialized via `from_bytes_with_limits` (for example `Zip::from_bytes_with_limits(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::zip::Zip::from_bytes_with_limits(bytes, max_file_size, max_total_size, max_entries)"
+                            },
                             "from_file": {
                                 "doc": [
-                                    "Read and parse a `.zip` off disk. Empty handle if it cannot be read."
+                                    "Read and parse a `.zip` off disk, as `from_bytes` does. A file that is not there or cannot be read gives a handle without an archive (`is_valid` is false): a new archive starts with `create`."
                                 ],
                                 "fn_args": [
                                     {
@@ -271856,8 +272177,8 @@
                         "functions": {
                             "is_valid": {
                                 "doc": [
-                                    "`true` if this handle owns an archive. False only for a handle whose",
-                                    "memory could not be allocated, or one already deleted."
+                                    "`true` if this handle owns an archive. False for an archive that could not be read,",
+                                    "or a handle already deleted."
                                 ],
                                 "fn_args": [
                                     {
@@ -278891,16 +279212,14 @@
                             "- An armed E2E mock store answers with the scenario's passkey (the `mock` op's `passkey` key)."
                         ],
                         "external": "azul_dll::unified::passkey::Passkey",
-                        "custom_impls": [
-                            "Default"
-                        ],
                         "derive": [
                             "Debug",
                             "Copy",
                             "Clone",
                             "PartialEq",
                             "Eq",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "struct_fields": [
                             {
@@ -279030,7 +279349,8 @@
                             "Clone",
                             "PartialEq",
                             "Eq",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "struct_fields": [
                             {
@@ -279584,7 +279904,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
@@ -279620,7 +279941,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
@@ -279656,7 +279978,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
@@ -281640,6 +281963,47 @@
                                     "doc": [
                                         "An audio output opened: false in a headless run without the synthetic sink, and on a",
                                         "machine without an output device (`AudioPlayer::error_message` says why)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "WidgetSounds": {
+                        "doc": [
+                            "Whether widgets make sounds of their own accord (what a button does when it is clicked).",
+                            "",
+                            "It does not affect a sound the app asks for with `play_system_sound`: an explicit request is",
+                            "the app's own decision."
+                        ],
+                        "external": "azul_core::sound::WidgetSounds",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Native": {
+                                    "doc": [
+                                        "The platform's own toolkit's habit: Android clicks when \"Touch sounds\" is on, a switch and a",
+                                        "tab give a tap on iOS, a message box has its sound on Windows. Everything else is silent."
+                                    ]
+                                },
+                                "On": {
+                                    "doc": [
+                                        "Widgets always ask for their sounds; the OS switches still apply."
+                                    ]
+                                },
+                                "Off": {
+                                    "doc": [
+                                        "Widgets never make a sound."
                                     ]
                                 }
                             }
@@ -303030,6 +303394,68 @@
                                     "type": "ResultVoidSyncError"
                                 },
                                 "fn_body": "object.revoke_link(id).into()"
+                            },
+                            "held_files": {
+                                "doc": [
+                                    "The files that a manager decides about, at most 1,000. They were sent to this space, and their sender may not",
+                                    "send files here any more: it was removed while a file was on its way, or long before. Ask the sender before",
+                                    "you take one in.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Denied` for a member that does not manage the space."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageHeldFileVecSyncError"
+                                },
+                                "fn_body": "object.held_files().into()"
+                            },
+                            "refuse_held_file": {
+                                "doc": [
+                                    "Deletes the held file `id` for good.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "As `take_held_file`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.refuse_held_file(id).into()"
+                            },
+                            "take_held_file": {
+                                "doc": [
+                                    "Takes the held file `id` into the space. It replaces no file: when its path is taken it gets a number.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` when this file is not held any more, `Denied` as `held_files`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageObjectInfoSyncError"
+                                },
+                                "fn_body": "object.take_held_file(id).into()"
                             }
                         },
                         "repr": "C"
@@ -307234,6 +307660,85 @@
                             {
                                 "ptr": {
                                     "type": "StorageAccountDevice",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageHeldFile": {
+                        "doc": [
+                            "A file that was sent to a space and that a manager decides about, because its sender may not send files there any",
+                            "more."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageHeldFile",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The id to give to `take_held_file` and `refuse_held_file`."
+                                    ]
+                                },
+                                "path": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The path the sender wanted."
+                                    ]
+                                },
+                                "size": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Bytes."
+                                    ]
+                                },
+                                "time": {
+                                    "type": "i64",
+                                    "doc": [
+                                        "When it was sent, Unix seconds. Only the sender says so: it may have been sent later."
+                                    ]
+                                },
+                                "member": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The member who sent it, or who made the link it came through."
+                                    ]
+                                },
+                                "link_id": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "The id of the link it came through. Anybody who has the link may have sent it."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageHeldFileVecSlice": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageHeldFile",
                                     "ref_kind": "constptr",
                                     "doc": [
                                         "Pointer to the slice data"

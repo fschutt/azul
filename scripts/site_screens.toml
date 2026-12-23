@@ -976,7 +976,7 @@ steps = [
 platform = "desktop"
 name = "Storage"
 key = "storage"
-alt = "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy the key, Back up now and Restore from the drive."
+alt = "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy key, Back up now and Restore from drive."
 steps = [
   { op = "azchat_load_sample" },
   { op = "click", selector = "#__azchat_me-menu" },

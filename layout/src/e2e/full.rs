@@ -305,7 +305,7 @@ impl DebugHub {
     }
 
     /// Registers a window's debug timer under a new slot.
-    fn register_window(&self, window_id: &str) -> u64 {
+    pub(super) fn register_window(&self, window_id: &str) -> u64 {
         let slot = self.next_slot.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut windows) = self.windows.lock() {
             windows.push((slot, window_id.to_string()));
@@ -315,7 +315,7 @@ impl DebugHub {
 
     /// A window's debug timer is gone (the window closed): its slot leaves the registry, and the
     /// requests still waiting for it are answered.
-    fn unregister_window(&self, slot: u64) {
+    pub(super) fn unregister_window(&self, slot: u64) {
         if let Ok(mut windows) = self.windows.lock() {
             windows.retain(|(s, _)| *s != slot);
         }
@@ -336,6 +336,15 @@ impl DebugHub {
         if let Ok(mut forwarded) = self.forwarded.lock() {
             forwarded.entry(slot).or_default().push_back(request);
         }
+    }
+
+    /// Whether the window under `slot` has not looked at a request handed to it yet.
+    pub(super) fn has_forwarded_requests(&self, slot: u64) -> bool {
+        self.forwarded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&slot)
+            .is_some_and(|requests| !requests.is_empty())
     }
 
     /// The requests other windows handed to the window registered under `slot`, oldest first.
@@ -3526,6 +3535,7 @@ pub enum DebugEvent {
     /// other one - a dialog, a second editor, a menu the app opened
     /// (`azul-menu`, `azul-menu-2` while a submenu is open) - takes the
     /// envelope's `window_id`. This op is how a script learns those ids.
+    /// A scenario file has the step `in_window` for it.
     ListWindows,
     /// List every popup, dialog, drop-down list and popover that is open in the window, the
     /// same on every host.
@@ -7011,17 +7021,21 @@ mod engine_clock {
     pub(super) const fn reset() {}
 }
 
-/// Whether a test has a `wait` on the wall clock (`"real": true`).
+/// Whether a test has a `wait` on the wall clock (`"real": true`), in its own window or in another.
 #[cfg(feature = "std")]
 fn test_waits_on_real_time(test: &E2eTest) -> bool {
-    test.steps.iter().any(|step| {
-        step.op == "wait"
-            && step
-                .params
-                .get("real")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-    })
+    test.steps.iter().any(step_waits_on_real_time)
+}
+
+#[cfg(feature = "std")]
+fn step_waits_on_real_time(step: &E2eStep) -> bool {
+    let is_real = step.op == "wait"
+        && step
+            .params
+            .get("real")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    is_real || super::in_window::steps_inside(step).iter().any(step_waits_on_real_time)
 }
 
 /// Saved state for resuming E2E test execution across timer ticks.
@@ -7106,6 +7120,8 @@ struct E2eContinuation {
     /// The `assert_idle_frames` step in progress: the frames it has judged so far
     /// and the picture each frame is held to. `None` between steps.
     idle_frames: Option<IdleFramesRun>,
+    /// The `in_window` step in progress. `None` between steps.
+    in_window: Option<super::in_window::InWindowRun>,
     /// Whether what the test before left pressed has been let go for the
     /// current test ([`e2e_input_released`]): once, before its setup and its
     /// first step.
@@ -7216,14 +7232,20 @@ pub fn e2e_run_budget(tests: &[E2eTest]) -> std::time::Duration {
     let steps = tests
         .iter()
         .flat_map(|test| test.steps.iter())
-        .map(|step| {
-            step.params
-                .get("timeout_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(E2E_PENDING_TIMEOUT_MS)
-        })
+        .map(step_budget_ms)
         .fold(0u64, u64::saturating_add);
     std::time::Duration::from_millis(steps.max(600_000))
+}
+
+/// A step's own limit, and those of the steps it runs in another window.
+#[cfg(feature = "std")]
+fn step_budget_ms(step: &E2eStep) -> u64 {
+    let own = step
+        .params
+        .get("timeout_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(E2E_PENDING_TIMEOUT_MS);
+    super::in_window::steps_inside(step).iter().map(step_budget_ms).fold(own, u64::saturating_add)
 }
 
 // ==================== Debug Server Handle ====================
@@ -8757,8 +8779,8 @@ impl AssertionResult {
 /// | `assert_damage_sound`| `vs`, `which?`, `max_overpaint_ratio?`, `forbid_full?`, `pixel_identity?` |
 /// | `assert_notification`| `id?`, `title?`, `body?`, `action?`, `payload?`, `withdrawn?`, `count?`, `scheduled?`, `deliver_at?` |
 /// | `assert_shared`      | `count?`, `title?`, `file?`, `files?`, `mime?`, `text?`, `open_with?` |
-/// | `assert_sound`       | `sound?`, `class?`, `route?`, `suppressed_by?`, `played?`, `since?`, `count?` |
-/// | `assert_no_sound`    | `sound?`, `class?`, `route?`, `suppressed_by?`, `played?`, `since?` |
+/// | `assert_sound`       | `sound?`, `class?`, `asked_by?`, `route?`, `suppressed_by?`, `played?`, `since?`, `count?` |
+/// | `assert_no_sound`    | `sound?`, `class?`, `asked_by?`, `route?`, `suppressed_by?`, `played?`, `since?` |
 /// | `assert_global_hotkeys` | `expect` (`[{accelerator, status?, owner?}]`), `count?` |
 /// | `assert_memory_growth` | `vs` (a `snapshot_resources` name), `max_bytes` |
 #[cfg(feature = "std")]
@@ -10942,14 +10964,15 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       the latest match; `action` a button id on it; `payload` its exact payload; `withdrawn` \
       and `scheduled` bools; `deliver_at` ms since 1970; `count` the exact number of posts \
       with that `id`"),
-    ("assert_sound", "sound?, class?, route?, suppressed_by?, played?, since?, count?",
-     "the app requested a system sound matching every filter (with `count`, exactly that \
+    ("assert_sound", "sound?, class?, asked_by?, route?, suppressed_by?, played?, since?, count?",
+     "a system sound matching every filter was asked for (with `count`, exactly that \
       many): `sound` a system sound name (`TabChange`, `Error`, ...), `class` `input` or \
-      `event`, `route` the exact route text, `suppressed_by` the reason it did not play \
-      (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `no-system-route`), \
+      `event`, `asked_by` `app` (`play_system_sound`) or `control` (the click of a button, a menu \
+      that opens, a message that appears), `route` the exact route text, `suppressed_by` the reason it did not play \
+      (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `controls-silent`, `no-system-route`), \
       `played` bool, `since` a sequence number (the first request is 1). Headless runs play \
       nothing but record every request"),
-    ("assert_no_sound", "sound?, class?, route?, suppressed_by?, played?, since?",
+    ("assert_no_sound", "sound?, class?, asked_by?, route?, suppressed_by?, played?, since?",
      "no requested sound matches the filters of `assert_sound` (none at all, without filters)"),
     ("assert_above_keyboard", "selector?, tolerance?",
      "a node is drawn above the on-screen keyboard: the bottom edge of the first node matching \
@@ -11448,7 +11471,7 @@ fn params_dom(params: &serde_json::Value) -> azul_core::dom::DomId {
 }
 
 #[cfg(feature = "std")]
-fn reject_unknown_params(
+pub(super) fn reject_unknown_params(
     op: &str,
     params: &serde_json::Value,
     allowed: &[&str],
@@ -12163,7 +12186,7 @@ fn eval_assert_shared(
 
 /// The parameters `assert_sound` and `assert_no_sound` filter the recording with.
 #[cfg(feature = "std")]
-static SOUND_FILTERS: &[&str] = &["sound", "class", "route", "suppressed_by", "played", "since"];
+static SOUND_FILTERS: &[&str] = &["sound", "class", "asked_by", "route", "suppressed_by", "played", "since"];
 
 /// What the filters of `assert_sound` / `assert_no_sound` matched in the window's recording of
 /// system-sound requests: how many records match, and the last few lines of the recording for the
@@ -12177,9 +12200,9 @@ struct SoundMatches {
 /// Read the filters of `op` and count the records of the sound recording that pass all of them.
 ///
 /// `sound` is a variant name (`TabChange`, case-insensitive), `class` is `input` or `event`,
-/// `route` is the exact text of the route (`system:android:FX_KEY_CLICK`, `haptic:Selection`,
+/// `asked_by` is `app` (`play_system_sound`) or `control` (a control, a menu, a message by itself), `route` is the exact text of the route (`system:android:FX_KEY_CLICK`, `haptic:Selection`,
 /// `none:no-system-route`), `suppressed_by` is the exact reason a request did not play
-/// (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `no-system-route`, ...), `played`
+/// (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `controls-silent`, `no-system-route`, ...), `played`
 /// is whether the route was handed to the platform, and `since` keeps only the records after
 /// that sequence number (the first request of a window is 1).
 #[cfg(feature = "std")]
@@ -12189,6 +12212,8 @@ fn match_sound_records(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     extra_params: &[&str],
 ) -> Result<SoundMatches, AssertionResult> {
+    use azul_core::sound::SoundAskedBy;
+
     let mut allowed: Vec<&str> = SOUND_FILTERS.to_vec();
     allowed.extend_from_slice(extra_params);
     if let Some(bad) = reject_unknown_params(op, params, &allowed) {
@@ -12218,6 +12243,14 @@ fn match_sound_records(
             )));
         }
     }
+    let asked_by = params.get("asked_by").and_then(serde_json::Value::as_str);
+    if let Some(asked_by) = asked_by {
+        if ![SoundAskedBy::App, SoundAskedBy::Control].iter().any(|known| known.name() == asked_by) {
+            return Err(AssertionResult::fail(format!(
+                "{op}: `asked_by` is {asked_by:?}; it is `app` or `control`"
+            )));
+        }
+    }
     let route = params.get("route").and_then(serde_json::Value::as_str);
     let suppressed_by = params
         .get("suppressed_by")
@@ -12235,6 +12268,7 @@ fn match_sound_records(
             record.sequence > since
                 && sound.is_none_or(|wanted| record.sound == wanted)
                 && class.is_none_or(|wanted| record.sound.class().name() == wanted)
+                && asked_by.is_none_or(|wanted| record.asked_by.name() == wanted)
                 && route.is_none_or(|wanted| record.route.label() == wanted)
                 && suppressed_by.is_none_or(|wanted| record.suppressed_by == Some(wanted))
                 && played.is_none_or(|wanted| record.was_admitted() == wanted)
@@ -12246,12 +12280,12 @@ fn match_sound_records(
     })
 }
 
-/// `assert_sound`: the system sounds the app asked for with `play_system_sound`, as the window's
+/// `assert_sound`: the system sounds the app asked for with `play_system_sound` and the controls by themselves, as the window's
 /// `SoundManager` recorded them (every request is recorded, played or not, with the reason it
 /// was not; a headless run plays nothing and records everything).
 ///
 /// With `count` the number of records matching the filters is exactly that; without it at least
-/// one record matches. The filters are `sound`, `class`, `route`, `suppressed_by`, `played` and
+/// one record matches. The filters are `sound`, `class`, `asked_by`, `route`, `suppressed_by`, `played` and
 /// `since` (see `match_sound_records`). A scenario that must run unchanged on every platform
 /// asserts `sound` and `count` (the requests); one that is about a platform asserts `route` too.
 ///
@@ -12291,7 +12325,7 @@ fn eval_assert_sound(
 }
 
 /// `assert_no_sound`: no request of the recording matches the filters of `assert_sound` (all of
-/// them: with no filter, the app asked for no sound at all since `since`).
+/// them: with no filter, nobody asked for a sound since `since`; a click on a control asks for one).
 ///
 /// ```json
 /// { "op": "assert_no_sound" }
@@ -17675,6 +17709,7 @@ fn resume_e2e_continuation_inner(
                 .target_wait
                 .map(|waiting| waiting.since)
                 .or(cont.settle_since)
+                .or_else(|| cont.in_window.as_ref().map(|run| run.began))
                 .unwrap_or_else(wall_clock_now);
             let op = step.op.as_str();
 
@@ -17963,6 +17998,60 @@ fn resume_e2e_continuation_inner(
                     assertion_step_result(step_index, op, step_start, result);
                 cont.current_step_results.push(step_result);
                 cont.current_test_failed |= failed;
+                cont.step_idx = step_index + 1;
+                if cont.current_test_failed && !continue_on_failure {
+                    break;
+                }
+                continue;
+            }
+
+            // `in_window`: the steps inside it run in another window of the app, whose debug timer serves them
+            // ([`super::in_window`]). This one turns its loop until they are over.
+            if op == "in_window" {
+                let run = match cont.in_window.take() {
+                    Some(run) => Ok(run),
+                    None => super::in_window::InWindowRun::read(&step.params, &test.name, wall_clock_now()),
+                };
+                let verdict = match run {
+                    Err(why) => Err(why),
+                    Ok(mut run) => {
+                        match run.turn(process_debug_hub(), wall_clock_now()) {
+                            super::in_window::InWindowTurn::Over(verdict) => {
+                                // The run in the other window took the name of the scenario away when it ended.
+                                azul_core::diagnostics::set_scope(Some(test.name.clone()));
+                                verdict
+                            }
+                            waits @ (super::in_window::InWindowTurn::WaitsForTheWindow
+                            | super::in_window::InWindowTurn::WaitsForItsSteps) => {
+                                if waits == super::in_window::InWindowTurn::WaitsForTheWindow {
+                                    advance_engine_time(callback_info, PENDING_STEP_MS);
+                                    nap_for_workers();
+                                }
+                                cont.in_window = Some(run);
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
+                        }
+                    }
+                };
+                let (status, logs, error, response) = match verdict {
+                    Ok(pass) => ("pass", vec![pass.log], None, pass.response),
+                    Err(why) => {
+                        cont.current_test_failed = true;
+                        ("fail", Vec::new(), Some(why), None)
+                    }
+                };
+                cont.current_step_results.push(E2eStepResult {
+                    step_index,
+                    op: op.to_string(),
+                    status: status.into(),
+                    duration_ms: step_start.elapsed().as_millis() as u64,
+                    logs,
+                    screenshot: None,
+                    error,
+                    response,
+                });
                 cont.step_idx = step_index + 1;
                 if cont.current_test_failed && !continue_on_failure {
                     break;
@@ -26038,6 +26127,7 @@ fn serve_debug_event(
                 target_waited_note: None,
                 target_gave_up: None,
                 idle_frames: None,
+                in_window: None,
                 artifact_bytes: 0,
                 response_tx: request.response_tx.clone(),
                 window_id: request.window_id.clone(),
@@ -28356,6 +28446,9 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
         lw.zombies.iter().filter(|z| !z.tracks.is_empty()).count(),
         "exiting node(s)",
     );
+    if lw.transient_windows.surfaces_move() {
+        moving.push(String::from("an animation in a window it holds open"));
+    }
     let easing = lw.scroll_manager.animating_keys();
     if !easing.is_empty() {
         // the nodes are named, so that a scenario that never settles says WHICH box is still moving

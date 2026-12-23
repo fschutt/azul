@@ -1208,6 +1208,8 @@ mod a_popover_fits_the_room_it_has;
 mod a_list_in_a_popup_stays_as_tall_as_its_own_cap;
 #[path = "a_window_with_one_surface_shows_its_popups_inside_itself.rs"]
 mod a_window_with_one_surface_shows_its_popups_inside_itself;
+#[path = "a_menu_window_is_as_large_as_its_menu.rs"]
+mod a_menu_window_is_as_large_as_its_menu;
 #[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
 mod a_menu_of_a_window_with_one_surface_opens_inside_it;
 #[path = "a_view_pushed_over_a_window_has_its_app_bar.rs"]
@@ -1436,6 +1438,8 @@ mod a_row_as_wide_as_its_content_counts_the_items_that_start_from_nothing;
 mod a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it;
 #[path = "a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot.rs"]
 mod a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot;
+#[path = "a_box_with_a_stable_gutter_keeps_its_content_still.rs"]
+mod a_box_with_a_stable_gutter_keeps_its_content_still;
 #[path = "a_descendant_restyled_by_its_ancestors_hover_fades.rs"]
 mod a_descendant_restyled_by_its_ancestors_hover_fades;
 #[path = "a_laid_out_tree_is_shared_with_the_layout_cache.rs"]

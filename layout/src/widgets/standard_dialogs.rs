@@ -29,8 +29,9 @@ use core::fmt::Write as _;
 use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::Update,
-    dom::{Dom, DomVec, TabIndex},
+    dom::{ComponentEventFilter, Dom, DomVec, EventFilter, TabIndex},
     refany::RefAny,
+    sound::SystemSound,
     window::{StringPairVec, VirtualKeyCode},
 };
 use azul_css::{corety::OptionUsize, AzString, StringVec};
@@ -711,7 +712,25 @@ fn build_message_box(m: MessageBox, look: &DialogKitLook) -> Dom {
         description: Some(alert_description(&m.text, &m.steps)).into(),
         ..AccessibilityInfo::named(m.title.clone(), AccessibilityRole::Alert)
     };
-    body(MESSAGE_BOX_CLASS, a11y, content, buttons, look)
+    body(MESSAGE_BOX_CLASS, a11y, content, buttons, look).with_callback(
+        EventFilter::Component(ComponentEventFilter::AfterMount),
+        RefAny::new(m.kind),
+        on_message_box_shown as usize,
+    )
+}
+
+/// A message box appeared: it has the sound of its kind, as the system's own message box has.
+extern "C" fn on_message_box_shown(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let kind = data.downcast_ref::<MessageBoxKind>().map(|kind| *kind);
+    if let Some(kind) = kind {
+        info.play_control_sound(match kind {
+            MessageBoxKind::Info => SystemSound::Info,
+            MessageBoxKind::Warning => SystemSound::Warning,
+            MessageBoxKind::Error => SystemSound::Error,
+            MessageBoxKind::Question => SystemSound::Question,
+        });
+    }
+    Update::DoNothing
 }
 
 /// The steps a message box confirms: a list, one row per step - its number

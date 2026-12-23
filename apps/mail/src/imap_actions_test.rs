@@ -383,7 +383,7 @@ fn delete_on_a_server_without_a_trash_says_so_and_deletes_nothing() {
     let _words = crate::l10n::in_english();
     let Err(SyncError::Refused(phrase)) = refused else { unreachable!("asserted above") };
     let said = azul_appkit::l10n::t_phrase(&phrase);
-    assert!(said.contains("no Trash folder"), "{said}");
+    assert!(said.contains("no Deleted Items folder"), "{said}");
     assert_eq!(server.uids("INBOX"), vec![1]);
     assert_eq!(uids_here(&store, "inbox"), vec![1]);
 }

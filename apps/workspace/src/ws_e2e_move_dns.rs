@@ -20,7 +20,7 @@
 //! | `sheet-move-wait-new` | the registry shows Cloudflare's; Cloudflare was asked to check |
 //! | `sheet-move-verify` | the zone is active; one line at Cloudflare has another value |
 //! | `sheet-move-done` | every line is found at the new name servers |
-//! | `sheet-move-back-confirm` | what "Go back" does |
+//! | `sheet-move-back-confirm` | what "Undo move" does |
 //! | `sheet-move-back-done` | the old name servers, to put back at the seller |
 //! | `sheet-move-reopened` | after a restart: the saved state brings the wait back |
 

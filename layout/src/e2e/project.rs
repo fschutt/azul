@@ -44,7 +44,10 @@ use azul_css::AzString;
 use serde_json::{json, Value};
 
 use super::builder::{self, BuilderDocument, BuilderReply, BuilderSession, Remount};
-use crate::settings::PlatformEnv;
+use crate::{
+    settings::PlatformEnv,
+    zip::{components_below, PathRefusal, ZipReadConfig, ZipReadError},
+};
 
 /// The manifest file at the project root.
 pub(super) const MANIFEST: &str = "azul-project.json";
@@ -719,16 +722,30 @@ impl ProjectSession {
             _ => data.trim(),
         };
         let bytes = decode_base64(b64)?;
-        // Our own entry check below is the one that counts (it also refuses
-        // absolute paths); the reader's `..` check is switched off so the
-        // refusal names the entry the same way every other op does.
-        let config = crate::zip::ZipReadConfig::default().with_allow_path_traversal(true);
-        let zip = crate::zip::ZipFile::from_bytes(&bytes, &config)
-            .map_err(|e| format!("not a zip archive: {e}"))?;
+        // Our own entry check below is the one that counts (it follows symlinks,
+        // too); the reader's check of the path is switched off so the refusal
+        // names the entry the same way every other op does.
+        let config = ZipReadConfig::default()
+            .with_allow_path_traversal(true)
+            .with_max_file_size(MAX_WRITE as u64)
+            .with_max_total_size(MAX_ARCHIVE);
+        let zip = crate::zip::ZipFile::from_bytes(&bytes, &config).map_err(|e| match e {
+            ZipReadError::FileTooLarge { path, max_size, .. } if max_size == MAX_WRITE as u64 => {
+                format!("the archive entry {path:?} is larger than {MAX_WRITE} bytes")
+            }
+            ZipReadError::FileTooLarge { .. } => {
+                format!("the archive unpacks to more than {MAX_ARCHIVE} bytes")
+            }
+            ZipReadError::TooManyEntries { .. }
+            | ZipReadError::UnsafePath(_)
+            | ZipReadError::EncryptedFile(_) => format!("the archive is refused: {e}"),
+            ZipReadError::InvalidFormat(_)
+            | ZipReadError::IoError(_)
+            | ZipReadError::FileNotFound(_) => format!("not a zip archive: {e}"),
+        })?;
 
         let prefix = common_project_prefix(&zip.entries);
         let mut plan: Vec<(PathBuf, String, bool, &[u8])> = Vec::new();
-        let mut total: u64 = 0;
         for entry in &zip.entries {
             let name = entry.path.as_str();
             let rel = prefix
@@ -740,17 +757,6 @@ impl ProjectSession {
                 .map_err(|e| format!("the archive entry {name:?} is refused: {e}"))?;
             if norm.is_empty() {
                 continue;
-            }
-            if entry.data.len() > MAX_WRITE {
-                return Err(format!(
-                    "the archive entry {name:?} is larger than {MAX_WRITE} bytes"
-                ));
-            }
-            total += entry.data.len() as u64;
-            if total > MAX_ARCHIVE {
-                return Err(format!(
-                    "the archive unpacks to more than {MAX_ARCHIVE} bytes"
-                ));
             }
             plan.push((path, norm, entry.is_directory, entry.data.as_slice()));
         }
@@ -775,30 +781,16 @@ impl ProjectSession {
 
 /// The components of a path relative to a root folder (the project's, the data folder `assert_file` reads under), or why it is not one.
 pub(super) fn rel_components(rel: &str) -> Result<Vec<String>, String> {
-    if rel.contains('\0') {
-        return Err(format!("{rel:?} contains a NUL byte"));
-    }
-    let unified = rel.trim().replace('\\', "/");
-    let bytes = unified.as_bytes();
-    let drive = bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic();
-    if unified.starts_with('/') || drive || Path::new(rel).is_absolute() {
-        return Err(format!(
+    match components_below(rel.trim()) {
+        Ok(components) => Ok(components.into_iter().map(str::to_string).collect()),
+        Err(PathRefusal::Nul) => Err(format!("{rel:?} contains a NUL byte")),
+        Err(PathRefusal::Absolute) => Err(format!(
             "{rel:?} is an absolute path; a path is relative to the root folder it is read under"
-        ));
+        )),
+        Err(PathRefusal::LeavesTheFolder) => Err(format!(
+            "{rel:?} contains '..'; a path may not leave the root folder it is read under"
+        )),
     }
-    let mut out = Vec::new();
-    for part in unified.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                return Err(format!(
-                    "{rel:?} contains '..'; a path may not leave the root folder it is read under"
-                ))
-            }
-            p => out.push(p.to_string()),
-        }
-    }
-    Ok(out)
 }
 
 /// Where `path` really leads must be inside `root` (canonical), symlinks

@@ -11,7 +11,7 @@
 use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::ShapedCluster;
+use super::{is_word_char, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
 
 /// The letters (graphemes) of one drawn cluster.
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +24,26 @@ pub(crate) struct ClusterLetters<'a> {
     pub(crate) rtl: bool,
 }
 
+/// Whether `source_run` is the run of a cluster the layout put in itself: the hyphen at the end of a
+/// line that breaks inside a word, the kashida that stretches one. It is drawn and it is no part of
+/// the text, so no caret stands at it: the End key set one behind such a hyphen, and what was typed
+/// there was lost.
+pub(crate) const fn is_made_up(source_run: u32) -> bool {
+    source_run == u32::MAX
+}
+
 impl<'a> ClusterLetters<'a> {
+    /// The cluster, unless the layout made it up ([`is_made_up`]).
+    pub(crate) fn of_the_text(self) -> Option<Self> {
+        (!is_made_up(self.id.source_run)).then_some(self)
+    }
+
+    /// Whether a step by words goes over the cluster: no character of a word is in it (white space and
+    /// punctuation).
+    pub(crate) fn is_word_boundary(self) -> bool {
+        !self.text.chars().any(is_word_char)
+    }
+
     /// Where the letters start, in bytes from the cluster's start. One at least.
     fn starts(self) -> impl Iterator<Item = u32> + 'a {
         let made_up = self.text.is_empty();
@@ -62,7 +81,8 @@ impl<'a> ClusterLetters<'a> {
     /// Whether the byte `id` names is in this cluster.
     pub(crate) fn holds(self, id: GraphemeClusterId) -> bool {
         let own = self.id;
-        own.source_run == id.source_run
+        !is_made_up(own.source_run)
+            && own.source_run == id.source_run
             && id
                 .start_byte_in_run
                 .checked_sub(own.start_byte_in_run)
@@ -127,9 +147,33 @@ impl ShapedCluster {
         ClusterLetters {
             id: self.source_cluster_id,
             // A hyphen at the end of a line carries its own text, not a slice of the run.
-            text: if self.source_cluster_id.start_byte_in_run == u32::MAX { "" } else { self.text() },
+            text: if is_made_up(self.source_cluster_id.source_run) { "" } else { self.text() },
             rtl: self.direction.is_rtl(),
         }
+    }
+}
+
+impl ShapedItem {
+    /// The cluster of the text the item is: what a caret can stand at. `None` for a cluster the layout
+    /// made up ([`is_made_up`]) as for everything else that is no character.
+    pub(crate) const fn as_text_cluster(&self) -> Option<&ShapedCluster> {
+        match self {
+            Self::Cluster(cluster) if !is_made_up(cluster.source_cluster_id.source_run) => Some(cluster),
+            Self::Cluster(_)
+            | Self::CombinedBlock { .. }
+            | Self::Object { .. }
+            | Self::Tab { .. }
+            | Self::Break { .. } => None,
+        }
+    }
+}
+
+impl UnifiedLayout {
+    /// The clusters of the text, with their places.
+    pub(super) fn text_clusters(&self) -> impl Iterator<Item = (&PositionedItem, &ShapedCluster)> {
+        self.items
+            .iter()
+            .filter_map(|item| item.item.as_text_cluster().map(|cluster| (item, cluster)))
     }
 }
 

@@ -105,7 +105,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 2 of 4: Change the name servers"
+        "text": "Step 2 of 4: Change name servers"
       },
       {
         "op": "assert_response",
@@ -257,7 +257,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for the change"
+        "text": "Step 3 of 4: Wait for DNS"
       },
       {
         "op": "assert_response",
@@ -289,7 +289,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back"
+        "text": "Undo move"
       },
       {
         "op": "assert_response",
@@ -501,7 +501,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 4 of 4: Check every line"
+        "text": "Step 4 of 4: Check DNS records"
       },
       {
         "op": "assert_response",
@@ -509,7 +509,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone is active. The app checks every DNS record at the new name servers."
+        "text": "The domain is active at Cloudflare. The app checks every DNS record at the new name servers."
       },
       {
         "op": "assert_response",
@@ -625,7 +625,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old zone at your registrar is unchanged."
+        "text": "The DNS records at your old provider are unchanged."
       },
       {
         "op": "assert_response",
@@ -633,7 +633,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays."
+        "text": "The domain stays at Cloudflare."
       },
       {
         "op": "assert_response",
@@ -741,7 +741,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back for shop.example"
+        "text": "Undo move of shop.example?"
       },
       {
         "op": "assert_response",
@@ -749,7 +749,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays."
+        "text": "The domain stays at Cloudflare."
       },
       {
         "op": "assert_response",
@@ -865,7 +865,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays until you delete it there."
+        "text": "The domain stays at Cloudflare until you delete it there."
       },
       {
         "op": "assert_response",
@@ -957,7 +957,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for the change"
+        "text": "Step 3 of 4: Wait for DNS"
       },
       {
         "op": "assert_response",

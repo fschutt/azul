@@ -1087,6 +1087,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
         items: positioned_items,
         overflow: OverflowInfo {
             line_clamped,
+            blank_lines: BlankLineStarts::of(fragment_constraints),
             ..OverflowInfo::default()
         },
     };
@@ -1418,8 +1419,14 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 .fold(current_width, |w, item| fold_line_width(w, item, is_vertical));
 
             // 2. Can the whole unit fit on the current line? A mark that would hang at the end of
-            // the line (`hanging-punctuation`) takes no room there.
-            if width_with_unit - end_hang_credit(cursor, unit_len, is_vertical) <= room {
+            // the line (`hanging-punctuation`) takes no room there, and neither does a preserved
+            // space behind the last word that fits (CSS Text 3, 4.1.3: under `pre-wrap` white space
+            // at the end of a line hangs): begun on the next line it pushed that line's text in.
+            let hangs = white_space_mode == WhiteSpaceMode::PreWrap
+                && unit_len == 1
+                && !line_items.is_empty()
+                && is_collapsible_whitespace(first);
+            if hangs || width_with_unit - end_hang_credit(cursor, unit_len, is_vertical) <= room {
                 line_items.extend(cursor.upcoming().take(unit_len).cloned());
                 current_width = width_with_unit;
                 cursor.consume(unit_len);

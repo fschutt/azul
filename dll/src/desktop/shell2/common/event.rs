@@ -19,8 +19,8 @@ use azul_core::{
     callbacks::LayoutCallbackInfo,
     dom::{DomId, NodeId},
     events::{
-        EventFilter, FocusEventFilter, PreCallbackFilterResult, ProcessEventResult, SyntheticEvent,
-        SystemChange,
+        EventFilter, FocusEventFilter, FocusMovedBy, PreCallbackFilterResult, ProcessEventResult,
+        SyntheticEvent, SystemChange,
     },
     geom::LogicalPosition,
     gl::*,
@@ -146,6 +146,8 @@ fn parse_node_type_from_str(s: &str) -> azul_core::dom::NodeType {
 /// Maximum event-processing recursion depth when callbacks rebuild the DOM.
 /// Shared with `azul_layout::e2e::runner` so headless runs match desktop shells.
 const MAX_EVENT_RECURSION_DEPTH: usize = azul_layout::window::MAX_EVENT_RECURSION_DEPTH;
+/// The most animation steps a window takes at once to follow the clock of a script: ten minutes of it.
+const MAX_FOLLOWED_STEPS: u32 = 36_000;
 
 // Clipboard helpers delegate OS dispatch and typed `ClipboardPayload` conversion to `super::clipboard`.
 use super::clipboard::{
@@ -2302,6 +2304,9 @@ pub struct CommonWindowState {
     pub key_default_prevented: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
+    /// How far this window has followed the clock of the script (`azul_core::task::test_clock_offset_ms`):
+    /// [`PlatformWindow::follow_the_scripted_clock`].
+    pub scripted_clock_ms: u64,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
     menu_release_owed: bool,
     /// Menu items picked in child window-drawn menus, executed on this owner window via
@@ -2587,6 +2592,7 @@ impl CommonWindowState {
             close_unconfirmed: false,
             key_default_prevented: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
+            scripted_clock_ms: azul_core::task::test_clock_offset_ms(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
             owner_window_id: 0,
@@ -3853,6 +3859,36 @@ pub trait PlatformWindow {
         }
     }
 
+    /// The turn of a window in a scripted run. The script has one clock for the app and moves it through the window
+    /// that runs its steps; a dialog is a window of its own, and its fades stood still at their first frame for as
+    /// long as the run lasted. Here every other window steps its animations by the time that was given out since its
+    /// last turn, and a dialog tells the window it hangs from whether it still moves (`wait_settled` waits for it).
+    fn follow_the_scripted_clock(&mut self) -> ProcessEventResult {
+        if !self.get_common_mut().scripted_animation_clock {
+            return ProcessEventResult::DoNothing;
+        }
+        const STEP_MICROS: u32 = 16_666;
+        let now = azul_core::task::test_clock_offset_ms();
+        let seen = core::mem::replace(&mut self.get_common_mut().scripted_clock_ms, now);
+        let is_owed = now > seen && self.get_layout_window().is_some_and(LayoutWindow::has_motion_that_ends);
+        let result = if is_owed {
+            let steps = ((now - seen).saturating_mul(1000)).div_ceil(u64::from(STEP_MICROS));
+            self.apply_user_change(&azul_layout::callbacks::CallbackChange::TickAnimations {
+                dt_micros: STEP_MICROS,
+                steps: u32::try_from(steps).unwrap_or(u32::MAX).min(MAX_FOLLOWED_STEPS),
+            })
+        } else {
+            ProcessEventResult::DoNothing
+        };
+        let common = self.get_common_mut();
+        if let Some(lw) = common.layout_window.as_mut() {
+            super::transient::collect_motion(lw);
+            let moves = lw.has_motion_that_ends() || lw.transient_windows.surfaces_move();
+            super::transient::publish_motion(common.current_window_state(), moves);
+        }
+        result
+    }
+
     /// Advances CSS animations and keyframe tracks by wall-clock time via `tick_animations_now`,
     /// returning needed frame work and disarming the timer once all animations settle.
     fn advance_css_animations_now(&mut self) -> ProcessEventResult {
@@ -4475,7 +4511,7 @@ pub trait PlatformWindow {
         else {
             return;
         };
-        let (old_focus, visible) = self
+        let (old_focus, ring) = self
             .get_layout_window()
             .map(|lw| {
                 (
@@ -4487,7 +4523,7 @@ pub trait PlatformWindow {
         let result = self.apply_system_change(&SystemChange::SetFocus {
             new_focus: Some(target),
             old_focus,
-            visible,
+            moved_by: FocusMovedBy::Overlay { ring },
         });
         if !matches!(result, ProcessEventResult::DoNothing) {
             self.mark_display_list_dirty();
@@ -5067,6 +5103,8 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::TickAnimations { dt_micros, steps } => {
+                // This window has the time the script has given out now.
+                self.get_common_mut().scripted_clock_ms = azul_core::task::test_clock_offset_ms();
                 let dt = *dt_micros as f32 / 1_000_000.0;
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     for _ in 0..(*steps).max(1) {
@@ -6303,7 +6341,7 @@ pub trait PlatformWindow {
                     let r = self.apply_system_change(&SystemChange::SetFocus {
                         new_focus: Some(target),
                         old_focus,
-                        visible: was_visible,
+                        moved_by: FocusMovedBy::Overlay { ring: was_visible },
                     });
                     log_debug!(
                         super::debug_server::LogCategory::Window,
@@ -7224,15 +7262,21 @@ pub trait PlatformWindow {
                 }
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::PlaySound { sound } => {
+            CallbackChange::PlaySound { sound, asked_by } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.sound_manager.play(*sound);
+                    lw.sound_manager.play_asked_by(*asked_by, *sound);
                 }
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetSoundsMuted { muted } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.sound_manager.set_muted(*muted);
+                }
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::SetWidgetSounds { sounds } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.sound_manager.set_widget_sounds(*sounds);
                 }
                 ProcessEventResult::DoNothing
             }
@@ -7786,7 +7830,7 @@ pub trait PlatformWindow {
             SystemChange::SetDragOverState { target, active } => {
                 match (target.node.into_crate_internal(), self.get_layout_window_mut()) {
                     (Some(node), Some(layout_window)) => {
-                        let state = azul_core::styled_dom::DragState::DragOver;
+                        let state = azul_core::styled_dom::DragPseudoClass::DragOver;
                         layout_window.change_drag_state(target.dom, node, state, *active)
                     }
                     (None, _) | (_, None) => ProcessEventResult::DoNothing,
@@ -7822,34 +7866,20 @@ pub trait PlatformWindow {
             SystemChange::SetFocus {
                 new_focus,
                 old_focus,
-                visible,
+                moved_by,
             } => {
                 let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
 
                 let timer_action = if let Some(layout_window) = self.get_layout_window_mut() {
                     // Track visibility change so even same-node focus-ring modality switches rebuild the display list.
+                    let shows_the_ring = moved_by.shows_the_ring();
                     let visibility_changed =
-                        layout_window.focus_manager.focus_is_visible != *visible;
-                    // Apply `:focus-visible` modality before restyling so the rebuilt display list emits the ring.
-                    layout_window
-                        .focus_manager
-                        .set_focused_node_with_visibility(*new_focus, *visible);
-
-                    // Scroll newly focused node into view
-                    if let Some(focus_node) = new_focus {
-                        use azul_layout::managers::scroll_into_view::ScrollIntoViewOptions;
-                        let now = azul_core::task::Instant::now();
-                        layout_window.scroll_node_into_view(
-                            *focus_node,
-                            ScrollIntoViewOptions::nearest(),
-                            now,
-                        );
-                    }
-
-                    // Handle cursor blink timer
+                        layout_window.focus_manager.focus_is_visible != shows_the_ring;
+                    // Before the restyle below, whose display list has the ring in it.
                     let window_state = layout_window.current_window_state.clone();
-                    let timer_action = layout_window
-                        .handle_focus_change_for_cursor_blink(*new_focus, &window_state);
+                    let now = azul_core::task::Instant::now();
+                    let timer_action =
+                        layout_window.move_focus(*new_focus, *moved_by, &window_state, now);
 
                     // Restyle old and new focus nodes (compared as `DomNodeId` to distinguish DOMs).
                     if old_focus != new_focus {
@@ -7864,7 +7894,7 @@ pub trait PlatformWindow {
                                 layout_window.layout_results.get_mut(&focus_node.dom),
                             ) {
                                 (Some(node), Some(lr)) => {
-                                    Some(lr.styled_dom.restyle_on_focus_visibility(node, *visible))
+                                    Some(lr.styled_dom.restyle_on_focus_visibility(node, shows_the_ring))
                                 }
                                 _ => None,
                             };
@@ -8205,6 +8235,10 @@ pub trait PlatformWindow {
             id::NodeId,
             styled_dom::NodeHierarchyItem,
         };
+
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.sound_the_press(events);
+        }
 
         // Handle `-azul-app-region: drag` (window drag on DragStart, maximize toggle on DoubleClick,
         // or transient tear-off drag inside `<transient-window>`).
@@ -9624,6 +9658,9 @@ pub trait PlatformWindow {
             }
         }
 
+        // A menu this layout opened, a message that appeared: no event pass follows a layout to play their sounds.
+        self.drain_system_sounds();
+
         any_refresh
     }
 
@@ -9708,6 +9745,25 @@ pub trait PlatformWindow {
         }
     }
 
+    /// A step of a keyboard's input method: `write` enters it in the layout window, and the app hears of it in a pass of
+    /// its own (`CompositionStart`, `CompositionUpdate`, `CompositionEnd`). A shell that only entered it left the app to
+    /// hear of it with whatever came next, and a composition of many steps came down to one. No pass when nothing is
+    /// composed: an input method that is on says so after every letter.
+    fn process_input_method_step(&mut self, site: &str, write: impl FnOnce(&mut LayoutWindow)) -> ProcessEventResult
+    where
+        Self: Sized,
+    {
+        let Some(lw) = self.get_layout_window_mut() else {
+            return ProcessEventResult::DoNothing;
+        };
+        write(lw);
+        if !lw.text_edit_manager.has_untold_composition_steps() {
+            return ProcessEventResult::DoNothing;
+        }
+        self.snapshot_window_state_baseline(site);
+        self.process_window_events(0)
+    }
+
     /// Processes window events by diffing `current_window_state` against `previous_window_state`,
     /// dispatching matching callbacks, applying changes, and recursing up to `MAX_EVENT_RECURSION_DEPTH`.
     fn process_window_events(&mut self, depth: usize) -> ProcessEventResult {
@@ -9749,7 +9805,7 @@ pub trait PlatformWindow {
                 let r = self.apply_system_change(&SystemChange::SetFocus {
                     new_focus: Some(target),
                     old_focus,
-                    visible: was_visible,
+                    moved_by: FocusMovedBy::Overlay { ring: was_visible },
                 });
                 restored = restored.max(r);
                 // Refresh the focus ring when focus remained on the invoker while the popup was open.
@@ -9825,7 +9881,7 @@ pub trait PlatformWindow {
                     let r = self.apply_system_change(&SystemChange::SetFocus {
                         new_focus: Some(target),
                         old_focus: None,
-                        visible: inherit,
+                        moved_by: FocusMovedBy::Overlay { ring: inherit },
                     });
                     restored = restored.max(r);
                     super::transient::mark_popup_autofocused(self.get_current_window_state());
@@ -9894,6 +9950,9 @@ pub trait PlatformWindow {
 
         if let Some(lw) = self.get_layout_window_mut() {
             lw.frame_report.terminal_result = result as u8;
+            if depth == 0 {
+                lw.forget_what_the_pass_told();
+            }
         }
 
         // The tooltip, after everything the pass changed: what the pointer and the focus are on now.
@@ -10294,10 +10353,10 @@ pub trait PlatformWindow {
             w.media_player_manager.clear_pending_event();
             // Drain one-shot pending events from scroll, composition, and device providers.
             w.scroll_manager.pending_scroll_phase.clear();
-            let _ = w.text_edit_manager.take_composition_steps();
+            w.text_edit_manager.tell_composition_steps();
             let _ = w.device_event_manager.take_pending();
             let _ = w.device_event_manager.take_pending_session();
-            let _ = w.device_event_manager.take_raw_motion();
+            w.device_event_manager.tell_raw_motion();
             let _ = w.gamepad_manager.take_pending_hotplug();
             w.gesture_drag_manager.clear_pen_event_pending();
             // The dial, for the same reason: `get_pending_events` takes
@@ -11157,7 +11216,7 @@ pub trait PlatformWindow {
                             new_focus: Some(new_focus_target),
                             old_focus,
                             // Pointer focus does not show the keyboard focus ring.
-                            visible: false,
+                            moved_by: FocusMovedBy::PressOrApp,
                         });
                         result = result.max(r);
                         mouse_click_focus_changed = true;
@@ -11173,7 +11232,7 @@ pub trait PlatformWindow {
                         let r = self.apply_system_change(&SystemChange::SetFocus {
                             new_focus: None,
                             old_focus,
-                            visible: false,
+                            moved_by: FocusMovedBy::PressOrApp,
                         });
                         result = result.max(r);
                         mouse_click_focus_changed = true;
@@ -11280,7 +11339,7 @@ pub trait PlatformWindow {
                                                     new_focus: Some(new_focus_node),
                                                     old_focus: focused_node,
                                                     // Keyboard focus shows the `:focus-visible` ring.
-                                                    visible: true,
+                                                    moved_by: FocusMovedBy::Keys,
                                                 }
                                             } else {
                                                 SystemChange::SetSeatFocus {
@@ -11312,7 +11371,7 @@ pub trait PlatformWindow {
                                             SystemChange::SetFocus {
                                                 new_focus: None,
                                                 old_focus,
-                                                visible: false,
+                                                moved_by: FocusMovedBy::PressOrApp,
                                             }
                                         } else {
                                             SystemChange::SetSeatFocus {
@@ -11631,7 +11690,7 @@ pub trait PlatformWindow {
                             old_focus: focused_node,
                             // A D-pad is a keyboard-class navigation device,
                             // so the focus ring must show.
-                            visible: true,
+                            moved_by: FocusMovedBy::Keys,
                         });
                         result = result.max(r);
                         default_action_focus_changed = true;
@@ -11975,8 +12034,8 @@ pub trait PlatformWindow {
         // for (`defer_content_layout`).
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (timer_changes_result, timer_results) = self.invoke_expired_timers();
-        let mut max_changes_result = timer_changes_result;
-        let mut needs_redraw = timer_changes_result != ProcessEventResult::DoNothing;
+        let mut max_changes_result = timer_changes_result.max(self.follow_the_scripted_clock());
+        let mut needs_redraw = max_changes_result != ProcessEventResult::DoNothing;
         let mut needs_layout_regeneration = false;
         // Propagate `RefreshDomAllWindows` across all windows of the app.
         let mut refresh_all_windows = timer_results.contains(&Update::RefreshDomAllWindows);

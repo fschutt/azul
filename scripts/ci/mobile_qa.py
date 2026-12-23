@@ -1531,7 +1531,7 @@ def android_scenarios(args):
     def s_tap_label(s):
         """Press the button the accessibility tree names `--tap-label`: a tap, then a long press, then a tap 40 px higher, each
         followed by 3 s and a picture; the step passes when ANY of them changes the screen, and says which did. (AzCompanion's
-        'Try it without a Mac' changed nothing on a tap: is it the touch path or the button?)"""
+        'Try without Mac' changed nothing on a tap: is it the touch path or the button?)"""
         mark = dev.now_mark()
         before = dev.look(s, "before-label-tap")
         found = dev.find_label(args.tap_label)
