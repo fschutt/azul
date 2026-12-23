@@ -515,6 +515,7 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
+    crate::pause::forget(store, host)?;
     if !from.is_dir() {
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));

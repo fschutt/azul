@@ -1629,7 +1629,9 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
             Step::Push { host, file, version, from, staged, shares, .. } => {
-                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                // a paused site is paused on the new server before it has a version
+                let hushed = bring_pause(home, ssh, env, network, new, host, from, &listing);
+                let given = hushed.and_then(|()| crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
@@ -1674,6 +1676,19 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     }
     let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
     Ok(if status == exit::OK { ordered } else { status })
+}
+
+/// A site that is paused on the server `from` is paused on `new` as well, before the first version goes there. What this computer said last
+/// counts more than what a server says: one that was let go on here is not paused again because a server missed it.
+#[cfg(feature = "install")]
+fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, from: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
+    let there = listing.proxies.iter().find(|proxy| proxy.proxy == from).and_then(|proxy| proxy.sites.as_ref().ok()).and_then(|sites| sites.iter().find(|site| site.host == host)).and_then(|site| site.paused);
+    let Some(since) = there.filter(|since| crate::pause::last(home, host).is_none_or(|said| said.paused || said.issued <= *since)) else { return Ok(()) };
+    let (told, missed) = crate::pause::tell(ssh, home, network, host, true, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
+    match missed.into_iter().next() {
+        Some((_, failure)) if told.is_empty() => Err(Failure::new(failure.exit, "pause-not-given", format!("{host} is paused since {since}, and {new} did not take the pause, so the site does not go there: {}", failure.message))),
+        _ => Ok(()),
+    }
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -1997,6 +2012,14 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
         }
         return Ok(exit::OK);
     }
+    // A pause of a site, or its end.
+    if bundle.starts_with(crate::pause::HEADER) {
+        let mut limits = Limits::default();
+        control::load_limits(&store, &mut limits)?;
+        let taken = crate::pause::accept(&store, &bundle, env.now, limits.record_days)?;
+        say(out, &format!("{}\n", taken.as_ref().map_or_else(|| "held already".to_string(), crate::pause::line)))?;
+        return Ok(exit::OK);
+    }
     // And so does what the owner released on a network.
     if bundle.starts_with(crate::released::RELEASE_HEADER) {
         for line in crate::released::apply(&store, &bundle, env.now)? {
@@ -2316,13 +2339,14 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        [word @ ("pause" | "go-on"), rest @ ..] => site_pause(parsed, env, rest, *word == "pause", out, err),
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
         ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pause, go-on, approve, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pause HOST, site go-on HOST, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -2813,6 +2837,35 @@ fn site_ask_again(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write
     // first here: a server that joins now, or one that does not answer, never gets the old rule from this computer
     crate::approval::remember_ended(&home, host, &publisher)?;
     send_records_all(parsed, env, &aims, &home, &[Body::AskAgain { host: host.to_string(), publisher }], false, out, err)
+}
+
+/// `site pause HOST` and `site go-on HOST`: the word of the owner to every server of a network ([`crate::pause`]).
+#[cfg(feature = "install")]
+fn site_pause(parsed: &Parsed, env: &Env, rest: &[&str], paused: bool, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    let command = if paused { "site pause" } else { "site go-on" };
+    let [host] = rest else { return Err(Failure::usage(format!("{command}: say one host: {command} pages.example.org --network main. Try: azproxy help site"))) };
+    let host = host_of_site(command, host)?;
+    let Some(network) = parsed.value("network") else { return Err(Failure::usage(format!("{command}: say the network: every server of it hears the same (--network NAME; azproxy network lists them)"))) };
+    for flag in ["proxy", "root", "out", "valid-days", "later"] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(Failure::usage(format!("{command}: --{flag} does not apply to it. Try: azproxy help site")));
+        }
+    }
+    let home = home_of(env)?;
+    let members = networks::members_of(&home, network)?.members;
+    let (told, missed) = crate::pause::tell(&CliSsh::of(env), &home, network, host, paused, &members, env.now, &mut azul_crypto::rng::OsRng)?;
+    for (name, failure) in &missed {
+        say(out, &format!("{name}: {}\n", failure.message))?;
+    }
+    let names: Vec<String> = missed.iter().map(|(name, _)| name.clone()).collect();
+    let state = if paused { "paused" } else { "shown again" };
+    say(out, &format!("{host} is {state} on {} of {} servers{}\n", told.len(), members.len(), networks::not_done(&names.iter().map(String::as_str).collect::<Vec<_>>())))?;
+    Ok(missed.iter().map(|(_, failure)| failure.exit).next().unwrap_or(exit::OK))
+}
+
+#[cfg(not(feature = "install"))]
+fn site_pause(_parsed: &Parsed, _env: &Env, _rest: &[&str], _paused: bool, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(Failure::usage("site pause: this program is the one of a server; the owner's computer says it"))
 }
 
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

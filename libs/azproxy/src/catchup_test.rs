@@ -343,7 +343,37 @@ fn a_server_that_was_off_shows_what_the_owner_released_on_the_network() {
     // Nothing more is asked for: neither the file nor the release.
     net.asked.lock().unwrap().clear();
     assert!(look().is_empty());
-    assert!(net.asked.lock().unwrap().iter().all(|url| url.ends_with("/live") || url.ends_with("/releases")), "{:?}", net.asked.lock().unwrap().len());
+    assert!(net.asked.lock().unwrap().iter().all(|url| url.ends_with("/live") || url.ends_with("/pauses") || url.ends_with("/releases")), "{:?}", net.asked.lock().unwrap().len());
+}
+
+#[test]
+fn a_server_that_was_off_hears_of_a_pause_and_of_its_end_and_only_from_a_member() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, _, owner) = staged_two(&dir);
+    let say = |store: &Store, paused: bool, issued: u64| {
+        let word = crate::pause::Pause { network: "main".to_string(), host: HOST.to_string(), paused, issued };
+        crate::pause::accept(store, &crate::pause::sign(&word, &owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
+    };
+    let limits = Limits::default();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    say(&a, true, NOW - 10);
+    let lines = look();
+    assert!(lines.len() == 1 && lines[0].contains("is paused") && lines[0].contains("heard from a"), "{lines:?}");
+    assert_eq!(crate::pause::since(b.root(), HOST), Some(NOW - 10));
+    assert!(look().is_empty(), "nothing new");
+    say(&a, false, NOW - 5);
+    assert!(look()[0].contains("goes on") && crate::pause::since(b.root(), HOST).is_none());
+    // b hears something later from the owner himself: what a still has does not take it back
+    say(&b, true, NOW - 1);
+    assert!(look().is_empty() && crate::pause::since(b.root(), HOST).is_some());
+    // whoever asks from another address gets nothing
+    let key = hex(&b.bridge_public().unwrap());
+    for what in ["pauses".to_string(), format!("pause/{HOST}")] {
+        let path = format!("{PREFIX}main/{key}/{what}");
+        assert_eq!(answer(&a, &path, Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status, 200, "{what}");
+        assert_eq!(answer(&a, &path, Some("198.51.100.9".parse().unwrap()), &mut OsRng, NOW).unwrap().status, 403, "{what}");
+    }
 }
 
 /// `azproxy deploy --percent 100 --proxy a`: the owner tries a version on one server. The others fetch it and show nothing of it.

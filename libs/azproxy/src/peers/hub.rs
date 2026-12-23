@@ -1188,7 +1188,8 @@ impl Hub {
     pub fn settle_jobs(&self) {
         let ready: Vec<String> = lock(&self.apps).iter().filter(|(_, app)| app.state().live.is_some()).map(|(name, _)| name.clone()).collect();
         for name in ready {
-            let hold = !self.runs_jobs(&name);
+            // nobody runs the jobs of a paused site
+            let hold = crate::pause::since(self.store.root(), &name).is_some() || !self.runs_jobs(&name);
             let before = lock(&self.jobs).get(&name).copied();
             let due = match before {
                 None => hold,

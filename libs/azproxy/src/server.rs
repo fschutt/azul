@@ -83,6 +83,8 @@ pub struct Shared {
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
     functions: RwLock<Option<Arc<crate::functions::Functions>>>,
+    /// Whether the owner paused the site ([`crate::pause`]).
+    paused: AtomicBool,
     /// What a browser that keeps the site asks for ([`crate::webclient`]).
     pub desk: crate::webclient::Desk,
 }
@@ -108,10 +110,24 @@ impl Shared {
             hub: OnceLock::new(),
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
+            paused: AtomicBool::new(false),
             desk: crate::webclient::Desk::default(),
         };
         shared.show_kept(0);
         shared
+    }
+
+    /// Whether visitors get the page of a pause.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Notes a pause or its end; the memory gives nothing to anybody while it lasts. Answers whether that is news.
+    pub fn set_paused(&self, paused: bool) -> bool {
+        let was = self.paused.swap(paused, Ordering::SeqCst);
+        self.kept.set_paused(paused);
+        was != paused
     }
 
     /// Tells the memory of the pages which versions visitors are shown now: the pages of the live one are given to everybody, except while a
@@ -1218,6 +1234,8 @@ impl Lane {
         };
         // Whoever has a preview link that is not open gets a page that says so, and nothing of the live site.
         let head = head.and_then(|head| rollout::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
+        // A paused site shows nobody anything but its short page, whatever is asked for.
+        let head = head.and_then(|head| crate::pause::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // A WebSocket of a page leaves this thread, and its place among the connections is free again. HTTP/2 has none.
         if !matches!(wire, Wire::Pipe(_)) {
             if let Some(line) = head.as_ref().ok().and_then(|head| crate::line::claims(head, mode, sites, server_name.as_deref(), now)) {
