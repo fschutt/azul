@@ -327,6 +327,8 @@ pub struct ChatApp {
     pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
     /// Conversations of an earlier run are kept on this device: they wait for the person's Unlock.
     pub(crate) kept: bool,
+    /// The open form asks for the person's name: there was none when it opened (`my_name.rs`).
+    pub(crate) asks_name: bool,
     /// What the person asked for before the device's key was here: it is done once it is.
     pub(crate) then: Option<Action>,
     /// The gate in front of the keyring: closed at the start, opened by the person's Unlock. Until then the keyring is not asked.
@@ -523,6 +525,7 @@ impl ChatApp {
             voice: crate::voice_run::VoiceDesk::default(),
             keyring_step: None,
             kept,
+            asks_name: false,
             then: None,
             gate: azul_storage::keyring::KeyringGate::closed(),
             win: ListWindow::at_end(),
@@ -1158,6 +1161,7 @@ extern "C" fn on_lifecycle(mut data: RefAny, info: CallbackInfo) -> Update {
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     info.set_lifecycle_handler(data.clone(), on_lifecycle);
+    info.set_open_handler(data.clone(), crate::open::on_open);
     crate::net_http::start_tick(&mut info, &data);
     crate::peer_link::start_pump(&mut info, &data);
     crate::backup_run::start_timer(&mut info, &data);
@@ -1705,7 +1709,7 @@ fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSet
 
 extern "C" fn on_name_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
-        s.name = limits::cap_name(state.get_text().as_str()).0;
+        crate::my_name::typed(&mut s, &state);
     }
     typed()
 }
@@ -1713,10 +1717,8 @@ extern "C" fn on_name_text(mut data: RefAny, _info: CallbackInfo, state: TextInp
 /// The name field was left: the name is kept in the settings.
 extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
     with_app_if(&mut data, &mut info, |s, info, _| {
-        s.name = limits::cap_name(state.get_text().as_str()).0;
-        kit::set_value(&s.kit, info, "name", &s.name);
-        let shown = s.name_for_records();
-        s.net.rename(&shown);
+        crate::my_name::typed(s, &state);
+        crate::my_name::keep(s, info);
         false
     })
 }
