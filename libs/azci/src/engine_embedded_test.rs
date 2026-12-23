@@ -18,7 +18,7 @@ fn the_patch_set_of_the_manifest_is_the_one_of_the_commit_that_is_pinned() {
         set, ENGINE_PATCH_SET,
         "tools.json has other patches than the commit of the fork that Cargo.toml pins: pin a commit that has them and name its set here"
     );
-    assert!(set.starts_with("sha384:0d5fec3dfe6e"));
+    assert!(set.starts_with("sha384:f623ef02a329"));
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn the_commit_in_the_manifest_of_the_crate_is_the_one_the_engine_names() {
 
 #[test]
 fn the_cache_of_the_engine_is_named_by_version_patch_set_and_cpu_baseline() {
-    assert_eq!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), "wasmer-7.6.0-0d5fec3dfe6e-x86-64-v3");
+    assert_eq!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), "wasmer-7.6.0-f623ef02a329-x86-64-v3");
     assert_eq!(cache_name("sha384:10fc0183c3235ecfd15a6b8e", "armv8-neon"), "wasmer-7.6.0-10fc0183c323-armv8-neon");
     assert_ne!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), cache_name(ENGINE_PATCH_SET, "armv8-neon"));
 }
@@ -130,7 +130,7 @@ fn the_embedded_engine_runs_cranelift_and_singlepass_and_leaves_llvm_and_v8_to_t
         assert_eq!(engine.patch_set(&store).as_deref(), Some(ENGINE_PATCH_SET));
         let cache = engine.cache_dir().unwrap();
         assert!(cache.starts_with(store.root.join("engine")), "{}", cache.display());
-        assert!(cache.file_name().unwrap().to_string_lossy().starts_with("wasmer-7.6.0-0d5fec3dfe6e-"));
+        assert!(cache.file_name().unwrap().to_string_lossy().starts_with("wasmer-7.6.0-f623ef02a329-"));
         assert_eq!(engine.has("napi"), Ok(false));
         assert!(engine.has("quantum").is_err());
     }

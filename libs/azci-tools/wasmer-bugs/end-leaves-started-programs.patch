@@ -5,7 +5,7 @@ the process, the signal went to its children instead, so a daemon ended with
 the program that had started it: pg_ctl start, or any script that leaves a
 server behind.
 
-Fork branch ci-wip/azci-engine-24 at da353a4e907f, commits c28fa5c, da353a4.
+Fork branch ci-wip/azci-engine-24 at 2df597a468bb, commits c28fa5c, da353a4, 2df597a.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after killed-child-with-threads.patch.
 
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
@@ -35,10 +35,11 @@ index a265ffc..0e7fc8c 100644
              })
 diff --git a/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c b/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c
 new file mode 100644
-index 0000000..1ce413d
+index 0000000..ec1ab37
 --- /dev/null
 +++ b/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,38 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
 +//#ExpectedStdout: the middle one ended with 0
 +//#ExpectedStdout: the last one lives on
 +

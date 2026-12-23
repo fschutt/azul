@@ -712,7 +712,7 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/end-leaves-started-programs.patch",
-          "sha384": "cba1bf20de29f3a0e4e727b47c4436387c9f0e4cd884b970a53086a7d62bd553f299b55cfb149ddb73c3772305d78cf9",
+          "sha384": "ffa6adc87ced8de088954b1b1d903b4cad79268b23248bb6c365f0361a4cb7b55bef20315a1fdaad60a144d89789d1d8",
           "upstream": null,
           "why": "A program that ended while somebody waited for it took the programs with it that it had started: a server that a script or pg_ctl starts was gone at once."
         },
