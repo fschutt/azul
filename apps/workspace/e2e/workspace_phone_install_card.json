@@ -106,12 +106,12 @@
       },
       {
         "op": "assert_response",
-        "path": "result.install_open",
-        "equals": false
+        "path": "result.flow",
+        "equals": "none"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-page-install"
+        "selector": "#workspace-flow-apps"
       },
       {
         "op": "azworkspace_scene",

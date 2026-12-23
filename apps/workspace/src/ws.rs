@@ -862,6 +862,8 @@ pub(crate) struct Ws {
     pub(crate) updates_ready: usize,
     /// The onboarding is on its pages (before the frame).
     pub(crate) onboarding_open: bool,
+    /// The flows that were begun, and the one in the content area.
+    pub(crate) flows: crate::ws_flow::Flows,
     pub(crate) onboard: crate::ws_onboard::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
@@ -1178,6 +1180,7 @@ impl Ws {
             dir,
             waiting: Vec::new(),
             onboarding_open: false,
+            flows: crate::ws_flow::Flows::default(),
             workspace,
             limits,
             services,
@@ -1309,6 +1312,8 @@ impl Ws {
         // the token and the records of a domain are in memory only while its page is open
         self.zone_ui.forget();
         self.onboarding_open = false;
+        // a flow stays begun, and the Overview goes on with it
+        self.flows.hide();
     }
 
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key

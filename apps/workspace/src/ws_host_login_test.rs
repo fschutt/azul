@@ -282,7 +282,9 @@ fn every_page_is_behind_the_one_gate_of_the_login() {
         for install_open in [false, true] {
             let dir = TempDir::new("login-gate");
             let mut m = manager(&dir, section);
-            m.install_open = install_open;
+            if install_open {
+                m.ws.flows.open(crate::ws_flow::Flow::Apps);
+            }
             assert_eq!(shows(&m), Shows::Login, "{} waits for the login", section.name());
             press(&mut m.ws, Act::Login(LoginAct::Create));
             assert_eq!(shows(&m), Shows::Frame, "signed in, {} is shown in the frame", section.name());

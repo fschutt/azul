@@ -1504,7 +1504,8 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
 
 /// What the manager adds to the state op's answer: the install and the installed apps.
 pub(crate) fn manager_state(m: &Manager, state: &mut serde_json::Value) {
-    state["install_open"] = serde_json::json!(m.install_open);
+    state["flow"] = serde_json::json!(m.ws.flows.shown().map_or("none", crate::ws_flow::Flow::name));
+    state["flows_begun"] = serde_json::json!(m.ws.flows.begun().into_iter().map(crate::ws_flow::Flow::name).collect::<Vec<_>>());
     state["install_step"] = serde_json::json!(m.wizard.step.name());
     state["apps"] = serde_json::json!(m.apps.len());
     state["updatable"] = serde_json::json!(crate::apps::updatable_count(m));
@@ -1679,7 +1680,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             SCENE => {
                 let wanted = text_of(args.as_str(), "name");
                 // every scene starts in the frame, with the apps of this computer
-                m.install_open = false;
+                m.ws.flows = crate::ws_flow::Flows::default();
                 if m.sample_apps {
                     m.apps.clear();
                     m.sample_apps = false;

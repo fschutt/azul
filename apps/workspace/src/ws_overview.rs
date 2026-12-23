@@ -70,8 +70,12 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let ago = crate::ws_domains::ago(at);
         children.push(muted(&t_args("azworkspace-versions-last-checked", &[("ago", Arg::from(ago.as_str()))])).with_id("workspace-overview-looked"));
     }
+    let begun = ws.flows.begun();
+    if !begun.is_empty() {
+        children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
+    }
     // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
-    if crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) {
+    if crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps) {
         children.push(cards("workspace-install", vec![install_card(app)]));
     }
     if !ws.workspace.onboarding.finished {

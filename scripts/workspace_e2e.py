@@ -133,7 +133,7 @@ def step(app):
 
 
 def next_to(app, want):
-    app.click(selector="#workspace-install-next")
+    app.click(selector="#workspace-flow-main")
     app.until("the step %s" % want, lambda: step(app) == want)
 
 
@@ -210,11 +210,11 @@ def set_source(app, box, rel, out):
     next_to(app, "ready")
     app.until("Install held", lambda: app.shows("Set an update source on the Updates page first"))
     app.screenshot(os.path.join(out, "5b-install-held.png"))
-    app.click(selector="#workspace-install-next")
+    app.click(selector="#workspace-flow-main")
     app.frame(3)
     if step(app) != "ready":
         raise Failure("Install went on without an update source: %s" % step(app))
-    app.click(selector="#workspace-install-back")
+    app.click(selector="#workspace-flow-back")
     app.until("the Updates page again", lambda: step(app) == "channel")
     app.text_input("#workspace-source", url)
     app.key("return")
@@ -283,8 +283,8 @@ def walk_wizard(app, box, rel, out):
     app.screenshot(os.path.join(out, "4-components.png"))
 
     # The package manager's command follows the ticks.
-    app.click(selector="#workspace-install-back")
-    app.click(selector="#workspace-install-back")
+    app.click(selector="#workspace-flow-back")
+    app.click(selector="#workspace-flow-back")
     app.until("the package manager's page again", lambda: step(app) == "package-manager")
     app.click(selector="#workspace-pm-copy")
     copied = app.last("AZWORKSPACE_COPIED") or ""
@@ -310,7 +310,7 @@ def walk_wizard(app, box, rel, out):
     app.click(text="Show details")
     app.screenshot(os.path.join(out, "7-installed.png"))
     next_to(app, "finish")
-    app.must("click", selector="#workspace-install-finish")
+    app.must("click", selector="#workspace-flow-main")
     app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
 
 

@@ -8,12 +8,19 @@ azworkspace-about-summary = Installiert die Azlin-Apps und hält sie aktuell.
 azworkspace-version = Version
 azworkspace-yes = Ja
 azworkspace-no = Nein
-azworkspace-exit-title = Installation abbrechen?
-azworkspace-exit-text = Es ist noch keine App installiert.
 azworkspace-shortcuts = Azlin Workspace
 azworkspace-shortcut-about = Über Azlin Workspace
 azworkspace-shortcut-check = Nach Updates suchen
 azworkspace-shortcut-escape = Offenes Fenster schließen
+
+## The frame of the flows
+azworkspace-flow-step = Schritt { $step } von { $steps }
+azworkspace-flow-place = { $step }: { $name }
+azworkspace-flow-back = Zurück
+azworkspace-flow-continue = Fortsetzen
+azworkspace-ask-flow-title = Eingaben verwerfen?
+azworkspace-ask-flow = Was Sie hier eingegeben haben, wird gelöscht.
+azworkspace-ask-flow-go = Verwerfen
 
 ## Die Schritte des Assistenten
 azworkspace-step-welcome = Willkommen
@@ -24,7 +31,6 @@ azworkspace-step-channel = Updates
 azworkspace-step-ready = Bereit zur Installation
 azworkspace-step-installing = Installation
 azworkspace-step-finish = Fertig
-azworkspace-button-back = Zurück
 azworkspace-button-next = Weiter
 azworkspace-button-install = Installieren
 azworkspace-button-finish = Fertigstellen
@@ -112,7 +118,6 @@ azworkspace-app-azerp = Anlagen und Akten eines Unternehmens
 azworkspace-install-title = Apps installieren
 azworkspace-install-none = Noch keine Apps installiert
 azworkspace-install-start = Apps installieren
-azworkspace-install-step = Schritt { $step } von { $steps }
 azworkspace-app-checking = { $installed }, wird geprüft
 azworkspace-app-working = { $installed }, in Arbeit
 azworkspace-app-up-to-date = { $installed }, aktuell
