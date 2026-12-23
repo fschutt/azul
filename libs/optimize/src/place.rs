@@ -10,8 +10,8 @@ pub enum Place {
     NotNamed,
     /// It named one: the same photo without it.
     TakenOut(Vec<u8>),
-    /// Its notes cannot be followed: they may name one.
-    Unclear,
+    /// Some of its notes cannot be followed, and may name one. With the photo without the place that the others named, if they did.
+    Unclear(Option<Vec<u8>>),
 }
 
 /// What one block of notes says, from the best to the worst.
@@ -26,6 +26,10 @@ enum Found {
 const ENTRIES: usize = 1000;
 /// The tag that points to the GPS directory.
 const GPS: u16 = 0x8825;
+/// The longest name in XMP that is looked at.
+const NAME: usize = 64;
+/// An EXIF block is no longer than this in a file that does not say how long it is.
+const EXIF_BYTES: usize = 65_536;
 
 /// Takes the place out of a photo.
 pub fn take_out(bytes: &[u8]) -> Place {
@@ -36,13 +40,22 @@ pub fn take_out(bytes: &[u8]) -> Place {
         png(&mut out)
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         webp(&mut out)
+    } else if bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
+        boxed(&mut out)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        // A TIFF is one EXIF block with a picture in it.
+        tiff(&mut out).max(xmp(&mut out))
+    } else if bytes.starts_with(b"II+\0") || bytes.starts_with(b"MM\0+") {
+        Found::Unclear
+    } else if bytes.starts_with(b"GIF8") {
+        xmp(&mut out)
     } else {
         Found::Nothing
     };
     match found {
         Found::Nothing => Place::NotNamed,
         Found::TakenOut => Place::TakenOut(out),
-        Found::Unclear => Place::Unclear,
+        Found::Unclear => Place::Unclear((out != bytes).then_some(out)),
     }
 }
 
@@ -57,7 +70,36 @@ fn jpeg(out: &mut [u8]) -> Found {
     let mut from = 0;
     while let Some(at) = find(out, b"Exif\0\0", from) {
         from = at + 6;
-        found = found.max(tiff(&mut out[from..]));
+        // `FF E1` and the length of the part, counted from the length itself: nothing behind it belongs to the block.
+        let end = match at.checked_sub(4).map(|head| (out[head], out[head + 1], u16::from_be_bytes([out[head + 2], out[head + 3]]))) {
+            Some((0xff, 0xe1, len)) => (at - 2 + usize::from(len)).min(out.len()),
+            _ => {
+                found = Found::Unclear;
+                continue;
+            }
+        };
+        if end > from {
+            found = found.max(tiff(&mut out[from..end]));
+        }
+    }
+    found.max(xmp(out))
+}
+
+/// HEIC, AVIF and JPEG XL: the block lies somewhere in the file, behind the word `Exif` and an offset. A list in the file may only say that
+/// there is one, and JPEG XL may press it.
+fn boxed(out: &mut [u8]) -> Found {
+    let (mut found, mut said, mut from) = (Found::Nothing, false, 0);
+    let mut followed = false;
+    while let Some(at) = find(out, b"Exif", from) {
+        from = at + 4;
+        said = true;
+        let Some(start) = [6, 8].map(|skip| at + skip).into_iter().find(|&start| matches!(out.get(start..start + 4), Some(b"II*\0" | b"MM\0*"))) else { continue };
+        followed = true;
+        let end = (start + EXIF_BYTES).min(out.len());
+        found = found.max(tiff(&mut out[start..end]));
+    }
+    if (said && !followed) || find(out, b"brob", 0).is_some() {
+        found = Found::Unclear;
     }
     found.max(xmp(out))
 }
@@ -72,7 +114,7 @@ fn png(out: &mut [u8]) -> Found {
         let data = &mut out[at + 8..end];
         let here = match &kind {
             b"eXIf" => tiff(data),
-            b"iTXt" if data.starts_with(b"XML:com.adobe.xmp") => xmp(data),
+            b"tEXt" | b"zTXt" | b"iTXt" => note(&kind, data),
             _ => Found::Nothing,
         };
         if here == Found::TakenOut {
@@ -83,6 +125,29 @@ fn png(out: &mut [u8]) -> Found {
         at = end + 4;
     }
     found
+}
+
+/// A note in a PNG: its name, a zero, its text.
+fn note(kind: &[u8; 4], data: &mut [u8]) -> Found {
+    let name = data.iter().position(|&byte| byte == 0).unwrap_or(data.len());
+    let pressed = kind == b"zTXt" || (kind == b"iTXt" && data.get(name + 1) != Some(&0));
+    let (name, text) = data.split_at_mut(name);
+    if name == b"XML:com.adobe.xmp" {
+        return if pressed { Found::Unclear } else { xmp(text) };
+    }
+    // ImageMagick keeps the notes of a photo as numbers in a text, or pressed.
+    if name.strip_prefix(b"Raw profile type ").is_some_and(|what| [&b"exif"[..], b"app1", b"xmp"].iter().any(|kind| what.eq_ignore_ascii_case(kind))) {
+        return Found::Unclear;
+    }
+    if !name.strip_prefix(b"exif:").is_some_and(names_place) {
+        return Found::Nothing;
+    }
+    if kind != b"tEXt" {
+        return Found::Unclear;
+    }
+    let Some(value) = text.get_mut(1..).filter(|value| value.iter().any(|byte| !byte.is_ascii_whitespace())) else { return Found::Nothing };
+    value.fill(b' ');
+    Found::TakenOut
 }
 
 fn webp(out: &mut [u8]) -> Found {
@@ -153,25 +218,37 @@ fn tiff(data: &mut [u8]) -> Found {
     Found::TakenOut
 }
 
-/// Writes spaces over the values of `exif:GPS...` in the text that some programs put beside the EXIF block, as attributes and as elements.
+/// Whether a name in XMP is one of a place: `GPSLatitude` of cameras, `GpsLongitude` of drones, `Latitude`.
+fn names_place(name: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    // One maker of drones writes `Longtitude`.
+    name.starts_with(b"gps") || [&b"latitude"[..], b"longitude", b"longtitude", b"altitude"].iter().any(|end| name.ends_with(end))
+}
+
+/// Writes spaces over the values of a place in the text that some programs put beside the EXIF block, as attributes and as elements.
 fn xmp(data: &mut [u8]) -> Found {
     let mut found = Found::Nothing;
     let mut from = 0;
-    while let Some(at) = find(data, b"exif:GPS", from) {
-        from = at + 8;
-        let name = data[from..].iter().position(|byte| !byte.is_ascii_alphanumeric()).map_or(data.len(), |len| from + len);
-        let (start, close) = match data.get(name) {
-            Some(b'>') => (name + 1, b'<'),
-            Some(b'=') => match data.get(name + 1) {
-                Some(&quote @ (b'"' | b'\'')) => (name + 2, quote),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        // The end of an element is no start of one.
-        if at > 0 && data[at - 1] == b'/' {
+    while let Some(colon) = data.get(from..).and_then(|rest| rest.iter().position(|&byte| byte == b':')).map(|at| from + at) {
+        from = colon + 1;
+        let Some(end) = data[from..].iter().take(NAME).position(|byte| !byte.is_ascii_alphanumeric()).map(|len| from + len) else { continue };
+        if !names_place(&data[from..end]) {
             continue;
         }
+        // What stands before the prefix: the start of an element, or the space before an attribute. The end of an element has a stroke.
+        let before = data[..colon].iter().rev().take(NAME).find(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_')).copied();
+        let over = |data: &[u8], at: usize| data[at..].iter().position(|byte| !byte.is_ascii_whitespace()).map_or(data.len(), |len| at + len);
+        let (start, close) = match (before, data.get(over(data, end))) {
+            (Some(b'<'), Some(b'>')) => (over(data, end) + 1, b'<'),
+            (Some(space), Some(b'=')) if space.is_ascii_whitespace() => {
+                let open = over(data, over(data, end) + 1);
+                match data.get(open) {
+                    Some(&quote @ (b'"' | b'\'')) => (open + 1, quote),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
         let Some(len) = data[start..].iter().position(|&byte| byte == close) else { return Found::Unclear };
         if data[start..start + len].iter().any(|byte| !byte.is_ascii_whitespace()) {
             found = Found::TakenOut;

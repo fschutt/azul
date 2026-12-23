@@ -100,7 +100,7 @@ fn a_broken_photo_is_no_danger() {
         for end in 0..whole.len() {
             match take_out(&whole[..end]) {
                 Place::TakenOut(out) => assert_eq!(out.len(), end),
-                Place::NotNamed | Place::Unclear => assert!(end < whole.len()),
+                Place::NotNamed | Place::Unclear(_) => assert!(end < whole.len()),
             }
         }
         for at in 0..whole.len() {
@@ -109,8 +109,31 @@ fn a_broken_photo_is_no_danger() {
                 broken[at] = byte;
                 match take_out(&broken) {
                     Place::TakenOut(out) => assert_eq!(out.len(), whole.len()),
-                    Place::NotNamed | Place::Unclear => {}
+                    Place::NotNamed | Place::Unclear(_) => {}
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_byte_of_any_kind_of_file_stops_it() {
+    let note = |kind: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes()[..], kind, data, b"sums"].concat();
+    let xmp = b"XML:com.adobe.xmp\0\0\0\0\0<x a:GpsLatitude='4'><b:gpsX>5</b:gpsX>";
+    let files = [
+        [&b"\x89PNG\r\n\x1a\n"[..], &note(b"eXIf", &exif(true, true)), &note(b"iTXt", xmp), &note(b"tEXt", b"exif:GPSLatitude\048")].concat(),
+        [&b"\0\0\0\x18ftypheicExif\0\0"[..], &exif(false, true), xmp].concat(),
+        [&exif(true, true)[..], xmp].concat(),
+        [&b"GIF89a"[..], xmp].concat(),
+    ];
+    for whole in files {
+        assert!(matches!(take_out(&whole), Place::TakenOut(_)));
+        for at in 0..whole.len() {
+            assert!(!matches!(take_out(&whole[..at]), Place::TakenOut(out) if out.len() != at));
+            for byte in [0, b':', b'=', b'<', 0xff] {
+                let mut broken = whole.clone();
+                broken[at] = byte;
+                assert!(!matches!(take_out(&broken), Place::TakenOut(out) if out.len() != broken.len()));
             }
         }
     }
@@ -120,6 +143,69 @@ fn a_broken_photo_is_no_danger() {
 fn notes_that_cannot_be_followed_are_no_answer() {
     let mut odd = jpeg(&exif(true, true));
     odd[12] = b'?';
-    assert_eq!(take_out(&odd), Place::Unclear);
-    assert_eq!(take_out(b"\xff\xd8<x exif:GPSLatitude=\"48,1N"), Place::Unclear);
+    assert_eq!(take_out(&odd), Place::Unclear(None));
+    assert_eq!(take_out(b"\xff\xd8<x exif:GPSLatitude=\"48,1N"), Place::Unclear(None));
+}
+
+#[test]
+fn the_place_that_was_found_goes_also_when_other_notes_cannot_be_followed() {
+    let (whole, mut odd) = (jpeg(&exif(true, true)), jpeg(&exif(true, true)));
+    odd[12] = b'?';
+    let clean = match take_out(&whole) {
+        Place::TakenOut(clean) => clean,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(take_out(&[whole, odd.clone()].concat()), Place::Unclear(Some([clean, odd].concat())));
+}
+
+#[test]
+fn a_block_ends_where_its_part_of_the_file_ends() {
+    let mut photo = jpeg(&exif(true, true));
+    let end = photo.len() - 2;
+    // The latitude of 24 bytes is said to lie behind the part, in the picture.
+    let value = photo.windows(4).rposition(|part| part == 24u32.to_le_bytes() || part == 3u32.to_le_bytes()).unwrap() + 4;
+    photo[value..value + 4].copy_from_slice(&((end - 12 + 40) as u32).to_le_bytes());
+    photo.extend_from_slice(&[9; 200]);
+    match take_out(&photo) {
+        Place::TakenOut(out) => assert_eq!(out[end..], photo[end..]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn drones_and_other_programs_write_it_in_their_own_way() {
+    let photo = |lat: &str| format!("\u{ff}<x drone-dji:GpsLatitude = \"{lat}\" drone-dji:RelativeAltitude='{lat}' tiff:Make=\"DJI\"><Camera:Longitude>{lat}</Camera:Longitude></x>").into_bytes();
+    let of = |lat: &str| [b"GIF89a".to_vec(), photo(lat)].concat();
+    assert_eq!(take_out(&of("+48.1")), Place::TakenOut(of("     ")));
+    for text in ["a:latitude", "http://gps.test/a:gps=1", "</exif:GPSLatitude>48", "x:Latitude=48"] {
+        assert_eq!(take_out(format!("GIF89a{text}").as_bytes()), Place::NotNamed, "{text}");
+    }
+}
+
+#[test]
+fn notes_of_a_png_that_hold_a_photo_are_unclear_and_plain_ones_go() {
+    let png = |kind: &[u8], data: &[u8]| {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let sum = crc(&out[12..]);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out
+    };
+    assert_eq!(take_out(&png(b"tEXt", b"exif:GPSLatitude\048/1")), Place::TakenOut(png(b"tEXt", b"exif:GPSLatitude\0    ")));
+    assert_eq!(take_out(&png(b"zTXt", b"Raw profile type exif\0\0x")), Place::Unclear(None));
+    assert_eq!(take_out(&png(b"iTXt", b"XML:com.adobe.xmp\0\x01\0\0\0x")), Place::Unclear(None));
+    assert_eq!(take_out(&png(b"tEXt", b"Software\0gimp")), Place::NotNamed);
+}
+
+#[test]
+fn a_photo_of_a_phone_in_a_box_loses_it_too() {
+    let file = |exif: &[u8]| [&b"\0\0\0\x18ftypheic\0\0\0\0infe....Exif....mdat\0\0\0\x06Exif\0\0"[..], exif].concat();
+    let (with, mut without) = (exif(false, true), exif(false, false));
+    let gps = 8 + 2 + 3 * 12 + 4 + 6;
+    without[gps..gps + 2].copy_from_slice(&with[gps..gps + 2]);
+    assert_eq!(take_out(&file(&with)), Place::TakenOut(file(&without)));
+    assert_eq!(take_out(b"\0\0\0\x18ftypavif\0\0\0\0infe....Exif....mdat\0\0\0\0"), Place::Unclear(None), "the list names a block that is not found");
+    assert_eq!(take_out(&with), Place::TakenOut(without), "a TIFF");
 }
