@@ -75,7 +75,7 @@ pub fn is_runtime(path: &str) -> bool {
 /// version knows nothing of the path. A page that a visitor has open asks for such files. Everything else is what the live version says.
 #[must_use]
 pub fn outlives(live: &Site, address: &str) -> bool {
-    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || azlin_sdt::hashed::is_hashed_name(address);
+    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || azlin_sdt::hashed::by_name(address).for_a_year();
     named && matches!(live.route(address, None), Route::Missing | Route::File { status: 404, .. })
 }
 

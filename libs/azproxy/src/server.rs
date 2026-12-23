@@ -904,7 +904,7 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
 /// who got the page from a proxy that was behind is not sent a 404 for its files by one that has moved on. `None` for a request that
 /// is no such miss, or when no older version has the file.
 fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, response: &http::Response, now: u64) -> Option<(http::Response, Arc<Site>)> {
-    if response.status != 404 || !matches!(request.method, http::Method::Get | http::Method::Head) || !azlin_sdt::hashed::is_hashed_name(&request.path) {
+    if response.status != 404 || !matches!(request.method, http::Method::Get | http::Method::Head) || !azlin_sdt::hashed::by_name(&request.path).for_a_year() {
         return None;
     }
     shared.older(site).into_iter().find_map(|older| {

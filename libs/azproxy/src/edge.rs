@@ -8,7 +8,7 @@
 //! The first rule that matches in each list wins.
 
 use azlin_sdt::{
-    hashed::is_hashed,
+    hashed::keep,
     pattern::{expand, Captures, Pattern},
     sitemeta::{CacheRule, Hashed, SiteMeta},
     sitemeta_web::is_framework,
@@ -260,7 +260,7 @@ impl Rules {
         if own || is_framework(request_path) {
             return Dress { cache_control: IMMUTABLE.to_string(), extra };
         }
-        let cache_control = cache_control.unwrap_or_else(|| if self.hashed.as_ref().is_some_and(|rule| is_hashed(&format!("/{file}"), rule)) { IMMUTABLE.to_string() } else { REVALIDATE.to_string() });
+        let cache_control = cache_control.unwrap_or_else(|| if self.hashed.as_ref().is_some_and(|rule| keep(&format!("/{file}"), rule).for_a_year()) { IMMUTABLE.to_string() } else { REVALIDATE.to_string() });
         Dress { cache_control, extra }
     }
 
