@@ -247,7 +247,7 @@ fn a_secret_under_another_spelling_is_another_secret() {
         assert!(some.may_see(name).is_err(), "{name:?}");
     }
     assert_eq!(some.may_see_all(["DEPLOY", "TOKEN"]), Err(Refusal::Secret { name: "TOKEN".to_string(), settings: 7 }));
-    assert_eq!(some.denied(["A", "DEPLOY", "B"]).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(Standing::Member(some.clone()).denied(["A", "DEPLOY", "B"]).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
     assert!(applied(Rule { secrets: names(&[]), ..Rule::default() }).may_see("DEPLOY").is_err());
     assert_eq!(applied(Rule::default()).may_see("DEPLOY"), Ok(()));
 }
