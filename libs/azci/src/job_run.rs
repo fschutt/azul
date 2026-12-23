@@ -32,7 +32,7 @@ use crate::{
     expr::Tri,
     follow::{self, StepLine},
     clock::seconds,
-    job::{Code, Spec, State, Status, Store, LOST_AFTER_MS},
+    job::{Code, Printed, Spec, State, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     repo_steps,
     said::{self, Heard},
@@ -43,7 +43,7 @@ use crate::{
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     step_place, step_plan,
-    stepwise::{tail_of, Workspace},
+    stepwise::{tail_in, tail_of, Workspace},
     swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
     tool_use,
@@ -652,6 +652,8 @@ pub enum Stop {
     Cancelled,
     /// The guest gave no sign of life any more.
     Silent,
+    /// No program of it started, and why. What the log holds is azci's.
+    NotStarted(String),
     /// Its box did not say how it ended.
     NoAnswer(NoAnswer),
     Signal(i32),
@@ -668,6 +670,7 @@ impl Stop {
             Stop::Over(limit) => limit.to_string(),
             Stop::Cancelled => "it was cancelled".to_string(),
             Stop::Silent => format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000),
+            Stop::NotStarted(why) => format!("it did not start: {why}"),
             Stop::NoAnswer(why) => why.to_string(),
             Stop::Signal(signal) => format!("signal {} ended it", signal_text(*signal)),
             Stop::Full(full) => full.text(),
@@ -680,10 +683,20 @@ impl Ran {
     /// How the command ended, for the reason of a failed step: its exit code, and what stopped it when something else ended it.
     pub fn end_text(&self) -> String {
         match (&self.stopped, self.exit) {
+            // the code beside it is azci's own
+            (Some(stopped @ Stop::NotStarted(_)), _) => stopped.text(),
             (Some(stopped), Some(code)) => format!("{} (exit {code})", stopped.text()),
             (Some(stopped), None) => stopped.text(),
             (None, Some(code)) => format!("exit {code}"),
             (None, None) => Stop::Unknown.text(),
+        }
+    }
+
+    /// Why the command failed: how it ended, and what `said` makes of its own output. One that did not start has none.
+    pub fn why(&self, said: impl FnOnce() -> String) -> String {
+        match &self.stopped {
+            Some(Stop::NotStarted(_)) => self.end_text(),
+            Some(Stop::Limit(_) | Stop::Over(_) | Stop::Cancelled | Stop::Silent | Stop::NoAnswer(_) | Stop::Signal(_) | Stop::Full(_) | Stop::Unknown) | None => format!("{}: {}", self.end_text(), said()),
         }
     }
 
@@ -692,6 +705,7 @@ impl Ran {
     pub fn end_of_failure(&self, says_nothing: bool) -> StepEnd {
         match &self.stopped {
             Some(Stop::Cancelled) => StepEnd::Cancelled,
+            Some(Stop::NotStarted(_)) => StepEnd::CouldNotRun,
             Some(Stop::Full(full)) => full.end(),
             Some(Stop::Over(Limit::Memory { .. })) => StepEnd::OutOfMemory,
             Some(Stop::Over(Limit::MachineFull { .. })) => StepEnd::DiskFull,
@@ -791,11 +805,12 @@ pub fn guest_stop(state: &State, exit: Option<i32>, limited: bool, limit_s: u64)
         Status::Cancelled => Some(Stop::Cancelled),
         Status::Lost => Some(Stop::Silent),
         // the job of a step has no steps of its own, so it is never one that ran in part
-        Status::Failed | Status::Partly => match (state.full, exit, state.signal) {
-            (Some(full), ..) => Some(Stop::Full(full)),
-            (None, Some(_), _) => None,
-            (None, None, Some(signal)) => Some(Stop::Signal(signal)),
-            (None, None, None) => Some(Stop::Unknown),
+        Status::Failed | Status::Partly => match (&state.printed, state.full, exit, state.signal) {
+            (_, Some(full), ..) => Some(Stop::Full(full)),
+            (Printed::NotStarted(why), None, ..) => Some(Stop::NotStarted(why.clone())),
+            (Printed::NotKnown | Printed::Between(..), None, Some(_), _) => None,
+            (Printed::NotKnown | Printed::Between(..), None, None, Some(signal)) => Some(Stop::Signal(signal)),
+            (Printed::NotKnown | Printed::Between(..), None, None, None) => Some(Stop::Unknown),
         },
         Status::Passed => None,
         // it is read after its end, so nobody wrote one
@@ -879,7 +894,9 @@ impl Exec for GuestExec<'_> {
         let mut run = run?;
         drop(weave);
         if self.search_the_log(&run)? {
-            run.tail = tail_of(&run.log);
+            // what stands there now is a line of azci: the output of the step is gone
+            run.state.printed = Printed::NotKnown;
+            run.tail = tail_in(&run.log, &run.state.printed);
         }
         if waits {
             crate::ci_log::whole(&self.workspace.job, &run.log);
@@ -887,7 +904,7 @@ impl Exec for GuestExec<'_> {
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
         let stopped = guest_stop(&run.state, exit, run.limited, limit_s);
-        Ok(Ran { exit, stopped, ms: run.wall_ms, said: said::read(&run.log), tail: run.tail, log: None })
+        Ok(Ran { exit, stopped, ms: run.wall_ms, said: said::read_in(&run.log, &run.state.printed), tail: run.tail, log: None })
     }
 
     fn grant(&mut self, grant: action_js::Grant) {
@@ -1195,7 +1212,7 @@ impl Exec for NativeExec {
         self.last_exit = exit;
         let signal = match &stopped {
             Some(Stop::Signal(signal)) => Some(*signal),
-            Some(Stop::Limit(_) | Stop::Over(_) | Stop::Cancelled | Stop::Silent | Stop::NoAnswer(_) | Stop::Full(_) | Stop::Unknown) | None => None,
+            Some(Stop::Limit(_) | Stop::Over(_) | Stop::Cancelled | Stop::Silent | Stop::NotStarted(_) | Stop::NoAnswer(_) | Stop::Full(_) | Stop::Unknown) | None => None,
         };
         let kept = self.logs.as_ref().filter(|_| exit != Some(0) && self.own.is_none()).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
         let _ = fs::remove_file(&log);
@@ -1624,7 +1641,8 @@ pub struct Options {
     pub own_token: Option<String>,
 }
 
-/// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file.
+/// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file. `tail` is what the step
+/// printed itself.
 pub fn reason_of_failure(tail: &[String], place: Place) -> String {
     let lower: Vec<String> = tail.iter().map(|l| l.to_ascii_lowercase()).collect();
     let find = |words: &[&str]| lower.iter().position(|l| words.iter().any(|w| l.contains(w)));
@@ -2283,7 +2301,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
                 let (end, text) = judge_output(said, planned, script, interpreter, exec.place(), &read);
                 report.set(end, unread.cloned().unwrap_or(text));
             } else {
-                report.set(ran.end_of_failure(false), format!("{}: {}", ran.end_text(), reason_of_failure(&report.tail, exec.place())));
+                report.set(ran.end_of_failure(false), ran.why(|| reason_of_failure(&report.tail, exec.place())));
                 if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
                     report.reason.push_str(&format!("; the program {program} is not in the guest"));
                 }

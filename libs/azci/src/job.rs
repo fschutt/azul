@@ -159,6 +159,54 @@ impl Status {
     }
 }
 
+/// Which part of the log of a job its program wrote. The rest is azci's own: which limits hold, what was compiled, how much memory was used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Printed {
+    /// Nobody noted it: the job goes on, or its supervisor is gone.
+    NotKnown,
+    /// No program started, and why. The whole log is azci's.
+    NotStarted(String),
+    /// From the first byte up to the second.
+    Between(u64, u64),
+}
+
+impl Printed {
+    /// The most characters of a reason in the state of a job.
+    const MOST_REASON: usize = 400;
+
+    fn tag(&self) -> String {
+        match self {
+            Printed::NotKnown => "not-known".to_string(),
+            Printed::NotStarted(why) => {
+                // a line of its own would be another key of the state
+                let line = why.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" / ");
+                format!("not-started {}", crate::textfmt::cut(&crate::terminal::plain(&line), Printed::MOST_REASON))
+            }
+            Printed::Between(from, to) => format!("between {from} {to}"),
+        }
+    }
+
+    fn of_tag(tag: &str) -> Printed {
+        match tag.split_once(' ') {
+            Some(("not-started", why)) => Printed::NotStarted(why.to_string()),
+            Some(("between", bytes)) => bytes.split_once(' ').and_then(|(from, to)| Some(Printed::Between(from.parse().ok()?, to.parse().ok()?))).unwrap_or(Printed::NotKnown),
+            _ => Printed::NotKnown,
+        }
+    }
+
+    /// The bytes of a log of `length` bytes that what the program said is looked for in. A log that nobody noted anything about is searched whole.
+    pub fn within(&self, length: u64) -> std::ops::Range<u64> {
+        match self {
+            Printed::NotKnown => 0..length,
+            Printed::NotStarted(_) => length..length,
+            Printed::Between(from, to) => {
+                let to = (*to).min(length);
+                (*from).min(to)..to
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub status: Status,
@@ -167,13 +215,15 @@ pub struct State {
     pub signal: Option<i32>,
     /// What of this machine was used up, when that ended the command.
     pub full: Option<Full>,
+    /// Where in the log its program wrote.
+    pub printed: Printed,
     pub started_ms: u64,
     pub ended_ms: u64,
 }
 
 impl State {
     pub fn new(status: Status) -> State {
-        State { status, exit: None, signal: None, full: None, started_ms: 0, ended_ms: 0 }
+        State { status, exit: None, signal: None, full: None, printed: Printed::NotKnown, started_ms: 0, ended_ms: 0 }
     }
 
     pub fn to_text(&self) -> String {
@@ -181,8 +231,9 @@ impl State {
         let signal = self.signal.map_or(String::new(), |s| s.to_string());
         let full = self.full.map_or(String::new(), Full::tag);
         format!(
-            "status={}\nexit={exit}\nsignal={signal}\nfull={full}\nstarted={}\nended={}\n",
+            "status={}\nexit={exit}\nsignal={signal}\nfull={full}\nprinted={}\nstarted={}\nended={}\n",
             self.status.name(),
+            self.printed.tag(),
             self.started_ms,
             self.ended_ms
         )
@@ -197,6 +248,7 @@ impl State {
                 "exit" => state.exit = value.parse().ok(),
                 "signal" => state.signal = value.parse().ok(),
                 "full" => state.full = Full::of_tag(value),
+                "printed" => state.printed = Printed::of_tag(value),
                 "started" => state.started_ms = value.parse().unwrap_or(0),
                 "ended" => state.ended_ms = value.parse().unwrap_or(0),
                 _ => {}

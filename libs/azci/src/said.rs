@@ -9,9 +9,11 @@
 
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek},
     path::Path,
 };
+
+use crate::job::Printed;
 
 /// A line is looked at up to here.
 const LINE_BYTES: u64 = 16 << 10;
@@ -327,8 +329,19 @@ impl Said {
 
 /// What the whole log says.
 pub fn read(log: &Path) -> Heard {
+    read_in(log, &Printed::NotKnown)
+}
+
+/// What the program of a job says in its part of the log.
+pub fn read_in(log: &Path, printed: &Printed) -> Heard {
     let mut said = Said::default();
-    match File::open(log).and_then(|file| said.take(file)) {
+    let part = || -> io::Result<io::Take<File>> {
+        let mut file = File::open(log)?;
+        let within = printed.within(file.metadata()?.len());
+        file.seek(io::SeekFrom::Start(within.start))?;
+        Ok(file.take(within.end - within.start))
+    };
+    match part().and_then(|part| said.take(part)) {
         Ok(()) => Heard::Whole(said),
         Err(why) => Heard::Unread(format!("the output cannot be read: {}", crate::fsio::io_error(log, &why))),
     }
