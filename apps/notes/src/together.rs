@@ -14,6 +14,14 @@ use crate::{editor, jobs, model::{self, Note}, AppState};
 /// A page that others write in is saved so long after the first change, while they go on: a pause may not come.
 const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
+impl AppState {
+    /// Whether the open page may only be read, because its host says so.
+    #[must_use]
+    pub fn may_only_read(&self) -> bool {
+        self.open.as_deref().is_some_and(|id| self.shared.reads_only(id))
+    }
+}
+
 impl Program for AppState {
     const NAME: &'static str = "AzNotes";
 
@@ -33,8 +41,23 @@ impl Program for AppState {
         self.library.get(id).filter(|note| !note.is_trashed()).map(|note| note.doc.clone())
     }
 
+    fn older_file(&self, id: &str) -> Option<RichTextDoc> {
+        let note = self.library.get(id).filter(|note| note.dirty && !note.saved.is_empty())?;
+        Some(crate::markdown::parse_note(&note.saved, note.file_modified).1)
+    }
+
     fn text_mark(&self, id: &str) -> Option<TextMark> {
         self.library.get(id)?.meta.text_mark()
+    }
+
+    fn set_text_mark(&mut self, id: &str, mark: TextMark) {
+        if let Some(note) = self.library.get_mut(id) {
+            note.meta.set_text_mark(mark);
+            // (A page without a file has nothing that says anything.)
+            if !note.saved.is_empty() {
+                self.unmarked.insert(id.to_string());
+            }
+        }
     }
 
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {

@@ -192,6 +192,20 @@ fn the_close_question_is_about_changes_that_no_write_carries() {
 }
 
 #[test]
+fn what_an_undo_took_back_does_not_stay_in_the_file_when_it_was_on_its_way_there() {
+    let mut st = state();
+    st.open.push(saved("a", "one\n\ntwo"));
+    st.pending_saves.push(("a".to_string(), saved("x", "one").saved));
+    // The window has the text of the file again, and the file is about to get the shorter one.
+    assert!(!st.any_dirty() && st.is_to_be_written(&st.open[0]) && st.has_unwritten_changes());
+    st.queued_saves.push(("a".to_string(), st.open[0].markdown(), 3));
+    assert!(!st.has_unwritten_changes());
+    st.queued_saves.clear();
+    st.discard_document();
+    assert!(!st.has_unwritten_changes(), "\"Don't Save\" leaves nothing to ask about");
+}
+
+#[test]
 fn a_text_is_written_by_itself_when_it_rests_and_at_the_latest_after_half_a_minute() {
     assert!(!autosave_due(AUTOSAVE_TICKS - 1, AUTOSAVE_REST_TICKS, false), "not so soon after the last time");
     assert!(autosave_due(AUTOSAVE_TICKS, AUTOSAVE_REST_TICKS, false));
@@ -252,10 +266,92 @@ fn a_document_opened_again_while_it_is_being_written_has_the_newest_text_and_its
     st.pending_saves.push((String::from("a"), String::from("first\n")));
     st.closed_origins.insert(String::from("a"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
     assert_eq!(st.text_on_its_way("b"), None);
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::from("zero\n"), by: Writers::One });
     assert!(st.queue_save("a", "second\n", 0));
     let model = st.reopened("a").expect("on its way");
-    assert!(model.markdown().contains("second") && !model.is_dirty());
+    assert!(model.markdown().contains("second"));
     assert!(model.docx_origin.is_some(), "changes are still made in the Word file");
+    // The file has not got the text yet: it has changes, and they need no second write.
+    assert_eq!((model.saved.as_str(), model.is_dirty()), ("zero\n", true));
+    st.open.push(model);
+    let newest = st.open[0].markdown();
+    st.queued_saves[0].1 = newest;
+    assert!(!st.has_unwritten_changes());
+}
+
+#[test]
+fn a_document_closed_while_it_is_being_written_goes_on_only_with_the_file_it_was_closed_with() {
+    let (file, other) = (saved("x", "one").saved, saved("x", "one from the phone").saved);
+    let closed = || {
+        let mut st = state();
+        st.pending_saves.push((String::from("a"), saved("x", "one and two").saved));
+        st.closed_files.insert(String::from("a"), ClosedFile { text: file.clone(), by: Writers::One });
+        st
+    };
+    let mut st = closed();
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // Opened again: "and two" is in no file, so the text from the phone does not take its place.
+    let model = st.reopened("a").expect("on its way");
+    st.open.push(model);
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // One that comes back because its write failed, and one that had no file.
+    let mut st = closed();
+    let (_, text) = st.pending_saves.remove(0);
+    st.keep_unwritten("a", &text);
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    let mut st = closed();
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::new(), by: Writers::One });
+    assert_eq!((st.meets("a", ""), st.meets("a", &file)), (Meets::Parts, Meets::Parts));
+}
+
+#[test]
+fn a_shared_document_opened_again_while_it_is_being_written_is_not_put_on_top_of_its_older_file() {
+    use azlin_together_ui::program::Program as _;
+    let mut st = state();
+    st.pending_saves.push((String::from("a"), saved("x", "one and two").saved));
+    st.closed_files.insert(String::from("a"), ClosedFile { text: saved("x", "one").saved, by: Writers::Several });
+    let model = st.reopened("a").expect("on its way");
+    st.open.push(model);
+    // (The others have "and two": with the older file it would go to them once more.)
+    assert!(st.older_file("a").is_none() && !st.has_unwritten_changes());
+    // The write failed: "and two" is in no file, and closing does not pass over that.
+    st.pending_saves.clear();
+    assert!(st.has_unwritten_changes());
+}
+
+#[test]
+fn a_document_that_nobody_changed_stays_closed_when_its_write_fails() {
+    let mut st = state();
+    let one = saved("x", "one").saved;
+    for by in [Writers::One, Writers::Several] {
+        st.closed_files.insert(String::from("a"), ClosedFile { text: one.clone(), by });
+        assert!(st.had_nothing_new("a", &one) && !st.had_nothing_new("a", "one and two\n"));
+        st.keep_unwritten("a", &one);
+        assert!(st.open.is_empty() && st.closed_files.is_empty());
+    }
+    // One that never had a file has its text only here.
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::new(), by: Writers::One });
+    st.keep_unwritten("a", &one);
+    assert_eq!(st.open.len(), 1);
+}
+
+#[test]
+fn a_shared_document_whose_write_failed_after_it_was_closed_comes_back_with_changes_and_no_older_file() {
+    use azlin_together_ui::program::Program as _;
+    let mut st = state();
+    st.closed_files.insert(String::from("a"), ClosedFile { text: saved("x", "one").saved, by: Writers::Several });
+    st.keep_unwritten("a", "one and two");
+    assert!(st.older_file("a").is_none() && st.has_unwritten_changes());
+}
+
+#[test]
+fn a_document_that_was_deleted_comes_back_only_when_it_is_shown_again() {
+    let mut st = state();
+    st.pending_saves.push((String::from("a"), String::from("one\n")));
+    st.deleted.push(String::from("a"));
+    assert!(st.reopened("a").is_none());
+    assert!(crate::commands::show_document(&mut st, typed("a", "from its link")));
+    assert!(st.deleted.is_empty(), "its next write stays");
 }
 
 #[test]
@@ -296,4 +392,40 @@ fn two_versions_of_a_document_have_two_titles_until_the_person_names_one() {
     let named = crate::model::retitled(doc.doc(), "Budget 2028").expect("another title");
     doc.editor.doc = named;
     assert_eq!((doc.shown_title().as_str(), doc.own_mark()), ("Budget 2028", None));
+}
+
+#[test]
+fn a_file_that_is_to_say_what_it_was_made_from_is_written_and_its_document_has_no_changes() {
+    use azlin_together_ui::{program::Program as _, TextMark};
+    let mut st = state();
+    st.open.push(saved("a", "one"));
+    st.open.push(typed("b", "two"));
+    let mark = TextMark::read(&"a".repeat(32)).expect("a mark");
+    for id in ["a", "b"] {
+        st.set_text_mark(id, mark);
+    }
+    // (The second one has no file yet.)
+    assert_eq!(st.unmarked_files(), [0]);
+    assert!(!st.open[0].is_dirty());
+    // The first text of the second one is being written, without the mark: it is written once more.
+    st.pending_saves.push((String::from("b"), st.open[1].markdown()));
+    st.set_text_mark("b", mark);
+    assert_eq!(st.unmarked_files(), [0, 1]);
+    st.open[1].is_mark_old = false;
+    st.open[0].save_failed = true;
+    assert!(st.unmarked_files().is_empty(), "it is tried again with the others that failed");
+}
+
+#[test]
+fn a_document_goes_on_with_a_file_that_another_device_wrote_unless_both_were_changed() {
+    let mut st = state();
+    st.open.push(saved("a", "one"));
+    let (known, other) = (st.open[0].saved.clone(), saved("b", "one from the phone").saved);
+    assert_eq!((st.meets("a", &known), st.meets("a", &other)), (Meets::SameText, Meets::Follows));
+    // The person wrote something: a file that only says more is no reason for a second document.
+    st.open[0].editor.doc = azul::widgets::RichTextDoc::create_from_markdown("one and two");
+    assert_eq!((st.meets("a", &known), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // One that has no file yet, and one that is not open.
+    st.open.push(typed("c", "three"));
+    assert_eq!((st.meets("c", &known), st.meets("d", &known)), (Meets::Parts, Meets::Parts));
 }

@@ -76,14 +76,9 @@ pub fn editor_dom(s: &AppState, app: &RefAny, note: &Note, flora: bool) -> Dom {
 /// What azlin-appkit's spelling asks of the page.
 pub const SPELLING: spelling::Hooks = spelling::Hooks { look: look_at_words, replace: replace_word };
 
-/// Somebody else's page that this person may only read: its words are not checked, and none is corrected.
-fn reads_only(s: &AppState) -> bool {
-    s.shared.reads_only(s.open.as_deref().unwrap_or_default())
-}
-
 fn look_at_words(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, typing: bool) -> bool {
     let Some(s) = app.downcast_ref::<AppState>() else { return false };
-    if reads_only(&s) {
+    if s.may_only_read() {
         s.editor.set_marks(*info, RichTextSpanVec::from_vec(Vec::new()));
         return false;
     }
@@ -92,7 +87,7 @@ fn look_at_words(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, typing:
 }
 
 fn replace_word(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, change: &spelling::Change) -> Update {
-    let Some(mut s) = app.downcast_mut::<AppState>().filter(|s| !reads_only(s)) else { return Update::DoNothing };
+    let Some(mut s) = app.downcast_mut::<AppState>().filter(|s| !s.may_only_read()) else { return Update::DoNothing };
     let before = s.editor.revision;
     let update = spelling::replace(&mut s.editor, info, change);
     if s.editor.revision != before {
@@ -112,7 +107,7 @@ extern "C" fn on_page_shown(mut data: RefAny, mut info: CallbackInfo) -> Update 
 /// The menu on a misspelled word; a press anywhere else stays what it was.
 extern "C" fn on_word_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(s) = data.downcast_ref::<AppState>() {
-        if !reads_only(&s) && spelling::menu_on_word(&s.spelling, &mut info, 0, &s.editor) {
+        if !s.may_only_read() && spelling::menu_on_word(&s.spelling, &mut info, 0, &s.editor) {
             info.stop_propagation();
             info.prevent_default();
         }
@@ -199,6 +194,9 @@ pub fn sync(s: &mut AppState, info: &mut CallbackInfo) -> bool {
 /// A tool of the text was pressed (the ribbon, the rail, the band, a `/command`): what was typed and not reported yet is folded in first.
 /// Returns whether the page changed.
 pub fn run_quick(s: &mut AppState, info: &mut CallbackInfo, quick: flow::Quick) -> bool {
+    if s.may_only_read() && quick != flow::Quick::Copy {
+        return false;
+    }
     let _ = sync(s, info);
     let changed = flow::press(&mut s.editor, info, quick);
     if changed {
