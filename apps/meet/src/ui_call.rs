@@ -36,6 +36,7 @@ use crate::{
     call_layout::{self, Plan, Rect, Wanted},
     call_ui::{self, About, Device, Popup, REACTIONS},
     ids, keys,
+    mic_state::MicState,
     tiles::{Tile, TileKind},
     ui::{self, Actions, CallView, PanelView, TileView},
     ui_panels,
@@ -193,9 +194,9 @@ pub(crate) fn bar_places(window: &Window, controls: &[BarControl], corner: f32) 
     (bar, places)
 }
 
-/// The microphone is on (or wanted) and gives nothing: refused by the system, or none is there.
+/// The microphone is wanted and gives nothing: refused by the system, none is there, or no sound comes.
 fn mic_trouble(view: &CallView) -> bool {
-    view.mic_denied || view.no_microphone
+    view.microphone.is_trouble()
 }
 
 /// A device's button with the arrow that opens its menu, in one plate.
@@ -1129,10 +1130,11 @@ fn refusal(data: &RefAny, words: &str, open: ButtonOnClickCallbackType) -> Vec<D
 /// The microphones to choose from, under what is wrong with them.
 pub(crate) fn microphones(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = Vec::new();
-    if view.mic_denied {
-        rows.extend(refusal(data, "azmeet-mic-denied", actions.open_microphone_settings));
-    } else if view.no_microphone {
-        rows.push(menu_title(&t("azmeet-no-microphone")));
+    match view.microphone {
+        MicState::NotAllowed => rows.extend(refusal(data, "azmeet-mic-denied", actions.open_microphone_settings)),
+        MicState::NoDevice => rows.push(menu_title(&t("azmeet-no-microphone"))),
+        MicState::NoSound => rows.push(menu_title(&t("azmeet-mic-no-sound"))),
+        MicState::Off | MicState::Starting | MicState::Runs => {}
     }
     let s = &view.settings;
     devices(&mut rows, data, "mic", "azmeet-microphone", &s.mics, s.mic_choice, Device::Microphone);
@@ -1150,7 +1152,7 @@ pub(crate) fn speakers(view: &CallView, data: &RefAny, _actions: &Actions) -> Ve
 /// The menu of the microphone's arrow: the microphones, the level while it is on, the speakers.
 fn mic_menu(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = microphones(view, data, actions);
-    if view.mic && !view.mic_denied {
+    if view.mic && view.microphone != MicState::NotAllowed {
         rows.push(Dom::create_div().with_css("padding: 4px 18px 8px 18px; flex-shrink: 0;").with_child(ui::level_meter(view, data)));
     }
     rows.push(menu_line());

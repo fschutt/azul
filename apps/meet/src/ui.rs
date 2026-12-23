@@ -26,7 +26,9 @@ use azul_appkit::{
 };
 
 use crate::{
-    ids, nav,
+    ids,
+    mic_state::MicState,
+    nav,
     tiles::{self, TileKind},
     ui_parts::{Ground, PAGE_GROUND},
 };
@@ -347,8 +349,8 @@ pub(crate) struct CallView {
     pub pattern_video: bool,
     /// The system refused the camera: the camera tile says so (and mounts no capture widget).
     pub camera_denied: bool,
-    /// The system refused the microphone: the level meter says so.
-    pub mic_denied: bool,
+    /// What this device's microphone does: a refusal is told on the level meter, every trouble on its button and in its menu.
+    pub microphone: crate::mic_state::MicState,
     /// A still of the test pattern: this side's own camera tile and the waiting room's preview
     /// show it where a camera would show its picture.
     pub pattern_still: Option<ImageRef>,
@@ -372,8 +374,6 @@ pub(crate) struct CallView {
     pub frame: FrameView,
     /// What the call's window keeps besides the call: the menu that is open, the pin, the hand, the reactions.
     pub call: StageView,
-    /// The microphones were listed and there is none.
-    pub no_microphone: bool,
     pub room_title: Option<String>,
     /// How strong the link is (the status slot's pie).
     pub link_strength: nav::Strength,
@@ -641,7 +641,7 @@ pub(crate) fn camera_refused(view: &CallView) -> bool {
 
 /// The microphone whose level the screen shows is refused by the system (the meter says so).
 pub(crate) fn mic_refused(view: &CallView) -> bool {
-    view.mic_denied && !view.tone_mic && (view.mic || view.sound_check.records())
+    view.microphone == MicState::NotAllowed && !view.tone_mic && (view.mic || view.sound_check.records())
 }
 
 /// The line over the screen: what the meeting server said, why nothing can be reached; a refusal of
