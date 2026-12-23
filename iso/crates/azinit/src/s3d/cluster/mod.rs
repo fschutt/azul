@@ -37,7 +37,7 @@ use tokio::sync::Notify;
 
 use super::control::Control;
 pub use crate::util::budget::{capped, collect_metered, BodyError};
-use crate::util::serve::{self, serve_conn, ConnLimits, Permits};
+use crate::util::serve::{self, serve_conn, ConnLimits, Life, Permits};
 pub use caller::Peer;
 pub use tls::{Door, Pins};
 
@@ -144,8 +144,16 @@ const CONN: ConnLimits = ConnLimits::http1(
 
 /// How long a cluster connection takes requests. After it the peer connects again and proves its key
 /// again, so no session key and no check of a handshake is older than this. The requests that run are
-/// answered first; a peer that was taken out of the block does not wait for it ([`RpcService`]).
-const CONNECTION_LIFE: Duration = Duration::from_secs(3600);
+/// answered first: ten minutes are four times what the largest body may take ([`RPC_BODY`]). A peer that
+/// was taken out of the block does not get that long ([`turned_out`]).
+const CONNECTION_LIFE: Life = Life {
+    takes: Duration::from_secs(3600),
+    ends: Duration::from_secs(600),
+};
+
+/// How often the key of a connection that is open is looked up in the block, for a peer that was taken
+/// out and asks nothing: it would keep one of the [`MAX_CONNECTIONS`].
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 /// How long the connection of a peer that was taken out stays open for the refusal to reach it.
 const GOODBYE: Duration = Duration::from_secs(1);
@@ -285,10 +293,10 @@ pub async fn serve_within(
                                 log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
                                 return;
                             };
-                            let service = service(Peer::Key(key), Some(pins));
+                            let service = service(Peer::Key(key), Some(pins.clone()));
                             tokio::select! {
                                 ended = serve_conn(tls_stream, service, rpc_panicked, CONN) => ended,
-                                () = turned_out(&out) => {
+                                () = turned_out(&out, &pins, &key) => {
                                     log::warn!(target: "azlin::cluster", "cluster port: closed the connection of {peer}: its key is no node of this block any more");
                                     return;
                                 }
@@ -309,11 +317,16 @@ pub async fn serve_within(
     }
 }
 
-/// Ends when a request of the connection was refused because its peer is no node of the block any more,
-/// and [`GOODBYE`] has passed.
-async fn turned_out(out: &Notify) {
-    out.notified().await;
-    tokio::time::sleep(GOODBYE).await;
+/// Ends when the peer of a connection is no node of the block any more: a request of it was refused for
+/// that and [`GOODBYE`] has passed, or its `key` was looked up while it asked nothing.
+async fn turned_out(out: &Notify, pins: &Pins, key: &[u8; 32]) {
+    loop {
+        match tokio::time::timeout(LOOK_AGAIN, out.notified()).await {
+            Ok(()) => return tokio::time::sleep(GOODBYE).await,
+            Err(_) if pins.allows(key) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// The cluster port's service on one connection. A named type, not a closure: inside the guarded
@@ -335,34 +348,48 @@ struct RpcService {
     body: Budget,
 }
 
+impl RpcService {
+    /// The refusal of a peer that is no node of the block now.
+    fn refusal(&self) -> Option<Response<Full<Bytes>>> {
+        let (Peer::Key(key), Some(pins)) = (self.who, &self.pins) else {
+            return None;
+        };
+        if pins.allows(&key) {
+            return None;
+        }
+        self.out.notify_one();
+        Some(reply(
+            StatusCode::FORBIDDEN,
+            Bytes::from_static(b"the caller's key is no node of this block"),
+        ))
+    }
+}
+
 impl hyper::service::Service<Request<Incoming>> for RpcService {
     type Response = Response<Full<Bytes>>;
     type Error = std::convert::Infallible;
     type Future = RpcFuture;
 
     fn call(&self, req: Request<Incoming>) -> RpcFuture {
-        let handler = self.handler.clone();
-        let who = self.who;
-        let budget = self.body;
-        // before the body is read, and before any handler: each of them would have to remember it
-        if let (Peer::Key(key), Some(pins)) = (who, &self.pins) {
-            if !pins.allows(&key) {
-                self.out.notify_one();
-                return Box::pin(std::future::ready(Ok(reply(
-                    StatusCode::FORBIDDEN,
-                    Bytes::from_static(b"the caller's key is no node of this block"),
-                ))));
-            }
-        }
+        let this = self.clone();
         Box::pin(async move {
+            // here and not in the handlers: each of them would have to remember it
+            if let Some(refusal) = this.refusal() {
+                return Ok(refusal);
+            }
             let method = req.method().to_string();
             let path = req.uri().path().to_string();
             let headers = req.headers().clone();
-            let body = match collect_metered(req.into_body(), budget).await {
+            let body = match collect_metered(req.into_body(), this.body).await {
                 Ok(b) => b,
                 Err(e) => return Ok(reply(e.status(), Bytes::from(e.to_string()))),
             };
-            let (status, body) = handler.handle(who, method, path, headers, body).await;
+            // a body may take minutes, and the peer may have been taken out in them
+            if let Some(refusal) = this.refusal() {
+                return Ok(refusal);
+            }
+            let handled = this.handler.handle(this.who, method, path, headers, body);
+            let (status, body) = handled.await;
             Ok(reply(status, body))
         })
     }
@@ -551,6 +578,8 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
 
     #[tokio::test]
@@ -690,21 +719,66 @@ mod tests {
         };
         assert_eq!(get().await.unwrap().status(), 200, "a node of the block");
 
+        // a body that is half here when its sender is taken out (HTTP/1.1: its bytes are easy to stop)
+        let mut plain = (*client_cfg).clone();
+        plain.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(plain));
+        let name = rustls::pki_types::ServerName::from(addr.ip());
+        let mut half = connector
+            .connect(name, tokio::net::TcpStream::connect(addr).await.unwrap())
+            .await
+            .unwrap();
+        half.write_all(b"PUT /rpc/piece HTTP/1.1\r\nhost: n1\r\ncontent-length: 8\r\n\r\nhalf")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
         pins.set_nodes(vec![server_row.clone()]);
         assert_eq!(get().await.unwrap().status(), 403, "taken out: a question");
         // the refusal of a large body may come before all of it was sent
         if let Ok(answer) = put().await {
             assert_eq!(answer.status(), 403, "taken out: a piece");
         }
-        assert_eq!(seen.0.lock().unwrap().len(), 1, "the handler saw nothing of it");
+        half.write_all(b"more").await.unwrap();
+        let mut head = [0u8; 12];
+        half.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 403", "taken out: the rest of a body");
+        assert_eq!(
+            seen.0.lock().unwrap().len(),
+            1,
+            "the handler saw nothing of it"
+        );
 
         tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
-        assert!(get().await.is_err(), "the connection is closed, and no new one opens");
+        assert!(
+            get().await.is_err(),
+            "the connection is closed, and no new one opens"
+        );
 
         pins.set_nodes(vec![server_row, caller_row]);
         assert_eq!(get().await.unwrap().status(), 200, "put back");
         assert_eq!(seen.0.lock().unwrap().len(), 2);
-        assert_eq!(CONN.life, Some(CONNECTION_LIFE), "and no connection is for ever");
+        assert_eq!(
+            CONN.life,
+            Some(CONNECTION_LIFE),
+            "and no connection is for ever"
+        );
+        assert!(RPC_BODY.total.unwrap().get() < CONNECTION_LIFE.ends.as_secs());
+    }
+
+    /// A peer that was taken out and asks nothing does not keep its place among the connections; one
+    /// that is a node of the block keeps it.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_taken_out_that_asks_nothing_loses_its_connection_too() {
+        let (out, pins, key) = (Notify::new(), Pins::default(), [7u8; 32]);
+        pins.set_nodes(vec![(2, "127.0.0.2:7000".to_string(), key)]);
+        let mut open = std::pin::pin!(turned_out(&out, &pins, &key));
+        let hours = Duration::from_secs(10 * 3600);
+        let stays = tokio::time::timeout(hours, open.as_mut()).await;
+        assert!(stays.is_err(), "a node of the block");
+        pins.set_nodes(Vec::new());
+        let ended = tokio::time::timeout(LOOK_AGAIN, open).await;
+        assert!(ended.is_ok(), "taken out");
     }
 
     #[tokio::test]
