@@ -1,7 +1,10 @@
 //! One model that an app keeps between two pieces of work: loaded for the first, used again by the next, let go after the idle time of
 //! the settings ([`crate::page::Settings::idle_minutes`]). The work runs on a thread, the look at the clock on a timer of the window.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+};
 
 use crate::ask::Resident;
 
@@ -13,17 +16,17 @@ pub fn now_ms() -> u64 {
 
 /// The place of the model; every clone is the same place. `T` is a [`crate::local::LocalKev`] or a [`crate::local::LocalWriter`].
 #[derive(Debug)]
-pub struct Kept<T>(Arc<Mutex<Resident<T>>>);
+pub struct Kept<T>(Arc<Mutex<Resident<T>>>, Arc<AtomicBool>);
 
 impl<T> Clone for Kept<T> {
     fn clone(&self) -> Self {
-        Kept(Arc::clone(&self.0))
+        Kept(Arc::clone(&self.0), Arc::clone(&self.1))
     }
 }
 
 impl<T> Default for Kept<T> {
     fn default() -> Self {
-        Kept(Arc::new(Mutex::new(Resident::default())))
+        Kept(Arc::new(Mutex::new(Resident::default())), Arc::default())
     }
 }
 
@@ -50,15 +53,22 @@ impl<T> Kept<T> {
         keep: impl FnOnce(&T) -> bool,
     ) -> R {
         let mut place = self.lock();
+        self.1.store(false, Ordering::Relaxed);
         let model = place.take().filter(fits).or_else(make);
         let Some(mut model) = model else {
             return work(None);
         };
         let result = work(Some(&mut model));
-        if keep(&model) {
+        if keep(&model) && !self.1.load(Ordering::Relaxed) {
             place.put(now(), model);
         }
         result
+    }
+
+    /// Whether a piece of work has the model now: another one would wait for its end.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        matches!(self.0.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// Lets the model go when nothing used it for `minutes`; whether it did. Never waits: a model that works is not idle.
@@ -73,8 +83,9 @@ impl<T> Kept<T> {
         }
     }
 
-    /// Lets the model go now (its files are deleted, a call begins). One that works goes at the next look at the clock.
+    /// Lets the model go now (its files are deleted, a call begins, the system wants the memory). One that works goes when its work ends.
     pub fn let_go(&self) {
+        self.1.store(true, Ordering::Relaxed);
         self.let_go_if_idle(u64::MAX, 0);
     }
 }

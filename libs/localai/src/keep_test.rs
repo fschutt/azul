@@ -52,3 +52,12 @@ fn a_model_that_works_is_not_idle_and_one_whose_work_panicked_is_gone() {
     let made = Cell::new(40);
     assert_eq!(run(&place, 3, &made, true), Some(41));
 }
+
+#[test]
+fn a_model_that_is_let_go_while_it_works_is_not_kept_afterwards() {
+    let (place, made) = (Kept::default(), Cell::new(0));
+    assert!(!place.is_busy());
+    place.with(&|| 1, |_| true, || Some(1), |_| (assert!(place.is_busy()), place.let_go()).1, |_| true);
+    assert_eq!(run(&place, 2, &made, true), Some(1), "made anew");
+    assert_eq!(run(&place, 3, &made, true), Some(1), "and kept: the wish was for the model of before");
+}
