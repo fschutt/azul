@@ -260,3 +260,29 @@ fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {
     assert!(saved(&mut w.ws, Ok(()), false).jobs.is_empty());
     assert_eq!((w.ws.notice.clone(), w.ws.access_ui.last_save.clone()), (None, LastSave::Kept));
 }
+
+#[test]
+fn a_clock_far_ahead_takes_nothing_away_until_somebody_says_the_date_is_right() {
+    let mut w = Window::new("access-day");
+    let emil = w.who("emil");
+    let release = w.ws.workspace.groups.groups.iter().find(|g| g.name == "Release 2.0").expect("the project").id.clone();
+    let end = w.ws.workspace.groups.membership(&release, &emil).and_then(|m| m.expires_on).expect("a last day");
+    w.ws.workspace.access.bindings.push(azworkspace_core::access::model::Binding { place: shell(), group: release });
+    let key = Ref::new(RefKind::SshKey, "SHA256:emil", "");
+    w.world.door(&shell(), key.clone(), None, "emil key");
+    w.ws.workspace.access.assign(&shell(), key, &emil, "Laptop", "", NOW).expect("assigned");
+    w.ws.workspace.access.day = end - 1;
+    w.ws.groups_ui.today = Some(end + 400);
+    w.press(Act::Access(AccessAct::Tick));
+    assert!(w.world.opens(&shell(), "emil key"), "the clock may be wrong");
+    assert_eq!(w.ws.workspace.access.day, end - 1);
+    assert!(asked_day(&w.ws).is_some_and(|jump| jump.people > 0));
+    assert!(lines(&w.ws).iter().any(|line| line.id == "access:day"));
+    // the clock is set right: the question is gone, and nothing was taken away
+    w.ws.groups_ui.today = Some(end - 1);
+    assert_eq!(asked_day(&w.ws), None);
+    w.ws.groups_ui.today = Some(end + 400);
+    w.press(Act::Access(AccessAct::DayIsRight));
+    assert!(!w.world.opens(&shell(), "emil key"));
+    assert_eq!((w.ws.workspace.access.day, asked_day(&w.ws)), (end + 400, None));
+}

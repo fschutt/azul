@@ -160,7 +160,7 @@ fn pages() -> Dashboard {
         "pages",
         vec![
             row(vec![panel("down", "pages.down", PanelKind::StateTimeline).agg(Agg::Max).by(&["page"]), panel("response", "pages.response.ms", PanelKind::Line).by(&["page"])]),
-            row(vec![panel("cert", "pages.cert.days", PanelKind::Gauge).agg(Agg::Last).by(&["page"]).limits(&[down(14.0, Level::Warn), down(3.0, Level::Fail)]), panel("served", "pages.served.count", PanelKind::Bar).agg(Agg::Rate).by(&["page"]).range(Range::D7)]),
+            row(vec![panel("cert", "pages.cert.days", PanelKind::Gauge).agg(Agg::Last).by(&["page"]).limits(&[down(14.0, Level::Warn), down(3.0, Level::Fail)]), panel("requests", "pages.requests.minute", PanelKind::Line).by(&["page"])]),
         ],
     )
 }
@@ -170,8 +170,7 @@ fn runners() -> Dashboard {
         "runners",
         vec![
             row(vec![panel("offline", "runner.offline", PanelKind::StateTimeline).agg(Agg::Max).by(&["runner"]), panel("queue", "runner.queue.length", PanelKind::Line).by(&["runner"])]),
-            row(vec![panel("job", "runner.job.seconds", PanelKind::Line).by(&["runner"]), panel("failed", "runner.job.failed.count", PanelKind::Bar).agg(Agg::Rate).by(&["runner"]).range(Range::D7)]),
-            row(vec![panel("secrets", "runner.secrets.used.count", PanelKind::Stat).agg(Agg::Last).by(&["runner"])]),
+            row(vec![panel("job", "runner.job.seconds", PanelKind::Line).by(&["runner"]), panel("failed", "runner.job.failed.day", PanelKind::Bar).agg(Agg::Max).by(&["runner"]).range(Range::D7)]),
         ],
     )
 }

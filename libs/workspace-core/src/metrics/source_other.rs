@@ -1,10 +1,8 @@
-//! The parts that have no model in the workspace yet, and the counters of the workspace itself.
+//! The parts whose numbers come from the programs of the servers, and the counters of the workspace itself.
 //!
-//! Pages, the runners and the storage account are read through a seam each. The app passes the
-//! [`NoPages`], [`NoRunners`] and [`NoStorage`] stand-ins until the thing exists; they say, in
-//! words, that it is not set up, and the dashboards show "no data yet" with that reason. A real
-//! reader fills the same seam and nothing else changes. The testbeds have a stand-in that returns
-//! readings.
+//! Pages, the runners and the storage account are read through a seam each. The app reads the pages from azproxy and the runners from
+//! azci ([`page_readings`] and [`runner_readings`] make the numbers); [`NoPages`], [`NoRunners`] and [`NoStorage`] say, in words, that
+//! a part is not set up, and the dashboards show "no data yet" with that reason.
 
 use std::sync::Arc;
 
@@ -12,7 +10,10 @@ use azlin_metrics::{Kind, Limits};
 
 use crate::{
     admin_model::Workspace,
+    mesh::{Machine, MachineState},
     metrics::source::{Collected, Context, Gap, Part, Source},
+    runs::{Run, RunState},
+    site_day::{Certificate, SiteDay},
     words::{Outcome, Words},
 };
 
@@ -24,8 +25,17 @@ pub struct PageReading {
     pub up: bool,
     pub cert_days: Option<f64>,
     pub response_ms: Option<f64>,
-    /// How many requests it served in all (a total that only grows).
-    pub served: Option<u64>,
+    /// The requests of a minute, in the last five minutes that are over.
+    pub per_minute: Option<f64>,
+}
+
+/// Whether a runner answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Answers,
+    Silent,
+    /// Nobody asked it since the window was opened.
+    NotAsked,
 }
 
 /// What one runner (a machine that runs jobs) is doing.
@@ -33,14 +43,77 @@ pub struct PageReading {
 pub struct RunnerReading {
     /// A short name, the label `runner`.
     pub name: String,
-    pub online: bool,
+    pub reach: Reach,
+    /// The jobs that wait for it.
     pub queue: u64,
     /// How long the last job took.
     pub job_seconds: Option<f64>,
-    /// Jobs that failed, in all (a total that only grows).
-    pub failed_jobs: u64,
-    /// How many of the workspace's secrets the runner's jobs used.
-    pub secrets_used: u64,
+    /// The jobs that failed in the last 24 hours.
+    pub failed_day: u64,
+}
+
+/// Five minutes: a step of the numbers of a site.
+const STEP: u64 = 300;
+
+/// The readings of the pages of a network, from the last day of each. A page that no server spoke about has none: whether it is there is
+/// not known here. One that every server which answered has no version of is down.
+#[must_use]
+pub fn page_readings(days: &[SiteDay], now: u64) -> Vec<PageReading> {
+    days.iter()
+        .filter_map(|day| {
+            let answered: Vec<_> = day.servers.iter().filter(|server| server.reachable).collect();
+            if answered.is_empty() {
+                return None;
+            }
+            let cert_days = answered.iter().filter_map(|server| match server.certificate {
+                Certificate::Days(days) => Some(days as f64),
+                Certificate::Ended => Some(0.0),
+                Certificate::None | Certificate::SelfSigned => None,
+            });
+            let last = now.saturating_sub(now % STEP + STEP);
+            let step = day.merged().into_iter().find(|step| step.start == last);
+            let counts = day.counting().any(|server| !server.is_old(now));
+            Some(PageReading {
+                name: day.host.clone(),
+                up: answered.iter().any(|server| server.live.is_some()),
+                cert_days: cert_days.reduce(f64::min),
+                response_ms: step.filter(|step| step.requests > 0).map(|step| step.p50_us as f64 / 1000.0),
+                per_minute: counts.then(|| step.map_or(0.0, |step| step.requests as f64 * 60.0 / STEP as f64)),
+            })
+        })
+        .collect()
+}
+
+/// The readings of the runners: the machines of azci and this computer (`here`), with the jobs of `runs`, the newest run first. A
+/// machine that only a run knows is left out: it is gone.
+#[must_use]
+pub fn runner_readings(machines: &[Machine], runs: &[Run], here: &str, now: u64) -> Vec<RunnerReading> {
+    let reading = |name: String, reach: Reach, is: &dyn Fn(&str) -> bool| {
+        let jobs = || runs.iter().flat_map(|run| run.jobs.iter().map(move |job| (run, job))).filter(|(_, job)| is(&job.node));
+        let ended = |state: RunState| matches!(state, RunState::Passed | RunState::Failed);
+        RunnerReading {
+            name,
+            reach,
+            queue: jobs().filter(|(_, job)| job.state == RunState::Waiting).count() as u64,
+            job_seconds: jobs().find(|(_, job)| ended(job.state)).map(|(_, job)| job.seconds as f64),
+            failed_day: jobs().filter(|(run, job)| job.state == RunState::Failed && now.saturating_sub(run.started_at) < 86_400).count() as u64,
+        }
+    };
+    let mut out: Vec<RunnerReading> = machines
+        .iter()
+        .map(|machine| {
+            let reach = match machine.state {
+                MachineState::Idle | MachineState::Running(_) => Reach::Answers,
+                MachineState::Silent(_) | MachineState::Refused(_) => Reach::Silent,
+                MachineState::Unasked | MachineState::Unconfirmed => Reach::NotAsked,
+            };
+            reading(machine.whole_name().to_string(), reach, &|node| node == machine.whole_name() || node == machine.name)
+        })
+        .collect();
+    if runs.iter().any(|run| run.jobs.iter().any(|job| job.node.is_empty())) && !out.iter().any(|one| one.name == here) {
+        out.push(reading(here.to_string(), Reach::Answers, &str::is_empty));
+    }
+    out
 }
 
 /// What the storage account says.
@@ -134,8 +207,8 @@ impl Source for PagesSource {
                     if let Some(ms) = page.response_ms {
                         out.put(&ctx.limits, "pages.response.ms", &labels, Kind::Gauge, ms);
                     }
-                    if let Some(n) = page.served {
-                        out.put(&ctx.limits, "pages.served.count", &labels, Kind::Counter, n as f64);
+                    if let Some(n) = page.per_minute {
+                        out.put(&ctx.limits, "pages.requests.minute", &labels, Kind::Gauge, n);
                     }
                 }
             }
@@ -164,13 +237,17 @@ impl Source for RunnersSource {
             Ok(runners) => {
                 for runner in runners {
                     let labels = [("runner", runner.name.as_str())];
-                    out.put(&ctx.limits, "runner.offline", &labels, Kind::State, if runner.online { 0.0 } else { 1.0 });
+                    match runner.reach {
+                        Reach::Answers => out.put(&ctx.limits, "runner.offline", &labels, Kind::State, 0.0),
+                        Reach::Silent => out.put(&ctx.limits, "runner.offline", &labels, Kind::State, 1.0),
+                        // no number: it is not known to be off
+                        Reach::NotAsked => {}
+                    }
                     out.put(&ctx.limits, "runner.queue.length", &labels, Kind::Gauge, runner.queue as f64);
                     if let Some(s) = runner.job_seconds {
                         out.put(&ctx.limits, "runner.job.seconds", &labels, Kind::Gauge, s);
                     }
-                    out.put(&ctx.limits, "runner.job.failed.count", &labels, Kind::Counter, runner.failed_jobs as f64);
-                    out.put(&ctx.limits, "runner.secrets.used.count", &labels, Kind::Gauge, runner.secrets_used as f64);
+                    out.put(&ctx.limits, "runner.job.failed.day", &labels, Kind::Gauge, runner.failed_day as f64);
                 }
             }
         }

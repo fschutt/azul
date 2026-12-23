@@ -195,7 +195,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: RepAct, out: &mut Vec<Effect>) {
             if ws.workspace.domain(&domain).is_some() {
                 ws.open_section(Section::Domains);
                 ws.tab = 1;
-                ws.domain_open = Some(domain);
+                crate::ws_cloudflare::open(ws, Some(domain));
             }
         }
         RepAct::OpenList(id) => {

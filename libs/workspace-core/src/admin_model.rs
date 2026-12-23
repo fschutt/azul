@@ -449,6 +449,35 @@ pub struct StorageAnswer {
     pub drive: String,
 }
 
+/// The most characters kept of one typed line.
+const TYPED_MAX: usize = 253;
+
+/// What was typed about the server of the setup before it is in the list, and the key that was made or pasted for it. No secret: the key is
+/// named, and it stays where it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedServer {
+    pub name: String,
+    pub host: String,
+    pub port: String,
+    pub user: String,
+    pub key: Option<KeyRef>,
+}
+
+impl TypedServer {
+    /// The lines as they stand in the fields, each one cut at 253 characters.
+    #[must_use]
+    pub fn of(name: &str, host: &str, port: &str, user: &str, key: Option<KeyRef>) -> TypedServer {
+        let line = |text: &str| text.trim().chars().take(TYPED_MAX).collect::<String>();
+        TypedServer { name: line(name), host: line(host), port: line(port), user: line(user), key }
+    }
+
+    /// Whether there is an answer in it. The port and the user do not count: the page fills them in by itself.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.host.is_empty() && self.key.is_none()
+    }
+}
+
 /// How far the first setup got, with every answer, so a stop is not a loss.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Onboarding {
@@ -462,6 +491,9 @@ pub struct Onboarding {
     pub domain: String,
     /// The server of pages 5 to 9.
     pub server: Option<Id>,
+    /// What was typed on pages 5 and 6 while there is no server yet.
+    #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
+    pub typed: TypedServer,
     /// The first address of page 12 (the part before the `@`).
     pub first_address: String,
     /// The user stopped for now.
@@ -478,6 +510,7 @@ impl Default for Onboarding {
             storage: StorageAnswer::default(),
             domain: String::new(),
             server: None,
+            typed: TypedServer::default(),
             first_address: String::new(),
             stopped: false,
             finished: false,

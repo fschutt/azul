@@ -31,6 +31,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn is_sample(&self) -> bool;
     /// The last 24 hours of `host` on every server of `network`.
     fn day(&self, network: &str, host: &str) -> Result<SiteDay, Words>;
+    /// The last 24 hours of every site on the servers of `network`, asked once.
+    fn every_day(&self, _network: &str) -> Result<Vec<SiteDay>, Words> {
+        Err(Words::new("azworkspace-gap-pages-none"))
+    }
     /// The numbers of the last `days` days on every server of `network`, put together.
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
     /// What was changed on the servers of `network`: on this site, or on all of them.
@@ -124,6 +128,15 @@ impl SiteBackend for AzproxySite {
         } else {
             Err(Words::new("azworkspace-pages-backend-unreachable"))
         }
+    }
+
+    fn every_day(&self, network: &str) -> Result<Vec<SiteDay>, Words> {
+        let line = ["status", "--network", network, "--json"].map(str::to_string);
+        let ran = self.0.run_up_to(MAX_DAY_BYTES, self.0.keychain()?, &line, None);
+        if ran.out.len() >= MAX_DAY_BYTES {
+            return Err(failed("the answer is too long"));
+        }
+        SiteDay::parse_all(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {

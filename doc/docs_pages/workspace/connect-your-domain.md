@@ -6,7 +6,7 @@ Mail on your own address needs a handful of DNS lines at the company that keeps 
 ## How it works
 Each domain has a card: who keeps its names, and how many lines need a look. The app looks up the seller and the name servers and picks one of four ways:
 - The provider can add the lines: the card names the provider and offers "Continue to <provider>". You log in there and press Approve. Your password goes to the provider only.
-- Cloudflare: you paste a key for this one domain and Workspace writes the lines.
+- Cloudflare, GoDaddy, Porkbun, Gandi, IONOS, Hetzner, OVHcloud, Hostinger and Epik: you paste a key and Workspace writes the lines.
 - The provider is known and you add the lines yourself: the page "Add these lines at your provider" is a checklist with where to click and the traps of that provider.
 - You manage your DNS yourself: the page shows the lines as a table or a zone file.
 
@@ -19,6 +19,7 @@ Every line has a state: Found, Waiting, Missing, Optional, Needs a change. Works
 4. Add the lines the way the page offers:
    - "Continue to <provider>": a window shows the provider's own page. Log in, press Approve, then press "I added them". "Open in the browser" opens it outside the app.
    - At Cloudflare: make a key at My Profile, API Tokens, Create token, with the template "Edit zone DNS" for only this domain. Paste it in "Key from Cloudflare", press "Check the key", then "Add the lines". The result reads for example "7 lines added, 1 was already right".
+   - At GoDaddy, Porkbun, Gandi, IONOS, Hetzner, OVHcloud, Hostinger or Epik: the card says where to make the key. Paste it in "Key", press "Check the key", then "Add the lines". A key of several parts goes in with a space between the parts.
    - By hand: press "I manage my DNS myself". Press "Copy all" and add one line per row, or press "Copy the zone file" and import it, or "Save as a file". Choose which name server Check now asks: the zone's own, a public resolver, or one you name.
 5. Press Check now. Rows turn to Found. A line that needs a change shows "Now" and "After the change" and a button "Copy the new line".
 6. When all lines are found, the card "Get the certificate" appears. Press it. The server asks for a certificate, which takes a minute or two. Press "Look again" until the card says the certificate is valid.

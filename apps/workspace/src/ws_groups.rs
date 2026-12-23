@@ -292,8 +292,8 @@ const MONTHS: [&str; 12] = [
     "azworkspace-month-12",
 ];
 
-/// The month and the day of a day number (days since 1970-01-01, the civil calendar).
-fn month_and_day(day: u32) -> (usize, u64) {
+/// The year, the month and the day of a day number (days since 1970-01-01, the civil calendar).
+fn civil(day: u32) -> (i64, usize, u64) {
     let z = i64::from(day) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -302,14 +302,19 @@ fn month_and_day(day: u32) -> (usize, u64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let _year = yoe + era * 400 + i64::from(m <= 2);
-    (usize::try_from(m - 1).unwrap_or(0).min(11), u64::try_from(d).unwrap_or(1))
+    let year = yoe + era * 400 + i64::from(m <= 2);
+    (year, usize::try_from(m - 1).unwrap_or(0).min(11), u64::try_from(d).unwrap_or(1))
 }
 
 /// A day number as "10 Mar" in the language of the window.
 pub(crate) fn date_words(day: u32) -> String {
-    let (month, d) = month_and_day(day);
+    let (_, month, d) = civil(day);
     t_args("azworkspace-date", &[("day", Arg::from(d)), ("month", Arg::from(t(MONTHS[month])))])
+}
+
+/// The same with its year: "10 Mar 2027".
+pub(crate) fn date_year_words(day: u32) -> String {
+    format!("{} {}", date_words(day), civil(day).0)
 }
 
 /// The rules of a group (all eight at the values of a new workspace) with one field at `value`.

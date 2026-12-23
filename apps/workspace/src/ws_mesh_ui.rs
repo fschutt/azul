@@ -71,7 +71,7 @@ pub(crate) fn requests_card(st: &MeshUi, app: &RefAny) -> Option<Dom> {
     for (i, request) in st.requests.iter().enumerate() {
         rows.push(request_row(st, app, request, i));
     }
-    rows.push(ws_cli::command(app, "workspace-mesh-requests-command", &requests_command()));
+    rows.extend(ws_cli::command(app, "workspace-mesh-requests-command", &requests_command()));
     Some(card("workspace-mesh-requests", rows))
 }
 
@@ -210,7 +210,7 @@ fn review(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str)
     let mut buttons = vec![close, gbutton(app, "azworkspace-mesh-refuse", "workspace-mesh-refuse", act(MeshAct::Refuse(id.to_string())), may, "azworkspace-runners-not-allowed")];
     if found.can_accept {
         buttons.push(gbutton(app, "azworkspace-mesh-accept", "workspace-mesh-accept", act(MeshAct::Accept(id.to_string())), may, "azworkspace-runners-not-allowed"));
-        rows.push(ws_cli::command(app, "workspace-mesh-accept-command", &found.accept_command()));
+        rows.extend(ws_cli::command(app, "workspace-mesh-accept-command", &found.accept_command()));
     } else {
         rows.push(muted(&t("azworkspace-mesh-founder-only")));
         if found.asked {
@@ -218,9 +218,9 @@ fn review(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str)
         } else {
             buttons.push(gbutton(app, "azworkspace-mesh-ask", "workspace-mesh-ask", act(MeshAct::Ask(id.to_string())), may, "azworkspace-runners-not-allowed"));
         }
-        rows.push(ws_cli::command(app, "workspace-mesh-ask-command", &found.ask_command()));
+        rows.extend(ws_cli::command(app, "workspace-mesh-ask-command", &found.ask_command()));
     }
-    rows.push(ws_cli::command(app, "workspace-mesh-refuse-command", &found.refuse_command()));
+    rows.extend(ws_cli::command(app, "workspace-mesh-refuse-command", &found.refuse_command()));
     rows.push(controls(buttons));
     rows
 }

@@ -2,12 +2,14 @@ use azworkspace_core::{
     admin_model::{ConnectPath, Page, Workspace},
     domain_facts::DomainFacts,
     limits::Limits,
+    providers::ProviderId,
 };
 
 use super::*;
 use crate::{
     ws::Services,
     ws_actions::{reduce, Effect},
+    ws_cloudflare::Cf,
     ws_fakes::CASE_UNKNOWN,
     ws_jobs::{self, WsJob},
 };
@@ -266,4 +268,20 @@ fn an_answer_to_the_question_belongs_to_its_page_and_the_next_page_starts_withou
     press(&mut ws, Act::PickAnswer(1));
     press(&mut ws, Act::Next);
     assert_eq!(ws.onboard.picked, None, "the next page starts without the answer");
+}
+
+#[test]
+fn another_company_chosen_in_the_setup_leaves_nothing_of_the_first_on_the_card() {
+    let mut ws = window();
+    ws.drafts.domain = CASE_UNKNOWN.to_string();
+    press(&mut ws, Act::QuickAddress);
+    press(&mut ws, Act::Pick(Pick::Provider("gandi")));
+    press(&mut ws, Act::Next);
+    ws.domain_view(CASE_UNKNOWN).cf = Cf::ReadyAt { company: ProviderId::Gandi };
+    // back to the page of the address, the same domain at another company
+    ws.workspace.onboarding.page = Page::WebAddress;
+    press(&mut ws, Act::Pick(Pick::Provider("hetzner")));
+    press(&mut ws, Act::Next);
+    assert_eq!(ws.workspace.domain(CASE_UNKNOWN).and_then(|entry| entry.provider.as_deref()), Some("Hetzner"));
+    assert_eq!(ws.domain_view_of(CASE_UNKNOWN).map(|view| &view.cf), Some(&Cf::Idle));
 }
