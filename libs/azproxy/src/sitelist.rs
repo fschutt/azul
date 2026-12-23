@@ -194,6 +194,8 @@ pub struct SiteInfo {
     pub approval: Option<String>,
     /// Whether this host is pinned in memory (`control/pinned.txt`).
     pub pinned: bool,
+    /// Since when the owner has the site paused, seconds since 1970; `None` for one that is shown.
+    pub paused: Option<u64>,
     /// Resident index bytes (live telemetry from `memory.txt`, or measured fallback).
     pub memory_index_bytes: u64,
     /// Resident static body bytes (live telemetry from `memory.txt`, or eligible bytes when pinned).
@@ -403,6 +405,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         publisher: crate::adopt::publisher_of(store).map(|key| azlin_sdt::text::hex(&key)),
         approval,
         pinned,
+        paused: store.site_name().and_then(|host| crate::pause::since(store.proxy_root(), &host)),
         memory_index_bytes,
         memory_body_bytes,
         app_cache_bytes,
@@ -449,6 +452,7 @@ impl SiteInfo {
             "publisher": self.publisher,
             "approval": self.approval,
             "pinned": self.pinned,
+            "paused": self.paused,
             "memory_index_bytes": self.memory_index_bytes,
             "memory_body_bytes": self.memory_body_bytes,
             "app_cache_bytes": self.app_cache_bytes,
@@ -486,6 +490,7 @@ impl SiteInfo {
             publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
             approval: value.get("approval").and_then(Value::as_str).filter(|text| text.len() <= 160 && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b' ')).map(str::to_string),
             pinned: value.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            paused: value.get("paused").and_then(Value::as_u64),
             memory_index_bytes: value.get("memory_index_bytes").and_then(Value::as_u64).unwrap_or(0),
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
@@ -503,7 +508,7 @@ impl SiteInfo {
     fn state(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
         let rollout = self.share().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
-        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned))
+        format!("{}|{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned), u8::from(self.paused.is_some()))
     }
 
     /// How this row differs from `other` for the visitors, in words; `None` when it does not.
@@ -528,6 +533,9 @@ impl SiteInfo {
         }
         if self.approval != other.approval {
             return Some(if self.approval.is_some() { "another approval than the others" } else { "no approval where the others have one" }.to_string());
+        }
+        if self.paused.is_some() != other.paused.is_some() {
+            return Some(if self.paused.is_some() { "paused where the others are not" } else { "shown where the others are paused" }.to_string());
         }
         if self.pinned != other.pinned {
             return Some(if self.pinned { "pinned in memory where the others are not" } else { "not pinned in memory where the others are" }.to_string());
@@ -573,6 +581,9 @@ impl SiteInfo {
         if self.previews.open > 0 {
             parts.push(format!("{} preview{} open", self.previews.open, if self.previews.open == 1 { "" } else { "s" }));
         }
+        if self.paused.is_some() {
+            parts.push("PAUSED".to_string());
+        }
         if self.pinned {
             parts.push("pinned".to_string());
         }
@@ -584,6 +595,9 @@ impl SiteInfo {
     pub fn row_words(&self) -> String {
         let mut parts = vec![self.live.as_ref().map_or_else(|| "nothing live".to_string(), |live| format!("v{}", live.version))];
         parts.extend(self.staged_words(" staged"));
+        if self.paused.is_some() {
+            parts.push("PAUSED".to_string());
+        }
         if self.pinned {
             parts.push("pinned".to_string());
         }
