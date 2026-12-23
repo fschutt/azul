@@ -75,8 +75,6 @@ pub(crate) enum WsJob {
     Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
     ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
-    /// Write `text` to `path`.
-    SaveText { path: PathBuf, text: String },
     /// Take the key the user pasted into the key store of the device. The text is in this job and
     /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
     /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
@@ -200,7 +198,6 @@ impl WsJob {
             WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
-            WsJob::SaveText { .. } => "save-text",
             WsJob::ImportKey { .. } => "import-key",
             WsJob::MakeKey { .. } => "make-key",
             WsJob::ScanHostKey { .. } => "scan-host-key",
@@ -281,7 +278,6 @@ pub(crate) enum WsResult {
     CfWritten { domain: String, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
-    TextSaved(Result<PathBuf, Words>),
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
@@ -675,13 +671,6 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = apply_link(&discovery, &spec, &services);
             WsResult::ApplyLink { domain, result }
         }
-        WsJob::SaveText { path, text } => {
-            let saved = azul_appkit::update::write_bytes(&path, text.as_bytes());
-            WsResult::TextSaved(match saved {
-                Ok(()) => Ok(path),
-                Err(_) => Err(Words::new("azworkspace-model-save-failed").arg("path", path.display())),
-            })
-        }
         WsJob::KeepShare { name, part, keyring } => {
             let keys = key_store(keyring);
             let result = match &part {
@@ -929,13 +918,6 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::TextSaved(result) => {
-            ws.notice = Some(match result {
-                Ok(path) => Words::new("azworkspace-adv-saved").arg("path", path.display()),
-                Err(words) => words,
-            });
-            Next::nothing()
-        }
         WsResult::KeyReady(result) => {
             // the pasted text is let go whatever came of it
             ws.drafts.key_text.clear();
@@ -945,6 +927,8 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     ws.notice = None;
                     // the first setup shows the key on its own page
                     ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
+                    // its public half may be at the provider before the server is in the list
+                    return if ws.onboarding_open { Next::save() } else { Next::nothing() };
                 }
                 Err(words) => ws.notice = Some(words),
             }
