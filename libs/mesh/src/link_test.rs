@@ -87,12 +87,24 @@ fn a_stranger_is_refused_before_his_signature_costs_anything() {
     assert!(one.is_err());
 }
 
+/// The one that is there is a member, and it answers a proof that was not meant for it.
 #[test]
 fn another_server_at_the_address_is_refused_before_a_question() {
-    let (a, b) = (me(), me());
-    // It is a member and honest, only not the one that was called: its proof is for the caller and names itself.
-    let (one, _) = meet(&a, &id(9), &b, &|_, _| true);
-    assert_eq!(kind(one), io::ErrorKind::PermissionDenied);
+    let (a, other) = (me(), me());
+    let (one, two) = wire();
+    thread::scope(|threads| {
+        let called = threads.spawn(|| call(&a, one, "main", &id(9), soon()));
+        let tls = ServerConnection::new(Arc::clone(&other.answers)).unwrap();
+        let mut open = Unproven::open(tls.into(), two, Vec::new(), soon()).unwrap();
+        assert_eq!(open.claim().unwrap().id, *a.id());
+        let proof = proof::make(&other.keys, Part::Answerer, "main", a.id(), &open.exporter().unwrap(), now(), &mut OsRng).unwrap();
+        open.send(PROOF, &proof).unwrap();
+        assert_eq!(kind(called.join().unwrap()), io::ErrorKind::PermissionDenied);
+    });
+    // An honest one does not even answer: the proof is for somebody else.
+    let (one, two) = meet(&a, &id(9), &other, &|_, _| true);
+    assert_eq!(kind(two), io::ErrorKind::PermissionDenied);
+    assert!(one.is_err());
     assert_eq!(kind(call(&a, wire().0, "main", a.id(), soon())), io::ErrorKind::PermissionDenied);
 }
 
