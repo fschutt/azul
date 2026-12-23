@@ -1,5 +1,5 @@
 //! The ribbon: FILE (the location of the document), HOME (clipboard, font, paragraph, styles,
-//! editing), INSERT (table, line, page break), LAYOUT (indent, breaks), REVIEW (word count; what
+//! editing), INSERT (table, line, page break), LAYOUT (indent, breaks), REVIEW (word count, spelling; what
 //! AzWriter does not do yet says why) and VIEW (flow / page layout, zoom, settings). Every button
 //! runs a [`Command`]; the format, list, alignment and style buttons show the caret's state (the
 //! editor's `is_current_format` / `is_current_kind`), not a flag of their own.
@@ -327,15 +327,13 @@ fn layout_tab(app: &RefAny) -> RibbonTab {
     RibbonTab::create(s(TABS[3])).with_icon(TAB_ICONS[3]).with_group(indent).with_group(breaks)
 }
 
-/// REVIEW: the word count, and what AzWriter cannot do yet, greyed with its reason.
+/// REVIEW: the word count, the spelling, and what AzWriter cannot do yet, greyed with its reason.
 fn review_tab(app: &RefAny) -> RibbonTab {
     let proofing = group(
         "azwriter-group-proofing",
         vec![
             large(app, "pin", "azwriter-word-count-button", Command::WordCount),
-            RibbonItem::LargeButton(
-                button(app, "spellcheck", "azwriter-spelling", Command::WordCount).with_disabled(s("azwriter-no-spelling")),
-            ),
+            large(app, "spellcheck", "spell-title", Command::Spelling),
         ],
     );
     let comments = group(
