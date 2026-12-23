@@ -402,6 +402,13 @@
         return after;
     }
 
+    /** What is said about components whose Rust code is only in the window; empty without one. */
+    function rustNotSaved(names) {
+        if (!names || !names.length) return '';
+        return names.join(', ') + ': not fully saved, because a project file cannot hold Rust code yet. '
+            + 'Copy the code from "Edit render_fn", and the CSS, to keep them.';
+    }
+
     /** `known` after `files` were saved, the first `tabs` of them open tabs. A test or snapshot whose file went to another text (one is
      *  written for each path, the first) is not known to be in it. */
     function knownAfterSave(known, files, tabs) {
@@ -490,7 +497,7 @@
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
         testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading,
-        tabFile: tabFile, pageFiles: pageFiles, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
+        tabFile: tabFile, pageFiles: pageFiles, rustNotSaved: rustNotSaved, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
     };
@@ -515,6 +522,7 @@
         selected: null,          // selected tree path
         tabs: [],                // {path, lang, content, text, dirty, binary, size}
         active: null,            // active tab path
+        rustNotSaved: [],        // components (library:name) whose Rust code is only in the window
         known: {},               // path -> text: the tests and snapshots loaded from or saved into this project last
         last: null,              // the project to re-open after a reload
         recent: [],
@@ -566,14 +574,24 @@
         if (!res || res.status !== 'ok') {
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
-        if (res.data && res.data.value !== undefined) return res.data.value;
-        return res.data || null;
+        var value = res.data && res.data.value !== undefined ? res.data.value : res.data || null;
+        if (value && Array.isArray(value.rust_not_saved)) S.rustNotSaved = value.rust_not_saved;
+        return value;
+    }
+
+    /** Asks the window which components have Rust code that is in no file. */
+    async function lookForRust() {
+        try {
+            await call({ op: 'project_info' });
+            if (S.rustNotSaved.length) setStatus(rustNotSaved(S.rustNotSaved), 'error');
+        } catch (err) { report('Project', err); }
     }
 
     function setStatus(text, kind) {
         var el = document.getElementById('azp-status');
         if (!el) return;
         el.textContent = text || '';
+        el.title = text || '';
         el.className = 'azp-status' + (kind ? ' azp-status-' + kind : '');
     }
 
@@ -624,7 +642,9 @@
         if (!isOpen()) return;
         if (!confirmDiscard()) return;
         try {
-            var info = await call({ op: 'project_close' });
+            var info = await callAsking({ op: 'project_close' }, 'These are not fully saved, because a project file cannot hold Rust code yet. '
+                + 'Copy the code from "Edit render_fn", and the CSS, to keep them. Close the project?', 'Close project');
+            if (!info) return;
             S.tabs = [];
             S.active = null;
             S.selected = null;
@@ -887,7 +907,10 @@
             await refreshTree();
             var msg = 'Saved project ' + (S.info.name || '') + ': ' + written.length + ' file(s)';
             app.log(msg + ' - ' + written.join(', '), 'info');
-            if (errors.length || !allTaken) setStatus(msg + ', with warnings in the log', 'error');
+            var rust = rustNotSaved(res.rust_not_saved);
+            if (rust) app.log(rust, 'warning');
+            if (rust) setStatus(rust + ' ' + msg, 'error');
+            else if (errors.length || !allTaken) setStatus(msg + ', with warnings in the log', 'error');
             else setStatus(msg, 'ok');
         } catch (err) { report('Save project', err); }
     }
@@ -1795,7 +1818,7 @@
         C.project_info = { desc: 'The open project (tree) or the suggested folder', examples: ['/project_info'], params: [] };
         C.project_open = { desc: 'Open (create: true = create) a project folder', examples: ['/project_open path ~/my-app create true'],
             params: [P('path', '~/my-app'), TRUE('create')] };
-        C.project_close = { desc: 'Close the project', examples: ['/project_close'], params: [] };
+        C.project_close = { desc: 'Close the project', examples: ['/project_close', '/project_close replace true'], params: [TRUE('replace')] };
         C.project_list = { desc: 'The project file tree', examples: ['/project_list'], params: [] };
         C.project_read_file = { desc: 'Read a project file', examples: ['/project_read_file path styles/app.css'], params: [P('path', 'styles/app.css')] };
         C.project_write_file = { desc: 'Write a project file (applies styles / components / document)',
@@ -1868,7 +1891,8 @@
         document.addEventListener('azb:select', onDocumentSelect);
         document.addEventListener('click', onPaletteClick, true);
         window.addEventListener('beforeunload', function (e) {
-            if (S.tabs.some(function (t) { return t.dirty; })) { e.preventDefault(); e.returnValue = ''; }
+            if (S.rustNotSaved.length) setStatus(rustNotSaved(S.rustNotSaved), 'error');
+            if (S.rustNotSaved.length || S.tabs.some(function (t) { return t.dirty; })) { e.preventDefault(); e.returnValue = ''; }
         });
 
         // After the page connected: adopt the server's project, or re-open
@@ -1909,6 +1933,7 @@
         logic: logic,
         state: S,
         open: openProject,
+        lookForRust: lookForRust,
         close: closeProject,
         save: saveProject,
         load: loadProject,
