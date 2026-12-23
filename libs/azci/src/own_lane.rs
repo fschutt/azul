@@ -21,7 +21,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -30,6 +30,7 @@ use crate::{
     dircache::Listing,
     end::{Cause, Full},
     follow::{self, StepLine},
+    git,
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
@@ -96,7 +97,7 @@ pub fn admitted_from(root: &Path, folder: &Path, remote: &str) -> Result<Admitte
     let (top, below) = checkout_with(folder)?;
     let (list, why) = native_linux::read(root);
     let listed = |at: &Path| -> Result<String, Refused> {
-        let url = git_line(at, &["remote", "get-url", "--", remote]).ok();
+        let url = git::Repository::at(at).and_then(|repository| repository.address(remote)).ok();
         let repo = url.and_then(|url| crate::github::repository(&url)).ok_or_else(|| Refused::NoRepository { remote: remote.to_string() })?.to_ascii_lowercase();
         if list.repos.contains(&repo) { Ok(repo) } else { Err(Refused::NotListed { repo, note: why.clone() }) }
     };
@@ -129,15 +130,28 @@ fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<Stands, Ref
     if let Some(folder) = [PLACES, own_box::FOLDER, "jobs"].iter().filter_map(|name| fs::canonicalize(root.join(name)).ok()).find(|folder| top.starts_with(folder)) {
         return by_a_job(&folder);
     }
+    let not_known = |outer: &Path, why: git::Trouble| Refused::OuterNotKnown { made: top.to_path_buf(), outer: outer.to_path_buf(), why };
     for above in top.ancestors().skip(1).filter(|above| fs::symlink_metadata(above.join(".git")).is_ok()) {
-        let named = git_line(above, &["remote", "get-url", "--", "origin"]).ok().and_then(|url| crate::github::repository(&url));
-        if !named.is_some_and(|name| repos.contains(&name.to_ascii_lowercase())) {
+        let repository = match git::Repository::at(above) {
+            Ok(repository) => repository,
+            // no job of this user runs in one of another user, or in a folder that only looks like one
+            Err(git::Trouble::NoRepository(_) | git::Trouble::OfAnother { .. }) => continue,
+            Err(why) => return Err(not_known(above, why)),
+        };
+        if repository.settings.all("remote", Some("origin"), "url").is_empty() {
+            continue;
+        }
+        let url = repository.address("origin").map_err(|why| not_known(above, why))?;
+        if !crate::github::repository(&url).is_some_and(|name| repos.contains(&name.to_ascii_lowercase())) {
             continue;
         }
         if is_worktree(top, above) {
             stands = Stands::WorktreeOf(above.to_path_buf());
-        } else if !top.strip_prefix(above).is_ok_and(|below| submodules(above).iter().any(|(path, there)| *there && path == below)) {
-            return by_a_job(above);
+        } else {
+            let submodules = submodules(above).map_err(|why| not_known(above, why))?;
+            if !top.strip_prefix(above).is_ok_and(|below| submodules.iter().any(|(path, there)| *there && path == below)) {
+                return by_a_job(above);
+            }
         }
     }
     Ok(stands)
@@ -147,7 +161,7 @@ fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<Stands, Ref
 /// keeps, where no job writes.
 fn is_worktree(top: &Path, of: &Path) -> bool {
     let is_file = fs::symlink_metadata(top.join(".git")).is_ok_and(|meta| meta.is_file());
-    let own = git_line(top, &["rev-parse", "--absolute-git-dir"]).ok().and_then(|path| fs::canonicalize(path).ok());
+    let own = git::Repository::at(top).ok().and_then(|repository| fs::canonicalize(repository.folder).ok());
     let list = common_folder(of).and_then(|common| fs::canonicalize(common.join("worktrees")).ok());
     is_file && own.is_some_and(|own| own.parent().is_some_and(|parent| Some(parent) == list.as_deref()))
 }
@@ -170,17 +184,39 @@ fn is_foreign(reference: &str) -> bool {
 }
 
 /// What was fetched last into each worktree of the clone: git writes one FETCH_HEAD for each, and a run has a worktree of its own.
-fn fetched_into(checkout: &Path) -> Result<String, String> {
-    let common = checkout.join(git_line(checkout, &["rev-parse", "--git-common-dir"])?);
-    let others = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path());
-    Ok(std::iter::once(common.clone()).chain(others).filter_map(|folder| fs::read_to_string(folder.join("FETCH_HEAD")).ok()).collect::<Vec<_>>().join("\n"))
+fn fetched_into(common: &Path) -> Result<String, String> {
+    let list = common.join("worktrees");
+    let mut folders = vec![common.to_path_buf()];
+    match fs::read_dir(&list) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        others => {
+            for entry in others.map_err(|e| crate::fsio::io_error(&list, &e))? {
+                folders.push(entry.map_err(|e| crate::fsio::io_error(&list, &e))?.path());
+            }
+        }
+    }
+    let mut all = String::new();
+    for file in folders.into_iter().map(|folder| folder.join("FETCH_HEAD")) {
+        match fs::metadata(&file) {
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(crate::fsio::io_error(&file, &e)),
+            // a pipe would keep the reader waiting
+            Ok(meta) if !meta.is_file() => return Err(format!("{}: not a file", file.display())),
+            Ok(_) => {}
+        }
+        // the name of a branch need not be text
+        all.push_str(&String::from_utf8_lossy(&fs::read(&file).map_err(|e| crate::fsio::io_error(&file, &e))?));
+        all.push('\n');
+    }
+    Ok(all)
 }
 
 /// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
 pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
-    let refs = git_line(checkout, &["for-each-ref", "--format=%(refname)", "--contains", sha])?;
+    let repository = git::Repository::at(checkout)?;
+    let refs = repository.line(&["for-each-ref", "--format=%(refname)", "--contains", sha])?;
     // a pull request that was fetched and has no name yet
-    let fetched = fetched_into(checkout)?;
+    let fetched = fetched_into(&repository.common)?;
     let of_a_pull = |line: &str| line.starts_with(sha) && ["refs/pull/", "refs/merge-requests/"].iter().any(|word| line.contains(word));
     if refs.is_empty() && fetched.lines().any(of_a_pull) {
         return Err(format!("{} was fetched from a pull request: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha)));
@@ -274,39 +310,45 @@ fn checkout_with(folder: &Path) -> Result<(PathBuf, PathBuf), Refused> {
     if own.is_dir() && fs::symlink_metadata(own.join("commondir")).is_ok() {
         return Err(away(common_folder(top).unwrap_or_else(|| own.join("commondir"))));
     }
-    let says = git_line(top, &["rev-parse", "--show-toplevel"]).map_err(none)?;
-    if fs::canonicalize(&says).ok().as_deref() != Some(top) {
-        return Err(away(PathBuf::from(says)));
+    let repository = git::Repository::at(top).map_err(|why| none(why.into()))?;
+    // the git of a step, and that of the person, go where the settings say
+    let says = repository.settings.last("core", None, "worktree").map(|to| repository.folder.join(to));
+    if let Some(says) = says.filter(|says| fs::canonicalize(says).ok().as_deref() != Some(top)) {
+        return Err(away(says));
+    }
+    if repository.top.as_deref() != Some(top) {
+        return Err(away(repository.folder));
     }
     Ok((top.to_path_buf(), real.strip_prefix(top).unwrap_or(Path::new("")).to_path_buf()))
 }
 
 /// How the repository of a person is stored, as settings without a login, a program or an address with a token.
 pub fn plain_settings(files: &Path) -> String {
-    let asked = git_line(files, &["config", "--local", "--get-regexp", "^(extensions\\..*|core\\.(repositoryformatversion|filemode|bare|ignorecase|symlinks|precomposeunicode|sparsecheckout|sparsecheckoutcone))$"]).unwrap_or_default();
+    let settings = git::Repository::at(files).map(|repository| repository.settings).unwrap_or_default();
+    let core = ["repositoryformatversion", "filemode", "bare", "ignorecase", "symlinks", "precomposeunicode", "sparsecheckout", "sparsecheckoutcone"];
     let mut out = String::new();
-    for (name, value) in asked.lines().filter_map(|line| line.split_once(' ')) {
-        let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if let Some((part, key)) = name.split_once('.').filter(|(part, key)| plain(part) && plain(key) && plain(value)) {
-            out.push_str(&format!("[{part}]\n\t{key} = {value}\n"));
+    for one in settings.0.iter().filter(|one| one.part.is_none() && (one.section == "extensions" || (one.section == "core" && core.contains(&one.name.as_str())))) {
+        let value = one.value.as_deref().unwrap_or("true");
+        if value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            out.push_str(&format!("[{}]\n\t{} = {value}\n", one.section, one.name));
         }
     }
-    let url = address_of(files).ok().filter(|url| url.starts_with("https://github.com/")).unwrap_or_default();
+    let url = git::Repository::at(files).ok().and_then(|repository| address_of(&repository).ok()).filter(|url| url.starts_with("https://github.com/")).unwrap_or_default();
     out + &format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
 }
 
 /// The submodules of a checkout from its top, also those of submodules, and whether each one was fetched. git looks for a repository in the
 /// folder of any of them.
-pub fn submodules(files: &Path) -> Vec<(PathBuf, bool)> {
+pub fn submodules(files: &Path) -> Result<Vec<(PathBuf, bool)>, git::Trouble> {
     let (mut found, mut todo) = (Vec::new(), vec![PathBuf::new()]);
     while let Some(at) = todo.pop() {
-        let list = git(&files.join(&at), &["ls-files", "--stage", "-z"]).unwrap_or_default();
+        let list = git::out_in(&files.join(&at), &["ls-files", "--stage", "-z"])?;
         let named = list.split(|b| *b == 0).filter(|line| line.starts_with(b"160000 ")).filter_map(|line| file_name(line.splitn(2, |b| *b == b'\t').nth(1)?).ok());
         let all: Vec<(PathBuf, bool)> = named.map(|name| at.join(name)).map(|path| (path.clone(), fs::symlink_metadata(files.join(path).join(".git")).is_ok())).collect();
         todo.extend(all.iter().filter(|(_, there)| *there).map(|(path, _)| path.clone()));
         found.extend(all);
     }
-    found
+    Ok(found)
 }
 
 /// The worktrees of the repository at `common` that lie below the checkout `top`, by their way from there. The list is the one that this repository
@@ -323,47 +365,12 @@ pub fn worktrees(common: &Path, top: &Path) -> Vec<PathBuf> {
 
 /// The folder of the repository that a worktree belongs to.
 pub fn common_folder(files: &Path) -> Option<PathBuf> {
-    git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
+    git::Repository::at(files).ok().map(|repository| repository.common)
 }
 
-/// git in `dir`, which starts no program that somebody's settings name.
-pub(crate) fn git_command(dir: &Path) -> Command {
-    let mut command = Command::new("git");
-    OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
-    // the settings of the person name hooks and filters of theirs: none of them starts over the files of a job. A repository that says that a part of its
-    // history lies elsewhere is not asked for it: the settings name the program that does
-    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-    starts_little(&mut command, dir);
-    command
-}
-
-/// git in `dir` with the settings of the person, for a look at the files. No hook starts, no watcher of files and nothing that fetches. A filter that the
-/// settings of the repository name does start where git compares a file with its commit (`git diff`, `git status`).
-pub(crate) fn git_that_looks(dir: &Path) -> Command {
-    let mut command = Command::new("git");
-    starts_little(&mut command, dir);
-    command
-}
-
-/// What both have: git starts no hook, no watcher of files, no program for a signature and nothing that fetches. The two about fetching are variables: a
-/// setting of the repository wins over one of the command line that is less exact (`protocol.file.allow` over `protocol.allow`), and over a variable none
-/// does. An old git knows the second one only.
-pub(crate) fn starts_little(command: &mut Command, dir: &Path) {
-    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
-    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]).arg("-C").arg(dir);
-}
-
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = git_command(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-    }
-}
-
-fn git_line(dir: &Path, args: &[&str]) -> Result<String, String> {
-    git(dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+/// git in the place `dir`, whose repository azci has just made.
+fn in_place(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    git::out(git::own(&dir.join(".git"), Some(dir)).args(args)).map_err(String::from)
 }
 
 fn is_commit(sha: &str) -> bool {
@@ -372,27 +379,27 @@ fn is_commit(sha: &str) -> bool {
 
 /// The commit that the checkout is at, in full.
 pub fn head_of(checkout: &Path) -> Result<String, String> {
-    git_line(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).and_then(|sha| if is_commit(&sha) { Ok(sha) } else { Err(format!("{sha:?} is no commit")) })
+    git::line_in(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(String::from).and_then(|sha| if is_commit(&sha) { Ok(sha) } else { Err(format!("{sha:?} is no commit")) })
 }
 
 /// The first line of the message of the commit that the checkout is at; empty where git does not say.
 pub fn subject_of(checkout: &Path) -> String {
-    git_line(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default()
+    git::line_in(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default()
 }
 
 /// How many files of the checkout differ from its commit: a job of this lane runs the commit.
-pub fn changed_files(checkout: &Path) -> usize {
-    git(checkout, &["status", "--porcelain", "-z", "--untracked-files=no"]).map_or(0, |out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
+pub fn changed_files(checkout: &Path) -> Result<usize, git::Trouble> {
+    git::out_in(checkout, &["status", "--porcelain", "-z", "--untracked-files=no", git::NOT_IN_SUBMODULES]).map(|out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
 }
 
 impl Place {
     /// Puts the checkout on the branch of the run, as the checkout of GitHub does: a plain `git push` goes there.
     pub fn on_branch(&self, branch: &str, sha: &str) -> Result<(), String> {
         let full = format!("refs/heads/{branch}");
-        git(&self.dir, &["update-ref", &full, sha])?;
-        git(&self.dir, &["symbolic-ref", "HEAD", &full])?;
-        git(&self.dir, &["config", &format!("branch.{branch}.remote"), "origin"])?;
-        git(&self.dir, &["config", &format!("branch.{branch}.merge"), &full]).map(|_| ())
+        in_place(&self.dir, &["update-ref", &full, sha])?;
+        in_place(&self.dir, &["symbolic-ref", "HEAD", &full])?;
+        in_place(&self.dir, &["config", &format!("branch.{branch}.remote"), "origin"])?;
+        in_place(&self.dir, &["config", &format!("branch.{branch}.merge"), &full]).map(|_| ())
     }
 
     /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
@@ -460,15 +467,16 @@ struct Source {
 }
 
 /// The address of the repository without a login that the address of the clone can hold: it is written where a job reads it.
-fn address_of(clone: &Path) -> Result<String, String> {
-    let url = git_line(clone, &["remote", "get-url", "origin"])?;
+fn address_of(clone: &git::Repository) -> Result<String, String> {
+    let url = clone.address("origin")?;
     Ok(crate::github::repository(&url).map_or(url, |name| format!("https://github.com/{name}")))
 }
 
 impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
-        git(from, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
-        Ok(Source { common: PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?), url: address_of(from)? })
+        let clone = git::Repository::at(from)?;
+        clone.out(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
+        Ok(Source { url: address_of(&clone)?, common: clone.common })
     }
 }
 
@@ -489,7 +497,7 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
         remove_tree(&own)?;
     }
     private::make_folder(dir).map_err(|e| e.to_string())?;
-    git(dir, &["init", "-q", "--template=", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
+    git::init(dir, git::Made::ForFiles, git::Format::of(sha))?;
     settle(&own, url, sha.len() == 64)?;
     if let Some(index) = &index {
         crate::fsio::write_whole(&own.join("index"), index)?;
@@ -506,10 +514,10 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
         }
     }
     // a file that a job told git not to look at would stay as that job left it
-    if index.is_some() && git(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
+    if index.is_some() && in_place(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
         fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
     }
-    git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
+    in_place(dir, &["checkout", "-q", "--force", "--detach", sha])?;
     let kept = sweep(dir)?;
     fs::copy(own.join("index"), index_file(dir)).map_err(|e| crate::fsio::io_error(&own, &e))?;
     if head_of(dir)? != sha {
@@ -644,8 +652,8 @@ fn settings_of(repository: &Path) -> Settings {
 
 /// The repositories below a checkout that git does not know as its submodules, by the folder that each is in, also those without files (`git init
 /// --bare`) and those that say where the rest of them lies: git takes a folder with these names for one. Links are not followed.
-fn strangers(top: &Path) -> BTreeMap<PathBuf, Settings> {
-    let (known, mut found, mut todo) = (submodules(top), BTreeMap::new(), vec![top.to_path_buf()]);
+fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble> {
+    let (known, mut found, mut todo) = (submodules(top)?, BTreeMap::new(), vec![top.to_path_buf()]);
     while let Some(at) = todo.pop() {
         let own = at.join(".git");
         let has = |name: &str| fs::symlink_metadata(at.join(name)).is_ok();
@@ -657,7 +665,7 @@ fn strangers(top: &Path) -> BTreeMap<PathBuf, Settings> {
         }
         todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_name() != ".git" && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
     }
-    found
+    Ok(found)
 }
 
 /// Which file it is, and when it was changed last. No program can set that time.
@@ -910,7 +918,7 @@ fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>)
 
 /// For a place whose repository azci has just made itself: what it holds besides the files of its commit, below its top: a folder is named once, not each file in it.
 fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
+    let list = in_place(dir, &["ls-files", "--others", "--directory", "-z"])?;
     list.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| file_name(name.strip_suffix(b"/").unwrap_or(name))).collect()
 }
 
@@ -1208,13 +1216,13 @@ fn approved(store: &Path, of: &Admitted) -> Result<Option<own_limits::Limits>, S
 
 /// The branch that origin names as its own, else master or main, whichever is there.
 fn default_branch(clone: &Path) -> String {
-    let named = git_line(clone, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).ok().and_then(|full| full.strip_prefix("refs/remotes/origin/").map(str::to_string));
-    named.unwrap_or_else(|| if git(clone, &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]).is_ok() { "main" } else { "master" }.to_string())
+    let named = git::line_in(clone, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).ok().and_then(|full| full.strip_prefix("refs/remotes/origin/").map(str::to_string));
+    named.unwrap_or_else(|| if git::out_in(clone, &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]).is_ok() { "main" } else { "master" }.to_string())
 }
 
 /// Whether the default branch has the commit. A tag, a branch of somebody else or a commit without a branch can be anything.
 fn of_the_default(clone: &Path, sha: &str) -> bool {
-    git(clone, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/origin/{}", default_branch(clone))]).is_ok()
+    git::out_in(clone, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/origin/{}", default_branch(clone))]).is_ok()
 }
 
 impl Own {
@@ -1309,7 +1317,7 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
-        let before = strangers(top);
+        let before = strangers(top).map_err(String::from)?;
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();
@@ -1333,8 +1341,13 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
             crate::ci_log::line(job, &text);
         }
         // the next git of the person that looks into such a folder starts the programs that its settings name
-        for (made, _) in strangers(top).into_iter().filter(|(made, settings)| before.get(made) != Some(settings)) {
-            crate::ci_log::line(job, &format!("the command made or changed the repository in {}: look at its settings before you use git there", made.display()));
+        match strangers(top) {
+            Ok(after) => {
+                for (made, _) in after.into_iter().filter(|(made, settings)| before.get(made) != Some(settings)) {
+                    crate::ci_log::line(job, &format!("the command made or changed the repository in {}: look at its settings before you use git there", made.display()));
+                }
+            }
+            Err(why) => crate::ci_log::line(job, &format!("azci cannot say whether the command made a repository in this checkout: {why}")),
         }
         Ok(end)
     })();

@@ -326,14 +326,13 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
 
 /// The top folder of the git checkout we are in.
 pub fn checkout_root() -> Result<PathBuf, String> {
-    let out = run_tool(Command::new("git").args(["rev-parse", "--show-toplevel"]))
-        .map_err(|e| format!("not in a git checkout: {e}"))?;
-    Ok(PathBuf::from(String::from_utf8_lossy(&out).trim_end()))
+    let here = crate::git::Repository::at(Path::new(".")).map_err(|why| format!("not in a git checkout: {why}"))?;
+    here.top.ok_or_else(|| format!("not in a git checkout: {} is a repository without files", here.folder.display()))
 }
 
 /// The files git knows (`git ls-files`) that are on disk now.
 pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
-    let list = run_tool(crate::own_lane::git_that_looks(top).args(["ls-files", "-z"]))?;
+    let list = crate::git::out_in(top, &["ls-files", "-z"])?;
     let mut files = Vec::new();
     for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;

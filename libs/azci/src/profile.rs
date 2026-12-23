@@ -44,7 +44,7 @@ pub struct Runs {
 /// with 45.
 static RUNS: [Runs; 5] = [
     Runs {
-        name: "git",
+        name: "git", // git: the name of a profile
         variables: &[("GIT_PAGER", "cat")],
         flags: &[],
     },
