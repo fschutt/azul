@@ -743,3 +743,7 @@ pub fn end_all(socket: &Path) -> Result<(), String> {
     serde_json::from_slice::<Answer>(&said).map_err(|e| e.to_string()).and_then(|answer| if answer.why.is_empty() { Ok(()) } else { Err(answer.why) })
 }
 
+
+#[cfg(test)]
+#[path = "own_jail_linux_test.rs"]
+mod tests;
