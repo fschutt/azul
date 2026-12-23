@@ -142,7 +142,7 @@ fn flow_row(app: &RefAny, file: &FileRow, index: usize, picked: bool) -> Dom {
             pressable(app, inside, &flow.name, act(CiAct::OpenFlow(file.path.clone()))).with_id(id)
         }
         Read::Broken(why) => {
-            let why = pieces::block("font-size: 12px; min-width: 0px;", pieces::text(t_args("azworkspace-ci-broken-label", &[("why", Arg::from(why.as_str()))])));
+            let why = pieces::block("font-size: 12px; min-width: 0px; word-break: break-word;", pieces::text(t_args("azworkspace-ci-broken-label", &[("why", Arg::from(why.as_str()))])));
             pieces::flex_row(ROW, vec![dot(Level::Fail), lines(&file.file, why)]).with_id(id)
         }
     }
@@ -178,7 +178,7 @@ fn job_row(app: &RefAny, job: &JobRow, index: usize, check: &Check, is_open: boo
     let title = pieces::block(&format!("font-weight: bold; font-size: 13px; {ONE_LINE}"), pieces::text(name.as_str()));
     let mut texts = vec![title];
     if !said.is_empty() {
-        texts.push(pieces::block("font-size: 12px; min-width: 0px;", pieces::text(said)));
+        texts.push(pieces::block("font-size: 12px; min-width: 0px; word-break: break-word;", pieces::text(said)));
     }
     if !job.after.is_empty() {
         texts.push(below(&t_args("azworkspace-ci-after-label", &[("jobs", Arg::from(job.after.join(", ")))])));

@@ -75,9 +75,9 @@ fn job_row(app: &RefAny, job: &RunJob, index: usize, picked: bool) -> Dom {
         below = format!("{below} · {}", job.node);
     }
     let mut lines = vec![quiet(&below)];
-    // a job that never started cannot be opened: why is said here, all of it
+    // a job that never started cannot be opened: why is said here
     if job.code.is_none() && !job.reason.is_empty() {
-        lines.push(pieces::block("font-size: 12px; min-width: 0px;", pieces::text(&job.reason)).with_id(format!("workspace-run-job-why-{index}")));
+        lines.push(pieces::block("font-size: 12px; min-width: 0px; word-break: break-word;", pieces::text(&job.reason)).with_id(format!("workspace-run-job-why-{index}")));
     }
     let end = if job.code.is_some() { clock(job.seconds) } else { String::new() };
     row(app, &format!("workspace-run-job-{index}"), job.state, &job.name, lines, &end, picked, job.code.is_some().then(|| act(RunsAct::OpenJob(index))))
