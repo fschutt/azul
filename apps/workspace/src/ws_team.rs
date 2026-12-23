@@ -31,6 +31,10 @@ const LOOK_EVERY_SECS: u64 = 60;
 const AFTER_CHANGE_SECS: u64 = 2;
 /// The most sentences that wait for the person here. The oldest go first.
 const MOST_NEWS: usize = 20;
+/// He joined, and somebody has to let him in.
+const JOINED: &str = "azworkspace-team-joined";
+/// What this computer had was not the state of the list, and gave way to it.
+const OTHER_STATE: &str = "azworkspace-team-other-state";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TeamSheet {
@@ -265,7 +269,7 @@ fn share(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Somebody else's workspace becomes the one of this computer. Only one with nothing in it is given up for it.
 fn join(ws: &mut Ws, out: &mut Vec<Effect>) {
-    if !ws.workspace.is_empty() {
+    if !team::has_nothing(&ws.workspace) {
         ws.team.problem = Some(Words::new("azworkspace-team-not-empty"));
         return;
     }
@@ -321,23 +325,18 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     }
     let Some(file) = ws.team.file.clone() else { return Next::nothing() };
     if answer.begins {
-        news.push(Words::new(if found.waits { "azworkspace-team-joined" } else { "azworkspace-team-shared" }));
+        news.push(Words::new(if found.waits { JOINED } else { "azworkspace-team-shared" }));
     }
     if file.me().is_some() {
         // This computer sees the workspace for the first time.
         if before.read == 0 {
             own_numbers(ws);
-            if !answer.begins {
-                // Before the first list there is one thing to tell: that somebody has to let him in. That is over.
-                news.clear();
-                if ws.notice == one_of(&std::mem::take(&mut ws.team.told)) {
-                    ws.notice = None;
-                }
-            }
         }
-        // The looks before saw a list that did not name him yet: nothing of it is in the workspace, and he took nothing of it away.
-        if ws.workspace.list_read < before.read {
-            take_list(ws, &before);
+        nobody_has_to_let_him_in(ws, &mut news);
+        // The list of the look before did not name him: he was not let in yet, or it had got another history. Nothing of it was put into the
+        // workspace, so he took nothing of it away. The numbers of the lines do not tell this: another history can be as long.
+        if before.read > 0 && before.person_of(&file.member).is_none() {
+            add_new(&mut news, take_list(ws, &before));
         }
         let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
         merged.overtaken.extend(found.overtaken);
@@ -379,6 +378,19 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.sheet = Sheet::Team(TeamSheet::Code);
     }
     Next::save()
+}
+
+/// Nobody has to let him in any more: it is not told, and not shown.
+fn nobody_has_to_let_him_in(ws: &mut Ws, news: &mut Vec<Words>) {
+    let is_over = |words: &Words| words.key == JOINED;
+    news.retain(|words| !is_over(words));
+    let is_shown = ws.notice == one_of(&ws.team.told);
+    if ws.team.told.iter().any(is_over) {
+        ws.team.told.retain(|words| !is_over(words));
+        if is_shown {
+            ws.notice = one_of(&ws.team.told);
+        }
+    }
 }
 
 fn add_new(all: &mut Vec<Words>, more: Vec<Words>) {
@@ -481,30 +493,33 @@ fn say_my_account(ws: &mut Ws, file: &TeamFile) {
     }
 }
 
-/// The file of the workspace is gone, was put aside or is older than the signed list beside it: the workspace is what the list says. Else the next
-/// look would sign that the person here took away whatever is missing.
+/// The file of the workspace is gone, was put aside, or has not the state of the signed list beside it: the workspace is what the list says. Else the
+/// next look would sign that the person here took away whatever is missing. That is so of an older file, and of a newer one, too: the list could not
+/// be saved after it, and what somebody had taken away then can be there again.
 pub(crate) fn restore(ws: &mut Ws) {
     if ws.unreadable.is_some() {
         return;
     }
-    let Some(file) = ws.team.file.as_mut().filter(|file| file.state.read > 0) else { return };
-    let is_older = ws.workspace.list_read < file.state.read && file.me().is_some();
-    let is_empty = ws.workspace.is_empty();
-    if !is_older && !is_empty {
+    let Some(file) = ws.team.file.as_ref().filter(|file| file.state.read > 0) else { return };
+    let is_another = ws.workspace.list_read != file.state.read && file.me().is_some();
+    if !is_another && !ws.workspace.is_empty() {
         return;
     }
-    if !is_empty {
-        add_new(&mut file.news, vec![Words::new("azworkspace-team-older-here")]);
-    }
     let state = file.state.clone();
-    take_list(ws, &state);
+    let news = take_list(ws, &state);
+    if let Some(file) = ws.team.file.as_mut() {
+        add_new(&mut file.news, news);
+    }
 }
 
-/// Everything that is shared is what the list says.
-fn take_list(ws: &mut Ws, state: &Team) {
+/// Everything that is shared is what the list says. Answers what to tell: that something gave way to it.
+#[must_use]
+fn take_list(ws: &mut Ws, state: &Team) -> Vec<Words> {
+    let gives_way = !team::has_nothing(&ws.workspace) && !state.changes(&ws.workspace).is_empty();
     own_numbers(ws);
     state.put_all(&mut ws.workspace);
     ws.workspace.list_read = state.read;
+    gives_way.then(|| Words::new(OTHER_STATE)).into_iter().collect()
 }
 
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.
