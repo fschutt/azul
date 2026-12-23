@@ -78,7 +78,7 @@ impl Net {
         while let Ok(is_answered) = said.recv_timeout(end.saturating_duration_since(Instant::now())) {
             answered += usize::from(is_answered);
         }
-        let begun = Begun { kept: Arc::clone(&net.kept), asked: peers.len(), answered };
+        let begun = Begun::with(&net.kept, peers.len(), answered);
         (net, begun)
     }
 

@@ -195,7 +195,7 @@ where
     while let Ok(Some(ended)) = tokio::time::timeout_at(end, asked.join_next()).await {
         answered += usize::from(ended.is_ok_and(|is_answered| is_answered));
     }
-    Begun { kept: Arc::clone(kept), asked: count, answered }
+    Begun::with(kept, count, answered)
 }
 
 /// Fetches pieces of a file from the server of `link` until all are here, or until it is of no use any more. Several servers can give pieces of the same file at the

@@ -27,14 +27,39 @@ pub const PROOF_TIME: Duration = Duration::from_millis(if cfg!(test) { 30_000 } 
 pub const BEGIN_TIME: Duration = Duration::from_secs(5);
 
 /// The servers of one network were asked for a newer list. A server that was not running may have missed that somebody was taken out, so this comes before the
-/// first answer to anybody. `Net::start` and `open::begin` do it.
-#[derive(Clone, Debug)]
+/// first answer to anybody. `Net::start` and `open::begin` do it. [`Begun::by_itself`] is for a program that keeps its servers in something else than a [`Kept`].
+#[derive(Clone)]
 pub struct Begun {
-    pub(crate) kept: Arc<Kept>,
+    network: String,
+    is_server: IsServer,
     /// How many servers were asked, and how many said which list they have in time. When none did, the program goes on with its own list, and
     /// [`Kept::agreement`] says that nobody confirmed it.
     pub asked: usize,
     pub answered: usize,
+}
+
+/// Whether an address is the one of a server of the network now.
+pub type IsServer = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
+impl Begun {
+    pub(crate) fn with(kept: &Arc<Kept>, asked: usize, answered: usize) -> Begun {
+        let looks = Arc::clone(kept);
+        let is_server = move |address| looks.held().known().is_some_and(|known| known.list().has_address(address));
+        Begun { network: kept.network().to_string(), is_server: Arc::new(is_server), asked, answered }
+    }
+
+    /// For a program that knows its servers from somewhere else, as the storage servers do, which vote about them: it says with this that it has made sure of the
+    /// newest state, or that nobody could be reached.
+    #[must_use]
+    pub fn by_itself(network: &str, is_server: IsServer, asked: usize, answered: usize) -> Begun {
+        Begun { network: network.to_string(), is_server, asked, answered }
+    }
+}
+
+impl fmt::Debug for Begun {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Begun").field("network", &self.network).field("asked", &self.asked).field("answered", &self.answered).finish_non_exhaustive()
+    }
 }
 
 /// Where somebody comes from.
@@ -84,7 +109,7 @@ enum Source {
 
 #[derive(Debug, Default)]
 struct Inside {
-    lists: Mutex<Vec<Arc<Kept>>>,
+    networks: Mutex<Vec<Begun>>,
     places: Mutex<BTreeMap<Source, usize>>,
 }
 
@@ -138,16 +163,16 @@ impl Door {
 
     /// One more network, when the server gets into it.
     pub fn add(&self, begun: Begun) {
-        let mut lists = lock(&self.0.lists);
-        lists.retain(|kept| kept.network() != begun.kept.network());
-        lists.push(begun.kept);
+        let mut networks = lock(&self.0.networks);
+        networks.retain(|have| have.network != begun.network);
+        networks.push(begun);
     }
 
     fn from(&self, caller: Caller) -> Source {
         let Caller::At(address) = caller else { return Source::NotKnown };
         let address = address.to_canonical();
-        let lists = lock(&self.0.lists).clone();
-        if lists.iter().any(|kept| kept.held().known().is_some_and(|known| known.list().has_address(address))) {
+        let networks = lock(&self.0.networks).clone();
+        if networks.iter().any(|network| (network.is_server)(address)) {
             return Source::Server(address);
         }
         Source::Stranger(match address {

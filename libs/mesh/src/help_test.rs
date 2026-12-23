@@ -62,7 +62,7 @@ pub fn signed(list: List, owner: &SigningKeys) -> Signed {
 
 /// The door of a server that has begun with this list.
 pub fn door(kept: &Arc<Kept>) -> Door {
-    Door::new(vec![Begun { kept: Arc::clone(kept), asked: 0, answered: 0 }])
+    Door::new(vec![Begun::with(kept, 0, 0)])
 }
 
 /// A place at a door of its own.
