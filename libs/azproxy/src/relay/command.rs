@@ -25,6 +25,7 @@ use crate::{
     args::Parsed,
     changes::{self, Change},
     cli::{say, Env},
+    outcome::{self, Answer, Cause, Left, Reason},
     store::{valid_site_name, Store},
 };
 
@@ -39,6 +40,41 @@ const MAX_PART: usize = 512 * 1024;
 
 pub(super) fn refused(why: impl Into<String>) -> Failure {
     Failure::new(exit::REFUSED, "relay-refused", why)
+}
+
+/// Ends a command that ran on the server itself (`--root`). With `--json` a failure is an answer too, with its code: the computer that asks acts on
+/// the code and shows the message, and reads neither out of a sentence.
+pub(crate) fn said(parsed: &Parsed, out: &mut dyn Write, done: Result<i32, Failure>) -> Result<i32, Failure> {
+    match done {
+        Err(failure) if parsed.has("json") && parsed.value("root").is_some() => {
+            say(out, &format!("{}\n", outcome::failure_to_value(&failure)))?;
+            Ok(failure.exit)
+        }
+        Err(failure) => Err(failure),
+        Ok(status) => Ok(status),
+    }
+}
+
+/// Says what was done on the server itself and what of it is left, as a line or as the JSON that the owner's computer reads, and gives the status.
+fn told(parsed: &Parsed, out: &mut dyn Write, text: &str, left: Vec<Left>) -> Result<i32, Failure> {
+    let value = with_left(json!({ "ok": true, "message": text }), &left);
+    say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
+    Ok(Answer::with_left((), left).end().code())
+}
+
+fn with_left(mut value: Value, left: &[Left]) -> Value {
+    if !left.is_empty() {
+        value["left"] = left.iter().map(outcome::left_to_value).collect();
+    }
+    value
+}
+
+/// The configuration of the database of a site. One that is not there and one that cannot be used are two answers.
+pub(super) fn config_of(relay_dir: &Path) -> Result<RelayConfig, Failure> {
+    if store::fs_missing(&relay_dir.join("config.toml")) {
+        return Err(Failure::new(exit::REFUSED, outcome::NO_DATABASE, "this site has no database yet: azproxy relay bind gives it one"));
+    }
+    store::load_config(relay_dir).map_err(|why| refused(format!("the configuration of the database of this site cannot be used: {why}")))
 }
 
 pub(crate) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
@@ -132,18 +168,21 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
         let home = crate::cli::home_of(env)?;
         let done = super::remote::set_secret(&crate::cli::CliSsh::of(env), &home, &servers, host, name, &value)?;
         let left: Vec<String> = super::remote::local_leftovers(&home).into_iter().filter(|(site, _)| site == host).map(|(_, name)| name).collect();
-        let status = super::remote::report(&done, parsed.has("json"), out, &mut |()| format!("secret {name} written for {host}"))?;
+        let status = super::remote::report(env, &done, parsed.has("json"), out)?;
         if !left.is_empty() && !parsed.has("json") {
             say(out, &format!("still on this computer, unprotected, from an earlier version: {} (in {}). Set each on the servers, or delete it\n", left.join(", "), home.dir().join("secrets").join(host).display()))?;
         }
         return Ok(status);
     }
+    let done = set_secret_here(parsed, env, host, name, out);
+    said(parsed, out, done)
+}
+
+fn set_secret_here(parsed: &Parsed, env: &Env, host: &str, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let root = root_of(parsed, "set --secret")?;
     write_secret(&root, host, name, &secret_input(parsed, env)?)?;
     changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
-    let text = format!("secret {name} written for {host}");
-    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
-    Ok(exit::OK)
+    told(parsed, out, &format!("secret {name} written for {host}"), Vec::new())
 }
 
 /// Refuses the name under which the proxy keeps the password that it makes for the app: a password of the owner there would be handed to the
@@ -167,27 +206,23 @@ pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, 
     if parsed.has("secret") || !parsed.positionals.is_empty() {
         return Err(Failure::usage("set --runs-on: say one thing at a time"));
     }
-    let text = format!("{host} runs on {server}. Its files stay where they are: what is not on {server} has to be brought there");
     #[cfg(feature = "install")]
     if let Some(servers) = super::remote::servers_of(parsed)? {
         if server == crate::peers::seat::HERE && matches!(servers, super::remote::Servers::Network(_)) {
             return Err(Failure::usage("set --runs-on here: say which one server with --proxy NAME"));
         }
         let done = super::remote::set_seat(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, host, server)?;
-        return super::remote::report(&done, parsed.has("json"), out, &mut |()| text.clone());
+        return super::remote::report(env, &done, parsed.has("json"), out);
     }
+    let done = set_seat_here(parsed, env, host, server, out);
+    said(parsed, out, done)
+}
+
+fn set_seat_here(parsed: &Parsed, env: &Env, host: &str, server: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let root = root_of(parsed, "set --runs-on")?;
-    match crate::peers::seat::move_to(&root, host, server) {
-        // For the computer that asks: this refusal means another thing than a failure.
-        Err(failure) if failure.code == crate::peers::seat::NO_SITE && parsed.has("json") => {
-            say(out, &format!("{}\n", json!({ "ok": false, "code": failure.code, "message": failure.message })))?;
-            return Ok(exit::REFUSED);
-        }
-        done => done?,
-    };
+    crate::peers::seat::move_to(&root, host, server)?;
     changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
-    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
-    Ok(exit::OK)
+    told(parsed, out, &format!("{host} runs on {server}. Its files stay where they are: what is not on {server} has to be brought there"), Vec::new())
 }
 
 fn need<'a>(parsed: &'a Parsed, name: &str, sub: &str) -> Result<&'a str, Failure> {
@@ -304,6 +339,8 @@ pub struct Health {
     pub message: Option<String>,
     /// The approved statements that this database cannot run, by name, handle and reason.
     pub failing: Vec<(String, String, String)>,
+    /// What does not run with a database that answers, or could not be asked.
+    pub left: Vec<Left>,
     /// A right of the database user that the site does not need, or that the setting of the site denies.
     pub note: Option<String>,
     /// What the app says otherwise than this kind of server understands, and how it is said to it.
@@ -344,7 +381,7 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     let checked = |backend: BackendConfig| super::check_pool(&backend).and_then(|pool| pool.check().map(|()| pool)).map_err(|error| error.to_string());
     let result = store::one_address(&relay_dir).and_then(|()| store::backend_of(cfg, &secrets, host)).and_then(checked);
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mut failing = Vec::new();
+    let (mut failing, mut left) = (Vec::new(), Vec::new());
     let (mut note, mut against, mut translations) = (None, None, Vec::new());
     if let Ok(pool) = &result {
         // A list that was cut may hide a right.
@@ -357,21 +394,33 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
         if cfg.engine == BackendKind::MySql {
             note = rights_note(&ask("SHOW GRANTS").unwrap_or_default(), cfg.who_may_write == WritePolicy::ReadOnly);
         }
-        let list = store::load_allowlist(&relay_dir, false, cfg.handles_cap).map(|(list, _)| list).unwrap_or_default();
+        let unasked = |text: String| Left::Open(Reason::new(Cause::StatementsUnasked, text));
+        let list = match store::load_allowlist(&relay_dir, false, cfg.handles_cap) {
+            Ok((list, _)) => list,
+            Err(why) => {
+                left.push(unasked(format!("the approved statements cannot be read: {why}")));
+                Default::default()
+            }
+        };
         let asked = Instant::now();
         for (at, entry) in list.entries().iter().enumerate().filter(|(_, entry)| entry.kind != crate::sqlgate::allowlist::Kind::Session) {
             if asked.elapsed() >= ASK_MOST {
-                let more = format!("{} more statements were not asked: the time was over", list.len() - at);
-                note = Some(note.map_or(more.clone(), |note| format!("{note}; {more}")));
+                left.push(unasked(format!("{} more statements were not asked: the time was over", list.len() - at)));
                 break;
             }
-            if let Err(error) = pool.prepare(&entry.template) {
-                failing.push((entry.name.clone(), entry.handle.clone(), error.to_string()));
-                if error.is_connection_error() {
+            match pool.prepare(&entry.template) {
+                Err(error) if error.is_connection_error() => {
+                    left.push(unasked(format!("{} statements were not asked, because the connection to the database broke: {error}", list.len() - at)));
                     break;
                 }
+                Err(error) => failing.push((entry.name.clone(), entry.handle.clone(), error.to_string())),
+                Ok(_) => {}
             }
         }
+    }
+    if !failing.is_empty() {
+        let names: Vec<String> = failing.iter().map(|(name, handle, why)| format!("{name} ({handle}): {why}")).collect();
+        left.insert(0, Left::Undone(Reason::new(Cause::StatementsFail, format!("{} of the approved statements do not run on the database: {}", names.len(), names.join("; ")))));
     }
     // The app of a site that writes has its database all the same; one that is set to read only gets none.
     let mut message = result.err();
@@ -383,7 +432,17 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
             note = Some(note.map_or(line.clone(), |note| format!("{note}; {line}")));
         }
     }
-    Health { ok: message.is_none(), engine: cfg.engine.word().to_string(), latency_ms, message, failing, note, translations }
+    Health { ok: message.is_none(), engine: cfg.engine.word().to_string(), latency_ms, message, failing, left, note, translations }
+}
+
+/// What a check found, as JSON.
+fn health_json(host: &str, alias: &str, health: &Health) -> Value {
+    let mut value = json!({ "host": host, "alias": alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(health), "note": health.note, "translations": health.translations });
+    if !health.ok {
+        value["state"] = json!("partly");
+        value["code"] = json!(outcome::DATABASE_CHECK);
+    }
+    with_left(value, &health.left)
 }
 
 /// The statements that do not run on the database, as JSON.
@@ -426,7 +485,7 @@ fn statements_json(relay_dir: &Path) -> Result<Value, Failure> {
     let rows = store::list_statements(relay_dir).map_err(refused)?;
     let state = |s: &store::StatementSummary| if s.left_out.is_some() { "refused" } else if s.disabled { "disabled" } else { "approved" };
     let items: Vec<Value> = rows.iter().map(|s| json!({ "id": s.id, "handle": s.handle, "name": s.name, "alias": s.alias, "kind": s.kind, "params": s.params, "state": state(s), "why": s.left_out, "hits": 0u64 })).collect();
-    Ok(json!({ "statements": items }))
+    Ok(json!({ "ok": true, "statements": items }))
 }
 
 fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -457,7 +516,12 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
         Err(tamper) => (None, Some(tamper.seq.unwrap_or(tamper.line)), tamper.line, Some(tamper.reason.clone())),
     };
     let value = if parsed.has("verify") {
-        json!({ "ok": verified.is_ok(), "chain_intact_up_to": intact, "broken_at": broken, "checked": checked, "message": message })
+        let mut value = json!({ "ok": verified.is_ok(), "chain_intact_up_to": intact, "broken_at": broken, "checked": checked, "message": message });
+        if verified.is_err() {
+            value["state"] = json!("partly");
+            value["code"] = json!(outcome::LOG_BROKEN);
+        }
+        value
     } else {
         let limit = match parsed.value("limit") {
             Some(text) => text.parse::<usize>().map_err(|_| Failure::usage("relay audit: --limit is a number"))?.min(500),
@@ -465,10 +529,16 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
         };
         let records = audit::newest(&path, limit).map_err(refused)?;
         let entries: Vec<Value> = records.iter().map(|r| json!({ "seq": r.seq, "at": r.ts, "action": r.kind, "alias": r.alias, "statement_id": r.stmt, "actor": "relay", "outcome": r.decision.word(), "reason": r.reason, "count": r.count, "rows": r.rows, "prev_hash": r.prev_hash, "hash": r.hash })).collect();
-        json!({ "chain_intact_up_to": intact, "broken_at": broken, "entries": entries })
+        // The entries of a log that somebody changed are shown, and nobody takes them for true.
+        let left: Vec<Left> = verified.as_ref().err().map(|tamper| Left::Undone(Reason::new(Cause::LogBroken, format!("the chain is broken at {}: {}", tamper.seq.unwrap_or(tamper.line), tamper.reason)))).into_iter().collect();
+        with_left(json!({ "ok": true, "chain_intact_up_to": intact, "broken_at": broken, "entries": entries }), &left)
     };
     say(out, &if as_json { format!("{value}\n") } else { answer_text(&value) })?;
-    Ok(if parsed.has("verify") && verified.is_err() { exit::REFUSED } else { exit::OK })
+    Ok(match (&verified, parsed.has("verify")) {
+        (Ok(_), _) => exit::OK,
+        (Err(_), true) => exit::REFUSED,
+        (Err(_), false) => exit::FAILED,
+    })
 }
 
 /// The answer of a command, which is JSON between two programs, as lines for a person.
@@ -484,11 +554,19 @@ pub(super) fn answer_text(value: &Value) -> String {
         }
         rows.iter().map(|row| format!("{}\n", names.iter().map(|name| word(row, name)).collect::<Vec<_>>().join(" "))).collect::<String>()
     };
+    // What of it is not done, or not known.
+    let trouble = outcome::of_value(value.clone()).trouble();
+    let more = trouble.as_ref().map_or_else(String::new, |trouble| format!("  {trouble}\n"));
     if let Some(rows) = value["statements"].as_array() {
-        return lines(rows, &["id", "handle", "name", "kind", "state", "why"], "no approved statements");
+        return lines(rows, &["id", "handle", "name", "kind", "state", "why"], "no approved statements") + &more;
     }
     if let Some(rows) = value["entries"].as_array() {
-        return lines(rows, &["seq", "at", "statement_id", "action", "outcome", "reason", "count", "rows"], "the log is empty");
+        return lines(rows, &["seq", "at", "statement_id", "action", "outcome", "reason", "count", "rows"], "the log is empty") + &more;
+    }
+    if let Some(rows) = value["settings"].as_array() {
+        let columns: Vec<&str> = value["secret_columns"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let ours = if value["only_our_writes"] == true { "on" } else { "off" };
+        return rows.iter().map(|row| format!("{}={}\n", word(row, "name"), word(row, "value"))).collect::<String>() + &format!("only_our_writes={ours}\nsecret_columns={}\n", columns.join(","));
     }
     if value.get("checked").is_some() {
         return match value["ok"].as_bool() {
@@ -497,13 +575,12 @@ pub(super) fn answer_text(value: &Value) -> String {
         };
     }
     if value.get("latency_ms").is_some() {
-        let failing: String = value["failing"].as_array().into_iter().flatten().map(|row| format!("  the statement {} ({}) does not run: {}\n", word(row, "name"), word(row, "handle"), word(row, "message"))).collect();
         let note = value["note"].as_str().map_or_else(String::new, |note| format!("  {note}\n"));
         let said: String = value["translations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|line| format!("  translated: {line}\n")).collect();
         let note = format!("{said}{note}");
-        return if value["ok"] == true { format!("ok ({} ms)\n{note}{failing}", value["latency_ms"]) } else { format!("failed: {}\n", word(value, "message")) };
+        return if value["ok"] == true { format!("ok ({} ms)\n{note}{more}", value["latency_ms"]) } else { format!("failed: {}\n", word(value, "message")) };
     }
-    format!("{}\n", word(value, "message"))
+    trouble.map_or_else(|| format!("{}\n", word(value, "message")), |trouble| format!("{}; {trouble}\n", word(value, "message")))
 }
 
 /// `relay add`: approves one statement in the folder of a site on the owner's computer. The list (`statements.toml`) goes into the
@@ -574,25 +651,24 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     if let Some(servers) = super::remote::servers_of(parsed)? {
         return super::remote::command(parsed, env, &servers, sub, host, out);
     }
+    let done = here(parsed, env, sub, host, out);
+    said(parsed, out, done)
+}
+
+/// The command on the server itself.
+fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let root = root_of(parsed, "relay")?;
     let site = Store::new(&root).site(host)?;
     if !site.root().is_dir() {
-        return Err(refused(format!("{host} is not a site of this server: publish it first")));
+        return Err(Failure::new(exit::REFUSED, "no-site", format!("{host} is not a site of this server: publish it first")));
     }
     let relay_dir = site.relay_dir();
-    let done = |out: &mut dyn Write, text: String| -> Result<i32, Failure> {
-        if parsed.has("json") {
-            say(out, &format!("{}\n", json!({ "ok": true, "message": text })))?;
-        } else {
-            say(out, &format!("{text}\n"))?;
-        }
-        Ok(exit::OK)
-    };
+    let done = |out: &mut dyn Write, text: String| told(parsed, out, &text, Vec::new());
     let note = |what: &str, name: &str, more: &str| changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what, site: host, name, more });
     match sub {
         "settings" => {
             let words = &parsed.positionals[1..];
-            let text = super::settings::run(words, &relay_dir, parsed.has("json")).map_err(refused)?;
+            let text = super::settings::run(words, &relay_dir, parsed.has("json"))?;
             if !words.is_empty() {
                 note(changes::what::DATABASE_SETTINGS, "", &words.join(" "));
             }
@@ -617,15 +693,19 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             note(changes::what::NO_DATABASE, "", "");
             // What is left may be the password of a configuration that named another secret: the owner sees the names.
             let left: Vec<String> = std::fs::read_dir(root.join("secrets").join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
-            let damaged = if unsure { "; its configuration was damaged, so the password may be one of the secrets that stay" } else { "" };
-            done(out, format!("{host} has no database any more{}{damaged}", if left.is_empty() { String::new() } else { format!("; its other secrets stay: {}", left.join(", ")) }))
+            if left.is_empty() {
+                return done(out, format!("{host} has no database any more"));
+            }
+            let text = format!("{host} has no database any more; its other secrets stay: {}", left.join(", "));
+            let open = unsure.then(|| Left::Open(Reason::new(Cause::SecretsStay, "its configuration was damaged, so the password may be one of the secrets that stay")));
+            told(parsed, out, &text, open.into_iter().collect())
         }
         "check" => {
-            let cfg = store::load_config(&relay_dir).map_err(|_| refused(format!("{host} has no database: azproxy relay bind --site {host}")))?;
+            let cfg = config_of(&relay_dir)?;
             let health = look(&cfg, &root, host);
-            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note, "translations": health.translations });
+            let value = health_json(host, &cfg.alias, &health);
             say(out, &if parsed.has("json") { format!("{value}\n") } else { format!("{host}: {}", answer_text(&value)) })?;
-            Ok(if health.ok { exit::OK } else { exit::REFUSED })
+            Ok(if health.ok { Answer::with_left((), health.left).end().code() } else { exit::REFUSED })
         }
         "push-statements" => {
             let (manifest, text) = pair_of(parsed, env)?;
@@ -635,10 +715,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
             note(changes::what::STATEMENTS, &count.to_string(), "");
             let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };
-            // The list is in place; what this database does not run is said now.
-            let failing = store::load_config(&relay_dir).map(|cfg| look(&cfg, &root, host).failing).unwrap_or_default();
-            let names: Vec<String> = failing.iter().map(|(name, handle, why)| format!("{name} ({handle}): {why}")).collect();
-            done(out, format!("{host} has {count} approved statements{kept}{}", if names.is_empty() { String::new() } else { format!("; {} of them do not run on its database: {}", names.len(), names.join("; ")) }))
+            told(parsed, out, &format!("{host} has {count} approved statements{kept}"), unrun(&relay_dir, &root, host))
         }
         "statements" => {
             let value = statements_json(&relay_dir)?;
@@ -665,6 +742,20 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         }
         "audit" => audit_command(parsed, &relay_dir, out),
         other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, add, push-statements, statements, approve, disable, enable, audit and settings"))),
+    }
+}
+
+/// What of the approved statements does not run on the database of the site, after the list is in place. A site without a database has none that
+/// could refuse them.
+fn unrun(relay_dir: &Path, root: &Path, host: &str) -> Vec<Left> {
+    let unasked = |why: String| vec![Left::Open(Reason::new(Cause::StatementsUnasked, format!("the database could not be asked whether they run: {why}")))];
+    match config_of(relay_dir) {
+        Ok(cfg) => {
+            let health = look(&cfg, root, host);
+            health.message.map_or(health.left, unasked)
+        }
+        Err(failure) if failure.code == outcome::NO_DATABASE => Vec::new(),
+        Err(failure) => unasked(failure.message),
     }
 }
 
