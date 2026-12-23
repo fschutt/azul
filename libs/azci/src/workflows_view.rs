@@ -425,12 +425,12 @@ fn in_order(workflow: &Workflow) -> Vec<&Job> {
     out
 }
 
-/// Whether the engine of this computer has `feature`. When there is none yet, a run fetches the one that this program names, and that has both
-/// that are asked for here.
-fn engine_has(store: &Store, feature: &str) -> bool {
+/// Whether the engine of this computer has the door of the jobs. When there is none yet, a run fetches the one that this program names, and that
+/// has it.
+fn has_a_door(store: &Store) -> bool {
     let is_here = std::env::var_os("AZCI_WASMER").is_some() || crate::runtime::has(store);
     match engine_here() {
-        Engine::Any if is_here => door_guest::machine_has(store, feature, false),
+        Engine::Any if is_here => door_guest::machine_has_one(store, false),
         Engine::Any => true,
         Engine::NoneForThisSystem => false,
     }
@@ -440,7 +440,7 @@ fn engine_has(store: &Store, feature: &str) -> bool {
 fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
     // a store that is not there yet is not made for a look
     let store = Store { root: Store::default_root()? };
-    if !engine_has(&store, "net-via") {
+    if !has_a_door(&store) {
         return Ok(Reach::none());
     }
     let mut opened = crate::azci_approve::load(&store.root, root, None)?;
@@ -448,7 +448,8 @@ fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
         opened.rules.derived = crate::azci_derive::of_run(&store.root, root, &[path.to_path_buf()], None).hosts;
     }
     let pages = opened.rules.deploy().is_some();
-    Ok(Reach::new(opened.rules).with_services(engine_has(&store, "net-loopback")).with_pages(pages))
+    // the engine that a run fetches has no network inside of a job: only one that is here can have it
+    Ok(Reach::new(opened.rules).with_services(door_guest::machine_has(&store, "net-loopback", false)).with_pages(pages))
 }
 
 /// The list of the tools: the one of the store, else the copy that this computer keeps, else the one in this program.

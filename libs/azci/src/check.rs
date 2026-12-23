@@ -837,8 +837,7 @@ impl Checker<'_> {
             return known.clone();
         }
         let commands = self.read_script(&path);
-        let texts = commands.iter().flatten().map(|command| 64 + command.program.len() + command.args.iter().chain(&command.env).chain(&command.wrappers).map(|word| size_of::<String>() + word.len()).sum::<usize>());
-        self.kept += texts.sum::<usize>();
+        self.kept += commands.iter().flatten().map(size_of_command).sum::<usize>();
         self.scripts.insert(path, commands.clone());
         commands
     }
@@ -978,10 +977,11 @@ impl Checker<'_> {
             let root = self.root;
             let path_state = |p: &str| checkout_path_state(root, p);
             let read_text = |p: &str| checkout_text(root, p);
-            let earlier: Vec<(usize, String, Option<Class>)> = self
-                .evidence
+            // the jobs are looked at one after the other: what is there of this one stands at the end
+            let first = self.evidence.iter().rposition(|e| e.cell != site.cell).map_or(0, |last| last + 1);
+            let earlier: Vec<(usize, String, Option<Class>)> = self.evidence[first..]
                 .iter()
-                .filter(|e| e.cell == site.cell && e.step.zip(site.step).is_some_and(|(a, b)| a <= b))
+                .filter(|e| e.step.zip(site.step).is_some_and(|(a, b)| a <= b))
                 .map(|e| (e.step.unwrap_or(0), e.text.clone(), e.judgement.class))
                 .collect();
             let cx = Context {
@@ -1036,7 +1036,7 @@ impl Checker<'_> {
             return;
         }
         self.classify(site, command);
-        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, command.program.len() + command.args.iter().map(String::len).sum::<usize>()) {
+        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, size_of_command(command)) {
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
@@ -1578,6 +1578,12 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         commands: checker.commands,
         is_cut,
     }
+}
+
+/// The bytes that a kept command takes, each word with a place in the memory of its own.
+fn size_of_command(command: &Command) -> usize {
+    let words = command.args.iter().chain(&command.env).chain(&command.wrappers);
+    size_of::<Command>() + command.program.len() + words.map(|word| size_of::<String>() + 16 + word.len()).sum::<usize>()
 }
 
 /// A path in the checkout by one spelling: `x//s.sh` and `./x/./s.sh` are `x/s.sh`.
