@@ -54,7 +54,7 @@ use azul_room_core::{
 };
 
 use crate::{
-    backup_run::{LastCopy, Standing},
+    backup_run::{self, LastCopy},
     actions::{self, Action},
     clock::Clock,
     ids,
@@ -1605,15 +1605,15 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
             .with_id(id)
     };
     let backup_note = match s.backup.standing() {
-        Standing::NoDrive => t("azchat-backup-not-signed-in"),
-        Standing::Whole => t("azchat-backup-up-to-date"),
-        Standing::Off
-        | Standing::NoKey
-        | Standing::NotLooked
-        | Standing::Failed(_)
-        | Standing::Unkept
-        | Standing::Behind(_)
-        | Standing::Unread(_) => crate::ui_screens::storage_words(&s.backup),
+        backup_run::Standing::NoDrive => t("azchat-backup-not-signed-in"),
+        backup_run::Standing::Whole => t("azchat-backup-up-to-date"),
+        backup_run::Standing::Off
+        | backup_run::Standing::NoKey
+        | backup_run::Standing::NotLooked
+        | backup_run::Standing::Failed(_)
+        | backup_run::Standing::Unkept
+        | backup_run::Standing::Behind(_)
+        | backup_run::Standing::Unread(_) => crate::ui_screens::storage_words(&s.backup),
     };
     let mut rows = vec![
         kit::row(
