@@ -1163,18 +1163,42 @@ struct SyncReply {
     server: String,
 }
 
+/// The links that wait for `server` instead of the one they were made for, where `from` says so of that one (empty: made while none was
+/// set). Nobody could have joined them anywhere yet.
+pub(crate) fn move_links(s: &mut CalState, server: &str, from: impl Fn(&str) -> bool) {
+    let moving: Vec<Event> = s
+        .events
+        .iter()
+        // in a server's calendar: those of this app only, no stranger's
+        .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server && from(&m.server)))
+        .cloned()
+        .collect();
+    for mut e in moving {
+        if let Some(m) = e.meeting.as_mut() {
+            m.server = server.to_string();
+        }
+        if let Err(message) = s.store_event(e) {
+            eprintln!("[azcalendar] {message}");
+        }
+    }
+}
+
 /// The most links that are registered at the same time; the next ones follow with the timer.
 const LINKS_AT_ONCE: usize = 4;
 
 /// Sends every pending link that is not on its way already and was not refused: one thread
 /// each. The event's times go along in UTC, so the server keeps the room for the meeting.
 pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny) {
+    let server = s.server.clone();
+    if !server.is_empty() {
+        move_links(s, &server, |of| of.is_empty());
+    }
     let jobs: Vec<SyncJob> = s
         .events
         .iter()
         .filter(|e| !s.syncing.contains(&e.id) && !s.sync_refused.contains_key(&e.id))
         .filter_map(|e| {
-            let m = s.link_to_register(e)?;
+            let m = s.link_to_register(e).filter(|m| !m.server.is_empty())?;
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {
@@ -1608,6 +1632,9 @@ fn shared_meeting_server() -> Option<String> {
     };
     let resolved = azlin_config::resolve_endpoints(file, &env, &EndpointFlags::default());
     let meet = resolved.get(Endpoint::Meet);
+    if resolved.is_off(Endpoint::Meet) {
+        return Some(meet_rooms::SERVER_OFF.to_string());
+    }
     // the built-in server is set at build time (`AZMEET_DEFAULT_WORKER`): empty in a build without it,
     // which is the constant's value here and not the answer of every build
     #[allow(clippy::const_is_empty)]

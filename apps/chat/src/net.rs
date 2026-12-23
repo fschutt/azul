@@ -250,6 +250,11 @@ impl Net {
         (Tracking::Live, evicted)
     }
 
+    /// Whether the service has the room of a conversation that is kept up to date: nothing is left to register.
+    pub(crate) fn registered(&self, room: &str) -> bool {
+        self.slots.get(room).is_some_and(|slot| slot.register.is_none())
+    }
+
     /// The conversation was opened or written to.
     pub(crate) fn touch(&mut self, room: &str, now: u64) {
         if let Some(slot) = self.slots.get_mut(room) {

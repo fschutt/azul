@@ -377,6 +377,9 @@ pub(crate) fn jobs(s: &mut MeetState, focused: bool) -> Vec<HttpJob> {
 }
 
 fn jobs_at(s: &mut MeetState, focused: bool, now: u64) -> Vec<HttpJob> {
+    if service_out(s) {
+        return Vec::new();
+    }
     let Some(me) = s.identity.as_ref().map(|i| i.device().to_string()) else {
         return Vec::new();
     };
