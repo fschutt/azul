@@ -23,7 +23,7 @@ use crate::{
     memory::{measure_version_memory, PinnedList},
     plan::{Mode, Plan},
     serving::{self, Gives},
-    site::Site,
+    site::{AppOf, Site},
     status::{MemoryStatus, SiteMemory},
     store::Store,
 };
@@ -175,6 +175,8 @@ pub struct SiteInfo {
     /// The highest number that any version here has or had, the previews of deploy keys too: the next one of the owner is above it. 0 from a
     /// server of an earlier version of this program.
     pub highest: u64,
+    /// The versions among these whose app has a setup step: one is live for visitors only when its app answers.
+    pub with_setup: Vec<u64>,
     pub rollout: Option<RolloutInfo>,
     pub previews: PreviewInfo,
     /// The size of the files of the live version.
@@ -391,6 +393,8 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     }
     let staged: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_none_or(|live| one.version > live.version)).cloned().collect();
     let older: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_some_and(|live| one.version < live.version)).cloned().collect();
+    // One whose head cannot be read counts as one with a step: nobody calls it live unseen.
+    let with_setup = kept.iter().filter(|one| azlin_sdt::text::unhex::<32>(&one.root).and_then(|root| store.version_dir(&root)).is_some_and(|dir| matches!(AppOf::read(&dir), Ok(AppOf::WithSetup) | Err(_)))).map(|one| one.version).collect();
     let number = |root: &[u8; 32]| store.version_number(root);
     let rollout = plan.rollout.as_ref().map(|rollout| RolloutInfo { percent: rollout.percent, new_version: number(&rollout.new), new_root: hex(&rollout.new), old_version: rollout.old.as_ref().and_then(number), old_root: rollout.old.as_ref().map(|root| hex(root)) });
     // A way back is held too, until the app of the older version runs. The plan says it already, and a second one leads the same way.
@@ -446,6 +450,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         staged,
         older,
         highest: crate::deploykey::take::next_version(store).map_or(0, |next| next.saturating_sub(1)),
+        with_setup,
         rollout,
         previews,
         bytes,
@@ -507,6 +512,7 @@ impl SiteInfo {
             "staged": self.staged.iter().map(version_json).collect::<Vec<_>>(),
             "older": self.older.iter().map(version_json).collect::<Vec<_>>(),
             "highest": self.highest,
+            "with_setup": self.with_setup,
             "rollout": self.rollout.as_ref().map(|rollout| json!({
                 "percent": rollout.percent,
                 "new_version": rollout.new_version,
@@ -553,6 +559,7 @@ impl SiteInfo {
             // a server of an earlier version of this program does not say: nothing is known to be kept
             older: value.get("older").and_then(Value::as_array).map(|rows| rows.iter().filter_map(version).collect()).unwrap_or_default(),
             highest: value.get("highest").and_then(Value::as_u64).unwrap_or(0),
+            with_setup: value.get("with_setup").and_then(Value::as_array).map(|rows| rows.iter().filter_map(Value::as_u64).collect()).unwrap_or_default(),
             rollout,
             previews: PreviewInfo { count: usize::try_from(previews.get("count")?.as_u64()?).ok()?, open: usize::try_from(previews.get("open")?.as_u64()?).ok()?, loaded: previews.get("loaded").and_then(Value::as_u64).and_then(|count| usize::try_from(count).ok()), last_end: previews.get("last_end")?.as_u64()?, ends: previews_ends(previews) },
             bytes: value.get("bytes")?.as_u64()?,

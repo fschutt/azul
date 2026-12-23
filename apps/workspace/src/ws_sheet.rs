@@ -52,6 +52,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Databases(sheet) => Some(crate::ws_host_databases::sheet(ws, app, sheet)),
         Sheet::Deploy(sheet) => Some(crate::ws_host_deploy::sheet(ws, app, sheet)),
         Sheet::SiteKeys(sheet) => Some(crate::ws_host_site::sheet(ws, app, *sheet)),
+        Sheet::NewSite(sheet) => Some(crate::ws_host_newsite::sheet(ws, app, sheet)),
         Sheet::File(_) => Some(crate::ws_host_openfile::sheet(ws, app)),
         Sheet::Fleet(sheet) => Some(crate::ws_host_fleet::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),

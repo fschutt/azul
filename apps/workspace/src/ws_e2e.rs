@@ -408,6 +408,9 @@ pub(crate) static SCENES: &[&str] = &[
     "file",
     "file-pushed",
     "file-changed",
+    "new-site",
+    "new-site-database",
+    "new-site-made",
     "connect-old",
     "connect-new",
     "connect-first",
@@ -434,6 +437,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::NewPassword(_) => "new-password",
         Sheet::Password { .. } => "password",
         Sheet::Question(_) => "question",
+        Sheet::NewSite(sheet) => crate::ws_newsite::name(sheet),
         Sheet::File(sheet) => crate::ws_openfile::name(sheet),
         Sheet::Fleet(sheet) => crate::ws_fleet::name(sheet),
         Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
@@ -499,6 +503,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.versions.clear();
     ws.fleet_ui = crate::ws_fleet::FleetUi::default();
     ws.file_ui = crate::ws_openfile::FileUi::default();
+    ws.newsite_ui = crate::ws_newsite::NewUi::default();
     ws.releases = crate::ws::Releases::default();
     ws.versions_at = 0;
     ws.sync = crate::ws_sync::SyncState::default();

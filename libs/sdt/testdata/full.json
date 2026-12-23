@@ -20,6 +20,7 @@
     "workdir": "/app",
     "network": "loopback",
     "overlap": false,
+    "setup": { "command": ["php", "/app/setup.php"], "timeout_seconds": 300, "values": ["title", "admin"], "secrets": ["password"] },
     "server": true,
     "secrets": ["APP_KEY"],
     "env": { "APP_KEY": "${secret:APP_KEY}", "TZ": "UTC" },

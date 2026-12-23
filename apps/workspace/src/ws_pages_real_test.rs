@@ -21,9 +21,13 @@ use azworkspace_core::{
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, PageTrouble, SitePlan},
     secret_stores::Zeroizing,
+    words::Words,
 };
 
-use super::{approve_with, delivery_of, link_of, sites_of_listing, AzproxyPages};
+use azproxy::firstrun::Do;
+use azworkspace_core::new_site::{DomainLook, OrderEnd, OrderWait};
+
+use super::{approve_with, delivery_of, domain_look, link_of, order_end, same_parts, sites_of_listing, AzproxyPages, ServerAt};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
@@ -163,6 +167,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         live: Some(version(live)),
         staged: staged.iter().copied().map(version).collect(),
         older: Vec::new(),
+        with_setup: Vec::new(),
         highest: live,
         rollout: None,
         previews: PreviewInfo::default(),
@@ -291,4 +296,41 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
     assert!(made[2..].iter().all(|call| call.ends_with("--proxy web1")), "{made:?}");
     let (none, made) = calls(&["web1", "web2"]);
     assert_eq!((none, made.len()), (Err(PagesError::Unreachable), 2), "no server has the approval, no server gets the file");
+}
+
+#[test]
+fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
+    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let said = |stage: &str, said: &str| {
+        let out = format!("vps1: took it\n{}\n", serde_json::json!({ "site": "shop.example.org", "do": "setup", "setup": stage, "said": said }));
+        order_end(&ran(1, &out, "exit 1"), "shop.example.org", Do::Setup)
+    };
+    assert_eq!(said("done", "the admin is ada"), Ok(OrderEnd::Done));
+    assert_eq!(said("was-there", ""), Ok(OrderEnd::WasThere));
+    assert_eq!(said("waits-database", ""), Ok(OrderEnd::Waits(OrderWait::Database)));
+    assert_eq!(said("waits-other-server", ""), Ok(OrderEnd::Waits(OrderWait::Server)));
+    assert_eq!(said("no-answer-maybe-done", ""), Ok(OrderEnd::NoAnswer));
+    assert_eq!(said("no-answer-not-sent", ""), Err(PagesError::Unreachable));
+    assert_eq!(said("refused-step", "the package has no theme x"), Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-failed").arg("why", "the package has no theme x"))));
+    assert_eq!(said("refused-foreign", "x"), Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-foreign"))));
+    assert_eq!(said("done-in-a-new-way", ""), Ok(OrderEnd::NotKnown));
+    // A sentence alone is no end, also with the exit status 0.
+    assert!(order_end(&ran(0, "shop.example.org: the site is set up\n", ""), "shop.example.org", Do::Setup).is_err());
+    assert_eq!(order_end(&ran(75, "", "exit 75"), "shop.example.org", Do::Setup), Err(PagesError::Unreachable));
+    assert_eq!(order_end(&ran(64, "", "the file is wrong"), "shop.example.org", Do::Setup), Err(PagesError::Failed("the file is wrong".to_string())));
+    assert!(same_parts(r#"{"language":"de","database":"small","title":"a"}"#, r#"{"language":"de","database":"small","title":"b"}"#));
+    assert!(!same_parts(r#"{"language":"de","database":"small"}"#, r#"{"language":"de","database":"outside"}"#) && !same_parts("{", "{"));
+}
+
+#[test]
+fn a_domain_is_here_elsewhere_or_not_there_yet() {
+    let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
+    let here = [ServerAt::Known(vec![ip("192.0.2.7"), ip("2001:db8::7")])];
+    assert_eq!(domain_look(&Ok(vec![ip("198.51.100.1"), ip("192.0.2.7")]), &here), DomainLook::Here);
+    assert_eq!(domain_look(&Ok(vec![ip("198.51.100.1")]), &here), DomainLook::Elsewhere(vec!["198.51.100.1".to_string()]));
+    assert_eq!(domain_look(&Ok(vec![ip("198.51.100.1")]), &[]), DomainLook::NotLooked);
+    assert_eq!(domain_look(&Ok(vec![ip("198.51.100.1")]), &[ServerAt::Known(vec![ip("192.0.2.7")]), ServerAt::NotKnown]), DomainLook::NotLooked);
+    for nothing in [Ok(Vec::new()), Err("not found".to_string())] {
+        assert_eq!(domain_look(&nothing, &here), DomainLook::NotFound);
+    }
 }

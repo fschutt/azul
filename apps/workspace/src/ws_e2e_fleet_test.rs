@@ -38,6 +38,8 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
     let (_dir, mut ws) = empty();
     scene(&mut ws, "file-pushed");
     assert!(matches!(ws.sheet, Sheet::File(_)) && ws.file_ui.steps.len() == 2);
+    scene(&mut ws, "new-site-made");
+    assert!(ws.newsite_ui.made.as_ref().is_some_and(|made| made.password.is_some()) && ws.workspace.pages.list.iter().any(|page| page.app.is_some()));
     scene(&mut ws, "connect-first");
     assert_eq!(ws.connect_ui.not_ready.len(), 2);
     scene(&mut ws, "connect-by-hand");

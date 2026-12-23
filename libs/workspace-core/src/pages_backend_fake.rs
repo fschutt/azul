@@ -15,17 +15,22 @@ use std::{
 use crate::{
     admin_model::Workspace,
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
+    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
+    stalwart_plan::Secret,
     words::Words,
 };
 
 /// The most previews one site of a machine holds (the number `azproxy` takes).
 pub const MAX_PREVIEWS: usize = 8;
+
+/// The password that the stand-in machines make.
+pub const SAMPLE_PASSWORD: &str = "sample-Kestrel-Lagoon-9";
 
 /// How a machine of the stand-in world answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +341,26 @@ impl PagesBackend for FakePages {
             site.changed = now;
             Ok(())
         })
+    }
+
+    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet.
+    fn make_site(&self, plan: &MakePlan, _secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
+        self.world().start(format!("make {} on {}", plan.host, plan.network))?;
+        for step in MakeStep::ALL {
+            on(step);
+        }
+        let path = format!("/home/Azlin Sites/{}.sdt", plan.host);
+        self.set_file(&path, 1);
+        let file = PageFile { name: plan.title.clone(), hosts: vec![plan.host.clone()], ..self.read_file(&path)? };
+        let push = PushPlan { path, host: plan.host.clone(), network: plan.network.clone(), proxies: plan.proxies.clone(), version: file.version, publisher: file.publisher.clone() };
+        let delivery = self.push_file(&push, &|_, _| {})?;
+        let was_there = plan.database.url.contains("old");
+        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else { DomainLook::Here } })
+    }
+
+    fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
+        self.world().start(format!("password {} for {}", plan.host, plan.admin))?;
+        Ok(MadePassword { end: OrderEnd::Done, password: Secret::new(SAMPLE_PASSWORD) })
     }
 
     fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {

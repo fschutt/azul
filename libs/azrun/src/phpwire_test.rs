@@ -28,7 +28,7 @@ fn plan_in(dir: &Path, wordpress: bool, ini: &str) -> Plan {
     fs::write(tree.join("azrun.ini"), ini).unwrap();
     let text = author_toml("blog.test", "memory_mb = 64", "");
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &SdtLimits::default()).unwrap();
-    let announce = Announce { site: "blog.test".to_string(), version: 1, dir: dir.to_path_buf(), mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "x".to_string())], relay: Some(link()), outside: None };
+    let announce = Announce { site: "blog.test".to_string(), version: 1, dir: dir.to_path_buf(), mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "x".to_string())], relay: Some(link()), outside: None, apart: false };
     let mut plan = Plan::from_meta(&announce, &meta).unwrap();
     plan.run.command = ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "/app/router.php"].map(str::to_string).to_vec();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };

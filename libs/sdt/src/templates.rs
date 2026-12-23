@@ -4,10 +4,13 @@
 //! A template is a name, a kind, a line that says what it is, the files it writes (an `azproxy.json`, and the sample files of
 //! the kinds that need one), and the `Next:` lines that name the commands of the person's own tools. The files are our own text. They hold
 //! no framework code and no part of WordPress, of its plugins or of any starter repository, and nothing here makes a network call: the
-//! `Next:` lines of the WordPress template name the two downloads and their checksums, and the person's computer does the downloading.
+//! `Next:` lines of the WordPress template name the two downloads and their checksums, and `azproxy template init wordpress DIR --download`
+//! ([`crate::parts`]) or the person gets them.
 //!
 //! The text of a file may hold `@NAME@` (the title of the site), `@HOST@` (a placeholder host under example.org) and `@DIR@` (the folder
 //! the template is written to); [`render`] fills them in from the name of that folder.
+
+use crate::setups;
 
 /// One file of a template.
 #[derive(Debug)]
@@ -144,13 +147,14 @@ pub static TEMPLATES: [Template; 12] = [
             TemplateFile { path: "app/azrun-health.php", text: include_str!("../templates/wordpress/app/azrun-health.php") },
             TemplateFile { path: "app/azrun-503.html", text: include_str!("../templates/wordpress/app/azrun-503.html") },
             TemplateFile { path: "app/azrun-backup.php", text: include_str!("../templates/wordpress/app/azrun-backup.php") },
-            TemplateFile { path: "app/azrun-admin.php", text: include_str!("../templates/wordpress/app/azrun-admin.php") },
+            TemplateFile { path: "app/azrun-setup.php", text: setups::WORDPRESS.text },
+            TemplateFile { path: "setup.json", text: include_str!("../templates/wordpress/setup.json") },
         ],
         next: &[
             "Next: write the host of your site in @DIR@/azproxy.json",
-            "Next: download https://downloads.wordpress.org/release/wordpress-7.2.zip and check that its sha256 is 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7, then unpack the folder wordpress/ of the zip into @DIR@/app without replacing the files that are there",
+            "Next: download https://downloads.wordpress.org/release/wordpress-7.2.zip and check that its sha256 is 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7, then unpack the folder wordpress/ of the zip into @DIR@/app without replacing the files that are there (azproxy template init wordpress @DIR@ --download does this and the next step)",
             "Next: download https://downloads.wordpress.org/plugin/sqlite-database-integration.3.2.1.zip and check that its sha256 is 931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798, then unpack it into @DIR@/app/wp-content/plugins and copy its db.copy to @DIR@/app/wp-content/db.php",
-            "Next: azproxy package @DIR@ @DIR@.sdt",
+            "Next: write the title, the admin and the language of your site in @DIR@/setup.json, then: azproxy deploy @DIR@ --setup @DIR@/setup.json --generate-password",
         ],
         needs_runner: true,
     },
@@ -161,8 +165,13 @@ pub static TEMPLATES: [Template; 12] = [
         files: &[
             TemplateFile { path: "azproxy.json", text: include_str!("../templates/laravel/azproxy.json") },
             TemplateFile { path: ".env.example", text: include_str!("../templates/laravel/.env.example") },
+            TemplateFile { path: "azrun-setup.php", text: setups::LARAVEL.text },
+            TemplateFile { path: "setup.json", text: include_str!("../templates/laravel/setup.json") },
         ],
-        next: &["Next: put your Laravel app into @DIR@ (the files azproxy.json and .env.example stay), run composer install --no-dev --optimize-autoloader and php artisan config:clear there, then: azproxy package @DIR@ @DIR@.sdt"],
+        next: &[
+            "Next: put your Laravel app into @DIR@ (the files of the template stay), and run composer install --no-dev --optimize-autoloader and php artisan config:clear there",
+            "Next: write the first user of your app in @DIR@/setup.json, then: azproxy deploy @DIR@ --setup @DIR@/setup.json --generate-password",
+        ],
         needs_runner: true,
     },
 ];
@@ -215,18 +224,29 @@ pub fn fill(text: &str, dir_name: &str, dir: &str) -> String {
     text.replace("@NAME@", &title_of(dir_name)).replace("@HOST@", &host_of(dir_name)).replace("@DIR@", dir)
 }
 
-/// The files of a template for the folder `dir` (as the person wrote it): the path of each and its text.
-#[must_use]
-pub fn render(template: &Template, dir: &str) -> Vec<(String, String)> {
-    let dir_name = std::path::Path::new(dir).file_name().map_or_else(|| dir.to_string(), |name| name.to_string_lossy().to_string());
-    template.files.iter().map(|file| (file.path.to_string(), fill(file.text, &dir_name, dir))).collect()
+/// The name of the folder that `dir` (as the person wrote it) names.
+fn dir_name(dir: &str) -> String {
+    std::path::Path::new(dir).file_name().map_or_else(|| dir.to_string(), |name| name.to_string_lossy().to_string())
 }
 
-/// The `Next:` lines of a template for the folder `dir`.
+/// The files of a template for the folder `dir` (as the person wrote it): the path of each and its text. `host` is the host of the site; without
+/// one a placeholder stands there.
 #[must_use]
-pub fn next_lines(template: &Template, dir: &str) -> Vec<String> {
-    let dir_name = std::path::Path::new(dir).file_name().map_or_else(|| dir.to_string(), |name| name.to_string_lossy().to_string());
-    template.next.iter().map(|line| fill(line, &dir_name, dir)).collect()
+pub fn render(template: &Template, dir: &str, host: Option<&str>) -> Vec<(String, String)> {
+    let name = dir_name(dir);
+    let text = |text: &str| match host {
+        Some(host) => fill(&text.replace("@HOST@", host), &name, dir),
+        None => fill(text, &name, dir),
+    };
+    template.files.iter().map(|file| (file.path.to_string(), text(file.text))).collect()
+}
+
+/// The `Next:` lines of a template for the folder `dir`, without what is done: the host (`has_host`) and the downloads (`has_parts`).
+#[must_use]
+pub fn next_lines(template: &Template, dir: &str, has_host: bool, has_parts: bool) -> Vec<String> {
+    let name = dir_name(dir);
+    let open = |line: &&&str| !(has_host && line.starts_with("Next: write the host ") || has_parts && line.starts_with("Next: download "));
+    template.next.iter().filter(open).map(|line| fill(line, &name, dir)).collect()
 }
 
 #[cfg(test)]

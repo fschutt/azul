@@ -99,8 +99,10 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &
         idle_button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)), "azworkspace-pages-not-allowed")
     };
     let open = Act::File(crate::ws_openfile::FileAct::Pick);
-    let open = if f.may_manage_servers(model) { primary(app, "azworkspace-file-open", "workspace-page-open-file", open) } else { idle_button(app, "azworkspace-file-open", "workspace-page-open-file", open, "azworkspace-pages-not-allowed") };
-    let mut children = vec![controls(vec![open, add])];
+    let open = if f.may_manage_servers(model) { button(app, "azworkspace-file-open", "workspace-page-open-file", open) } else { idle_button(app, "azworkspace-file-open", "workspace-page-open-file", open, "azworkspace-pages-not-allowed") };
+    let new = Act::NewSite(crate::ws_newsite::NewAct::Open);
+    let new = if f.may_manage_servers(model) { primary(app, "azworkspace-newsite-new", "workspace-newsite-open", new) } else { idle_button(app, "azworkspace-newsite-new", "workspace-newsite-open", new, "azworkspace-pages-not-allowed") };
+    let mut children = vec![controls(vec![new, open, add])];
     let rows = model.page_rows(f.today);
     if rows.is_empty() && beside.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
@@ -153,6 +155,7 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     if !may {
         rows.push(muted(&t("azworkspace-pages-not-allowed")).with_id("workspace-page-not-allowed"));
     }
+    rows.extend(crate::ws_newsite_ui::part(model, f, app, page));
     rows.extend(crate::ws_openfile_ui::part(files, model, f, app, page));
     // how it is served
     rows.push(heading(&t("azworkspace-pages-detail-mode")));

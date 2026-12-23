@@ -1,7 +1,7 @@
 {
   "format": 3,
   "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "php", "php": { "runs": "server" } },
-  "package": { "root": ".", "exclude": [".env", ".git/*", "storage/*", "*.sqlite", "node_modules/*", "tests/*"] },
+  "package": { "root": ".", "exclude": [".env", "setup.json", ".git/*", "storage/*", "*.sqlite", "node_modules/*", "tests/*"] },
   "run": {
     "runtime": {
       "tool": "php",
@@ -28,7 +28,13 @@
       { "guest": "/app", "from": "tree" },
       { "guest": "/data/storage", "persist": "storage", "quota_mb": 1024 },
       { "guest": "/data/db", "persist": "db", "quota_mb": 512, "exclusive": true }
-    ]
+    ],
+    "setup": {
+      "command": ["php", "/app/azrun-setup.php"],
+      "timeout_seconds": 300,
+      "values": ["admin", "email", "columns", "seed"],
+      "secrets": ["password"]
+    }
   },
   "health": { "path": "/up", "expect": [200] },
   "deploy": { "first": "staged" }

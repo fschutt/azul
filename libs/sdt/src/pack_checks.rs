@@ -277,6 +277,7 @@ fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
     if let Some(guest) = &guest {
         let mut commands: Vec<(String, &Vec<String>)> = vec![("[run] command".to_string(), &run.command)];
         commands.extend(run.jobs.iter().map(|job| (format!("[[run.job]] {} command", job.name), &job.command)));
+        commands.extend(run.setup.iter().map(|setup| ("[run.setup] command".to_string(), &setup.command)));
         for (label, command) in commands {
             for word in command.iter().skip(1) {
                 if let Some(inside) = tree_arg(guest, &run.workdir, word, false) {

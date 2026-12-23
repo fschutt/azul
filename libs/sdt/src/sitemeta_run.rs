@@ -66,6 +66,19 @@ pub struct Job {
     pub timeout_seconds: u64,
 }
 
+/// The step that sets a new site up, before its first visitor: tables, the first admin. The app runner asks it before each start of the app
+/// whether the site is set up, and starts nothing as long as it is not, so nobody finds an installer. The values and secrets of the owner
+/// come once, on the standard input of the command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub command: Vec<String>,
+    pub timeout_seconds: u64,
+    /// The names of the values that it takes.
+    pub values: Vec<String>,
+    /// The names of the secrets that it takes. They are none of `[run] secrets`: no server keeps them.
+    pub secrets: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunLimits {
     /// The memory of one process of the app.
@@ -104,6 +117,7 @@ pub struct Run {
     pub limits: RunLimits,
     pub mounts: Vec<Mount>,
     pub jobs: Vec<Job>,
+    pub setup: Option<Setup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,7 +225,7 @@ pub struct LimitRule {
     pub app_only: bool,
 }
 
-pub(crate) static RUN_KEYS: [(&str, &str); 15] = [
+pub(crate) static RUN_KEYS: [(&str, &str); 16] = [
     ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
@@ -227,6 +241,7 @@ pub(crate) static RUN_KEYS: [(&str, &str); 15] = [
     ("limits", "limits = { memory_mb = 512 }"),
     ("mount", "mount = [{ guest = \"/app\", from = \"tree\" }]"),
     ("job", "job = [{ name = \"cron\", command = [\"php\", \"cron.php\"], every = \"5m\" }]"),
+    ("setup", "setup = { command = [\"php\", \"/app/setup.php\"], secrets = [\"password\"] }"),
 ];
 static RUNTIME_KEYS: [(&str, &str); 3] = [("tool", "tool = \"php\""), ("version", "version = \"8.3.2102\""), ("sha256", "sha256 = \"sha256-<64 hex digits>\"")];
 static LIMITS_KEYS: [(&str, &str); 9] = [
@@ -256,6 +271,12 @@ static JOB_KEYS: [(&str, &str); 5] = [
     ("every", "every = \"5m\""),
     ("when", "when = \"before-switch\""),
     ("timeout_seconds", "timeout_seconds = 60"),
+];
+static SETUP_KEYS: [(&str, &str); 4] = [
+    ("command", "command = [\"php\", \"/app/setup.php\"]"),
+    ("timeout_seconds", "timeout_seconds = 300"),
+    ("values", "values = [\"title\", \"admin\", \"email\"]"),
+    ("secrets", "secrets = [\"password\"]"),
 ];
 pub(crate) static HEALTH_KEYS: [(&str, &str); 5] = [
     ("path", "path = \"/azrun-health.php\""),
@@ -437,10 +458,14 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     let limits = parse_limits(rd)?;
     let mounts = parse_mounts(rd)?;
     let jobs = parse_jobs(rd)?;
+    let setup = parse_setup(rd)?;
+    if setup.is_some() && !server {
+        return Err(rd.fail("sdt-toml-value", "setup", "server = false starts a program that has no visitors: it needs no setup"));
+    }
     if workdir != "/" && !mounts.iter().any(|mount| workdir == mount.guest || workdir.starts_with(&format!("{}/", mount.guest.trim_end_matches('/')))) {
         return Err(rd.fail("sdt-toml-value", "workdir", format!("workdir {workdir} lies in no mount: it is a folder inside one of the guest paths of [[run.mount]]")));
     }
-    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, reach, secrets, env, limits, mounts, jobs })
+    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, reach, secrets, env, limits, mounts, jobs, setup })
 }
 
 /// The hosts of `reach` in `[run]`: HTTPS at port 443, each once.
@@ -605,6 +630,29 @@ fn parse_mounts(rd: &Rd<'_>) -> Result<Vec<Mount>> {
         }
     }
     Ok(mounts)
+}
+
+fn parse_setup(rd: &Rd<'_>) -> Result<Option<Setup>> {
+    let Some(row) = rd.table_opt("setup", &SETUP_KEYS)? else { return Ok(None) };
+    let command = command_of(&row, "command", "the setup")?;
+    let timeout_seconds = row.int_opt("timeout_seconds", 10, 1800)?.unwrap_or(300);
+    let mut names: Vec<String> = Vec::new();
+    let mut read = |key: &str| -> Result<Vec<String>> {
+        let list = row.strs_opt(key, 32, 32)?.unwrap_or_default();
+        for name in &list {
+            let plain = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            if !plain {
+                return Err(row.fail("sdt-toml-value", key, format!("the name {name:?} is written with a-z, 0-9 and _, starting with a letter")));
+            }
+            if names.contains(name) {
+                return Err(row.fail("sdt-toml-value", key, format!("{name} is listed twice")));
+            }
+            names.push(name.clone());
+        }
+        Ok(list)
+    };
+    let (values, secrets) = (read("values")?, read("secrets")?);
+    Ok(Some(Setup { command, timeout_seconds, values, secrets }))
 }
 
 fn parse_jobs(rd: &Rd<'_>) -> Result<Vec<Job>> {

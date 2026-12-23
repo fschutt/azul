@@ -11,6 +11,8 @@ pub enum Stands {
     Started,
     /// It is on its way: the same request is good in a moment.
     Starting,
+    /// It waits for the setup of its site, and no visitor reaches it before.
+    Unset,
     /// It was stopped, or gives way to another version.
     Stopped,
     /// It did not start, and nobody is starting it now.
@@ -20,13 +22,14 @@ pub enum Stands {
 }
 
 impl Stands {
-    pub const ALL: [Stands; 5] = [Stands::Started, Stands::Starting, Stands::Stopped, Stands::Failed, Stands::NotKnown];
+    pub const ALL: [Stands; 6] = [Stands::Started, Stands::Starting, Stands::Unset, Stands::Stopped, Stands::Failed, Stands::NotKnown];
 
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             Stands::Started => "started",
             Stands::Starting => "starting",
+            Stands::Unset => "unset",
             Stands::Stopped => "stopped",
             Stands::Failed => "failed",
             Stands::NotKnown => "not-known",

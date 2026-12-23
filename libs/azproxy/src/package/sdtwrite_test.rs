@@ -47,6 +47,23 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
 }
 
 #[test]
+fn an_installer_in_a_folder_of_the_site_is_reached_by_no_visitor() {
+    let spec = |found: &Detection| sdt_toml(&Spec { name: "shop", host: "shop.example.test", detection: found, rules: &Rules::default(), statics: Vec::new(), health: "/index.php".into(), allow: Vec::new(), set_up: false });
+    let line = |text: &str, key: &str| text.lines().find(|line| line.starts_with(key)).unwrap_or_default().to_string();
+    let mut found = detection(Framework::RawPhp, "", 0);
+    let plain = spec(&found);
+    parses(&plain);
+    for key in ["exclude = ", "deny = "] {
+        assert!(line(&plain, key).contains("\"*/wp-admin/install.php\"") && line(&plain, key).contains("\"*/wp-admin/setup-config.php\""), "{key}: {plain}");
+    }
+    assert!(!plain.contains("preview_only") && !plain.contains("[run.setup]"));
+    found.inner = Some(("cms".to_string(), Framework::Drupal { version: None, old: false }));
+    let inner = spec(&found);
+    parses(&inner);
+    assert_eq!(line(&inner, "preview_only = "), "preview_only = [\"/cms/core/install.php\"]");
+}
+
+#[test]
 fn a_laravel_app_uses_the_router_of_the_build_and_its_public_folder() {
     let found = detection(Framework::Laravel { version: Some("5.4.36".into()) }, "public", 0);
     let spec = Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: vec!["/public/cacert.pem".into()], set_up: false };

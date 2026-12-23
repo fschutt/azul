@@ -251,6 +251,16 @@ fn show(st: &mut FileUi, model: &Workspace, file: PageFile) {
     st.file = Some(file);
 }
 
+/// The words for the servers that did not take a file, or may have; `None` when every one took it.
+pub(crate) fn without(delivery: &Delivery) -> Option<Words> {
+    match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", "))),
+        (false, false) => Some(Words::new("azworkspace-file-missed-and-may-have").arg("servers", delivery.missed.join(", ")).arg("unsure", delivery.unsure.join(", "))),
+        (true, false) => Some(Words::new("azworkspace-file-may-have").arg("servers", delivery.unsure.join(", "))),
+    }
+}
+
 /// Puts an answer into the screen.
 pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
@@ -290,12 +300,7 @@ pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answe
                         }
                         Err(words) => cmds.push(Cmd::Notice(Some(words))),
                     }
-                    let words = match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
-                        (true, true) => Words::new("azworkspace-file-pushed").arg("host", &host).arg("version", file.version),
-                        (false, true) => Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", ")),
-                        (false, false) => Words::new("azworkspace-file-missed-and-may-have").arg("servers", delivery.missed.join(", ")).arg("unsure", delivery.unsure.join(", ")),
-                        (true, false) => Words::new("azworkspace-file-may-have").arg("servers", delivery.unsure.join(", ")),
-                    };
+                    let words = without(&delivery).unwrap_or_else(|| Words::new("azworkspace-file-pushed").arg("host", &host).arg("version", file.version));
                     cmds.push(Cmd::Log(at, words.clone()));
                     cmds.push(Cmd::Notice(Some(words)));
                     cmds.push(Cmd::Out(Out::Look));

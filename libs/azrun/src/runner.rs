@@ -38,6 +38,7 @@ use crate::{
     mounts,
     outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
+    setup::Order,
     stands::Stands,
     walls::Kept,
 };
@@ -139,7 +140,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const ANNOUNCED_BY: Duration = Duration::from_secs(30);
 
 fn running(instance: &Instance) -> bool {
-    matches!(instance.state(), State::Starting | State::Ready)
+    matches!(instance.state(), State::Starting | State::Unset | State::Ready)
 }
 
 impl Runner {
@@ -287,7 +288,7 @@ impl Runner {
         }
         // After a start of the runner the live version is announced first and is still starting when its preview comes: it counts as live, or
         // the preview would work on its database.
-        let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
+        let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some() || plan.apart;
         if let Some(existing) = site.versions.get(&plan.version).cloned() {
             if running(&existing) || existing.state() == State::Draining {
                 if existing.plan.dir != plan.dir || existing.plan.relay.as_ref().map(RelayLink::id) != plan.relay.as_ref().map(RelayLink::id) || existing.plan.outside.as_ref().map(Outside::id) != plan.outside.as_ref().map(Outside::id) {
@@ -482,6 +483,21 @@ impl Runner {
         Ok(json!({ "site": site_name, "version": version, "state": "stopping" }))
     }
 
+    /// Takes an order of the owner for the setup of a version ([`crate::setup`]). The state of the version says how it went.
+    ///
+    /// # Errors
+    ///
+    /// 404 for an unknown site or version; otherwise as [`Instance::order`].
+    pub fn set_up(&self, order: Order) -> Result<Value, ApiError> {
+        let instance = {
+            let sites = locked(&self.sites);
+            let site = sites.get(&order.site).ok_or_else(|| ApiError::new(404, format!("{} is not announced", order.site)))?;
+            Arc::clone(site.versions.get(&order.version).ok_or_else(|| ApiError::new(404, format!("{} has no version {}", order.site, order.version)))?)
+        };
+        instance.order(order).map_err(|(status, text)| ApiError::new(status, text))?;
+        Ok(instance.view())
+    }
+
     /// Ends the process of a version and starts it again.
     ///
     /// # Errors
@@ -514,6 +530,8 @@ impl Runner {
                     let has = |stands: Stands| site.versions.values().any(|instance| instance.stands() == stands);
                     let (app, text) = if has(Stands::Starting) {
                         (Stands::Starting, format!("the app of {site_name} is starting: try again in a moment"))
+                    } else if has(Stands::Unset) {
+                        (Stands::Unset, format!("{site_name} is not set up yet"))
                     } else if has(Stands::Failed) {
                         (Stands::Failed, format!("no version of {site_name} is live: its first start failed"))
                     } else {
@@ -559,7 +577,7 @@ impl Runner {
             Stands::Starting => true,
             // A runner that has just started is told of its sites one after the other.
             Stands::NotKnown => self.began.elapsed() < ANNOUNCED_BY && !locked(&self.sites).contains_key(site_name),
-            Stands::Started | Stands::Stopped | Stands::Failed => false,
+            Stands::Started | Stands::Unset | Stands::Stopped | Stands::Failed => false,
         }
     }
 

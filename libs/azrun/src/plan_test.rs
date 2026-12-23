@@ -2,7 +2,7 @@ use super::*;
 use crate::testkit::{author_toml, Scratch};
 
 fn announce(dir: &Path, secrets: &[(&str, &str)]) -> Announce {
-    Announce { site: "blog.test".to_string(), version: 3, dir: dir.to_path_buf(), mode: Mode::Live, secrets: secrets.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(), relay: None, outside: None }
+    Announce { site: "blog.test".to_string(), version: 3, dir: dir.to_path_buf(), mode: Mode::Live, secrets: secrets.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(), relay: None, outside: None, apart: false }
 }
 
 fn meta(extra: &str) -> SiteMeta {
