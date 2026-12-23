@@ -198,6 +198,7 @@ mod args;
 mod call_layout;
 mod call_ui;
 mod audio;
+mod azlin_relay;
 mod audio_probe;
 mod chat_link;
 mod code_blocks;
@@ -801,6 +802,8 @@ struct MeetState {
     /// How the endpoint is bound late (`connection::ensure_endpoint`): with the local network or without, and the tries a platform that
     /// was not ready yet has cost.
     late_bind: connection::LateBind,
+    /// Whether Azlin's own relay answers, for the settings.
+    azlin_relay: azlin_relay::Looked,
     remotes: Vec<Remote>,
     /// Connections waiting for their signed announcement (`Pending`).
     pending: Vec<Pending>,
@@ -1107,6 +1110,7 @@ impl MeetState {
             name: name.to_string(),
             endpoint: None,
             late_bind: connection::LateBind::default(),
+            azlin_relay: azlin_relay::Looked::default(),
             remotes: Vec::new(),
             pending: Vec::new(),
             link_status: String::from("binding"),
@@ -1923,6 +1927,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
                     rooms::RelayChoice::of(&room.relay).map_or(0, rooms::RelayChoice::index)
                 }
             }),
+            azlin_relay: s.azlin_relay.found,
             relay_off: s.room.as_ref().is_some_and(|room| room.relay == Relay::Off),
             relay_text: s.room.as_ref().map(|room| room.relay_text.clone()).unwrap_or_default(),
             relay_status: s.room.as_ref().map(|room| t_text(&room.relay_status)).unwrap_or_default(),
