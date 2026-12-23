@@ -555,7 +555,7 @@ fn account_scene(ws: &mut Ws, name: &str) {
     use crate::ws_login::{Doing, LoginAct, Refusal, Step, LATE};
     let Some(id) = ws.login.file.as_ref().map(|file| file.key_id().to_string()) else { return };
     if name != "login-returning" && name != "login-refused" {
-        let _named = ws.login.accounts.call(&id, "Anna's work");
+        let _named = ws.login.accounts.call(&id, &crate::ws_sample_de::said("Anna's work"));
     }
     match name {
         "login-works" => ws.login.step = Step::Working(Doing::LogIn),
@@ -575,7 +575,7 @@ fn account_scene(ws: &mut Ws, name: &str) {
             let store = azworkspace_core::key_store::MemoryKeyStore::new();
             if let Ok(other) = azworkspace_core::account::create_now(&store, azul_appkit::update::unix_now()) {
                 ws.login.accounts.know(&other.file, &azworkspace_core::account::own_entry(&other.key_id), true, true);
-                let _named = ws.login.accounts.call(&other.key_id, "Garden club");
+                let _named = ws.login.accounts.call(&other.key_id, &crate::ws_sample_de::said("Garden club"));
             }
             if name == "login-forget-refused" {
                 let _gone = ws.services.keyring.delete(azworkspace_core::account::ACCOUNT_KEY_NAME);

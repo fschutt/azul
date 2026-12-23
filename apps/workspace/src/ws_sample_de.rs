@@ -26,7 +26,15 @@ static GERMAN: &[(&str, &str)] = &[
     ("Product launch", "Produktstart"),
     ("Handbook", "Handbuch"),
     ("Old campaign", "Alte Kampagne"),
+    // the accounts of the sign-in page
+    ("Anna's work", "Annas Firma"),
+    ("Garden club", "Gartenverein"),
 ];
+
+/// A text of the sample in the language of the window.
+pub(crate) fn said(english: &str) -> String {
+    azul_appkit::sample::content(&azul_appkit::l10n::locale(), english, GERMAN)
+}
 
 /// The names of the sample in `language`. The window finds everything by its id, so a name is only what is read.
 pub(crate) fn say(language: &str, workspace: &mut Workspace) {

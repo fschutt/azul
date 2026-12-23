@@ -1124,8 +1124,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
-# 956748 bytes measured for twelve scenes, eleven are left (run 48400306480): the pages of the sections are 90 to 130 KB each.
-app_bytes = 1100000
+# 956748 bytes measured for twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each, the sign-in page with its painting more.
+app_bytes = 1500000
 
 [[app.scene]]
 platform = "desktop"
@@ -1229,6 +1229,16 @@ key = "groups"
 alt = "The tree of groups with departments, teams and projects, the open group on the right with its members and rules."
 steps = [
   { op = "azworkspace_scene", name = "groups" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Sign in"
+key = "sign-in"
+alt = "The sign-in page with the two accounts of this computer beside a painting of the month."
+steps = [
+  { op = "azworkspace_scene", name = "login-several" },
   { op = "wait_settled" },
 ]
 
