@@ -57,7 +57,7 @@ fn an_older_package_keeps_its_rules() {
     };
     let rules = Rules::of_app_cache(&cache);
     assert_eq!(rules.keeps("/a", "x=1&y=2", &none), Some(Plan { again: Again::Every(60), on_write: true }));
-    for (path, query) in [("/wp-admin/edit.php", ""), ("/wp-login.php", ""), ("/", "s=hello"), ("/", "p=1&preview_id=3")] {
+    for (path, query) in [("/wp-admin/edit.php", ""), ("/wp-login.php", ""), ("/", "s=hello"), ("/", "p=1&preview_id=3"), ("/", "add-to-cart=20"), ("/", "_wpnonce=1"), ("/cart/", "remove_item=x")] {
         assert_eq!(rules.keeps(path, query, &none), None, "{path}?{query}");
     }
     assert_eq!(rules.listed, ["/", "/?p=2"]);

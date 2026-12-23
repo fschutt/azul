@@ -154,7 +154,9 @@ impl Rules {
         Rules {
             names: Names::Any,
             bypass: cache.bypass.iter().filter_map(|text| Pattern::parse(text).ok()).collect(),
-            bypass_names: cache.bypass_query.clone(),
+            // What is done by asking is never a page, also where the package does not say so: a visitor who puts something into a cart would wait
+            // for a render that nobody can keep, and then ask the app himself.
+            bypass_names: cache.bypass_query.iter().cloned().chain(texts(&NEVER_A_PAGE)).collect(),
             ignored: cache.ignore_query.clone(),
             cookies: cache.allow_cookies.clone(),
             stale: Some(cache.stale_while_revalidate),
