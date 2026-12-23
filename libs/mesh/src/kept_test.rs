@@ -258,6 +258,34 @@ fn a_file_that_was_taken_away_does_not_come_back_by_itself() {
     assert!(!path.exists() && matches!(kept.held(), Held::NoFile));
     // The owner himself brings it back.
     drop(kept.offer(&one.text()).unwrap());
+    let before = kept.held();
+    assert!(matches!(&before, Held::List(known) if **known == *one));
+    // It is taken away while a thread that has seen the list waits to write it: before and after another one has seen that it is gone.
+    fs::remove_file(&path).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(kept.store(&one, &before), Err(Trouble::Refused(Refused::NoNetwork))));
+        assert!(!path.exists() && matches!(kept.held(), Held::NoFile));
+    }
+}
+
+#[test]
+fn a_server_that_leaves_is_out_at_once_and_only_its_owner_brings_it_back() {
+    let folder = Folder::new("leave");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let kept = Kept::new(&path, "main", public.clone());
+    let one = kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
+    let service = Kept::new(&path, "main", public);
+    assert_eq!(service.held().member(&id(1)), Member::Yes);
+    // A command of the same computer does it, while the service runs.
+    assert_eq!(kept.leave().unwrap(), Left::Now);
+    for kept in [&kept, &service] {
+        assert!(matches!(kept.held(), Held::NoFile) && kept.held().member(&id(1)) == Member::No);
+        assert_eq!(kept.offer_from_server(&one.text()).unwrap_err(), Refused::NoNetwork);
+    }
+    assert!(!path.exists());
+    assert_eq!(kept.leave().unwrap(), Left::Before);
+    drop(service.offer(&one.text()).unwrap());
     assert!(matches!(kept.held(), Held::List(known) if *known == *one));
 }
 
