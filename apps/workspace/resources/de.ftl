@@ -4545,6 +4545,54 @@ azworkspace-advdb-saved = Auf allen Servern gespeichert.
 azworkspace-advdb-missed = { $servers } hat die Änderung nicht erhalten: { $why }
 azworkspace-advdb-range = { $name } ist eine Zahl von { $least } bis { $most }.
 
+# Site: Erweitert
+azworkspace-busy-outside = Der Mailserver wird geändert
+azworkspace-busy-outside-test = Die Testmail wird gesendet
+azworkspace-outside-mail = E-Mail
+azworkspace-outside-host = Mailserver
+azworkspace-outside-host-ph = smtp.example.org
+azworkspace-outside-port = Port
+azworkspace-outside-port-ph = 587
+azworkspace-outside-port-range = Der Port ist eine Zahl von 1 bis { $most }.
+azworkspace-outside-user = Benutzer
+azworkspace-outside-user-ph = Ohne Anmeldung
+azworkspace-outside-password = Passwort
+azworkspace-outside-password-ph = Passwort
+azworkspace-outside-password-kept = Gespeichert
+azworkspace-outside-from = Absender
+azworkspace-outside-from-ph = shop@example.org
+azworkspace-outside-per-hour = Empfänger pro Stunde
+azworkspace-outside-per-hour-ph = 200
+azworkspace-outside-per-hour-range = Empfänger pro Stunde ist eine Zahl von 1 bis { $most }.
+azworkspace-outside-save = Speichern
+azworkspace-outside-saved = Mailserver auf allen Servern gespeichert.
+azworkspace-outside-off = Entfernen
+azworkspace-outside-off-done = Mailserver auf allen Servern entfernt.
+azworkspace-outside-to = Testmail an
+azworkspace-outside-to-ph = sie@example.org
+azworkspace-outside-test = Testmail senden
+azworkspace-outside-last = Letzte E-Mails
+azworkspace-outside-line = { $what }, an { $to }
+azworkspace-outside-running = Eine Änderung dieses Mailservers läuft.
+azworkspace-outside-elsewhere = Mailserver von { $site }: fertig, sehen Sie dort nach.
+azworkspace-outside-missing = Mailserver und Absender werden gebraucht.
+azworkspace-outside-save-first = Speichern Sie zuerst: Der Test nimmt, was gespeichert ist.
+azworkspace-outside-no-address = Geben Sie eine Mailadresse für den Test ein.
+azworkspace-outside-sent = Gesendet
+azworkspace-outside-refused = Vom Mailserver abgelehnt
+azworkspace-outside-refused-here = Keine gültige E-Mail
+azworkspace-outside-away = Mailserver antwortet nicht
+azworkspace-outside-none = Kein Mailserver
+azworkspace-outside-unreadable = Einstellungen nicht lesbar
+azworkspace-outside-limit-hour = Grenze pro Stunde erreicht
+azworkspace-outside-limit-recipients = Zu viele Empfänger
+azworkspace-outside-limit-size = E-Mail zu groß
+azworkspace-outside-unknown = Unbekannt, ob sie gesendet wurde
+azworkspace-outside-given-up = Von der App abgebrochen
+azworkspace-outside-not-known = Unbekannte Antwort
+azworkspace-ask-outside-title = Mailserver entfernen?
+azworkspace-ask-outside = { $site } sendet keine E-Mails mehr.
+
 # ---- questions before something that cannot be taken back, and what was missing (21 December) ----
 
 azworkspace-ask-title = Fortfahren?

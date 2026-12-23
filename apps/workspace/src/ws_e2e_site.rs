@@ -12,12 +12,13 @@ use crate::{
     ws_changes::ChangesAct,
     ws_nav::{Section, View},
     ws_numbers::{File, NumbersAct},
+    ws_outside::{OutAct, OutField},
     ws_site::SiteAct,
     ws_site_backend::SampleSite,
     ws_site_keys::{KeyField, KeysAct, Place},
 };
 
-const SCENES: [&str; 17] = ["site-keys", "site-keys-new", "site-keys-stop", "site-keys-shown", "site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced"];
+const SCENES: [&str; 19] = ["site-keys", "site-keys-new", "site-keys-stop", "site-keys-shown", "site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "site-health-advanced", "site-health-test-mail", "databases-advanced"];
 
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
@@ -101,9 +102,16 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
                 _ => {}
             }
         }
-        "site-health" => {
+        "site-health" | "site-health-advanced" | "site-health-test-mail" => {
             start(ws, View::SiteHealth, false);
             act(ws, SiteAct::Look);
+            if name != "site-health" {
+                act(ws, SiteAct::Out(OutAct::Toggle));
+            }
+            if name == "site-health-test-mail" {
+                ws.site_ui.out.set(OutField::To, "me@example.org");
+                act(ws, SiteAct::Out(OutAct::Test));
+            }
         }
         "databases-advanced" => {
             start(ws, View::Databases, false);

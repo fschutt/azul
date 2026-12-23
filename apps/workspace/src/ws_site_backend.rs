@@ -1,14 +1,15 @@
 //! What the Monitor, Versions and Health screens and the advanced part of the databases ask of the servers of a site: the numbers of
-//! the day, and the caps of the SQL relay. The real one runs `azproxy` in this process, as [`crate::ws_pages_real`] does for the pages.
+//! the day, the mail server of its app, and the caps of the SQL relay. The real one runs `azproxy` in this process, as [`crate::ws_pages_real`] does for the pages.
 
 use std::sync::{Mutex, PoisonError};
 
 use azworkspace_core::{
     site_day::SiteDay,
     site_numbers::{self, tally::View},
+    stalwart_plan::Secret,
     words::Words,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{
     ws_changes::{self, Seen},
@@ -37,6 +38,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn changes(&self, network: &str, host: Option<&str>) -> Result<Seen, Words>;
     /// `azproxy relay WORDS --site HOST --network NETWORK --json`.
     fn relay(&self, network: &str, host: &str, words: &[&str]) -> Result<Vec<Said>, Words>;
+    /// `azproxy mail WORDS --site HOST --network NETWORK --json`; the password goes on the standard input.
+    fn mail(&self, _network: &str, _host: &str, _words: &[&str], _password: Option<&Secret>) -> Result<Vec<Said>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// Makes every page of the site again on every server of `network`.
     fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
@@ -77,7 +82,7 @@ impl AzproxySite {
     }
 }
 
-/// The answers of `azproxy refresh ... --network NAME --json`.
+/// The answers of `azproxy refresh` and `azproxy mail`, with `--network NAME --json`.
 fn each_said(out: &[u8]) -> Option<Vec<Said>> {
     let value: Value = serde_json::from_slice(out).ok()?;
     let row = |row: &Value| Said {
@@ -141,6 +146,12 @@ impl SiteBackend for AzproxySite {
         said_of(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
+    fn mail(&self, network: &str, host: &str, words: &[&str], password: Option<&Secret>) -> Result<Vec<Said>, Words> {
+        let line: Vec<String> = std::iter::once("mail").chain(words.iter().copied()).chain(["--site", host, "--network", network, "--json"]).map(str::to_string).collect();
+        let ran = self.0.run(self.0.keychain()?, &line, password);
+        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
     fn refresh(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
         let ran = self.call(&["refresh", "--site", host, "--network", network, "--json"])?;
         each_said(&ran.out).ok_or_else(|| failed(&ran.why))
@@ -192,18 +203,20 @@ impl SiteBackend for AzproxySite {
     }
 }
 
-/// A site that is made up: a day, and a database with its settings.
+/// A site that is made up: a day, a database with its settings, and a mail server.
 pub(crate) struct SampleSite {
     now: u64,
     failing: bool,
     keys: Mutex<ws_site_keys::Seen>,
+    /// The settings of the mail server as azproxy writes them; null for none.
+    mail: Mutex<Value>,
     /// How many keys took the place of another one: each has an id of its own.
     made: std::sync::atomic::AtomicU64,
 }
 
 impl SampleSite {
     pub(crate) fn new(now: u64, failing: bool) -> SampleSite {
-        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)), made: std::sync::atomic::AtomicU64::new(0) }
+        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)), mail: Mutex::new(json!({ "server": { "host": "smtp.example.org", "port": 587, "user": "shop@example.org", "password": true, "from": "shop@example.org" }, "per_hour": 200 })), made: std::sync::atomic::AtomicU64::new(0) }
     }
 }
 
@@ -227,6 +240,26 @@ impl SiteBackend for SampleSite {
     fn relay(&self, _network: &str, _host: &str, _words: &[&str]) -> Result<Vec<Said>, Words> {
         let config = azproxy::relay::store::RelayConfig { address: Some("mysql://shop@db1.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
         Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(azproxy::relay::settings::to_json(&config)) }).to_vec())
+    }
+
+    fn mail(&self, _network: &str, _host: &str, words: &[&str], _password: Option<&Secret>) -> Result<Vec<Said>, Words> {
+        let mut set = self.mail.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = |flag: &str| words.iter().find_map(|word| word.strip_prefix(flag)).unwrap_or("").to_string();
+        let number = |flag: &str| value(flag).parse::<u64>().unwrap_or(0);
+        let answer = match words.first() {
+            Some(&"set") => {
+                *set = json!({ "server": { "host": value("--host="), "port": number("--port="), "user": value("--user="), "from": value("--from=") }, "per_hour": number("--per-hour=") });
+                json!({ "ok": true })
+            }
+            Some(&"off") => {
+                *set = Value::Null;
+                json!({ "ok": true })
+            }
+            Some(&"test") => json!({ "outcome": azproxy::outside::outcome::Outcome::Sent { answer: "250 2.0.0 Ok: queued".to_string() }.to_json() }),
+            _ if set.is_null() => json!({ "is": "not-set-up", "last": [] }),
+            _ => json!({ "is": "set", "settings": *set, "last": [{ "at": self.now.saturating_sub(180), "is": "sent", "to": "example.net", "recipients": 1, "words": "" }] }),
+        };
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(answer.clone()) }).to_vec())
     }
 
     fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {

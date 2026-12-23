@@ -1,0 +1,182 @@
+use serde_json::json;
+
+use super::*;
+use crate::ws_site_backend::SampleSite;
+
+const HOST: &str = "shop.example.org";
+
+fn main_only() -> Vec<String> {
+    vec!["main".to_string()]
+}
+
+fn opened(backend: &dyn SiteBackend) -> OutUi {
+    let mut st = OutUi::default();
+    st.turn_to(HOST);
+    let call = update(&mut st, OutAct::Toggle, true).unwrap().unwrap();
+    assert_eq!(apply(&mut st, HOST, run(backend, &main_only(), HOST, call)), None);
+    st
+}
+
+fn words_of(call: Option<OutCall>) -> (Vec<String>, Option<String>) {
+    match call {
+        Some(OutCall::Set(words, password)) => (words, password.map(|password| password.expose().to_string())),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two servers that answer as they are told to.
+struct Two(fn(&[&str], usize) -> Result<Value, String>);
+
+impl SiteBackend for Two {
+    fn is_sample(&self) -> bool {
+        true
+    }
+    fn day(&self, _: &str, _: &str) -> Result<azworkspace_core::site_day::SiteDay, Words> {
+        unreachable!()
+    }
+    fn numbers(&self, _: &str, _: &str, _: u32) -> Result<azworkspace_core::site_numbers::tally::View, Words> {
+        unreachable!()
+    }
+    fn changes(&self, _: &str, _: Option<&str>) -> Result<crate::ws_changes::Seen, Words> {
+        unreachable!()
+    }
+    fn relay(&self, _: &str, _: &str, _: &[&str]) -> Result<Vec<Said>, Words> {
+        unreachable!()
+    }
+    fn mail(&self, _: &str, _: &str, words: &[&str], _: Option<&Secret>) -> Result<Vec<Said>, Words> {
+        Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), result: (self.0)(words, at) }).collect())
+    }
+}
+
+fn set_on(host: &str) -> Value {
+    json!({ "ok": true, "is": "set", "settings": { "server": { "host": host, "port": 587, "user": "u", "password": true, "from": "shop@example.org" }, "per_hour": 200 }, "last": [] })
+}
+
+#[test]
+fn a_password_is_sent_once_and_only_when_one_is_typed() {
+    let mut st = opened(&SampleSite::new(1_800_000_000, false));
+    assert_eq!(st.text(OutField::Host), "smtp.example.org");
+    let (words, password) = words_of(update(&mut st, OutAct::Save, true).unwrap());
+    assert_eq!(words, ["set", "--host=smtp.example.org", "--port=587", "--from=shop@example.org", "--per-hour=200", "--user=shop@example.org", "--keep-password"]);
+    assert_eq!(password, None);
+    st.set(OutField::Password, "geheim");
+    assert!(!format!("{st:?}").contains("geheim"));
+    let call = update(&mut st, OutAct::Save, true).unwrap();
+    assert!(!format!("{call:?}").contains("geheim"));
+    let (words, password) = words_of(call.clone());
+    assert_eq!((words.last().map(String::as_str), password.as_deref()), (Some("--user=shop@example.org"), Some("geheim")));
+    assert!(!words.iter().any(|word| word.contains("geheim")), "it is in no argument");
+    let answer = run(&SampleSite::new(1_800_000_000, false), &main_only(), HOST, call.unwrap());
+    assert_eq!(apply(&mut st, HOST, answer), None);
+    assert!(st.text(OutField::Password).is_empty(), "the servers have it");
+}
+
+#[test]
+fn a_mail_server_without_a_user_has_no_login() {
+    let mut st = opened(&SampleSite::new(1_800_000_000, false));
+    st.set(OutField::User, " ");
+    st.set(OutField::Password, "left over");
+    let (words, password) = words_of(update(&mut st, OutAct::Save, true).unwrap());
+    assert_eq!((words.last().map(String::as_str), password), (Some("--no-login"), None));
+}
+
+#[test]
+fn what_is_missing_or_no_number_is_said_before_a_server_is_asked() {
+    let mut st = opened(&SampleSite::new(1_800_000_000, false));
+    st.set(OutField::Port, "70000");
+    assert_eq!(update(&mut st, OutAct::Save, true).unwrap_err().key, "azworkspace-outside-port-range");
+    st.set(OutField::Port, "465");
+    st.set(OutField::PerHour, "0");
+    assert_eq!(update(&mut st, OutAct::Save, true).unwrap_err().key, "azworkspace-outside-per-hour-range");
+    st.set(OutField::PerHour, "10");
+    assert_eq!(update(&mut st, OutAct::Test, true).unwrap_err().key, "azworkspace-outside-save-first");
+    st.set(OutField::Host, "");
+    assert_eq!(update(&mut st, OutAct::Save, true).unwrap_err().key, "azworkspace-outside-missing");
+    for act in [OutAct::Save, OutAct::Off, OutAct::Test] {
+        assert_eq!(update(&mut st, act, false).unwrap_err().key, "azworkspace-pages-not-allowed");
+    }
+    st.running.insert(HOST.to_string());
+    assert_eq!(update(&mut st, OutAct::Off, true).unwrap_err().key, "azworkspace-outside-running");
+}
+
+#[test]
+fn a_word_that_is_not_known_is_never_a_mail_that_was_sent() {
+    let backend = Two(|words, at| match words[0] {
+        "test" if at == 0 => Ok(json!({ "ok": true, "outcome": { "is": "sent", "words": "250 ok" } })),
+        "test" => Ok(json!({ "ok": true, "outcome": { "is": "on-its-way", "words": "" } })),
+        _ => Ok(set_on("smtp.example.org")),
+    });
+    let mut st = opened(&backend);
+    st.set(OutField::To, "me");
+    assert_eq!(update(&mut st, OutAct::Test, true).unwrap_err().key, "azworkspace-outside-no-address");
+    st.set(OutField::To, "me@example.org");
+    let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
+    let tried = |server: &str, became, words: &str| (server.to_string(), Tried::Became(became, words.to_string()));
+    assert_eq!(st.told[HOST], Told::Tried(vec![tried("pages-1", Became::Known(Kind::Sent), "250 ok"), tried("pages-2", Became::NotKnown, "")]));
+    assert_eq!(st.text(OutField::To), "me@example.org");
+}
+
+#[test]
+fn servers_that_differ_are_shown_one_by_one_and_the_one_that_missed_a_change_is_named() {
+    let backend = Two(|words, at| match words[0] {
+        "set" if at == 1 => Err("no space".to_string()),
+        "set" => Ok(json!({ "ok": true })),
+        _ => Ok(set_on(if at == 0 { "new.example.org" } else { "old.example.org" })),
+    });
+    let mut st = opened(&backend);
+    assert_eq!((st.held.as_ref().unwrap().one(), st.held.as_ref().unwrap().stands.len()), (None, 2));
+    let call = update(&mut st, OutAct::Save, true).unwrap().unwrap();
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
+    let Told::Say(words) = &st.told[HOST] else { panic!() };
+    assert_eq!((words.key.as_str(), words.args[0].1.as_str()), ("azworkspace-advdb-missed", "pages-2"));
+}
+
+#[test]
+fn what_no_server_took_stays_in_the_form() {
+    let backend = Two(|words, _| if words[0] == "set" { Err("no space".to_string()) } else { Ok(json!({ "is": "not-set-up", "last": [] })) });
+    let mut st = opened(&backend);
+    assert_eq!(st.held.as_ref().unwrap().one(), Some(&Stand::NotSetUp));
+    assert!(!st.held.as_ref().unwrap().has_any());
+    st.set(OutField::Host, "smtp.example.org");
+    st.set(OutField::From, "shop@example.org");
+    st.set(OutField::User, "u");
+    st.set(OutField::Password, "geheim");
+    let call = update(&mut st, OutAct::Save, true).unwrap().unwrap();
+    assert!(call.is_change());
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
+    assert_eq!((st.text(OutField::Host), st.text(OutField::Password)), ("smtp.example.org", "geheim"));
+    st.forget();
+    assert!(st.text(OutField::Password).is_empty());
+}
+
+#[test]
+fn what_was_typed_for_one_site_never_reaches_another() {
+    let mut st = opened(&SampleSite::new(1_800_000_000, false));
+    st.set(OutField::Password, "geheim");
+    st.running.insert(HOST.to_string());
+    assert!(st.turn_to("other.example.org") && !st.turn_to("other.example.org"));
+    assert!(st.held.is_none() && st.text(OutField::Password).is_empty() && st.text(OutField::Host).is_empty());
+    // The change of the first site ends while the other one is open.
+    let held = Ok(Held::default());
+    let words = apply(&mut st, HOST, OutAnswer { end: End::Changed(Words::new("azworkspace-outside-saved")), held }).unwrap();
+    assert_eq!(words.key, "azworkspace-outside-elsewhere");
+    assert!(st.held.is_none() && st.told.contains_key(HOST) && !st.running.contains(HOST));
+}
+
+#[test]
+fn a_status_that_is_not_known_or_not_readable_is_no_empty_form() {
+    assert_eq!(stand_of(&json!({ "is": "parked" })), Stand::NotKnown);
+    assert_eq!(stand_of(&json!({ "is": "set" })), Stand::NotKnown);
+    assert_eq!(stand_of(&json!({ "is": "unreadable", "message": "damaged" })), Stand::Unreadable { why: "damaged".to_string() });
+}
+
+/// The answers of azproxy itself are read as they are written.
+#[test]
+fn the_answers_of_azproxy_are_understood() {
+    let written = json!({ "server": { "host": "smtp.example.org", "port": 465, "user": "u", "password": "geheim", "from": "shop@example.org" }, "per_hour": 200 });
+    let settings = azproxy::outside::settings::MailSettings::from_json(&written, None).unwrap();
+    let answer = json!({ "is": "set", "settings": settings.to_json(false), "last": [] });
+    assert!(!answer.to_string().contains("geheim"));
+    assert_eq!(stand_of(&answer), Stand::Set(MailServer { host: "smtp.example.org".to_string(), port: 465, user: "u".to_string(), from: "shop@example.org".to_string(), per_hour: 200 }));
+}

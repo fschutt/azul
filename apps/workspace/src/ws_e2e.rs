@@ -375,6 +375,8 @@ pub(crate) static SCENES: [&str; 354] = [
     "site-versions",
     "site-versions-back",
     "site-health",
+    "site-health-advanced",
+    "site-health-test-mail",
     "databases-advanced",
     "first-start",
     "fleet-empty",

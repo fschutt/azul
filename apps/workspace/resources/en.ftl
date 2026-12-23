@@ -4545,6 +4545,54 @@ azworkspace-advdb-saved = Saved on every server.
 azworkspace-advdb-missed = { $servers } missed the change: { $why }
 azworkspace-advdb-range = { $name } is a number from { $least } to { $most }.
 
+# Site: Advanced
+azworkspace-busy-outside = Changing the mail server
+azworkspace-busy-outside-test = Sending the test mail
+azworkspace-outside-mail = Mail
+azworkspace-outside-host = Mail server
+azworkspace-outside-host-ph = smtp.example.org
+azworkspace-outside-port = Port
+azworkspace-outside-port-ph = 587
+azworkspace-outside-port-range = The port is a number from 1 to { $most }.
+azworkspace-outside-user = User
+azworkspace-outside-user-ph = No login
+azworkspace-outside-password = Password
+azworkspace-outside-password-ph = Password
+azworkspace-outside-password-kept = Kept
+azworkspace-outside-from = Sender
+azworkspace-outside-from-ph = shop@example.org
+azworkspace-outside-per-hour = Recipients per hour
+azworkspace-outside-per-hour-ph = 200
+azworkspace-outside-per-hour-range = Recipients per hour are a number from 1 to { $most }.
+azworkspace-outside-save = Save
+azworkspace-outside-saved = Mail server saved on every server.
+azworkspace-outside-off = Remove
+azworkspace-outside-off-done = Mail server removed from every server.
+azworkspace-outside-to = Test mail to
+azworkspace-outside-to-ph = you@example.org
+azworkspace-outside-test = Send a test mail
+azworkspace-outside-last = Last mails
+azworkspace-outside-line = { $what } to { $to }
+azworkspace-outside-running = A change of this mail server is running.
+azworkspace-outside-elsewhere = The mail server of { $site }: done, look at it there.
+azworkspace-outside-missing = Mail server and sender are needed.
+azworkspace-outside-save-first = Save first: the test uses what is saved.
+azworkspace-outside-no-address = Type a mail address for the test.
+azworkspace-outside-sent = Sent
+azworkspace-outside-refused = Refused by the mail server
+azworkspace-outside-refused-here = Not a valid mail
+azworkspace-outside-away = Mail server does not answer
+azworkspace-outside-none = No mail server
+azworkspace-outside-unreadable = Settings not readable
+azworkspace-outside-limit-hour = Limit per hour reached
+azworkspace-outside-limit-recipients = Too many recipients
+azworkspace-outside-limit-size = Mail too large
+azworkspace-outside-unknown = Not known whether it was sent
+azworkspace-outside-given-up = Broken off by the app
+azworkspace-outside-not-known = Unknown answer
+azworkspace-ask-outside-title = Remove the mail server?
+azworkspace-ask-outside = { $site } sends no mails any more.
+
 # ---- questions before something that cannot be taken back, and what was missing (21 December) ----
 
 azworkspace-ask-title = Go on?

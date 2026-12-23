@@ -12,6 +12,7 @@ use crate::{
     ws_actions::Act,
     ws_connect::ConnectAct,
     ws_look::{self, button, controls, danger, plain},
+    ws_outside::OutAct,
     ws_pages::PagesAct,
     ws_site::SiteAct,
     ws_site_keys::KeysAct,
@@ -34,6 +35,10 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         }
         Act::Site(SiteAct::Keys(KeysAct::Stop { name, .. })) => ("azworkspace-ask-site-key-title", Words::new("azworkspace-ask-site-key").arg("name", name), "azworkspace-site-keys-stop"),
         Act::Site(SiteAct::Keys(KeysAct::Let(yes))) => ("azworkspace-ask-site-let-title", Words::new("azworkspace-ask-site-let").arg("version", yes.version), "azworkspace-site-keys-let"),
+        Act::Site(SiteAct::Out(OutAct::Off)) => {
+            let site = ws.site_ui.shown(&ws.workspace).map(|site| site.host).unwrap_or_default();
+            ("azworkspace-ask-outside-title", Words::new("azworkspace-ask-outside").arg("site", site), "azworkspace-outside-off")
+        }
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }
