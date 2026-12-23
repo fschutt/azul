@@ -279,6 +279,39 @@ fn a_version_that_drains_starts_no_more_processes() {
     assert!(instance.wait_ended(Duration::from_secs(20)));
 }
 
+/// The next version has the SQLite file open by then.
+#[test]
+fn who_waits_for_a_version_without_workers_gets_no_answer_of_it_after_the_switch() {
+    let rig = rig(limits());
+    let instance = start(&rig, false);
+    let (in_flight, held) = (instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
+    let waits = Arc::clone(&instance);
+    let other = thread::spawn(move || request(&waits).is_some());
+    soon("the other request in the queue", || instance.gate().waiting() == 1);
+    instance.drain(20);
+    drop(held);
+    assert!(!other.join().unwrap(), "it asks another server, or once more");
+    drop(in_flight);
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+}
+
+#[test]
+fn a_version_that_drains_sends_nobody_to_a_process_that_does_not_answer_yet() {
+    let rig = rig(limits());
+    let instance = start_version(&rig, 1, true, "memory_mb = 1024", "AZRUN_FAKE_APP_START_DELAY_MS = \"1500\"\n");
+    let in_flight = instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text));
+    let before = instance.view()["pid"].clone();
+    instance.restart("asked by the test");
+    soon("the new process", || instance.view()["pid"].is_number() && instance.view()["pid"] != before);
+    instance.drain(30);
+    assert_eq!((instance.state(), instance.port()), (State::Draining, None));
+    soon("its answer", || instance.port().is_some());
+    assert_eq!(instance.state(), State::Draining, "it still ends");
+    drop(in_flight);
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+    assert_eq!(instance.port(), None);
+}
+
 #[test]
 fn the_connections_of_all_versions_of_a_site_count_together() {
     let rig = rig(limits());

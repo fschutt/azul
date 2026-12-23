@@ -261,6 +261,9 @@ impl Workers {
         let mut team = self.lock();
         let mut waits = false;
         let hold = loop {
+            if team.closed {
+                break None;
+            }
             if !team.first_works {
                 if let Some(port) = first() {
                     team.first_works = true;

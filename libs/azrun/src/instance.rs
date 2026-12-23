@@ -149,6 +149,8 @@ struct Live {
     port: Option<u16>,
     pid: Option<u32>,
     restarts: u64,
+    /// The process that is there has answered its health path.
+    healthy: bool,
     /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
     anew: bool,
     last_end: String,
@@ -273,9 +275,9 @@ impl Instance {
         mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
-        let site = if many { Arc::new(site.with_gate(Gate::new(site.gate.base()))) } else { Arc::clone(site) };
+        let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
@@ -304,10 +306,14 @@ impl Instance {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn set_state(&self, state: State) {
+    /// The process answers its health path: the version is ready, or it still drains.
+    fn is_healthy(&self) {
         let mut live = self.lock();
-        live.state = state;
-        live.since = Instant::now();
+        live.healthy = true;
+        if live.state == State::Starting {
+            live.state = State::Ready;
+            live.since = Instant::now();
+        }
         drop(live);
         self.changed.notify_all();
     }
@@ -317,16 +323,18 @@ impl Instance {
         self.lock().state.clone()
     }
 
-    /// The loopback port of the app while it answers and nobody asked for a new start. A version that drains answers the requests that it has let
-    /// in, also the ones that wait at the gate.
+    /// The loopback port of the app while it answers and nobody asked for a new start. A version with workers that drains answers the requests that
+    /// wait at its gate, too. One on a SQLite file does not: the next version has the file open by then, and a process does not see that another one
+    /// made it longer.
     #[must_use]
     pub fn port(&self) -> Option<u16> {
         let live = self.lock();
-        if matches!(live.state, State::Ready | State::Draining) && live.restart_wanted.is_none() {
-            live.port
-        } else {
-            None
-        }
+        let answers = match live.state {
+            State::Ready => true,
+            State::Draining => self.many && live.healthy && !live.stopping,
+            State::Starting | State::Stopped | State::Failed(_) => false,
+        };
+        live.port.filter(|_| answers && live.restart_wanted.is_none())
     }
 
     /// The process that makes the page of a request that has its place at the gate; waits until `deadline` for one.
@@ -625,7 +633,8 @@ impl Instance {
     /// Before each start of the app: a lock that an ended process left on a database is removed, when every place of the gate is free for a
     /// moment (a start that finds the site busy leaves the locks to the next job).
     fn clear_stale_locks(&self) {
-        if crate::jobs::places_of(self) != self.site.gate.total() {
+        // A version with workers has its database outside, and its own gate says nothing about the other versions.
+        if self.many || crate::jobs::places_of(self) != self.site.gate.total() {
             return;
         }
         // Whoever asked for a new start holds every place already.
@@ -671,6 +680,7 @@ impl Instance {
                         let mut live = self.lock();
                         live.port = Some(port);
                         live.pid = Some(spawned.pid());
+                        live.healthy = false;
                         live.health_misses = 0;
                     }
                     let outcome = self.watch(&mut spawned, port);
@@ -698,8 +708,11 @@ impl Instance {
                 live.last_end = outcome.clone();
                 live.restarts += 1;
                 live.restart_wanted = None;
-                live.state = State::Starting;
-                live.since = Instant::now();
+                live.healthy = false;
+                if live.state != State::Draining {
+                    live.state = State::Starting;
+                    live.since = Instant::now();
+                }
                 live.anew
             };
             self.changed.notify_all();
@@ -796,7 +809,7 @@ impl Instance {
                             // The other workers answered while this one started.
                             self.workers.renew_below(cache_mb);
                             self.note(&format!("healthy after {:.1} seconds", began.elapsed().as_secs_f32()));
-                            self.set_state(State::Ready);
+                            self.is_healthy();
                             next_probe = Instant::now() + interval;
                         }
                         _ => next_probe = now + Duration::from_millis(250),
