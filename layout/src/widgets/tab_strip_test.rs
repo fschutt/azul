@@ -453,10 +453,11 @@ fn whatever_the_count_no_icon_pill_is_under_a_cutout_when_they_fit() {
                     "{preset:?} with {count} pills: {span:?} is not whole in a lane of {lanes:?}"
                 );
             }
-            // The pills of a lane keep the lane's inset at both ends.
+            // The pills of a lane keep the lane's inset at both ends, the small one where they fit only so.
+            let inset = if near(layout.gap, GAP) { LANE_INSET } else { TIGHT_GAP };
             for span in pill_spans(&layout) {
                 let lane = lanes[lane_index_of(span, &lanes).unwrap()];
-                assert!(span.0 >= lane.0 + LANE_INSET - 0.01 && span.1 <= lane.1 - LANE_INSET + 0.01);
+                assert!(span.0 >= lane.0 + inset - 0.01 && span.1 <= lane.1 - inset + 0.01);
             }
         }
     }
@@ -477,6 +478,22 @@ fn the_pills_of_a_fitting_layout_are_dealt_evenly_to_the_lanes() {
             .count();
         assert_eq!(in_first, count.div_ceil(2), "{count} pills");
     }
+}
+
+/// AzSheets on a Pixel 8: six tabs beside the chevron stand whole, closer together, three either side of the
+/// camera. They used to scroll, with one icon half under the chevron and one half under the camera.
+#[test]
+fn six_icon_pills_beside_the_chevron_stand_closer_together_and_whole() {
+    let mut lanes = band_of(DisplayPreset::Pixel8, 412.0, 891.0).lane_spans();
+    lanes[0].0 += crate::widgets::tab_content_toggle::toggle_px();
+    let layout = icon_pill_layout(&lanes, 6, GAP);
+    assert!(layout.fits, "{layout:?} in {lanes:?}");
+    assert!(near(layout.gap, TIGHT_GAP) && near(layout.pill_width, ICON_PILL_MIN), "{layout:?}");
+    let spans = pill_spans(&layout);
+    let stand: Vec<_> = spans.iter().map(|&s| lane_index_of(s, &lanes)).collect();
+    assert_eq!(stand, [Some(0), Some(0), Some(0), Some(1), Some(1), Some(1)], "{spans:?}");
+    // five have the usual room
+    assert!(near(icon_pill_layout(&lanes, 5, GAP).gap, GAP));
 }
 
 #[test]
