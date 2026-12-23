@@ -70,12 +70,12 @@ A job that needs more than a small box has a line in `azci.json`. It counts when
 - `azci native allow repo OWNER/NAME`, `azci native forbid repo OWNER/NAME`, `azci native list`
 - `AZCI_NATIVE_MOST`: the most that this machine gives one box, for example `cpus=6 memory=7168`.
 - `AZCI_NATIVE_NICE`: how far native jobs give way, 0 to 19.
-- `AZCI_DISK_MAX_MB`: what the build folders and the compile cache may hold.
+- `AZCI_DISK_MAX_MB`: what the places of the jobs and the compile cache may hold. The place that was used longest ago goes first.
 
 ## Limits
 
 - Boxes are made on Linux for x86-64, with a kernel from 5.12 on and cgroups of version 2.
-- `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made.
+- `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made or changed.
 - The profile of AppArmor counts for the path of azci: keep that folder writable for yourself only.
 - A box has one user. A program that changes the owner of a file hears yes, and the file stays as it is.
 - Pull requests from other repositories run in WASM.
