@@ -2674,6 +2674,7 @@ dependencies = [
  "azlin-mesh-requests",
  "azlin-page-approval",
  "azlin-sdt",
+ "azlin-space-kit",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",

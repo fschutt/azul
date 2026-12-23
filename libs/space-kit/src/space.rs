@@ -64,7 +64,7 @@ use crate::{
     log::Reached,
     people::{People, PeopleOp},
     places::Kept,
-    service::{check_pin, Host, Inner, Service},
+    service::{check_pin, Host, Inner, Service, Work},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, key32, missing, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
     versions::of_meta,
@@ -253,10 +253,21 @@ fn look(svc: &Inner, id: &SpaceId, live: &mut Live) -> Result<Option<Role>> {
         svc.remember_space(id, live.chain.next - 1, &live.chain.head)?;
     }
     if due {
+        svc.note(Work::MendSpace { space: hex(id.as_bytes()) }, &live.chain.is_mended());
         live.checked = Some(Instant::now());
         live.look = true;
     }
     Ok(live.chain.role(&svc.me.member).map(Role::from))
+}
+
+/// How the closing of the logs of a space ended ([`Space::close_logs`]).
+enum Closing {
+    /// Every log has a line from after the last loss, or there is none to close for this device.
+    Closed,
+    /// One could not be closed a moment ago. It is tried again after a while.
+    TriedJustNow,
+    /// The others are closed, and this one is damaged.
+    Damaged(DriveError),
 }
 
 /// The state of a space and of its account.
@@ -451,11 +462,12 @@ impl Space {
             let name = inner.open_space_name(&id, &record.name)?;
             let mut chain = Chain::load(drive, &mut people, id, &record.first)?
                 .ok_or_else(|| corrupt("the space", format!("the chain of \"{name}\" is gone, or is another one")))?;
-            // It is no reason to show nothing when that fails.
-            let _ = chain.take_back(drive, &mut people, &inner.me.keys.id);
-            // And what this device said, and was lost with what it had read, it says again.
-            let _ = chain.append(drive, &mut people, &inner.me.keys, |_, _| Ok(None));
-            let _ = chain.settle_fork(drive, &mut people, &inner.me.keys);
+            // It is no reason to show nothing when some of that fails.
+            let (at, keys) = (hex(id.as_bytes()), &inner.me.keys);
+            inner.note(Work::TakeBackSpace { space: at.clone() }, &chain.take_back(drive, &mut people, &keys.id));
+            inner.note(Work::SayAgainSpace { space: at.clone() }, &chain.say_again(drive, &mut people, keys));
+            inner.note(Work::SettleSpace { space: at.clone() }, &chain.settle_fork(drive, &mut people, keys));
+            inner.note(Work::MendSpace { space: at }, &chain.is_mended());
             (name, chain)
         };
         // A device that has copies has compared them.
@@ -698,10 +710,22 @@ impl Space {
         }
         let closed = self.close_logs_once();
         self.closing.store(false, Ordering::Release);
-        closed
+        let work = Work::CloseLogs { space: hex(self.id.as_bytes()) };
+        match closed {
+            Ok(Closing::Closed) => self.svc.note(work, &Ok(())),
+            // What was noted the last time holds.
+            Ok(Closing::TriedJustNow) => {}
+            // One that is damaged is read by nobody, and keeps the caller from nothing.
+            Ok(Closing::Damaged(why)) => self.svc.note::<()>(work, &Err(why)),
+            Err(why) => {
+                self.svc.note::<()>(work, &Err(why.clone()));
+                return Err(why);
+            }
+        }
+        Ok(())
     }
 
-    fn close_logs_once(&self) -> Result<()> {
+    fn close_logs_once(&self) -> Result<Closing> {
         let me = self.svc.me.member;
         let (may, is_old, is_unnoted, has_lost, loss) = self.facts(|chain, people| {
             let manages = chain.role(&me) == Some(SpaceRole::Manager);
@@ -713,40 +737,46 @@ impl Space {
             let is_old = chain.is_old(people);
             Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), lost != (0, 0), loss))
         })?;
+        // Whoever has no right to it has nothing to finish here.
         if !may {
-            return Ok(());
+            return Ok(Closing::Closed);
         }
         if is_unnoted {
             self.note_old_logs()?;
         }
         // In a space from version 1 anybody who was there adds old lines until there is a new one.
         if !has_lost && !is_old {
-            return Ok(());
+            return Ok(Closing::Closed);
         }
         let tried = self.closed.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if tried.is_some_and(|(of, at, are_closed)| of == loss && (are_closed || at.elapsed() < CLOSE_AGAIN)) {
-            return Ok(());
+        if let Some((_, at, are_closed)) = tried.filter(|(of, _, _)| *of == loss) {
+            if are_closed {
+                return Ok(Closing::Closed);
+            }
+            if at.elapsed() < CLOSE_AGAIN {
+                return Ok(Closing::TriedJustNow);
+            }
         }
         let note = |are_closed: bool| *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = Some((loss.clone(), Instant::now(), are_closed));
         if self.svc.closed_logs(&self.id)?.as_ref() == Some(&loss) {
             note(true);
-            return Ok(());
+            return Ok(Closing::Closed);
         }
         let moment = self.moment()?;
-        let mut are_closed = true;
+        let mut damaged = None;
         for folder in self.facts(|chain, _| Ok(chain.logs()))? {
             match self.log_in(&folder).close(&moment) {
                 Err(e) if of_the_drive(&e) => return Err(e),
-                // One that is damaged is read by nobody. It is tried again after a while.
-                Err(_) => are_closed = false,
+                Err(e) => damaged = damaged.or(Some(e)),
                 Ok(()) => {}
             }
         }
-        note(are_closed);
-        if are_closed {
-            self.svc.remember_closed_logs(&self.id, loss.clone())?;
+        note(damaged.is_none());
+        if let Some(why) = damaged {
+            return Ok(Closing::Damaged(why));
         }
-        Ok(())
+        self.svc.remember_closed_logs(&self.id, loss.clone())?;
+        Ok(Closing::Closed)
     }
 
     /// Notes the logs of a space from version 1 of the account, once: from then on it has no other old ones.
@@ -811,7 +841,7 @@ impl Space {
     pub(crate) fn ready(&self) -> Result<Ready> {
         let ready = self.ready_now()?;
         if ready.role == Role::Manager {
-            // The next look tries it again. A drive that takes no line now is no reason to show no files.
+            // drop: what fails is in `Service::unfinished`, and the next look tries it again. It is no reason to show no files
             let _ = self.close_logs();
         }
         Ok(ready)
@@ -1376,6 +1406,15 @@ impl Space {
             .filter(|(id, _)| people.is_member(id, people.next))
             .map(|(id, role)| Ok(SpaceMember { id: hex(id.as_bytes()), name: self.svc.name_of(&people, &id)?, role: role.into() }))
             .collect()
+    }
+
+    /// The id of the member who made the space, as the first signed entry of its chain says.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` without a role.
+    pub fn maker(&self) -> Result<String> {
+        self.with_chain(|chain, _| chain.done.first().map(|first| hex(first.by.as_bytes())).ok_or_else(|| missing(format!("the maker of the space {}", self.name))))
     }
 
     /// Gives the member called `name` a role, in place of the one it has.

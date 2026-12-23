@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two},
+    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -256,6 +256,8 @@ pub(crate) struct People {
     behind: Option<Box<Behind<People>>>,
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
+    /// What the drive did not take back when this device compared the log with it. It adds nothing then, either.
+    unmended: Option<Unmended>,
     /// The file behind the last entry that made this device compare the whole log with the drive.
     doubted: Option<String>,
     /// Whether this device had copies of the log.
@@ -368,21 +370,18 @@ impl People {
                 // Somebody took the whole list away, and it is not for this device to bring it back.
                 return Err(corrupt(&key, "it is not there any more"));
             }
-            if there.as_ref() != Some(copy) {
-                places::put_back(drive, &key, copy);
-            }
             people = known.replayed()?;
             people.mend(drive)?;
             people.refresh(drive)?;
             return Ok(Some(people));
         }
         people.kept = kept.for_the_first_time();
-        people.kept.put(&key, first);
+        people.kept.put(&key, first)?;
         people.refresh(drive)?;
         if let Some((number, device)) = people.signs_of_damage(drive, false)?.first() {
             return Err(people.damaged(*number, device));
         }
-        kept.take_over(&people.kept);
+        kept.take_over(&people.kept)?;
         people.kept = kept;
         Ok(Some(people))
     }
@@ -390,6 +389,11 @@ impl People {
     /// Whether the drive goes on with another history than this device has read, and nobody can tell which one was first.
     pub(crate) fn is_forked(&self) -> bool {
         self.fork.is_some()
+    }
+
+    /// `Ok` when the drive has what this device has read, as far as that was compared.
+    pub(crate) fn is_mended(&self) -> Result<()> {
+        places::is_mended(self.unmended.as_ref())
     }
 
     /// Whether one of the places behind the first one is on the drive as this device has read it: then the log is the one that it knows.
@@ -444,14 +448,22 @@ impl People {
 
     /// Compares what this device has read with the drive, and puts back there what is damaged or gone, or takes what the drive has ([`places::mend`]).
     fn mend(&mut self, drive: &dyn Drive) -> Result<()> {
-        let Some(first) = self.kept.get(&key_of(0)) else { return Ok(()) };
-        let start = People { kept: self.kept.clone(), ..People::found(&key_of(0), &first)? };
+        let key = key_of(0);
+        let Some(first) = self.kept.get(&key) else { return Ok(()) };
+        let start = People { kept: self.kept.clone(), ..People::found(&key, &first)? };
+        let mut unmended = None;
+        if places::place(drive, &key, RECORD_LIMIT)?.as_ref() != Some(&first) {
+            unmended = places::put_back(drive, &key, &first).err().map(|why| Unmended::now(&key, why));
+        }
+        let mended = places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)?;
         self.fork = None;
-        match places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)? {
+        match mended {
             Mended::Whole => {}
+            Mended::Refused(left) => unmended = unmended.or(Some(left)),
             Mended::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
             Mended::Open(fork) => self.fork = Some(fork),
         }
+        self.unmended = unmended;
         Ok(())
     }
 
@@ -620,6 +632,7 @@ impl People {
             raised: None,
             behind: None,
             fork: None,
+            unmended: None,
             doubted: None,
             was_known: false,
             was_wrong: false,
@@ -643,19 +656,25 @@ impl People {
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
         self.follow_other_windows(drive)?;
+        let mut grew = false;
+        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+            let head = self.head;
+            self.mend(drive)?;
+            grew = self.head != head;
+        }
         if let Some(fork) = &self.fork {
             if places::place(drive, &fork.key, RECORD_LIMIT)? != self.kept.get(&fork.key) {
-                return Ok(false);
+                return Ok(grew);
             }
             self.fork = None;
         }
         if let Some(behind) = self.behind.take() {
             if behind.is_still_all(drive)? {
                 self.behind = Some(behind);
-                return Ok(false);
+                return Ok(grew);
             }
         }
-        let mut grew = self.read_on(drive)?;
+        grew |= self.read_on(drive)?;
         // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
         let doubted = self.behind.as_ref().filter(|behind| behind.is_doubted).and_then(|behind| behind.files.first()).map(|(_, bytes)| places::file_hash(bytes));
         if doubted.is_some() && doubted != self.doubted {
@@ -680,7 +699,10 @@ impl People {
         for (key, bytes) in self.kept.lost("people") {
             match again(&bytes) {
                 Some(what) => out.push((key, what)),
-                None => self.kept.forget(&key),
+                None => {
+                    // drop: the next look finds the file again and reads nothing from it, either
+                    let _ = self.kept.forget(&key);
+                }
             }
         }
         out
@@ -1252,13 +1274,15 @@ impl People {
     fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<()> {
         for _ in 0..32 {
             self.refresh(drive)?;
-            if self.fork.is_some() || !places::is_whole(self, drive, &self.kept)? {
+            if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
                 let next = self.next;
                 self.mend(drive)?;
                 if self.next != next {
                     continue;
                 }
             }
+            // Behind a hole nobody else would read it.
+            self.is_mended()?;
             let by = self.devices.get(&keys.id).map_or(MemberId::from_bytes([0; 16]), |device| device.member);
             if let Some(fork) = self.fork.take() {
                 if fork.settles != Settles::Heaviest || !self.members.get(&by).is_some_and(Member::is_owner) {
@@ -1267,7 +1291,10 @@ impl People {
                     return Err(refused);
                 }
                 // With what he adds now this history has the word of an owner, and the other one has none.
-                places::impose(self, fork.first, drive, &self.kept);
+                if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
+                    (self.fork, self.unmended) = (Some(fork), Some(left));
+                    return self.is_mended();
+                }
                 self.read_on(drive)?;
             }
             self.take_back(drive, &keys.id)?;
@@ -1282,9 +1309,10 @@ impl People {
                 return Err(refused);
             }
             if places::add(drive, &key, &bytes)? {
+                // Without a copy it is not known here: then the next look reads it, and until then it is an error.
                 let behind = self.behind.take();
-                behind.iter().flat_map(|behind| &behind.files).for_each(|(key, bytes)| self.kept.put(key, bytes));
-                self.kept.put(&key, &bytes);
+                behind.iter().flat_map(|behind| &behind.files).try_for_each(|(key, bytes)| self.kept.put(key, bytes))?;
+                self.kept.put(&key, &bytes)?;
                 *self = after;
                 return Ok(());
             }

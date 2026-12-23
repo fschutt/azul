@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, HEAVIEST},
+    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -186,6 +186,8 @@ pub(crate) struct Chain {
     behind: Option<Box<Behind<Chain>>>,
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
+    /// What the drive did not take back when this device compared the chain with it. It adds nothing then, either.
+    unmended: Option<Unmended>,
     /// The file behind the last entry that made this device compare the whole chain with the drive.
     doubted: Option<String>,
     /// The copies of this device, and whether it had some.
@@ -441,6 +443,7 @@ impl Chain {
             refused: BTreeSet::new(),
             behind: None,
             fork: None,
+            unmended: None,
             doubted: None,
             kept: Kept::default(),
             was_known: false,
@@ -472,14 +475,11 @@ impl Chain {
         let there = places::place(drive, &key, RECORD_LIMIT)?;
         let copy = people.kept.get(&key).filter(is_first);
         let mut chain = Chain { kept: people.kept.clone(), was_known: copy.is_some(), ..Chain::empty(space, people.account) };
-        if let Some(copy) = copy {
-            if there.is_some_and(|there| !is_first(&there)) {
-                places::put_back(drive, &key, &copy);
-            }
+        if copy.is_some() {
             let passed = places::replay(&mut chain, &people.kept.clone(), u64::MAX, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
             chain.back(passed);
             // When the list of people is another one than it was, some of it does not hold any more.
-            places::forget_behind(&hex(space.as_bytes()), &chain, &people.kept);
+            places::forget_behind(&hex(space.as_bytes()), &chain, &people.kept)?;
             chain.mend(drive, people)?;
             chain.refresh(drive, people)?;
         } else {
@@ -491,7 +491,7 @@ impl Chain {
             if let Some((number, device)) = chain.signs_of_damage(drive, people, false)?.first() {
                 return Err(chain.damaged(people, *number, device));
             }
-            people.kept.take_over(&chain.kept);
+            people.kept.take_over(&chain.kept)?;
             chain.kept = people.kept.clone();
         }
         Ok((chain.next > 0 && chain.first == *first).then_some(chain))
@@ -518,14 +518,21 @@ impl Chain {
         )
     }
 
+    /// `Ok` when the drive has what this device has read, as far as that was compared.
+    pub(crate) fn is_mended(&self) -> Result<()> {
+        places::is_mended(self.unmended.as_ref())
+    }
+
     /// Compares what this device has read with the drive ([`places::mend`]).
     fn mend(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
         let start = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
-        self.fork = None;
         let people = std::cell::RefCell::new(people);
         let mut judge = |chain: &mut Chain, bytes: &[u8]| chain.judge(drive, &mut people.borrow_mut(), bytes);
-        match places::mend(&hex(self.space.as_bytes()), (&start, self), drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))? {
+        let mended = places::mend(&hex(self.space.as_bytes()), (&start, self), drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))?;
+        (self.fork, self.unmended) = (None, None);
+        match mended {
             Mended::Whole => {}
+            Mended::Refused(left) => self.unmended = Some(left),
             Mended::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
             Mended::Open(fork) => self.fork = Some(fork),
         }
@@ -565,7 +572,8 @@ impl Chain {
         };
         let (mine, theirs) = (acts(&two.my_entries, two.theirs), acts(&two.their_entries, two.mine));
         let side = |acts: &[Act], own: &Chain, others: &[Act]| Side {
-            is_there: !acts.is_empty(),
+            // The people log names the first entry. With another one it is the chain of another space.
+            is_there: !acts.is_empty() && own.first == two.mine.first,
             said: places::weigh(acts, others),
             disputed: Settles::Highest,
             key: own.epoch(),
@@ -619,19 +627,25 @@ impl Chain {
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
         self.follow_other_windows(drive, people)?;
+        let mut grew = false;
+        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+            let head = self.head;
+            self.mend(drive, people)?;
+            grew = self.head != head;
+        }
         if let Some(fork) = &self.fork {
             if places::place(drive, &fork.key, RECORD_LIMIT)? != self.kept.get(&fork.key) {
-                return Ok(false);
+                return Ok(grew);
             }
             self.fork = None;
         }
         if let Some(behind) = self.behind.take() {
             if behind.is_still_all(drive)? {
                 self.behind = Some(behind);
-                return Ok(false);
+                return Ok(grew);
             }
         }
-        let mut grew = self.read_on(drive, people)?;
+        grew |= self.read_on(drive, people)?;
         let doubted = self.behind.as_ref().filter(|behind| behind.is_doubted).and_then(|behind| behind.files.first()).map(|(_, bytes)| places::file_hash(bytes));
         if doubted.is_some() && doubted != self.doubted {
             self.doubted = doubted;
@@ -656,7 +670,10 @@ impl Chain {
         for (key, bytes) in self.kept.lost(&hex(self.space.as_bytes())) {
             match again(&bytes) {
                 Some(what) => out.push((key, what)),
-                None => self.kept.forget(&key),
+                None => {
+                    // drop: the next look finds the file again and reads nothing from it, either
+                    let _ = self.kept.forget(&key);
+                }
             }
         }
         out
@@ -1001,16 +1018,22 @@ impl Chain {
         keys: &SecretKeys,
         mut make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>,
     ) -> Result<()> {
+        // drop: it stays among the copies. Opening the space says it again, and tells of it (`Work::SayAgainSpace`)
+        let _ = self.say_again(drive, people, keys);
+        self.add(drive, people, keys, &mut make)
+    }
+
+    /// Says again what this device said and was lost, because the drive had another history than it had read, and that one was right. What does not hold
+    /// any more, or was said by somebody else, is not said again. An error for the rest: it waits for the next time.
+    pub(crate) fn say_again(&mut self, drive: &dyn Drive, people: &mut People, keys: &SecretKeys) -> Result<()> {
         people.refresh(drive)?;
         self.refresh(drive, people)?;
+        let mut waits = Ok(());
         for (key, what) in self.to_say_again(&keys.id) {
             let said = self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone())));
-            // What does not hold any more, or was said by somebody else, is not said again. The rest waits for the next time.
-            if places::is_settled(&said) {
-                self.kept.forget(&key);
-            }
+            waits = waits.and(if places::is_settled(&said) { self.kept.forget(&key) } else { said });
         }
-        self.add(drive, people, keys, &mut make)
+        waits
     }
 
     fn add(
@@ -1046,13 +1069,15 @@ impl Chain {
                 return Err(places::cut_short(&self.key(self.next), &device));
             }
             if self.next > 0 {
-                if self.fork.is_some() || !places::is_whole(self, drive, &self.kept)? {
+                if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
                     let next = self.next;
                     self.mend(drive, people)?;
                     if self.next != next {
                         continue;
                     }
                 }
+                // Behind a hole nobody else would read it.
+                self.is_mended()?;
                 let mine = people.devices.get(&keys.id).map_or(0, |device| self.weight(people, &device.member));
                 if let Some(fork) = self.fork.take() {
                     if !self.settles(&fork, people, keys) {
@@ -1061,7 +1086,10 @@ impl Chain {
                         return Err(refused);
                     }
                     // With what he adds now this history has the word of a manager, and the other one has none.
-                    places::impose(self, fork.first, drive, &self.kept);
+                    if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
+                        (self.fork, self.unmended) = (Some(fork), Some(left));
+                        return self.is_mended();
+                    }
                     self.read_on(drive, people)?;
                 }
                 self.take_back(drive, people, &keys.id)?;
@@ -1097,9 +1125,10 @@ impl Chain {
                 return Err(refused);
             }
             if places::add(drive, &key, &bytes)? {
+                // Without a copy it is not known here: then the next look reads it, and until then it is an error.
                 let behind = self.behind.take();
-                behind.iter().flat_map(|behind| &behind.files).for_each(|(key, bytes)| self.kept.put(key, bytes));
-                self.kept.put(&key, &bytes);
+                behind.iter().flat_map(|behind| &behind.files).try_for_each(|(key, bytes)| self.kept.put(key, bytes))?;
+                self.kept.put(&key, &bytes)?;
                 *self = after;
                 return Ok(());
             }
