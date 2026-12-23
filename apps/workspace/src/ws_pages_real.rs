@@ -389,13 +389,6 @@ impl PagesBackend for AzproxyPages {
     }
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
-        // what renews the certificate goes first, the token of a DNS proof with it: the folder of a removed site is kept on the server,
-        // and no command reaches a token in it any more. While one server still has it the page stays, and the person tries again
-        let off = ["acme", "off", &site.host, "--network", &site.network].map(str::to_string);
-        let (renewal, _) = self.for_network(&site.network, &off, self.keychain()?)?;
-        if !renewal.complete() {
-            return Ok(renewal);
-        }
         self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
     }
 
