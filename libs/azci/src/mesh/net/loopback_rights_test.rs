@@ -1,0 +1,219 @@
+//! Tries to get round the settings that the owner of the network made for a machine: a sender that is not ticked, a secret that is not
+//! named, a kind of work that is off, settings that somebody else signed, a job that goes on after its sender went out.
+
+use super::*;
+use crate::{
+    mesh::net::{keys::Owner, rights, seal},
+    rights::Rule,
+};
+
+/// The machine with the owner key, the machine that runs the jobs, and one that sends them. The last one is an agent.
+struct Three {
+    owner: Owner,
+    pc: Node,
+    box_: Node,
+    exec: Arc<SecretExecutor>,
+    home: Home,
+    agent: Identity,
+    _keep: (Held<Home>, [crate::scratch::Scratch; 2]),
+}
+
+/// `pc` holds the owner key, `box` takes the jobs and `agent` sends them.
+async fn three(name: &str) -> Three {
+    let kept = founder_home(&format!("{name}-pc"));
+    let pc = serve(kept.clone(), "pc", ShellExecutor::new(&format!("{name}-pc-exec")), Duration::from_secs(60)).await;
+    let (joined, box_home) = join_serving(&pc, &format!("{name}-box")).await;
+    let (home, agent, _, agent_home) = join_and_accept(&pc, &format!("{name}-agent")).await;
+    // the same machine again, with a runner that takes secrets
+    joined._endpoint.close().await;
+    let exec = Arc::new(SecretExecutor { shell: ShellExecutor::new(&format!("{name}-exec")), got: Mutex::new(Vec::new()) });
+    let box_ = serve(joined.home.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let owner = keys::load_owner(&pc.home).unwrap().unwrap();
+    let agent_id = agent.id_hex();
+    let (_, list) = pc.server.edit_list(|list| list.set_role(&agent_id, devices::ROLE_AGENT)).unwrap();
+    for to in [&box_.home, &home] {
+        devices::offer(to, &list.envelope).unwrap();
+    }
+    client::remember(&home, &box_.id.to_string(), &[box_.addr]).unwrap();
+    Three { owner, pc, box_, exec, home, agent, _keep: (kept, [box_home, agent_home]) }
+}
+
+impl Three {
+    /// Saves the settings of the box on the machine with the owner key.
+    fn save(&self, rule: Rule) -> rights::Signed {
+        let id = self.box_.id.to_string();
+        rights::commit(&self.pc.home, &self.owner, |record| record.set(&id, rule)).unwrap()
+    }
+
+    /// .. and hands them to the box as another machine does.
+    async fn hand_over(&self) -> String {
+        let pc = keys::load_or_create(&self.pc.home).unwrap();
+        let (_endpoint, conn) = dial(&pc, &self.box_).await;
+        let pong = client::ping(&conn).await.unwrap();
+        client::sync_list(&conn, &self.pc.home, &pong).await.unwrap_or_default()
+    }
+
+    /// A job of the agent, sent by a program that asks nobody whether it may.
+    async fn send(&self, command: &str, pack: Option<&[u8]>) -> Result<String, String> {
+        let (_endpoint, conn) = dial(&self.agent, &self.box_).await;
+        let box_id = self.box_.id.to_string();
+        let keep = scratch(&format!("rights-tree-{}", command.len()));
+        let store = BlobStore::open(self.home.blobs_dir()).unwrap();
+        let secrets = match pack {
+            Some(pack) => {
+                let verify = devices::load(&self.home).unwrap().unwrap().list.find(&box_id).unwrap().verify_keys().unwrap();
+                Some(client::Secrets { key: seal::ask_key(&conn, &self.agent.id_hex(), &box_id, &verify).await?, pack })
+            }
+            None => None,
+        };
+        client::start_sealed(&conn, &self.agent, &box_id, &store, tree_with(&keep, &format!("a file of the job {command}\n")), &job(command), now_s(), secrets).await.map_err(|error| error.why)
+    }
+
+    fn started(&self) -> u32 {
+        self.exec.shell.started()
+    }
+
+    /// The files that the box fetched.
+    fn fetched(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        files_below(&self.box_.home.blobs_dir(), &self.box_.home.blobs_dir(), &mut names);
+        names
+    }
+}
+
+fn some(names: &[&str]) -> Option<std::collections::BTreeSet<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_go_from_machine_to_machine_and_only_the_newest_of_the_owner_count() {
+    let net = three("rights-go").await;
+    let first = net.save(Rule { tests: false, ..Rule::default() });
+    assert!(net.hand_over().await.contains("version 1"));
+    assert!(net.send("cargo test", None).await.unwrap_err().contains("no tests"));
+    net.save(Rule { builds: false, ..Rule::default() });
+    assert!(net.hand_over().await.contains("version 2"));
+
+    // the older ones, ones of another owner, and the good ones with another word in them, from a member
+    let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
+    let other = founder_home("rights-go-other");
+    let foreign = rights::commit(&other, &keys::load_owner(&other).unwrap().unwrap(), |_| {}).unwrap();
+    let mut bent = first.envelope.clone();
+    bent["body"] = json!(bent["body"].as_str().unwrap().replacen("66616c7365", "74727565", 1));
+    for (what, envelope) in [("older", &first.envelope), ("foreign", &foreign.envelope), ("bent", &bent), ("nothing", &json!(null)), ("no text", &json!({"v": 1, "body": 3, "sig": []}))] {
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send_json(&mut send, &json!({"t": "rights-push", "rights": envelope})).await.unwrap();
+        let answer = recv_json(&mut recv).await.unwrap();
+        assert_eq!(text(&answer, "t").unwrap(), "error", "{what}: {answer}");
+        assert!(rights::status_lines(&net.box_.home).join("\n").contains("refused"), "{what}");
+        let id = net.box_.id.to_string();
+        assert_eq!(rights::applied(&net.box_.home, &id).unwrap().unwrap().version, 2, "{what}");
+        assert!(net.send("cargo build", None).await.unwrap_err().contains("no builds"), "{what}");
+    }
+    assert_eq!(net.started(), 0);
+
+    // the agent brings the machine nothing, and takes the newest from it
+    let pong = client::ping(&conn).await.unwrap();
+    assert_eq!((pong["rights"]["epoch"].as_u64(), pong["rights"]["builds"].as_bool()), (Some(2), Some(false)));
+    client::sync_list(&conn, &net.home, &pong).await.unwrap();
+    assert_eq!(rights::load(&net.home).unwrap().unwrap().record.epoch, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sender_that_is_not_ticked_is_refused_before_anything_is_fetched() {
+    let net = three("rights-from").await;
+    // a member that is an agent may send while nobody decided
+    assert!(net.send("echo one", None).await.is_ok());
+    let (fetched, pc) = (net.fetched(), keys::load_or_create(&net.pc.home).unwrap().id_hex());
+    net.save(Rule { senders: some(&[&pc]), ..Rule::default() });
+    net.hand_over().await;
+    let why = net.send("echo another one", None).await.unwrap_err();
+    assert!(why.contains("do not let this sender"), "{why}");
+    let why = net.send("echo secret", Some(PACK)).await.unwrap_err();
+    assert!(why.contains("do not let this sender"), "no key for its secrets either: {why}");
+    // the name of a ticked machine helps nothing: the key counts
+    let id = net.box_.id.to_string();
+    net.save(Rule { senders: some(&[&id]), ..Rule::default() });
+    net.hand_over().await;
+    assert!(net.send("echo third", None).await.is_err());
+    assert_eq!((net.started(), net.fetched()), (1, fetched), "nothing of a refused job came here");
+    // the machine says so to whoever asks, and only about the one that asks
+    let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
+    assert!(client::ping(&conn).await.unwrap()["rights"]["refuses"]["no"] == "sender");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_that_is_not_named_neither_leaves_nor_starts_a_job() {
+    let net = three("rights-secret").await;
+    net.save(Rule { secrets: some(&["token", "TOKEN2"]), ..Rule::default() });
+    net.hand_over().await;
+    // a sender that asks nobody
+    let why = net.send("echo x", Some(PACK)).await.unwrap_err();
+    assert!(why.contains("TOKEN") && !why.contains("hush-hush"), "{why}");
+    assert!(net.send("echo x", Some(b"TOKEN2\0two\0TOKEN\0hush-hush\0")).await.is_err(), "beside one that is allowed");
+    assert_eq!(net.started(), 0);
+    let refusals = || net.box_.server.said().iter().filter(|line| line.contains("refused a job from")).count();
+    let told = refusals();
+    assert_eq!(told, 2);
+    // azci as a sender: its settings are old, the ones of the box are asked before a value goes out
+    assert!(rights::load(&net.home).unwrap().is_none());
+    let (store, job, _kept) = local_job("rights-secret-job", &name_of(&net.box_), "cat input.txt", "x");
+    let agent = keys::load_or_create(&net.home).unwrap();
+    let setup = Setup { secrets: azlin_secrets::Zeroizing::new(PACK.to_vec()), ..setup_of(net.home.clone(), agent, Duration::from_secs(60)) };
+    follow_in(&setup, &store, &job).await.unwrap();
+    assert_eq!(job.state().status, Status::Failed);
+    assert!(job.log_tail(9).contains("the secret TOKEN is not one"), "{}", job.log_tail(9));
+    assert_eq!(refusals(), told, "the box had nothing to refuse: the job was not sent");
+    // named, it goes
+    net.save(Rule { secrets: some(&["TOKEN"]), ..Rule::default() });
+    net.hand_over().await;
+    net.send("echo x", Some(PACK)).await.unwrap();
+    assert_eq!((net.started(), net.exec.got.lock().unwrap().as_slice()), (1, PACK));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_jobs_of_a_sender_that_went_out_end() {
+    let net = three("rights-out").await;
+    let pc = keys::load_or_create(&net.pc.home).unwrap().id_hex();
+    let ended = |code: String| {
+        let exec = net.exec.clone();
+        async move { until("the job to end", || exec.shell.open(&code)?.finished()).await.status }
+    };
+    // the tick is taken away while its job runs
+    let code = net.send("sleep 300", None).await.unwrap();
+    net.save(Rule { senders: some(&[&pc]), ..Rule::default() });
+    net.hand_over().await;
+    assert_eq!(ended(code).await, "cancelled");
+    // the agent is taken out of the network
+    net.save(Rule::default());
+    net.hand_over().await;
+    let code = net.send("sleep 301", None).await.unwrap();
+    let gone = net.agent.id_hex();
+    net.pc.server.edit_list(|list| list.remove(&gone).map(|_| ())).unwrap();
+    net.hand_over().await;
+    assert_eq!(ended(code).await, "cancelled");
+    assert!(net.send("echo again", None).await.is_err());
+    assert_eq!(net.started(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_that_are_half_written_or_gone_stop_every_job_until_good_ones_come() {
+    let net = three("rights-half").await;
+    net.save(Rule { tests: false, ..Rule::default() });
+    net.hand_over().await;
+    let file = net.box_.home.rights_file();
+    let whole = fs::read(&file).unwrap();
+    for left in [Some(whole.len() / 2), Some(0), None] {
+        match left {
+            Some(bytes) => fs::write(&file, &whole[..bytes]).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        let why = net.send("echo x", None).await.unwrap_err();
+        assert!(why.contains("takes no job"), "{left:?}: {why}");
+        // the others see it, and the next talk brings them back
+        assert!(net.hand_over().await.contains("version 1"), "{left:?}");
+        assert!(net.send("cargo test", None).await.unwrap_err().contains("no tests"), "{left:?}");
+    }
+    assert_eq!(net.started(), 0);
+    assert!(net.send("echo x", None).await.is_ok());
+}

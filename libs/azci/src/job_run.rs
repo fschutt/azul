@@ -2773,6 +2773,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     // a job that another machine sent has caches of its own (`ci_box.rs`)
     let sender = std::env::var(crate::ci_box::SENDER).ok().filter(|sender| !sender.is_empty());
     options.dircache = crate::nodehome::node_dir().ok().map(|dir| dircache::place(&dir, sender.as_deref()));
+    // the settings of this machine: the job as a whole, so its steps are not asked about one by one
+    if let Some(applied) = crate::rights::here()? {
+        let id = sender.as_deref().map(|sender| sender.split(' ').next().unwrap_or(""));
+        let origin = id.map_or(crate::rights::Origin::Here, crate::rights::Origin::Member);
+        applied.takes_from(origin)?;
+        crate::rights::admit_secrets(&secrets)?;
+        applied.takes_job(origin, Path::new(&file), &job_name, &root)?;
+    }
     let mut secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
     if !secrets.is_empty() && (native || forge.is_some()) {
         return Err("--secrets-stdin is for a job in the WASM lane".to_string());

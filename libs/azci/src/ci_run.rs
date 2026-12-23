@@ -16,6 +16,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -38,6 +39,7 @@ use crate::{
     dircache::Listing,
     job::{Code, Status, Store},
     job_run::{self, Act},
+    refusal::Refusal,
     runner, system,
     plan,
     terminal::plain,
@@ -432,12 +434,67 @@ pub trait Running {
     }
 }
 
+/// Why a machine of a run never takes one of its jobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NotHere {
+    /// Its settings, or what it is, do not allow the job.
+    Refused(Refusal),
+    /// It has the name that means this machine.
+    Name,
+    /// Its azci is of another version.
+    OtherAzci,
+    /// Its engine is another one.
+    OtherEngine { theirs: String, mine: String },
+    /// The job needs the machine that started the run.
+    Stays(String),
+    /// git does not track the workflow of the job, so the file does not go to another machine.
+    NotTracked(String),
+    /// The stores of the secrets gave none for it.
+    NoSecrets(String),
+}
+
+impl fmt::Display for NotHere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotHere::Refused(refusal) => refusal.fmt(f),
+            NotHere::Name => write!(f, "its name is the word for this machine: it has to join under another name"),
+            NotHere::OtherAzci => write!(f, "its azci takes no jobs of a workflow run (another version: azci update)"),
+            NotHere::OtherEngine { theirs, mine } => write!(f, "it runs {theirs:?} and this machine {mine:?}"),
+            NotHere::Stays(why) => f.write_str(why),
+            NotHere::NotTracked(file) => write!(f, "{file} is not a file that git tracks here, so it does not go to another machine"),
+            NotHere::NoSecrets(why) => f.write_str(why),
+        }
+    }
+}
+
+impl NotHere {
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            NotHere::Refused(refusal) => json!({"not": "refused", "refusal": refusal.to_json()}),
+            NotHere::Name => json!({"not": "name"}),
+            NotHere::OtherAzci => json!({"not": "other-azci"}),
+            NotHere::OtherEngine { theirs, mine } => json!({"not": "other-engine", "theirs": theirs, "mine": mine}),
+            NotHere::Stays(why) => json!({"not": "stays", "detail": why}),
+            NotHere::NotTracked(file) => json!({"not": "not-tracked", "detail": file}),
+            NotHere::NoSecrets(why) => json!({"not": "no-secrets", "detail": why}),
+        }
+    }
+}
+
+impl From<Refusal> for NotHere {
+    fn from(refusal: Refusal) -> NotHere {
+        NotHere::Refused(refusal)
+    }
+}
+
 /// Something that starts jobs: the way to one node.
 pub trait Launcher {
     /// `needed`: the ids of the jobs it waited for, all passed.
     fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String>;
     /// Whether the node can ever run this job, or why it cannot.
-    fn takes(&self, _entry: &Entry) -> Result<(), String> {
+    fn takes(&self, _entry: &Entry) -> Result<(), NotHere> {
         Ok(())
     }
     /// Whether the node takes a job now, or why it does not (it does not answer, its disk is low).
@@ -1228,6 +1285,7 @@ pub struct Spawner {
     pub inputs: Option<PathBuf>,
     /// The commit of a run with `--native`: its jobs run on this machine itself.
     pub native_at: Option<String>,
+    pub judge: Rc<crate::rights::Judge>,
 }
 
 struct Child1 {
@@ -1286,7 +1344,8 @@ pub fn note_place(dir: &Path, id: &str, node: &str) -> Result<(), String> {
 }
 
 impl Launcher for Spawner {
-    fn takes(&self, entry: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
+        self.judge.here(&entry.file, &entry.key, &self.root)?;
         self.secrets.serves(entry)
     }
 
@@ -2014,6 +2073,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         secrets: ci_secrets::Held::default(),
         inputs: None,
         native_at: native,
+        judge: Rc::default(),
     };
     if !options.inputs.is_empty() {
         let file = dir.join(INPUTS_FILE);
@@ -2059,14 +2119,16 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let held: Vec<ci_secrets::Held> = crate::secrets::for_run_from(&options.wanted, &from_read, &machines)?
         .into_iter()
         .zip(std::iter::once("here").chain(machines.iter().map(String::as_str)))
-        .map(|(got, name)| match got {
-            Ok(values) => ci_secrets::Held::new(values),
-            Err(why) => {
-                if entries.iter().any(|e| !e.secrets.is_empty()) {
-                    eprintln!("AzCI: {}", plain(&format!("{name} gets no job that reads a secret: {why}")));
-                }
-                ci_secrets::Held::refused(&why)
+        .map(|(got, name)| {
+            let reads_one = entries.iter().any(|entry| !entry.secrets.is_empty());
+            if let Some(why) = got.as_ref().err().filter(|_| reads_one) {
+                eprintln!("AzCI: {}", plain(&format!("{name} gets no job that reads a secret: {why}")));
             }
+            let held = ci_secrets::Held::of(got);
+            for (secret, why) in held.denied() {
+                eprintln!("AzCI: {}", plain(&format!("{name} gets no job that reads {secret}: {why}")));
+            }
+            held
         })
         .collect();
     let mut hidden: Vec<String> = held.iter().flat_map(ci_secrets::Held::hidden).collect();
@@ -2089,6 +2151,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             attempts: Rc::clone(&attempts),
             tools: Rc::clone(&tools),
             secrets: held.next().unwrap_or_default(),
+            judge: Rc::clone(&spawner.judge),
         })
         .collect();
     let mut nodes: Vec<Node> = Vec::new();
@@ -2224,7 +2287,7 @@ impl Mesh {
             }
         }
         for member in &fleet.members {
-            if let Err(why) = member.fits().and_then(|()| member.open()) {
+            if let Err(why) = member.fits().map_err(|why| why.to_string()).and_then(|()| member.open()) {
                 eprintln!("AzCI: {}", plain(&format!("{}: {why}", member.name)));
             }
         }
