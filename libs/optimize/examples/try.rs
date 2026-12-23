@@ -1,5 +1,5 @@
 //! `try score PICTURE OTHER`: how alike two pictures look. `try FILE...`: what AVIF and WebP make of pictures at some strengths, how much they lose, and how long it takes.
-use azlin_optimize::{avif::{write as avif, How}, look::alike, picture::{forms, Form, Wish}, read::{read, Pixels}};
+use azlin_optimize::{avif::{threads as threads_of, write as avif, How}, look::alike, picture::{forms, Form, Wish}, read::{read, Pixels}};
 use std::time::Instant;
 fn webp(p: &Pixels) -> Vec<u8> {
     let mut out = Vec::new();
@@ -33,7 +33,7 @@ fn main() {
         if std::env::var_os("SHORT").is_some() { continue; }
         for speed in [6u8, 8, 10] { for quantizer in [40usize, 70, 100, 130] {
             let t = Instant::now();
-            let m = avif(&p.rgba, p.width, p.height, p.alpha, How { quantizer, speed, halved: p.halved, display_p3: false, threads }).unwrap();
+            let m = avif(&p.rgba, p.width, p.height, p.alpha, How { quantizer, speed, halved: p.halved, display_p3: false, threads }, &threads_of(threads).unwrap()).unwrap();
             let e = t.elapsed(); let t = Instant::now();
             let s = alike(&p.rgba, &m.rgba, p.width, p.height, p.alpha);
             println!("  avif speed {speed} q {quantizer:3}: {:8} bytes {:4.0}%  {:.1?}  {:.1} s, look {:.1} s", m.file.len(), 100.0 * m.file.len() as f64 / bytes.len() as f64, s, e.as_secs_f64(), t.elapsed().as_secs_f64());
