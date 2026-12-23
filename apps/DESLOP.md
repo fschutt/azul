@@ -194,13 +194,13 @@ Three things are set up, and every screen calls them by these words:
 | Noun | What it is |
 | --- | --- |
 | Runner | a server, dedicated or a VPS |
-| Page | a site; many pages share the runners |
+| Website | what visitors open; many websites share the runners |
 | Database | plugged in from a database provider; Azlin hosts none |
 
-The sidebar says "Runners", "Pages" and "Databases" ("Runner", "Seiten", "Datenbanken"). The
-guide on the Overview says "Set up your first runner", "Set up your first page" and "Set up
-your first database" ("Richten Sie Ihren ersten Runner ein", "Richten Sie Ihre erste Seite
-ein", "Richten Sie Ihre erste Datenbank ein"). What few people change about a database
+The sidebar says "Runners", "Websites" and "Databases" ("Runner", "Websites", "Datenbanken"). The
+guide on the Overview says "Set up your first runner", "Set up your first website" and "Set up
+your first database" ("Richten Sie Ihren ersten Runner ein", "Richten Sie Ihre erste
+Website ein", "Richten Sie Ihre erste Datenbank ein"). What few people change about a database
 (rule 11) comes last, under "Advanced".
 
 The guide has no row for a server: a server is a runner, and "Set up your first runner" is its

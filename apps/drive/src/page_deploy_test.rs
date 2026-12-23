@@ -1,4 +1,4 @@
-//! "Package as page" and `/deploy` without a window: which proxy and where the file goes, the owner key in a keyring, the file the proxy
+//! "Package as website" and `/deploy` without a window: which proxy and where the file goes, the owner key in a keyring, the file the proxy
 //! opens, the words for what is wrong, and the folder of a template.
 
 use std::sync::Arc;
@@ -569,10 +569,10 @@ fn without_a_keyring_the_words_point_to_the_command_line_and_no_key_file_is_made
     let line = |text: &'static str| text.lines().find(|line| line.starts_with("azdrive-page-no-keyring = ")).unwrap();
     assert_eq!(
         line(EN),
-        "azdrive-page-no-keyring = This computer has no keychain for the owner key. Package the page with the azproxy command line, which keeps the key in a file."
+        "azdrive-page-no-keyring = This computer has no keychain for the owner key. Package the website with the azproxy command line, which keeps the key in a file."
     );
     assert_eq!(
         line(DE),
-        "azdrive-page-no-keyring = Dieser Computer hat keinen Schlüsselbund für den Eigentümerschlüssel. Verpacken Sie die Seite mit der Kommandozeile von azproxy, die den Schlüssel in einer Datei hält."
+        "azdrive-page-no-keyring = Dieser Computer hat keinen Schlüsselbund für den Eigentümerschlüssel. Verpacken Sie die Website mit der Kommandozeile von azproxy, die den Schlüssel in einer Datei hält."
     );
 }

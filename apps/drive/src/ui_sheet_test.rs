@@ -88,12 +88,12 @@ fn a_local_file_has_a_share_row_after_open_where_the_platform_shares() {
     assert!(!with[2].danger);
     assert!(labels.contains(&"azdrive-sheet-share"));
     assert_eq!(item_rows(&file("a.pdf"), true, true).len(), 7, "a cloud file: no Share");
-    assert_eq!(item_rows(&folder("src"), false, true).len(), 10, "a folder: no Share, but New website, Package as page and Send to admin");
+    assert_eq!(item_rows(&folder("src"), false, true).len(), 10, "a folder: no Share, but New website, Package as website and Send to admin");
     assert_eq!(item_rows(&file("a.pdf"), false, false).len(), 7, "no share sheet: no Share");
     assert_eq!(with.len(), 8);
 }
 
-/// A folder of this computer has "Package as page" before Properties; a folder of a cloud drive and a file have none.
+/// A folder of this computer has "Package as website" before Properties; a folder of a cloud drive and a file have none.
 #[test]
 fn a_local_folder_has_a_package_as_page_row_before_properties() {
     let rows = item_rows(&folder("site"), false, false);

@@ -3581,7 +3581,7 @@ fn zip_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     );
 }
 
-/// The folder "Package as page" and `/deploy` make a page of and the root of its drive: the selected folder when one folder is
+/// The folder "Package as website" and `/deploy` make a page of and the root of its drive: the selected folder when one folder is
 /// selected, else the open folder. Not on a drive that is not a folder of this computer (the packager reads files), not a whole
 /// drive.
 ///
@@ -3597,7 +3597,7 @@ pub(crate) fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static
     Ok((folder, root))
 }
 
-/// Package as page and `/deploy`: the folder as one `.sdt` file for a proxy of azproxy. With `deploy` the file goes where the
+/// Package as website and `/deploy`: the folder as one `.sdt` file for a proxy of azproxy. With `deploy` the file goes where the
 /// proxy follows; else it stays next to the folder.
 fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, deploy: bool, args: &str) {
     let proxy = match page_deploy::words_of(args) {
