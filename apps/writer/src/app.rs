@@ -449,10 +449,14 @@ impl AppState {
     }
 
     /// The write of `markdown` as document `id` failed. A document that was closed while it was written is open again: the text is in no file.
-    /// Not when a newer text waits (its own write answers for it) and not for a document that was deleted.
+    /// Not when a newer text waits (its own write answers for it), not for a document that was deleted, and not when the file has the text.
     pub fn keep_unwritten(&mut self, id: &str, markdown: &str) {
         let waits = self.queued_saves.iter().any(|(i, ..)| i == id);
         if waits || self.index_of(id).is_some() || self.deleted.iter().any(|gone| gone == id) {
+            return;
+        }
+        if self.had_nothing_new(id, markdown) {
+            self.forget_closed(id);
             return;
         }
         let doc = azul::widgets::RichTextDoc::create_from_markdown(markdown);
@@ -490,6 +494,21 @@ impl AppState {
         if let Some(own) = self.closed_marks.remove(&model.id) {
             model.mark_own(own);
         }
+    }
+
+    /// Whether nothing of document `id`, which was closed, is only here: `markdown`, which was on its way, is the text that its file had. (Its
+    /// mark was new, or the Share sheet looked at the file.)
+    #[must_use]
+    pub fn had_nothing_new(&self, id: &str, markdown: &str) -> bool {
+        let known = self.closed_files.get(id).map(|known| known.text.as_str()).filter(|text| !text.is_empty());
+        self.queued_text(id).is_none() && known == Some(markdown)
+    }
+
+    /// What was kept of document `id` when it was closed is not needed any more.
+    pub fn forget_closed(&mut self, id: &str) {
+        self.closed_origins.remove(id);
+        self.closed_marks.remove(id);
+        self.closed_files.remove(id);
     }
 
     /// The text of document `id` that waits for the write on its way.

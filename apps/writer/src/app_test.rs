@@ -320,6 +320,22 @@ fn a_shared_document_opened_again_while_it_is_being_written_is_not_put_on_top_of
 }
 
 #[test]
+fn a_document_that_nobody_changed_stays_closed_when_its_write_fails() {
+    let mut st = state();
+    let one = saved("x", "one").saved;
+    for by in [Writers::One, Writers::Several] {
+        st.closed_files.insert(String::from("a"), ClosedFile { text: one.clone(), by });
+        assert!(st.had_nothing_new("a", &one) && !st.had_nothing_new("a", "one and two\n"));
+        st.keep_unwritten("a", &one);
+        assert!(st.open.is_empty() && st.closed_files.is_empty());
+    }
+    // One that never had a file has its text only here.
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::new(), by: Writers::One });
+    st.keep_unwritten("a", &one);
+    assert_eq!(st.open.len(), 1);
+}
+
+#[test]
 fn a_shared_document_whose_write_failed_after_it_was_closed_comes_back_with_changes_and_no_older_file() {
     use azlin_together_ui::program::Program as _;
     let mut st = state();
@@ -391,6 +407,11 @@ fn a_file_that_is_to_say_what_it_was_made_from_is_written_and_its_document_has_n
     // (The second one has no file yet.)
     assert_eq!(st.unmarked_files(), [0]);
     assert!(!st.open[0].is_dirty());
+    // The first text of the second one is being written, without the mark: it is written once more.
+    st.pending_saves.push((String::from("b"), st.open[1].markdown()));
+    st.set_text_mark("b", mark);
+    assert_eq!(st.unmarked_files(), [0, 1]);
+    st.open[1].is_mark_old = false;
     st.open[0].save_failed = true;
     assert!(st.unmarked_files().is_empty(), "it is tried again with the others that failed");
 }

@@ -551,9 +551,13 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             if let Some(mark) = st.sent.remove(&id) {
                                 st.on_disk.insert(id.clone(), mark);
                             }
+                            let waits = st.queued_text(&id).is_some();
                             // the document may have been closed while its write was on the way
                             if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
-                                doc.saved = markdown;
+                                // (The mark is that of the text that waits: for a shared one that was opened again, this text is no older file.)
+                                if !(waits && doc.saved.is_empty()) {
+                                    doc.saved = markdown;
+                                }
                                 doc.save_failed = false;
                             } else if let Some(known) = st.closed_files.get_mut(&id) {
                                 known.text = markdown;
@@ -563,9 +567,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         close = true;
                         commands::after_write(st, &mut info, &handle, &id);
                         if !st.is_saving_doc(&id) {
-                            st.closed_origins.remove(&id);
-                            st.closed_marks.remove(&id);
-                            st.closed_files.remove(&id);
+                            st.forget_closed(&id);
                         }
                     }
                     (Some(id), Err(e)) => {

@@ -80,8 +80,6 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     // (What waited for another write is old by now, and the mark is that of the newest text. A text that has to wait gets its mark now: its
     // document may be closed when it is written.)
     if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
-        // (The text that is written says it.)
-        doc.is_mark_old = false;
         if st.shared.of(&id).is_some() {
             markdown = doc.markdown();
             if let Some(mark) = st.shared.saving(&id, doc.doc()) {
@@ -91,6 +89,10 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     }
     if st.queue_save(&id, &markdown, tag) {
         return;
+    }
+    // (The text that is written now says from which one it was made. One that is on its way already may have been sent without that.)
+    if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
+        doc.is_mark_old = false;
     }
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
     let text = storage::with_text_mark(text, st.text_marks.get(&id).copied());
@@ -153,7 +155,7 @@ pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, ap
 }
 
 /// The file of document `id`, which nobody writes together on this device, is another one than the app knows: `markdown` was not written, and the
-/// document can go on with the file ([`AppState::meets`]). `false`: both were changed.
+/// document can go on with the file ([`AppState::meets`]), or was closed and had no text of its own. `false`: both were changed.
 pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, markdown: &str, theirs: &[u8]) -> bool {
     let text = String::from_utf8_lossy(theirs);
     let read = storage::from_file_text(&text);
@@ -189,6 +191,10 @@ pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &
             newest = Some(doc.markdown());
         }
     } else {
+        if st.had_nothing_new(id, markdown) {
+            st.forget_closed(id);
+            return true;
+        }
         // It was closed: the text that was on its way is written again.
         if meets != Meets::SameText {
             return false;

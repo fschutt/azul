@@ -57,8 +57,9 @@ impl Program for AppState {
 
     fn set_text_mark(&mut self, id: &str, mark: TextMark) {
         self.text_marks.insert(id.to_string(), mark);
-        // (A document without a file has nothing that says anything.)
-        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id && !d.saved.is_empty()) {
+        // (A document without a file, and with none on its way, has nothing that says anything.)
+        let is_on_its_way = self.is_saving_doc(id);
+        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id && (is_on_its_way || !d.saved.is_empty())) {
             doc.is_mark_old = true;
         }
     }
