@@ -53,6 +53,7 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
     let (public, secret) = keys();
     let good = full().body();
     let first = format!("server fra1 {} 203.0.113.10:443\n", id(1));
+    let last = good.lines().find(|line| line.starts_with("server sfo1 ")).map(|line| format!("{line}\n")).unwrap();
     let name = |name: &str| name.to_string();
     let bad = [
         (good.replace("serial 4", "serial 04"), Wrong::OtherWriting),
@@ -82,7 +83,8 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
         (good.replace(&format!("removed {} 2", id(0x40)), &format!("removed {}", id(0x40))), Wrong::NoRemoval),
         (good.replace(&format!("removed {} 2", id(0x40)), &format!("removed {} 02", id(0x40))), Wrong::OtherWriting),
         (good.replace(&id(0x50).to_string(), &id(0x51).to_string()).replace(&id(3).to_string(), &id(0x51).to_string()), Wrong::WasRemoved(name("ams.2"))),
-        (format!("{}{first}", good.replace(&first, "")), Wrong::OtherWriting),
+        (format!("{}{first}", good.replace(&first, "")), Wrong::Order),
+        (format!("{}{last}", good.replace(&last, "")), Wrong::OtherWriting),
         (good.trim_end().to_string(), Wrong::NoSignature),
     ];
     for (body, wrong) in bad {
@@ -147,6 +149,8 @@ fn only_a_newer_list_of_this_network_is_taken() {
     assert_eq!(judged(&twin), Ok(Taken { held: held.clone(), news: News::Conflict { serial: 4 }, theirs: Known::alone(twin.clone()).stand() }));
     let foreign = signed(List { origin: [9; 16], ..list(5, &[one.clone()]) }, &secret);
     assert_eq!(judged(&foreign), Err(Refused::OtherOrigin));
+    let again = signed(List { origin: [9; 16], ..list(1, &[one.clone()]) }, &secret);
+    assert_eq!(judged(&again), Err(Refused::OtherOrigin), "a network that was founded again is another one and not an older one");
     assert_eq!(judge(None, &held.text(), "main", &public), taken(&held, News::Newer));
     assert_eq!(judge(None, &held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
     // The clock of the owner was a year ahead, or this one is behind: that is no reason to stay with an older list.

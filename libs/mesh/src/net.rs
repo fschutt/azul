@@ -16,7 +16,7 @@ use crate::{
     door::{Begun, BEGIN_TIME},
     fault::Fault,
     files::{self, Came, Finished, Getting, NoSource, NotFetched, Shelf, Source, Step, Unfinished},
-    kept::{Kept, Next, NotCompared, Theirs, MOST_ANSWER},
+    kept::{news_of_both, Kept, Next, NotCompared, Theirs, MOST_ANSWER},
     link::Link,
     list::{Known, News},
     me::Me,
@@ -41,10 +41,10 @@ struct Roster {
 fn compare(me: &Me, kept: &Kept, peer: &Arc<Peer>) -> Result<News, Arc<NotCompared>> {
     let ask = |words: &[u8]| kept.take(&peer.id, peer.ask(me, &Question { words, most: MOST_ANSWER, wait: SHORT, may_repeat: true }));
     let first = ask(&kept.question())?;
-    if let Next::Ask(more) = &first.next {
-        ask(more)?;
+    match &first.next {
+        Next::Nothing => Ok(first.news),
+        Next::Ask(more) => news_of_both(first.news, ask(more)),
     }
-    Ok(first.news)
 }
 
 /// A network with this server in it.
@@ -70,13 +70,13 @@ impl Net {
             // drop: without a thread that server is one that was not asked, and its row says so
             drop(thread::Builder::new().spawn(move || {
                 // drop: nobody listens any more when the time was over
-                drop(says.send(compare(&me, &kept, &peer).is_ok()));
+                drop(says.send(compare(&me, &kept, &peer)));
             }));
         }
         drop(says);
         let mut answered = 0;
-        while let Ok(is_answered) = said.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            answered += usize::from(is_answered);
+        while let Ok(compared) = said.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            answered += usize::from(compared.is_ok());
         }
         let begun = Begun::with(&net.kept, peers.len(), answered);
         (net, begun)

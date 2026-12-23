@@ -94,6 +94,8 @@ struct World<'a> {
     /// Which side of the split each server is on.
     side: Vec<u64>,
     calm: bool,
+    /// How many lists the owner has signed by now.
+    signed: u64,
     conflicts: usize,
     /// How often a server heard that a change was lost.
     lost: usize,
@@ -122,7 +124,7 @@ impl World<'_> {
                 stand[..8].copy_from_slice(&(u64::MAX - self.dice.below(3)).to_be_bytes());
                 Message::Holds(stand)
             }
-            1 => Message::List(self.signings.lists[self.dice.below(3) as usize].text().to_string()),
+            1 => Message::List(self.signings.lists[self.dice.below(self.signed.min(3)) as usize].text().to_string()),
             _ => Message::List(self.signings.lies[self.dice.below(count) as usize].clone()),
         };
         self.send(LIAR, to, message);
@@ -190,11 +192,12 @@ fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the
     let signings = Signings::new();
     let (mut conflicts, mut lost, mut removals, mut twins) = (0, 0, 0, 0);
     for seed in 0..60 {
-        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![Known::alone(signings.lists[0].clone()); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, conflicts: 0, lost: 0, removals: 0, now: 0 };
+        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![Known::alone(signings.lists[0].clone()); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, signed: 1, conflicts: 0, lost: 0, removals: 0, now: 0 };
         for next in &signings.lists[1..] {
             for _ in 0..world.dice.below(120) {
                 world.beat();
             }
+            world.signed = next.list().serial;
             // The owner gives the new list to one server, or to two; the other side of a split hears nothing.
             let first = 1 + world.dice.below(4) as usize;
             let give = |held: &mut Known| *held = judge(Some(held), next.text(), "main", &signings.owner).unwrap().held;

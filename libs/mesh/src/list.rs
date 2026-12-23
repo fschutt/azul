@@ -690,6 +690,12 @@ fn says_more(text: &str, list: &List) -> bool {
     text.lines().filter(|line| line.starts_with("removed ")).take(MOST_REMOVED).any(|line| Removed::parse(line).is_none_or(|removed| !list.is_removed(&removed.id)))
 }
 
+/// Whether a text says, unchecked, that it is a list of the network with this origin. One of another network is never an older one, whatever its number is: a
+/// network that was founded again begins with number 1.
+fn says_origin(text: &str, origin: &[u8; 16]) -> bool {
+    text.lines().nth(4).and_then(|line| line.strip_prefix("origin ")) == Some(hex(origin).as_str())
+}
+
 /// What `newer` changes for somebody who holds `held`. Of a list that is further back than the ones it names, nobody can say whether it was made from it.
 fn news_of(held: &List, newer: &List) -> News {
     match usize::try_from(newer.serial - held.serial - 1) {
@@ -720,7 +726,8 @@ pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyK
                 continue;
             }
             // Before the work of a signature: a true one is no better.
-            if said_serial(text).is_some_and(|serial| serial < known.newest.list.serial) && !says_more(text, &known.list) {
+            let newest = &known.newest.list;
+            if said_serial(text).is_some_and(|serial| serial < newest.serial) && says_origin(text, &newest.origin) && !says_more(text, &known.list) {
                 continue;
             }
         }

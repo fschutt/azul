@@ -75,7 +75,8 @@ pub struct Folder(PathBuf);
 
 impl Folder {
     pub fn new(test: &str) -> Folder {
-        let path = std::env::temp_dir().join(format!("azlin-mesh-{test}-{}", std::process::id()));
+        // Each test has a thread of its own, so two with one name do not take away the folder of each other.
+        let path = std::env::temp_dir().join(format!("azlin-mesh-{test}-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&path).unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
