@@ -121,6 +121,8 @@ run("--dry-run", "--list", str(LIST), str(OUT), env={"AZCI_POLICY": str(identity
 run("--list", str(LIST), str(OUT), env={**env, "AZCI_POLICY": str(identity)})
 check(rows(store, "SELECT COUNT(*) FROM tools WHERE encoding = 'identity'") == [[2]]
       and rows(store, "SELECT encoding FROM artifacts") == [["identity"]], "upload with the identity policy stores the bytes as they are")
+code, said = result("--list", str(LIST), str(OUT), env={"AZCI_POLICY": str(identity)})
+check(code != 0 and "Nothing was uploaded" in said, "an upload without a store or its token is no green end")
 said = run("--recompress", str(OUT), env={**env, "AZCI_POLICY": str(packed)})
 print(said, end="")
 t = {r[0]: r for r in rows(store, "SELECT name, digest, size, stored_size, encoding, chunks FROM tools")}
@@ -497,6 +499,13 @@ for what, change, text in (("a run of single cases", lambda r: r.update(all_case
 (pub_dir / "conformance.json").unlink()
 code, said = result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
 check(code != 0 and "run libs/azci-tools/conformance/run.py" in said, "a tool without a conformance record is refused")
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [], "skipped": [{"name": "make", "version": "4.4.2", "why": "it is built on Linux"}]}))
+code, said = result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+check(code == 0 and "skip make 4.4.2: it is built on Linux" in said, "a tool that ingest.sh skipped is named")
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+unproven_folder = WORK / "folder-unproven"
+code, said = result("--folder", str(unproven_folder), str(pub_dir), env={"AZCI_POLICY": str(identity)})
+check(code != 0 and "run libs/azci-tools/conformance/run.py" in said and not (unproven_folder / "index.json").exists(), "a folder of a store takes no tool without a conformance record either")
 (pub_dir / "unproven").unlink()
 
 # put(): a retry with fewer parts takes the parts of the upload that stopped away
