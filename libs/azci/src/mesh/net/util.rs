@@ -209,7 +209,7 @@ impl Home {
     /// Makes the folder and closes it to other users (mode 0700 on Unix, at every call). An error names the reason the folder stays
     /// open: the keys in it would be open to the other accounts of the machine.
     pub fn ensure(&self) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        crate::private::make_folder(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

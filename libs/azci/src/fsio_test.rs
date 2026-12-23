@@ -122,6 +122,8 @@ fn a_private_file_is_whole_and_closed_to_others() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // azci refuses a folder of its own that other accounts can write in, and a window has the umask of the user, often 002
+        assert_eq!(fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }
 

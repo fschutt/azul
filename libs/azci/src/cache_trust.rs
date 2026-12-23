@@ -307,7 +307,7 @@ pub fn create_node_key(path: &Path) -> Result<Signing, String> {
     azul_crypto::Rng::fill(&mut OsRng, &mut seed).map_err(|_| "the system gave no randomness".to_string())?;
     let text = format!("{NODE_KEY_HEADER}\nsuite={}\niroh={}\nsign={}\n", SUITE.0, encode_hex(&seed), encode_hex(&signing.keys.to_bytes()));
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let mut file = crate::private::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;

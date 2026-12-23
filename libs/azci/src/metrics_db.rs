@@ -6,10 +6,7 @@
 //! turso's IO is synchronous inside the process, so its futures complete without a reactor and a busy-polling
 //! `block_on` is enough.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use turso::{params::Params, Builder, Connection, Database, Value};
 
@@ -178,7 +175,7 @@ impl Db {
     /// Opens the database at `path`, and makes it, with its folder, if it is not there.
     pub fn open(path: &Path) -> Result<Db, String> {
         if let Some(folder) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(folder).map_err(|e| Db::error(path, e))?;
+            crate::private::make_folder(folder).map_err(|e| Db::error(path, e))?;
         }
         let name = path.to_str().ok_or_else(|| Db::error(path, "the path is not UTF-8"))?;
         let database = block_on(Builder::new_local(name).build()).map_err(|e| Db::error(path, e))?;
