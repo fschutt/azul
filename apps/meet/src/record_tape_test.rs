@@ -44,16 +44,17 @@ fn quiet() -> impl FnMut() {
 #[test]
 fn only_the_voices_that_agreed_are_on_the_tape_from_a_moment_after_the_yes() {
     let (mut tape, turns) = Tape::new();
-    let (ben, cleo) = (vec![1_000i16; TURN], vec![9_000i16; TURN]);
+    let ben = vec![1_000i16; TURN];
     let play = |tape: &mut Tape, turns: usize| {
         for _ in 0..turns {
-            assert!(tape.turn([(BEN, RATE, ben.as_slice()), (CLEO, RATE, cleo.as_slice())]));
+            assert!(tape.turn([(BEN, RATE, ben.as_slice())]));
         }
     };
     play(&mut tape, 5);
     assert!(!tape.has_sound(), "nobody agreed yet");
     tape.set_voices(&BTreeSet::from([BEN]));
-    play(&mut tape, 15);
+    // 50 turns are a second after the yes, and 49 the rest of the hush after his own last word before it
+    play(&mut tape, 105);
     assert!(tape.has_sound());
     tape.set_voices(&BTreeSet::new());
     play(&mut tape, 5);
@@ -61,33 +62,40 @@ fn only_the_voices_that_agreed_are_on_the_tape_from_a_moment_after_the_yes() {
     let place = Place::new("voices");
     assert_eq!(write(&place.file(), &turns, &mut quiet()).expect("written"), End::Stopped);
     let heard = sound(&place.file());
-    assert_eq!(heard.len(), TURN * 25);
-    assert!(heard[..TURN * 15].iter().all(|v| *v == 0), "before the yes, and what the call still had to play then");
-    assert!(heard[TURN * 15..TURN * 20].iter().all(|v| (i32::from(*v) - 1_000).abs() < 3), "Ben alone: {}", heard[TURN * 15]);
-    assert!(heard[TURN * 20..].iter().all(|v| *v == 0), "taken back: at once");
+    assert_eq!(heard.len(), TURN * 115);
+    assert!(heard[..TURN * 104].iter().all(|v| *v == 0), "before the yes, and what the call still had to play then");
+    assert!(heard[TURN * 104..TURN * 110].iter().all(|v| (i32::from(*v) - 1_000).abs() < 3), "Ben: {}", heard[TURN * 104]);
+    assert!(heard[TURN * 110..].iter().all(|v| *v == 0), "taken back: at once");
 }
 
 #[test]
-fn ones_own_voice_is_left_out_while_one_that_did_not_agree_sounds() {
+fn nobody_is_on_the_tape_while_one_that_did_not_agree_sounds() {
     let (mut tape, turns) = Tape::new();
     let mine = vec![0.25; TURN];
-    let cleo = vec![9_000i16; TURN];
-    tape.push_mine(RATE, &vec![0.25; TURN * 3]);
-    assert!(tape.turn([]));
-    assert!(tape.turn([(CLEO, RATE, cleo.as_slice())]));
-    for _ in 2..=21 {
-        tape.push_mine(RATE, &mine);
+    let (ben, cleo) = (vec![1_000i16; TURN], vec![9_000i16; TURN]);
+    tape.set_voices(&BTreeSet::from([BEN]));
+    // the second after Ben's yes
+    for _ in 0..50 {
         assert!(tape.turn([]));
     }
-    assert_eq!(tape.left_out_ms(), 20 * TURN_MS);
+    tape.push_mine(RATE, &vec![0.25; TURN * 3]);
+    assert!(tape.turn([(BEN, RATE, ben.as_slice())]));
+    // Ben comes first in this turn, and has a rest of Cleo in his microphone
+    assert!(tape.turn([(BEN, RATE, ben.as_slice()), (CLEO, RATE, cleo.as_slice())]));
+    for _ in 0..HUSH {
+        tape.push_mine(RATE, &mine);
+        assert!(tape.turn([(BEN, RATE, ben.as_slice())]));
+    }
+    assert_eq!(tape.left_out_ms(), HUSH * TURN_MS);
     drop(tape);
     let place = Place::new("mine");
     assert_eq!(write(&place.file(), &turns, &mut quiet()).expect("written"), End::Stopped);
     let heard = sound(&place.file());
-    assert_eq!(heard.len(), TURN * 22);
-    assert!(heard[..TURN].iter().all(|v| (i32::from(*v) - 8_191).abs() < 3));
-    assert!(heard[TURN..TURN * 21].iter().all(|v| *v == 0), "the loudspeaker gives Cleo to this microphone");
-    assert!(heard[TURN * 21..].iter().all(|v| (i32::from(*v) - 8_191).abs() < 3));
+    assert_eq!(heard.len(), TURN * 102);
+    let both = |part: &[i16]| part.iter().all(|v| (i32::from(*v) - 9_191).abs() < 4);
+    assert!(both(&heard[TURN * 50..TURN * 51]), "{}", heard[TURN * 50]);
+    assert!(heard[TURN * 51..TURN * 101].iter().all(|v| *v == 0), "a loudspeaker gives Cleo to every microphone");
+    assert!(both(&heard[TURN * 101..]), "{}", heard[TURN * 101]);
 }
 
 #[test]

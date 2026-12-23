@@ -18,6 +18,8 @@ use crate::{
 const DIRECT: &str = "_direct-calls";
 /// How long a recording is silent from its beginning before the window says so, ms.
 const SILENT_FOR_MS: u64 = 5_000;
+/// How long a question stands before a yes counts, ms: a click that was meant for the one before it says nothing about this one.
+const QUESTION_STANDS_MS: u64 = 500;
 /// The longest name in the strip at the top.
 const NAME_AT_MOST: usize = 40;
 
@@ -30,8 +32,8 @@ pub(crate) struct Writing {
     about: Arc<Mutex<String>>,
     /// How it ended, when the writer is through.
     done: Arc<Mutex<Option<End>>>,
-    /// What the window said last of it.
-    told: OwnState,
+    /// What the window said last of it, and to how many it is not shown.
+    told: (OwnState, usize),
 }
 
 /// This device's recording, as the window has it.
@@ -86,6 +88,7 @@ impl Unsaid {
             Word::Started(_) | Word::Ended(_) => 0,
             Word::Yes(_) | Word::No(_) => 1,
             Word::In(_) | Word::Out(_) => 2,
+            Word::Seen(_) => 3,
         };
         self.0.retain(|(to, before)| *to != handle || subject(*before) != subject(word));
         self.0.push((handle, word));
@@ -225,13 +228,17 @@ pub(crate) struct View {
     pub mark: String,
     /// While this device records: who is not in it (they said no, or nothing yet). Empty otherwise.
     pub missing: String,
-    /// Whose question is still open: key and name.
+    /// While this device records: whose window has not said that it shows the mark. Empty otherwise.
+    pub unaware: String,
+    /// Whose question is still open, the oldest first: key and name.
     pub asks: Vec<(u64, String)>,
     /// In whose recordings this person's voice is, in words, and their keys. Empty: in none.
     pub inside: String,
     pub inside_of: Vec<u64>,
     /// Who was told to leave the voice out and has not said yet that it is. Empty: nobody.
     pub leaving: String,
+    /// The voice is out of a recording that has what was said before.
+    pub keeps_some: bool,
 }
 
 /// A participant as the strip names them: never nothing, and never so long that it pushes the rest away.
@@ -249,7 +256,10 @@ pub(crate) fn view(s: &MeetState) -> View {
     let own = s.recordings.own();
     let mut who: Vec<String> = own.iter().map(|_| t("azmeet-transcribe-you")).collect();
     let (mut asks, mut inside, mut inside_of, mut leaving) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (key, theirs) in s.recordings.theirs() {
+    let mut theirs: Vec<_> = s.recordings.theirs().collect();
+    theirs.sort_by_key(|(_, theirs)| theirs.turn);
+    let keeps_some = theirs.iter().any(|(_, theirs)| theirs.keeps_some());
+    for (key, theirs) in theirs {
         let name = shown_name(&name_of(s, key));
         who.push(name.clone());
         match theirs.answer {
@@ -264,7 +274,52 @@ pub(crate) fn view(s: &MeetState) -> View {
     }
     let list = |names: Vec<String>| if names.is_empty() { String::new() } else { azul_appkit::l10n::and_list(names) };
     let missing = own.iter().flat_map(|own| own.people.values()).filter(|said| said.here && !said.is_in()).map(|said| shown_name(&said.name)).collect();
-    View { own: own_state(s), runs: !who.is_empty(), mark: list(who), missing: list(missing), asks, inside: list(inside), inside_of, leaving: list(leaving) }
+    let unaware = s.recordings.unaware(sound_at(s)).map(|said| shown_name(&said.name)).collect();
+    View {
+        own: own_state(s),
+        runs: !who.is_empty(),
+        mark: list(who),
+        missing: list(missing),
+        unaware: list(unaware),
+        asks,
+        inside: list(inside),
+        inside_of,
+        leaving: list(leaving),
+        keeps_some,
+    }
+}
+
+/// The question the window shows, and since when.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Question {
+    /// Whose recording, and its number.
+    of: Option<(u64, u32)>,
+    since_ms: u64,
+}
+
+impl Question {
+    /// `first` is the question that is asked at `now_ms`.
+    fn look(&mut self, first: Option<(u64, u32)>, now_ms: u64) {
+        if self.of != first {
+            *self = Question { of: first, since_ms: now_ms };
+        }
+    }
+
+    /// A yes to the recording of `key` that is pressed at `now_ms` was meant for it.
+    fn is_meant(&self, key: u64, now_ms: u64) -> bool {
+        self.of.is_some_and(|(of, _)| of == key) && now_ms >= self.since_ms.saturating_add(QUESTION_STANDS_MS)
+    }
+}
+
+/// The question that is asked now: the oldest one without an answer.
+fn first_question(s: &MeetState) -> Option<(u64, u32)> {
+    let open = s.recordings.theirs().filter(|(_, theirs)| theirs.answer == Answer::NotYet);
+    open.min_by_key(|(_, theirs)| theirs.turn).map(|(key, theirs)| (key, theirs.number))
+}
+
+/// Who records, besides this device, for the system's notice: the id of the recording and the name.
+pub(crate) fn recorders(s: &MeetState) -> Vec<(String, String)> {
+    s.recordings.theirs().map(|(key, theirs)| (format!("{key}_{}", theirs.number), shown_name(&name_of(s, key)))).collect()
 }
 
 /// "Record this call" and "Stop recording".
@@ -301,7 +356,7 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     let Some(word) = s.recordings.start(now as u32, now, people) else {
         return Ok(());
     };
-    s.writing = Some(Writing { file: file.clone(), about: Arc::default(), done: Arc::default(), told: OwnState::Runs });
+    s.writing = Some(Writing { file: file.clone(), about: Arc::default(), done: Arc::default(), told: (OwnState::Runs, 0) });
     say_about(s);
     let Some((about, done)) = s.writing.as_ref().map(|writing| (writing.about.clone(), writing.done.clone())) else {
         return Ok(());
@@ -361,8 +416,8 @@ pub(crate) fn stop(s: &mut MeetState) {
     say_to_all(s, word);
 }
 
-/// The file beside the sound. Times of the voices are ms of the sound; `lost_ms` of it are silence because the computer was too slow, and for
-/// `own_voice_left_out_ms` the voice of the person who records is missing, since one that did not agree could be heard with it.
+/// The file beside the sound. Times of the voices are ms of the sound; `lost_ms` of it are silence because the computer was too slow, and
+/// `left_out_ms` because somebody spoke who did not agree.
 fn about_text(me: &str, own: &Own, ended: Option<u64>, tape: Option<&Tape>) -> String {
     let voices: Vec<_> = own
         .people
@@ -371,7 +426,7 @@ fn about_text(me: &str, own: &Own, ended: Option<u64>, tape: Option<&Tape>) -> S
         .collect();
     let text = serde_json::json!({
         "format": 1, "by": me, "started_unix_ms": own.started_unix_ms, "ended_unix_ms": ended, "voices": voices,
-        "lost_ms": tape.map_or(0, Tape::lost_ms), "own_voice_left_out_ms": tape.map_or(0, Tape::left_out_ms),
+        "lost_ms": tape.map_or(0, Tape::lost_ms), "left_out_ms": tape.map_or(0, Tape::left_out_ms),
     });
     format!("{text:#}\n")
 }
@@ -398,6 +453,9 @@ pub(crate) fn on_message(s: &mut MeetState, key: u64, bytes: &[u8]) -> Option<bo
         say_about(s);
         eprintln!("[azmeet] {}: {} says {word:?}", s.name, name_of(s, key));
     }
+    if let (Word::Started(number), Some(handle)) = (word, handle_of(s, key)) {
+        say(s, handle, Word::Seen(number));
+    }
     // An answer is answered, also one that changes nothing: the window over there says "recorded" until it hears this.
     if matches!(word, Word::Yes(_) | Word::No(_)) {
         if let (Some(word), Some(handle)) = (s.recordings.reply(key), handle_of(s, key)) {
@@ -410,7 +468,8 @@ pub(crate) fn on_message(s: &mut MeetState, key: u64, bytes: &[u8]) -> Option<bo
 /// A peer is in the call: it hears of a recording that runs, and is asked.
 pub(crate) fn connected(s: &mut MeetState, handle: u64, key: u64) {
     let name = name_of(s, key);
-    if let Some(word) = s.recordings.connected(key, &name) {
+    let at = sound_at(s);
+    if let Some(word) = s.recordings.connected(key, &name, at) {
         say(s, handle, word);
         say_about(s);
     }
@@ -444,8 +503,10 @@ pub(crate) fn tap_mine(s: &MeetState, sample_rate: u32, channels: u16, samples: 
 pub(crate) fn pump(s: &mut MeetState) -> bool {
     say_again(s);
     let looked = look(s);
+    let first = first_question(s);
+    s.question.look(first, wall_ms());
     let Some(end) = s.writing.as_ref().and_then(|writing| lock(&writing.done).take()) else {
-        let now = own_state(s);
+        let now = (own_state(s), s.recordings.unaware(sound_at(s)).count());
         let changed = s.writing.as_mut().is_some_and(|writing| std::mem::replace(&mut writing.told, now) != now);
         return looked || changed;
     };
@@ -480,6 +541,9 @@ fn answer(mut data: RefAny, answer: Answer) -> Update {
         return Update::DoNothing;
     };
     for key in keys {
+        if answer == Answer::Yes && !s.question.is_meant(key, wall_ms()) {
+            continue;
+        }
         if let (Some(word), Some(handle)) = (s.recordings.answer(key, answer), handle_of(&s, key)) {
             say(&mut s, handle, word);
         }

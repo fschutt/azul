@@ -1029,6 +1029,8 @@ struct MeetState {
     writing: Option<record_run::Writing>,
     /// What a connection did not take of the words about recordings.
     unsaid: record_run::Unsaid,
+    /// The question about this person's voice that the window shows.
+    question: record_run::Question,
     /// The recordings that the page of the open room lists.
     shelf: record_run::Shelf,
     /// The setting "Let others transcribe my voice", and what was answered in each room.
@@ -1206,6 +1208,7 @@ impl MeetState {
             writing: None,
             shelf: record_run::Shelf::default(),
             unsaid: record_run::Unsaid::default(),
+            question: record_run::Question::default(),
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),

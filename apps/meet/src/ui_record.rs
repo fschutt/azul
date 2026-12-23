@@ -21,12 +21,15 @@ const MARK: f32 = 40.0;
 const NARROW: f32 = 640.0;
 const WORDS: &str = "font-size: 0.875rem; line-height: 1.2; min-width: 0px; max-height: 34px; overflow: hidden; overflow-wrap: anywhere;";
 
-/// How high the question is, and the line about one's own voice, in a window `width` wide.
-const fn lines(width: f32) -> (f32, f32) {
+/// How high a line without a button is.
+const PLAIN: f32 = 44.0;
+
+/// How high a line with buttons is in a window `width` wide.
+const fn line_height(width: f32) -> f32 {
     if width < NARROW {
-        (88.0, 88.0)
+        88.0
     } else {
-        (44.0, 44.0)
+        PLAIN
     }
 }
 
@@ -36,15 +39,9 @@ pub(crate) fn height(rec: &View, width: f32) -> f32 {
     if !rec.runs {
         return 0.0;
     }
-    let (ask, own) = lines(width);
-    let own = if !rec.inside.is_empty() {
-        own
-    } else if !rec.leaving.is_empty() {
-        44.0
-    } else {
-        0.0
-    };
-    MARK + if rec.asks.is_empty() { 0.0 } else { ask } + own
+    let keys = line_height(width);
+    let of = |there: bool, height: f32| if there { height } else { 0.0 };
+    MARK + of(!rec.asks.is_empty(), keys) + of(!rec.inside.is_empty(), keys) + of(!rec.leaving.is_empty(), PLAIN)
 }
 
 /// The window under the strip: what the pages, the tiles and the menus have. The strip stands beside the window's controls instead of them.
@@ -66,6 +63,12 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     let mut words = t_args("azmeet-record-mark", &[("names", Arg::from(rec.mark.as_str()))]);
     if !rec.missing.is_empty() {
         words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(rec.missing.as_str()))]));
+    }
+    if !rec.unaware.is_empty() {
+        words = format!("{words} {}", t_args("azmeet-record-unaware", &[("names", Arg::from(rec.unaware.as_str()))]));
+    }
+    if rec.keeps_some {
+        words = format!("{words} {}", t("azmeet-record-kept"));
     }
     if let Some(key) = rec.own.key() {
         words = format!("{words} {}", t(key));
@@ -98,13 +101,13 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
             .as_str(),
         )
         .with_child(mark);
-    let (ask, own) = lines(window.w);
+    let keys = line_height(window.w);
     let about = |keys: Vec<u64>| RefAny::new(About { app: data.clone(), what: keys });
     // One question at a time: the next one comes with the answer.
     if let Some((key, name)) = rec.asks.first() {
         let who = about(vec![*key]);
         strip.add_child(line(
-            ask,
+            keys,
             ui::text(&t_args("azmeet-record-ask", &[("name", Arg::from(name.as_str()))]), WORDS).with_id(ids::RECORD_ASK),
             vec![
                 small_pill(&STAGE_GROUND, ids::RECORD_YES, &t("azmeet-record-yes"), false, &who, record_run::on_yes),
@@ -114,12 +117,13 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     }
     if !rec.inside.is_empty() {
         strip.add_child(line(
-            own,
-            ui::text(&t_args("azmeet-record-inside", &[("name", Arg::from(rec.inside.as_str()))]), WORDS),
+            keys,
+            ui::text(&t_args("azmeet-record-inside", &[("names", Arg::from(rec.inside.as_str()))]), WORDS),
             vec![small_pill(&STAGE_GROUND, ids::RECORD_OUT, &t("azmeet-record-out"), false, &about(rec.inside_of.clone()), record_run::on_no)],
         ));
-    } else if !rec.leaving.is_empty() {
-        strip.add_child(line(44.0, ui::text(&t_args("azmeet-record-leaving", &[("names", Arg::from(rec.leaving.as_str()))]), WORDS), Vec::new()));
+    }
+    if !rec.leaving.is_empty() {
+        strip.add_child(line(PLAIN, ui::text(&t_args("azmeet-record-leaving", &[("names", Arg::from(rec.leaving.as_str()))]), WORDS), Vec::new()));
     }
     Some(strip)
 }

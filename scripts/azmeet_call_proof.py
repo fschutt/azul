@@ -25,9 +25,10 @@ Phases (`--phases`, default all):
   mesh   Ada and Ben are in; Cleo joins late; Dan joins later: with each arrival every process
          sees all the others, hears each at its own pitch and decodes each one's pictures; the
          CPU and memory of each process at 2, 3 and 4 participants. Dan leaves; the rest go on.
-  record Ada records a call of three. Before anybody answered only she is on the tape; Ben says yes
-         and is on it, Cleo says no and never is; Ben takes his word back and is off it again. Every
-         window shows the mark while it runs, and none after it. The file is read by its pitches.
+  record Ada records a call of three. Nobody is on the tape while somebody sounds who has not said yes
+         (their voice can come back through any microphone). Ben says yes, Cleo says no and mutes:
+         Ada and Ben are on it. Ben takes his word back and mutes: Ada alone. Every window shows the
+         mark while it runs, and none after it. The file is read by its pitches.
   relay  Like `two`, but through an iroh relay only (`--relay-only`; needs the iroh-relay binary,
          `scripts/iroh_relay_dev.py`), and the relay's byte counts show it carried the call.
 
@@ -737,17 +738,23 @@ def phase_record(args, logs, out, worker, service, relay, procs):
         part = tape_so_far(tapes[0])[begin:]
         heard, loud = on_tape(part, names)
         seconds = len(part) / float(SAMPLE_RATE)
-        check("record: %s: on the tape are %s" % (what, " and ".join(want)), heard == want and seconds >= args.window / 2.0, "%.1f s, %s" % (seconds, loud))
+        check("record: %s: on the tape are %s" % (what, " and ".join(want) or "nobody"), heard == want and seconds >= args.window / 2.0, "%.1f s, %s" % (seconds, loud))
 
-    stretch("before anybody answered", ["Ada"])
+    stretch("before anybody answered, while all sound", [])
+    time.sleep(1.5)  # a question stands for half a second before a yes to it counts
     ben.app.click(selector="#" + ben.app.id("record-yes"))
     cleo.app.click(selector="#" + cleo.app.id("record-no"))
     check("record: nobody is asked twice", shown_by("record-ask", [ben, cleo], False))
-    stretch("Ben said yes, Cleo no", ["Ada", "Ben"])
+    stretch("Ben said yes, Cleo no, while all sound", [])
     ada.app.screenshot(os.path.join(out, "record-ada.png"))
     cleo.app.screenshot(os.path.join(out, "record-cleo.png"))
+    cleo.button("mic")
+    stretch("Cleo is muted", ["Ada", "Ben"])
     ben.app.click(selector="#" + ben.app.id("record-out"))
-    stretch("Ben took his word back", ["Ada"])
+    stretch("Ben took his word back and sounds", [])
+    ben.app.screenshot(os.path.join(out, "record-ben.png"))
+    ben.button("mic")
+    stretch("Ben is muted too", ["Ada"])
     toggle()
     check("record: the mark is gone everywhere when it ends", shown_by("record-mark", [ada, ben, cleo], False))
     beside = os.path.splitext(tapes[0])[0] + ".json"

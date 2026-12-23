@@ -40,10 +40,14 @@ Built (`record.rs`, `record_tape.rs`, `record_run.rs`, `ui_record.rs`; `scripts/
 --phases record` checks it with three programs):
 
 - "Record this call" in the menu More. Every window shows a red mark with the name of who records, as
-  long as it runs. Everybody is asked; a voice is on the tape from the moment its person says yes, and
-  off it again with "Stop recording me". Somebody who joins later hears of it and is asked.
-- The recorder's own AzMeet leaves a voice out that said no or nothing: the others trust that program,
-  as they trust anybody who can hear them. A person with another program can always record.
+  long as it runs, and the system says it when the window is not in front. Everybody is asked; a voice is
+  on the tape from a second after its person says yes, and off it again with "Stop recording me" (what was
+  said until then stays in the file, and the mark says so). Somebody who joins later hears of it and is
+  asked. Who records sees whose window has not shown the mark.
+- While somebody speaks who said no or nothing, and for a second after, nobody is on the tape: their voice
+  can come back through any microphone of the call, and an echo canceller leaves a rest of it.
+- The recorder's own AzMeet leaves the voices out: the others trust that program, as they trust anybody
+  who can hear them. A person with another program can always record.
 - The mix of the voices goes to `<n>.wav` (48 kHz mono 16-bit PCM) on a thread of its own; the header is
   brought up to date each second, so a file that broke off can be played. `<n>.json` says when it began
   and ended and from when to when each voice was in it: the transcript needs no speaker detection.
@@ -54,7 +58,6 @@ Not built:
   exists and azul's `Mp4Muxer`. It writes an H.264 track only (`writeAnnexb`); one playable file needs
   an audio track (Opus or AAC) too.
 - Deleting a recording from the room's page.
-- A notice of the system when somebody records and the window is not in front.
 
 ## 2. Transcript (local)
 

@@ -50,7 +50,7 @@ fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
     let (mut tape, _turns) = Tape::new();
     tape.skip(2);
     let text: serde_json::Value = serde_json::from_str(&about_text("Ada", &own, Some(9_000), Some(&tape))).expect("JSON");
-    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[2_200, 8_000]] }), "ms of the sound");
+    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[3_000, 8_000]] }), "ms of the sound");
     assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [] }));
     assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(40)));
 }
@@ -115,4 +115,24 @@ fn the_page_of_a_room_never_lists_the_recordings_of_another() {
     let shelf = Shelf { room: Some(String::from("a")), kept: kept.clone() };
     assert_eq!(shelf.of("a"), kept);
     assert!(shelf.of("b").is_empty() && shelf.of_direct_calls().is_empty());
+}
+
+/// Ben starts to record while the pointer is on the yes for Ada.
+#[test]
+fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_moment() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    s.remotes.push(Remote::new(2, String::from("node-ada")));
+    let ada = s.remotes[1].key;
+    on_message(&mut s, ada, &encode(Word::Started(3)));
+    s.question.look(first_question(&s), 1_000);
+    on_message(&mut s, ben, &encode(Word::Started(8)));
+    s.question.look(first_question(&s), 1_100);
+    assert_eq!(view(&s).asks.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [ada, ben]);
+    assert!(!s.question.is_meant(ada, 1_499) && s.question.is_meant(ada, 1_500) && !s.question.is_meant(ben, 9_000));
+    s.recordings.answer(ada, Answer::Yes);
+    s.question.look(first_question(&s), 2_000);
+    assert!(!s.question.is_meant(ben, 2_100), "the second click of a double click");
+    assert!(s.question.is_meant(ben, 2_500));
+    assert_eq!(recorders(&s).len(), 2);
 }

@@ -21,6 +21,7 @@ fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
     let asked = View { asks: vec![(7, String::from("Ada"))], ..runs.clone() };
     let inside = View { inside: String::from("Ada"), inside_of: vec![7], ..runs.clone() };
     let leaving = View { leaving: String::from("Ada"), ..runs.clone() };
+    let both = View { leaving: String::from("Ben"), ..inside.clone() };
     for window in [WIDE, PHONE] {
         let mut last = 0.0;
         for rec in [&runs, &asked] {
@@ -28,7 +29,8 @@ fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
             assert!(taken > last, "the question has a place of its own");
             last = taken;
         }
-        for rec in [&runs, &asked, &inside, &leaving] {
+        assert_eq!(height(&both, window.w) - height(&inside, window.w), PLAIN, "one line does not hide the other");
+        for rec in [&runs, &asked, &inside, &leaving, &both] {
             assert!(strip(rec, &data(), &window).is_some());
             let page = below(rec, &window);
             assert_eq!(page.h + height(rec, window.w), window.h, "nothing lies over it");

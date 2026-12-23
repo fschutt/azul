@@ -1,4 +1,4 @@
-//! The system's notifications of AzMeet: someone calls directly, a device asks to join, a message arrived. Only while the window is
+//! The system's notifications of AzMeet: someone calls directly, somebody records the call, a device asks to join, a message arrived. Only while the window is
 //! not the one in use, and each thing once. What is due is found here from plain facts; [`post`] hands it to the system.
 
 use azul::notification::Notification;
@@ -12,6 +12,8 @@ pub(crate) struct Announced {
     call: Option<String>,
     /// The devices that asked to join, `<room> <device>`.
     knocks: BTreeSet<String>,
+    /// The recordings of others that were announced.
+    recorders: BTreeSet<String>,
     /// How many messages were unread in each room.
     unread: BTreeMap<String, usize>,
     /// The system was asked whether AzMeet may notify.
@@ -29,6 +31,8 @@ pub(crate) struct Facts {
     pub knocks: Vec<(String, String, String)>,
     /// The rooms: the id, the title, how many messages are unread, the last one ("Ben: Hello").
     pub rooms: Vec<(String, String, usize, String)>,
+    /// Who records the call this person is in: the id of the recording and the name.
+    pub recorders: Vec<(String, String)>,
 }
 
 /// One notification: its id (a later one of the same id takes its place), its title, its words.
@@ -63,6 +67,14 @@ impl Announced {
             });
         }
         self.knocks = facts.knocks.iter().map(|(id, ..)| id.clone()).collect();
+        for (id, name) in facts.recorders.iter().filter(|(id, _)| !self.recorders.contains(id)) {
+            alerts.push(Alert {
+                id: format!("azmeet_recording_{id}"),
+                title: t("azmeet-record-alert"),
+                body: t_args("azmeet-record-ask", &[("name", Arg::from(name.as_str()))]),
+            });
+        }
+        self.recorders = facts.recorders.iter().map(|(id, _)| id.clone()).collect();
         for (id, title, unread, last) in &facts.rooms {
             // a room seen for the first time (the start) is not news
             if self.unread.get(id).is_some_and(|before| unread > before) {
@@ -85,6 +97,7 @@ impl Announced {
 fn facts(s: &MeetState, focused: bool) -> Facts {
     let mut facts = Facts { focused, ..Facts::default() };
     facts.call = direct_call::incoming_view(s).map(|call| (format!("{} {}", call.name, call.words), call.name));
+    facts.recorders = record_run::recorders(s);
     for (id, chat) in &s.chats {
         let title = room_title(chat.kind, &chat.code);
         for knock in knock_rows(s, chat) {

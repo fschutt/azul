@@ -4,8 +4,8 @@
 //! silence in the file, so that everything after it stays at its time. The writer keeps the file playable: once a second the header says
 //! how much is in it, so a crash costs a second at most. The file is WAV, 48 kHz, mono, 16 bit (345 MB an hour).
 //!
-//! The recorder's microphone can pick up from the loudspeaker what somebody says who did not agree, and the echo canceller takes most of it
-//! out, not all. So this device's own voice is left out while such a voice sounds and for a moment after ([`HUSH`]).
+//! Every microphone of the call, the recorder's and the others', can pick up from a loudspeaker what somebody says who did not agree, and
+//! an echo canceller takes most of it out, not all. So nobody goes on the tape while such a voice sounds and for a moment after ([`HUSH`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -27,8 +27,9 @@ const TURN_MS: u64 = 20;
 const MINE_AT_MOST: usize = TURN * 10;
 /// How much of it waits before the first turn takes some, 60 ms: the microphone gives it in chunks of its own length.
 const MINE_AT_FIRST: usize = TURN * 3;
-/// For how many turns after a voice that did not agree the microphone still hears it: 400 ms.
-const HUSH: u64 = 20;
+/// For how many turns after a voice that did not agree a microphone can still give it: 1 s. That is the way over the network to another
+/// person's loudspeaker and back, or a slow loudspeaker here, and the jitter buffers.
+const HUSH: u64 = 50;
 /// From this loudness on a voice counts as sounding (of 1; -46 dB).
 const SOUNDS: f32 = 0.005;
 /// The rates a voice can have.
@@ -49,7 +50,7 @@ pub struct Tape {
     mine: VecDeque<f32>,
     /// Enough of `mine` waits to begin with.
     flows: bool,
-    /// Until this turn a voice that did not agree can be in the microphone.
+    /// Until this turn a voice that did not agree can be in a microphone.
     hush: u64,
     at: u64,
     lost: u64,
@@ -101,6 +102,7 @@ impl Tape {
             return false;
         }
         let mut mix = vec![0.0f32; TURN];
+        // one that did not agree can come in any order: the hush is known only after the last one
         for (key, rate, samples) in played {
             let voice: Vec<f32> = samples.iter().take(TURN * 4).map(|v| f32::from(*v) / 32_768.0).collect();
             if self.voices.get(&key).is_some_and(|from| *from <= self.at) {
@@ -111,14 +113,12 @@ impl Tape {
                 self.hush = self.at + HUSH;
             }
         }
-        if let Some(mine) = self.next_of_mine() {
-            if self.at < self.hush {
-                self.left_out += u64::from(sounds(&mine));
-            } else {
-                for (m, v) in mix.iter_mut().zip(mine) {
-                    *m += v;
-                }
-            }
+        for (m, v) in mix.iter_mut().zip(self.next_of_mine().unwrap_or_default()) {
+            *m += v;
+        }
+        if self.at < self.hush {
+            self.left_out += u64::from(sounds(&mix));
+            mix.fill(0.0);
         }
         self.heard |= sounds(&mix);
         let turn = mix.into_iter().map(|v| (v * 32_767.0).clamp(-32_768.0, 32_767.0) as i16).collect();
@@ -162,7 +162,7 @@ impl Tape {
         self.lost * TURN_MS
     }
 
-    /// How long this device's own voice was left out because of one that did not agree, ms.
+    /// How long voices that agreed were left out because of one that did not, ms.
     #[must_use]
     pub fn left_out_ms(&self) -> u64 {
         self.left_out * TURN_MS
