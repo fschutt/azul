@@ -21,14 +21,14 @@ print(f"- Load of the machine before each run: {min(l['load_before'] for l in li
 print("- Client and server on this machine, over the loopback, on cores of their own. TLS 1.3 with X25519 and ML-KEM-768.")
 print("- Each connection asks again when it has the whole answer. Requests with the headers of a browser, answers in br.\n")
 print("## Measured\n")
-print("| What | Bytes | TLS | Server cores | Requests a second | A second and core used | CPU for one, us (own + system) | Mbit/s | p50 / p99 ms | What was full |")
-print("|---|---|---|---|---|---|---|---|---|---|")
+print("| What | Bytes | TLS | Server cores | Requests a second | A second and core used | CPU for one, us (own + system) | Mbit/s | p50 / p95 / p99 ms | Memory of the server, MB | What was full |")
+print("|---|---|---|---|---|---|---|---|---|---|---|")
 for l in lines:
     used = l["server_cores_used"]
-    full = "the cores of the server" if used >= 0.93 * l["server_cores"] else "the client, not the server" if l["connections"] > 1 else "the way there and back of one request"
+    full = "the cores of the server" if used >= 0.93 * l["server_cores"] else "the client, not the server" if l["connections"] > 1 and not l["rate"] else "nothing: it was asked for so many" if l["rate"] else "the way there and back of one request"
     each = round(l["per_second"] / used) if used else 0
-    what = l["name"] + (f" ({round(100 * l['resumed'] / max(l['requests'], 1))} % resumed)" if "handshake" in l["name"] or "resumed" in l["name"] else "")
-    print(f"| {what} | {l['bytes'] if 'Same' not in l['mode'] else 0} | {'yes' if l['tls'] else 'no'} | {l['server_cores']} | {l['per_second']:,.0f} | {each:,} | {l['user_us_each']} + {l['system_us_each']} | {l['mbit_per_second']:,.0f} | {l['p50_us'] / 1000:.2f} / {l['p99_us'] / 1000:.2f} | {full} |")
+    what = l["name"] + (f" ({round(100 * l['resumed'] / max(l['requests'], 1))} % resumed)" if "resumed" in l["name"] else "")
+    print(f"| {what} | {l['bytes'] if 'Same' not in l['mode'] else 0} | {'yes' if l['tls'] else 'no'} | {l['server_cores']} | {l['per_second']:,.0f} | {each:,} | {l['user_us_each']} + {l['system_us_each']} | {l['mbit_per_second']:,.0f} | {l['p50_us'] / 1000:.2f} / {l['p95_us'] / 1000:.2f} / {l['p99_us'] / 1000:.2f} | {l['server_mb']:,.0f} | {full} |")
 if parts:
     print("\n## The parts of one answer, measured without a socket (us)\n")
     print("| Page | Bytes | TLS: open the request | TLS: seal the answer | HTTP: read the request | Find the page and write the head | System calls (from the table above) |")
@@ -41,7 +41,7 @@ print("\n## Calculated from it, not measured\n")
 print("What the CPU time of one answer allows when the cores do nothing else, and the network that it takes. A core of another machine is another core, and more cores never bring all of it.\n")
 print("| What | 8 cores | 16 cores | 64 cores | Network for 100,000 a second |")
 print("|---|---|---|---|---|")
-for name in ["page /2k", "page /10k", "304", "new connection, whole handshake", "new connection, resumed"]:
+for name in ["page /1k", "page /12k", "page /200k", "304", "new connection, whole handshake", "new connection, resumed"]:
     found = [l for l in lines if l["name"] == name and l["tls"] and l["user_us_each"] + l["system_us_each"] > 0]
     if not found:
         continue

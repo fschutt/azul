@@ -37,7 +37,16 @@ quiet() {
 }
 running() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 PROXY= RUNNER=
-end() { for one in $PROXY $RUNNER; do running "$one" && kill "$one" 2>/dev/null; done; true; }
+# Waits until they are gone: a server that still closes its connections answers the next run in place of the new one.
+end() {
+  local one
+  for one in $PROXY $RUNNER; do
+    running "$one" || continue
+    kill "$one"
+    for _ in $(seq 300); do running "$one" || break; sleep 0.1; done
+    if running "$one"; then echo "$one did not end in 30 s and is stopped hard" >&2; kill -9 "$one"; fi
+  done
+}
 trap end EXIT
 
 # The site: an app with two pages, which the proxy keeps.
@@ -65,7 +74,8 @@ guest = "/app"
 from = "tree"
 [app_cache]
 ttl = "1h"
-warm = ["/", "/2k", "/10k"]
+warm = ["/", "/1k", "/12k", "/200k"]
+max_entry_kb = 1024
 bypass = ["/work"]
 [health]
 path = "/ok"
@@ -85,11 +95,16 @@ for _ in $(seq 50); do [ -S "$ROOT/azrun.sock" ] && break; sleep 0.2; done
 
 start() { # the number of cores
   if running "$PROXY"; then kill "$PROXY"; wait "$PROXY" 2>/dev/null || true; fi
-  taskset -c "0-$(($1 - 1))" "$BIN/azproxy" serve --config "$OUT/azproxy.conf" --root "$ROOT" >> "$OUT/logs/azproxy.log" 2>&1 &
+  if (exec 3<> "/dev/tcp/127.0.0.1/$((PORT + 1))") 2>/dev/null; then
+    echo "another program listens on port $((PORT + 1)): it would be measured in place of $BIN/azproxy" >&2
+    return 1
+  fi
+  taskset -c "0-$(($1 - 1))" "$BIN/azproxy" serve --config "$OUT/azproxy.conf" --root "$ROOT" --limit connections=12000 >> "$OUT/logs/azproxy.log" 2>&1 &
   PROXY=$!
   for _ in $(seq 100); do
+    running "$PROXY" || { echo "the proxy ended at its start: $OUT/logs/azproxy.log" >&2; return 1; }
     # Twice: the first answer may be the one that is made just now.
-    if curl -sk --resolve "$HOST:$((PORT + 1)):127.0.0.1" "https://$HOST:$((PORT + 1))/10k" -o /dev/null -D - 2>/dev/null | grep -qi '^age:'; then return 0; fi
+    if curl -sk --resolve "$HOST:$((PORT + 1)):127.0.0.1" "https://$HOST:$((PORT + 1))/12k" -o /dev/null -D - 2>/dev/null | grep -qi '^age:'; then return 0; fi
     sleep 0.3
   done
   echo "the proxy gives no page from memory: $OUT/logs/azproxy.log" >&2
@@ -102,7 +117,7 @@ measure() { # name cores, then what `load ask` takes
   local name=$1 cores=$2; shift 2
   quiet || exit 3
   local line
-  line=$("$BIN/load" ask "$@" "cores=$CLIENT" "seconds=$SECONDS_EACH" "pid=$PROXY") || { echo "$name: the run failed" >&2; return 0; }
+  line=$("$BIN/load" ask "$1" "$2" "$3" "cores=$CLIENT" "seconds=$SECONDS_EACH" "pid=$PROXY" "${@:4}") || { echo "$name: the run failed" >&2; return 0; }
   python3 -c 'import json,sys; line=json.loads(sys.argv[1]); line["name"]=sys.argv[2]; line["server_cores"]=int(sys.argv[3]); print(json.dumps(line))' "$line" "$name" "$cores" >> "$LINES"
   echo "$name, $cores cores: $(python3 -c 'import json,sys; line=json.loads(sys.argv[1]); print(line["per_second"], "a second,", line["user_us_each"], "+", line["system_us_each"], "us each")' "$line")"
 }
@@ -113,21 +128,30 @@ for cores in $SERVER; do
   start "$cores"
   for tls in 1 0; do
     at=$S; [ "$tls" = 1 ] || at=$P
-    for page in /2k /10k; do
+    for page in /1k /12k /200k; do
       measure "page $page" "$cores" "$at" "$HOST" "$page" "tls=$tls" "connections=$((cores * 32))" "threads=$THREADS"
     done
-    measure "304" "$cores" "$at" "$HOST" /10k "tls=$tls" mode=304 "connections=$((cores * 32))" "threads=$THREADS"
+    measure "304" "$cores" "$at" "$HOST" /12k "tls=$tls" mode=304 "connections=$((cores * 32))" "threads=$THREADS"
   done
-  measure "new connection, whole handshake" "$cores" "$S" "$HOST" /2k mode=new "connections=$((cores * 8))" "threads=$THREADS"
-  measure "new connection, resumed" "$cores" "$S" "$HOST" /2k mode=resume "connections=$((cores * 8))" "threads=$THREADS"
+  for page in /1k /12k /200k; do
+    measure "page $page, HTTP/2, 8 at once" "$cores" "$S" "$HOST" "$page" h2=8 "connections=$((cores * 16))" "threads=$THREADS"
+  done
+  measure "new connection, whole handshake" "$cores" "$S" "$HOST" /1k mode=new "connections=$((cores * 8))" "threads=$THREADS"
+  measure "new connection, P-384 and ML-KEM-1024" "$cores" "$S" "$HOST" /1k mode=new group=1024 "connections=$((cores * 8))" "threads=$THREADS"
+  measure "new connection, resumed" "$cores" "$S" "$HOST" /1k mode=resume "connections=$((cores * 8))" "threads=$THREADS"
   LAST=$cores
 done
+# Half of what it can: the time that a visitor waits.
+half() { python3 -c 'import json,sys; print(next(int(l["per_second"] / 2) for l in map(json.loads, open(sys.argv[1])) if l["name"] == sys.argv[2] and l["tls"] and l["server_cores"] == int(sys.argv[3])))' "$LINES" "$1" "$LAST"; }
+for page in /1k /12k; do
+  measure "page $page, at half of the most" "$LAST" "$S" "$HOST" "$page" "connections=1000" "threads=$THREADS" "rate=$(half "page $page")"
+done
 # The same with one connection and with very many: the shape and not the size of the load.
-measure "one connection, /10k" "$LAST" "$S" "$HOST" /10k connections=1 threads=1
+measure "one connection, /12k" "$LAST" "$S" "$HOST" /12k connections=1 threads=1
 if [ "$(ulimit -n)" -ge 12000 ]; then
-  measure "10,000 connections, /10k" "$LAST" "$S" "$HOST" /10k connections=10000 "threads=$THREADS"
+  measure "10,000 connections, /12k" "$LAST" "$S" "$HOST" /12k connections=10000 "threads=$THREADS" seconds=15
 fi
-for page in /2k /10k; do "$BIN/load" parts "$ROOT" "$HOST" "$page" >> "$OUT/parts.jsonl"; done
+for page in /1k /12k /200k; do "$BIN/load" parts "$ROOT" "$HOST" "$page" >> "$OUT/parts.jsonl"; done
 "$BIN/azproxy" --version > "$OUT/version.txt" 2>&1 || true
 python3 "$HERE/table.py" "$OUT" > "$OUT/table.md"
 cat "$OUT/table.md"

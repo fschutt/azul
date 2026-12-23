@@ -65,9 +65,16 @@ struct Job {
     /// The models folder of this computer, and what the device has free in memory now, read on the window's thread.
     models: PathBuf,
     free_mb: Option<u64>,
+    /// The writer model, kept between two notes for the idle time of the settings.
+    kept: KeptWriter,
+    /// "Run long jobs only while charging", and the device runs on its battery.
+    waits: bool,
     /// Set by the window when a call begins: the thread leaves the work at its next step and writes nothing.
     stop: Arc<AtomicBool>,
 }
+
+/// The place of the model that writes notes.
+pub(crate) type KeptWriter = azul_localai::keep::Kept<azul_localai::local::LocalWriter>;
 
 /// What the thread made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,16 +318,31 @@ fn write_notes_checked(
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
 pub(crate) fn write_notes_here(
-    models: &std::path::Path,
-    free_mb: Option<u64>,
+    (models, free_mb, kept): (&std::path::Path, Option<u64>, &KeptWriter),
     title: &str,
     transcript: &str,
     chat: Option<&str>,
     stop: &dyn Fn() -> bool,
 ) -> Result<(Output, Option<String>), Failure> {
     let store = azul_localai::store::ModelStore::at(models);
-    let mut local = azul_localai::local::LocalWriter::of(&store, free_mb);
-    let generator = local.as_mut().map(|writer| writer as &mut dyn Generator);
+    kept.with(
+        &azul_localai::keep::now_ms,
+        |writer| writer.fits(&store, free_mb),
+        || azul_localai::local::LocalWriter::of(&store, free_mb),
+        |writer| write_with(writer, title, transcript, chat, stop),
+        azul_localai::local::LocalWriter::is_good,
+    )
+}
+
+/// [`write_notes_here`] with the model in hand, or with none.
+fn write_with(
+    mut local: Option<&mut azul_localai::local::LocalWriter>,
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Output, Option<String>), Failure> {
+    let generator = local.as_deref_mut().map(|writer| writer as &mut dyn Generator);
     let (output, model_error) = write_notes_checked(title, transcript, chat, generator, stop)?;
     let problem = local.as_ref().and_then(|writer| match (model_error, writer.problem()) {
         // A reason with words of its own (the runtime library is missing) is said in the language of this thread.
@@ -391,8 +413,15 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
     let (result, local_problem) = match &job.remote {
         // The person allowed a provider for meeting notes: the transcript goes there.
         Some(remote) => (write_notes_at(remote, job.keyring.as_ref(), &job.title, &transcript, chat.as_deref(), &stopped), None),
+        // The person lets a model work on the charger only, and this device runs on its battery: the key sentences, and why.
+        None if job.waits && azul_localai::local::LocalWriter::of(&azul_localai::store::ModelStore::at(&job.models), job.free_mb).is_some() => {
+            match write_notes_checked(&job.title, &transcript, chat.as_deref(), None, &stopped) {
+                Ok((output, _)) => (Ok(output), Some(t("azmeet-notes-on-battery"))),
+                Err(failure) => (Err(failure), None),
+            }
+        }
         // This computer: the writer model installed here, else the key sentences, in the language of the thread.
-        None => match write_notes_here(&job.models, job.free_mb, &job.title, &transcript, chat.as_deref(), &stopped) {
+        None => match write_notes_here((job.models.as_path(), job.free_mb, &job.kept), &job.title, &transcript, chat.as_deref(), &stopped) {
             Ok((output, problem)) => (Ok(output), problem),
             Err(failure) => (Err(failure), None),
         },
@@ -442,7 +471,9 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     let models = azul_appkit::ai_page::models_root_of(&s.kit);
     let free_mb = azul_appkit::ai_page::free_ram_mb();
     let keyring = s.keyrings.background();
-    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, keyring, models, free_mb, stop };
+    let power = azul::sensor::BatteryState::query();
+    let waits = azul_appkit::ai_page::settings_of_ref(&s.kit).waits(power.present, power.charging);
+    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, keyring, models, free_mb, kept: s.kept_writer.clone(), waits, stop };
     info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(job), app, notes_thread));
 }
 
