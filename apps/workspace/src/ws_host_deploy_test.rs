@@ -4,7 +4,7 @@ use azworkspace_core::{
     checks::Level,
     groups::day_of,
     limits::Limits,
-    networks::NetworkKind,
+    networks::{MemberChange, NetworkKind},
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages::PagesCtx,
     pages_backend::PagesBackend,
@@ -539,9 +539,9 @@ fn a_network_is_made_to_match_by_a_job_for_pages_networks_only() {
     let (ws, _machines) = world();
     let main = ws.workspace.networks_of_kind(NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
     let runners = ws.workspace.networks_of_kind(NetworkKind::Runners)[0].id.clone();
-    assert!(sync_job(&ws, &main).is_some());
-    assert!(sync_job(&ws, &runners).is_none(), "the mesh of the runners is made by the programs themselves");
-    assert!(sync_job(&ws, "net-gone").is_none());
+    assert!(sync_job(&ws, &main, MemberChange::Made).is_some());
+    assert!(sync_job(&ws, &runners, MemberChange::Made).is_none(), "the mesh of the runners is made by the programs themselves");
+    assert!(sync_job(&ws, "net-gone", MemberChange::Made).is_none());
 }
 
 #[test]

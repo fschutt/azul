@@ -293,7 +293,7 @@ pub fn joined(logs: &[Log]) -> Vec<(&str, &Entry)> {
 }
 
 /// `2026-12-22T13:05:00Z`.
-fn stamp(at: u64) -> String {
+pub(crate) fn stamp(at: u64) -> String {
     let (year, month, day) = azlin_metrics::tally::shelf::date_of(u32::try_from(at / 3_600).unwrap_or(u32::MAX));
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", at / 3_600 % 24, at / 60 % 60, at % 60)
 }

@@ -14,12 +14,12 @@ use std::{
 
 use crate::{
     admin_model::Workspace,
-    networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
     new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
-    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport, Synced},
     pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -365,17 +365,22 @@ impl PagesBackend for FakePages {
         Ok(MadePassword { end: OrderEnd::Done, password: Secret::new(SAMPLE_PASSWORD) })
     }
 
-    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, sync: &NetworkSync, change: &MemberChange) -> Result<Synced, PagesError> {
         let mut world = self.world();
         world.start(format!("sync {} ({})", sync.name, sync.members.join(" ")))?;
-        world.networks.insert(sync.name.clone(), sync.members.clone());
-        for name in &sync.members {
+        let members = world.networks.entry(sync.name.clone()).or_insert_with(|| sync.members.clone());
+        match change {
+            MemberChange::Made => {}
+            MemberChange::Joined(name) if members.contains(name) => {}
+            MemberChange::Joined(name) => members.push(name.clone()),
+            MemberChange::Left(name) => members.retain(|member| member != name),
+        }
+        let members = members.clone();
+        for name in &members {
             world.machines.entry(name.clone()).or_default();
         }
-        if sync.members.is_empty() {
-            return Ok(Delivery::default());
-        }
-        world.fan_out(&sync.name, |_, _| Ok(()))
+        let delivery = if members.is_empty() { Delivery::default() } else { world.fan_out(&sync.name, |_, _| Ok(()))? };
+        Ok(Synced { delivery, learned: Learned::of(&sync.members, &members) })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {

@@ -57,7 +57,7 @@ impl PagesBackend for LocalPages {
         let missed = if *self.lame.lock().unwrap() { vec!["two".to_string()] } else { Vec::new() };
         Ok(Delivery { done: vec!["one".to_string()], missed, ..Delivery::default() })
     }
-    fn sync_network(&self, _: &azworkspace_core::networks::NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, _: &azworkspace_core::networks::NetworkSync, _: &azworkspace_core::networks::MemberChange) -> Result<azworkspace_core::pages_backend::Synced, PagesError> {
         Err(PagesError::NotBuilt("test"))
     }
     fn read_networks(&self) -> Result<Vec<azworkspace_core::networks::NetworkSync>, PagesError> {

@@ -19,8 +19,8 @@ use azul_storage::{
 };
 use azworkspace_core::{
     access::Place,
-    networks::NetworkSync,
-    pages_backend::{Delivery, PreviewLink, SiteReport},
+    networks::{MemberChange, NetworkSync},
+    pages_backend::{Delivery, PreviewLink, SiteReport, Synced},
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
     pages_standing::StandingSite,
 };
@@ -92,7 +92,7 @@ impl PagesBackend for Servers {
         }
         Ok(delivery)
     }
-    fn sync_network(&self, _: &NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, _: &NetworkSync, _: &MemberChange) -> Result<Synced, PagesError> {
         Err(not())
     }
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -277,7 +277,7 @@ fn a_site_that_takes_versions_of_nobody_knows_whom_is_no_answer() {
         fn standing(&self, _: &str) -> Result<StandingRead, PagesError> {
             Ok(StandingRead { sites: vec![StandingSite { proxy: "old".to_string(), host: SHOP.to_string(), follows: true, ..StandingSite::default() }], silent: Vec::new() })
         }
-        fn sync_network(&self, _: &NetworkSync) -> Result<Delivery, PagesError> {
+        fn sync_network(&self, _: &NetworkSync, _: &MemberChange) -> Result<Synced, PagesError> {
             Err(not())
         }
         fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {

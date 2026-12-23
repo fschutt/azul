@@ -153,6 +153,35 @@ pub struct NetworkSync {
     pub members: Vec<String>,
 }
 
+/// What the person changed about a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberChange {
+    /// The network is new.
+    Made,
+    /// This machine was put in, by the name its program goes by.
+    Joined(String),
+    /// This machine was taken out.
+    Left(String),
+}
+
+/// What a change showed about a network that another computer changed before: the machines, by the names their program goes by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Learned {
+    /// They are in the network, and this window did not show them there.
+    pub joined: Vec<String>,
+    /// They are in it no more.
+    pub left: Vec<String>,
+}
+
+impl Learned {
+    /// What differs between the machines that the window shows in a network and the ones that are in it.
+    #[must_use]
+    pub fn of(shown: &[String], real: &[String]) -> Learned {
+        let only = |one: &[String], two: &[String]| one.iter().filter(|name| !two.contains(name)).cloned().collect();
+        Learned { joined: only(real, shown), left: only(shown, real) }
+    }
+}
+
 impl NetworkSync {
     /// What a terminal types to make this network: `azproxy network create NAME PROXY...`. None for a kind whose program
     /// has no verb for it yet.
@@ -498,6 +527,30 @@ impl Workspace {
         self.resync_pages();
         self.networks.rev += 1;
         unknown
+    }
+
+    /// Takes over what a change showed about the network `name` of a kind ([`Learned`]), and says it. A machine that is no server of this workspace is
+    /// said and not kept. None: nothing was new.
+    pub fn learn(&mut self, kind: NetworkKind, name: &str, learned: &Learned, limits: &Limits) -> Option<Words> {
+        let labels = |names: &[String]| names.iter().map(|name| self.server_of_program(name, kind.program()).map_or_else(|| name.clone(), |server| server.name.clone())).collect::<Vec<_>>().join(", ");
+        let words = match (learned.joined.is_empty(), learned.left.is_empty()) {
+            (true, true) => return None,
+            (false, true) => Words::new("azworkspace-networks-learned-joined").arg("servers", labels(&learned.joined)),
+            (true, false) => Words::new("azworkspace-networks-learned-left").arg("servers", labels(&learned.left)),
+            (false, false) => Words::new("azworkspace-networks-learned-both").arg("joined", labels(&learned.joined)).arg("left", labels(&learned.left)),
+        };
+        let ids = |names: &[String]| names.iter().filter_map(|name| self.server_of_program(name, kind.program()).map(|server| server.id.clone())).collect::<Vec<Id>>();
+        let (joined, left) = (ids(&learned.joined), ids(&learned.left));
+        let network = self.networks.list.iter_mut().find(|network| network.kind == kind && network.name == name)?;
+        network.members.retain(|member| !left.contains(member));
+        for server in joined {
+            if !network.members.contains(&server) && network.members.len() < limits.network_vms {
+                network.members.push(server);
+            }
+        }
+        self.resync_pages();
+        self.networks.rev += 1;
+        Some(words)
     }
 
     // ---- what follows from a change ----
