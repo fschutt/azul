@@ -1,4 +1,4 @@
-//! The phone's quick-action sheet for an open workbook (azul's `ActionSheet`): Show, switch collaboration on or off, the exports (CSV,
+//! The phone's quick-action sheet for an open workbook (azul's `ActionSheet`): Show, the exports (CSV,
 //! PDF: written into the exports folder, then handed to the person by `share_out`), Close. It opens from a long press on a
 //! workbook's row of the sidebar and lies over the whole frame; a scrim tap or Escape closes it. A desktop has no sheet (it has the
 //! ribbon, the File pages and the keys). While the quick actions of a worksheet are open (`ui_worksheet`), its sheet takes the place.
@@ -17,7 +17,6 @@ use crate::{Action, AppState};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
     Show,
-    Collab,
     ExportCsv,
     ExportPdf,
     Close,
@@ -29,7 +28,6 @@ impl Row {
     pub(crate) const fn tag(self) -> usize {
         match self {
             Self::Show => 1,
-            Self::Collab => 2,
             Self::ExportCsv => 3,
             Self::ExportPdf => 4,
             Self::Close => 5,
@@ -41,7 +39,6 @@ impl Row {
     pub(crate) const fn of_tag(tag: usize) -> Option<Self> {
         match tag {
             1 => Some(Self::Show),
-            2 => Some(Self::Collab),
             3 => Some(Self::ExportCsv),
             4 => Some(Self::ExportPdf),
             5 => Some(Self::Close),
@@ -60,16 +57,6 @@ impl Row {
     }
 }
 
-/// The key of the collaboration row's words: it offers the state it would switch to.
-#[must_use]
-pub(crate) const fn collab_key(on: bool) -> &'static str {
-    if on {
-        "azsheets-sheet-collab-off"
-    } else {
-        "azsheets-sheet-collab-on"
-    }
-}
-
 /// The sheet over the frame, when a phone has one open.
 #[must_use]
 pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
@@ -77,13 +64,12 @@ pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
         return Some(worksheet);
     }
     let id = s.sheet_book.clone().filter(|_| phone)?;
-    let (title, sync, collab) = s.row_of(&id)?;
+    let (title, sync) = s.row_of(&id)?;
     let sheet = ActionSheet::create()
         .with_title(title, t(sync.key()))
         .with_open(true)
         .with_on_event(app.clone(), on_sheet as ActionSheetOnEventCallbackType)
         .with_item(ActionSheetItem::create(label("azsheets-sheet-show"), "grid_on", Row::Show.tag()))
-        .with_item(ActionSheetItem::create(label(collab_key(collab)), "group_add", Row::Collab.tag()))
         .with_item(ActionSheetItem::create(label("azsheets-sheet-export-csv"), "description", Row::ExportCsv.tag()))
         .with_item(ActionSheetItem::create(label("azsheets-sheet-export-pdf"), "picture_as_pdf", Row::ExportPdf.tag()))
         .with_item(ActionSheetItem::create(label("azsheets-sheet-close"), "close", Row::Close.tag()));
@@ -141,10 +127,6 @@ extern "C" fn on_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSh
         };
         match row {
             Row::Show => crate::switch_book(info, app, s, &id),
-            Row::Collab => {
-                let on = !matches!(s.row_of(&id), Some((_, _, true)));
-                s.set_collab(&id, on);
-            }
             Row::Close => crate::close_book(info, app, s, &id),
             Row::ExportCsv | Row::ExportPdf => {
                 // the export runs on the workbook on screen: the one of the row is shown first

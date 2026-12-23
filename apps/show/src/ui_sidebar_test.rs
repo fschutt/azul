@@ -65,7 +65,6 @@ fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
     let mut st = state();
     st.open.push(deck("a", "release.show", &["Title"]));
     st.open.push(deck("b", "pitch.show", &["Title"]));
-    st.open[1].collab = true;
     st.open[1].editor.dirty = true;
     st.active = 1;
     let rows = rows_of(&build(&st, &RefAny::new(())), 0);
@@ -77,8 +76,7 @@ fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
     assert!(!rows[0].selected && rows[1].selected, "the shown deck is the selected row");
     assert!(rows[0].has_pie() && rows[0].pie_tone == azul::widgets::PieTone::Good, "saved: the green dot");
     assert!(rows[1].has_pie() && rows[1].pie_tone == azul::widgets::PieTone::Warning, "changed: the yellow dot");
-    assert_eq!(rows[0].collab, SidebarCollab::None, "not shared: no invitation");
-    assert_eq!(rows[1].collab, SidebarCollab::On, "shared: the people glyph");
+    assert!(rows.iter().all(|r| r.collab == SidebarCollab::None));
     assert_eq!(rows[0].tooltip.as_str(), "release.show, Saved", "the state stays in the name");
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the decks' icons");
 }

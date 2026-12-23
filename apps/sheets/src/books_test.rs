@@ -37,7 +37,6 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
         },
         name_box: Some(format!("name{tag}")),
         renaming: Some((tag, format!("sheet{tag}"))),
-        collab: tag % 2 == 1,
         save_failed: tag.is_multiple_of(2),
         saving: tag as usize + 1,
         blank: false,
@@ -89,7 +88,6 @@ fn same(a: &Book, b: &Book) -> bool {
         && a.doc == b.doc
         && a.name_box == b.name_box
         && a.renaming == b.renaming
-        && a.collab == b.collab
         && a.save_failed == b.save_failed
         && a.saving == b.saving
         && a.blank == b.blank
@@ -122,7 +120,6 @@ fn on_screen(s: &mut AppState) -> Book {
         doc: holder.doc.clone(),
         name_box: holder.name_box.clone(),
         renaming: holder.renaming.clone(),
-        collab: holder.collab,
         save_failed: holder.save_failed,
         saving: holder.saving,
         blank: holder.blank,
@@ -356,39 +353,8 @@ fn the_rows_say_what_each_workbooks_save_is_and_which_is_shown() {
     assert_eq!(s.saving_total(), 2);
     assert!(s.any_dirty());
     assert_eq!(s.dirty_ids(), vec![first.clone()]);
-    assert_eq!(s.row_of(&first).map(|(t, sync, _)| (t, sync)), Some(("Budget".to_string(), DocSync::Saving)));
+    assert_eq!(s.row_of(&first), Some(("Budget".to_string(), DocSync::Saving)));
     assert_eq!(s.row_of("nobody"), None);
-}
-
-#[test]
-fn the_collaboration_icon_is_a_switch_of_each_workbook() {
-    let _words = crate::l10n::in_english();
-    let mut s = state();
-    let first = s.doc.id.clone();
-    s.blank = false;
-    open(&mut s, "second", "Second");
-    s.set_collab(&first, true);
-    assert!(!s.collab, "the shown one is untouched");
-    assert!(s.parked[0].collab, "the parked one switched");
-    s.set_collab("second", true);
-    assert!(s.collab);
-    let rows = s.doc_rows();
-    assert!(rows[0].collab && rows[1].collab);
-    s.set_collab("nobody", true);
-}
-
-#[test]
-fn the_command_switches_collaboration_of_the_shown_workbook_alone() {
-    let _words = crate::l10n::in_english();
-    let mut s = state();
-    s.blank = false;
-    open(&mut s, "second", "Second");
-    assert!(s.toggle_collab(), "off becomes on");
-    assert!(s.collab);
-    assert!(!s.parked[0].collab, "the parked workbook is untouched");
-    assert!(s.doc_rows()[1].collab);
-    assert!(!s.toggle_collab(), "on becomes off");
-    assert!(!s.doc_rows()[1].collab);
 }
 
 #[test]

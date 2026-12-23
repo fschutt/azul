@@ -183,7 +183,7 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
     let update = match event {
         DocEvent::Switch(index) => commands::run(data, Command::SwitchDeck(index), info),
         DocEvent::New => commands::run(data, Command::OpenBackstage(BackstagePage::Open), info),
-        DocEvent::Collab { index, on } => commands::run(data, Command::Collab(index, on), info),
+        DocEvent::Collab { .. } => Update::DoNothing,
         DocEvent::Menu(index) => {
             let Some(mut st) = data.downcast_mut::<AppState>() else {
                 return Update::DoNothing;
@@ -215,7 +215,7 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
     update
 }
 
-/// Every report of the sidebar: a deck chosen, its collaboration icon or its pie, a long press, a
+/// Every report of the sidebar: a deck chosen, its pie, a long press, a
 /// slide, the toggle, a quick-access button.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {

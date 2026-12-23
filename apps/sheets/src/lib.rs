@@ -417,8 +417,6 @@ pub struct AppState {
     pub parked: Vec<books::Book>,
     /// The ids of every open workbook in the sidebar's order, the one on screen included.
     pub order: Vec<String>,
-    /// The collaboration icon of the workbook on screen (UI only: the sync kit does not exist).
-    pub collab: bool,
     /// The last write of the workbook on screen failed.
     pub save_failed: bool,
     /// Writes of the workbook on screen on their way.
@@ -550,7 +548,6 @@ impl AppState {
             close_after_save: false,
             parked: Vec::new(),
             order: vec![id],
-            collab: false,
             save_failed: false,
             saving: 0,
             blank: true,
@@ -2068,7 +2065,6 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
     s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
-    s.collab = false;
     s.doc = DocInfo {
         id: id.clone(),
         title: if sidecar.title.is_empty() {
@@ -2124,7 +2120,6 @@ fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String,
     s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
-    s.collab = false;
     s.doc = DocInfo {
         id,
         title: title.clone(),
@@ -2591,8 +2586,6 @@ pub enum Action {
     DeleteRow,
     DeleteColumn,
     InsertSheet,
-    /// Collaboration of the workbook on screen: on when it is off, off when it is on (the command `/collaboration`; UI only).
-    ToggleCollab,
     DeleteSheet,
     DuplicateSheet,
     RenameSheet,
@@ -3877,10 +3870,6 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             s.view = CellGridView::create();
             run_with(info, app, s, Command::DuplicateSheet { sheet }, Pending::Show(back));
         }
-        Action::ToggleCollab => {
-            let on = s.toggle_collab();
-            s.message = if on { t(azul_appkit::docs::COLLAB_NOTE_KEY) } else { String::new() };
-        }
         Action::DeleteSheet => {
             if s.cache.snapshot.sheets.len() > 1 {
                 run(info, app, s, Command::DeleteSheet { sheet });
@@ -4672,7 +4661,6 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
-    s.collab = false;
     s.doc = DocInfo {
         id,
         title: title.clone(),

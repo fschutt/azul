@@ -10,32 +10,25 @@ use crate::{
 };
 
 #[test]
-fn the_rows_show_close_and_switch_collaboration_for_the_deck_the_sheet_is_for() {
-    assert_eq!(command_of(SHOW, 2, false), Some(Command::SwitchDeck(2)));
-    assert_eq!(command_of(CLOSE, 2, true), Some(Command::CloseDeckAt(2)));
-    assert_eq!(command_of(0, 2, false), None);
-    assert_eq!(command_of(99, 2, false), None);
+fn the_rows_show_and_close_the_deck_the_sheet_is_for() {
+    assert_eq!(command_of(SHOW, 2), Some(Command::SwitchDeck(2)));
+    assert_eq!(command_of(CLOSE, 2), Some(Command::CloseDeckAt(2)));
+    assert_eq!(command_of(0, 2), None);
+    assert_eq!(command_of(99, 2), None);
 }
 
 #[test]
 fn the_export_rows_export_the_deck_the_sheet_is_for_not_the_shown_one() {
-    assert_eq!(command_of(EXPORT_PDF, 3, false), Some(Command::ExportOf(3, Export::Pdf)));
-    assert_eq!(command_of(EXPORT_DECK, 0, true), Some(Command::ExportOf(0, Export::Deck)));
-    assert_eq!(command_of(EXPORT_PPTX, 1, false), Some(Command::ExportOf(1, Export::Pptx)));
-    let tags = [SHOW, COLLAB, CLOSE, EXPORT_PDF, EXPORT_DECK, EXPORT_PPTX];
+    assert_eq!(command_of(EXPORT_PDF, 3), Some(Command::ExportOf(3, Export::Pdf)));
+    assert_eq!(command_of(EXPORT_DECK, 0), Some(Command::ExportOf(0, Export::Deck)));
+    assert_eq!(command_of(EXPORT_PPTX, 1), Some(Command::ExportOf(1, Export::Pptx)));
+    let tags = [SHOW, CLOSE, EXPORT_PDF, EXPORT_DECK, EXPORT_PPTX];
     for (i, a) in tags.iter().enumerate() {
         assert_ne!(*a, 0, "tag 0 is no row");
         for b in &tags[i + 1..] {
             assert_ne!(a, b, "two rows share a tag");
         }
     }
-}
-
-#[test]
-fn the_collaboration_row_asks_for_the_state_the_deck_is_not_in() {
-    assert_eq!(command_of(COLLAB, 1, false), Some(Command::Collab(1, true)));
-    assert_eq!(command_of(COLLAB, 1, true), Some(Command::Collab(1, false)));
-    assert_ne!(collab_key(true), collab_key(false), "the row says what it would do");
 }
 
 #[test]

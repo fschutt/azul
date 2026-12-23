@@ -14,7 +14,7 @@
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
-//! - The LEFT sidebar (`ui_sidebar`) lists the open decks (sync pie, collaboration icon) and the
+//! - The LEFT sidebar (`ui_sidebar`) lists the open decks (sync pie) and the
 //!   slides of the shown one; collapsed it is the 18 px rail with the quick access at the bottom,
 //!   where the thumb is.
 //! - The tab strip is the title bar (there is no title row): File shows the location of the deck

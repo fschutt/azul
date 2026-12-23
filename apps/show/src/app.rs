@@ -363,8 +363,6 @@ pub struct OpenDeck {
     /// The deck's pictures, decoded, by media key (a key is relative to the deck's folder, so two
     /// decks may use the same one).
     pub media: HashMap<String, ImageRef>,
-    /// Collaboration is switched on for the deck (UI only until the sync kit exists).
-    pub collab: bool,
     /// A write of the deck is on its way.
     pub saving: bool,
     /// Save was asked for while a write was on its way: the deck is written once more when that one has landed.
@@ -395,7 +393,6 @@ impl OpenDeck {
         Self {
             editor: Editor::new(deck),
             media,
-            collab: false,
             saving: false,
             save_again: false,
             save_failed: false,
@@ -724,7 +721,7 @@ impl AppState {
             .map(|(index, d)| DocRow {
                 name: d.editor.deck.title.clone(),
                 sync: d.sync(),
-                collab: d.collab,
+                collab: false,
                 selected: index == self.active,
             })
             .collect()
@@ -883,10 +880,6 @@ pub enum Command {
     SwitchDeck(usize),
     /// Closes open deck `index` (written first when it has changes).
     CloseDeckAt(usize),
-    /// Switches collaboration on or off for open deck `index` (UI only).
-    Collab(usize, bool),
-    /// Switches collaboration for the shown deck: on when it is off, off when it is on (the command `/collaboration`; UI only).
-    ToggleCollab,
     /// Exports open deck `index`; it is shown first.
     ExportOf(usize, Export),
     /// Asks for a file to open as a new deck: `.show`, a PowerPoint file, Markdown.

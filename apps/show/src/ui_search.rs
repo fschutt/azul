@@ -31,7 +31,6 @@ pub(crate) static COMMANDS: [BarCommand; 31] = [
     BarCommand::new("find", 12),
     BarCommand::new("export pdf", 13),
     BarCommand::new("slide count", 14),
-    BarCommand::new("collaboration", 15).aliases(&["share"]).keywords(&["together"]),
     TextTool::Undo.command(),
     TextTool::Redo.command(),
     TextTool::Bold.command(),
@@ -71,7 +70,6 @@ pub(crate) fn command_of(action: usize) -> Option<Command> {
         12 => Command::Find(false),
         13 => Command::ExportPdf,
         14 => Command::SlideCount,
-        15 => Command::ToggleCollab,
         _ => return None,
     })
 }
