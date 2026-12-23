@@ -296,16 +296,38 @@ pub(crate) fn current_domain(ws: &Ws) -> Option<String> {
 }
 
 pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    ws.holds |= crate::ws_close::holds(&job, Some(words));
+    ws.waits_for(&job, Some(words));
     ws.busy = Some(Busy { words: Words::new(words) });
     out.push(Effect::Job(Box::new(job)));
 }
 
+/// What a server has to have before work on it can start.
+fn what_it_needs(ws: &Ws, server: &str) -> Words {
+    let is_ready = ws.workspace.server(server).is_some_and(|entry| entry.key.is_some() && entry.host_key.is_some());
+    Words::new(if is_ready { "azworkspace-fix-needs-domain" } else { "azworkspace-fix-needs-key" })
+}
+
+/// Starts `job` on `server`, or says what the server needs first: no button does nothing in silence.
+fn start_or_say(ws: &mut Ws, words: &str, server: &str, job: Option<WsJob>, out: &mut Vec<Effect>) {
+    match job {
+        Some(job) => work(ws, words, job, out),
+        None => ws.notice = Some(what_it_needs(ws, server)),
+    }
+}
+
+/// Opens `url` in the browser. When none opens, the address is told, to open it by hand.
+pub(crate) fn open_url(app: &RefAny, url: &str) {
+    if !azul::url::Url::parse(url).into_result().is_ok_and(|url| url.open()) {
+        let mut app = app.clone();
+        if let Some(mut m) = app.downcast_mut::<Manager>() {
+            m.ws.notice = Some(Words::new("azworkspace-browser-not-open").arg("url", url));
+        };
+    }
+}
+
 /// Work without words at the foot: something is kept that nobody waits for. It counts, and it holds the window, as every other work does.
 pub(crate) fn work_quietly(ws: &mut Ws, job: WsJob, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    ws.holds |= crate::ws_close::holds(&job, None);
+    ws.waits_for(&job, None);
     out.push(Effect::Job(Box::new(job)));
 }
 
@@ -453,10 +475,7 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
         Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
     };
-    match job {
-        Some(job) => work(ws, busy, job, out),
-        None => ws.notice = Some(Words::new("azworkspace-fix-needs-key")),
-    }
+    start_or_say(ws, busy, server, job, out);
 }
 
 /// "Next" on the page of the first address: the person is added (the owner, when there is none yet) and the server makes
@@ -807,9 +826,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
             let servers: Vec<String> = ws.workspace.servers.iter().map(|s| s.id.clone()).collect();
             for id in servers {
-                if let Some(job) = crate::ws_jobs::check_job(ws, &id) {
-                    work(ws, "azworkspace-busy-server", job, &mut out);
-                }
+                let job = crate::ws_jobs::check_job(ws, &id);
+                start_or_say(ws, "azworkspace-busy-server", &id, job, &mut out);
+            }
+            if out.is_empty() && ws.notice.is_none() {
+                ws.notice = Some(Words::new("azworkspace-overview-empty"));
             }
         }
         Act::Reveal(field) => ws.readable = if ws.readable == field { Field::None } else { field },
@@ -974,6 +995,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 if let Some(id) = ws.workspace.servers.iter().find(|s| s.host == host && s.port == port).map(|s| s.id.clone()) {
                     let job = WsJob::PinHostKey { server: id, known_hosts: ws.known_hosts(), key };
                     work(ws, "azworkspace-busy-pin", job, &mut out);
+                } else {
+                    // it left the list, or got another address, while the question stood there
+                    ws.sheet = Sheet::None;
+                    ws.notice = Some(Words::new("azworkspace-hostkey-server-gone").arg("host", host));
                 }
             }
         }
@@ -1129,14 +1154,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::LookInstall(id) => {
-            if let Some(job) = ws_jobs::look_install_job(ws, &id) {
-                work(ws, "azworkspace-busy-health", job, &mut out);
-            }
+            let job = ws_jobs::look_install_job(ws, &id);
+            start_or_say(ws, "azworkspace-busy-health", &id, job, &mut out);
         }
         Act::ApplyStep(id, step) => {
-            if let Some(job) = ws_jobs::apply_step_job(ws, &id, step) {
-                work(ws, "azworkspace-busy-install", job, &mut out);
-            }
+            let job = ws_jobs::apply_step_job(ws, &id, step);
+            start_or_say(ws, "azworkspace-busy-install", &id, job, &mut out);
         }
         Act::KeepStep(id, step) => {
             let row = ws.drift.iter().find(|l| l.server == id).and_then(|l| l.rows.iter().find(|r| r.step == step).cloned());
@@ -1184,9 +1207,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),
         Act::CheckServer(id) => {
-            if let Some(job) = crate::ws_jobs::check_job(ws, &id) {
-                work(ws, "azworkspace-busy-server", job, &mut out);
-            }
+            let job = ws_jobs::check_job(ws, &id);
+            start_or_say(ws, "azworkspace-busy-server", &id, job, &mut out);
         }
         Act::LookVersions => look_versions(ws, &mut out),
         Act::LookReleases => {
@@ -1434,11 +1456,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
             Effect::Copy(text) => ws_look::copy_text(info, &text),
-            Effect::OpenUrl(url) => {
-                if let Ok(url) = azul::url::Url::parse(url.as_str()).into_result() {
-                    let _opened = url.open();
-                }
-            }
+            Effect::OpenUrl(url) => open_url(&handle, &url),
             Effect::PickSdt => {
                 let title = azul_appkit::l10n::label("azworkspace-file-open");
                 let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
@@ -1502,7 +1520,7 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
     if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Health {
         return None;
     }
-    ws.workspace.servers.iter().filter(|s| s.host_key.is_some() && s.key.is_some()).find_map(|server| {
+    ws.workspace.servers.iter().filter(|s| s.host_key.is_some() && s.key.is_some() && ws_jobs::mail_domain_of(ws, &s.id).is_some()).find_map(|server| {
         let last = ws.drift.iter().find(|l| l.server == server.id).map_or(0, |l| l.at);
         (now.saturating_sub(last) >= HEALTH_EVERY_SECS).then(|| server.id.clone())
     })
@@ -1557,6 +1575,9 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if crate::ws_host_login::tick(ws, std::time::Instant::now()) {
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if ws.services.is_real() && ws.miss_lost_work(now()) == crate::ws_claims::Counted::Lost {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     // what is not on the disk is tried again, whoever sits there

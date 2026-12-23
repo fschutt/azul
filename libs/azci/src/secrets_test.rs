@@ -275,12 +275,16 @@ mod the_list {
         }
 
         fn ask<T>(&self, has_keyring: bool, ask: impl FnOnce(&Source) -> T) -> T {
+            self.ask_by(has_keyring, &|_| Ok(None), ask)
+        }
+
+        fn ask_by<T>(&self, has_keyring: bool, rule: &dyn Fn(&str) -> Result<Option<Applied>, Refusal>, ask: impl FnOnce(&Source) -> T) -> T {
             let root = self.root();
             let keyring = || -> Box<dyn Keyring> {
                 self.opened.set(self.opened.get() + 1);
                 Box::new(self.keyring.clone())
             };
-            ask(&Source { root: &root, has_keyring, keyring: &keyring })
+            ask(&Source { root: &root, has_keyring, keyring: &keyring, rule })
         }
     }
 
@@ -329,6 +333,54 @@ mod the_list {
         }
     }
 
+    /// The settings of the network: `open` for each machine, the defaults for one that is not named, and none that can be read for `lost`.
+    fn settings(open: &'static [(&'static str, &'static [&'static str])]) -> impl Fn(&str) -> Result<Option<Applied>, Refusal> {
+        move |machine| {
+            if machine == "lost" {
+                return Err(Refusal::Unreadable(crate::refusal::Fault::Gone { seen: 3 }));
+            }
+            let names = open.iter().find(|(name, _)| *name == machine).map(|(_, names)| names.iter().map(|name| name.to_string()).collect());
+            let rule = crate::rights::Rule { secrets: names, ..Default::default() };
+            Ok(Some(Applied { rule, version: 3, me: machine.to_string(), keeper: String::new(), agent: false }))
+        }
+    }
+
+    #[test]
+    fn a_name_that_the_settings_do_not_have_is_never_read() {
+        for has_keyring in [true, false] {
+            let world = World::new("settings").with_azworkspace();
+            let rule = settings(&[("good", &["OTHER", "gh_token"])]);
+            let why = world.ask_by(has_keyring, &rule, |s| s.for_machine(&token(), "good")).unwrap_err();
+            assert!(is_named(&why) && why.contains("version 3"), "{why}");
+            assert!(world.ask_by(has_keyring, &rule, |s| s.for_machine(&token(), "lost")).is_err());
+            assert_eq!(world.opened.get(), 0, "the keyring was opened for a name that is kept from the machine");
+            assert!(!world.home.join("asked").exists(), "AzWorkspace was asked for a name that is kept from the machine");
+        }
+    }
+
+    #[test]
+    fn a_run_reads_for_each_machine_only_the_names_that_its_settings_have() {
+        if an_agent_runs_this() {
+            return;
+        }
+        let world = World::new("run-settings");
+        let store = Secrets::open(&world.root(), Box::new(world.keyring.clone())).unwrap();
+        store.put(LOCAL_STORE, &Scope::Org, "STORED", "stored value").unwrap();
+        let machines = ["one".to_string(), "two".to_string(), "lost".to_string()];
+        let rule = settings(&[(HERE, &["DEPLOY"])]);
+        let from = [("DEPLOY".to_string(), LOCAL_STORE.to_string(), "STORED".to_string())];
+        let here = world.ask_by(true, &rule, |s| s.for_run_from(&token(), &from, &[])).unwrap().remove(0).unwrap();
+        // GH_TOKEN is not named. DEPLOY is, but not the name it has in its store
+        assert_eq!(here.values, Values::new());
+        assert_eq!(here.denied.keys().collect::<Vec<_>>(), ["DEPLOY", "GH_TOKEN"]);
+        let both = settings(&[(HERE, &["DEPLOY", "STORED"])]);
+        let here = world.ask_by(true, &both, |s| s.for_run_from(&token(), &from, &[])).unwrap().remove(0).unwrap();
+        assert_eq!(here.values.keys().collect::<Vec<_>>(), ["DEPLOY"]);
+        assert_eq!(here.denied.keys().collect::<Vec<_>>(), ["GH_TOKEN"]);
+        let all = world.ask_by(true, &both, |s| s.for_run(&token(), &machines)).unwrap();
+        assert!(all[3].is_err(), "a machine whose settings cannot be read gets nothing");
+    }
+
     #[test]
     fn a_run_over_machines_has_the_secrets_of_each_and_the_reason_of_the_one_without() {
         if an_agent_runs_this() {
@@ -339,9 +391,9 @@ mod the_list {
             let machines = ["bad".to_string(), "good".to_string(), HERE.to_string()];
             let got = world.ask(has_keyring, |s| s.for_run(&token(), &machines)).unwrap();
             let own = if has_keyring { VALUE } else { "from the list" };
-            assert_eq!(got[0].as_ref().unwrap()["GH_TOKEN"].as_str(), own, "this machine");
+            assert_eq!(got[0].as_ref().unwrap().values["GH_TOKEN"].as_str(), own, "this machine");
             assert!(got[1].as_ref().is_err_and(|why| is_named(why)), "window {has_keyring}: {:?}", got[1]);
-            assert_eq!(got[2].as_ref().unwrap()["GH_TOKEN"].as_str(), "from the list");
+            assert_eq!(got[2].as_ref().unwrap().values["GH_TOKEN"].as_str(), "from the list");
             assert!(got[3].is_err(), "another machine under the name of this one");
             assert_eq!(world.opened.get(), usize::from(has_keyring), "the own keyring is for the jobs on this machine");
         }

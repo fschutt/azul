@@ -1003,6 +1003,59 @@ pub(crate) fn set_zoom(s: &mut AppState, zoom: Zoom) {
     println!("AZPDF_ZOOM {percent}");
 }
 
+// ==== The filled copy ====
+
+/// A filled copy the person is asked a place for.
+struct FilledCopy {
+    generation: u64,
+    len: usize,
+    values: Vec<(String, String)>,
+    signed: u64,
+}
+
+/// The person answered where the filled copy goes. The form's values count as saved only when it is written.
+fn filled_answered(app: &mut RefAny, info: &mut CallbackInfo, copy: &FilledCopy, answer: &share::CopyAnswer) -> Update {
+    let handle = app.clone();
+    let Some(mut s) = app.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    if let Some(said) = answer.sentence() {
+        s.status = said;
+    }
+    let saved = match answer {
+        share::CopyAnswer::Saved(_) => {
+            println!("AZPDF_FILLED {}", copy.len);
+            true
+        }
+        share::CopyAnswer::Cancelled | share::CopyAnswer::Failed(_) => false,
+    };
+    // another PDF is open by now: its form and its close are its own
+    if copy.generation != s.generation {
+        return Update::RefreshDom;
+    }
+    if saved {
+        s.form.keep(&copy.values);
+        s.signatures_kept = copy.signed;
+    }
+    after_fill(info, &handle, &mut s, saved);
+    Update::RefreshDom
+}
+
+/// The window or the PDF that waited for the filled copy goes on when it was `saved`.
+fn after_fill(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, saved: bool) {
+    let other = s.open_after.take();
+    let closes = std::mem::take(&mut s.close_after_fill);
+    match (model::after_copy(saved, s.unsaved(), closes), other) {
+        (model::AfterCopy::Close, _) => {
+            // "Save" on the close's question: the filled copy is saved, the window goes.
+            println!("AZPDF_CLOSED_AFTER_FILL");
+            info.close_window();
+        }
+        (model::AfterCopy::GoOn, Some(path)) => start_open(info, app, s, path),
+        (model::AfterCopy::GoOn, None) | (model::AfterCopy::Stay, _) => {}
+    }
+}
+
 // ==== Answers from the threads ====
 
 /// A job's answer arrived (the write-back of [`jobs::job_thread`]).
@@ -1116,33 +1169,20 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             if generation != s.generation {
                 return Update::DoNothing;
             }
-            let mut saved = false;
             match result {
                 Ok(bytes) => {
-                    let len = bytes.len();
-                    if azul::dialog::FileDialog::save_bytes(name.as_str(), "application/pdf", bytes)
-                    {
-                        println!("AZPDF_FILLED {len}");
-                        s.status = t_args("azpdf-saved", &[("name", Arg::from(&name))]);
-                        s.form.keep(&values);
-                        s.signatures_kept = signed;
-                        saved = true;
-                    }
+                    let copy = FilledCopy { generation, len: bytes.len(), values, signed };
+                    share::save_as(&handle, name.as_str(), "application/pdf", bytes, move |app, info, answer| {
+                        filled_answered(app, info, &copy, &answer)
+                    });
+                    Update::DoNothing
                 }
-                Err(why) => s.status = t_args("azpdf-not-filled", &[("why", Arg::from(why))]),
-            }
-            let other = s.open_after.take();
-            let closes = std::mem::take(&mut s.close_after_fill);
-            match (model::after_copy(saved, s.unsaved(), closes), other) {
-                (model::AfterCopy::Close, _) => {
-                    // "Save" on the close's question: the filled copy is saved, the window goes.
-                    println!("AZPDF_CLOSED_AFTER_FILL");
-                    info.close_window();
+                Err(why) => {
+                    s.status = t_args("azpdf-not-filled", &[("why", Arg::from(why))]);
+                    after_fill(&mut info, &handle, &mut s, false);
+                    Update::RefreshDom
                 }
-                (model::AfterCopy::GoOn, Some(path)) => start_open(&mut info, &handle, &mut s, path),
-                _ => {}
             }
-            Update::RefreshDom
         }
         Outcome::Sample { result } => match result {
             Ok(bytes) => {

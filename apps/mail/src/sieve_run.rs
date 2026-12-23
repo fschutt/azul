@@ -96,6 +96,12 @@ impl State {
     }
 }
 
+/// Whether the server files new mail by `rules` itself: their script was put last, and the server took it.
+#[must_use]
+pub fn is_on_the_server(store: &MailStore, rules: &RuleSet) -> bool {
+    State::read(store).is_some_and(|state| [Via::Jmap, Via::ManageSieve].iter().any(|via| via.word() == state.via) && state.script == rules::to_sieve(rules))
+}
+
 /// Where and how to reach the account's server.
 pub struct Target<'a> {
     pub account: &'a Account,

@@ -304,10 +304,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     form.said = Said::Verdict(verdict, verdict.words(&entry.host, entry.port));
                 }
             }
-            Err(words) => {
-                if let Some(form) = ws.mail_ui.relay.form.as_mut().filter(|f| f.domain == entry.domain) {
-                    form.said = Said::Failed(words);
-                }
+            Err(words) => match ws.mail_ui.relay.form.as_mut().filter(|f| f.domain == entry.domain) {
+                Some(form) => form.said = Said::Failed(words),
+                None => ws.tell_apart(words),
             }
         },
         Answer::SwitchedOff { domain, result, forgot } => {

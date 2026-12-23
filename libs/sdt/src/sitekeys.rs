@@ -231,7 +231,7 @@ static REDIRECT: [Key; 3] = [
 
 static REWRITE: [Key; 3] = [
     key("from", "The path that is asked for.", Shape::Text("/*")).needed(),
-    key("to", "The path that answers.", Shape::Text("/index.html")).needed(),
+    key("to", "The path that answers. The name of a file that is not there (/app.js) gets a 404 and never a page, unless only_if_missing is false.", Shape::Text("/index.html")).needed(),
     key("only_if_missing", "false: also when there is a file at the path. Default: true.", Shape::Flag(true)),
 ];
 

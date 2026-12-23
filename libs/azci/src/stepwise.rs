@@ -79,7 +79,7 @@ impl Workspace {
     /// A workspace with the files git tracks in `checkout`.
     pub fn new(store: &Store, checkout: &Path, like: &Spec, name: &str) -> Result<Workspace, String> {
         let spec = Spec { command: name.to_string(), engine: like.engine, ..Spec::default() };
-        let job = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| runner::copy_checkout(checkout, work))?;
         let shared = job.make_shared().map_err(|e| format!("the folders of job {}: {e}", job.code))?;
         // the steps run in guests of their own: this job has started when its workspace is ready
         let mut state = State::new(Status::Running);
@@ -125,7 +125,7 @@ impl Workspace {
         // a step whose result is dropped leaves nothing in the folders that the others share
         let shared = carry.then(|| self.shared.clone());
         let spec = Spec { command: command.to_string(), trace, shared, ..like.clone() };
-        let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| copy_tree(&self.work(), work))?;
         // until its files are in the workspace no sweep takes them, however full the disk is
         let _hold = crate::retention::Hold::on(&job);
         let before = scan(&job.work());

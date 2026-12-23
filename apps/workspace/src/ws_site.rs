@@ -21,6 +21,7 @@ use crate::{
     ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
     ws_numbers::{NumbersAct, NumbersUi},
     ws_outside::{OutAct, OutAnswer, OutCall, OutUi},
+    ws_sign_out::Kind,
     ws_site_backend::SiteBackend,
     ws_site_keys::{self, After, KeySheet, KeysAct, KeysAnswer, KeysCall, KeysUi, Step},
 };
@@ -138,6 +139,15 @@ impl Job {
             Call::Keys(call) => call.is_change(),
             Call::Out(call) => call.is_change(),
             Call::Day | Call::Refresh | Call::Numbers(_) | Call::Changes(_) | Call::Adv(_) => false,
+        }
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) fn kind(&self) -> Kind {
+        if self.is_change() {
+            Kind::Changes
+        } else {
+            Kind::Looks
         }
     }
 }

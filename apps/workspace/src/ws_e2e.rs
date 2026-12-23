@@ -492,7 +492,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mail_ui = crate::ws_mail_work::MailUi::default();
     ws.access_ui = crate::ws_access::AccessUi::default();
     ws.busy = None;
-    ws.running = 0;
+    // no job of a scenario has a thread: nothing runs
+    let _none = ws.recount(&[]);
     ws.notice = None;
     ws.updates_ready = 0;
     ws.onboard = Transient::default();
@@ -702,9 +703,9 @@ pub(crate) fn press(ws: &mut Ws, act: Act) {
     // an answer may ask for more work (the lines read back after they were written)
     while let Some(job) = queue.pop() {
         let answer = ws_jobs::run(job, &ws.limits);
-        ws.running = ws.running.saturating_sub(1);
+        ws.one_less();
         let next = ws_jobs::settle(ws, answer);
-        ws.running += next.jobs.len();
+        ws.waits_for_all(&next.jobs);
         queue.extend(next.jobs);
         if let Some(act) = next.act {
             queue.extend(ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
@@ -818,7 +819,7 @@ fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
     for effect in crate::ws_actions::reduce(ws, crate::ws_actions::Act::LookNow(domain.to_string())) {
         if let crate::ws_actions::Effect::Job(job) = effect {
             let answer = ws_jobs::run(*job, &ws.limits);
-            ws.running = ws.running.saturating_sub(1);
+            ws.one_less();
             ws_jobs::apply(ws, answer);
         }
     }

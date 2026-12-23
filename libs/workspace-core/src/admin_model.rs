@@ -645,6 +645,17 @@ pub struct Workspace {
     /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]
     pub access: crate::access::Book,
+    /// Up to which line of the signed list ([`crate::team::Team::read`]) this has what the others changed. A file that says less than the list
+    /// beside it comes out of a backup, or was written by a version that knows no list: nobody took away what is missing in it. Left out while
+    /// one person has the workspace.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub list_read: u64,
+}
+
+/// Whether no line of a list is in the workspace. By reference: serde asks so.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_first(line: &u64) -> bool {
+    *line == 0
 }
 
 /// The header of the saved workspace: a plain file, nothing secret in it.
@@ -655,7 +666,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 

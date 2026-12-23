@@ -40,12 +40,7 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Fleet(Box::new(job))))),
         Out::PickFolder => out.push(Effect::PickFolder),
         Out::OpenApps => open_view(ws, View::Apps),
-        Out::Machine(machine) => {
-            let before = ws.running;
-            crate::ws_host_mesh::reduce(ws, MeshAct::Update(machine), out);
-            // an answer's own work is counted by the one that handles it
-            ws.running = before;
-        }
+        Out::Machine(machine) => crate::ws_host_mesh::reduce(ws, MeshAct::Update(machine), out),
     }
 }
 
@@ -66,11 +61,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
         };
         ws_fleet::update(&mut ws.fleet_ui, &mut ws.workspace, &f, &ws.mesh_ui.machines, sheet, act)
     };
-    let machine = cmds.iter().any(|cmd| matches!(cmd, crate::screen::Cmd::Out(Out::Machine(_))));
     carry(ws, cmds, Sheet::Fleet, carry_pressed, out);
-    if machine {
-        ws.running += 1;
-    }
 }
 
 /// The work for azproxy when `server` leaves the workspace. It is asked for before the server is gone from the lists.

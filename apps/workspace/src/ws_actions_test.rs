@@ -749,3 +749,27 @@ fn a_secret_can_be_read_after_a_press_and_not_on_the_next_page() {
     ws.lock();
     assert_eq!(ws.readable, Field::None);
 }
+
+/// "Check" on a server without its key, and "Check now" with nothing in the workspace, did nothing and said nothing.
+#[test]
+fn a_button_that_cannot_start_its_work_says_why() {
+    let said = |ws: &Ws| ws.notice.as_ref().map(|words| words.key.clone()).unwrap_or_default();
+    let mut ws = finished();
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.servers[0].key = None;
+    for act in [Act::CheckServer(id.clone()), Act::LookInstall(id.clone()), Act::ApplyStep(id.clone(), StepId::ALL[0]), Act::ServerFix(id.clone(), Fix::RestartService)] {
+        ws.notice = None;
+        let started = reduce(&mut ws, act.clone()).into_iter().any(|effect| matches!(effect, Effect::Job(_)));
+        assert_eq!((started, said(&ws).as_str()), (false, "azworkspace-fix-needs-key"), "{act:?}");
+    }
+    // the key is there, and no domain says what mail the server is for
+    ws.workspace.servers[0].key = Some(crate::ws_e2e::made_key());
+    ws.workspace.domains.clear();
+    ws.workspace.onboarding.domain.clear();
+    ws.notice = None;
+    let _effects = reduce(&mut ws, Act::LookInstall(id));
+    assert_eq!(said(&ws), "azworkspace-fix-needs-domain");
+    let mut empty = window_on(Workspace::default());
+    let _effects = reduce(&mut empty, Act::CheckNow);
+    assert_eq!(said(&empty), "azworkspace-overview-empty");
+}

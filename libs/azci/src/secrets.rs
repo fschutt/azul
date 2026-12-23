@@ -24,6 +24,8 @@ use azlin_secrets::{
 
 use crate::{
     keychain::{self, Dialogs},
+    refusal::Refusal,
+    rights::Applied,
     shell::quote,
 };
 
@@ -254,6 +256,16 @@ pub struct Source<'a> {
     pub root: &'a Path,
     pub has_keyring: bool,
     pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
+    /// The rule that the owner of the network made for a machine (`rights.rs`).
+    pub rule: &'a dyn Fn(&str) -> Result<Option<Applied>, Refusal>,
+}
+
+/// What a run holds for its jobs on one machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Got {
+    pub values: Values,
+    /// The names, as the jobs read them, that the settings of the machine keep from it, each with the reason.
+    pub denied: BTreeMap<String, Refusal>,
 }
 
 impl Source<'_> {
@@ -264,12 +276,34 @@ impl Source<'_> {
     }
 
     /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
-    /// past the list. A secret that the machine may not see is an error with its name, and the job gets none.
+    /// past the list and past the settings of the machine. A secret that the machine may not see is an error with its name, and the job
+    /// gets none.
     fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
-        if self.is_azworkspace(runner) {
-            return crate::keeper::ask(self.root, wanted, runner);
+        let rule = (self.rule)(runner)?;
+        if let Some(rule) = &rule {
+            rule.may_see_all(wanted.names.iter().map(String::as_str))?;
         }
-        for_job_in(self.root, (self.keyring)(), wanted, runner)
+        let mut values = if self.is_azworkspace(runner) {
+            crate::keeper::ask(self.root, wanted, runner)?
+        } else {
+            for_job_in(self.root, (self.keyring)(), wanted, runner)?
+        };
+        // what the tools read is named by nobody: the job goes without the ones that are kept from it
+        if let Some(rule) = &rule {
+            values.retain(|name, _| rule.may_see(name).is_ok());
+        }
+        Ok(values)
+    }
+
+    /// The secrets that the machine may have, and the names of the others. Those are not read.
+    fn read_open(&self, wanted: &Wanted, runner: &str) -> Result<Got, String> {
+        let denied: BTreeMap<String, Refusal> = match (self.rule)(runner)? {
+            Some(rule) => rule.denied(wanted.names.iter().map(String::as_str)).into_iter().collect(),
+            None => BTreeMap::new(),
+        };
+        let open = Wanted { names: wanted.names.iter().filter(|name| !denied.contains_key(*name)).cloned().collect(), ..wanted.clone() };
+        let values = if open.names.is_empty() && (open.store.is_none() || open.read_by_tools.is_empty()) { Values::new() } else { self.read(&open, runner)? };
+        Ok(Got { values, denied })
     }
 
     /// [`Source::read`] after the check of who asks. AzWorkspace makes that check itself.
@@ -299,15 +333,41 @@ impl Source<'_> {
 
     /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
     /// are asked for once. A machine that gets none has the reason in its place.
-    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
         if names_none(wanted) {
-            return Ok((0..=machines.len()).map(|_| Ok(Values::new())).collect());
+            return Ok((0..=machines.len()).map(|_| Ok(Got::default())).collect());
         }
         if self.has_keyring {
             person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
         }
-        let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read(wanted, machine)));
-        Ok(std::iter::once(self.read(wanted, HERE)).chain(others).collect())
+        let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read_open(wanted, machine)));
+        Ok(std::iter::once(self.read_open(wanted, HERE)).chain(others).collect())
+    }
+
+    /// [`Source::for_run`] with the secrets that azci.json takes out of stores that it names: the name in the job, the store, the name
+    /// there. The settings of a machine have to allow both names. A name of the command line wins.
+    pub fn for_run_from(&self, wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
+        let mut all = self.for_run(wanted, machines)?;
+        let mut stores: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for (name, store, there) in from.iter().filter(|(name, ..)| !wanted.names.contains(name)) {
+            stores.entry(store).or_default().push((name, there));
+        }
+        for (store, list) in stores {
+            let mut names: Vec<String> = list.iter().map(|(_, there)| (*there).to_string()).collect();
+            names.sort();
+            names.dedup();
+            let one = Wanted { names, store: Some(store.to_string()), read_by_tools: Vec::new(), ..wanted.clone() };
+            let got = self.for_run(&one, machines)?;
+            for ((have, more), machine) in all.iter_mut().zip(got).zip(std::iter::once(HERE).chain(machines.iter().map(String::as_str))) {
+                let rule = (self.rule)(machine);
+                put_from(have, more, &list, &|name| match &rule {
+                    Ok(Some(rule)) => rule.may_see(name),
+                    Ok(None) => Ok(()),
+                    Err(why) => Err(why.clone()),
+                });
+            }
+        }
+        Ok(all)
     }
 }
 
@@ -326,7 +386,7 @@ fn not_here(machine: &str) -> Result<(), String> {
 /// Calls `then` with the source of this process. A job's keyring never opens the gate and never shows a dialog.
 fn with_source<T>(then: impl FnOnce(&Source) -> Result<T, String>) -> Result<T, String> {
     let root = root()?;
-    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never) })
+    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never), rule: &crate::rights::of_machine })
 }
 
 /// The values of the secrets a job on this machine names, from the narrowest scope that has each. Never shows a dialog or a sheet. A
@@ -340,39 +400,22 @@ pub fn for_machine(wanted: &Wanted, machine: &str) -> Result<Values, String> {
     with_source(|source| source.for_machine(wanted, machine))
 }
 
-/// [`Source::for_run`] for the jobs of a workflow run. What a machine may see is read once, when the run starts: a job that is tried
+/// [`Source::for_run_from`] for the jobs of a workflow run. What a machine may see is read once, when the run starts: a job that is tried
 /// again, and one that moves because its machine went away, has the secrets of the machine it goes to, or does not go there.
-pub fn for_run(wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
-    with_source(|source| source.for_run(wanted, machines))
+pub fn for_run_from(wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
+    with_source(|source| source.for_run_from(wanted, from, machines))
 }
 
-/// [`for_run`] with the secrets that azci.json takes out of stores that it names: the name in the job, the store, the name there. A name of
-/// the command line wins.
-pub fn for_run_from(wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
-    let mut all = for_run(wanted, machines)?;
-    let mut stores: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-    for (name, store, there) in from.iter().filter(|(name, ..)| !wanted.names.contains(name)) {
-        stores.entry(store).or_default().push((name, there));
-    }
-    for (store, list) in stores {
-        let mut names: Vec<String> = list.iter().map(|(_, there)| (*there).to_string()).collect();
-        names.sort();
-        names.dedup();
-        let one = Wanted { names, store: Some(store.to_string()), read_by_tools: Vec::new(), ..wanted.clone() };
-        for (have, more) in all.iter_mut().zip(for_run(&one, machines)?) {
-            put_from(have, more, &list);
-        }
-    }
-    Ok(all)
-}
-
-/// Puts the values of one store under the names that the job reads. A store that does not give them leaves the machine without secrets.
-fn put_from(have: &mut Result<Values, String>, more: Result<Values, String>, list: &[(&str, &str)]) {
+/// Puts the values of one store under the names that the job reads, those that `may_see` allows. A store that does not give them leaves the
+/// machine without secrets.
+fn put_from(have: &mut Result<Got, String>, more: Result<Got, String>, list: &[(&str, &str)], may_see: &dyn Fn(&str) -> Result<(), Refusal>) {
     match (&mut *have, more) {
-        (Ok(values), Ok(more)) => {
+        (Ok(have), Ok(more)) => {
             for (name, there) in list {
-                if let Some(value) = more.get(*there) {
-                    values.entry((*name).to_string()).or_insert_with(|| value.clone());
+                if let Some(why) = may_see(name).err().or_else(|| more.denied.get(*there).cloned()) {
+                    have.denied.insert((*name).to_string(), why);
+                } else if let Some(value) = more.values.get(*there) {
+                    have.values.entry((*name).to_string()).or_insert_with(|| value.clone());
                 }
             }
         }
