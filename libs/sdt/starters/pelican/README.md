@@ -6,4 +6,4 @@ pelican --listen --autoreload
 pelican content -s publishconf.py
 ```
 
-The page is in `content/hello.md`.
+The page is in `content/hello.md`. Its address is in `publishconf.py`.

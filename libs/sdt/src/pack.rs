@@ -37,6 +37,7 @@ use crate::{
     source::{read_plain_file, FileSource},
     statements,
     suite::DIGEST_BYTES,
+    templates,
     zip::{Compress, Variant},
 };
 
@@ -888,7 +889,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     let mut warnings = scanned.warnings;
     warnings.extend(check_cache(&ctx)?);
     for host in &meta.site.hosts {
-        if host == "example.org" || host == "example.com" || host.ends_with(".example.org") || host.ends_with(".example.com") {
+        if templates::is_example(host) {
             warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
         }
     }

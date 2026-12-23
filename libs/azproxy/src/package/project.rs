@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     args::Parsed,
-    packager::{failure, site_of},
+    packager::{failure, rewrite, site_of},
 };
 
 /// The program version that an `azproxy.json` is checked against.
@@ -363,6 +363,34 @@ fn rules_of(template: &Template) -> Result<usize, Failure> {
 // The azproxy.json
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
+/// Whether the `azproxy.json` of the folder names no address but the example of its template.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn is_unnamed(folder: &Path, limits: &SdtLimits) -> Result<bool, Failure> {
+    let hosts = site_of(folder, limits)?.meta.site.hosts;
+    Ok(!hosts.is_empty() && hosts.iter().all(|host| templates::is_example(host)))
+}
+
+/// The site gets the address of `--site` when it has none but the example of its template.
+fn give_host(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+    let Some(host) = wanted.host.filter(|host| !templates::is_example(host)) else { return Ok(()) };
+    if !is_unnamed(folder, limits)? {
+        return Ok(());
+    }
+    if !crate::store::valid_site_name(host) {
+        return Err(no_host_name(host));
+    }
+    rewrite(folder, limits, err, |base| sitefill::hosted(base, host, PROGRAM_VERSION))?;
+    let _ = writeln!(err, "azproxy: site.hosts of {} is {host} now, it was the example of the template", folder.join(sitefile::FILE).display());
+    Ok(())
+}
+
+fn no_host_name(host: &str) -> Failure {
+    Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))
+}
+
 /// A folder whose `azproxy.json` is there: it decides, and a folder that the person names has to be the one in it.
 pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
     let site = site_of(folder, limits)?;
@@ -380,7 +408,7 @@ pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimi
 }
 
 /// Makes the folder ready to be packaged: one without an `azproxy.json` gets it, made of the template of its framework and of the rules in its
-/// `_redirects` and `_headers`. `err` says what was recognised, and each line of the two files that has no equal here.
+/// `_redirects` and `_headers`. One that was made of a template and has no address yet gets the wanted one. `err` says what was recognised, and each line of the two files that has no equal here.
 ///
 /// # Errors
 ///
@@ -389,7 +417,8 @@ pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimi
 pub fn ready(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
     let shown = folder.display().to_string();
     if sitefile::present(folder) {
-        return has_site_file(folder, wanted, limits, err);
+        has_site_file(folder, wanted, limits, err)?;
+        return give_host(folder, wanted, limits, err);
     }
     let tree = tree_of(folder, LOOK_WALK)?;
     let found = match look_in(&tree) {
@@ -411,7 +440,7 @@ pub(super) fn new_host<'a>(shown: &str, project: &Project, wanted: &Wanted<'a>) 
     template_of(shown, project)?;
     let host = wanted.host.ok_or_else(|| Failure::usage(format!("{}: {shown} is {name} and has no azproxy.json: name the host of the site with --site HOST, and azproxy writes one", wanted.verb)))?;
     if !crate::store::valid_site_name(host) {
-        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+        return Err(no_host_name(host));
     }
     Ok(host)
 }

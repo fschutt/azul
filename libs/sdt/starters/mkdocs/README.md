@@ -6,4 +6,4 @@ mkdocs serve
 mkdocs build
 ```
 
-The page is in `docs/index.md`.
+The page is in `docs/index.md`. Its address is in `mkdocs.yml`.

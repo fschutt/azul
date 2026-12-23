@@ -181,6 +181,23 @@ pub fn allow(base: &str, paths: &[String], program_version: &str) -> Result<Stri
     Ok(text)
 }
 
+/// The `azproxy.json` of a site that still has the example address of its template, with `host` in its place.
+///
+/// # Errors
+///
+/// What [`sitefile::parse`] says about the file.
+pub fn hosted(base: &str, host: &str, program_version: &str) -> Result<String> {
+    sitefile::check_names(base, program_version)?;
+    let mut members = members_of(base)?;
+    for site in members.iter_mut().filter(|member| member.key == "site") {
+        let Node::Obj(site) = &mut site.value.node else { continue };
+        site.iter_mut().filter(|member| member.key == "hosts").for_each(|member| member.value.node = texts(&[host.to_string()]));
+    }
+    let text = jsontree::pretty(&Node::Obj(members));
+    sitefile::parse(&text, program_version).map_err(|error| relocated(error, Some(base), program_version))?;
+    Ok(text)
+}
+
 /// A part of what the packager makes smaller (`optimize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {

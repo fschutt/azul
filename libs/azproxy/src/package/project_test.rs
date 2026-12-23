@@ -146,3 +146,24 @@ fn rules_of_other_settings_files_are_named() {
     let said = run(&dir, &wanted(None, None)).unwrap();
     assert!(said.contains("netlify.toml has rules") && !said.contains("vercel.json"), "{said}");
 }
+
+/// "New website" of AzDrive and `template init` write an example address. The first deploy knows the real one.
+#[test]
+fn a_site_with_the_example_address_of_its_template_gets_the_one_it_is_deployed_to() {
+    let file = |host: &str| format!("{{\"format\": 3, \"site\": {{\"name\": \"Garden\", \"hosts\": [\"{host}\"], \"kind\": \"static\"}}}}");
+    let to = |host: &'static str| Wanted { verb: "deploy", host: Some(host), framework: None, output: None };
+    let page = ("index.html", "<h1>x</h1>");
+    let dir = fixture("project-host", &[("azproxy.json", &file("garden.example.org")), page]);
+    assert!(is_unnamed(dir.path(), &SdtLimits::default()).unwrap());
+    assert!(run(&dir, &to("www.garden.test")).unwrap().contains("www.garden.test now"));
+    assert_eq!(meta(&dir).site.hosts, ["www.garden.test"]);
+    assert!(!is_unnamed(dir.path(), &SdtLimits::default()).unwrap());
+    // an address of its own stays, whatever is asked, and so does the example without a wanted one or with another example
+    assert_eq!(run(&dir, &to("shop.test")).unwrap(), "");
+    assert_eq!(meta(&dir).site.hosts, ["www.garden.test"]);
+    let dir = fixture("project-host", &[("azproxy.json", &file("garden.example.org")), page]);
+    assert_eq!(run(&dir, &to("other.example.org")).unwrap(), "");
+    assert_eq!(run(&dir, &Wanted { host: None, ..to("x") }).unwrap(), "");
+    let (code, _) = run(&dir, &to("Not A Host")).unwrap_err();
+    assert_eq!((code.as_str(), meta(&dir).site.hosts), ("usage", vec!["garden.example.org".to_string()]));
+}
