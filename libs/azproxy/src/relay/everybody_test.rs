@@ -683,6 +683,69 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
 }
 
+/// There is more to ask again than there are connections, and somebody comes.
+#[test]
+fn a_page_waits_no_longer_than_one_question_while_the_kept_answers_are_asked_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed_with("11.4.2-MariaDB-test", 3);
+    let slow: Vec<String> = (0..12).map(|n| format!("SELECT SLOW FROM wp_x WHERE id = {n}")).collect();
+    for _ in 0..2 {
+        let mut app = bed.app(EVERYBODY);
+        slow.iter().for_each(|text| drop(app.query(text, 5)));
+        app.send(COM_QUIT, b"");
+    }
+    assert_eq!(bed.answers.counts().entries, 12);
+    bed.db.slow.store(600, SeqCst);
+    let again = bed.answers.counts().again;
+    bed.answers.ran("UPDATE wp_x SET a = 1");
+    thread::sleep(Duration::from_millis(200));
+    let front = &bed.front;
+    let waits: Vec<Duration> = thread::scope(|scope| {
+        let pages: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(move || {
+                    let began = Instant::now();
+                    let _app = signed_in(front, APP_USER);
+                    let waited = began.elapsed();
+                    thread::sleep(Duration::from_millis(1_500));
+                    waited
+                })
+            })
+            .collect();
+        pages.into_iter().map(|page| page.join().unwrap()).collect()
+    });
+    assert!(waits.iter().all(|wait| *wait < Duration::from_millis(1_000)), "one question takes 600 ms: {waits:?}");
+    bed.db.slow.store(0, SeqCst);
+    until("the rest is asked again when the pages are gone", || bed.answers.counts().again >= again + 12);
+    let words = bed.front.target().unwrap().places.words().unwrap();
+    assert!(words.contains("a page waited") && words.contains("pool_max allows 3"), "{words}");
+}
+
+#[test]
+fn a_database_that_takes_ten_connections_serves_all_pages_with_them() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed_with("11.4.2-MariaDB-test", 64);
+    bed.db.most.store(10, SeqCst);
+    let most = std::sync::atomic::AtomicUsize::new(0);
+    let (front, open) = (&bed.front, &bed.db.open);
+    thread::scope(|scope| {
+        for _ in 0..30 {
+            scope.spawn(|| {
+                let mut app = signed_in(front, APP_USER);
+                most.fetch_max(open.load(SeqCst), SeqCst);
+                assert_eq!(app.query("WAIT 100", 1)[0][0], 0);
+                app.send(COM_QUIT, b"");
+            });
+        }
+    });
+    let most = most.load(SeqCst);
+    assert!((6..=10).contains(&most), "{most} at the same time");
+    let words = bed.front.target().unwrap().places.words().unwrap();
+    assert!(words.contains("the database refused more than"), "{words}");
+    // It says nothing against the database.
+    assert!(!bed.front.target().unwrap().is_in_doubt());
+}
+
 /// The background gets no place here at all: the visitor holds the only one.
 #[test]
 fn what_a_visitor_asks_makes_the_kept_answer_new_for_everybody() {

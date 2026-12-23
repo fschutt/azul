@@ -189,6 +189,8 @@ pub struct RelayConfig {
     pub secret_columns: Vec<String>,
     pub tls: TlsMode,
     pub backend_timeout_s: u64,
+    /// The most connections to the database at the same time. How many there are follows from what the app uses and what the database takes
+    /// ([`super::places`]).
     pub pool_max: usize,
     pub audit_max_mb: u64,
     /// What a visitor's browser may do through `/_azl/sql` and the line.
@@ -257,7 +259,7 @@ impl Default for RelayConfig {
             secret_columns: vec!["password".to_string(), "password_hash".to_string(), "user_pass".to_string(), "user_activation_key".to_string(), "session_tokens".to_string(), "pass_hash".to_string(), "api_key".to_string(), "secret".to_string()],
             tls: TlsMode::VerifySystem,
             backend_timeout_s: 10,
-            pool_max: 8,
+            pool_max: super::places::MOST,
             audit_max_mb: 16,
             browser: BrowserAccess::Read,
             browser_text: false,

@@ -25,6 +25,8 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) says: Says,
     pub(in crate::relay) open: Arc<AtomicUsize>,
     pub(in crate::relay) slow: Arc<AtomicU64>,
+    /// How many connections it takes; the next one is refused with "Too many connections".
+    pub(in crate::relay) most: Arc<AtomicUsize>,
 }
 
 struct Opened(Arc<AtomicUsize>);
@@ -153,6 +155,8 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
     let away = Arc::new(AtomicBool::new(false));
     let is_away = Arc::clone(&away);
+    let most = Arc::new(AtomicUsize::new(usize::MAX));
+    let takes = Arc::clone(&most);
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
@@ -161,10 +165,15 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             if is_away.load(Ordering::SeqCst) {
                 continue;
             }
+            let mut sock = sock;
+            if opens.load(Ordering::SeqCst) >= takes.load(Ordering::SeqCst) {
+                drop(sock.write_all(&frame(0, &[&[0xFF, 0x10, 0x04][..], b"Too many connections"].concat())));
+                continue;
+            }
+            opens.fetch_add(1, Ordering::SeqCst);
+            let opened = Opened(opens);
             thread::spawn(move || {
-                opens.fetch_add(1, Ordering::SeqCst);
-                let _opened = Opened(opens);
-                let mut sock = sock;
+                let _opened = opened;
                 let _ = tell.send(format!("{id}:new"));
                 sock.write_all(&frame(0, &greeting(version, id as u32, b"12345678901234567890")))?;
                 let Some(_) = read_message(&mut sock, 1 << 16)? else { return Ok(()) };
@@ -191,7 +200,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, away, says: kept, open, slow }
+    Db { port, seen, gone, away, says: kept, open, slow, most }
 }
 
 struct Rig {

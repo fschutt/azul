@@ -25,8 +25,9 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, begins, has, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Asks, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
+    places::Background,
     trouble::{Fault, Way},
     watch::{word_of, Watch},
 };
@@ -116,11 +117,12 @@ pub(super) struct Line {
     /// The database answered on it since it was taken.
     is_sure: bool,
     rests: Duration,
+    asks: Asks,
 }
 
 impl Line {
-    fn new(login: Login, rests: Duration) -> Line {
-        Line { login, used: None, words: Translator::default(), said: Vec::new(), fault: None, is_plain: true, is_sure: false, rests }
+    fn new(login: Login, rests: Duration, asks: Asks) -> Line {
+        Line { login, used: None, words: Translator::default(), said: Vec::new(), fault: None, is_plain: true, is_sure: false, rests, asks }
     }
 
     fn start(&mut self, Taken { used, said, is_sure }: Taken, sets: &[String]) {
@@ -148,7 +150,7 @@ impl Line {
     /// Takes a connection when there is none, and says what is missing of `sets`.
     fn ready(&mut self, target: &Arc<Target>, sets: &[String]) -> Result<(), RelayError> {
         if self.used.is_none() {
-            let found = target.take_as(self.login, sets)?;
+            let found = target.take_as(self.login, sets, self.asks)?;
             self.start(found, sets);
         }
         let conn = self.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
@@ -254,7 +256,7 @@ pub(super) fn line_for(target: &Arc<Target>, login: Login, reader: &Reader) -> R
         Reader::Everybody | Reader::Visitor => REST_AS_IT_IS,
         Reader::Person(_) => REST_FOR_PERSONS,
     };
-    let mut line = Line::new(login, rests);
+    let mut line = Line::new(login, rests, Asks::App);
     match reader {
         // A page of which a question got no answer is thrown away.
         Reader::Everybody => {}
@@ -830,8 +832,8 @@ fn ahead(target: &Arc<Target>, visit: &Visit, question: &Question, line: &mut Op
     for turn in 0..2 {
         let is_new = line.is_none();
         if is_new {
-            let mut own = Line::new(login, REST_FOR_PERSONS);
-            own.start(target.take_spare(login, &question.sets)?, &question.sets);
+            let mut own = Line::new(login, REST_FOR_PERSONS, Asks::Proxy);
+            own.start(target.take_spare(login, &question.sets, Background::Ahead)?, &question.sets);
             *line = Some(own);
         }
         let own = line.as_mut()?;
@@ -873,7 +875,7 @@ fn names(line: &mut Line, sql: &str) -> Result<HashSet<String>, RelayError> {
 
 /// What stands behind the tables of the database.
 fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
-    let mut line = Line::new(Login { flags: 0, charset: 45, deprecate_eof: false }, REST_AS_IT_IS);
+    let mut line = Line::new(Login { flags: 0, charset: 45, deprecate_eof: false }, REST_AS_IT_IS, Asks::Proxy);
     line.ready(target, &[])?;
     let tables = names(&mut line, "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
     let views = names(&mut line, "SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
@@ -966,8 +968,8 @@ fn again(target: &Arc<Target>, answers: &Answers, old: &Old, kept: &mut Option<L
             if let Some(line) = other {
                 line.rest(target);
             }
-            let Some(taken) = target.take_spare(login, &question.sets) else { return Round::GaveWay };
-            let mut line = Line::new(login, REST_AS_IT_IS);
+            let Some(taken) = target.take_spare(login, &question.sets, Background::Refresh) else { return Round::GaveWay };
+            let mut line = Line::new(login, REST_AS_IT_IS, Asks::Proxy);
             line.start(taken, &question.sets);
             line
         }

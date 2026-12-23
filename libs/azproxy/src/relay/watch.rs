@@ -142,7 +142,7 @@ impl Watch {
             }
             Ok(Looked::NoTimes | Looked::OldTimes | Looked::TooMany) => self.goes_in_turn(answers),
             // No answer this time: what was seen before stays, and the next look finds what was written since.
-            Err(RelayError::Busy { .. } | RelayError::Io(_) | RelayError::Timeout(_)) => {}
+            Err(RelayError::Busy { .. } | RelayError::Full(_) | RelayError::Io(_) | RelayError::Timeout(_)) => {}
             // This user may not ask, or the server says it in another way.
             Err(RelayError::BadConfig(_) | RelayError::BadRequest(_) | RelayError::Denied { .. } | RelayError::RateLimited { .. } | RelayError::Auth(_) | RelayError::Tls(_) | RelayError::Protocol(_) | RelayError::Backend(_)) => self.goes_in_turn(answers),
         }
