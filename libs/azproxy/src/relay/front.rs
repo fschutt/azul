@@ -316,11 +316,6 @@ impl Target {
         self.answers.as_ref()
     }
 
-    /// How many connections the app has at most.
-    pub(super) fn most(&self) -> usize {
-        self.most
-    }
-
     /// The time that an answer has.
     pub(super) fn time(&self) -> Duration {
         self.dialer.timeout().max(ANSWER_LEAST)
@@ -450,7 +445,7 @@ impl Target {
     /// How many connections ask ahead at the same time. TiDB takes hundreds from everybody, so there they are beside the ones of the app. The places
     /// at a MySQL server are few, and hosters count them: there they are of the app's, which has the other half for itself.
     pub(super) fn most_ahead(&self) -> usize {
-        if self.is_tidb() { AHEAD_AT_TIDB } else { self.most / 2 }
+        if self.is_tidb() { AHEAD_AT_TIDB } else { (self.most / 2).max(1) }
     }
 
     /// Whether the server calls itself TiDB; not before the first connection. There every connection sees what another one has written as soon as that
