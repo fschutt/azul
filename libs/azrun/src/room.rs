@@ -113,14 +113,33 @@ pub fn is_idle_enough(idle: u64, cores: usize) -> bool {
     idle * cores >= 500.max(cores * 125)
 }
 
-/// Marks a process as the first that the system ends when the memory of the machine runs out: an app starts again, the proxy must not end.
-/// Raising the mark needs no right.
+/// How early the system ends a process of an app when the memory of the machine runs out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The only process of an app, or its first one.
+    OfAnApp,
+    /// One of the others of an app: the app goes on without it.
+    OneOfSeveral,
+}
+
+impl Mark {
+    /// The number that the system adds, in thousandths of the memory.
+    const fn number(self) -> &'static str {
+        match self {
+            Mark::OfAnApp => "800",
+            Mark::OneOfSeveral => "1000",
+        }
+    }
+}
+
+/// Marks a process as one that the system ends before any other program: an app starts again, the proxy must not end. Raising the mark needs no
+/// right.
 ///
 /// # Errors
 ///
 /// The error of the system: one without this mark has another rule, and a process that has ended already needs none.
-pub fn ends_first(pid: u32) -> io::Result<()> {
-    fs::write(format!("/proc/{pid}/oom_score_adj"), "1000")
+pub fn ends_first(pid: u32, mark: Mark) -> io::Result<()> {
+    fs::write(format!("/proc/{pid}/oom_score_adj"), mark.number())
 }
 
 #[cfg(test)]

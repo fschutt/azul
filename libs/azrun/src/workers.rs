@@ -7,15 +7,17 @@
 //! that ends for any reason is not started again; the queue asks for the next one.
 //!
 //! The apps of a server share the memory of the service. Each keeps its first process, whatever the others do: when there is no room for one that
-//! starts, or for the second process of an app whose visitors wait, the app with the most workers gives one back ([`Crews`]).
+//! starts, or for the second process of an app whose visitors wait, the app with the most workers gives one back ([`Crews`]). It gives one back
+//! too when the memory of the server runs low.
 //!
 //! Only an app whose data is safe with several processes gets workers ([`crate::phpwire::may_have_workers`]): WordPress on the database of the
 //! relay. An app on a SQLite file keeps one process, because the engine has no file locks. Every worker belongs to one version of one site and
-//! runs in the sandbox, with the memory limit, of its first process.
+//! runs in the sandbox, with the memory limit, of its first process. A version with workers has a gate of its own: who waits for the live version
+//! starts no process of a preview.
 
 use std::{
     fmt,
-    io::Write,
+    io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
@@ -33,6 +35,8 @@ const FIRST_MIB: u64 = 768;
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
 /// The first process in the list of who works.
 const FIRST: u64 = 0;
+/// How often a worker that makes its first page looks whether it has to end.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Why a worker ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub enum Why {
     /// The first process has a larger cache of compiled files now.
     LargerCache,
     AnotherAppNeedsMemory,
+    /// The server, or the service of the apps, has hardly any memory left.
+    ServerMemory,
     /// All processes of the site hold more than its `site_memory_mb`.
     SiteMemory,
     /// This process holds more than `memory_mb`.
@@ -60,7 +66,7 @@ impl Why {
         match self {
             Why::NeverHealthy | Why::NotStarted => true,
             Why::EndedItself => !was_ready,
-            Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::VersionStops => false,
+            Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::VersionStops => false,
         }
     }
 }
@@ -71,6 +77,7 @@ impl fmt::Display for Why {
             Why::NothingToDo => f.write_str("it had nothing to do"),
             Why::LargerCache => f.write_str("it gets a larger cache of compiled files"),
             Why::AnotherAppNeedsMemory => f.write_str("another app needs its memory"),
+            Why::ServerMemory => f.write_str("the memory of the server runs low"),
             Why::SiteMemory => f.write_str("the site is over its site_memory_mb"),
             Why::OwnMemory { held_mib, limit_mib } => write!(f, "it held {held_mib} MiB and the limit is {limit_mib}"),
             Why::RequestOverTime => f.write_str("a request ran over its time"),
@@ -101,6 +108,15 @@ pub enum GivesBack {
     Nobody,
 }
 
+/// What became of the workers of a version that ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Closed {
+    All,
+    /// So many are there still, although their time is over.
+    Left(usize),
+}
+
 /// The processes of one app, and who of them works.
 #[derive(Debug, Default)]
 pub struct Workers {
@@ -117,6 +133,9 @@ struct Team {
     not_before: Option<Instant>,
     /// Since when requests wait.
     waited_since: Option<Instant>,
+    /// The requests that have their place at the gate and wait for a process: the gate has more places than there are processes when the app
+    /// allows several requests at the same moment.
+    in_need: usize,
     closed: bool,
 }
 
@@ -200,9 +219,9 @@ impl Crews {
     }
 
     /// The app with the most workers gives one back, when it has more than `more_than`.
-    pub fn give_back(&self, more_than: usize) -> GivesBack {
+    pub fn give_back(&self, more_than: usize, why: Why) -> GivesBack {
         let all: Vec<Arc<Workers>> = self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
-        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).map_or_else(|| if self.any_leaves() { GivesBack::OnTheWay } else { GivesBack::Nobody }, |(_, one)| one.let_one_go(Why::AnotherAppNeedsMemory))
+        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).map_or_else(|| if self.any_leaves() { GivesBack::OnTheWay } else { GivesBack::Nobody }, |(_, one)| one.let_one_go(why))
     }
 }
 
@@ -240,21 +259,30 @@ impl Workers {
     #[must_use]
     pub fn take(self: &Arc<Workers>, first: &dyn Fn() -> Option<u16>, deadline: Instant) -> Option<Hold> {
         let mut team = self.lock();
-        loop {
+        let mut waits = false;
+        let hold = loop {
             if !team.first_works {
                 if let Some(port) = first() {
                     team.first_works = true;
-                    return Some(Hold { workers: Arc::clone(self), id: FIRST, port });
+                    break Some(Hold { workers: Arc::clone(self), id: FIRST, port });
                 }
             }
             if let Some(worker) = team.list.iter_mut().find(|worker| worker.ready && !worker.works && worker.leaves.is_none()) {
                 worker.works = true;
-                return Some(Hold { workers: Arc::clone(self), id: worker.id, port: worker.port });
+                break Some(Hold { workers: Arc::clone(self), id: worker.id, port: worker.port });
             }
-            let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break None };
+            if !waits {
+                waits = true;
+                team.in_need += 1;
+            }
             // The first process gets ready without a word to this list, so nobody sleeps for long.
             team = self.changed.wait_timeout(team, left.min(Duration::from_millis(100))).unwrap_or_else(PoisonError::into_inner).0;
+        };
+        if waits {
+            team.in_need -= 1;
         }
+        hold
     }
 
     /// Takes the first process out of the work, when it has answered. `None` when it works for longer than `wait`.
@@ -292,19 +320,27 @@ impl Workers {
         self.changed.notify_all();
     }
 
-    /// Ends every worker at once and lets no other start. Waits until they are gone, at most `wait`.
-    pub fn close(&self, wait: Duration) {
-        let deadline = Instant::now() + wait;
+    /// Every worker ends at once, and no other starts.
+    pub fn shut(&self) {
         let mut team = self.lock();
         team.closed = true;
         for worker in &mut team.list {
             worker.leave(Why::VersionStops, When::AtOnce);
         }
+        drop(team);
         self.changed.notify_all();
+    }
+
+    /// [`Workers::shut`], and waits until they are gone, at most `wait`.
+    pub fn close(&self, wait: Duration) -> Closed {
+        let deadline = Instant::now() + wait;
+        self.shut();
+        let mut team = self.lock();
         while !team.list.is_empty() {
-            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { return Closed::Left(team.list.len()) };
             team = self.changed.wait_timeout(team, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+        Closed::All
     }
 
     /// The workers for the state: port, process, whether each is ready and works.
@@ -313,10 +349,10 @@ impl Workers {
         self.lock().list.iter().map(|worker| serde_json::json!({ "port": worker.port, "pid": worker.pid, "ready": worker.ready, "works": worker.works, "rss_kib": worker.pid.and_then(child::rss_kib) })).collect()
     }
 
-    /// The place for one more worker, when requests have waited long enough and there is none that is starting.
+    /// Whether requests have waited long enough for one more worker, and none is starting. `waiting` is who waits at the gate.
     fn wants_more(&self, waiting: usize, most: usize) -> bool {
         let mut team = self.lock();
-        if waiting == 0 {
+        if waiting + team.in_need == 0 {
             team.waited_since = None;
             return false;
         }
@@ -335,6 +371,12 @@ impl Workers {
         Some(id)
     }
 
+    /// What a worker is told, without a word to the others: a look that woke them would have them look, too, and so on without an end.
+    fn look<T>(&self, id: u64, read: impl FnOnce(&Worker) -> T) -> Option<T> {
+        self.lock().list.iter().find(|worker| worker.id == id).map(read)
+    }
+
+    /// Changes a worker, and tells everybody.
     fn with<T>(&self, id: u64, change: impl FnOnce(&mut Worker) -> T) -> Option<T> {
         let mut team = self.lock();
         let result = team.list.iter_mut().find(|worker| worker.id == id).map(change);
@@ -373,16 +415,39 @@ impl Workers {
     }
 }
 
+/// Reads the answer of a worker until a moment that holds for all of it, and only while the worker stays.
+struct WhileItStays<'a> {
+    stream: TcpStream,
+    until: Instant,
+    stays: &'a dyn Fn() -> bool,
+}
+
+impl Read for WhileItStays<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if !(self.stays)() {
+                return Err(io::Error::other("it has to end"));
+            }
+            let left = self.until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+            self.stream.set_read_timeout(Some(left.min(LOOK)))?;
+            match self.stream.read(buffer) {
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                read => return read,
+            }
+        }
+    }
+}
+
 /// The front page once, as the proxy asks for a page that everybody gets, so that the files of the app are compiled. What it answers does not
-/// matter.
-fn warm(port: u16, host: &str, limit: Duration) -> Result<(), String> {
+/// matter. It ends after `limit`, and when `stays` says no.
+fn warm(port: u16, host: &str, limit: Duration, stays: &dyn Fn() -> bool) -> Result<(), String> {
+    let until = Instant::now() + limit;
     let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5)).map_err(|error| error.to_string())?;
-    stream.set_read_timeout(Some(limit)).map_err(|error| error.to_string())?;
     write!(stream, "GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n{}: 1\r\nConnection: close\r\n\r\n", crate::bridge::EVERYBODY).map_err(|error| error.to_string())?;
-    let mut reader = std::io::BufReader::new(stream);
+    let mut reader = io::BufReader::new(WhileItStays { stream, until, stays });
     http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("{error:?}"))?;
     // At most 16 MiB: a front page is far below, and an endless answer ends here.
-    std::io::copy(&mut std::io::Read::take(&mut reader, 16 * 1024 * 1024), &mut std::io::sink()).map_err(|error| error.to_string())?;
+    io::copy(&mut reader.take(16 * 1024 * 1024), &mut io::sink()).map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -406,14 +471,14 @@ impl Instance {
         let most = self.plan.run.limits.memory_mb;
         let first_kib = first_kib.or_else(|| self.first_kib()).unwrap_or(most * 1024);
         let one = (first_kib / 1024).max(256).min(most);
-        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(Some(first_kib)) + one > all) {
+        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.site.held_mib(self, first_kib) + one > all) {
             return;
         }
         let needs = one + limits.room_mb;
         // Where nobody can say what is free, the first process stays alone.
         if room::free_mib().is_none_or(|free| free < needs) {
             // Whoever has two more than this app gives one back, so that the apps get equal parts of what there is.
-            let more = match self.ctx.crews.give_back(self.workers.count() + 1) {
+            let more = match self.ctx.crews.give_back(self.workers.count() + 1, Why::AnotherAppNeedsMemory) {
                 GivesBack::One | GivesBack::OnTheWay => "; another app gives one back",
                 GivesBack::Nobody => "",
             };
@@ -438,7 +503,7 @@ impl Instance {
         }
     }
 
-    /// The MiB that all processes of the app hold; `first_kib` is the first one.
+    /// The MiB that all processes of this version hold; `first_kib` is the first one.
     pub(crate) fn held_mib(&self, first_kib: Option<u64>) -> u64 {
         let pids: Vec<u32> = self.workers.lock().list.iter().filter_map(|worker| worker.pid).collect();
         (first_kib.unwrap_or(0) + pids.into_iter().filter_map(child::rss_kib).sum::<u64>()) / 1024
@@ -448,7 +513,7 @@ impl Instance {
     pub(crate) fn room_for_the_first(&self) {
         let until = Instant::now() + ROOM_WITHIN;
         while room::free_mib().is_some_and(|free| free < self.plan.run.limits.memory_mb.min(FIRST_MIB)) && Instant::now() < until {
-            match self.ctx.crews.give_back(0) {
+            match self.ctx.crews.give_back(0, Why::AnotherAppNeedsMemory) {
                 GivesBack::One | GivesBack::OnTheWay => thread::sleep(Duration::from_millis(200)),
                 GivesBack::Nobody => return,
             }
@@ -474,8 +539,11 @@ impl Instance {
             }
         };
         let pid = spawned.pid();
+        if let Err(error) = room::ends_first(pid, room::Mark::OneOfSeveral) {
+            self.note(&format!("worker {id} is not marked to end before the first process of an app when the memory runs out: {error}"));
+        }
         self.workers.with(id, |worker| worker.pid = Some(pid));
-        let leaves = || self.workers.with(id, |worker| worker.leaves.map(|(why, when)| (why, if worker.works { when } else { When::AtOnce }))).flatten();
+        let leaves = || self.workers.look(id, |worker| worker.leaves.map(|(why, when)| (why, if worker.works { when } else { When::AtOnce }))).flatten();
         let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
         let never = loop {
             if let Some((why, _)) = leaves() {
@@ -485,15 +553,17 @@ impl Instance {
                 break Some(Why::EndedItself);
             }
             if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
-                if let Err(error) = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds)) {
+                let warmed = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
+                let told = leaves().map(|(why, _)| why);
+                if let (Err(error), None) = (warmed, told) {
                     self.note(&format!("worker {id}: the front page gave no answer, its files are compiled at the first request: {error}"));
                 }
-                break None;
+                break told;
             }
             if Instant::now() >= start_by {
                 break Some(Why::NeverHealthy);
             }
-            self.workers.nap(Duration::from_millis(250));
+            self.workers.nap(LOOK);
         };
         if let Some(why) = never {
             spawned.end(Duration::from_secs(limits.kill_after_seconds));
@@ -525,18 +595,26 @@ impl Instance {
                     }
                     None => over_since = None,
                 }
-                let first = self.first_kib();
-                if plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(first) > all) {
-                    // One at a time: the next look asks again.
+                // One at a time: the next look asks again.
+                if plan.run.limits.site_memory_mb.is_some_and(|all| self.site.held_mib(self, self.first_kib().unwrap_or(0)) > all) {
                     match self.workers.let_one_go(Why::SiteMemory) {
                         GivesBack::One | GivesBack::OnTheWay | GivesBack::Nobody => {}
                     }
                 }
-                self.workers.with(id, |worker| {
-                    if !worker.works && worker.leaves.is_none() && worker.rested_since.elapsed() >= Duration::from_secs(limits.worker_rest_seconds) {
-                        worker.leave(Why::NothingToDo, When::AfterItsAnswer);
+                if room::free_mib().is_some_and(|free| free < limits.room_mb / 2) {
+                    match self.ctx.crews.give_back(0, Why::ServerMemory) {
+                        GivesBack::One | GivesBack::OnTheWay | GivesBack::Nobody => {}
                     }
-                });
+                }
+                let rested = |worker: &Worker| !worker.works && worker.leaves.is_none() && worker.rested_since.elapsed() >= Duration::from_secs(limits.worker_rest_seconds);
+                if self.workers.look(id, rested) == Some(true) {
+                    self.workers.with(id, |worker| {
+                        // A request may have come between the two.
+                        if rested(worker) {
+                            worker.leave(Why::NothingToDo, When::AfterItsAnswer);
+                        }
+                    });
+                }
             }
             self.workers.nap(Duration::from_millis(200));
         };

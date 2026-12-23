@@ -15,7 +15,11 @@ fn start(rig: &Rig, many: bool) -> Arc<Instance> {
 }
 
 fn start_with(rig: &Rig, many: bool, words: &str) -> Arc<Instance> {
-    let plan = plan(rig, 1, words, "");
+    start_version(rig, 1, many, words, "")
+}
+
+fn start_version(rig: &Rig, version: u64, many: bool, words: &str, env: &str) -> Arc<Instance> {
+    let plan = plan(rig, version, words, env);
     let paths = mounts::prepare(&rig.ctx.home, &plan, false, 10_000).unwrap();
     let instance = Instance::start_as(plan, &rig.ctx, &rig.site, paths, many).unwrap();
     instance.wait_ready(Duration::from_secs(30)).unwrap();
@@ -37,6 +41,24 @@ fn request(instance: &Arc<Instance>) -> Option<(crate::gate::Permit, Reached)> {
     Some((permit, reached))
 }
 
+/// A request that waits until it is served, on a thread of its own.
+fn ask(instance: &Arc<Instance>) -> thread::JoinHandle<()> {
+    let instance = Arc::clone(instance);
+    thread::spawn(move || drop(request(&instance)))
+}
+
+/// Whether this machine has fewer processors than a test needs: the test says so to who runs it.
+fn has_fewer_than(processors: usize) -> bool {
+    let have = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if have >= processors {
+        return false;
+    }
+    if let Some(list) = std::env::var_os("AZ_LEFT_OUT") {
+        writeln!(std::fs::OpenOptions::new().append(true).open(list).unwrap(), "a test of the workers\t{have} processors, it needs {processors}").unwrap();
+    }
+    true
+}
+
 fn stop(instance: &Arc<Instance>) {
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(20)));
@@ -45,8 +67,7 @@ fn stop(instance: &Arc<Instance>) {
 #[test]
 fn requests_that_wait_get_workers_up_to_the_limit_each_with_a_process_of_its_own_and_they_end_when_nothing_is_to_do() {
     let rig = rig(limits());
-    let cores = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    if cores < 3 {
+    if has_fewer_than(3) {
         return;
     }
     let instance = start(&rig, true);
@@ -97,7 +118,7 @@ fn an_app_that_may_have_no_workers_has_one_process_however_many_wait() {
 #[test]
 fn a_worker_over_its_time_ends_alone_and_the_version_ends_with_all_its_processes() {
     let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
-    if thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+    if has_fewer_than(2) {
         return;
     }
     let instance = start(&rig, true);
@@ -121,7 +142,7 @@ fn a_worker_over_its_time_ends_alone_and_the_version_ends_with_all_its_processes
 #[test]
 fn while_the_first_process_is_exchanged_a_worker_answers() {
     let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
-    if thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+    if has_fewer_than(2) {
         return;
     }
     let instance = start(&rig, true);
@@ -151,13 +172,13 @@ fn the_app_with_the_most_workers_gives_one_back_when_another_needs_the_memory() 
     }
     let id = poor.enter(9, 128).unwrap();
     poor.with(id, |worker| worker.ready = true);
-    assert_eq!(crews.give_back(3), GivesBack::Nobody, "nobody has more than three");
-    assert_eq!(crews.give_back(2), GivesBack::One);
+    assert_eq!(crews.give_back(3, Why::AnotherAppNeedsMemory), GivesBack::Nobody, "nobody has more than three");
+    assert_eq!(crews.give_back(2, Why::AnotherAppNeedsMemory), GivesBack::One);
     assert_eq!((rich.count(), poor.count()), (2, 1));
     assert_eq!(rich.lock().list[2].leaves, Some((Why::AnotherAppNeedsMemory, When::AfterItsAnswer)), "the last one ends");
-    assert_eq!(crews.give_back(1), GivesBack::OnTheWay, "one at a time");
+    assert_eq!(crews.give_back(1, Why::AnotherAppNeedsMemory), GivesBack::OnTheWay, "one at a time");
     rich.gone(3, Why::AnotherAppNeedsMemory);
-    assert_eq!(crews.give_back(1), GivesBack::One);
+    assert_eq!(crews.give_back(1, Why::AnotherAppNeedsMemory), GivesBack::One);
     assert!(!rich.wants_more(5, 8), "it does not take back at once what it gave");
     drop(rich);
     crews.join(&poor);
@@ -214,4 +235,125 @@ fn a_worker_that_is_ready_is_used_before_the_next_one_starts() {
     assert!(!workers.wants_more(1, 8));
     thread::sleep(WAITED + Duration::from_millis(50));
     assert!(workers.wants_more(1, 8), "it waited on, although one more came");
+}
+
+/// Live and preview, or a version that ends beside the one that follows it.
+#[test]
+fn who_waits_for_one_version_starts_no_process_of_another() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if has_fewer_than(2) {
+        return;
+    }
+    let (live, preview) = (start(&rig, true), start_version(&rig, 2, true, "memory_mb = 1024", ""));
+    let held = request(&live).unwrap();
+    let second = request(&live).unwrap();
+    assert_ne!(held.1.port(), second.1.port());
+    let third = ask(&live);
+    soon("the third request in the queue", || live.gate().waiting() == 1);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!((preview.workers.view().len(), preview.gate().total(), preview.gate().free(), preview.gate().waiting()), (0, 1, 1, 0));
+    assert!(live.gate().total() >= 2);
+    drop((held, second));
+    third.join().unwrap();
+    stop(&preview);
+    stop(&live);
+    assert_eq!(rig.ctx.ports.leased(), 0);
+}
+
+#[test]
+fn a_version_that_drains_starts_no_more_processes() {
+    let rig = rig(limits());
+    let instance = start(&rig, true);
+    let (in_flight, held) = (instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
+    instance.drain(20);
+    let other = ask(&instance);
+    soon("the other request in the queue", || instance.gate().waiting() == 1);
+    thread::sleep(Duration::from_millis(900));
+    assert_eq!((instance.state(), instance.workers.view().len()), (State::Draining, 0));
+    drop(held);
+    // It was let in before the drain, so it still gets its answer.
+    let began = Instant::now();
+    other.join().unwrap();
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    drop(in_flight);
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+}
+
+/// An app that allows two requests at the same moment has a place for the second one, and one process.
+#[test]
+fn a_request_that_has_its_place_and_no_process_gets_a_worker() {
+    let mut rig = rig(limits());
+    rig.site = Arc::new(rig.site.with_gate(crate::gate::Gate::new(2)));
+    if has_fewer_than(2) {
+        return;
+    }
+    let instance = start(&rig, true);
+    let first = request(&instance).unwrap();
+    let second = request(&instance).unwrap();
+    assert_ne!(first.1.port(), second.1.port());
+    assert_eq!(instance.workers.lock().in_need, 0);
+    drop((first, second));
+    stop(&instance);
+}
+
+/// A look at what a worker is told wakes nobody: two that did would look without a pause.
+#[test]
+fn workers_at_rest_do_not_wake_each_other() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if has_fewer_than(3) {
+        return;
+    }
+    let instance = start(&rig, true);
+    let held: Vec<_> = (0..3).map(|_| request(&instance).unwrap()).collect();
+    drop(held);
+    assert_eq!(instance.workers.view().len(), 2);
+    let (until, mut woken) = (Instant::now() + Duration::from_secs(1), 0);
+    while let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+        instance.workers.nap(left);
+        woken += 1;
+    }
+    assert!(woken < 10, "{woken} times in a second");
+    stop(&instance);
+}
+
+/// Its first page has no end, and the version stops: the process goes with it.
+#[test]
+fn a_worker_that_makes_its_first_page_ends_with_the_version() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if has_fewer_than(2) {
+        return;
+    }
+    let flags = rig.scratch.path().join("flags");
+    std::fs::create_dir_all(&flags).unwrap();
+    std::fs::write(flags.join("front-without-end"), "").unwrap();
+    let instance = start_version(&rig, 1, true, "memory_mb = 1024", &format!("AZRUN_FAKE_APP_FLAGS = \"{}\"", flags.display()));
+    let held = request(&instance).unwrap();
+    let other = ask(&instance);
+    soon("the process of the worker", || instance.workers.view().first().is_some_and(|worker| !worker["pid"].is_null()));
+    // It answers the health check at once and is at its first page then.
+    thread::sleep(Duration::from_secs(1));
+    let worker = instance.workers.view()[0].clone();
+    assert_eq!(worker["ready"], false);
+    let began = Instant::now();
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    assert!(crate::leftover::started_at(u32::try_from(worker["pid"].as_u64().unwrap()).unwrap()).is_none());
+    assert_eq!((instance.workers.view().len(), rig.ctx.ports.leased()), (0, 0));
+    drop(held);
+    other.join().unwrap();
+}
+
+/// `site_memory_mb` is the number of the site: what a preview holds counts for the live version too.
+#[test]
+fn the_memory_of_a_site_is_the_one_of_all_its_versions() {
+    let rig = rig(limits());
+    let (live, preview) = (start(&rig, false), start_version(&rig, 2, true, "memory_mb = 1024", ""));
+    let alone = preview.held_mib(preview.first_kib());
+    assert!(alone > 0);
+    let both = live.site.held_mib(&live, 100 * 1024);
+    assert!(both >= 100 + alone / 2 && both < 100 + alone * 4, "{both} MiB, the preview {alone}");
+    stop(&preview);
+    assert_eq!(live.site.held_mib(&live, 100 * 1024), 100, "a version that has ended holds nothing");
+    stop(&live);
 }

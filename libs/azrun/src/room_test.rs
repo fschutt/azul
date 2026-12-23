@@ -24,11 +24,14 @@ fn the_lower_limit_of_a_group_counts() {
 #[test]
 fn a_process_can_be_marked_as_the_first_to_end() {
     let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-    ends_first(child.id()).unwrap();
-    let mark = fs::read_to_string(format!("/proc/{}/oom_score_adj", child.id())).unwrap();
+    let mark = |mark: Mark| {
+        ends_first(child.id(), mark).unwrap();
+        fs::read_to_string(format!("/proc/{}/oom_score_adj", child.id())).unwrap()
+    };
+    let marks = (mark(Mark::OfAnApp), mark(Mark::OneOfSeveral));
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(mark.trim(), "1000");
+    assert_eq!((marks.0.trim(), marks.1.trim()), ("800", "1000"), "one of several ends before the only one of another app");
     assert!(free_mib().unwrap() <= total_mib().unwrap());
 }
 

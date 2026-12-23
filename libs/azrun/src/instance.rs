@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, PoisonError, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -38,7 +38,7 @@ use crate::{
     plan::Plan,
     ports::PortPool,
     stands::Stands,
-    workers::{Crews, Hold, Workers},
+    workers::{Closed, Crews, Hold, Workers},
 };
 
 /// What every instance of a runner shares.
@@ -51,10 +51,36 @@ pub struct Context {
     pub crews: Crews,
 }
 
-/// What every version of one site shares: its log and its gate.
+/// What every version of one site shares: its log, its gate and the memory of the site.
 pub struct SiteShared {
     pub logs: Arc<Logs>,
     pub gate: Arc<Gate>,
+    versions: Arc<Mutex<Vec<Weak<Instance>>>>,
+}
+
+impl SiteShared {
+    #[must_use]
+    pub fn new(logs: Arc<Logs>, gate: Arc<Gate>) -> SiteShared {
+        SiteShared { logs, gate, versions: Arc::default() }
+    }
+
+    /// The same site with another gate.
+    #[must_use]
+    pub fn with_gate(&self, gate: Arc<Gate>) -> SiteShared {
+        SiteShared { logs: Arc::clone(&self.logs), gate, versions: Arc::clone(&self.versions) }
+    }
+
+    fn join(&self, instance: &Arc<Instance>) {
+        let mut versions = self.versions.lock().unwrap_or_else(PoisonError::into_inner);
+        versions.retain(|one| one.strong_count() > 0);
+        versions.push(Arc::downgrade(instance));
+    }
+
+    /// The MiB that all processes of all versions of the site hold. `first_kib` is the first process of `one`.
+    pub(crate) fn held_mib(&self, one: &Instance, first_kib: u64) -> u64 {
+        let versions: Vec<Arc<Instance>> = self.versions.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
+        versions.iter().map(|version| version.held_mib(if std::ptr::eq(&**version, one) { Some(first_kib) } else { version.first_kib() })).sum()
+    }
 }
 
 /// The state of an instance.
@@ -227,12 +253,14 @@ impl Instance {
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
+        // The visitors of a version with workers wait for its own processes.
+        let site = if many { Arc::new(site.with_gate(Gate::new(site.gate.base()))) } else { Arc::clone(site) };
         let now = Instant::now();
         let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
-            site: Arc::clone(site),
+            site,
             mounts,
             run_dir,
             secrets_dir,
@@ -247,6 +275,7 @@ impl Instance {
             drained: Condvar::new(),
         });
         ctx.crews.join(&instance.workers);
+        instance.site.join(&instance);
         let supervised = Arc::clone(&instance);
         thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.supervise()).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(instance)
@@ -269,11 +298,12 @@ impl Instance {
         self.lock().state.clone()
     }
 
-    /// The loopback port of the app while it is ready and nobody asked for a new start.
+    /// The loopback port of the app while it answers and nobody asked for a new start. A version that drains answers the requests that it has let
+    /// in, also the ones that wait at the gate.
     #[must_use]
     pub fn port(&self) -> Option<u16> {
         let live = self.lock();
-        if live.state == State::Ready && live.restart_wanted.is_none() {
+        if matches!(live.state, State::Ready | State::Draining) && live.restart_wanted.is_none() {
             live.port
         } else {
             None
@@ -462,6 +492,8 @@ impl Instance {
         live.stopping = true;
         drop(live);
         self.changed.notify_all();
+        // They end while the first process does, not after it.
+        self.workers.shut();
     }
 
     /// Stops admitting, waits for the requests in flight (at most `seconds`), then stops.
@@ -681,7 +713,10 @@ impl Instance {
 
     fn finish(&self, state: State) {
         // A version that has ended has no process left.
-        self.workers.close(Duration::from_secs(self.ctx.limits.kill_after_seconds + 5));
+        match self.workers.close(Duration::from_secs(self.ctx.limits.kill_after_seconds + 5)) {
+            Closed::All => {}
+            Closed::Left(count) => self.note(&format!("{count} worker(s) did not end in time")),
+        }
         let mut live = self.lock();
         live.port = None;
         live.pid = None;
@@ -709,7 +744,6 @@ impl Instance {
         let mut over_since: Option<Instant> = None;
         // The size with which this process has started.
         let cache_mb = phpwire::cache_mb(plan, &self.run_dir);
-        self.workers.renew_below(cache_mb);
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let mut first_kib = None;
@@ -734,6 +768,8 @@ impl Instance {
                     match probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
                         Ok(said) if plan.health.expect.contains(&said.status) => {
                             ready = true;
+                            // The other workers answered while this one started.
+                            self.workers.renew_below(cache_mb);
                             self.note(&format!("healthy after {:.1} seconds", began.elapsed().as_secs_f32()));
                             self.set_state(State::Ready);
                             next_probe = Instant::now() + interval;
@@ -773,7 +809,7 @@ impl Instance {
                 // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
                 next_probe = now + interval;
             }
-            if ready {
+            if ready && self.state() == State::Ready {
                 self.tend(first_kib);
             }
             if now >= next_memory {

@@ -277,7 +277,7 @@ impl Runner {
             None => {
                 let logs = self.book(&plan.site);
                 let gate = Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1));
-                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
+                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared::new(logs, gate)), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
             }
         };
         // Announced as something else than the live version: it does not go live by itself any more when it is ready.
@@ -324,7 +324,7 @@ impl Runner {
             return Err(ApiError::new(429, format!("this runner already runs {running_total} versions and the most is {}: stop a preview first", limits.instances)));
         }
         if site.shared.gate.base() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
-            site.shared = Arc::new(SiteShared { logs: Arc::clone(&site.shared.logs), gate: Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)) });
+            site.shared = Arc::new(site.shared.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1))));
         }
         let paths = mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
         let (site_name, version, mode) = (plan.site.clone(), plan.version, plan.mode);
@@ -355,7 +355,11 @@ impl Runner {
         let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
         let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
         let _ = thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || {
-            if !existing.wait_ended(wait) || *locked(&runner.stopped) {
+            if !existing.wait_ended(wait) {
+                existing.logs().line("runner", &format!("v{version} did not end within {} seconds: it starts anew when it is announced again", wait.as_secs()));
+                return;
+            }
+            if *locked(&runner.stopped) {
                 return;
             }
             let plan = locked(&runner.sites).get_mut(&name).and_then(|site| site.anew.remove(&version));
@@ -585,12 +589,14 @@ impl Runner {
                         .collect()
                 })
                 .unwrap_or_default();
+            // A version with workers has a gate of its own.
+            let gate = site.live.and_then(|number| site.versions.get(&number)).map_or(&site.shared.gate, |instance| instance.gate());
             let site_json = json!({
                 "live": site.live,
                 "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
-                "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },
+                "gate": { "places": gate.total(), "free": gate.free(), "waiting": gate.waiting() },
             });
             list.insert(name.clone(), site_json);
         }
