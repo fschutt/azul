@@ -16,7 +16,7 @@ use azlin_sdt::{
     keys::OwnerKeys,
     convert::{self, Conversion},
     limits::{bytes_text, Limits as SdtLimits},
-    pack, pack_checks,
+    pack, pack_checks, parts,
     partfile::PartFile,
     sitefile, sitefill, siteschema,
     templates::{self, Template},
@@ -394,21 +394,72 @@ pub fn template_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Fai
         ["init", name] | ["init", name, _] => {
             let template = templates::find(name).ok_or_else(|| Failure::usage(format!("template init: there is no template {name:?}. The names: {}", templates::names().join(", "))))?;
             let dir = words.get(2).copied().unwrap_or(*name);
-            init(template, dir, out)?;
+            let start = Start::of(parsed, template)?;
+            init(template, dir, &start, out)?;
+            if start.download {
+                crate::template_parts::get(&azdrive_cli::transport::UreqTransport::new(), name, Path::new(dir), &start.language, start.small, out)?;
+            }
+            say(out, &templates::next_lines(template, dir, start.host.is_some(), start.download).iter().map(|line| format!("{line}\n")).collect::<String>())?;
             Ok(exit::OK)
         }
         _ => Err(Failure::usage("template: the words are list, init NAME [DIR] and schema. Try: azproxy help template")),
     }
 }
 
+/// What the flags of `template init` say of the new site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Start {
+    host: Option<String>,
+    download: bool,
+    language: String,
+    /// The app keeps its data in a file of its own.
+    small: bool,
+}
+
+impl Start {
+    fn of(parsed: &Parsed, template: &Template) -> Result<Start, Failure> {
+        let has_setup = template.files.iter().any(|file| file.path == SETUP_FILE);
+        if let Some(flag) = ["language", "database"].into_iter().find(|flag| !has_setup && parsed.value(flag).is_some()) {
+            return Err(Failure::usage(format!("template init: --{flag} is for a template with a setup, and {} has none", template.name)));
+        }
+        let host = parsed.value("site").map(str::to_string);
+        if let Some(host) = host.as_deref().filter(|host| !crate::store::valid_site_name(host)) {
+            return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example www.example.org)")));
+        }
+        let language = parsed.value("language").unwrap_or(parts::OWN_LANGUAGE).to_string();
+        if !parts::valid_language(&language) {
+            return Err(Failure::usage(format!("{language:?} is no language of WordPress: de_DE_formal, fr_FR or en_US are some")));
+        }
+        let small = match parsed.value("database") {
+            None | Some("small") => true,
+            Some("outside") => false,
+            Some(other) => return Err(Failure::usage(format!("template init: --database is small (a file of the app) or outside (a MySQL database), not {other:?}"))),
+        };
+        Ok(Start { host, download: parsed.has("download"), language, small })
+    }
+
+    /// The text of a file of the template, with the language and the kind of the database in the values of the setup.
+    fn text(&self, path: &str, text: String) -> String {
+        if path != SETUP_FILE {
+            return text;
+        }
+        let outside = if self.small { "" } else { ",\n  \"database\": \"outside\"" };
+        text.replace(&format!("\"language\": \"{}\"", parts::OWN_LANGUAGE), &format!("\"language\": \"{}\"{outside}", self.language))
+    }
+}
+
+/// The values of the setup of a new site, beside `azproxy.json`.
+const SETUP_FILE: &str = "setup.json";
+
 /// Writes the files of `template` into `dir`. A file that is there already is left as it is, and the answer says so.
-fn init(template: &Template, dir: &str, out: &mut dyn Write) -> Result<(), Failure> {
+fn init(template: &Template, dir: &str, start: &Start, out: &mut dyn Write) -> Result<(), Failure> {
     let folder = Path::new(dir);
     if folder.exists() && !folder.is_dir() {
         return Err(Failure::new(exit::REFUSED, "template-folder", format!("{dir} is a file: name a folder for the template, for example azproxy template init {} {}-site", template.name, template.name)));
     }
     let mut lines = String::new();
-    for (path, text) in templates::render(template, dir) {
+    for (path, text) in templates::render(template, dir, start.host.as_deref()) {
+        let text = start.text(&path, text);
         let target = folder.join(&path);
         let shown = target.display();
         if fs::symlink_metadata(&target).is_ok() {
@@ -429,10 +480,6 @@ fn init(template: &Template, dir: &str, out: &mut dyn Write) -> Result<(), Failu
         };
         file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(|error| Failure::io(&shown.to_string(), &error))?;
         lines.push_str(&format!("wrote {shown}\n"));
-    }
-    for next in templates::next_lines(template, dir) {
-        lines.push_str(&next);
-        lines.push('\n');
     }
     say(out, &lines)
 }

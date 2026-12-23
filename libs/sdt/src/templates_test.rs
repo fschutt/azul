@@ -19,7 +19,7 @@ fn there_are_twelve_templates_with_one_name_each() {
 #[test]
 fn every_site_file_of_a_template_is_read_by_the_reader_of_the_packager() {
     for template in &TEMPLATES {
-        let files = render(template, "docs");
+        let files = render(template, "docs", None);
         let (_, text) = files.iter().find(|(path, _)| path == FILE).unwrap_or_else(|| panic!("{} has no azproxy.json", template.name));
         let meta = author(text).unwrap_or_else(|error| panic!("{}: {error}", template.name));
         assert!(text.contains(&format!("\"kind\": \"{}\"", template.kind)), "{}", template.name);
@@ -34,7 +34,7 @@ fn every_site_file_of_a_template_is_read_by_the_reader_of_the_packager() {
 fn the_files_of_a_template_have_plain_paths_and_no_placeholder_is_left() {
     for template in &TEMPLATES {
         let mut seen = std::collections::HashSet::new();
-        for (path, text) in render(template, "my-docs") {
+        for (path, text) in render(template, "my-docs", None) {
             assert!(seen.insert(path.clone()), "{} writes {path} twice", template.name);
             assert!(!path.starts_with('/') && !path.ends_with('/'), "{path}");
             check_path(&format!("/{path}"), 2048).unwrap_or_else(|error| panic!("{} {path}: {error}", template.name));
@@ -43,7 +43,7 @@ fn the_files_of_a_template_have_plain_paths_and_no_placeholder_is_left() {
             }
             assert!(text.ends_with('\n'), "{} {path} ends without a new line", template.name);
         }
-        for line in next_lines(template, "my-docs") {
+        for line in next_lines(template, "my-docs", false, false) {
             assert!(line.starts_with("Next: "), "{line}");
             assert!(!line.contains("@DIR@"), "{line}");
         }
@@ -77,14 +77,14 @@ fn the_php_files_start_as_php_and_hold_no_literal_secret() {
 #[test]
 fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carries_no_wordpress() {
     let wordpress = find("wordpress").unwrap();
-    let next = next_lines(wordpress, "blog").join("\n");
+    let next = next_lines(wordpress, "blog", false, false).join("\n");
     assert!(next.contains("https://downloads.wordpress.org/release/wordpress-7.2.zip"));
     assert!(next.contains("1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7"));
     assert!(next.contains("https://downloads.wordpress.org/plugin/sqlite-database-integration.3.2.1.zip"));
     assert!(next.contains("931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798"));
-    assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy package blog blog.sdt"));
+    assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy deploy blog --setup blog/setup.json --generate-password"));
     let paths: Vec<&str> = wordpress.files.iter().map(|file| file.path).collect();
-    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.len(), 11);
     for path in &paths {
         assert!(!path.contains("wp-includes") && !path.contains("wp-admin") && !path.ends_with("wp-load.php") && !path.contains("wp-content/plugins/"), "{path}");
     }
@@ -93,15 +93,35 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
 }
 
 #[test]
-fn the_wordpress_template_opens_its_installer_to_the_preview_link_only() {
+fn the_wordpress_template_has_no_installer_that_anybody_reaches() {
     let wordpress = find("wordpress").unwrap();
     let json = wordpress.files.iter().find(|file| file.path == FILE).unwrap().text;
-    assert!(json.contains("\"preview_only\": [\"/wp-admin/install.php\"]"), "the installer page of WordPress answers a preview link only");
-    assert!(!json.contains("wp-install") && wordpress.files.iter().all(|file| file.path != "app/azrun-install.php"), "WordPress installs on its own page");
-    assert!(json.contains("\"first\": \"staged\"") && json.contains("\"preview\": true"), "the first version is reached through the preview link");
+    assert!(json.contains("\"first\": \"live\"") && json.contains("\"preview\": true"), "the first version is live, and closed until its setup has run");
     let meta = author(&json.replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();
-    assert_eq!(meta.routes.preview_only, vec!["/wp-admin/install.php".to_string()]);
-    assert!(!meta.routes.deny.iter().any(|pattern| pattern == "/wp-admin/install.php"));
+    assert!(meta.routes.preview_only.is_empty());
+    for page in ["wp-admin/install.php", "wp-admin/setup-config.php"] {
+        assert!(meta.routes.deny.contains(&format!("/{page}")) && meta.package.exclude.iter().any(|path| path == page), "{page}");
+    }
+    let setup = meta.run.unwrap().setup.unwrap();
+    assert_eq!(setup.command, crate::setups::COMMAND);
+    assert_eq!((setup.values.iter().map(String::as_str).collect::<Vec<_>>(), setup.secrets), (crate::setups::WORDPRESS.values.to_vec(), vec!["password".to_string()]));
+    assert!(wordpress.files.iter().any(|file| file.path == "app/azrun-setup.php"));
+    // The values lie beside the app folder, so they are in no package, and the file has no password.
+    let values = wordpress.files.iter().find(|file| file.path == "setup.json").unwrap().text;
+    assert!(!values.contains("password"));
+}
+
+#[test]
+fn the_laravel_template_sets_the_site_up_and_keeps_its_values_out_of_the_package() {
+    let laravel = find("laravel").unwrap();
+    let meta = author(&laravel.files[0].text.replace("@NAME@", "Shop").replace("@HOST@", "shop.example.org")).unwrap();
+    let setup = meta.run.unwrap().setup.unwrap();
+    assert_eq!((setup.values.iter().map(String::as_str).collect::<Vec<_>>(), setup.secrets), (crate::setups::LARAVEL.values.to_vec(), vec!["password".to_string()]));
+    // The app folder is the folder of the template, so the values lie in it.
+    assert!(meta.package.exclude.iter().any(|path| path == "setup.json"));
+    let step = laravel.files.iter().find(|file| file.path == crate::setups::FILE).unwrap();
+    assert_eq!(step.text, crate::setups::LARAVEL.text);
+    assert!(!laravel.files.iter().find(|file| file.path == "setup.json").unwrap().text.contains("password"));
 }
 
 #[test]
@@ -141,7 +161,15 @@ fn the_title_and_the_host_come_from_the_name_of_the_folder() {
 
 #[test]
 fn a_folder_path_gives_its_last_name_and_the_whole_path_goes_into_the_next_lines() {
-    let files = render(find("static").unwrap(), "sites/blog");
+    let files = render(find("static").unwrap(), "sites/blog", None);
     assert!(files[0].1.contains("\"name\": \"blog\"") && files[0].1.contains("\"hosts\": [\"blog.example.org\"]"));
-    assert_eq!(next_lines(find("static").unwrap(), "sites/blog"), ["Next: write the host of your site in sites/blog/azproxy.json and edit sites/blog/index.html, then: azproxy package sites/blog sites/blog.sdt"]);
+    assert_eq!(next_lines(find("static").unwrap(), "sites/blog", false, false), ["Next: write the host of your site in sites/blog/azproxy.json and edit sites/blog/index.html, then: azproxy package sites/blog sites/blog.sdt"]);
+}
+
+#[test]
+fn a_host_that_is_given_stands_in_the_place_of_the_example() {
+    let files = render(find("wordpress").unwrap(), "blog", Some("shop.firma.de"));
+    let text = |path: &str| files.iter().find(|(have, _)| have == path).map(|(_, text)| text.clone()).unwrap();
+    assert!(text(FILE).contains("\"hosts\": [\"shop.firma.de\"]") && !text(FILE).contains("example.org"));
+    assert!(text("setup.json").contains("admin@shop.firma.de"));
 }

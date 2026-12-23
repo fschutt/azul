@@ -102,6 +102,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Secrets(_)
         | WsJob::Programs(_)
         | WsJob::Pages(_)
+        | WsJob::NewSite(_)
         | WsJob::Ssh(_)
         | WsJob::Mesh(_)
         | WsJob::Fleet(_)

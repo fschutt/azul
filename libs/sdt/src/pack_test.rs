@@ -29,7 +29,7 @@ fn put_bytes(root: &Path, name: &str, bytes: &[u8]) {
 }
 
 fn write_template(dir: &Path, name: &str) {
-    for (path, text) in templates::render(templates::find(name).unwrap(), "docs") {
+    for (path, text) in templates::render(templates::find(name).unwrap(), "docs", None) {
         put(dir, &path, &text);
     }
 }

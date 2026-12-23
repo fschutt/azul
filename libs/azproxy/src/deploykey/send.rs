@@ -38,11 +38,14 @@ use super::{
 use crate::{
     args::Parsed,
     cli::{home_of, say, Env},
+    firstrun::{self, Silence, Stage},
+    firstrun_order::{self, AppRow, AppStand, End},
     limits::Limits,
     outcome::{self, Answers, Cause, Left, Net, Reason, Sent},
     packager::{self, FolderRequest, PhpRequest},
     plan::{self, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     records::{Refusal, FINGERPRINT_DIGITS},
+    service_state::Word,
 };
 
 /// The most addresses of a site that are asked.
@@ -56,6 +59,8 @@ const MOST_ANSWER: u64 = 64 * 1024;
 const TRIES: usize = 4;
 const BUSY_TRIES: usize = 12;
 const BUSY_WAIT: Duration = Duration::from_secs(5);
+/// How often the servers are asked how the setup goes.
+const SETUP_WAIT: Duration = Duration::from_secs(3);
 /// The highest number that a job gives a version. Numbers count up from 1; one that is far beyond comes from a server that is not right.
 const MOST_NUMBER: u64 = 1_000_000_000_000;
 /// The variables that name the commit of a CI job, when `--commit` does not.
@@ -146,16 +151,25 @@ fn shake(site: &str, at: &At, roots: &Arc<RootCertStore>, socket: TcpStream) -> 
     Ok(Box::new(StreamOwned::new(connection, socket)))
 }
 
-/// Sends a ticket, and the package after it, to one server. Gives the status and the body of its answer.
-fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, package: Option<&Path>) -> Result<(u16, Vec<u8>), No> {
+/// What comes after a ticket.
+#[derive(Clone, Copy)]
+enum Load<'a> {
+    Nothing,
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
+/// Sends a ticket, and what comes after it, to one server. Gives the status and the body of its answer.
+fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, load: Load<'_>) -> Result<(u16, Vec<u8>), No> {
     let unsent = |why: String| No { why: Why::NotReached, message: why };
-    let mut file = match package {
-        Some(path) => Some(fs::File::open(path).map_err(|error| unsent(error.to_string()))?),
-        None => None,
+    let mut file = match load {
+        Load::File(path) => Some(fs::File::open(path).map_err(|error| unsent(error.to_string()))?),
+        Load::Nothing | Load::Bytes(_) => None,
     };
-    let bytes = match &file {
-        Some(file) => file.metadata().map_err(|error| unsent(error.to_string()))?.len(),
-        None => 0,
+    let bytes = match (&file, load) {
+        (Some(file), _) => file.metadata().map_err(|error| unsent(error.to_string()))?.len(),
+        (None, Load::Bytes(bytes)) => bytes.len() as u64,
+        (None, Load::Nothing | Load::File(_)) => 0,
     };
     let mut stream = connect(site, at, roots)?;
     let length = ticket.len() as u64 + 1 + bytes;
@@ -164,6 +178,9 @@ fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, package: 
         stream.write_all(head.as_bytes())?;
         if let Some(file) = &mut file {
             io::copy(&mut io::BufReader::with_capacity(64 * 1024, file).take(bytes), &mut stream)?;
+        }
+        if let Load::Bytes(bytes) = load {
+            stream.write_all(bytes)?;
         }
         stream.flush()
     };
@@ -486,7 +503,7 @@ impl Job<'_> {
         let mut said: Vec<(At, Answer)> = Vec::new();
         for at in &self.servers {
             let text = ticket::sign(&Ticket::look(self.site(), now, nonce(rng)?), self.secret, rng).map_err(refused)?;
-            let answer = patiently(|| understood(post(self.site(), at, &self.roots, &text, None)));
+            let answer = patiently(|| understood(post(self.site(), at, &self.roots, &text, Load::Nothing)));
             match answer.and_then(|value| Answer::read(&value)) {
                 Ok(answer) => said.push((at.clone(), answer)),
                 Err(no) => not.push((at.clone(), no)),
@@ -574,7 +591,7 @@ impl Job<'_> {
         let bytes = fs::metadata(path).map_err(|error| Failure::io(&path.display().to_string(), &error))?.len();
         let ticket = Ticket { site: self.site().to_string(), what, build: built.made.build_id, version: built.made.version, bytes, issued: now, nonce: nonce(rng)?, link: link.clone(), commit: self.commit.clone() };
         let text = ticket::sign(&ticket, self.secret, rng).map_err(refused)?;
-        let upload = |at: &At| match patiently(|| understood(post(self.site(), at, &self.roots, &text, Some(path)))) {
+        let upload = |at: &At| match patiently(|| understood(post(self.site(), at, &self.roots, &text, Load::File(path)))) {
             Ok(value) => row_of(&value),
             Err(no) => no.row(),
         };
@@ -587,6 +604,80 @@ impl Job<'_> {
     }
 }
 
+impl Job<'_> {
+    /// Sends the order for the setup to the servers that took the version, and waits until it is over.
+    fn set_up(&self, order: &firstrun_order::Prepared, version: u64, took: &[&At], rng: &mut dyn Rng) -> Result<End, Failure> {
+        let started = std::time::Instant::now();
+        let clock = || self.now + started.elapsed().as_secs();
+        let body = order.wish.to_json();
+        let ticket = Ticket { site: self.site().to_string(), what: Do::Setup, build: azul_crypto::hash::blake3_256(body.as_bytes()), version, bytes: body.len() as u64, issued: clock(), nonce: order.id, link: None, commit: self.commit.clone() };
+        let text = ticket::sign(&ticket, self.secret, rng).map_err(refused)?;
+        let mut heard = 0;
+        let mut why = String::new();
+        for at in took {
+            match patiently(|| understood(post(self.site(), at, &self.roots, &text, Load::Bytes(body.as_bytes())))) {
+                Ok(_) => heard += 1,
+                // It may have the order: what it says about it is waited for.
+                Err(no) if no.why == Why::BrokeOff => heard += 1,
+                Err(no) => why = no.message,
+            }
+        }
+        if heard == 0 {
+            return Ok(End::new(Stage::NoAnswer(Silence::NotSent), why));
+        }
+        let id = hex(&order.id);
+        loop {
+            let mut told = Vec::new();
+            for at in took {
+                let look = ticket::sign(&Ticket::look(self.site(), clock(), nonce(rng)?), self.secret, rng).map_err(refused)?;
+                let Ok(said) = understood(post(self.site(), at, &self.roots, &look, Load::Nothing)) else { continue };
+                if let Some(outcome) = said.get("setup").and_then(firstrun::Outcome::from_json).filter(|outcome| outcome.id == id) {
+                    // The words are the server's: nothing in them steers the terminal of the job.
+                    let outcome = firstrun::Outcome { said: azlin_sdt::asks::written(&outcome.said), ..outcome };
+                    told.push((outcome, said.get("app").and_then(Value::as_str) == Some("ready")));
+                }
+            }
+            let waited = started.elapsed().as_secs();
+            if let Some(end) = firstrun_order::end_of_told(&told, waited) {
+                return Ok(end);
+            }
+            if waited >= order.seconds {
+                let told: Vec<firstrun::Outcome> = told.into_iter().map(|(outcome, _)| outcome).collect();
+                return Ok(firstrun_order::end_in_time(&told));
+            }
+            std::thread::sleep(SETUP_WAIT);
+        }
+    }
+}
+
+impl Job<'_> {
+    /// Asks the servers that took `version`, whose app has a setup step, whether the app answers or waits for its setup.
+    fn stand(&self, version: u64, took: &[&At], rng: &mut dyn Rng) -> Result<AppStand, Failure> {
+        let started = std::time::Instant::now();
+        let mut trouble = None;
+        let mut ask = || {
+            let mut rows = Vec::new();
+            for at in took {
+                let look = nonce(rng).and_then(|nonce| ticket::sign(&Ticket::look(self.site(), self.now + started.elapsed().as_secs(), nonce), self.secret, rng).map_err(refused));
+                match look {
+                    Ok(look) => rows.extend(understood(post(self.site(), at, &self.roots, &look, Load::Nothing)).ok().and_then(|said| app_row(&said))),
+                    Err(failure) => trouble = Some(failure),
+                }
+            }
+            rows
+        };
+        let stand = firstrun_order::stand(&mut ask, Some(version), &mut firstrun_order::pause_from(started));
+        trouble.map_or(Ok(stand), Err)
+    }
+}
+
+/// What a server says about the live app of the site. One of an earlier version names no number of it: it says nothing then.
+fn app_row(said: &Value) -> Option<AppRow> {
+    let word = Word::from_text(said.get("app")?.as_str()?)?;
+    let order = said.get("setup").filter(|order| !order.is_null()).map(|order| firstrun::Outcome::from_json(order).map_or(Stage::NotKnown, |outcome| outcome.state));
+    Some(AppRow { version: said.get("app_version")?.as_u64()?, word, order })
+}
+
 /// The commit of a job: `--commit`, else what the CI says.
 fn commit_of(parsed: &Parsed, env: &Env) -> Result<String, Failure> {
     if let Some(commit) = parsed.value("commit") {
@@ -596,7 +687,7 @@ fn commit_of(parsed: &Parsed, env: &Env) -> Result<String, Failure> {
 }
 
 /// The flags of `deploy` that are for the owner's computer and not for a deploy key.
-static NOT_WITH_KEY: [&str; 9] = ["network", "proxy", "root", "percent", "version", "valid-days", "acme", "php-runtime", "public-code"];
+static NOT_WITH_KEY: [&str; 10] = ["setup-later", "network", "proxy", "root", "percent", "version", "valid-days", "acme", "php-runtime", "public-code"];
 
 /// Runs `azproxy deploy FOLDER` with a deploy key. With `--json` a failure is on the output too, with its code: a program tells a key that has
 /// ended (`deploy-ended`) from one of another site (`deploy-other-site`) by it.
@@ -656,20 +747,69 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
             all
         }
     };
+    let step = azlin_sdt::sitefile::read(folder, env!("CARGO_PKG_VERSION"), &limits.sdt).map_err(|error| packager::failure(&error))?.meta.run.and_then(|run| run.setup);
+    let setup = match parsed.value("setup") {
+        Some(_) if what.is_some() => return Err(Failure::usage("deploy: --setup goes with a version that is live at once, not with --preview or --ask")),
+        Some(file) => {
+            let step = step.as_ref().ok_or_else(|| Failure::usage(format!("deploy: {} has no setup step (run.setup in azproxy.json), so --setup has nothing to do", folder.display())))?;
+            if parsed.has("generate-password") && !parsed.has("password-file") && parsed.has("json") {
+                return Err(Failure::usage("deploy: with --json the password of --generate-password goes to a file: --password-file PATH"));
+            }
+            Some(firstrun_order::setup(parsed, env, file, Some(step), err)?)
+        }
+        None => match firstrun_order::FLAGS.iter().find(|flag| parsed.has(flag)) {
+            Some(flag) => return Err(Failure::usage(format!("deploy: --{flag} goes with --setup FILE"))),
+            None => None,
+        },
+    };
     let job = Job { secret, folder, what, minutes, commit, servers, roots: Arc::new(crate::certlook::browser_roots()), allow: &allow, secret_ok: &secret_ok, limits: &limits, now: env.now };
     let sent = job.send(&home_of(env)?, &mut azul_crypto::rng::OsRng)?;
     for note in &sent.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
     outcome::say_troubles(&sent.servers, err);
-    let status = sent.servers.end().code();
+    // The servers that have the version: the setup is for them.
+    let has_it = |at: &At| sent.servers.rows().iter().any(|(label, row)| *label == at.label() && did(row).is_some());
+    let took: Vec<&At> = job.servers.iter().filter(|at| has_it(at)).collect();
+    let is_live = match sent.did {
+        Done::Live | Done::Same => true,
+        Done::Preview | Done::Waits => false,
+    };
+    // A version whose app has a setup step is live for visitors when the app answers, and not before.
+    let stand = if setup.is_none() && step.is_some() && is_live { Some(job.stand(sent.version, &took, &mut azul_crypto::rng::OsRng)?) } else { None };
+    let mut end = None;
+    if let Some(order) = &setup {
+        if !is_live {
+            return Err(Failure::new(exit::REFUSED, "deploy-setup", format!("deploy: version {} of {} is not live, so its setup was not ordered", sent.version, secret.site)));
+        }
+        order.keep()?;
+        end = Some(job.set_up(order, sent.version, &took, &mut azul_crypto::rng::OsRng)?);
+    }
+    let mut closed = stand.map_or(exit::OK, AppStand::exit);
+    if let Some(sentence) = stand.and_then(|stand| stand.sentence(&secret.site, sent.version)) {
+        let to: &mut dyn Write = if parsed.has("json") { err } else { out };
+        to.write_all(sentence.as_bytes()).map_err(|error| Failure::io("the output", &error))?;
+    }
+    if let (Some(order), Some(end)) = (&setup, &end) {
+        let mut text = Vec::new();
+        closed = order.report(&secret.site, end, false, &mut text)?;
+        // With --json the output is one object, and the words of the setup go beside it.
+        let to: &mut dyn Write = if parsed.has("json") { err } else { out };
+        to.write_all(&text).map_err(|error| Failure::io("the output", &error))?;
+    }
+    // A site that is closed is not live, whatever its servers took; one that is open does not hide a server that did not take it.
+    let status = if closed == exit::OK { sent.servers.end().code() } else { closed };
     if parsed.has("json") {
         let mut shown = outcome::to_value_with(&sent.servers, |did| json!(did.word()));
-        for (field, value) in [("site", json!(secret.site)), ("did", json!(sent.did.word())), ("version", json!(sent.version)), ("link", json!(sent.link.as_ref().map(|(link, _)| link))), ("until", json!(sent.link.as_ref().map(|(_, until)| until)))] {
+        let of_setup = end.as_ref().map(|end| end.stage).or_else(|| stand.map(AppStand::stage)).map(Stage::word);
+        for (field, value) in [("site", json!(secret.site)), ("did", json!(sent.did.word())), ("version", json!(sent.version)), ("link", json!(sent.link.as_ref().map(|(link, _)| link))), ("until", json!(sent.link.as_ref().map(|(_, until)| until))), ("setup", json!(of_setup))] {
             shown[field] = value;
         }
         say(out, &format!("{shown}\n"))?;
         return Ok(status);
+    }
+    if closed != exit::OK {
+        return Ok(closed);
     }
     let version = sent.version;
     let what = match sent.did {

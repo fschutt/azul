@@ -116,7 +116,7 @@ fn init_leaves_a_link_that_is_in_the_way_as_it_is() {
     std::fs::create_dir_all(&folder).unwrap();
     std::os::unix::fs::symlink(&target, folder.join("index.html")).unwrap();
     let mut out = Vec::new();
-    init(templates::find("static").unwrap(), &folder.display().to_string(), &mut out).unwrap();
+    init(templates::find("static").unwrap(), &folder.display().to_string(), &Start { host: None, download: false, language: "en_US".to_string(), small: true }, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains(&format!("kept {} (it is there already)", folder.join("index.html").display())), "{text}");
     assert_eq!(std::fs::read(&target).unwrap(), b"keep", "nothing was written through the link");

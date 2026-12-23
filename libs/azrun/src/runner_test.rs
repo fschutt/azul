@@ -451,6 +451,20 @@ fn a_preview_of_a_site_that_was_never_live_works_on_the_folders_that_stay() {
     runner.shutdown();
 }
 
+/// A preview that a deploy key brought is no version of the site: it gets no folder that the site will live on.
+#[test]
+fn a_preview_beside_a_site_that_was_never_live_keeps_off_the_folders_that_stay() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let mut plan = plan_full(&rig, 1, Mode::Preview, "memory_mb = 64", "", "");
+    plan.apart = true;
+    runner.add(plan).unwrap();
+    let preview = runner.lookup("blog.test", Some(1)).unwrap();
+    let stays = crate::mounts::live_folder(&rig.ctx.home, "blog.test", "db", 1, false);
+    assert!(preview.mounts().iter().all(|path| path.host != stays));
+    runner.shutdown();
+}
+
 #[test]
 fn the_state_and_the_log_of_an_unknown_site_are_404() {
     let rig = rig(test_limits());
@@ -467,7 +481,7 @@ fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
     let runner = runner(&rig);
     let dir = rig.scratch.path().join("empty");
     std::fs::create_dir_all(&dir).unwrap();
-    let error = runner.announce(&Announce { site: "blog.test".to_string(), version: 1, dir, mode: Mode::Live, secrets: vec![], relay: None, outside: None }).unwrap_err();
+    let error = runner.announce(&Announce { site: "blog.test".to_string(), version: 1, dir, mode: Mode::Live, secrets: vec![], relay: None, outside: None, apart: false }).unwrap_err();
     assert_eq!(error.status, 400, "{error:?}");
     assert!(error.text.contains("sdt.toml"), "{error:?}");
     runner.shutdown();

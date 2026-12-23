@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::{
     app::Address,
     app_jobs::{self, JobState, Weight},
+    firstrun::Outcome,
     store::Store,
     strict::Lines,
 };
@@ -25,6 +26,8 @@ pub enum Word {
     Ready,
     /// It was started and does not answer yet.
     Starting,
+    /// It waits for its setup: no visitor reaches it ([`crate::firstrun`]).
+    Unset,
     /// It does not answer; the note says why, and the proxy tries again by itself.
     Failed,
 }
@@ -35,12 +38,13 @@ impl Word {
         match self {
             Word::Ready => "ready",
             Word::Starting => "starting",
+            Word::Unset => "unset",
             Word::Failed => "failed",
         }
     }
 
-    fn from_text(text: &str) -> Option<Word> {
-        [Word::Ready, Word::Starting, Word::Failed].into_iter().find(|word| word.text() == text)
+    pub(crate) fn from_text(text: &str) -> Option<Word> {
+        [Word::Ready, Word::Starting, Word::Unset, Word::Failed].into_iter().find(|word| word.text() == text)
     }
 }
 
@@ -132,6 +136,8 @@ pub struct Services {
     pub jobs: Vec<JobState>,
     /// What else is wrong at the site, each in the sentence of the server that has it.
     pub site: Vec<String>,
+    /// The last one-off order: the setup of the site, or a new password.
+    pub setup: Option<Outcome>,
 }
 
 /// The most of these sentences that are read from another server.
@@ -150,7 +156,7 @@ impl Services {
             Ok(jobs) => (jobs, Vec::new()),
             Err(failure) => (Vec::new(), vec![format!("how the jobs of the app stand cannot be read: {}", failure.message)]),
         };
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()).or_else(set), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs, site }
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()).or_else(set), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), setup: Outcome::load(store), jobs, site }
     }
 
     /// The jobs whose last run asks for somebody to look.
@@ -162,19 +168,20 @@ impl Services {
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
-        say("the app does not answer", &self.app).into_iter().chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()
+        let unset = self.app.as_ref().filter(|state| state.word == Word::Unset).map(|state| format!("not set up, and closed until it is: {}", state.note));
+        unset.into_iter().chain(say("the app does not answer", &self.app)).chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()
     }
 
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "jobs": self.jobs.iter().map(JobState::to_json).collect::<Vec<_>>(), "site": self.site })
+        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "setup": self.setup.as_ref().map(Outcome::to_json), "jobs": self.jobs.iter().map(JobState::to_json).collect::<Vec<_>>(), "site": self.site })
     }
 
     /// Reads what [`Services::to_json`] wrote; nothing from a proxy of an earlier version.
     #[must_use]
     pub fn from_json(value: Option<&Value>) -> Services {
         let one = |name: &str| value.and_then(|value| value.get(name)).and_then(ServiceState::from_json);
-        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), jobs: app_jobs::rows_of(value.and_then(|value| value.get("jobs"))), site: sentences(value.and_then(|value| value.get("site"))) }
+        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), setup: value.and_then(|value| value.get("setup")).and_then(Outcome::from_json), jobs: app_jobs::rows_of(value.and_then(|value| value.get("jobs"))), site: sentences(value.and_then(|value| value.get("site"))) }
     }
 }
 

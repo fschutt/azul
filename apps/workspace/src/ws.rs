@@ -333,6 +333,8 @@ pub(crate) enum Field {
     TeamCode,
     /// The folder or the file of a copy of the workspace.
     RecoveryPath,
+    /// A text of the form of a new site.
+    NewSite(crate::ws_newsite::NewField),
     /// A text of the sheet of an opened `.sdt` file.
     File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
@@ -476,8 +478,8 @@ impl Drafts {
             Field::Databases(_) | Field::Adv(_) | Field::Out(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) | Field::Ssh(_) => "",
-            // the texts of the pages are kept by their screen (`Ws::draft`)
-            Field::Pages(_) | Field::File(_) => "",
+            // the texts of the pages and of a new site are kept by their screens (`Ws::draft`)
+            Field::Pages(_) | Field::File(_) | Field::NewSite(_) => "",
         }
     }
 
@@ -539,8 +541,8 @@ impl Drafts {
             Field::Databases(_) | Field::Adv(_) | Field::Out(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) | Field::Ssh(_) => return,
-            // the texts of the pages are kept by their screen (`Ws::keep_draft`)
-            Field::Pages(_) | Field::File(_) => return,
+            // the texts of the pages and of a new site are kept by their screens (`Ws::keep_draft`)
+            Field::Pages(_) | Field::File(_) | Field::NewSite(_) => return,
         };
         *slot = text.to_string();
     }
@@ -681,6 +683,8 @@ pub(crate) enum Sheet {
     Deploy(crate::ws_deploy::DeploySheet),
     /// The form of a new deploy key, or its secret half, once.
     SiteKeys(crate::ws_site_keys::KeySheet),
+    /// The form of a new site, or the site that was made, with its password once.
+    NewSite(crate::ws_newsite::NewSheet),
     /// The `.sdt` file that was opened, and where it goes.
     File(crate::ws_openfile::FileSheet),
     /// The question before servers go back, or before imported key files are deleted.
@@ -910,6 +914,8 @@ pub(crate) struct Ws {
     pub(crate) fleet_ui: crate::ws_fleet::FleetUi,
     /// The `.sdt` file that is open, and how the files of the pages stand on the disk.
     pub(crate) file_ui: crate::ws_openfile::FileUi,
+    /// "New site": the form, the steps, the site that was made.
+    pub(crate) newsite_ui: crate::ws_newsite::NewUi,
     /// The SSH keys: the company of the steps, the audit, the keys being moved.
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
@@ -945,6 +951,7 @@ impl Ws {
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             Sheet::SiteKeys(_) => self.site_ui.keys.closed(),
+            Sheet::NewSite(_) => self.newsite_ui.closed(),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
@@ -1226,6 +1233,7 @@ impl Ws {
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),
             file_ui: crate::ws_openfile::FileUi::default(),
+            newsite_ui: crate::ws_newsite::NewUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
             zone_ui: crate::ws_zone::ZoneUi::default(),

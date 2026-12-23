@@ -41,6 +41,7 @@ use crate::{
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
+    setup::Desk,
     stands::Stands,
     workers::{Closed, Crews, Hold, Workers},
 };
@@ -112,6 +113,8 @@ impl Drop for Connected {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Starting,
+    /// The site is not set up yet ([`crate::setup`]): no process runs, and no request is taken.
+    Unset,
     Ready,
     Draining,
     Stopped,
@@ -123,6 +126,7 @@ impl State {
     pub fn word(&self) -> &'static str {
         match self {
             State::Starting => "starting",
+            State::Unset => "unset",
             State::Ready => "ready",
             State::Draining => "draining",
             State::Stopped => "stopped",
@@ -134,6 +138,7 @@ impl State {
     pub const fn stands(&self) -> Stands {
         match self {
             State::Starting => Stands::Starting,
+            State::Unset => Stands::Unset,
             State::Ready => Stands::Started,
             State::Draining | State::Stopped => Stands::Stopped,
             State::Failed(_) => Stands::Failed,
@@ -192,6 +197,7 @@ pub struct Instance {
     waits_for_rest: AtomicBool,
     /// The ports to the database of the site and to its other ways out; they close with the instance. The jobs of the version use them too.
     _doors: Vec<DbDoor>,
+    desk: Desk,
     inner: Mutex<Live>,
     changed: Condvar,
     inflight: Mutex<usize>,
@@ -308,6 +314,7 @@ impl Instance {
             no_room: AtomicBool::new(false),
             waits_for_rest: AtomicBool::new(false),
             _doors: doors,
+            desk: Desk::default(),
             inner: Mutex::new(live),
             changed: Condvar::new(),
             inflight: Mutex::new(0),
@@ -362,7 +369,7 @@ impl Instance {
         let answers = match live.state {
             State::Ready => true,
             State::Draining => self.many,
-            State::Starting | State::Stopped | State::Failed(_) => false,
+            State::Starting | State::Unset | State::Stopped | State::Failed(_) => false,
         };
         live.port.filter(|_| answers && live.healthy && !live.stopping && live.restart_wanted.is_none())
     }
@@ -453,8 +460,8 @@ impl Instance {
             match &live.state {
                 State::Failed(why) => return Err(why.clone()),
                 State::Ready if !live.stopping => return Ok(()),
-                State::Starting if !live.stopping => {}
-                State::Starting | State::Ready | State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
+                State::Starting | State::Unset if !live.stopping => {}
+                State::Starting | State::Unset | State::Ready | State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
                 return Err(format!("the app was not healthy after {} seconds", timeout.as_secs()));
@@ -494,6 +501,7 @@ impl Instance {
                 *count += 1;
                 Ok(Inflight { instance: Arc::clone(self) })
             }
+            State::Unset => Err(Refusal { status: 503, retry_after: Some(30), text: "this site is not set up yet".to_string(), app: Stands::Unset }),
             State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string(), app: Stands::Stopped }),
             State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}"), app: Stands::Failed }),
         }
@@ -644,6 +652,45 @@ impl Instance {
         pid.and_then(child::rss_kib)
     }
 
+    #[must_use]
+    pub fn desk(&self) -> &Desk {
+        &self.desk
+    }
+
+    pub(crate) fn kill_after(&self) -> Duration {
+        Duration::from_secs(self.ctx.limits.kill_after_seconds)
+    }
+
+    /// Whoever waits for a change of this version looks again.
+    pub(crate) fn wake(&self) {
+        // Under the lock, so that it falls into no gap between a look and the wait after it.
+        drop(self.lock());
+        self.changed.notify_all();
+    }
+
+    /// Goes from one state to the next, when it is in the first one: a version that drains meanwhile stays so.
+    fn turn(&self, from: &State, to: State) {
+        let mut live = self.lock();
+        if live.state == *from {
+            live.state = to;
+            live.since = Instant::now();
+        }
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    /// Rests as `unset` until the time is over, an order comes or the version is to stop; true for the last.
+    pub(crate) fn rest_unset(&self, how_long: Duration) -> bool {
+        self.turn(&State::Starting, State::Unset);
+        let deadline = Instant::now() + how_long;
+        let mut live = self.lock();
+        while !live.stopping && !self.desk.has_new_order() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+            live = self.changed.wait_timeout(live, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+        live.stopping
+    }
+
     /// The state as JSON, for `GET /v1/state`.
     #[must_use]
     pub fn view(&self) -> serde_json::Value {
@@ -681,6 +728,9 @@ impl Instance {
         }
         // Null for an app without them: the proxy knows then that this runner passes them on.
         value["outside"] = json!(self.plan.outside.as_ref().map(Outside::id));
+        if self.plan.run.setup.is_some() {
+            value["setup"] = self.desk.progress().view();
+        }
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
@@ -752,10 +802,18 @@ impl Instance {
         let limits = self.ctx.limits.clone();
         let mut failures: VecDeque<Instant> = VecDeque::new();
         let mut in_a_row = 0usize;
+        // Whatever ended the app may have changed its database too: it is looked at before each start but one that the runner wants for itself.
+        let mut look = true;
         loop {
             if self.lock().stopping {
                 break;
             }
+            if look && !self.wait_until_set_up() {
+                self.note("stopped");
+                self.finish(State::Stopped);
+                return;
+            }
+            self.turn(&State::Unset, State::Starting);
             let Some(lease) = self.ctx.ports.lease() else {
                 self.fail(format!("no free port between {} and {}", limits.port_first, limits.port_last));
                 return;
@@ -842,6 +900,7 @@ impl Instance {
                 live.anew
             };
             self.changed.notify_all();
+            look = !anew;
             if anew {
                 // The app did nothing wrong, and somebody waits for it. What cannot even be started (a full disk) is not tried without a pause.
                 if !was_spawned && self.pause(Duration::from_millis(500)) {

@@ -4,6 +4,8 @@
   "package": {
     "root": "app",
     "exclude": [
+      "wp-admin/install.php",
+      "wp-admin/setup-config.php",
       "wp-content/uploads/*",
       "wp-content/database/*",
       "wp-content/cache/*",
@@ -42,8 +44,6 @@
     "env": {
       "WP_HOME": "https://${HOST}",
       "WP_ENVIRONMENT_TYPE": "production",
-      "WP_TITLE": "@NAME@",
-      "WP_ADMIN_EMAIL": "admin@${HOST}",
       "WP_DB_DIR": "/data/db",
       "WP_UPLOADS_DIR": "/data/uploads",
       "WP_SECRET": "${secret:WP_SECRET}",
@@ -56,6 +56,12 @@
       { "guest": "/data/backup", "persist": "backup", "quota_mb": 2048, "preview": "empty" },
       { "guest": "/data/cache", "persist": "cache", "quota_mb": 256, "preview": "empty" }
     ],
+    "setup": {
+      "command": ["php", "-c", "/app/azrun.ini", "/app/azrun-setup.php"],
+      "timeout_seconds": 300,
+      "values": ["title", "admin", "email", "language", "public", "timezone", "theme", "plugins"],
+      "secrets": ["password"]
+    },
     "jobs": [
       {
         "name": "wp-cron",
@@ -79,8 +85,9 @@
   },
   "routes": {
     "error_503": "/azrun-503.html",
-    "preview_only": ["/wp-admin/install.php"],
     "deny": [
+      "/wp-admin/install.php",
+      "/wp-admin/setup-config.php",
       "/wp-config.php",
       "/wp-cron.php",
       "/xmlrpc.php",
@@ -144,5 +151,5 @@
     "interval_seconds": 30,
     "fail_after": 3
   },
-  "deploy": { "first": "staged", "preview": true, "percent": 100 }
+  "deploy": { "first": "live", "preview": true, "percent": 100 }
 }
