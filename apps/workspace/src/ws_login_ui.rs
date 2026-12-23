@@ -32,9 +32,9 @@ use azworkspace_core::checks::Level;
 
 use crate::{
     ws::Ws,
-    ws_accounts,
+    ws_accounts::{self, Waits},
     ws_actions::Act,
-    ws_login::{self, Doing, LoginAct, Step},
+    ws_login::{self, Doing, LoginAct, Open, Refusal, Step},
     ws_login_art::{self, Miniature},
     ws_look::{button, dot, idle_button, muted, plain, primary, say},
 };
@@ -157,25 +157,29 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         return rows;
     }
     let st = &ws.login;
-    if let Step::Working(doing) | Step::Asking(doing) = &st.step {
-        let is_asking = matches!(st.step, Step::Asking(_));
+    let waits = match &st.step {
+        Step::Working(doing) => Some((*doing, Waits::Runs(Open::Work))),
+        Step::Asking(doing) => Some((*doing, Waits::Runs(Open::Question))),
+        Step::NoAnswer(doing, open) => Some((*doing, Waits::NoAnswer(*open))),
+        Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => None,
+    };
+    if let Some((doing, waits)) = waits {
         let words = match doing {
-            _ if is_asking => say(&ws_accounts::question()),
-            Doing::Create => t("azworkspace-login-creating"),
-            Doing::LogIn => t("azworkspace-busy-login"),
+            Doing::Create => "azworkspace-login-creating",
+            Doing::LogIn => "azworkspace-busy-login",
         };
         let mut rows: Vec<Dom> = Vec::new();
-        if let Some(file) = st.file.as_ref().filter(|_| *doing == Doing::LogIn && !st.is_by_code) {
+        if let Some(file) = st.file.as_ref().filter(|_| doing == Doing::LogIn && !st.is_by_code) {
             rows.push(pieces::block("font-size: 18px; font-weight: bold; min-width: 0px;", pieces::text(ws_accounts::title(&st.accounts, file.key_id()))).with_id("workspace-login-account"));
         }
-        rows.extend(ws_accounts::waiting(app, &words, is_asking, st.wait.is_late, true));
+        rows.extend(ws_accounts::waiting(app, words, waits));
         return rows;
     }
     let mut rows = Vec::new();
-    if let Step::Refused(words) = &st.step {
-        rows.extend(ws_accounts::problem(ws, app, words));
+    if let Some(refusal) = st.refusal() {
+        rows.extend(ws_accounts::problem(ws, app, &refusal.words()));
     }
-    if let Some(words) = ws.notice.as_ref().filter(|_| !matches!(st.step, Step::Refused(_))) {
+    if let Some(words) = ws.notice.as_ref().filter(|_| st.refusal().is_none()) {
         // that somebody signed out, or that an account went from this computer
         rows.push(muted(&say(words)).with_id("workspace-login-said"));
     }
@@ -190,13 +194,13 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let st = &ws.login;
     let (create, log_in) = (("workspace-login-create", Act::Login(LoginAct::Create)), ("workspace-login-log-in", Act::Login(LoginAct::LogIn)));
-    let is_tried = matches!(&st.step, Step::Refused(words) if words.key != "azworkspace-login-session-expired" && words.key != "azworkspace-login-exists");
+    let is_tried = st.refusal().is_some_and(|refusal| !matches!(refusal, Refusal::Expired | Refusal::Exists));
     let label = if is_tried && st.file.is_some() { "azworkspace-login-again" } else { ws_login::label(Doing::LogIn) };
     let mut rows = Vec::new();
     if let Some(chooser) = ws_accounts::chooser(ws, app) {
         rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![chooser, primary(app, label, log_in.0, log_in.1)]));
         rows.extend(ws_accounts::about_chosen(ws));
-        if (st.is_refused("azworkspace-login-key-gone") || st.is_refused("azworkspace-login-key-bad")) && !ws.recovery.is_there {
+        if matches!(st.refusal(), Some(Refusal::KeyGone | Refusal::KeyDamaged)) && !ws.recovery.is_there {
             rows.push(muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"));
         }
         rows.push(pieces::column("padding-top: 12px; align-items: flex-start;", vec![button(app, ws_login::label(Doing::Create), create.0, create.1)]));

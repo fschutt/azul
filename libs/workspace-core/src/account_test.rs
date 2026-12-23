@@ -12,8 +12,8 @@ fn rng(seed: u8) -> SeqRng {
     SeqRng::counting(seed, 16_384)
 }
 
-fn key(result: Outcome<Account>) -> String {
-    result.expect_err("refused").key
+fn fault(result: Result<Account, Fault>) -> Fault {
+    result.expect_err("refused")
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_second_create_is_refused_and_the_first_key_stays() {
     let store = MemoryKeyStore::new();
     let first = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account");
     let before = store.get(ACCOUNT_KEY_NAME).expect("asked").expect("kept").expose().to_string();
-    assert_eq!(key(create(&store, &Policy::default(), &mut rng(2), NOW)), "azworkspace-login-exists");
+    assert_eq!(fault(create(&store, &Policy::default(), &mut rng(2), NOW)), Fault::Exists);
     assert_eq!(store.get(ACCOUNT_KEY_NAME).expect("asked").expect("kept").expose(), before);
     let again = log_in(&store, Some(&first.file), &Policy::default(), &mut rng(3), NOW + 9).expect("logged in");
     assert_eq!(again.key_id, first.key_id);
@@ -47,7 +47,7 @@ fn a_second_create_is_refused_and_the_first_key_stays() {
 #[test]
 fn log_in_without_a_key_says_so() {
     let store = MemoryKeyStore::new();
-    assert_eq!(key(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), "azworkspace-login-no-key");
+    assert_eq!(fault(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), Fault::NoKey);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn log_in_with_the_key_of_another_account_is_refused() {
     let other = create(&theirs, &Policy::default(), &mut rng(1), NOW).expect("an account");
     let ours = MemoryKeyStore::new();
     let _ = create(&ours, &Policy::default(), &mut rng(2), NOW).expect("an account");
-    assert_eq!(key(log_in(&ours, Some(&other.file), &Policy::default(), &mut rng(3), NOW)), "azworkspace-login-other-key");
+    assert_eq!(fault(log_in(&ours, Some(&other.file), &Policy::default(), &mut rng(3), NOW)), Fault::OtherKey);
 }
 
 #[test]
@@ -72,9 +72,7 @@ fn log_in_without_the_file_takes_the_key_as_the_account() {
 fn what_is_not_a_key_is_refused_by_name() {
     let store = MemoryKeyStore::new();
     store.put(ACCOUNT_KEY_NAME, &Secret::new("3:not base64")).expect("put");
-    let refused = log_in(&store, None, &Policy::default(), &mut rng(1), NOW).expect_err("refused");
-    assert_eq!(refused.key, "azworkspace-login-failed");
-    assert_eq!(refused.get("why"), Some("key-bad"));
+    assert_eq!(fault(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), Fault::BadKey);
 }
 
 #[test]
@@ -108,7 +106,7 @@ fn a_file_of_another_version_is_put_aside_and_locks_nobody_out() {
 fn an_account_beside_the_first_has_an_entry_of_its_own_and_touches_no_other() {
     let store = MemoryKeyStore::new();
     let first = create_now(&store, NOW).expect("an account");
-    assert_eq!(create_now(&store, NOW).expect_err("there is one").key, "azworkspace-login-exists");
+    assert_eq!(create_now(&store, NOW).expect_err("there is one"), Fault::Exists);
     let (second, _session) = create_beside_now(&store, NOW, 3600).expect("another account");
     assert!(is_id(&second.key_id) && !is_id("../../etc") && !is_id(""));
     let text = |entry: &str| store.get(entry).expect("read").expect("there");

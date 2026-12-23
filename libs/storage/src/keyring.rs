@@ -29,8 +29,17 @@ pub enum KeyringError {
     /// the keyring so far, so no operation reached it. Not the system's answer: no prompt was
     /// shown, no entry was read.
     Deferred,
-    /// The user refused (a biometric prompt cancelled or failed).
+    /// The system refused: a rule of it, or the person who said no where the system does not tell which.
     Denied,
+    /// The system would have to ask the person, and nobody was asked: a quiet operation.
+    NotAsked,
+    /// The person closed the question of the system, or said no to it.
+    Closed,
+    /// The person answered the question, and the password or the finger was not accepted. The login keychain of a Mac gives this
+    /// answer for a program it does not let in, too.
+    WrongPassword,
+    /// Too many wrong answers: the system asks nobody for a while.
+    LockedOut,
     /// There is no keyring on this system (none installed, none running).
     Unavailable,
     /// The keyring failed: why (locked, an I/O error, an answer that is no text).
@@ -44,6 +53,10 @@ impl fmt::Display for KeyringError {
                 "the keyring is not opened yet (it opens with the first action that needs it)",
             ),
             KeyringError::Denied => f.write_str("the keyring refused (the prompt was declined)"),
+            KeyringError::NotAsked => f.write_str("the keyring would have to ask, and nobody was asked"),
+            KeyringError::Closed => f.write_str("the question of the keyring was closed or declined"),
+            KeyringError::WrongPassword => f.write_str("the keyring did not accept the password"),
+            KeyringError::LockedOut => f.write_str("the keyring is locked after too many wrong answers"),
             KeyringError::Unavailable => f.write_str("no keyring is available on this system"),
             KeyringError::Failed(why) => write!(f, "the keyring failed: {why}"),
         }

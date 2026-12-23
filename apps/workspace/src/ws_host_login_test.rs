@@ -13,7 +13,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
-    ws_login::Step,
+    ws_login::{Refusal, Step},
 };
 
 /// The services of a real run over a keyring that counts what it is asked, behind a closed gate: the keyring of the
@@ -91,7 +91,7 @@ fn a_press_that_is_refused_keeps_the_screen_with_the_reason() {
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::LogIn));
     assert!(ws.login.shown());
-    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-login-no-key"));
+    assert!(matches!(&ws.login.step, Step::Refused(Refusal::NoAccount)));
 }
 
 #[test]
@@ -255,6 +255,7 @@ fn an_owner_whose_account_file_is_lost_signs_in_and_is_the_owner() {
     let dir = TempDir::new("login-file-lost");
     let services = owner_of(&dir);
     std::fs::remove_file(account::path_in(dir.path())).unwrap();
+    account::forget(dir.path()).unwrap();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(ws.login.shown());
     press(&mut ws, Act::Login(LoginAct::LogIn));

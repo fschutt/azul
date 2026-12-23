@@ -20,7 +20,11 @@ pub(crate) fn note(home: &Path, what: &str, account: &str, said: &str) {
 
 fn write(home: &Path, line: &str) -> std::io::Result<()> {
     let path = home.join(FILE);
-    let before = std::fs::read(&path).unwrap_or_default();
+    let before = match std::fs::read(&path) {
+        Ok(before) => before,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
     if before.len() + line.len() > MOST {
         let half = &before[before.len() / 2..];
         let from = half.iter().position(|byte| *byte == b'\n').map_or(half.len(), |at| at + 1);

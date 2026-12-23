@@ -21,7 +21,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_e2e::press,
-    ws_login::{LoginAct, Step, LATE},
+    ws_login::{LoginAct, Open, Refusal, Step, LATE},
     ws_mac_test::{arrives, begin, page, Mac, Person, OLD_PLACE},
     ws_recovery::RecoveryAct,
 };
@@ -52,7 +52,7 @@ fn write_down(ws: &mut Ws) -> String {
 
 fn step_words(ws: &Ws) -> String {
     match &ws.login.step {
-        Step::Refused(words) => words.key.to_string(),
+        Step::Refused(refusal) => refusal.words().key,
         step => format!("{step:?}"),
     }
 }
@@ -122,13 +122,15 @@ enum Lies {
     Refused,
     /// Another build made it, and the person closes the question.
     Closed,
+    /// Another build made it, and the person types a wrong password.
+    Mistyped,
     OfAnotherBuild,
     OfAnotherAccount,
     /// The keychain is locked, and the person refuses to open it.
     Locked,
 }
 
-const ALL: [Lies; 9] = [Lies::Here, Lies::InTheOldPlace, Lies::AMark, Lies::Nothing, Lies::Refused, Lies::Closed, Lies::OfAnotherBuild, Lies::OfAnotherAccount, Lies::Locked];
+const ALL: [Lies; 10] = [Lies::Here, Lies::InTheOldPlace, Lies::AMark, Lies::Nothing, Lies::Refused, Lies::Closed, Lies::Mistyped, Lies::OfAnotherBuild, Lies::OfAnotherAccount, Lies::Locked];
 
 /// One cell: a computer as it lies before the person starts the program.
 #[derive(Clone, Copy, Debug)]
@@ -163,18 +165,19 @@ impl Cell {
             Lies::InTheOldPlace => mac.of(OLD_PLACE).put(ACCOUNT_KEY_NAME, key),
             Lies::AMark => mac.put(ACCOUNT_KEY_NAME, "azlin-moved-to:azlin"),
             Lies::OfAnotherAccount => mac.put(ACCOUNT_KEY_NAME, &family.stray),
-            Lies::Here | Lies::Refused | Lies::Closed | Lies::OfAnotherBuild | Lies::Locked => mac.put(ACCOUNT_KEY_NAME, key),
+            Lies::Here | Lies::Refused | Lies::Closed | Lies::Mistyped | Lies::OfAnotherBuild | Lies::Locked => mac.put(ACCOUNT_KEY_NAME, key),
         }
         match self.lies {
             Lies::Refused => mac.person(Person::Refuses),
             Lies::Closed => mac.person(Person::Closes),
+            Lies::Mistyped => mac.person(Person::Mistypes),
             Lies::Locked => {
                 mac.person(Person::Refuses);
                 mac.lock(true);
             }
             _ => {}
         }
-        if matches!(self.lies, Lies::Refused | Lies::Closed | Lies::OfAnotherBuild) {
+        if matches!(self.lies, Lies::Refused | Lies::Closed | Lies::Mistyped | Lies::OfAnotherBuild) {
             mac.of_another_build(ACCOUNT_KEY_NAME);
         }
         (mac, home)
@@ -201,12 +204,14 @@ impl Cell {
             Lies::OfAnotherAccount if is_known => "azworkspace-login-other-key",
             // nobody is named here, and a key is: its account signs in
             Lies::OfAnotherAccount => "",
-            Lies::Refused | Lies::Closed | Lies::Locked => "azworkspace-login-not-read",
+            Lies::Closed => "azworkspace-login-closed",
+            Lies::Mistyped => "azworkspace-login-wrong-password",
+            Lies::Refused | Lies::Locked => "azworkspace-login-not-read",
         }
     }
 }
 
-/// {account file or none} x {what lies in the keychain} x {recovery code or none} x {one account or several}: 72 computers. On each: "Log
+/// {account file or none} x {what lies in the keychain} x {recovery code or none} x {one account or several}: 80 computers. On each: "Log
 /// in"; then another account, when there is one; the recovery code, when there is one; and a new account, always.
 #[test]
 fn from_every_state_of_the_computer_there_is_a_way_on() {
@@ -235,13 +240,15 @@ fn from_every_state_of_the_computer_there_is_a_way_on() {
             press(&mut ws, login(LoginAct::Choose(family.second.clone())));
             press(&mut ws, login(LoginAct::LogIn));
             assert_eq!(ws.login.signed_in_id(), Some(family.second.as_str()), "{name}: the other account: {}", step_words(&ws));
+            // whoever is signed in at the end of the program is it at the next start: she leaves
+            press(&mut ws, login(LoginAct::SignOut));
         }
         by_code(cell, &name);
 
         // a new account, whatever is wrong with the one that is here
         let mut ws = cell.start(&mac, &home);
         press(&mut ws, login(LoginAct::Create));
-        if ws.login.is_refused("azworkspace-login-exists") {
+        if ws.login.refusal() == Some(&Refusal::Exists) {
             is_open(&ws, &name);
             press(&mut ws, login(LoginAct::Create));
         }
@@ -296,7 +303,7 @@ fn by_code(cell: Cell, name: &str) {
     is_open(&ws, name);
     ws.drafts.recovery_code = family.code.clone();
     press(&mut ws, login(LoginAct::Recover));
-    if matches!(cell.lies, Lies::Refused | Lies::Closed | Lies::Locked) {
+    if matches!(cell.lies, Lies::Refused | Lies::Closed | Lies::Mistyped | Lies::Locked) {
         is_open(&ws, name);
         mac.person(Person::Allows);
         press(&mut ws, login(LoginAct::Recover));
@@ -387,6 +394,7 @@ fn cancel_gives_the_page_back_at_every_moment() {
     assert!(has_id(&dom, "workspace-login-cancel") && !has_id(&dom, "workspace-login-log-in"), "{said:?}");
     press(&mut ws, login(LoginAct::Cancel));
     is_open(&ws, "cancelled in the quiet read");
+    assert_eq!(ws.login.step, Step::Cancelled);
     assert!(arrives(&mut ws, quiet).is_none(), "nothing follows");
     is_open(&ws, "the answer came late");
     assert_eq!(mac.questions(), 0, "the system was not made to ask");
@@ -443,6 +451,7 @@ fn a_question_nobody_answers_is_said_and_can_be_asked_again() {
     assert!(!crate::ws_host_login::tick(&mut ws, Instant::now()) && !has_id(&page(&ws).0, "workspace-login-late"));
     let then = Instant::now() + LATE;
     assert!(crate::ws_host_login::tick(&mut ws, then), "the page is drawn anew");
+    assert!(matches!(ws.login.step, Step::NoAnswer(_, Open::Question)), "{:?}", ws.login.step);
     assert!(!crate::ws_host_login::tick(&mut ws, then), "once");
     let (dom, said) = page(&ws);
     for id in ["workspace-login-late", "workspace-login-again", "workspace-login-cancel"] {

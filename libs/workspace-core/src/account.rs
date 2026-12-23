@@ -170,8 +170,41 @@ impl Route {
     }
 }
 
-fn failed(why: &str) -> Words {
-    Words::new("azworkspace-login-failed").arg("why", why)
+/// Why nobody signed in, or why no account was made: one variant for each reason.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The store did not give a key, or did not take one. Nobody knows whether the key is there. The words of the store.
+    Store(Words),
+    /// The store holds no key of the account.
+    NoKey,
+    /// The store holds the key of another account.
+    OtherKey,
+    /// What the store holds is no key.
+    BadKey,
+    /// The store holds the key of an account already: it is never replaced.
+    Exists,
+    /// The store took the key and does not give it back.
+    NotKept,
+    /// The key is there and does not work: the code of what failed.
+    Unusable(&'static str),
+}
+
+impl Fault {
+    /// The sentence about it.
+    #[must_use]
+    pub fn words(&self) -> Words {
+        let failed = |why: &str| Words::new("azworkspace-login-failed").arg("why", why);
+        match self {
+            Fault::Store(words) => words.clone(),
+            Fault::NoKey => Words::new("azworkspace-login-no-key"),
+            Fault::OtherKey => Words::new("azworkspace-login-other-key"),
+            Fault::BadKey => Words::new("azworkspace-login-key-bad"),
+            Fault::Exists => Words::new("azworkspace-login-exists"),
+            Fault::NotKept => failed("not-kept"),
+            Fault::Unusable(code) => failed(code),
+        }
+    }
 }
 
 /// The file in `dir`.
@@ -242,7 +275,7 @@ pub fn session_message(key_id: &str, since: u64, expires_at: u64) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// `azworkspace-login-failed` when `ttl_seconds` is out of range or signing fails.
+/// [`Fault::Unusable`] when `ttl_seconds` is out of range or signing fails.
 pub fn sign_session(
     keys: &SigningKeys,
     key_id: &str,
@@ -250,13 +283,13 @@ pub fn sign_session(
     rng: &mut dyn Rng,
     since: u64,
     ttl_seconds: u64,
-) -> Outcome<SignedInFile> {
+) -> Result<SignedInFile, Fault> {
     if ttl_seconds == 0 || ttl_seconds > SESSION_MAX_SECONDS {
-        return Err(failed("session-ttl"));
+        return Err(Fault::Unusable("session-ttl"));
     }
-    let expires_at = since.checked_add(ttl_seconds).ok_or_else(|| failed("session-ttl"))?;
+    let expires_at = since.checked_add(ttl_seconds).ok_or(Fault::Unusable("session-ttl"))?;
     let msg = session_message(key_id, since, expires_at);
-    let set = sig::sign(policy, keys, SESSION_DOMAIN, &msg, rng).map_err(|e| failed(e.code()))?;
+    let set = sig::sign(policy, keys, SESSION_DOMAIN, &msg, rng).map_err(|e| Fault::Unusable(e.code()))?;
     Ok(SignedInFile {
         header: Header::plain(Kind::File, SIGNED_IN_FILE_FMT),
         key_id: key_id.to_string(),
@@ -360,15 +393,15 @@ pub fn forget(dir: &Path) -> Outcome<()> {
 
 /// Signs a fresh challenge with `keys` and verifies it with the public half of `file`: the key is the
 /// account's and it signs.
-fn prove(keys: &SigningKeys, file: &AccountFile, policy: &Policy, rng: &mut dyn Rng) -> Outcome<()> {
+fn prove(keys: &SigningKeys, file: &AccountFile, policy: &Policy, rng: &mut dyn Rng) -> Result<(), Fault> {
     let mut challenge = [0u8; CHALLENGE_BYTES];
-    rng.fill(&mut challenge).map_err(|_| failed("rng"))?;
-    let set = sig::sign(policy, keys, LOGIN_DOMAIN, &challenge, rng).map_err(|e| failed(e.code()))?;
-    let public = file.public.keys().map_err(|_| failed("public-key-bad"))?;
+    rng.fill(&mut challenge).map_err(|_| Fault::Unusable("rng"))?;
+    let set = sig::sign(policy, keys, LOGIN_DOMAIN, &challenge, rng).map_err(|e| Fault::Unusable(e.code()))?;
+    let public = file.public.keys().map_err(|_| Fault::Unusable("public-key-bad"))?;
     if sig::verify(policy, &public, LOGIN_DOMAIN, &challenge, &set).is_verified() {
         Ok(())
     } else {
-        Err(Words::new("azworkspace-login-other-key"))
+        Err(Fault::OtherKey)
     }
 }
 
@@ -398,22 +431,22 @@ pub enum Place {
 /// "Create new account": a new key pair in the key store, read back and proven. Returns the account
 /// and the unlocked [`SigningKeys`] so the caller can sign a session marker without re-reading the
 /// keyring.
-fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
-    if place == Place::First && store.get(ACCOUNT_KEY_NAME)?.is_some() {
-        return Err(Words::new("azworkspace-login-exists"));
+fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Result<(Account, SigningKeys), Fault> {
+    if place == Place::First && store.get(ACCOUNT_KEY_NAME).map_err(Fault::Store)?.is_some() {
+        return Err(Fault::Exists);
     }
-    let (public, keys) = sig::sig_keygen(sig::default_suite(false), rng).map_err(|e| failed(e.code()))?;
+    let (public, keys) = sig::sig_keygen(sig::default_suite(false), rng).map_err(|e| Fault::Unusable(e.code()))?;
     let entry = match place {
         Place::First => ACCOUNT_KEY_NAME.to_string(),
         // the id was made this moment: nothing can be there
         Place::Own => own_entry(&public.bundle_id().to_hex()),
     };
     let text = keys_text(&keys);
-    store.put(&entry, &text)?;
+    store.put(&entry, &text).map_err(Fault::Store)?;
     // a store that does not give back what was put would lose the account silently
-    let back = store.get(&entry)?.ok_or_else(|| failed("not-kept"))?;
+    let back = store.get(&entry).map_err(Fault::Store)?.ok_or(Fault::NotKept)?;
     if back.expose() != text.expose() {
-        return Err(failed("not-kept"));
+        return Err(Fault::NotKept);
     }
     let file = file_of(&keys, now);
     prove(&keys, &file, policy, rng)?;
@@ -421,13 +454,13 @@ fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dy
 }
 
 /// "Log in": reads and proves the key of the store, returning the account and unlocked keys.
-fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
-    let text = store.get(ACCOUNT_KEY_NAME)?.ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
-    let keys = keys_of_text(&text).map_err(|_| failed("key-bad"))?;
+fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Result<(Account, SigningKeys), Fault> {
+    let text = store.get(ACCOUNT_KEY_NAME).map_err(Fault::Store)?.ok_or(Fault::NoKey)?;
+    let keys = keys_of_text(&text).map_err(|_| Fault::BadKey)?;
     let file = match file {
         Some(file) => {
             if keys.verify_keys().bundle_id().to_hex() != file.public.key_id {
-                return Err(Words::new("azworkspace-login-other-key"));
+                return Err(Fault::OtherKey);
             }
             // a file of an earlier layout version is written again in this one
             AccountFile { header: Header::plain(Kind::File, ACCOUNT_FILE_FMT), ..file.clone() }
@@ -443,10 +476,9 @@ fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy
 ///
 /// # Errors
 ///
-/// `azworkspace-login-exists` when the store already holds an account key (it is never replaced);
-/// `azworkspace-key-store-failed` when the store refuses; `azworkspace-login-failed` with a reason
-/// when no key can be made or what was put does not come back.
-pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+/// [`Fault::Exists`] when the store already holds an account key (it is never replaced); [`Fault::Store`] when the store
+/// refuses; [`Fault::NotKept`] when what was put does not come back; [`Fault::Unusable`] when no key can be made.
+pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Result<Account, Fault> {
     create_keys(store, Place::First, policy, rng, now).map(|(account, _)| account)
 }
 
@@ -455,7 +487,7 @@ pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64
 ///
 /// # Errors
 ///
-/// As [`create`], plus `azworkspace-login-failed` (`session-ttl`) when `ttl_seconds` is invalid.
+/// As [`create`], plus [`Fault::Unusable`] (`session-ttl`) when `ttl_seconds` is invalid.
 pub fn create_with_session(
     store: &dyn KeyStore,
     place: Place,
@@ -463,7 +495,7 @@ pub fn create_with_session(
     rng: &mut dyn Rng,
     now: u64,
     ttl_seconds: u64,
-) -> Outcome<(Account, SignedInFile)> {
+) -> Result<(Account, SignedInFile), Fault> {
     let (account, keys) = create_keys(store, place, policy, rng, now)?;
     let session = sign_session(&keys, &account.key_id, policy, rng, now, ttl_seconds)?;
     Ok((account, session))
@@ -474,10 +506,9 @@ pub fn create_with_session(
 ///
 /// # Errors
 ///
-/// `azworkspace-login-no-key` when the store holds no account key; `azworkspace-login-other-key` when
-/// the key is not the one of the file; `azworkspace-login-failed` with the reason `key-bad` when what
-/// the store holds is not a key; `azworkspace-key-store-failed` when the store refuses.
-pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+/// [`Fault::NoKey`] when the store holds no account key; [`Fault::OtherKey`] when the key is not the one of the file;
+/// [`Fault::BadKey`] when what the store holds is not a key; [`Fault::Store`] when the store refuses.
+pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Result<Account, Fault> {
     log_in_keys(store, file, policy, rng, now).map(|(account, _)| account)
 }
 
@@ -486,7 +517,7 @@ pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy,
 ///
 /// # Errors
 ///
-/// As [`log_in`], plus `azworkspace-login-failed` (`session-ttl`) when `ttl_seconds` is invalid.
+/// As [`log_in`], plus [`Fault::Unusable`] (`session-ttl`) when `ttl_seconds` is invalid.
 pub fn log_in_with_session(
     store: &dyn KeyStore,
     file: Option<&AccountFile>,
@@ -494,7 +525,7 @@ pub fn log_in_with_session(
     rng: &mut dyn Rng,
     now: u64,
     ttl_seconds: u64,
-) -> Outcome<(Account, SignedInFile)> {
+) -> Result<(Account, SignedInFile), Fault> {
     let (account, keys) = log_in_keys(store, file, policy, rng, now)?;
     let session = sign_session(&keys, &account.key_id, policy, rng, now, ttl_seconds)?;
     Ok((account, session))
@@ -505,7 +536,7 @@ pub fn log_in_with_session(
 /// # Errors
 ///
 /// As [`create`].
-pub fn create_now(store: &dyn KeyStore, now: u64) -> Outcome<Account> {
+pub fn create_now(store: &dyn KeyStore, now: u64) -> Result<Account, Fault> {
     create(store, &Policy::default(), &mut OsRng, now)
 }
 
@@ -514,7 +545,7 @@ pub fn create_now(store: &dyn KeyStore, now: u64) -> Outcome<Account> {
 /// # Errors
 ///
 /// As [`create_with_session`].
-pub fn create_with_session_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Outcome<(Account, SignedInFile)> {
+pub fn create_with_session_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Result<(Account, SignedInFile), Fault> {
     create_with_session(store, Place::First, &Policy::default(), &mut OsRng, now, ttl_seconds)
 }
 
@@ -522,8 +553,8 @@ pub fn create_with_session_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64)
 ///
 /// # Errors
 ///
-/// As [`create_with_session`], but never `azworkspace-login-exists`.
-pub fn create_beside_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Outcome<(Account, SignedInFile)> {
+/// As [`create_with_session`], but never [`Fault::Exists`].
+pub fn create_beside_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Result<(Account, SignedInFile), Fault> {
     create_with_session(store, Place::Own, &Policy::default(), &mut OsRng, now, ttl_seconds)
 }
 
@@ -532,7 +563,7 @@ pub fn create_beside_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Ou
 /// # Errors
 ///
 /// As [`log_in`].
-pub fn log_in_now(store: &dyn KeyStore, file: Option<&AccountFile>, now: u64) -> Outcome<Account> {
+pub fn log_in_now(store: &dyn KeyStore, file: Option<&AccountFile>, now: u64) -> Result<Account, Fault> {
     log_in(store, file, &Policy::default(), &mut OsRng, now)
 }
 
@@ -546,7 +577,7 @@ pub fn log_in_with_session_now(
     file: Option<&AccountFile>,
     now: u64,
     ttl_seconds: u64,
-) -> Outcome<(Account, SignedInFile)> {
+) -> Result<(Account, SignedInFile), Fault> {
     log_in_with_session(store, file, &Policy::default(), &mut OsRng, now, ttl_seconds)
 }
 

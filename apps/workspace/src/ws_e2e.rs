@@ -530,7 +530,7 @@ const LOGIN_MONTH_BACK: u32 = 11;
 /// that the picture is the same in every run: April at a first start, November on a device that comes back.
 /// `login-month-7` is a first start in July.
 fn login_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_login::{LoginAct, LoginUi, Step};
+    use crate::ws_login::{LoginAct, LoginUi, Refusal, Step};
     reset(ws, admin_model::sample());
     let month = name.strip_prefix("login-month-").and_then(|month| month.parse().ok());
     let first = name == "login" || month.is_some();
@@ -539,7 +539,7 @@ fn login_scene(ws: &mut Ws, name: &str) {
         ws.notice = None;
     }
     let file = ws.login.file.clone();
-    let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
+    let step = if name == "login-refused" { Step::Refused(Refusal::OtherKey) } else { Step::Idle };
     let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
     ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, accounts: ws.login.accounts.clone(), ..LoginUi::default() };
     ws.login_art_tried = false;
@@ -551,7 +551,7 @@ fn login_scene(ws: &mut Ws, name: &str) {
 /// `login-details` (the same with its details), `login-gone` (the key is not there any more, no code), `login-several` (two accounts),
 /// `login-forget` (one of the two goes: the question), `login-forget-refused` (its key could not be read: it stays).
 fn account_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_login::{Doing, LoginAct, Step, LATE};
+    use crate::ws_login::{Doing, LoginAct, Refusal, Step, LATE};
     let Some(id) = ws.login.file.as_ref().map(|file| file.key_id().to_string()) else { return };
     if name != "login-returning" && name != "login-refused" {
         let _named = ws.login.accounts.call(&id, "Anna's work");
@@ -565,12 +565,11 @@ fn account_scene(ws: &mut Ws, name: &str) {
             crate::ws_host_login::tick(ws, std::time::Instant::now() + LATE);
         }
         "login-not-read" | "login-details" => {
-            ws.login.step = Step::Refused(Words::new("azworkspace-login-not-read"));
+            ws.login.step = Step::Refused(Refusal::Denied);
             ws.recovery.is_there = name == "login-not-read";
-            ws.login.detail = Some("log in: azworkspace-login-not-read, Denied".to_string());
             ws.accounts_ui.details = name == "login-details";
         }
-        "login-gone" => ws.login.step = Step::Refused(Words::new("azworkspace-login-key-gone")),
+        "login-gone" => ws.login.step = Step::Refused(Refusal::KeyGone),
         "login-several" | "login-forget" | "login-forget-refused" => {
             let store = azworkspace_core::key_store::MemoryKeyStore::new();
             if let Ok(other) = azworkspace_core::account::create_now(&store, azul_appkit::update::unix_now()) {

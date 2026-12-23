@@ -31,10 +31,12 @@ pub(crate) enum Person {
     /// "Always Allow".
     #[default]
     Allows,
-    /// "Deny".
+    /// Nobody: a rule of the system says no.
     Refuses,
-    /// Closes the question.
+    /// Closes the question, or "Deny".
     Closes,
+    /// Types a password that is not the one.
+    Mistypes,
 }
 
 #[derive(Default)]
@@ -122,7 +124,7 @@ impl Mac {
             return Ok(());
         }
         if self.is_quiet {
-            return Err(if state.is_locked { KeyringError::Failed("the keychain is locked".to_string()) } else { KeyringError::Denied });
+            return Err(KeyringError::NotAsked);
         }
         state.questions += 1;
         match state.person {
@@ -132,7 +134,8 @@ impl Mac {
                 Ok(())
             }
             Person::Refuses => Err(KeyringError::Denied),
-            Person::Closes => Err(KeyringError::Failed("error -128".to_string())),
+            Person::Closes => Err(KeyringError::Closed),
+            Person::Mistypes => Err(KeyringError::WrongPassword),
         }
     }
 

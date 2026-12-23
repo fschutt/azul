@@ -10,7 +10,7 @@ use crate::{
     ws_actions::reduce as press_one,
     ws_e2e::press,
     ws_keystore::OfAccount,
-    ws_login::{LoginAct, Step},
+    ws_login::{LoginAct, Refusal, Step},
 };
 
 /// The keyrings of one computer: they outlive the runs of the program.
@@ -95,7 +95,7 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     press(&mut ws, Act::Login(LoginAct::AskCode));
     ws.drafts.recovery_code = "0000".to_string();
     press(&mut ws, Act::Login(LoginAct::Recover));
-    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-recovery-no-code"));
+    assert!(matches!(&ws.login.step, Step::Refused(Refusal::Code(words)) if words.key == "azworkspace-recovery-no-code"));
     ws.drafts.recovery_code = code;
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
@@ -277,7 +277,7 @@ fn an_account_file_that_the_workspace_does_not_name_shuts_nobody_out() {
     std::fs::remove_file(elsewhere.path().join(account::SIGNED_IN_FILE)).unwrap();
     let mut ws = mac.start(&elsewhere);
     press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-login-other-key"));
+    assert!(matches!(&ws.login.step, Step::Refused(Refusal::OtherKey)));
 }
 
 /// Somebody who can write into the folder puts his own file there: no key is sealed for him.
@@ -320,6 +320,7 @@ fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     press(&mut ws, Act::Login(LoginAct::Forget(id.clone())));
     press(&mut ws, Act::Login(LoginAct::ForgetNow));
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    press(&mut old, Act::Login(LoginAct::ForgetNow));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
     assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
     assert!(ws.login.shown() && ws.recovery.is_there);
@@ -349,6 +350,37 @@ fn a_lost_list_loses_no_account() {
     }
 }
 
+/// What the question before a removal says of the code: it works, there is none, or nobody can say.
+#[test]
+fn whether_a_code_works_is_said_and_never_guessed() {
+    struct Mute;
+    impl KeyringStore for Mute {
+        fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+        fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+        fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+    }
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-way-back"));
+    let mut ws = anna(&mac, &dir);
+    let file = ws.login.file.clone().unwrap();
+    let way = |keyring: &dyn KeyringStore| way_back(dir.path(), &file, keyring);
+    assert_eq!(way(mac.shared.as_ref()), WayBack::None, "no code was made");
+    write_down(&mut ws);
+    assert_eq!(way(mac.shared.as_ref()), WayBack::Works);
+    assert_eq!(way(&Mute), WayBack::NotKnown, "the keyring does not say which code is the newest");
+    mac.shared.set(NEWEST, "1").unwrap();
+    assert_eq!(way(mac.shared.as_ref()), WayBack::None, "the file is the one of an older code");
+    mac.shared.set(NEWEST, "x").unwrap();
+    assert_eq!(way(mac.shared.as_ref()), WayBack::NotKnown);
+    std::fs::write(dir.path().join(recovery::FILE), "no file of ours").unwrap();
+    assert_eq!(way(mac.shared.as_ref()), WayBack::NotKnown, "a file that cannot be read");
+}
+
 /// Another window took the account away and made a new one: this window, which still shows the old one, removes nothing.
 #[test]
 fn a_window_that_shows_an_older_account_removes_no_key() {
@@ -362,8 +394,8 @@ fn a_window_that_shows_an_older_account_removes_no_key() {
     let made = other.login.signed_in_id().unwrap().to_string();
     let key = mac.shared.get(ACCOUNT_KEY_NAME).unwrap().expect("the new key");
     press(&mut old, Act::Login(LoginAct::Forget(id)));
-    press(&mut old, Act::Login(LoginAct::ForgetNow));
     assert_eq!(old.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    press(&mut old, Act::Login(LoginAct::ForgetNow));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), Some(key));
     assert!(old.login.shown() && old.login.accounts.get(&made).is_some(), "it shows who is here now");
 }

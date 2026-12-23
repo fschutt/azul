@@ -10,12 +10,15 @@
 //! browser. The buttons say the same on every route. A run of the samples and every scene of the pictures
 //! start signed in.
 //!
-//! "Log in" first asks the keyring quietly. Only when the system would have to ask the person, the screen says so in one line
-//! ([`Step::Asking`]) and asks again, once, for the key of the one account that is chosen. A refusal is one sentence and the
+//! Where the page stands is one [`Step`], and why nobody signed in is one [`Refusal`]: each end of a press has a variant of its own, and the
+//! sentences are made from them where they are shown.
+//!
+//! "Log in" first asks the keyring quietly ([`Step::Working`]). Only when the system would have to ask the person, the screen says so in one
+//! line ([`Step::Asking`]) and asks again, once, for the key of the one account that is chosen. A refusal is one sentence and the
 //! buttons; nothing asks by itself a second time. A key that is not there is never replaced by a new one.
 //!
 //! No answer of the system holds the person up ([`Wait`]): "Cancel" goes back to the buttons at any time, and after
-//! [`LATE`] a sentence says that nothing came. What the work finds after that is thrown away.
+//! [`LATE`] a sentence says that nothing came ([`Step::NoAnswer`]). What the work finds after "Cancel" is thrown away.
 //!
 //! The computer may know more than one account (`accounts_here`), each with a workspace of its own: they are listed before anything is
 //! asked, the one that was used last is chosen.
@@ -40,9 +43,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_storage::keyring::KeyringStore;
+use azul_storage::keyring::{KeyringError, KeyringStore};
 use azworkspace_core::{
-    account::{self, Account, AccountFile, Route},
+    account::{self, Account, AccountFile, Fault, Route},
     accounts_here::AccountsHere,
     key_store::KeyStore,
     limits::Limits,
@@ -53,6 +56,7 @@ use crate::{
     screen::{Cmd, Facts},
     ws_keystore::Why,
     ws_login_log as log,
+    ws_recovery::NotBack,
 };
 
 /// How long the person waits before a sentence says that the system has not answered.
@@ -75,9 +79,8 @@ impl Stop {
 /// Work the person waits for: since when, and how it is told that nobody does any more.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Wait {
+    /// `None`: nothing is waited for, or it was said already that nothing came.
     since: Option<Instant>,
-    /// It takes longer than [`LATE`]: the screen says so.
-    pub(crate) is_late: bool,
     pub(crate) stop: Stop,
 }
 
@@ -85,6 +88,12 @@ impl Wait {
     /// New work begins now. What went on before is not waited for any more.
     pub(crate) fn begin(&mut self) -> Stop {
         self.end();
+        self.since = Some(Instant::now());
+        self.stop.clone()
+    }
+
+    /// The system asks the person now, for the same press: he has the whole time for his answer.
+    pub(crate) fn asks(&mut self) -> Stop {
         self.since = Some(Instant::now());
         self.stop.clone()
     }
@@ -98,13 +107,15 @@ impl Wait {
     /// The answer came.
     pub(crate) fn is_over(&mut self) {
         self.since = None;
-        self.is_late = false;
     }
 
-    /// A step of the timer at `now`: whether the sentence about the delay is due with this one.
+    /// A step of the timer at `now`: whether the sentence about the delay is due with this one. Once.
+    #[must_use]
     pub(crate) fn turns_late(&mut self, now: Instant) -> bool {
-        let is_due = !self.is_late && self.since.is_some_and(|since| now.saturating_duration_since(since) >= LATE);
-        self.is_late |= is_due;
+        let is_due = self.since.is_some_and(|since| now.saturating_duration_since(since) >= LATE);
+        if is_due {
+            self.since = None;
+        }
         is_due
     }
 }
@@ -116,21 +127,137 @@ pub(crate) enum Doing {
     LogIn,
 }
 
+/// What has not answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// The system, which was asked quietly.
+    Work,
+    /// The question of the system, which is on the screen of the person.
+    Question,
+}
+
 /// Where the screen stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// The buttons wait for a press.
     Idle,
+    /// The person left the press before: the buttons wait as they did before it.
+    Cancelled,
     /// The work of a press runs. The system shows nothing.
     Working(Doing),
     /// The system asks the person about the key now, and the screen says what it asks.
     Asking(Doing),
-    /// The press did not sign in: the words say why. The buttons are there again.
-    Refused(Words),
+    /// Nothing came for [`LATE`]. The answer still counts when it comes, and the press can be done again.
+    NoAnswer(Doing, Open),
+    /// The press did not sign in: why. The buttons are there again.
+    Refused(Refusal),
     /// The key was proven: the workspace opens.
     SignedIn(Account),
     /// An earlier start signed in and the device remembers it: the workspace opens, no key was asked.
     Remembered,
+}
+
+/// Why nobody is signed in: one variant for each reason.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The person closed the question of the system, or said no.
+    Closed,
+    /// The password or the finger was not accepted.
+    WrongPassword,
+    /// Too many wrong answers: the system asks nobody for a while.
+    LockedOut,
+    /// The system gave no key, by a rule of its own.
+    Denied,
+    /// The system would have to ask the person, and showed him nothing.
+    NotAsked,
+    /// This computer has no keyring that answers.
+    NoKeyring,
+    /// The keyring failed: what it said.
+    Broken(String),
+    /// Nobody has an account here: no file, no key.
+    NoAccount,
+    /// The account is known, and its entry is not there any more.
+    KeyGone,
+    /// What lies in the entry is no key.
+    KeyDamaged,
+    /// The key in the entry is the one of another account.
+    OtherKey,
+    /// A new account was asked for, and a key is here.
+    Exists,
+    /// The keyring did not take the key of the new account.
+    NotKept(KeyringError),
+    /// The keyring took the key of the new account and does not give it back.
+    NotGivenBack,
+    /// The key does not sign: the code of what failed.
+    Unusable(&'static str),
+    /// The file of the account could not be written.
+    NotWritten(Words),
+    /// The recovery code brought nothing back: the sentence about it.
+    Code(Words),
+    /// The time of the sign-in is over.
+    Expired,
+    /// The sign-in is over, and the file that remembers it could not be deleted.
+    NotForgotten(Words),
+}
+
+impl Refusal {
+    /// What an answer of the keyring that is no key means to somebody who wanted `doing`.
+    pub(crate) fn of(error: KeyringError, doing: Doing) -> Refusal {
+        match (doing, error) {
+            (_, KeyringError::Closed) => Refusal::Closed,
+            (_, KeyringError::WrongPassword) => Refusal::WrongPassword,
+            (_, KeyringError::LockedOut) => Refusal::LockedOut,
+            (Doing::Create, error) => Refusal::NotKept(error),
+            (Doing::LogIn, KeyringError::Denied) => Refusal::Denied,
+            (Doing::LogIn, KeyringError::NotAsked | KeyringError::Deferred) => Refusal::NotAsked,
+            (Doing::LogIn, KeyringError::Unavailable) => Refusal::NoKeyring,
+            (Doing::LogIn, KeyringError::Failed(said)) => Refusal::Broken(said),
+        }
+    }
+
+    /// What a login of the core that failed means here. `error`: what the keyring said, when it was the keyring.
+    fn of_fault(fault: Fault, error: Option<KeyringError>, job: &Job) -> Refusal {
+        match fault {
+            Fault::Store(words) => Refusal::of(error.unwrap_or(KeyringError::Failed(words.key)), job.doing),
+            Fault::NoKey if job.file.is_some() => Refusal::KeyGone,
+            Fault::NoKey => Refusal::NoAccount,
+            Fault::OtherKey => Refusal::OtherKey,
+            Fault::BadKey => Refusal::KeyDamaged,
+            Fault::Exists => Refusal::Exists,
+            Fault::NotKept => Refusal::NotGivenBack,
+            Fault::Unusable(code) => Refusal::Unusable(code),
+        }
+    }
+
+    /// The sentence the person reads.
+    #[must_use]
+    pub(crate) fn words(&self) -> Words {
+        match self {
+            Refusal::Closed => Words::new("azworkspace-login-closed"),
+            Refusal::WrongPassword => Words::new("azworkspace-login-wrong-password"),
+            Refusal::LockedOut => Words::new("azworkspace-login-locked-out"),
+            Refusal::Denied | Refusal::NotAsked | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
+            Refusal::NoAccount => Fault::NoKey.words(),
+            Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
+            Refusal::KeyDamaged => Fault::BadKey.words(),
+            Refusal::OtherKey => Fault::OtherKey.words(),
+            Refusal::Exists => Fault::Exists.words(),
+            Refusal::NotKept(_) | Refusal::NotGivenBack => Words::new("azworkspace-login-not-kept"),
+            Refusal::Unusable(code) => Fault::Unusable(code).words(),
+            Refusal::NotWritten(words) | Refusal::Code(words) | Refusal::NotForgotten(words) => words.clone(),
+            Refusal::Expired => Words::new("azworkspace-login-session-expired"),
+        }
+    }
+
+    /// The reason as the log and "Details" name it, for whoever helps: no path, no name, no code.
+    #[must_use]
+    pub(crate) fn code(&self) -> String {
+        match self {
+            Refusal::NotWritten(words) | Refusal::Code(words) | Refusal::NotForgotten(words) => words.key.clone(),
+            reason => format!("{reason:?}"),
+        }
+    }
 }
 
 /// What the screen holds.
@@ -151,8 +278,6 @@ pub(crate) struct LoginUi {
     pub(crate) accounts: AccountsHere,
     /// The work of a press, or the proof of the key behind the screen.
     pub(crate) wait: Wait,
-    /// What went wrong, for "Details": which step, and what the system said.
-    pub(crate) detail: Option<String>,
     /// The press before was the one with the recovery code.
     pub(crate) is_by_code: bool,
 }
@@ -160,7 +285,7 @@ pub(crate) struct LoginUi {
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, accounts: AccountsHere::default(), wait: Wait::default(), detail: None, is_by_code: false }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
     }
 }
 
@@ -186,14 +311,13 @@ impl LoginUi {
             session_expires_at: expires_at,
             accounts,
             wait: Wait::default(),
-            detail: None,
             is_by_code: false,
         }
     }
 
     /// The same screen with the account `file` chosen, and nothing going on.
     pub(crate) fn with_chosen(&self, file: AccountFile, accounts: AccountsHere) -> LoginUi {
-        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, wait: Wait::default(), detail: None, is_by_code: false, ..self.clone() }
+        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
     }
 
     /// The folder of the workspace of the account that is chosen; without one, the home folder.
@@ -207,9 +331,34 @@ impl LoginUi {
         self.file.as_ref().map_or(account::ACCOUNT_KEY_NAME, |file| self.accounts.entry_of(file.key_id())).to_string()
     }
 
+    /// What the press that is waited for wants. `None`: nothing is waited for.
+    pub(crate) fn doing(&self) -> Option<Doing> {
+        match self.step {
+            Step::Working(doing) | Step::Asking(doing) | Step::NoAnswer(doing, _) => Some(doing),
+            Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => None,
+        }
+    }
+
     /// A press works: the buttons wait.
     pub(crate) fn is_busy(&self) -> bool {
-        matches!(self.step, Step::Working(_) | Step::Asking(_))
+        self.doing().is_some()
+    }
+
+    /// Nothing came for [`LATE`].
+    pub(crate) fn no_answer(&mut self) {
+        match self.step {
+            Step::Working(doing) => self.step = Step::NoAnswer(doing, Open::Work),
+            Step::Asking(doing) => self.step = Step::NoAnswer(doing, Open::Question),
+            Step::Idle | Step::Cancelled | Step::NoAnswer(..) | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => {}
+        }
+    }
+
+    /// Why the press before did not sign in.
+    pub(crate) fn refusal(&self) -> Option<&Refusal> {
+        match &self.step {
+            Step::Refused(refusal) => Some(refusal),
+            Step::Idle | Step::Cancelled | Step::Working(_) | Step::Asking(_) | Step::NoAnswer(..) | Step::SignedIn(_) | Step::Remembered => None,
+        }
     }
 
     /// Expires a live or remembered session when `now >= session_expires_at`: removes
@@ -228,7 +377,7 @@ impl LoginUi {
         let forgotten = account::forget(dir);
         self.session_expires_at = None;
         // a marker that stays would sign the next start in: the person hears of it
-        self.step = Step::Refused(forgotten.err().unwrap_or_else(|| Words::new("azworkspace-login-session-expired")));
+        self.step = Step::Refused(forgotten.err().map_or(Refusal::Expired, Refusal::NotForgotten));
         true
     }
 
@@ -239,7 +388,7 @@ impl LoginUi {
         }
         let forgotten = account::forget(dir);
         self.session_expires_at = None;
-        self.step = forgotten.map_or_else(Step::Refused, |()| Step::Idle);
+        self.step = forgotten.map_or_else(|words| Step::Refused(Refusal::NotForgotten(words)), |()| Step::Idle);
         true
     }
 
@@ -278,14 +427,9 @@ impl LoginUi {
         }
     }
 
-    /// Whether the press before came to `key`.
-    pub(crate) fn is_refused(&self, key: &str) -> bool {
-        matches!(&self.step, Step::Refused(words) if words.key == key)
-    }
-
     /// The button that leads: "Log in" when this device knows an account or has a key, else "Create new account".
     pub(crate) fn leads(&self) -> Doing {
-        if self.file.is_some() || self.is_refused("azworkspace-login-exists") {
+        if self.file.is_some() || self.refusal() == Some(&Refusal::Exists) {
             Doing::LogIn
         } else {
             Doing::Create
@@ -367,9 +511,8 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
         LoginAct::Create => Doing::Create,
         _ => Doing::LogIn,
     };
-    let is_sure = st.is_refused("azworkspace-login-exists");
+    let is_sure = st.refusal() == Some(&Refusal::Exists);
     st.step = Step::Working(doing);
-    st.detail = None;
     st.is_by_code = false;
     vec![Cmd::Notice(None), Cmd::Out(Out::Job { doing, file: st.file.clone(), is_sure })]
 }
@@ -417,165 +560,215 @@ pub(crate) struct Job {
     pub(crate) stop: Stop,
 }
 
-/// What the work found.
+/// Who signed in, and what goes with it.
+#[derive(Clone, Debug)]
+pub(crate) struct SignedIn {
+    pub(crate) account: Account,
+    pub(crate) expires_at: u64,
+    /// The accounts of this computer after it.
+    pub(crate) accounts: AccountsHere,
+    /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
+    pub(crate) proof: Option<crate::ws_recovery::Proof>,
+}
+
+/// What the work of a press came to.
+#[must_use]
+#[derive(Clone, Debug)]
+pub(crate) enum Came {
+    /// The key was proven.
+    SignedIn(Box<SignedIn>),
+    /// The key could not be read without a question of the system, and this is what the quiet read said: the screen says what comes, and the
+    /// work is done again with the question.
+    HasToAsk(KeyringError),
+    /// Nobody signed in: why.
+    Refused(Refusal),
+    /// The person did not want it any more, and nothing was made.
+    Stopped,
+}
+
+/// The answer of the worker.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
     pub(crate) doing: Doing,
-    pub(crate) result: Result<(Account, u64), Words>,
-    /// For the copies of the keys, when the key was proven.
-    pub(crate) proof: Option<crate::ws_recovery::Proof>,
+    pub(crate) came: Came,
     /// What the person has to know of a way back with the recovery code.
     pub(crate) said: Option<Words>,
-    /// The key could not be read without a question of the system: the screen says so, and the work is done again with the question.
-    pub(crate) asks: bool,
-    /// The accounts of this computer after a sign-in.
-    pub(crate) accounts: Option<AccountsHere>,
     /// The folder of the workspace of the account.
     pub(crate) dir: PathBuf,
-    /// For "Details".
-    pub(crate) detail: Option<String>,
     pub(crate) stop: Stop,
-}
-
-impl Answer {
-    fn refused(job: &Job, words: Words, detail: Option<String>) -> Answer {
-        Answer { doing: job.doing, result: Err(words), proof: None, said: None, asks: false, accounts: None, dir: job.dir.clone(), detail, stop: job.stop.clone() }
-    }
-}
-
-/// The keyring could not be read: nobody knows whether the key is there.
-fn is_unread(words: &Words) -> bool {
-    words.key == "azworkspace-key-store-failed"
 }
 
 /// The key of an account whose removal was cut off goes now: a press opened the keyring.
 fn finish_removals(job: &Job, limits: &Limits) {
     for going in &job.going {
-        let is_gone = crate::ws_accounts::remove_key(going.keyring.as_ref(), None).is_ok();
-        if is_gone && azworkspace_core::account_remove::is_gone(&job.home, &going.id, limits).is_ok() {
-            log::note(&job.home, "remove", &going.id, "went on after it was cut off: done");
+        match crate::ws_accounts::remove_key(going.keyring.as_ref(), None) {
+            Ok(()) => match azworkspace_core::account_remove::is_gone(&job.home, &going.id, limits) {
+                Ok(_) => log::note(&job.home, "remove", &going.id, "went on after it was cut off: done"),
+                Err(words) => log::note(&job.home, "remove", &going.id, &format!("went on after it was cut off: {}", words.key)),
+            },
+            // the next press tries again
+            Err(stays) => log::note(&job.home, "remove", &going.id, &format!("went on after it was cut off: {}", stays.code())),
         }
     }
 }
 
-/// The key pair of a new account, in the entry and the folder that are free for it. `None`: the person does not want it any more.
-fn create(job: &mut Job, store: &dyn KeyStore, quiet: &dyn KeyStore) -> Option<Result<(Account, account::SignedInFile), Words>> {
+/// What the work with the key came to.
+enum Proven {
+    /// The key is the account's, and signs.
+    Account(Box<(Account, account::SignedInFile)>),
+    Refused(Refusal),
+    /// The person did not want it any more, and no key was made.
+    Stopped,
+}
+
+impl Proven {
+    /// `error`: what the keyring said when it refused.
+    fn of(result: Result<(Account, account::SignedInFile), Fault>, error: Option<KeyringError>, job: &Job) -> Proven {
+        match result {
+            Ok(both) => Proven::Account(Box::new(both)),
+            Err(fault) => Proven::Refused(Refusal::of_fault(fault, error, job)),
+        }
+    }
+}
+
+/// The key pair of a new account, in the entry and the folder that are free for it.
+fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
     if job.is_first {
-        // a key without a file: the person says whether it is his
-        match quiet.get(account::ACCOUNT_KEY_NAME) {
+        let quiet = crate::ws_keystore::KeyringKeys::noting(job.quiet.clone().unwrap_or_else(|| job.keyring.clone()), why.clone());
+        match quiet.get(account::ACCOUNT_KEY_NAME).map_err(|_| why.take()) {
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => return Some(Err(Words::new("azworkspace-login-exists"))),
+            // a key without a file, or something the system does not hand out without a question: the person says whether it is his
+            Ok(Some(_))
+            | Err(Some(KeyringError::NotAsked | KeyringError::Denied | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut)) => {
+                return Proven::Refused(Refusal::Exists);
+            }
+            // nobody knows whether something is there: an entry of its own stands in the way of none
+            Err(None | Some(KeyringError::Deferred | KeyringError::Unavailable | KeyringError::Failed(_))) => job.is_first = false,
         }
     }
     if job.stop.is_set() {
-        return None;
+        return Proven::Stopped;
     }
-    if job.is_first {
-        return Some(account::create_with_session_now(store, job.now, account::SESSION_MAX_SECONDS));
-    }
-    let made = account::create_beside_now(store, job.now, account::SESSION_MAX_SECONDS);
-    if let Ok((signed, _)) = &made {
+    let made = if job.is_first {
+        account::create_with_session_now(store, job.now, account::SESSION_MAX_SECONDS)
+    } else {
+        account::create_beside_now(store, job.now, account::SESSION_MAX_SECONDS)
+    };
+    if let (false, Ok((signed, _))) = (job.is_first, &made) {
         job.entry = account::own_entry(&signed.key_id);
         job.dir = azworkspace_core::accounts_here::folder_of(&job.home, &signed.key_id);
     }
-    Some(made)
+    Proven::of(made, why.take(), job)
+}
+
+/// "Log in" with the key that is here.
+fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
+    let read = |file: Option<&AccountFile>| account::log_in_with_session_now(store, file, job.now, account::SESSION_MAX_SECONDS);
+    let mut result = read(job.file.as_ref());
+    if job.any_account && matches!(result, Err(Fault::OtherKey)) {
+        // The account file of another workspace, or of an account that this one does not know: the key that is here counts.
+        result = read(None);
+        job.file = None;
+    }
+    Proven::of(result, why.take(), job)
+}
+
+/// "Use the recovery code": the keys come back into the first place where the code opens the file, and the account of that place signs in.
+fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>) -> Result<Option<Words>, Refusal> {
+    let mut refusal = Refusal::Code(Words::new("azworkspace-recovery-none-here"));
+    for way in ways {
+        match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings) {
+            Ok(said) => {
+                (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet);
+                // The file that is here may be of the account that was made because the key was gone.
+                job.file = None;
+                return Ok(said);
+            }
+            Err(NotBack::Key(error)) => refusal = Refusal::of(error, Doing::LogIn),
+            Err(NotBack::Said(words)) => refusal = Refusal::Code(words),
+        }
+    }
+    Err(refusal)
 }
 
 /// Runs `job`. Blocking: a worker calls it (the system may ask the person for the key on the way).
 pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
+    let mut said = None;
+    let came = work(&mut job, &mut said, limits);
+    let what = match job.doing {
+        Doing::Create => "create",
+        Doing::LogIn => "log in",
+    };
+    let id = match &came {
+        Came::SignedIn(signed) => signed.account.key_id.clone(),
+        Came::HasToAsk(_) | Came::Refused(_) | Came::Stopped => job.file.as_ref().map(|file| file.key_id().to_string()).unwrap_or_default(),
+    };
+    let line = match &came {
+        Came::SignedIn(_) => String::from("done"),
+        Came::HasToAsk(error) => format!("the system has to ask for the key: {error}"),
+        Came::Refused(refusal) => refusal.code(),
+        Came::Stopped => String::from("given up"),
+    };
+    log::note(&job.home, what, &id, &line);
+    Answer { doing: job.doing, came, said, dir: job.dir, stop: job.stop }
+}
+
+fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
     let why = Why::default();
     let keys = |keyring: &Arc<dyn KeyringStore>| crate::ws_keystore::KeyringKeys::noting(keyring.clone(), why.clone());
-    let (what, id) = (if job.doing == Doing::Create { "create" } else { "log in" }, job.file.as_ref().map(|file| file.key_id().to_string()).unwrap_or_default());
-    finish_removals(&job, limits);
+    finish_removals(job, limits);
     if job.doing == Doing::LogIn && job.recover.is_none() {
         if let Some(quiet) = &job.quiet {
-            if keys(quiet).get(account::ACCOUNT_KEY_NAME).as_ref().is_err_and(is_unread) {
-                log::note(&job.home, what, &id, &format!("the quiet read of the key: {}; the system has to ask", why.take().unwrap_or_default()));
-                return Answer { asks: true, ..Answer::refused(&job, Words::new("azworkspace-login-not-read"), None) };
+            // whatever the reason is: the read that may ask is tried, and its answer counts
+            if keys(quiet).get(account::ACCOUNT_KEY_NAME).is_err() {
+                return Came::HasToAsk(why.take().unwrap_or(KeyringError::NotAsked));
             }
         }
     }
     std::thread::sleep(job.pause);
     if job.stop.is_set() {
-        return Answer::refused(&job, Words::new("azworkspace-login-not-read"), None);
+        return Came::Stopped;
     }
-    let mut said = None;
     if let Some((code, ways)) = job.recover.take() {
-        let mut refusal = Words::new("azworkspace-recovery-none-here");
-        let mut found = None;
-        for way in ways {
-            match crate::ws_recovery::restore(&job.home, &way.dir, &code, &way.keyrings) {
-                Ok(words) => {
-                    found = Some((words, way));
-                    break;
-                }
-                Err(words) => refusal = words,
-            }
+        match bring_back(job, &code, ways) {
+            Ok(words) => *said = words,
+            Err(refusal) => return Came::Refused(refusal),
         }
-        let Some((words, way)) = found else {
-            log::note(&job.home, "recovery code", &id, &refusal.key);
-            let detail = Some(format!("recovery code: {}", refusal.key));
-            // the entry of the account's key was refused: that is said as at every other login
-            let is_account = is_unread(&refusal) && matches!(refusal.get("name"), Some(account::ACCOUNT_KEY_NAME | crate::ws_recovery::NEWEST));
-            return Answer::refused(&job, if is_account { Words::new("azworkspace-login-not-read") } else { refusal }, detail);
-        };
-        said = words;
-        (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet);
-        // The file that is here may be of the account that was made because the key was gone.
-        job.file = None;
     }
     let store = keys(&job.keyring);
-    let quiet = keys(job.quiet.as_ref().unwrap_or(&job.keyring));
-    let result = match job.doing {
-        Doing::Create => match create(&mut job, &store, &quiet) {
-            Some(result) => result,
-            None => return Answer::refused(&job, Words::new("azworkspace-login-not-read"), None),
-        },
-        Doing::LogIn => match account::log_in_with_session_now(&store, job.file.as_ref(), job.now, account::SESSION_MAX_SECONDS) {
-            // The account file of another workspace, or of an account that this one does not know: the key that is here counts.
-            Err(words) if job.any_account && words.key == "azworkspace-login-other-key" => {
-                job.file = None;
-                account::log_in_with_session_now(&store, None, job.now, account::SESSION_MAX_SECONDS)
-            }
-            result => result,
-        },
+    let proven = match job.doing {
+        Doing::Create => create(job, &store, &why),
+        Doing::LogIn => log_in(job, &store, &why),
     };
-    let refused = result.as_ref().err().map(|words| format!("{}{}", words.key, why.take().map(|why| format!(", {why}")).unwrap_or_default()));
-    // of the person's own words for it: the key could not be read, or it is gone
-    let result = result.map_err(|words| match words.key.as_ref() {
-        "azworkspace-key-store-failed" if job.doing == Doing::Create => Words::new("azworkspace-login-not-kept"),
-        "azworkspace-key-store-failed" => Words::new("azworkspace-login-not-read"),
-        "azworkspace-login-no-key" if job.file.is_some() => Words::new("azworkspace-login-key-gone"),
-        "azworkspace-login-failed" if words.get("why") == Some("key-bad") => Words::new("azworkspace-login-key-bad"),
-        _ => words,
-    });
-    // the public half is written when it is new, or when the file of the device was lost
-    let result = result.and_then(|(signed, session)| {
-        // an account that was made is noted also when nobody waits any more: its key is in the keyring
-        if signed.made || (!job.stop.is_set() && account::load_file(&job.dir).as_ref() != Some(&signed.file)) {
-            let _it_is_said_below = std::fs::create_dir_all(&job.dir);
-            account::save_file(&job.dir, &signed.file, limits)?;
+    let (account, session) = match proven {
+        Proven::Account(both) => *both,
+        Proven::Refused(refusal) => return Came::Refused(refusal),
+        Proven::Stopped => return Came::Stopped,
+    };
+    // The public half is written when it is new, or when the file of the device was lost. An account that was made is noted also when nobody
+    // waits any more: its key is in the keyring.
+    if account.made || (!job.stop.is_set() && account::load_file(&job.dir).as_ref() != Some(&account.file)) {
+        let _it_is_said_below = std::fs::create_dir_all(&job.dir);
+        if let Err(words) = account::save_file(&job.dir, &account.file, limits) {
+            return Came::Refused(Refusal::NotWritten(words));
         }
-        let expires_at = session.expires_at;
-        if !job.stop.is_set() {
-            // the next start opens signed in until expiry; a marker that cannot be written only means the login is shown again
-            let _ = account::save_session(&job.dir, &session, limits);
-        }
-        Ok((signed, expires_at))
-    });
-    let detail = refused.or_else(|| result.as_ref().err().map(|words| words.key.to_string())).map(|why| format!("{what}: {why}"));
-    log::note(&job.home, what, result.as_ref().map_or(id.as_str(), |(signed, _)| signed.key_id.as_str()), detail.as_deref().unwrap_or("done"));
-    let accounts = result.as_ref().ok().map(|(signed, _)| crate::ws_accounts::signed_in(&job, signed, limits));
-    let proof = match result.as_ref().map(|_| crate::ws_recovery::Proof::of(&store_of(&job), &quiet)) {
-        Ok(Ok(proof)) => Some(proof),
+    }
+    let expires_at = session.expires_at;
+    if !job.stop.is_set() {
+        // the next start opens signed in until expiry; a marker that cannot be written only means the login is shown again
+        let _ = account::save_session(&job.dir, &session, limits);
+    }
+    let accounts = crate::ws_accounts::signed_in(job, &account, limits);
+    let quiet = keys(job.quiet.as_ref().unwrap_or(&job.keyring));
+    let proof = match crate::ws_recovery::Proof::of(&store_of(job), &quiet) {
+        Ok(proof) => Some(proof),
         // He is signed in, and no key is copied for the recovery code in this run: he hears why.
-        Ok(Err(words)) => {
-            said = said.or(Some(words));
+        Err(words) => {
+            said.get_or_insert(words);
             None
         }
-        Err(_) => None,
     };
-    Answer { doing: job.doing, result, proof, said, asks: false, accounts, dir: job.dir.clone(), detail, stop: job.stop.clone() }
+    Came::SignedIn(Box::new(SignedIn { account, expires_at, accounts, proof }))
 }
 
 /// The keys of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.
@@ -584,27 +777,23 @@ fn store_of(job: &Job) -> crate::ws_keystore::KeyringKeys {
     crate::ws_keystore::KeyringKeys::new(keyring)
 }
 
-/// Puts an answer into the screen.
-pub(crate) fn apply(st: &mut LoginUi, answer: Answer) -> Vec<LoginCmd> {
-    if let Some(accounts) = answer.accounts {
-        st.accounts = accounts;
-    }
+/// Puts what the work came to into the screen: somebody is signed in, or the sentence and the buttons.
+pub(crate) fn apply(st: &mut LoginUi, came: Result<SignedIn, Refusal>) -> Vec<LoginCmd> {
     st.wait.is_over();
-    st.detail = answer.detail;
-    match answer.result {
-        Ok((signed, expires_at)) => {
+    match came {
+        Ok(signed) => {
             // no sentence says so: the workspace opens, and the place that names the user shows `account_label`
-            st.file = Some(signed.file.clone());
-            st.session_expires_at = Some(expires_at);
-            st.step = Step::SignedIn(signed);
-            Vec::new()
+            st.accounts = signed.accounts;
+            st.file = Some(signed.account.file.clone());
+            st.session_expires_at = Some(signed.expires_at);
+            st.step = Step::SignedIn(signed.account);
         }
-        Err(words) => {
+        Err(refusal) => {
             st.session_expires_at = None;
-            st.step = Step::Refused(words);
-            Vec::new()
+            st.step = Step::Refused(refusal);
         }
     }
+    Vec::new()
 }
 
 /// The words of the button that does `doing`: the same on every route (a keyring, a keystore, a passkey).

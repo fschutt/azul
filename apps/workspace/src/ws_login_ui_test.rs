@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::MemoryKeyStore, limits::Limits, words::Words};
+use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::MemoryKeyStore, limits::Limits};
 
 use super::*;
 use crate::{has_id, ws::Services, ws_login::LoginUi};
@@ -114,7 +114,7 @@ fn a_known_account_is_named_beside_log_in_and_a_refusal_has_its_reason() {
         let mut order = Vec::new();
         ids_in_order(&dom, &["workspace-login-account", "workspace-login-log-in", "workspace-login-create", "workspace-login-cancel", "workspace-login-details"], &mut order);
         assert_eq!(order, ["workspace-login-account", "workspace-login-log-in", "workspace-login-create"], "phone: {phone}");
-        ws.login.step = Step::Refused(Words::new("azworkspace-login-other-key"));
+        ws.login.step = Step::Refused(Refusal::OtherKey);
         let dom = screen(&ws, &app());
         for id in ["workspace-login-problem", "workspace-login-log-in", "workspace-login-create"] {
             assert!(has_id(&dom, id), "phone: {phone}: {id}");

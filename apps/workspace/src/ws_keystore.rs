@@ -44,20 +44,21 @@ struct NoKeys;
 /// nowhere else.
 pub(crate) struct KeyringKeys {
     keyring: Arc<dyn KeyringStore>,
-    /// What the keyring said when it last refused, for the log of the sign-in.
+    /// What the keyring said when it last refused, for the sign-in.
     why: Why,
 }
 
-/// The last answer of a keyring that was no answer: the kind of the refusal and what the system said, never a secret.
+/// The last answer of a keyring that was no answer.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Why(Arc<Mutex<Option<String>>>);
+pub(crate) struct Why(Arc<Mutex<Option<KeyringError>>>);
 
 impl Why {
     fn is(&self, error: &KeyringError) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{error:?}"));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
     }
 
-    pub(crate) fn take(&self) -> Option<String> {
+    /// `None`: it refused nothing since it was asked last.
+    pub(crate) fn take(&self) -> Option<KeyringError> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }

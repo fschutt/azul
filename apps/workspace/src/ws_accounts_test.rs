@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     has_id,
     ws_e2e::press,
-    ws_login::{Step, LATE},
+    ws_login::LATE,
     ws_mac_test::{arrives, begin as begins, page, texts, Mac, Person},
 };
 
@@ -63,7 +63,7 @@ fn stage(ws: &Ws) -> Stage {
 
 fn refusal(ws: &Ws) -> String {
     match stage(ws) {
-        Stage::Refused(words) => words.key.to_string(),
+        Stage::Refused(stays) => stays.words().key,
         stage => format!("{stage:?}"),
     }
 }
@@ -149,7 +149,7 @@ fn an_account_goes_after_its_login_and_takes_nothing_of_the_others() {
     two.mac.of(azproxy::keychain::OWNER_SERVICE).put(azproxy::keychain::OWNER_ITEM, "the key of the pages");
     let berta = two.berta.clone();
     login(&mut two.ws, LoginAct::Forget(berta));
-    assert_eq!(stage(&two.ws), Stage::Sure { has_code: false });
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
     assert!(two.has_berta(), "a question is no answer");
     let (dom, said) = page(&two.ws);
     assert!(has_id(&dom, "workspace-forget-yes") && has_id(&dom, "workspace-forget-code-first") && has_id(&dom, "workspace-login-cancel"), "{said:?}");
@@ -176,11 +176,11 @@ fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
     login(&mut two.ws, LoginAct::LogIn);
     assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
     two.mac.of_another_build(ACCOUNT_KEY_NAME);
-    for person in [Person::Refuses, Person::Closes] {
+    for (person, said_so) in [(Person::Refuses, "azworkspace-login-not-read"), (Person::Closes, "azworkspace-login-closed"), (Person::Mistypes, "azworkspace-login-wrong-password")] {
         let before = two.mac.questions();
         two.mac.person(person);
         login(&mut two.ws, LoginAct::Forget(anna.clone()));
-        assert_eq!((refusal(&two.ws).as_str(), two.mac.questions()), ("azworkspace-login-not-read", before + 1));
+        assert_eq!((refusal(&two.ws).as_str(), two.mac.questions()), (said_so, before + 1));
         let (title, dom) = sheet(&two.ws, &RefAny::new(()));
         let said = texts(std::slice::from_ref(&dom));
         assert!(title == "azworkspace-forget-title" && has_id(&dom, "workspace-forget-needs-login") && has_id(&dom, "workspace-login-again") && !has_id(&dom, "workspace-forget-yes"), "{said:?}");
@@ -192,7 +192,7 @@ fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
     // she allows it, and is signed out before her files go
     two.mac.person(Person::Allows);
     login(&mut two.ws, LoginAct::Forget(anna.clone()));
-    assert_eq!(stage(&two.ws), Stage::Sure { has_code: false });
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.ws.login.shown() && !two.ws.services.gate.is_open() && !two.has_anna() && two.has_berta());
     assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
@@ -229,7 +229,7 @@ fn a_removal_can_be_given_up_at_every_moment() {
     two.mac.of_another_build(&own_entry(&berta));
     let quiet = begins(&mut two.ws, Act::Login(LoginAct::Forget(berta.clone()))).unwrap();
     let asking = arrives(&mut two.ws, quiet).expect("the read that asks passes the page that signs in");
-    assert_eq!(stage(&two.ws), Stage::Asking);
+    assert_eq!(stage(&two.ws), Stage::Runs(During::Asking));
     assert!(has_id(&page(&two.ws).0, "workspace-login-asks"));
     assert!(crate::ws_host_login::tick(&mut two.ws, Instant::now() + LATE));
     let (dom, said) = page(&two.ws);
@@ -242,7 +242,7 @@ fn a_removal_can_be_given_up_at_every_moment() {
 
     login(&mut two.ws, LoginAct::Forget(berta.clone()));
     let going = begins(&mut two.ws, Act::Login(LoginAct::ForgetNow)).unwrap();
-    assert_eq!(stage(&two.ws), Stage::Going);
+    assert_eq!(stage(&two.ws), Stage::Runs(During::Going));
     login(&mut two.ws, LoginAct::Cancel);
     assert!(arrives(&mut two.ws, going).is_none());
     assert!(two.has_berta() && two.has_anna() && two.ws.running == 0);
@@ -314,7 +314,7 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     login(&mut two.ws, LoginAct::ForgetWithCode);
     two.ws.drafts.recovery_code = code.clone();
     login(&mut two.ws, LoginAct::Recover);
-    assert_eq!(stage(&two.ws), Stage::Sure { has_code: true });
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
     let said = texts(&[sheet(&two.ws, &RefAny::new(())).1]);
     assert!(said.contains(&"Your recovery code brings the account back. Keep the paper.".to_string()), "{said:?}");
     login(&mut two.ws, LoginAct::ForgetNow);

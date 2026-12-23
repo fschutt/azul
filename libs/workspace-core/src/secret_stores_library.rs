@@ -118,7 +118,7 @@ fn seam_info(info: lib::SecretInfo) -> SecretInfo {
 fn keyring_error(error: KeyringError) -> lib::KeyringError {
     match error {
         KeyringError::Deferred => lib::KeyringError::Deferred,
-        KeyringError::Denied => lib::KeyringError::Denied,
+        KeyringError::Denied | KeyringError::NotAsked | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut => lib::KeyringError::Denied,
         KeyringError::Unavailable => lib::KeyringError::Unavailable,
         KeyringError::Failed(why) => lib::KeyringError::Failed(why),
     }

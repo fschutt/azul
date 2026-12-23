@@ -5,6 +5,8 @@
 //! unprotected metadata item (`<service>.azul-meta`) so OS-evicted biometric items report `Invalidated`
 //! rather than `NotFound`.
 
+use super::Interaction;
+
 // OSStatus codes (<Security/SecBase.h>)
 pub(crate) const ERR_SEC_SUCCESS: i32 = 0;
 pub(crate) const ERR_SEC_PARAM: i32 = -50;
@@ -135,9 +137,10 @@ pub(crate) const fn after_unlock(status: i32, device: DeviceState, meta_present:
     }
 }
 
-/// Maps a quiet `keyring_get` result without user interaction (`Ok`, `WouldPrompt`, or missing).
+/// Maps a plain read or a delete, which never shows the sheet of a user check. Where the dialogs of the keychain itself may show
+/// (`interaction` is not quiet), the person was asked, and the status is his answer: closed or declined, or not accepted.
 #[must_use]
-pub(crate) const fn after_plain_read(status: i32, meta_present: bool) -> Outcome {
+pub(crate) const fn after_plain_read(status: i32, meta_present: bool, interaction: Interaction) -> Outcome {
     match status {
         ERR_SEC_SUCCESS => Outcome::Ok,
         ERR_SEC_ITEM_NOT_FOUND => {
@@ -148,7 +151,10 @@ pub(crate) const fn after_plain_read(status: i32, meta_present: bool) -> Outcome
             }
         }
         // The item is bound to a user check (or only the keychain's own dialog would hand it over): not shown.
-        ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED | ERR_SEC_USER_CANCELED => Outcome::WouldPrompt,
+        ERR_SEC_INTERACTION_NOT_ALLOWED => Outcome::WouldPrompt,
+        ERR_SEC_AUTH_FAILED | ERR_SEC_USER_CANCELED if interaction.quiet() || meta_present => Outcome::WouldPrompt,
+        ERR_SEC_USER_CANCELED => Outcome::Cancelled,
+        ERR_SEC_AUTH_FAILED => Outcome::Failed,
         ERR_SEC_MISSING_ENTITLEMENT | ERR_SEC_NOT_AVAILABLE => Outcome::Unavailable,
         _ => Outcome::Error,
     }

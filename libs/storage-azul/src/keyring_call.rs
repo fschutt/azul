@@ -48,6 +48,10 @@ fn answer(keyring: &dyn KeyringStore, entry: &str, op: &Op) -> KeyringResult {
     };
     done.unwrap_or_else(|error| match error {
         KeyringError::Denied | KeyringError::Deferred => KeyringResult::Denied,
+        KeyringError::NotAsked => KeyringResult::WouldPrompt,
+        KeyringError::Closed => KeyringResult::Cancelled,
+        KeyringError::WrongPassword => KeyringResult::Failed,
+        KeyringError::LockedOut => KeyringResult::LockedOut,
         KeyringError::Unavailable => KeyringResult::Unavailable,
         KeyringError::Failed(_) => KeyringResult::Error,
     })
@@ -86,6 +90,10 @@ mod tests {
         for (error, said) in [
             (KeyringError::Denied, KeyringResult::Denied),
             (KeyringError::Deferred, KeyringResult::Denied),
+            (KeyringError::NotAsked, KeyringResult::WouldPrompt),
+            (KeyringError::Closed, KeyringResult::Cancelled),
+            (KeyringError::WrongPassword, KeyringResult::Failed),
+            (KeyringError::LockedOut, KeyringResult::LockedOut),
             (KeyringError::Unavailable, KeyringResult::Unavailable),
             (KeyringError::Failed(String::from("why")), KeyringResult::Error),
         ] {

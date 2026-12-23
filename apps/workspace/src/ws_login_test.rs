@@ -20,6 +20,39 @@ fn job(doing: Doing, file: Option<AccountFile>, keyring: Arc<dyn KeyringStore>, 
     Job { doing, file, keyring, quiet: None, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, going: Vec::new(), stop: Stop::default() }
 }
 
+/// Who signed in by `job`, or why nobody did.
+fn came(job: Job) -> Result<SignedIn, Refusal> {
+    match run(job, &Limits::default()).came {
+        Came::SignedIn(signed) => Ok(*signed),
+        Came::Refused(refusal) => Err(refusal),
+        other @ (Came::HasToAsk(_) | Came::Stopped) => panic!("{other:?}"),
+    }
+}
+
+/// Every answer of the keyring has an end of its own on the page, and a sentence of ours; the log says which one it was.
+#[test]
+fn each_answer_of_the_keyring_is_a_reason_of_its_own() {
+    let _english = crate::l10n::in_english();
+    let all = [
+        (KeyringError::Closed, "azworkspace-login-closed"),
+        (KeyringError::WrongPassword, "azworkspace-login-wrong-password"),
+        (KeyringError::LockedOut, "azworkspace-login-locked-out"),
+        (KeyringError::Denied, "azworkspace-login-not-read"),
+        (KeyringError::NotAsked, "azworkspace-login-not-read"),
+        (KeyringError::Unavailable, "azworkspace-login-not-read"),
+        (KeyringError::Failed("error -1".to_string()), "azworkspace-login-not-read"),
+    ];
+    let mut codes = std::collections::BTreeSet::new();
+    for (error, words) in all {
+        let read = Refusal::of(error.clone(), Doing::LogIn);
+        assert_eq!(read.words().key, words, "{error:?}");
+        assert!(codes.insert(read.code()), "{error:?} has a line of its own: {}", read.code());
+        let kept = Refusal::of(error.clone(), Doing::Create);
+        assert_eq!(kept.words().key, if words == "azworkspace-login-not-read" { "azworkspace-login-not-kept" } else { words }, "{error:?}");
+        assert!(!crate::ws_look::say(&read.words()).contains("azworkspace-") && !crate::ws_look::say(&kept.words()).contains("azworkspace-"));
+    }
+}
+
 #[test]
 fn a_sample_run_starts_signed_in_and_a_real_start_on_the_screen() {
     assert!(!LoginUi::default().shown());
@@ -58,14 +91,13 @@ fn create_then_log_in_through_the_work_writes_the_file_once() {
     let dir = TempDir::new("login-run");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let mut st = required();
-    let made = run(job(Doing::Create, None, store.clone(), &dir), &Limits::default());
-    let _ = apply(&mut st, made);
+    let _ = apply(&mut st, came(job(Doing::Create, None, store.clone(), &dir)));
     let account = st.account().expect("signed in").clone();
     assert!(!st.shown());
     assert_eq!(load_file(dir.path()), Some(account.file.clone()));
     // the next start: the file is read, Log in leads, and the key of the store opens it
     let mut st = LoginUi::at_start(dir.path(), false);
-    let again = run(job(Doing::LogIn, st.file.clone(), store, &dir), &Limits::default());
+    let again = came(job(Doing::LogIn, st.file.clone(), store, &dir));
     let cmds = apply(&mut st, again);
     assert_eq!(st.account().map(|a| a.key_id.clone()), Some(account.key_id.clone()));
     assert!(cmds.is_empty(), "no sentence says who signed in");
@@ -80,15 +112,15 @@ fn a_refusal_is_shown_and_the_buttons_come_back() {
     let mut st = required();
     let stage = Stage::new("anna@example.org");
     let _ = update(&mut st, &stage.facts(), LoginAct::LogIn);
-    let _ = apply(&mut st, run(job(Doing::LogIn, None, store.clone(), &dir), &Limits::default()));
-    assert_eq!(st.step, Step::Refused(Words::new("azworkspace-login-no-key")));
+    let _ = apply(&mut st, came(job(Doing::LogIn, None, store.clone(), &dir)));
+    assert_eq!(st.step, Step::Refused(Refusal::NoAccount));
     assert!(st.shown());
     // a second Create on a device that has an account is refused, and the first key stays
-    let _ = apply(&mut st, run(job(Doing::Create, None, store.clone(), &dir), &Limits::default()));
+    let _ = apply(&mut st, came(job(Doing::Create, None, store.clone(), &dir)));
     assert!(st.account().is_some());
     let mut st = required();
-    let _ = apply(&mut st, run(job(Doing::Create, None, store.clone(), &dir), &Limits::default()));
-    assert_eq!(st.step, Step::Refused(Words::new("azworkspace-login-exists")));
+    let _ = apply(&mut st, came(job(Doing::Create, None, store.clone(), &dir)));
+    assert_eq!(st.step, Step::Refused(Refusal::Exists));
     assert!(store.get(ACCOUNT_KEY_NAME).expect("asked").is_some());
     assert_eq!(update(&mut st, &stage.facts(), LoginAct::LogIn).len(), 2, "after a refusal a press works again");
 }
@@ -114,8 +146,7 @@ fn the_route_follows_the_form_of_the_window() {
 fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
     let dir = TempDir::new("login-remember");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
-    let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
-    let (account, expires_at) = answer.result.expect("signed in");
+    let SignedIn { account, expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
     assert_eq!(expires_at, NOW + SESSION_MAX_SECONDS);
     let file = load_file(dir.path());
     assert_eq!(remembered_now(dir.path(), file.as_ref(), NOW), Some(expires_at), "the sign-in is remembered");
@@ -137,15 +168,14 @@ fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
 fn expire_if_due_forgets_the_marker_and_shows_the_login_screen() {
     let dir = TempDir::new("login-expire");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
-    let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
-    let (_account, expires_at) = answer.result.expect("signed in");
+    let SignedIn { expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
     let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
     assert!(!st.expire_if_due(dir.path(), expires_at - 1));
     assert!(!st.shown());
     assert!(st.expire_if_due(dir.path(), expires_at));
     assert!(st.shown());
     assert_eq!(st.session_expires_at, None);
-    assert_eq!(st.step, Step::Refused(Words::new("azworkspace-login-session-expired")));
+    assert_eq!(st.step, Step::Refused(Refusal::Expired));
     assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
 }
 
