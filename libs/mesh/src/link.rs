@@ -27,7 +27,7 @@ use rustls::{pki_types::ServerName, ClientConnection, Connection, ServerConnecti
 use crate::{
     me::{Me, Proven, PROTOCOL},
     proof::{self, EXPORTER, EXPORTER_BYTES},
-    record::{bad, head, late, read_head, Answer, Gathered, Kind, HEAD, PIECE, PROOF},
+    record::{bad, head, late, read_head, Reply, Gathered, Kind, HEAD, PIECE, PROOF},
     Id,
 };
 pub use crate::{me::LIFE, record::MOST_RECORD};
@@ -265,7 +265,7 @@ impl Link {
     /// # Errors
     ///
     /// As [`Link::receive`], or an answer that is none or too long.
-    pub fn ask(&mut self, words: &[u8], most: usize, deadline: Instant) -> io::Result<Answer> {
+    pub fn ask(&mut self, words: &[u8], most: usize, deadline: Instant) -> io::Result<Reply> {
         self.send(Kind::Ask, words, deadline)?;
         let mut gathered = Gathered::new(most);
         loop {

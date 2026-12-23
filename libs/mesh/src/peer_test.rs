@@ -68,7 +68,7 @@ fn questions_go_over_the_link_that_waits() {
     let peer = there.peer();
     let long = vec![7u8; 300_000];
     for words in [b"one".as_slice(), b"two", b""] {
-        assert_eq!(peer.ask(&me, &question(words)).unwrap(), Answer { first: b"ok".to_vec(), body: words.to_vec(), end: b"load 1".to_vec() });
+        assert_eq!(peer.ask(&me, &question(words)).unwrap(), Reply { first: b"ok".to_vec(), body: words.to_vec(), end: b"load 1".to_vec() });
     }
     assert_eq!(peer.link_counts(), (1, 1, 1));
     assert!(matches!(peer.ask(&me, &Question { most: 10, ..question(b"more than ten bytes") }), Err(Failed::NoAnswer(_))));

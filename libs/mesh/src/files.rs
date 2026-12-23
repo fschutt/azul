@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{digest, hex, record::Answer, unhex, Digest, Id};
+use crate::{digest, hex, record::Reply, unhex, Digest, Id};
 
 /// The bytes of a piece.
 pub const PIECE: usize = 1024 * 1024;
@@ -283,7 +283,7 @@ fn ask_piece(id: &Digest, number: usize) -> Vec<u8> {
 
 /// The sheet in the answer to [`ask_sheet`].
 #[must_use]
-pub fn sheet_in(id: &Digest, answer: &Answer) -> Option<Sheet> {
+pub fn sheet_in(id: &Digest, answer: &Reply) -> Option<Sheet> {
     (answer.first == b"sheet").then(|| Sheet::read(id, &answer.body)).flatten()
 }
 
@@ -336,7 +336,7 @@ impl Source {
     /// # Errors
     ///
     /// The error of this server's own disk.
-    pub fn next(&mut self, answer: Option<Result<Answer, String>>) -> io::Result<Step> {
+    pub fn next(&mut self, answer: Option<Result<Reply, String>>) -> io::Result<Step> {
         let asked = std::mem::replace(&mut self.asked, Asked::Nothing);
         let failure = match (asked, answer) {
             (Asked::Has, Some(Ok(answer))) => {

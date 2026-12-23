@@ -24,7 +24,7 @@ use crate::{
     files::{Getting, Source, Step},
     me::{Me, Proven, PROTOCOL},
     proof::{self, EXPORTER, EXPORTER_BYTES},
-    record::{bad, head, late, read_head, Answer, Gathered, Kind, HEAD, MOST_RECORD, PIECE, PROOF},
+    record::{bad, head, late, read_head, Reply, Gathered, Kind, HEAD, MOST_RECORD, PIECE, PROOF},
     Id,
 };
 
@@ -257,7 +257,7 @@ impl<S: Stream> Open<S> {
     /// # Errors
     ///
     /// The same.
-    pub async fn ask(&mut self, words: &[u8], most: usize, wait: Duration) -> io::Result<Answer> {
+    pub async fn ask(&mut self, words: &[u8], most: usize, wait: Duration) -> io::Result<Reply> {
         let deadline = Instant::now() + wait;
         self.send(Kind::Ask, words, deadline).await?;
         let mut gathered = Gathered::new(most);

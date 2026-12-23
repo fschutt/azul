@@ -123,7 +123,7 @@ fn a_server_asks_for_a_newer_list_and_gets_it() {
     let (one, two) = (Kept::new(&folder.path().join("one"), "main", public.clone()), Kept::new(&folder.path().join("two"), "main", public));
     let ask = |asks: &Kept, has: &Kept| {
         let (first, body) = has.answer(&asks.question()).unwrap();
-        asks.take(&Answer { first: first.as_bytes().to_vec(), body, end: Vec::new() })
+        asks.take(&Reply { first: first.as_bytes().to_vec(), body, end: Vec::new() })
     };
     assert_eq!(ask(&one, &two).unwrap(), News::Same, "neither has one");
     two.change(&secret, NOW, &mut OsRng, |_| Ok(())).unwrap();

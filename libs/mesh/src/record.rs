@@ -62,7 +62,7 @@ pub(crate) fn read_head(head: [u8; HEAD], most: usize) -> io::Result<(u8, usize)
 
 /// A whole answer: its first record, the body, and its last record.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Answer {
+pub struct Reply {
     pub first: Vec<u8>,
     pub body: Vec<u8>,
     pub end: Vec<u8>,
@@ -70,18 +70,18 @@ pub struct Answer {
 
 /// Puts an answer together from its records; the body has at most `most` bytes.
 pub(crate) struct Gathered {
-    answer: Answer,
+    answer: Reply,
     has_begun: bool,
     most: usize,
 }
 
 impl Gathered {
     pub(crate) fn new(most: usize) -> Gathered {
-        Gathered { answer: Answer::default(), has_begun: false, most }
+        Gathered { answer: Reply::default(), has_begun: false, most }
     }
 
     /// Takes the next record. The answer, when it was the last one.
-    pub(crate) fn take(&mut self, kind: Kind, bytes: Vec<u8>) -> io::Result<Option<Answer>> {
+    pub(crate) fn take(&mut self, kind: Kind, bytes: Vec<u8>) -> io::Result<Option<Reply>> {
         match (kind, self.has_begun) {
             (Kind::Reply, false) => (self.answer.first, self.has_begun) = (bytes, true),
             (Kind::Data, true) if self.answer.body.len() + bytes.len() <= self.most => self.answer.body.extend_from_slice(&bytes),

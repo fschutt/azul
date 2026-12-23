@@ -63,7 +63,7 @@ fn two_servers_talk_and_each_knows_the_other() {
         });
         for _ in 0..3 {
             let answer = one.ask(b"how are you", MOST_RECORD, soon()).unwrap();
-            assert_eq!(answer, Answer { first: b"well".to_vec(), body: large.clone(), end: b"bye".to_vec() });
+            assert_eq!(answer, Reply { first: b"well".to_vec(), body: large.clone(), end: b"bye".to_vec() });
             assert!(!one.is_stale());
         }
     });

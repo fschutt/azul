@@ -15,7 +15,7 @@ use crate::{
     link::{call, Link},
     list::Server,
     me::Me,
-    record::{Answer, MOST_RECORD},
+    record::{Reply, MOST_RECORD},
     standing::Standing,
     Id,
 };
@@ -155,7 +155,7 @@ impl Lease {
         }
     }
 
-    fn exchange(&mut self, question: &Question<'_>) -> io::Result<Answer> {
+    fn exchange(&mut self, question: &Question<'_>) -> io::Result<Reply> {
         self.link()?.ask(question.words, question.most, Instant::now() + question.wait)
     }
 }
@@ -340,7 +340,7 @@ impl Peer {
     /// # Errors
     ///
     /// As [`Peer::ask`].
-    pub fn ask_health(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Answer, Failed> {
+    pub fn ask_health(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Reply, Failed> {
         let mut kept = lock(&self.health);
         if self.is_gone() {
             *kept = None;
@@ -364,7 +364,7 @@ impl Peer {
     /// # Errors
     ///
     /// [`Failed`], which says whether the server may have got the question.
-    pub fn ask(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Answer, Failed> {
+    pub fn ask(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Reply, Failed> {
         if question.words.len() > MOST_RECORD {
             return Err(Failed::NoLink("the question is too long".to_string()));
         }

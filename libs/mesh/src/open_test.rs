@@ -29,7 +29,7 @@ fn two_servers_talk_over_any_stream() {
             two.reply(b"ok", &long, b"end", soon()).await.unwrap();
         };
         let (answer, ()) = tokio::join!(asks, answers);
-        assert_eq!(answer.unwrap(), Answer { first: b"ok".to_vec(), body: long.clone(), end: b"end".to_vec() });
+        assert_eq!(answer.unwrap(), Reply { first: b"ok".to_vec(), body: long.clone(), end: b"end".to_vec() });
         // What comes after belongs to the program.
         let (mut one, mut two) = (one.into_stream(), two.into_stream());
         one.write_all(b"GET /").await.unwrap();

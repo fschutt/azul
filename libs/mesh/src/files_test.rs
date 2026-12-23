@@ -13,9 +13,9 @@ fn there(folder: &Folder, content: &[u8]) -> (Shelf, Digest) {
     (shelf, id)
 }
 
-fn ask(shelf: &Shelf, words: &[u8]) -> Answer {
+fn ask(shelf: &Shelf, words: &[u8]) -> Reply {
     let (first, body) = shelf.answer("main", words).unwrap();
-    Answer { first: first.as_bytes().to_vec(), body, end: Vec::new() }
+    Reply { first: first.as_bytes().to_vec(), body, end: Vec::new() }
 }
 
 fn getting(shelf: &Shelf, id: &Digest, to: &Path, own: u8) -> Arc<Getting> {
@@ -44,7 +44,7 @@ fn a_file_comes_from_several_servers_and_each_piece_once() {
     let (shelf, id) = there(&folder, &content);
     let getting = getting(&shelf, &id, &folder.path().join("here"), 1);
     let mut sources = [Source::new(Arc::clone(&getting)), Source::new(Arc::clone(&getting)), Source::new(Arc::clone(&getting))];
-    let mut answers: [Option<Result<Answer, String>>; 3] = [None, None, None];
+    let mut answers: [Option<Result<Reply, String>>; 3] = [None, None, None];
     let (mut pieces, mut done) = (0, 0);
     while done < 3 {
         done = 0;
@@ -151,7 +151,7 @@ fn servers_that_fetch_the_same_file_give_each_other_what_they_have() {
         })
         .collect();
     // Each asks the origin and the two others, one question each in a turn.
-    let mut asks: Vec<(usize, usize, Source, Option<Result<Answer, String>>)> = Vec::new();
+    let mut asks: Vec<(usize, usize, Source, Option<Result<Reply, String>>)> = Vec::new();
     for me in 0..3 {
         for from in (0..4).filter(|from| *from != me) {
             asks.push((me, from, Source::new(Arc::clone(&gettings[me])), None));
