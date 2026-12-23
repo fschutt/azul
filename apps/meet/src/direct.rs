@@ -248,9 +248,34 @@ pub struct Outgoing {
     pub words_v1: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.
     pub since_ms: u64,
+    /// The endpoint ids of those whose own call was accepted here meanwhile.
+    pub accepted_meanwhile: Vec<String>,
+}
+
+/// Which of two connections stays when two people called each other and both accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stays {
+    /// The one this side dialed.
+    Mine,
+    /// The one the other side dialed.
+    Theirs,
+}
+
+impl Stays {
+    /// The one that the smaller endpoint id dialed, so that both sides say the same.
+    #[must_use]
+    pub fn of(own_id: &str, their_id: &str) -> Self {
+        if own_id.to_ascii_lowercase() < their_id.to_ascii_lowercase() { Self::Mine } else { Self::Theirs }
+    }
 }
 
 impl Outgoing {
+    /// Whether `id` called this side while this call rang, and was accepted here.
+    #[must_use]
+    pub fn crosses(&self, id: &str) -> bool {
+        self.accepted_meanwhile.iter().any(|accepted| accepted.eq_ignore_ascii_case(id))
+    }
+
     /// The safety words the call goes on with once the callee answered and said, with `safety`,
     /// which version of the words it shows. A callee of version 1 shows four words, so those are
     /// the ones the header keeps.
@@ -329,6 +354,18 @@ impl DirectState {
         DirectState {
             recents,
             ..DirectState::default()
+        }
+    }
+
+    /// The call of endpoint `id` on connection `handle` was accepted here, perhaps while this side calls too.
+    pub fn accepted_here(&mut self, handle: u64, id: &str) {
+        // Who dials while the other one's call is on its way sees that one come up first: both sides take it for their own call, and
+        // the accepted one is this side's own as well. It rings no more.
+        if self.outgoing.as_ref().is_some_and(|out| out.handle == Some(handle)) {
+            self.outgoing = None;
+        }
+        if let Some(out) = self.outgoing.as_mut() {
+            out.accepted_meanwhile.push(id.to_string());
         }
     }
 
