@@ -411,7 +411,7 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions, window: &W
     // clip records while the call is muted, too), and this side's screen while there is no room for its tile: it is still sent.
     let mut capture = Dom::create_div().with_css("position: absolute; left: 0px; top: 0px; width: 1px; height: 1px; overflow: hidden;");
     if (view.mic || view.sound_check.records()) && !view.tone_mic {
-        capture.add_child(ui::microphone(data));
+        capture.add_child(ui::microphone(view, data));
     }
     if let Some(screen) = screen_without_a_place(view, geometry) {
         capture.add_child(own_picture(view, screen, data, Rect::new(0.0, 0.0, 1.0, 1.0)));

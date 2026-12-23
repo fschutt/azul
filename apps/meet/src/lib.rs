@@ -1848,6 +1848,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         settings: ui::SettingsView {
             mics: device_choices(&s.mics),
             mic_choice: s.mic_choice,
+            mic_name: s.mic_name.clone().unwrap_or_default(),
             speakers: device_choices(&s.speakers),
             speaker_choice: s.speaker_choice,
             cameras: CAMERAS.iter().map(|c| t(c)).collect(),
@@ -2702,7 +2703,8 @@ fn sound_check_state(s: &MeetState, now: u64) -> ui::SoundCheckState {
 /// Hands the sound check's packets to the playout thread, in place of any it still plays.
 fn play_check(s: &mut MeetState, rate: u32, packets: Vec<Vec<i16>>) {
     let play = s.play_audio;
-    let shared = s.playout.get_or_insert_with(|| start_playout(play));
+    let speaker = s.speaker_name.clone();
+    let shared = s.playout.get_or_insert_with(|| start_playout(play, speaker));
     let mut playout = lock(shared);
     playout.check = packets.into();
     playout.check_rate = rate;
