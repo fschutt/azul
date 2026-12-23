@@ -486,6 +486,20 @@ class DataFolder(unittest.TestCase):
             with ss.data_folder() as again:
                 self.assertEqual(list(pathlib.Path(again).iterdir()), [])
 
+    def test_a_scene_in_the_documents_has_its_data_there_and_leaves_a_folder_it_did_not_make(self):
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(os.environ, {ss.DATA_PARENT_ENV: home + "/parent", "HOME": home}):
+            place = pathlib.Path(home) / "Documents" / "Azlin"
+            with ss.data_folder(documents=True) as folder:
+                self.assertEqual(folder, str(place))
+                self.assertTrue(place.is_dir())
+            self.assertFalse(place.exists())
+            place.mkdir()
+            (place / "mine.txt").write_text("x")
+            with self.assertRaises(FileExistsError):
+                with ss.data_folder(documents=True):
+                    pass
+            self.assertTrue((place / "mine.txt").is_file())
+
     def test_a_worker_of_a_pool_has_a_folder_of_its_own(self):
         names = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
