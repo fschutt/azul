@@ -29,6 +29,7 @@ use azul_appkit::{
     args::{AppArgs, AppSpec},
     form::{form_from_env, initial_sidebar, touch_platform},
     l10n::{label, t, t_args, Arg},
+    one_program,
     pieces::column,
     settings::AppSettings,
     shortcuts::Shortcut,
@@ -211,6 +212,8 @@ pub(crate) struct BackupState {
 pub struct ChatApp {
     pub kit: RefAny,
     pub data_root: PathBuf,
+    /// This program alone writes there; from the start on until the window is up, which keeps it then.
+    pub holder: Option<one_program::Holder>,
     pub sample: bool,
     /// The name others see.
     pub name: String,
@@ -455,6 +458,7 @@ impl ChatApp {
         ChatApp {
             kit: kit_ref,
             data_root,
+            holder: None,
             sample: args.sample,
             name,
             me: String::new(),
@@ -1127,9 +1131,12 @@ pub fn start() {
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
-    let app = ChatApp::new(kit_ref.clone(), &args);
+    let mut app = ChatApp::new(kit_ref.clone(), &args);
     let mut config = kit::app_config(&kit_ref);
     let _words = crate::l10n::register(&mut config);
+    if !app.sample {
+        app.holder = one_program::hold_or_end("AzChat", &app.data_root, "chat");
+    }
     crate::e2e_ops::register_ops(&mut config);
     // The phone's layout asked for on a desktop (`AZCHAT_FORM=phone`: the scenarios and the pictures) is a phone's window.
     let (size, minimum) = if app.form == FormFactor::Phone {
@@ -1169,6 +1176,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
+    if let Some(holder) = s.holder.take() {
+        one_program::watch(holder, &mut info);
+    }
     kit::on_window_created(&s.kit, &mut info);
     azul_appkit::background::offer(&s.kit, &mut info);
     if s.sample {
