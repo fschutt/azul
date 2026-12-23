@@ -17,7 +17,7 @@ use super::{
     deploy::{self, Setup},
     disk, fixed,
     render::{self, App, Haste},
-    Due, Kept,
+    Due, Kept, Reason,
 };
 use crate::{
     server::{Clock, Shared},
@@ -154,7 +154,9 @@ impl Renderer {
             started += 1;
         }
         let room = hands(&live).saturating_sub(kept.flights().count()).min(self.most.saturating_sub(self.is_on()));
-        for due in kept.due(now, kept.times(now).now_ms, room) {
+        let now_ms = kept.times(now).now_ms;
+        kept.read_links(now, now_ms);
+        for due in kept.due(now, now_ms, room) {
             self.start(shared, &app, due);
             started += 1;
         }
@@ -164,7 +166,7 @@ impl Renderer {
     fn start(&self, shared: &Arc<Shared>, app: &Arc<dyn App>, due: Due) {
         let on = On::new(&self.on);
         let (shared, app, clock) = (Arc::clone(shared), Arc::clone(app), Arc::clone(&self.clock));
-        let idle = due.idle;
+        let idle = due.reason.is_idle();
         let again = Arc::clone(&shared);
         let ran = self.pool.run(Box::new(move || {
             let _on = on;
@@ -174,9 +176,12 @@ impl Renderer {
             if let Some(lead) = kept.flights().begin(&due.id) {
                 let rendered = render::page(kept, app.as_ref(), &due.id, due.class, Haste::Nobody, kept.times(clock()));
                 took_ms = rendered.took_ms;
+                if due.reason == Reason::Ahead {
+                    kept.went_ahead(&due.id, &rendered.end);
+                }
                 lead.end(rendered.end);
             }
-            if due.idle {
+            if idle {
                 kept.rested(took_ms, kept.times(0).now_ms);
             }
         }));

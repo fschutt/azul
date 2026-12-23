@@ -16,11 +16,11 @@ fn raw(head: &str, body: &str) -> Vec<u8> {
 }
 
 fn made() -> Made {
-    Made { at: 1000, due: 1060, gone: 2000, tick: 1, reads: Reads::default(), on_write: true, listed: false }
+    Made { at: 1000, due: 1060, gone: 2000, tick: 1, reads: Reads::default(), on_write: true, says: Says::Site }
 }
 
 fn page(body: &str) -> Copy {
-    let mut parts = read(&answer("200 OK\nContent-Type: text/html; charset=UTF-8\nX-Powered-By: PHP", body), &[]).unwrap();
+    let mut parts = read(&answer("200 OK\nContent-Type: text/html; charset=UTF-8\nX-Powered-By: PHP", body), &[], &[]).unwrap();
     parts.pack(5);
     parts.copy(Class::default(), Kind::Page, made())
 }
@@ -80,21 +80,21 @@ fn a_browser_that_has_the_page_gets_a_304_without_a_body() {
 fn what_belongs_to_one_visitor_is_not_kept_and_says_why() {
     let html = "200 OK\nContent-Type: text/html";
     let cases = [
-        (answer(&format!("{html}\nSet-Cookie: a=1"), "x"), Not::Private("sets a cookie")),
-        (answer(&format!("{html}\nCache-Control: Private, max-age=5"), "x"), Not::Private("is private")),
-        (answer(&format!("{html}\nCache-Control: max-age=0, no-store"), "x"), Not::Private("sends no-store")),
-        (answer(&format!("{html}\nCache-Control: no-cache=\"x\""), "x"), Not::Private("sends no-cache")),
-        (answer(&format!("{html}\nPragma: no-cache"), "x"), Not::Private("sends no-cache")),
-        (answer(&format!("{html}\nVary: Accept-Encoding, X-Device"), "x"), Not::Private("differs by a header of the visitor")),
-        (answer(&format!("{html}\nVary: *"), "x"), Not::Private("differs by a header of the visitor")),
-        (answer(&format!("{html}\nContent-Encoding: gzip"), "x"), Not::Private("is packed by the app")),
-        (answer(html, "<form><input type=hidden name=\"csrf_token\" value=1>"), Not::Private("has a form token")),
-        (answer(html, "<meta name='csrf-token' content='1'>"), Not::Private("has a form token")),
+        (answer(&format!("{html}\nSet-Cookie: a=1"), "x"), Not::Private(Why::sets_cookie("a=1"))),
+        (answer(&format!("{html}\nCache-Control: Private, max-age=5"), "x"), Not::Private(Why::IsPrivate)),
+        (answer(&format!("{html}\nCache-Control: max-age=0, no-store"), "x"), Not::Private(Why::NoStore)),
+        (answer(&format!("{html}\nCache-Control: no-cache=\"x\""), "x"), Not::Private(Why::NoCache)),
+        (answer(&format!("{html}\nPragma: no-cache"), "x"), Not::Private(Why::NoCache)),
+        (answer(&format!("{html}\nVary: Accept-Encoding, X-Device"), "x"), Not::Private(Why::differs("x-device"))),
+        (answer(&format!("{html}\nVary: *"), "x"), Not::Private(Why::differs("*"))),
+        (answer(&format!("{html}\nContent-Encoding: gzip"), "x"), Not::Private(Why::PackedByApp)),
+        (answer(html, "<form><input type=hidden name=\"csrf_token\" value=1>"), Not::Private(Why::FormToken)),
+        (answer(html, "<meta name='csrf-token' content='1'>"), Not::Private(Why::FormToken)),
         (answer("302 Found\nLocation: /b", ""), Not::Other { status: 302, public: true }),
         (answer("404 Not Found\nSet-Cookie: a=1", "x"), Not::Other { status: 404, public: false }),
     ];
     for (bytes, wanted) in cases {
-        assert_eq!(read(&bytes, &[]).unwrap_err(), wanted, "{}", String::from_utf8_lossy(&bytes));
+        assert_eq!(read(&bytes, &[], &[]).unwrap_err(), wanted, "{}", String::from_utf8_lossy(&bytes));
     }
     assert_eq!(Not::Other { status: 403, public: true }.sentence(), "needs a login");
     assert_eq!(Not::Other { status: 301, public: true }.sentence(), "answers 301");
@@ -114,15 +114,15 @@ fn an_app_that_fails_or_breaks_off_is_no_answer_at_all() {
         answer("200 OK\nContent-Type: text/html", ""),
         answer("200 OK\nContent-Type: text/html", "<html><b>Fatal error</b>:  Uncaught Error"),
     ] {
-        assert!(matches!(read(&bytes, &[]), Err(Not::Failed { .. })), "{}", String::from_utf8_lossy(&bytes));
+        assert!(matches!(read(&bytes, &[], &[]), Err(Not::Failed { .. })), "{}", String::from_utf8_lossy(&bytes));
     }
-    assert!(read(&answer("200 OK\nContent-Length: 4", "1234"), &[]).is_ok());
+    assert!(read(&answer("200 OK\nContent-Length: 4", "1234"), &[], &[]).is_ok());
 }
 
 /// What the app says when it fails is given to those who wait for the same page, so it must be for all of them.
 #[test]
 fn an_answer_for_one_visitor_is_for_nobody_else_whatever_its_status() {
-    let public = |bytes: &[u8]| match read(bytes, &[]).unwrap_err() {
+    let public = |bytes: &[u8]| match read(bytes, &[], &[]).unwrap_err() {
         Not::Failed { public, .. } | Not::Other { public, .. } => public,
         Not::Private(_) | Not::Doubt(_) => false,
     };
@@ -137,21 +137,21 @@ fn an_answer_for_one_visitor_is_for_nobody_else_whatever_its_status() {
 /// An answer without a length ends with the connection, whether it is whole or was cut.
 #[test]
 fn an_answer_without_a_length_has_to_look_whole() {
-    let kept = |body: &str| read(&raw("200 OK\nContent-Type: text/plain", body), &[]).is_ok();
+    let kept = |body: &str| read(&raw("200 OK\nContent-Type: text/plain", body), &[], &[]).is_ok();
     for whole in ["<!doctype html><html><body>x</body></html>\n", "<?xml version='1.0'?><rss><channel></channel></rss>", "{\"a\":1}", "[1]", "<p>x</p>", "\u{feff}<!doctype html><html></html><!-- cached -->", "<?xml version='1.0'?>\n<!-- a -->\n<!DOCTYPE x>\n<urlset a='b'><url/></urlset >\n<!-- made in 0.2 s -->"] {
         assert!(kept(whole), "{whole}");
     }
     for cut in ["<!doctype html><html><body><p>x</p>", "<html><bo", "<rss><channel", "<rss><channel><item><title>a</title>", "<rss><rssx></rssx>", "<?xml", "<!-- x", "<", "<>", "< ></>", "{\"a\":", "{\"a\":{\"b\":1}", "[1,", "[[1]", "plain text", ""] {
         assert!(!kept(cut), "{cut}");
     }
-    assert!(read(&answer("200 OK\nContent-Type: text/plain", "plain text"), &[]).is_ok(), "with a length it is what it says");
+    assert!(read(&answer("200 OK\nContent-Type: text/plain", "plain text"), &[], &[]).is_ok(), "with a length it is what it says");
 }
 
 #[test]
 fn the_headers_of_the_site_go_with_a_304_and_the_ones_of_the_connection_do_not_stay() {
     let added = [("X-Frame-Options".to_string(), "DENY".to_string())];
     let bytes = answer("200 OK\nConnection: close\nDate: x\nETag: \"theirs\"\nLast-Modified: y\nAge: 9\nCache-Control: public, max-age=60\nVary: Cookie, User-Agent\nContent-Type: text/plain\nX-Frame-Options: DENY", "hello");
-    let parts = read(&bytes, &added).unwrap();
+    let parts = read(&bytes, &added, &[]).unwrap();
     assert_eq!((parts.varies, parts.headers.len(), parts.added.len()), (Varies { phone: true, language: false }, 0, 1));
     let copy = parts.copy(Class::default(), Kind::Page, made());
     let (head, _) = give(&copy, &Ask::default(), 1000, true);
@@ -174,7 +174,7 @@ fn a_page_that_came_out_the_same_shares_its_bodies_and_keeps_its_tag() {
     let one = page(&long);
     one.touch(1010);
     let bytes = |body: &str, runs: u32| answer(&format!("200 OK\nContent-Type: text/html; charset=UTF-8\nX-Powered-By: PHP\nX-Runtime: {runs}\nX-Count: {runs}"), body);
-    let mut parts = read(&bytes(&long, 7), &[]).unwrap();
+    let mut parts = read(&bytes(&long, 7), &[], &[]).unwrap();
     assert!(parts.same_as(&one));
     assert_eq!(parts.quality, one.parts.quality, "how well it is packed is known of the page that stays");
     let two = parts.copy(Class::default(), Kind::Page, Made { at: 1060, ..made() });
@@ -183,8 +183,8 @@ fn a_page_that_came_out_the_same_shares_its_bodies_and_keeps_its_tag() {
     assert_eq!((two.digest, two.asked()), (one.digest, 1010));
     let head = give(&two, &Ask::default(), 1060, true).0;
     assert!(head.contains("X-Count: 7") && !head.contains("X-Runtime"), "the headers are the new ones: {head}");
-    assert!(!read(&bytes("other", 7), &[]).unwrap().same_as(&one));
-    let typed = |content_type: &str| read(&answer(&format!("200 OK\nContent-Type: {content_type}"), "x"), &[]).unwrap().digest();
+    assert!(!read(&bytes("other", 7), &[], &[]).unwrap().same_as(&one));
+    let typed = |content_type: &str| read(&answer(&format!("200 OK\nContent-Type: {content_type}"), "x"), &[], &[]).unwrap().digest();
     assert_ne!(typed("text/html"), typed("text/plain"), "another type of the same bytes is another page");
 }
 
@@ -217,4 +217,21 @@ fn numbers_are_written_as_numbers() {
         digits(&mut out, number);
         assert_eq!(String::from_utf8(out).unwrap(), number.to_string());
     }
+}
+
+/// The owner says of a cookie that it changes no page: the page is kept, and nobody who gets it gets the cookie of another visitor.
+#[test]
+fn a_cookie_of_which_the_owner_says_that_it_changes_nothing_is_left_out_of_the_page() {
+    let named = ["seen*".to_string()];
+    let page = |cookies: &str| answer(&format!("200 OK\nContent-Type: text/html\nX-A: b{cookies}"), "<html>x</html>");
+    let parts = read(&page("\nSet-Cookie: seen[0]=17; Path=/\nset-cookie: seen_last=4"), &[], &named).unwrap();
+    assert_eq!(parts.headers, [("X-A".to_string(), "b".to_string())]);
+    let kept = parts.copy(Class::default(), Kind::Page, Made { at: 1000, due: 1060, gone: 2000, tick: 1, reads: Reads::default(), on_write: true, says: Says::Site });
+    assert!(!give(&kept, &Ask::default(), 1000, true).0.to_ascii_lowercase().contains("cookie"));
+    // One more that nobody spoke for, or the same words from a site that says nothing.
+    assert_eq!(read(&page("\nSet-Cookie: seen[0]=17\nSet-Cookie: session=1; HttpOnly"), &[], &named).unwrap_err(), Not::Private(Why::sets_cookie("session=1")));
+    assert_eq!(read(&page("\nSet-Cookie: seen[0]=17"), &[], &[]).unwrap_err().sentence(), "sets the cookie seen[0]");
+    // What is no page goes to those who wait as it is, with its cookies: this one is for one visitor.
+    assert_eq!(read(&answer("404 Not Found\nSet-Cookie: seen=1", "x"), &[], &named).unwrap_err(), Not::Other { status: 404, public: false });
+    assert!(matches!(read(&answer("503 Service Unavailable\nSet-Cookie: seen=1", "x"), &[], &named).unwrap_err(), Not::Failed { public: false, .. }));
 }

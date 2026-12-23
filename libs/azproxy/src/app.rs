@@ -46,6 +46,7 @@ use crate::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
+        why::Why,
         near::{Asked, Network, Wanted},
         render::{Answer, App, By},
         run::Around,
@@ -1037,12 +1038,10 @@ impl Capped {
         let is_stream = head.header("Content-Type").is_some_and(|kind| kind.starts_with("text/event-stream"));
         let length = head.header("Content-Length").and_then(|text| text.parse::<usize>().ok());
         if head.status == 200 && (is_stream || length.is_some_and(|length| length > self.most)) {
-            self.why = Some(Not::Private(if is_stream { "is a stream" } else { TOO_LARGE }));
+            self.why = Some(Not::Private(if is_stream { Why::Stream } else { Why::TooLarge }));
         }
     }
 }
-
-static TOO_LARGE: &str = "is larger than a page may be";
 
 impl Write for Capped {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -1052,7 +1051,7 @@ impl Write for Capped {
                 self.judge();
             }
             if self.why.is_none() && self.bytes.len() > self.most.saturating_add(MOST_HEAD) {
-                self.why = Some(Not::Private(TOO_LARGE));
+                self.why = Some(Not::Private(Why::TooLarge));
             }
         }
         // The rest is not read: the connection to the runner ends.
@@ -1104,7 +1103,7 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
                 May::Wait(_) => return None,
             }
         }
-        match kept::serve::first(kept, &own, &id, &ask, wait_of(site), kept.times(now)) {
+        match kept::serve::first(kept, &own, &id, &ask, None, wait_of(site), kept.times(now)) {
             Found::Copy { copy, .. } if !copy.parts.no_plain => Some(copy),
             _ => None,
         }
@@ -1537,14 +1536,15 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     // neither: he asks the app himself, and nothing of it is kept.
     let kept = &claim.shared.kept;
     let hsts = secure && crate::certs::vouched(site.dir());
-    let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_of(kept, &site, &ask, secure, now)?)));
+    let visitor = kept.visitor(address);
+    let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_for(kept, &site, &ask, secure, visitor, now)?)));
     let asked = page.is_some();
     let mut next = Next::Ask;
     if let Some((ask, id)) = page {
         let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
         let before = missed(&claim.shared);
         let found = match &may {
-            May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)),
+            May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, visitor, wait_of(&site), kept.times(now)),
             // What is there he gets all the same: it costs the app nothing.
             May::Wait(_) => kept.copy_of(&id, &ask).map_or(Found::Ask, |copy| Found::Copy { copy, made: false }),
         };

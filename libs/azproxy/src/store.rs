@@ -439,6 +439,12 @@ impl Store {
         self.state_dir().join("traffic.txt")
     }
 
+    /// What several visitors of this site ask for now, and whether memory answers it ([`crate::kept::asked`]).
+    #[must_use]
+    pub fn asked_file(&self) -> PathBuf {
+        self.state_dir().join("asked.json")
+    }
+
     /// The visitors, requests and pages of each hour and day, of all servers of the network ([`crate::numbers`]).
     #[must_use]
     pub fn numbers_dir(&self) -> PathBuf {

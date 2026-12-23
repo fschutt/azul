@@ -23,6 +23,7 @@ fn rules(listed: &[&str], pick: usize) -> Rules {
 fn blog(request: &azrun::http::Request, _: usize) -> Vec<u8> {
     match request.target.as_str() {
         "/" => html("<nav><a href='/about'>a</a><a href='/konto/x'>k</a></nav><a href='/new'>n</a><a href='/broken'>b</a><a href='/form'>f</a>"),
+        "/robots.txt" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nUser-agent: *\nSitemap: http://site.example.org/wp-sitemap.xml\n".to_vec(),
         "/sitemap.xml" => b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec(),
         "/wp-sitemap.xml" => html("<sitemapindex><sitemap><loc>http://site.example.org/posts.xml</loc></sitemap></sitemapindex>"),
         "/posts.xml" => html("<urlset><url><loc>http://site.example.org/old</loc><lastmod>2020-01-01</lastmod></url><url><loc>http://site.example.org/new</loc><lastmod>2026-01-01</lastmod></url></urlset>"),

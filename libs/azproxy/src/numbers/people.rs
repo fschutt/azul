@@ -138,6 +138,17 @@ static BEFORE_ONE: [&str; 43] = [
 /// The most bytes of a path that are looked at.
 const PATH_BYTES: usize = 4 * NAME_BYTES;
 
+/// The query of an address that several visitors asked for, as the owner may see it: with `*` for a value that looks made for one person.
+pub fn query_name(query: &str) -> String {
+    let part = |part: &str| match part.split_once('=') {
+        Some((name, value)) if is_personal(value) || BEFORE_ONE.iter().any(|word| name.eq_ignore_ascii_case(word)) => format!("{name}=*"),
+        Some(_) => part.to_string(),
+        None if is_personal(part) => "*".to_string(),
+        None => part.to_string(),
+    };
+    query.split('&').map(part).collect::<Vec<_>>().join("&")
+}
+
 /// The name of a page as it may be kept: the path without what follows a `;`, and with `*` for every part that looks made for one person.
 /// `None` for a path that is too long.
 #[must_use]

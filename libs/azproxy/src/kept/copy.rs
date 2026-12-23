@@ -12,12 +12,15 @@ use azul_crypto::compat::sha256;
 
 use super::{
     ask::{Ask, Class, Wants},
+    crowd::{Crowd, Visitor},
     marks::Reads,
+    rules::{has_name, Says},
+    why::{cookie_name, Why},
 };
 use crate::{h2::hpack, http::etag_matches};
 
-/// What the memory of a page costs besides its bytes.
-const OVERHEAD: usize = 512;
+/// What the memory of a page costs besides its bytes, with the count of its visitors.
+const OVERHEAD: usize = 512 + std::mem::size_of::<Crowd>();
 /// A body this short is sent as it is: a packed one would take as many packets.
 const SHORTEST_PACKED: usize = 512;
 /// The names that the hidden field of a form has when its value belongs to the visitor who got the page.
@@ -31,8 +34,8 @@ pub enum Not {
     /// The app has another answer for this address (a redirect, a 404): a copy that is there goes. `public` when the answer names nobody
     /// and may be given to everyone who asked at this moment.
     Other { status: u16, public: bool },
-    /// The page belongs to one visitor; the reason as a sentence without a subject.
-    Private(&'static str),
+    /// The page belongs to one visitor.
+    Private(Why),
     /// The page may have been cut on its way. Whether it was, [`super::render`] judges by the copy that is there and by what comes next.
     Doubt(Box<Doubt>),
 }
@@ -44,9 +47,6 @@ pub struct Doubt {
     /// Whether the answer said its length, so that only its end looks strange.
     pub has_length: bool,
 }
-
-/// Why a page that may have been cut is not kept.
-pub static NO_LENGTH: &str = "does not say its length and may have been cut";
 
 impl Not {
     /// A failure whose answer, if there is any, is given to nobody else.
@@ -62,8 +62,8 @@ impl Not {
             Not::Failed { why, .. } => why.clone(),
             Not::Other { status: 401 | 403, .. } => "needs a login".to_string(),
             Not::Other { status, .. } => format!("answers {status}"),
-            Not::Private(why) => (*why).to_string(),
-            Not::Doubt(_) => NO_LENGTH.to_string(),
+            Not::Private(why) => why.to_string(),
+            Not::Doubt(_) => Why::NoLength.to_string(),
         }
     }
 }
@@ -103,8 +103,7 @@ pub struct Made {
     pub tick: u64,
     pub reads: Reads,
     pub on_write: bool,
-    /// Whether somebody named the page (the publisher, or the choice of the deploy).
-    pub listed: bool,
+    pub says: Says,
 }
 
 /// A page or a file, ready to send.
@@ -124,6 +123,8 @@ pub struct Copy {
     pub pictures: Vec<(String, Arc<Copy>)>,
     /// The seconds since 1970 of the last request, not newer than eight seconds: all cores write it, so they write it rarely.
     asked: AtomicU64,
+    /// Who asks for the address of the page, whichever copy he gets; `None` for a file, and until the page is in the memory.
+    pub crowd: Option<Arc<Crowd>>,
     /// Set when somebody said that the page is out of date.
     old: AtomicBool,
 }
@@ -253,6 +254,20 @@ impl Copy {
         if now > self.asked.load(Ordering::Relaxed).saturating_add(ASKED_STEP) {
             self.asked.store(now, Ordering::Relaxed);
         }
+    }
+
+    /// Notes that a visitor asked: when, and that he is one more.
+    pub fn saw(&self, visitor: Option<Visitor>, now: u64) {
+        self.touch(now);
+        if let (Some(crowd), Some(visitor)) = (&self.crowd, visitor) {
+            crowd.saw(visitor, now);
+        }
+    }
+
+    /// About how many different visitors asked for the page lately.
+    #[must_use]
+    pub fn visitors(&self, now: u64) -> u32 {
+        self.crowd.as_ref().map_or(0, |crowd| crowd.visitors(now))
     }
 
     /// The seconds since 1970 of the last request, 0 for none.
@@ -387,6 +402,7 @@ impl Parts {
             br: self.br.as_ref().map(|body| self.form(&tag, Some("br"), body)),
             pictures: Vec::new(),
             asked: AtomicU64::new(0),
+            crowd: None,
             old: AtomicBool::new(false),
             parts: self,
         }
@@ -439,12 +455,14 @@ pub fn body_of(answer: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&answer[..end + 4], &answer[end + 4..]))
 }
 
-/// Judges the whole answer of the app, as the relay wrote it. `added` are the headers that the proxy put after the ones of the app.
+/// Judges the whole answer of the app, as the relay wrote it. `added` are the headers that the proxy put after the ones of the app, `cookies` the names
+/// of the cookies of which the owner of the site says that they change no page: one that the answer sets does not go into the page, and nobody who gets
+/// the page gets it.
 ///
 /// # Errors
 ///
 /// Why it is no page to keep.
-pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
+pub fn read(answer: &[u8], added: &[(String, String)], cookies: &[String]) -> Result<Parts, Not> {
     let broken = || Not::failed("the app sent no whole answer");
     let (head, body) = body_of(answer).ok_or_else(broken)?;
     let head = azrun::http::read_answer(&mut std::io::Cursor::new(head), head.len()).map_err(|_| broken())?;
@@ -459,9 +477,14 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
     let status = head.status;
     let mut parts = Parts { added: added.to_vec(), ..Parts::default() };
     let mut private = None;
+    let mut left_out = false;
     let theirs = head.headers.len().saturating_sub(added.len());
     for (name, value) in &head.headers[..theirs] {
         let lower = name.to_ascii_lowercase();
+        if lower == "set-cookie" && has_name(cookies.iter().map(String::as_str), cookie_name(value)) {
+            left_out = true;
+            continue;
+        }
         private = of_one_visitor(&lower, value).or(private);
         match lower.as_str() {
             "cache-control" => parts.cache_control = if parts.cache_control.is_empty() { value.clone() } else { format!("{}, {value}", parts.cache_control) },
@@ -472,7 +495,7 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
                         "" | "accept-encoding" | "cookie" => {}
                         "user-agent" => parts.varies.phone = true,
                         "accept-language" => parts.varies.language = true,
-                        _ => private = Some("differs by a header of the visitor"),
+                        other => private = Some(Why::differs(other)),
                     }
                 }
             }
@@ -482,8 +505,8 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
             _ => parts.headers.push((name.clone(), value.clone())),
         }
     }
-    // What names nobody may be given to all who asked at this moment, when it is the same for all of them.
-    let public = private.is_none() && parts.varies == Varies::default();
+    // What names nobody may be given to all who asked at this moment, when it is the same for all of them. It is given as it came, with every cookie.
+    let public = private.is_none() && !left_out && parts.varies == Varies::default();
     if status < 200 || status >= 500 || matches!(status, 408 | 425 | 429) {
         return Err(Not::Failed { why: format!("answered {status}"), public });
     }
@@ -498,7 +521,7 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
             return Err(Not::failed("the page is empty or ends in an error of PHP"));
         }
         if has_form_token(body) {
-            return Err(Not::Private("has a form token"));
+            return Err(Not::Private(Why::FormToken));
         }
     }
     parts.plain = Arc::from(body);
@@ -509,14 +532,14 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
 }
 
 /// Why an answer with this header is for one visitor alone, when it is. `lower` is the name in small letters.
-fn of_one_visitor(lower: &str, value: &str) -> Option<&'static str> {
+fn of_one_visitor(lower: &str, value: &str) -> Option<Why> {
     match lower {
-        "set-cookie" => Some("sets a cookie"),
-        "content-encoding" if !value.eq_ignore_ascii_case("identity") => Some("is packed by the app"),
+        "set-cookie" => Some(Why::sets_cookie(value)),
+        "content-encoding" if !value.eq_ignore_ascii_case("identity") => Some(Why::PackedByApp),
         "cache-control" | "pragma" => {
             let low = value.to_ascii_lowercase();
             let says = |word: &str| low.split(',').any(|part| part.split('=').next().unwrap_or("").trim() == word);
-            [("private", "is private"), ("no-store", "sends no-store"), ("no-cache", "sends no-cache")].into_iter().find(|(word, _)| says(word)).map(|(_, why)| why)
+            [("private", Why::IsPrivate), ("no-store", Why::NoStore), ("no-cache", Why::NoCache)].into_iter().find(|(word, _)| says(word)).map(|(_, why)| why)
         }
         _ => None,
     }

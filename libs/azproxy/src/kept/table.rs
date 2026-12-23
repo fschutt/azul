@@ -9,6 +9,7 @@ use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
 use super::{
     ask::{address, Ask, Class, Door, Ports},
     copy::{Copy, Varies},
+    crowd::{Crowd, Lot},
     rules::Rules,
 };
 
@@ -27,6 +28,12 @@ impl Page {
     #[must_use]
     pub fn class(&self, ask: &Ask<'_>, door: Door) -> Class {
         class_of(self.varies, ask, door)
+    }
+
+    /// The visitors of the page: every copy has the same.
+    #[must_use]
+    pub fn crowd(&self) -> Option<Arc<Crowd>> {
+        self.copies.first().and_then(|copy| copy.crowd.clone())
     }
 
     fn copy(&self, ask: &Ask<'_>, door: Door) -> Option<&Arc<Copy>> {
@@ -97,6 +104,8 @@ pub type Files = HashMap<Arc<str>, Arc<Copy>>;
 /// What the threads that answer know of a site.
 #[derive(Clone, Default)]
 pub struct View {
+    /// Turns the address of a visitor into the number that the pages count.
+    pub lot: Lot,
     /// The host in small letters; empty while the site answers nothing from memory.
     pub host: Arc<str>,
     pub root: [u8; 32],

@@ -14,11 +14,12 @@ fn the_links_of_a_front_page_are_read_menu_first() {
         <a href="/first-post/">x</a> <!-- <a href="/in-a-comment/"> -->
         <nav><ul><li><a class="x>y" HREF="https://blog.example/about/#team">About</a><li><a href='/shop?cat=2&amp;page=1'>Shop</a></ul></nav>
         <a href="https://other.example/">x</a><a href="//blog.example">x</a><a href="mailto:a@b.c">x</a><a href="javascript:void(0)">x</a>
-        <a href="/first-post/">again</a><a href="/wp-admin/">x</a><a href="/file.pdf">x</a><a href="second-post/">x</a><a rel="nofollow" href="/reply">x</a>
+        <a href="/first-post/">again</a><a href="/admin/">x</a><a href="/file.pdf">x</a><a href="second-post/">x</a><a rel="nofollow" href="/reply">x</a><a rel="external nofollow" href="/shop?wish=3">x</a><a rel="nofollow ugc" href="/shop?color=3">a comment</a><a href="/item/5/delete">x</a><a href="/like/17">x</a>
         <img src="/a.png" alt="<a href='/in-an-attribute'>"><img src="data:image/png;base64,xx"></body>"##;
     let found = links(HOST, "/", html);
     let pages: Vec<(&str, &str)> = found.pages.iter().map(|(by, address)| (by.word(), address.as_str())).collect();
     assert_eq!(pages, [("menu", "/about/"), ("menu", "/shop?cat=2&page=1"), ("feed", "/feed/"), ("link", "/first-post/"), ("link", "/"), ("link", "/second-post/")]);
+    assert_eq!(found.left_alone, ["/shop?wish=3"]);
     assert_eq!(found.files, ["/wp-content/a.css?ver=6&x=1", "/wp-includes/b.js", "/a.png"]);
 }
 

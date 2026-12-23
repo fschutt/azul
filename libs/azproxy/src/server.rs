@@ -1366,7 +1366,7 @@ impl Lane {
         if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
-            if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
+            if let Some(given) = seat.give(sites, head, address, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
                 let len = given.body.map_or(0, |body| body.len());
                 let way = if given.copy.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
                 given.shared.traffic.count(given.version, given.status, asked.elapsed(), way, crate::traffic::Fault::None, address);

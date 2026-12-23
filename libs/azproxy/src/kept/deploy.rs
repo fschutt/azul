@@ -39,8 +39,8 @@ const MOST_SITEMAPS: usize = 5;
 const MOST_LIST: usize = 4 * 1024 * 1024;
 /// The most lines of a report.
 const MOST_LINES: usize = 2_500;
-/// Where a site has its list of pages.
-static SITEMAPS: [&str; 3] = ["/sitemap.xml", "/wp-sitemap.xml", "/sitemap_index.xml"];
+/// Where a site has its list of pages when its `robots.txt` names none.
+static SITEMAPS: [&str; 2] = ["/sitemap.xml", "/sitemap_index.xml"];
 /// Languages that a site may have besides its own, for the test whether it answers in the language of the visitor.
 static LANGUAGES: [&str; 2] = ["en", "es,fr,de,it,pt,nl,pl"];
 
@@ -266,6 +266,8 @@ struct Work<'a> {
     kept: &'a Kept,
     site: &'a Arc<Site>,
     rules: Arc<Rules>,
+    /// The most pages that are made.
+    most: usize,
     setup: &'a Setup<'a>,
     until: Instant,
     found: Mutex<Found>,
@@ -283,7 +285,6 @@ impl Work<'_> {
 
     /// Puts pages in the line, each once. A page that the rules do not keep is named in the report when the publisher asked for it.
     fn add(&self, pages: impl IntoIterator<Item = (By, String)>) {
-        let most = self.rules.pick.max(self.rules.listed.len());
         let mut text = String::new();
         for (by, page) in pages {
             let (path, query) = page.split_once('?').unwrap_or((&page, ""));
@@ -291,9 +292,9 @@ impl Work<'_> {
                 continue;
             }
             let (path, query) = text.split_once('?').unwrap_or((&text, ""));
-            if self.kept.keeps(&self.site.root, path, query).is_none() {
+            if let Err(why) = self.kept.keeps(&self.site.root, path, query) {
                 if by == By::Listed {
-                    self.line(Line { page: text.clone(), by, took_ms: 0, bytes: None, why: Some("is not kept by the rules".to_string()) });
+                    self.line(Line { page: text.clone(), by, took_ms: 0, bytes: None, why: Some(why.to_string()) });
                 }
                 continue;
             }
@@ -302,7 +303,7 @@ impl Work<'_> {
             if !found.seen.insert(Arc::clone(&page)) {
                 continue;
             }
-            if found.seen.len() > most {
+            if found.seen.len() > self.most {
                 found.left += 1;
             } else {
                 found.waiting.push_back((by, page));
@@ -321,7 +322,10 @@ impl Work<'_> {
     fn make(&self, by: By, page: &Arc<str>) -> Option<Arc<Copy>> {
         let id = Id { root: self.site.root, text: Arc::clone(page), door: self.setup.door };
         let class = Class { door: id.door, ..Class::default() };
-        self.kept.add_listed(&id.root, page);
+        // What visitors ask for keeps its place because of them, and not for ever.
+        if by != By::Visitors {
+            self.kept.add_listed(&id.root, page);
+        }
         let there = self.kept.before(&id, class).filter(|copy| !copy.is_old());
         let (copy, took_ms, why) = match (there, self.kept.flights().begin(&id)) {
             (Some(copy), _) => (Some(copy), 0, None),
@@ -386,7 +390,8 @@ impl Work<'_> {
     fn sitemap(&self) -> Vec<String> {
         let host = self.kept.host();
         let read = |text: &str| self.look(text, false, "").and_then(|body| String::from_utf8(body).ok()).map(|xml| pick::sitemap(&host, &xml));
-        for name in SITEMAPS {
+        let named = self.look("/robots.txt", false, "").map(|body| pick::sitemaps(&host, &String::from_utf8_lossy(&body))).unwrap_or_default();
+        for name in named.iter().map(String::as_str).chain(SITEMAPS) {
             let Some((mut pages, lists)) = read(name) else { continue };
             for list in lists.iter().take(MOST_SITEMAPS) {
                 if !self.time_is_over() {
@@ -420,10 +425,14 @@ pub fn prepare(kept: &Kept, site: &Arc<Site>, setup: &Setup<'_>) -> Report {
     if let Some(rules) = kept.rules(&site.root) {
         let picks = rules.pick > 0;
         let listed: Vec<(By, String)> = rules.listed.iter().map(|page| (By::Listed, page.clone())).collect();
-        let work = Work { kept, site, rules, setup, until: began + MOST_RENDERING, found: Mutex::new(Found { waiting: VecDeque::new(), seen: HashSet::new(), begun: 0, left: 0 }), lines: Mutex::new(Vec::new()) };
+        // What many ask for in the version that is live is there in the new one before it is.
+        let popular = kept.popular_for(&site.root, report.at);
+        let most = rules.pick.max(rules.listed.len()).saturating_add(popular.len());
+        let work = Work { kept, site, rules, most, setup, until: began + MOST_RENDERING, found: Mutex::new(Found { waiting: VecDeque::new(), seen: HashSet::new(), begun: 0, left: 0 }), lines: Mutex::new(Vec::new()) };
         // The names of the queries that the publisher wrote make pages before anybody links to them.
         kept.learn_links(&site.root, &listed);
         work.add(listed);
+        work.add(popular.into_iter().map(|page| (By::Visitors, page.to_string())));
         if picks {
             let front: Arc<str> = Arc::from("/");
             work.add([(By::Front, "/".to_string())]);
