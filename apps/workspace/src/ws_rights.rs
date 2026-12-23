@@ -89,7 +89,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         // the keys of this computer, for the one who has them
         Act::Recovery(_) => Need::Person,
         Act::Ssh(act) => ssh(act),
-        Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Back(_)) => Need::Person,
+        Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Back(_) | RunnersAct::Understood(_)) => Need::Person,
         Act::Runners(_) => servers(RUNNERS),
         Act::Pages(act) => pages(act),
         Act::Monitor(act) => monitor(act),

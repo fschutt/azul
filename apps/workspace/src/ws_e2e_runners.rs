@@ -30,6 +30,7 @@ const SCENES: [&str; 24] = [
     "runs",
     "secrets",
     "agents",
+    "compute",
     "times",
     "times-quarter",
     "sheet-secret-new",
@@ -37,6 +38,8 @@ const SCENES: [&str; 24] = [
     "sheet-secret-remove",
     "sheet-agent-new",
     "sheet-agent-remove",
+    "sheet-compute-on",
+    "sheet-compute-understood",
     "sheet-add-runner",
     "runners-publish-folder",
     "runners-publish",
@@ -122,7 +125,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.sheet = Sheet::Runners(RunnerSheet::Runner { id: first });
         }
         "times" | "times-quarter" => {
-            start(ws, 5);
+            start(ws, 6);
             ws.services.backends.times = std::sync::Arc::new(crate::ws_times::SampleTimes(azul_appkit::update::unix_now()));
             ws.times_ui = crate::ws_times::TimesUi::default();
             times(ws, if name == "times" { TimesAct::Look } else { TimesAct::Range(90) });
@@ -133,6 +136,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "secrets" => start(ws, 2),
         "agents" => start(ws, 3),
+        "compute" => start(ws, 4),
         "sheet-secret-new" => {
             start(ws, 2);
             open(ws, RunnerSheet::Secret { rename: None });
@@ -159,6 +163,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, 3);
             let id = agent(ws, "Release agent");
             open(ws, RunnerSheet::RemoveAgent { id });
+        }
+        "sheet-compute-on" => {
+            start(ws, 4);
+            let id = runner(ws, "Build runner 1");
+            open(ws, RunnerSheet::Compute { runner: id });
+        }
+        "sheet-compute-understood" => {
+            start(ws, 4);
+            let id = runner(ws, "Build runner 1");
+            open(ws, RunnerSheet::Compute { runner: id });
+            press(ws, Act::Runners(RunnersAct::Understood(true)));
         }
         "sheet-add-runner" => {
             start(ws, 0);

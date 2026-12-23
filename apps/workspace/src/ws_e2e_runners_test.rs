@@ -25,7 +25,7 @@ fn every_scene_of_the_runners_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scenes_open_the_tab_their_names_say() {
-    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents")] {
+    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents"), ("compute", 4, "compute")] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.tab, tab, "{name}");
@@ -53,6 +53,8 @@ fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
         ("sheet-secret-remove", "secret-remove"),
         ("sheet-agent-new", "agent-new"),
         ("sheet-agent-remove", "agent-remove"),
+        ("sheet-compute-on", "compute"),
+        ("sheet-compute-understood", "compute"),
         ("sheet-add-runner", "add-server"),
     ] {
         let mut ws = window();
@@ -71,6 +73,10 @@ fn the_forms_are_filled_the_way_the_pictures_need_them() {
     scene(&mut ws, "sheet-add-runner").expect("a scene");
     assert_eq!(ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));
     assert_eq!(ws.drafts.server_host, "198.51.100.24");
+    scene(&mut ws, "sheet-compute-on").expect("a scene");
+    assert!(!ws.runners_ui.understood);
+    scene(&mut ws, "sheet-compute-understood").expect("a scene");
+    assert!(ws.runners_ui.understood);
 }
 
 #[test]
@@ -96,7 +102,7 @@ fn the_limited_scene_has_a_member_who_acts_and_the_empty_one_has_no_runner() {
 #[test]
 fn the_scenes_fix_the_day_so_that_the_date_of_the_pictures_stays() {
     let mut ws = window();
-    scene(&mut ws, "agents").expect("a scene");
+    scene(&mut ws, "compute").expect("a scene");
     assert_eq!(ws.today(), azworkspace_core::groups::day_of(1_800_000_000));
 }
 

@@ -83,7 +83,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT One runner in a sheet: its switches"
+        "text": "SHOT One runner in a sheet: its switches and the compute line"
       },
       {
         "op": "take_screenshot"
@@ -340,6 +340,98 @@
       {
         "op": "print",
         "text": "SHOT Remove an agent: one question and a red button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-compute-on"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-understood"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I understand what this means."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "compute"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Turn on confidential compute: what it means, and the sentence to tick before the button works"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-compute-understood"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-understood"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-go"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "compute"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The sentence is ticked: the button turns on"
       },
       {
         "op": "take_screenshot"

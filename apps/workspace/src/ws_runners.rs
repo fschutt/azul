@@ -31,6 +31,8 @@ pub(crate) enum RunnerSheet {
     Agent,
     /// Take an agent out of the list: asked once.
     RemoveAgent { id: String },
+    /// What the compute choice means, before it is turned on.
+    Compute { runner: String },
 }
 
 /// What the buttons of the Runners section do.
@@ -52,14 +54,20 @@ pub(crate) enum RunnersAct {
     SaveAgent,
     ConfirmAgent(String),
     RemoveAgent(String),
+    /// The sentence "I understand" of the compute sheet.
+    Understood(bool),
+    ComputeOn(String),
+    ComputeOff(String),
+    ComputeIdle { runner: String, idle_only: bool },
 }
 
-/// The pages of the section: the runners, the names of the secrets, the agents.
+/// The pages of the section: the runners, the names of the secrets, the agents, the compute choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunnersPage {
     Runners,
     Secrets,
     Agents,
+    Compute,
 }
 
 /// The texts of the Runners section that are typed.
@@ -109,6 +117,8 @@ impl fmt::Debug for RunnersDrafts {
 pub(crate) struct RunnersUi {
     /// The runner the Runners tab shows.
     pub(crate) runner: Option<String>,
+    /// Whether the person said they understand what the compute choice means.
+    pub(crate) understood: bool,
     pub(crate) drafts: RunnersDrafts,
 }
 
@@ -158,6 +168,7 @@ pub(crate) fn name(sheet: &RunnerSheet) -> &'static str {
         RunnerSheet::RemoveSecret { .. } => "secret-remove",
         RunnerSheet::Agent => "agent-new",
         RunnerSheet::RemoveAgent { .. } => "agent-remove",
+        RunnerSheet::Compute { .. } => "compute",
     }
 }
 
@@ -173,6 +184,7 @@ fn back_to(f: &Facts<'_>, runner: Option<&str>, cmds: &mut Vec<Cmd>) {
 fn open_sheet(st: &mut RunnersUi, model: &Workspace, sheet: RunnerSheet, cmds: &mut Vec<Cmd>) {
     st.drafts.secret.clear();
     st.drafts.agent.clear();
+    st.understood = false;
     cmds.push(Cmd::Unfocus);
     if let RunnerSheet::Secret { rename: Some(id) } = &sheet {
         st.drafts.secret = model.runners.secret(id).map(|s| s.name.clone()).unwrap_or_default();
@@ -239,7 +251,22 @@ pub(crate) fn update(st: &mut RunnersUi, model: &mut Workspace, f: &Facts<'_>, s
                 cmds.push(Cmd::Close);
             }
         }
-
+        RunnersAct::Understood(yes) => st.understood = yes,
+        RunnersAct::ComputeOn(runner) => {
+            let result = model.set_compute(&c, &runner, true, st.understood);
+            if done(result, |()| Vec::new(), &mut cmds) {
+                st.understood = false;
+                cmds.push(Cmd::Close);
+            }
+        }
+        RunnersAct::ComputeOff(runner) => {
+            let result = model.set_compute(&c, &runner, false, false);
+            done(result, |()| Vec::new(), &mut cmds);
+        }
+        RunnersAct::ComputeIdle { runner, idle_only } => {
+            let result = model.set_compute_idle_only(&c, &runner, idle_only);
+            done(result, |()| Vec::new(), &mut cmds);
+        }
     }
     cmds
 }

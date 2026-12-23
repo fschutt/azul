@@ -73,6 +73,7 @@ fn a_member_who_presses_a_switch_gets_words_and_nothing_changes() {
     for act in [
         RunnersAct::Duty { runner: first.clone(), duty: Duty::Test, on: false },
         RunnersAct::Offload { runner: first.clone(), on: false },
+        RunnersAct::ComputeOff(first.clone()),
         RunnersAct::AddRunner,
     ] {
         let cmds = go(&mut st, &mut model, &stage, None, act);
@@ -159,6 +160,7 @@ fn every_sheet_has_a_name_of_its_own_for_the_state_op() {
         RunnerSheet::RemoveSecret { id: "s".into() },
         RunnerSheet::Agent,
         RunnerSheet::RemoveAgent { id: "a".into() },
+        RunnerSheet::Compute { runner: "r".into() },
     ];
     let mut names: Vec<&str> = sheets.iter().map(name).collect();
     names.sort_unstable();
@@ -174,9 +176,11 @@ fn a_sheet_opens_with_an_empty_form_the_cursor_nowhere_and_without_the_last_word
     let mut st = RunnersUi::default();
     st.drafts.secret = "Half typed".to_string();
     st.drafts.agent = "Half typed too".to_string();
+    st.understood = true;
     let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
     assert_eq!(shape(&cmds), ["unfocus", "quiet", "open"]);
     assert!(st.drafts.secret.is_empty() && st.drafts.agent.is_empty());
+    assert!(!st.understood, "the next sheet asks again");
     assert!(matches!(cmds.last(), Some(Cmd::Open(RunnerSheet::Secret { rename: None }))));
 }
 
@@ -396,6 +400,43 @@ fn removing_an_agent_takes_it_from_every_runner() {
     assert_eq!(shape(&cmds), ["quiet", "save", "close"]);
     assert!(model.runners.agent(&id).is_none());
     assert!(model.runners.settings.iter().all(|s| !s.agents.contains(&id)));
+}
+
+// ---- compute ----
+
+#[test]
+fn compute_is_not_turned_on_until_the_person_says_they_understand() {
+    let (mut model, stage) = world();
+    let first = runner(&model, "Build runner 1");
+    let mut st = RunnersUi::default();
+    let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::ComputeOn(first.clone()));
+    assert_eq!(shape(&cmds), ["notice"]);
+    assert_eq!(said(&cmds), Some("azworkspace-runners-compute-confirm"));
+    assert!(!model.runners.setting(&first).compute.on);
+    let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::Understood(true));
+    assert!(cmds.is_empty());
+    assert!(st.understood);
+    let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::ComputeOn(first.clone()));
+    assert_eq!(shape(&cmds), ["quiet", "save", "close"]);
+    let compute = model.runners.setting(&first).compute;
+    assert!(compute.on && compute.idle_only);
+    assert_eq!(compute.since, Some(day_of(Stage::NOW)));
+    assert!(!st.understood, "the next sheet asks again");
+}
+
+#[test]
+fn compute_is_turned_off_with_one_press_and_the_idle_choice_is_kept_apart() {
+    let (mut model, stage) = world();
+    let second = runner(&model, "Build runner 2");
+    let mut st = RunnersUi::default();
+    let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false });
+    assert_eq!(shape(&cmds), ["quiet", "save"]);
+    assert!(!model.runners.setting(&second).compute.idle_only);
+    let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::ComputeOff(second.clone()));
+    assert_eq!(shape(&cmds), ["quiet", "save"]);
+    let compute = model.runners.setting(&second).compute;
+    assert!(!compute.on);
+    assert_eq!(compute.since, None);
 }
 
 // ---- a phone goes back to the runner ----

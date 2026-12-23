@@ -1900,12 +1900,14 @@ azworkspace-view-runners = Runners
 azworkspace-view-runs = Runs
 azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
+azworkspace-view-compute = Compute
 azworkspace-view-times = Time
 azworkspace-server-role = What is it for?
 azworkspace-runners-add = Add a runner
 azworkspace-runners-empty = No runner yet
 azworkspace-runners-tag-build = Builds
 azworkspace-runners-tag-test = Tests
+azworkspace-runners-tag-compute = Compute on
 azworkspace-runners-count-secrets = { $count ->
     [one] 1 secret
    *[other] { $count } secrets
@@ -1923,6 +1925,9 @@ azworkspace-runners-secrets-none = No secret names yet.
 azworkspace-runners-agents-title = Agents that may send runs here
 azworkspace-runners-agents-none = No agents yet
 azworkspace-runners-agent-waiting = Not confirmed yet
+azworkspace-runners-compute-line-off = Confidential compute is off for this runner.
+azworkspace-runners-compute-line-idle = Confidential compute enabled when runner is idle.
+azworkspace-runners-compute-line-always = Confidential compute is on for this runner, also while it works.
 azworkspace-secrets-add = Add a secret name
 azworkspace-secrets-empty = No secret names yet.
 azworkspace-secrets-seen-by = Seen by: { $runners }
@@ -1956,6 +1961,22 @@ azworkspace-agents-add-go = Add the agent
 azworkspace-agents-remove-title = Remove { $name }?
 azworkspace-agents-remove-lead = Removes the agent from the list and from every runner.
 azworkspace-agents-remove-go = Remove the agent
+azworkspace-compute-title = Confidential compute
+azworkspace-compute-what-1 = Participating runners can accept encrypted external jobs while idle.
+azworkspace-compute-what-2 = You cannot read what such a job holds. The job cannot read your files or your secrets.
+azworkspace-compute-what-3 = It uses the processor and the memory of the runner.
+azworkspace-compute-note = The app only records your choice. No runner takes a sealed job yet.
+azworkspace-compute-empty = No runner yet. Add one on the Runners tab.
+azworkspace-compute-off = Off
+azworkspace-compute-on = On
+azworkspace-compute-on-since = On since { $date }
+azworkspace-compute-idle-only = Only while the runner is idle
+azworkspace-compute-turn-on = Turn on
+azworkspace-compute-turn-off = Turn off
+azworkspace-compute-sheet-title = Turn on confidential compute
+azworkspace-compute-sheet-lead = { $runner } may then be given sealed jobs from other teams.
+azworkspace-compute-understand = I understand what this means.
+azworkspace-compute-go = Turn on
 azworkspace-groups-unnamed = A group with no name
 
 # Follow-up lane: Epik as a registrar (WS-27)

@@ -1,5 +1,5 @@
 //! The Runners section: the runners with what each may do and see (Runners), the names of the
-//! secrets (Secrets) and the agents (Agents). On a
+//! secrets (Secrets), the agents (Agents), and the choice for confidential compute (Compute). On a
 //! phone the list is the page and the open runner is a bottom sheet.
 //!
 //! Every switch is there only when the person who acts may change the runners; when they may not,
@@ -21,7 +21,8 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws_actions::Act,
-    ws_groups_ui::{icon_in, tag, GREEN, PICKED, YELLOW},
+    ws_groups::date_words,
+    ws_groups_ui::{icon_in, tag, GREEN, GREY, PICKED, YELLOW},
     ws_look::{self, button, card, code, controls, dot, frame_page, heading, idle_button, muted, plain, pressable, primary},
     ws_mesh::MeshUi,
     ws_runners::{agent_name, open_runner, runner_name, secret_name, RunnerSheet, RunnersAct, RunnersPage, RunnersUi},
@@ -38,6 +39,7 @@ pub(crate) fn page(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'
     match page {
         RunnersPage::Secrets => secrets(model, f, app),
         RunnersPage::Agents => agents(model, f, app),
+        RunnersPage::Compute => compute(model, f, app),
         RunnersPage::Runners => runners(st, mesh, model, f, app, publish),
     }
 }
@@ -68,11 +70,14 @@ pub(crate) fn names(list: &[String]) -> String {
 // ---- the runners ----
 
 fn runner_row(app: &RefAny, row: &RunnerRow, index: usize, selected: bool) -> Dom {
-    let tags: Vec<Dom> = row
+    let mut tags: Vec<Dom> = row
         .duties
         .iter()
         .map(|duty| tag(&t(if *duty == Duty::Build { "azworkspace-runners-tag-build" } else { "azworkspace-runners-tag-test" }), GREEN))
         .collect();
+    if row.compute {
+        tags.push(tag(&t("azworkspace-runners-tag-compute"), YELLOW));
+    }
     let counts = format!(
         "{}, {}",
         t_args("azworkspace-runners-count-secrets", &[("count", Arg::from(row.secrets))]),
@@ -128,7 +133,8 @@ fn runners(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app:
     frame_page("workspace-page-runners", children)
 }
 
-/// One runner: what it may do, which secret names it may see, which agents may send it runs.
+/// One runner: what it may do, which secret names it may see, which agents may send it runs, and
+/// how it stands with confidential compute.
 pub(crate) fn runner_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
     let Some(row) = model.runner_rows().into_iter().find(|r| r.id == id) else {
         return card("workspace-runner-detail", vec![muted(&t("azworkspace-runners-none-open"))]);
@@ -194,7 +200,22 @@ pub(crate) fn runner_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &s
         );
         rows.push(label);
     }
+    // the compute choice
+    rows.push(heading(&t("azworkspace-compute-title")));
+    rows.push(plain(&compute_line(model, id)).with_id("workspace-runner-compute"));
     card("workspace-runner-detail", rows)
+}
+
+/// What is decided about confidential compute for a runner, in one sentence.
+pub(crate) fn compute_line(model: &Workspace, id: &str) -> String {
+    let compute = model.runners.setting(id).compute;
+    if !compute.on {
+        t("azworkspace-runners-compute-line-off")
+    } else if compute.idle_only {
+        t("azworkspace-runners-compute-line-idle")
+    } else {
+        t("azworkspace-runners-compute-line-always")
+    }
 }
 
 // ---- the secrets ----
@@ -272,10 +293,83 @@ fn agents(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     frame_page("workspace-page-agents", children)
 }
 
+// ---- compute ----
+
+fn compute(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
+    let may = f.may_manage_servers(model);
+    let note = card(
+        "workspace-compute-note",
+        vec![
+            heading(&t("azworkspace-compute-title")),
+            plain(&t("azworkspace-compute-what-1")),
+            plain(&t("azworkspace-compute-what-2")),
+            plain(&t("azworkspace-compute-what-3")),
+            muted(&t("azworkspace-compute-note")),
+        ],
+    );
+    let mut children = vec![pieces::column(&format!("background: {YELLOW}; border-radius: 8px;"), vec![note])];
+    let rows = model.runner_rows();
+    if rows.is_empty() {
+        children.push(muted(&t("azworkspace-compute-empty")).with_id("workspace-compute-empty"));
+    }
+    for (i, row) in rows.iter().enumerate() {
+        children.push(compute_row(model, app, row, i, may));
+    }
+    frame_page("workspace-page-compute", children)
+}
+
+fn compute_row(model: &Workspace, app: &RefAny, row: &RunnerRow, index: usize, may: bool) -> Dom {
+    let setting = model.runners.setting(&row.id);
+    let state = match setting.compute.since {
+        Some(day) if setting.compute.on => tag(&t_args("azworkspace-compute-on-since", &[("date", Arg::from(date_words(day)))]), GREEN),
+        _ if setting.compute.on => tag(&t("azworkspace-compute-on"), GREEN),
+        _ => tag(&t("azworkspace-compute-off"), GREY),
+    };
+    let lines = vec![
+        pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())),
+        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(row.host.as_str())),
+    ];
+    let mut cells = vec![dot(row.level), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), state];
+    let runner = row.id.clone();
+    let mut buttons = Vec::new();
+    if setting.compute.on {
+        let off = act(RunnersAct::ComputeOff(runner.clone()));
+        buttons.push(if may {
+            button(app, "azworkspace-compute-turn-off", &format!("workspace-compute-off-{index}"), off)
+        } else {
+            idle_button(app, "azworkspace-compute-turn-off", &format!("workspace-compute-off-{index}"), off, "azworkspace-runners-not-allowed")
+        });
+    } else {
+        let on = act(RunnersAct::Sheet(RunnerSheet::Compute { runner: runner.clone() }));
+        buttons.push(if may {
+            primary(app, "azworkspace-compute-turn-on", &format!("workspace-compute-on-{index}"), on)
+        } else {
+            idle_button(app, "azworkspace-compute-turn-on", &format!("workspace-compute-on-{index}"), on, "azworkspace-runners-not-allowed")
+        });
+    }
+    cells.push(controls(buttons));
+    let mut rows = vec![pieces::flex_row("gap: 12px; align-items: center; flex-wrap: wrap; min-width: 0px;", cells)];
+    if setting.compute.on {
+        rows.push(switch(
+            app,
+            &format!("workspace-compute-idle-{index}"),
+            &t("azworkspace-compute-idle-only"),
+            setting.compute.idle_only,
+            act(RunnersAct::ComputeIdle { runner, idle_only: !setting.compute.idle_only }),
+            may,
+        ));
+    }
+    pieces::column(
+        "gap: 4px; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
+        rows,
+    )
+    .with_id(format!("workspace-compute-row-{index}").as_str())
+}
+
 /// The names the sheets and the cards use for what is open.
 pub(crate) fn title_of(model: &Workspace, sheet: &RunnerSheet) -> String {
     match sheet {
-        RunnerSheet::Runner { id } => runner_name(model, id),
+        RunnerSheet::Runner { id } | RunnerSheet::Compute { runner: id } => runner_name(model, id),
         RunnerSheet::RemoveSecret { id } => secret_name(model, id),
         RunnerSheet::RemoveAgent { id } => agent_name(model, id),
         RunnerSheet::Secret { rename } => rename.as_deref().map(|id| secret_name(model, id)).unwrap_or_default(),

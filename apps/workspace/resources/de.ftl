@@ -1900,12 +1900,14 @@ azworkspace-view-runners = Runner
 azworkspace-view-runs = Läufe
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
+azworkspace-view-compute = Rechnen
 azworkspace-view-times = Zeit
 azworkspace-server-role = Wofür ist er da?
 azworkspace-runners-add = Runner hinzufügen
 azworkspace-runners-empty = Noch kein Runner
 azworkspace-runners-tag-build = Baut
 azworkspace-runners-tag-test = Testet
+azworkspace-runners-tag-compute = Rechnen an
 azworkspace-runners-count-secrets = { $count ->
     [one] 1 Geheimnis
    *[other] { $count } Geheimnisse
@@ -1923,6 +1925,9 @@ azworkspace-runners-secrets-none = Noch keine Geheimnisnamen.
 azworkspace-runners-agents-title = Agenten, die hierher Läufe senden dürfen
 azworkspace-runners-agents-none = Noch keine Agenten
 azworkspace-runners-agent-waiting = Noch nicht bestätigt
+azworkspace-runners-compute-line-off = Vertrauliches Rechnen ist für diesen Runner aus.
+azworkspace-runners-compute-line-idle = Vertrauliches Rechnen ist für diesen Runner an, nur wenn er nichts zu tun hat.
+azworkspace-runners-compute-line-always = Vertrauliches Rechnen ist für diesen Runner an, auch während er arbeitet.
 azworkspace-secrets-add = Geheimnisnamen hinzufügen
 azworkspace-secrets-empty = Noch keine Geheimnisnamen.
 azworkspace-secrets-seen-by = Gesehen von: { $runners }
@@ -1956,6 +1961,22 @@ azworkspace-agents-add-go = Agenten hinzufügen
 azworkspace-agents-remove-title = { $name } entfernen?
 azworkspace-agents-remove-lead = Entfernt den Agenten aus der Liste und von jedem Runner.
 azworkspace-agents-remove-go = Agenten entfernen
+azworkspace-compute-title = Vertrauliches Rechnen
+azworkspace-compute-what-1 = Ein Runner, der teilnimmt, kann versiegelte Aufträge anderer Teams bekommen, solange er nichts zu tun hat.
+azworkspace-compute-what-2 = Was ein solcher Auftrag enthält, lässt sich nicht lesen. Der Auftrag kann die Dateien und die Geheimnisse nicht lesen.
+azworkspace-compute-what-3 = Es nutzt Prozessor und Arbeitsspeicher des Runners.
+azworkspace-compute-note = Die App merkt sich nur die Wahl. Noch nimmt kein Runner einen versiegelten Auftrag an.
+azworkspace-compute-empty = Noch kein Runner. Einen auf dem Reiter „Runner“ hinzufügen.
+azworkspace-compute-off = Aus
+azworkspace-compute-on = An
+azworkspace-compute-on-since = An seit { $date }
+azworkspace-compute-idle-only = Nur, wenn der Runner nichts zu tun hat
+azworkspace-compute-turn-on = Einschalten
+azworkspace-compute-turn-off = Ausschalten
+azworkspace-compute-sheet-title = Vertrauliches Rechnen einschalten
+azworkspace-compute-sheet-lead = { $runner } kann dann versiegelte Aufträge anderer Teams bekommen.
+azworkspace-compute-understand = Ich verstehe, was das bedeutet.
+azworkspace-compute-go = Einschalten
 azworkspace-groups-unnamed = Eine Gruppe ohne Namen
 
 # Follow-up lane: Epik as a registrar (WS-27)

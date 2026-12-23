@@ -60,6 +60,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let which = match view {
         View::Secrets => RunnersPage::Secrets,
         View::Agents => RunnersPage::Agents,
+        View::Compute => RunnersPage::Compute,
         _ => RunnersPage::Runners,
     };
     // the card of the publish of the settings is the one of the Runners tab

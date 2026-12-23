@@ -265,18 +265,25 @@ The Agents tab of the Runners section on a desktop window (1280 x 800, flora): t
 
 1. Agents: three agents, the Nightly agent waits for somebody to confirm it
 
+## workspace_desktop_compute
+
+The Compute tab of the Runners section on a desktop window (1280 x 800, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
+
+1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
+
 ## workspace_desktop_runner_sheets
 
 What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
 
-1. One runner in a sheet: its switches
+1. One runner in a sheet: its switches and the compute line
 2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
 3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
 4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
 5. A new agent: the name and the note that it waits until somebody confirms it
 6. Remove an agent: one question and a red button
-7. The sentence is ticked: the button turns on
-8. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+7. Turn on confidential compute: what it means, and the sentence to tick before the button works
+8. The sentence is ticked: the button turns on
+9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_desktop_pages
 
@@ -600,18 +607,25 @@ The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915,
 
 1. Agents: three agents, the Nightly agent waits for somebody to confirm it
 
+## workspace_phone_compute
+
+The Compute tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
+
+1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
+
 ## workspace_phone_runner_sheets
 
 What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
 
-1. One runner in a sheet: its switches
+1. One runner in a sheet: its switches and the compute line
 2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
 3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
 4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
 5. A new agent: the name and the note that it waits until somebody confirms it
 6. Remove an agent: one question and a red button
-7. The sentence is ticked: the button turns on
-8. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+7. Turn on confidential compute: what it means, and the sentence to tick before the button works
+8. The sentence is ticked: the button turns on
+9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_phone_pages
 

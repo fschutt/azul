@@ -93,11 +93,17 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
         "azworkspace-runners-secret-name-empty",
         "azworkspace-runners-agent-name-empty",
         "azworkspace-runners-agent-unconfirmed",
+        "azworkspace-runners-compute-confirm",
+        "azworkspace-runners-compute-check-failed",
         "azworkspace-runners-settings-changed",
         "azworkspace-runners-empty",
         "azworkspace-runners-offload",
         "azworkspace-secrets-name-note",
         "azworkspace-agents-waiting",
+        "azworkspace-compute-what-2",
+        "azworkspace-compute-what-3",
+        "azworkspace-compute-note",
+        "azworkspace-compute-empty",
     ];
     for key in converted {
         let entry = german_entry(key);
