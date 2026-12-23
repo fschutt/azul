@@ -69,6 +69,9 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
             return Update::DoNothing;
         }
         room.server_text = text.to_string();
+        if text.trim().is_empty() {
+            return take_server_out(s, info);
+        }
         let Some(server) = rooms::normalize_server(text) else {
             room.server_ok = false;
             room.server_pending = false;
@@ -90,6 +93,31 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
     };
     spawn_http(info, data.clone(), job);
     Update::RefreshDom
+}
+
+/// The field was left empty: no meetings service is used from now on, also after a restart, until an address is typed.
+fn take_server_out(s: &mut MeetState, info: &mut CallbackInfo) -> Update {
+    if !without_server(s) {
+        return Update::DoNothing;
+    }
+    save_prefs(s, info);
+    Update::RefreshDom
+}
+
+/// [`take_server_out`] without the window: whether there was a service to take out.
+pub(crate) fn without_server(s: &mut MeetState) -> bool {
+    let Some(room) = s.room.as_mut().filter(|room| !room.worker.is_empty()) else {
+        return false;
+    };
+    room.worker.clear();
+    // an answer that is still on its way is of the service that went
+    room.checks = room.checks.wrapping_add(1);
+    room.server_ok = false;
+    room.server_pending = false;
+    room.server_status = no_server_notice();
+    rebind_for_server(s);
+    remember(s, |prefs| prefs.server = Some(rooms::SERVER_OFF.to_string()));
+    true
 }
 
 // ==== The iroh relay (Settings > Meetings) ====

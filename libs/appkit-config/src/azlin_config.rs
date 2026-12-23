@@ -446,6 +446,12 @@ pub fn is_synced(key: &str) -> bool {
 /// up against the live service, and a release never talks to `http://127.0.0.1:8081` (REVIEW P7).
 /// See [`crate::anchors`].
 pub use crate::anchors::DEFAULT_PROFILE;
+/// The value that takes the meetings service out: no address, whatever the profile names.
+pub const OFF: &str = "off";
+
+/// The engine's variable that names the scene file of a scripted run.
+pub const SCENE_VAR: &str = "AZ_E2E";
+
 /// The longest address taken (AzMeet's limit for its meeting server).
 const MAX_URL_CHARS: usize = 2048;
 
@@ -579,7 +585,7 @@ impl Profile {
 
     /// What the profile says of `endpoint` when the file, the environment
     /// and the flags say nothing; `None` = nothing (the token server's drive
-    /// bundle names the S3 endpoint, and no meeting server is deployed yet).
+    /// bundle names the S3 endpoint).
     ///
     /// The local addresses are the ports of the mocked services: `azctl dev
     /// up` binds the token server on 8081 and the S3 load balancer on 9000
@@ -600,6 +606,7 @@ impl Profile {
             (Profile::Local, Endpoint::Meet) => Some("http://127.0.0.1:8790"),
             (Profile::Trial, Endpoint::Token) => Some("https://token-trial.azlin.io"),
             (Profile::Production, Endpoint::Token) => Some(crate::anchors::TOKEN_SERVER),
+            (Profile::Production, Endpoint::Meet) => Some(crate::anchors::MEETINGS_SERVICE),
             (_, Endpoint::Relay) => Some("default"),
             _ => None,
         }
@@ -675,6 +682,7 @@ pub fn normalize_relay(input: &str) -> Result<String, String> {
 pub fn normalize_endpoint(endpoint: Endpoint, input: &str) -> Result<String, String> {
     match endpoint {
         Endpoint::Relay => normalize_relay(input),
+        Endpoint::Meet if input.trim().eq_ignore_ascii_case(OFF) => Ok(String::from(OFF)),
         _ => normalize_url(input),
     }
 }
@@ -1410,7 +1418,9 @@ pub fn resolve_layers(
     let endpoints = Endpoint::ALL.map(|endpoint| {
         let check = move |raw: &str| normalize_endpoint(endpoint, raw);
         let mut resolved = Resolved::unset();
-        if let Some(default) = profile.default_for(endpoint) {
+        // A run that a scene file drives asks the live meetings service nothing unless it names it.
+        let scripted = endpoint == Endpoint::Meet && profile == Profile::Production && env(SCENE_VAR).is_some();
+        if let Some(default) = profile.default_for(endpoint).filter(|_| !scripted) {
             resolved.offer(Source::Profile(profile), default, check);
         }
         if let Some((path, section)) = file {
@@ -1426,6 +1436,10 @@ pub fn resolve_layers(
         }
         if let Some(raw) = flags.get(endpoint) {
             resolved.offer(Source::Flag(endpoint.flag()), raw, check);
+        }
+        // Taken out by whoever said it last: no address, and the source says who.
+        if endpoint == Endpoint::Meet && resolved.value.as_deref() == Some(OFF) {
+            resolved.value = None;
         }
         resolved
     });
@@ -1658,7 +1672,7 @@ mod tests {
         assert_eq!(e.profile_setting.source, Source::Env(PROFILE_VAR));
         assert_eq!(e.url(Endpoint::Token), Some("https://token.azlin.io"));
         assert_eq!(e.url(Endpoint::Relay), Some("default"), "n0's relays until Azlin's is hosted");
-        assert_eq!(e.url(Endpoint::Meet), None, "no meeting server is deployed");
+        assert_eq!(e.url(Endpoint::Meet), Some("https://meet.azlin.io"));
 
         // The file's own address stays over any profile's.
         let path = Path::new("/c.json");
@@ -1715,6 +1729,41 @@ mod tests {
         assert_eq!(meet.source, Source::Profile(Profile::Local));
         assert_eq!(meet.rejected.len(), 1, "no scheme: {:?}", meet.rejected);
         assert_eq!(meet.rejected[0].0, Source::Env("AZMEET_WORKER"));
+    }
+
+    #[test]
+    fn the_meetings_service_is_there_without_a_setting_and_goes_only_when_somebody_takes_it_out() {
+        let none = |_: &str| None;
+        let shipped = resolve_layers(Profile::Production, None, &none, &EndpointFlags::default());
+        assert_eq!(shipped.url(Endpoint::Meet), Some(crate::anchors::MEETINGS_SERVICE));
+        assert_eq!(shipped.get(Endpoint::Meet).source, Source::Profile(Profile::Production));
+
+        let path = Path::new("/c.json");
+        let (config, problem) = AzlinConfig::parse(r#"{"endpoints": {"meet": " Off "}}"#);
+        assert!(problem.is_none(), "{problem:?}");
+        let out = resolve_layers(Profile::Production, Some((path, &config.endpoints)), &none, &EndpointFlags::default());
+        assert_eq!(out.url(Endpoint::Meet), None);
+        assert_eq!(out.get(Endpoint::Meet).source, Source::File(path.to_path_buf()), "the file says so");
+        let flags = EndpointFlags { meet: Some(String::from("https://meet.example")), ..EndpointFlags::default() };
+        let back = resolve_layers(Profile::Production, Some((path, &config.endpoints)), &none, &flags);
+        assert_eq!(back.url(Endpoint::Meet), Some("https://meet.example"));
+    }
+
+    #[test]
+    fn a_scripted_run_asks_the_live_meetings_service_nothing_unless_it_names_one() {
+        let scene = |name: &str| (name == SCENE_VAR).then(|| String::from("scene.json"));
+        let e = resolve_layers(Profile::Production, None, &scene, &EndpointFlags::default());
+        assert_eq!(e.url(Endpoint::Meet), None);
+        assert_eq!(e.url(Endpoint::Token), Some(crate::anchors::TOKEN_SERVER));
+        let named = |name: &str| match name {
+            SCENE_VAR => Some(String::from("scene.json")),
+            "AZMEET_WORKER" => Some(String::from("https://meet.example")),
+            _ => None,
+        };
+        let e = resolve_layers(Profile::Production, None, &named, &EndpointFlags::default());
+        assert_eq!(e.url(Endpoint::Meet), Some("https://meet.example"));
+        let local = resolve_layers(Profile::Local, None, &scene, &EndpointFlags::default());
+        assert_eq!(local.url(Endpoint::Meet), Some("http://127.0.0.1:8790"));
     }
 
     #[test]
