@@ -19,7 +19,7 @@ use crate::{
     imap_actions::{self, ImapAction},
     rules::{self, Action, Facts, RuleSet},
     store::{state_key, DriveFolder, FolderState, MailStore},
-    sync::{self, MailSource, SyncError, SyncOptions},
+    sync::{self, FolderReport, MailSource, SyncError, SyncOptions},
 };
 
 /// The file of what was looked at, in the account's mail folder.
@@ -211,6 +211,27 @@ fn sort(plan: &Plan) -> Sorted {
     sorted
 }
 
+/// Whether a rule that says `name` means the folder.
+fn is_named(name: &str, server_name: &str, display: &str) -> bool {
+    server_name == name || display.eq_ignore_ascii_case(name)
+}
+
+/// The folders that rules which are on file mail in and that the server does not have (`folders`: all of the account, as the pass found
+/// them), each once, by the name the rule has.
+#[must_use]
+pub fn folders_gone(rules: &RuleSet, folders: &[FolderReport]) -> Vec<String> {
+    let mut gone: Vec<String> = Vec::new();
+    for action in rules.rules.iter().filter(|rule| rule.enabled).flat_map(|rule| &rule.actions) {
+        let Action::MoveTo { folder } = action else {
+            continue;
+        };
+        if !gone.contains(folder) && !folders.iter().any(|f| is_named(folder, &f.server_name, &f.display)) {
+            gone.push(folder.clone());
+        }
+    }
+    gone
+}
+
 /// Carries out the plan on `source` (signed in) and in the local copy, and writes the state when it all went through.
 ///
 /// # Errors
@@ -240,9 +261,7 @@ pub fn apply(
     if !sorted.moves.is_empty() {
         let listed = folders::local_mailboxes(&source.list()?);
         for (name, uids) in &sorted.moves {
-            let target = listed
-                .iter()
-                .find(|m| m.server_name == *name || m.display.eq_ignore_ascii_case(name));
+            let target = listed.iter().find(|m| is_named(name, &m.server_name, &m.display));
             match target {
                 Some(target) if target.key != FOLDER => {
                     let action = ImapAction::Move {
@@ -253,7 +272,8 @@ pub fn apply(
                     outcome.moved += imap_actions::run_with(source, store, &action, options)?;
                 }
                 Some(_) => {}
-                None => outcome.notes.push(format!("the server has no folder {name}: its mail stays in the Inbox")),
+                // The mail stays in the Inbox; every pass says so until the folder is there or the rule is off ([`folders_gone`]).
+                None => {}
             }
         }
     }

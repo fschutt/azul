@@ -51,7 +51,7 @@ use azul::{
         SummaryListEvent, Modal, ModalState, StandardDialogEvent,
         SummaryListEventKind, SummaryRow,
         Ribbon, RibbonArrow, RibbonButton, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
-        StatusBarSegment, StatusBarSyncKind,
+        StatusBarSegment,
         SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
 };
@@ -1628,6 +1628,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                     ],
                 ),
                 SyncState::Done(text)
+                | SyncState::Partly { text, .. }
                 | SyncState::Waiting(text)
                 | SyncState::Stopped(text)
                 | SyncState::Failed(text) => {
@@ -1949,12 +1950,14 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
 
 // ==== The footer ====
 
-/// Whether the sync has something to say in the footer: a Send / Receive that runs, waits for the keychain, was stopped or failed, or
-/// the passwords were not fetched yet (`keys_hint`). One that is idle or finished, and up to date, says nothing.
+/// Whether the sync has something to say in the footer: a Send / Receive that runs, waits for the keychain, was stopped, failed or did
+/// not do all of it, or the passwords were not fetched yet (`keys_hint`). One that is idle or finished, and up to date, says nothing.
 #[must_use]
 pub(crate) fn sync_speaks(sync: &SyncState, keys_hint: bool) -> bool {
-    keys_hint
-        || matches!(sync, SyncState::Running { .. } | SyncState::Waiting(_) | SyncState::Stopped(_) | SyncState::Failed(_))
+    match sync {
+        SyncState::Idle | SyncState::Done(_) => keys_hint,
+        SyncState::Running { .. } | SyncState::Partly { .. } | SyncState::Waiting(_) | SyncState::Stopped(_) | SyncState::Failed(_) => true,
+    }
 }
 
 /// The frame's footer: what the app has to say right now (the notice of the last command, the sync while it runs, waits for the
@@ -1972,14 +1975,15 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
     let keys_hint = keys_waiting_line(s);
     if sync_speaks(&s.sync, keys_hint.is_some()) {
         let (text, kind) = match keys_hint {
-            Some(hint) => (hint, StatusBarSyncKind::Offline),
+            Some(hint) => (hint, SyncKind::Offline),
             None => sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)),
         };
         let icon = match kind {
-            StatusBarSyncKind::Connected => "cloud_done",
-            StatusBarSyncKind::Syncing => "sync",
-            StatusBarSyncKind::Error => "error",
-            StatusBarSyncKind::Offline => "cloud_off",
+            SyncKind::Connected => "cloud_done",
+            SyncKind::Syncing => "sync",
+            SyncKind::Partly => "warning",
+            SyncKind::Error => "error",
+            SyncKind::Offline => "cloud_off",
         };
         segments.push(
             StatusBarSegment::create(text)
@@ -1999,7 +2003,24 @@ pub(crate) fn keys_waiting_line(s: &MailApp) -> Option<String> {
 /// Whether the hint stands in the sync line: nothing runs (and nothing failed or stopped, which have their own words), an
 /// account exists, and the keychain has not been asked for the passwords.
 pub(crate) fn keys_hint_due(sync: &SyncState, has_accounts: bool, keys_waiting: bool) -> bool {
-    matches!(sync, SyncState::Idle | SyncState::Done(_)) && has_accounts && keys_waiting
+    let is_quiet = match sync {
+        SyncState::Idle | SyncState::Done(_) => true,
+        SyncState::Running { .. } | SyncState::Partly { .. } | SyncState::Waiting(_) | SyncState::Stopped(_) | SyncState::Failed(_) => false,
+    };
+    is_quiet && has_accounts && keys_waiting
+}
+
+/// What the line of the sync is about: its icon, and the pie of the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncKind {
+    /// Nothing is left to do.
+    Connected,
+    Syncing,
+    /// The last one came to its end, and a part of it was not done.
+    Partly,
+    Error,
+    /// Nothing is connected.
+    Offline,
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came
@@ -2008,7 +2029,7 @@ pub(crate) fn sync_line(
     sync: &SyncState,
     no_account: bool,
     up_to_date: impl FnOnce() -> String,
-) -> (String, StatusBarSyncKind) {
+) -> (String, SyncKind) {
     match sync {
         SyncState::Running {
             status, percent, ..
@@ -2020,17 +2041,18 @@ pub(crate) fn sync_line(
                     ("percent", Arg::from(format!("{percent:.0}"))),
                 ],
             ),
-            StatusBarSyncKind::Syncing,
+            SyncKind::Syncing,
         ),
         // Without an account nothing is connected (Local Folders' Outbox went out: the
         // notice says how).
-        _ if no_account => (t("azmail-no-account"), StatusBarSyncKind::Offline),
+        _ if no_account => (t("azmail-no-account"), SyncKind::Offline),
         // Outlook 2010: "All folders are up to date." beside "Connected to ...".
-        SyncState::Done(_) => (up_to_date(), StatusBarSyncKind::Connected),
-        SyncState::Waiting(text) => (t_label(text), StatusBarSyncKind::Syncing),
-        SyncState::Stopped(text) => (t_label(text), StatusBarSyncKind::Connected),
-        SyncState::Failed(text) => (t_label(text), StatusBarSyncKind::Error),
-        SyncState::Idle => (up_to_date(), StatusBarSyncKind::Connected),
+        SyncState::Done(_) => (up_to_date(), SyncKind::Connected),
+        SyncState::Partly { problem, .. } => (t_label(problem), SyncKind::Partly),
+        SyncState::Waiting(text) => (t_label(text), SyncKind::Syncing),
+        SyncState::Stopped(text) => (t_label(text), SyncKind::Connected),
+        SyncState::Failed(text) => (t_label(text), SyncKind::Error),
+        SyncState::Idle => (up_to_date(), SyncKind::Connected),
     }
 }
 
