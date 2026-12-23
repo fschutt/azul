@@ -40,48 +40,26 @@ def site(version):
         f.write(open(os.path.join(BED, "app.py")).read())
     with open(os.path.join(d, "tree", "static.txt"), "w") as f:
         f.write(f"mesh v{version}\n")
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
-        f.write(f'''format = 2
-min_azproxy = "0.2.0"
-[site]
-name = "Bed app"
-hosts = ["{HOST}"]
-kind = "wasix"
-[package]
-root = "tree"
-[[routes.static]]
-prefix = "/static.txt"
-from = "tree"
-[run]
-module = "files/app.py"
-command = ["python3", "{bed}/app.py"]
-workdir = "/app"
-secrets = ["BED_SECRET"]
-limits = {{ concurrency = 4, memory_mb = 1024, queue = 64, request_seconds = 30 }}
-[run.env]
-PORT = "${{PORT}}"
-BED_SECRET = "${{secret:BED_SECRET}}"
-[[run.mount]]
-guest = "/app"
-from = "tree"
-[[run.mount]]
-guest = "/data/uploads"
-persist = "uploads"
-quota_mb = 512
-[[run.job]]
-name = "tick"
-command = ["python3", "{bed}/app.py", "job"]
-every = "15s"
-timeout_seconds = 10
-[app_cache]
-ttl = "60s"
-bypass = ["/work", "/do", "/file/*", "/up/*", "/secret"]
-[health]
-path = "/ok"
-expect = [200]
-interval_seconds = 5
-fail_after = 2
-''')
+    app = {
+        "format": 3,
+        "site": {"name": "Bed app", "hosts": [HOST], "kind": "wasix"},
+        "package": {"root": "tree"},
+        "run": {
+            "module": "files/app.py",
+            "command": ["python3", f"{bed}/app.py"],
+            "workdir": "/app",
+            "secrets": ["BED_SECRET"],
+            "limits": {"concurrency": 4, "memory_mb": 1024, "queue": 64, "request_seconds": 30},
+            "env": {"PORT": "${PORT}", "BED_SECRET": "${secret:BED_SECRET}"},
+            "mounts": [{"guest": "/app", "from": "tree"}, {"guest": "/data/uploads", "persist": "uploads", "quota_mb": 512}],
+            "jobs": [{"name": "tick", "command": ["python3", f"{bed}/app.py", "job"], "every": "15s", "timeout_seconds": 10}],
+        },
+        "routes": {"static": [{"prefix": "/static.txt", "from": "tree"}]},
+        "app_cache": {"ttl": "60s", "bypass": ["/work", "/do", "/file/*", "/up/*", "/secret"]},
+        "health": {"path": "/ok", "expect": [200], "interval_seconds": 5, "fail_after": 2},
+    }
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
+        json.dump(app, f, indent=2)
     return d
 
 

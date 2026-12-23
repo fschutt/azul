@@ -47,6 +47,26 @@ fn the_files_live_in_the_store_and_a_missing_one_is_none() {
 }
 
 #[test]
+fn a_status_never_makes_the_folder_of_a_site_that_was_taken_away() {
+    let dir = TempDir::new("azproxy-status");
+    let proxy = Store::new(dir.path().join("lib"));
+    let site = proxy.ensure_site("pages.test").unwrap();
+    let status = Status { checked: 7, state: State::Waiting, version: 0, root: None, note: String::new() };
+    // the folder of the state alone is made again, and nothing else lies beside the file
+    std::fs::remove_dir_all(site.state_dir()).unwrap();
+    status.save(&site).unwrap();
+    status.save(&site).unwrap();
+    assert_eq!(Status::load(&site).unwrap(), Some(status.clone()));
+    assert_eq!(std::fs::read_dir(site.state_dir()).unwrap().count(), 1);
+    std::fs::rename(site.root(), dir.path().join("gone")).unwrap();
+    // what a write in the race meets: the question was answered before the folder went
+    let error = write_there(&site.status_file(), b"x").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    status.save(&site).unwrap();
+    assert!(!site.root().exists());
+}
+
+#[test]
 fn a_seen_object_without_a_tag_or_a_date_round_trips() {
     let seen = Seen { size: 0, etag: None, modified: None };
     assert_eq!(Seen::parse(&seen.to_text()).unwrap(), seen);
