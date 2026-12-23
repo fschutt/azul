@@ -106,6 +106,7 @@ fn a_txt_value_is_the_same_with_quotes_or_without_and_cut_or_whole() {
     assert_eq!(txt_text("\"p=AAAA\" \"BBBB\""), "p=AAAABBBB");
     assert_eq!(txt_text("\"say \\\"hi\\\"\""), "say \"hi\"");
     assert_eq!(txt_text("  \"x\"  "), "x");
+    assert_eq!(txt_text("\"x\" y"), "\"x\" y", "quotes around a part are the text's own");
     assert_eq!(txt_text(""), "");
 }
 
