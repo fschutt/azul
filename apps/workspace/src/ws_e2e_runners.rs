@@ -113,13 +113,6 @@ fn ci_tab() -> usize {
     Section::Runners.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0)
 }
 
-/// The computer of a scene has azci, or not, whatever the one that draws it has.
-fn with_azci(ws: &mut Ws, run: Run) {
-    if let Some(flow) = &mut ws.ci_ui.flow {
-        flow.run = run;
-    }
-}
-
 /// A small repository in the folder of the scene, with the CI jobs tab open: a workflow whose jobs run in every kind of place, one that starts by
 /// the clock, and one that cannot be read.
 fn ci_repository(ws: &mut Ws) -> Result<PathBuf, String> {
@@ -236,12 +229,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "ci-jobs" => {
             let repository = ci_repository(ws)?;
             press(ws, Act::Ci(CiAct::Open(repository)));
-            with_azci(ws, Run::Ready);
         }
         "ci-jobs-file" => {
             let file = ci_repository(ws)?.join(".github/workflows/nightly.yml");
             press(ws, Act::Ci(CiAct::Open(file)));
-            with_azci(ws, Run::NotInstalled);
+            // a computer without azci
+            if let Some(flow) = &mut ws.ci_ui.flow {
+                flow.run = Run::NotInstalled;
+            }
         }
         "ci-jobs-none" => {
             let empty = ci_repository(ws)?.join("docs");
@@ -259,7 +254,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, ci_tab());
             let here = std::env::current_dir().map_err(|error| error.to_string())?;
             press(ws, Act::Ci(CiAct::Open(here)));
-            with_azci(ws, Run::Ready);
         }
         "secrets" => start(ws, 2),
         "agents" => start(ws, 3),

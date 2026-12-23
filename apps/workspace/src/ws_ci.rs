@@ -6,7 +6,7 @@
 //! computer, and the run is shown on the Runs tab. The list of what was opened last is a small file beside the workspace.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -128,6 +128,8 @@ pub(crate) struct CiUi {
     pub(crate) last: Last,
     pub(crate) shown: Shown,
     pub(crate) flow: Option<Flow>,
+    /// The workflows whose run is starting: a second press starts none, also when the workflow was closed and opened again meanwhile.
+    starting: BTreeSet<PathBuf>,
 }
 
 impl CiUi {
@@ -197,6 +199,14 @@ fn read_list(list: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// The azci of this computer. A scene shows the same on every computer.
+fn program(sources: Sources) -> Program {
+    match sources {
+        Sources::Asked => workflows_view::program(),
+        Sources::Kept => Program::At(PathBuf::from("azci")),
+    }
+}
+
 /// Runs `job`. Blocking: a worker calls it.
 pub(crate) fn run(job: Job) -> Answer {
     match job {
@@ -218,7 +228,7 @@ pub(crate) fn run(job: Job) -> Answer {
             let kept = if last == before { Kept::Yes } else { write_json(&list, &List { paths: last.clone() }).map_or_else(|error| Kept::No(error.to_string()), |()| Kept::Yes) };
             Answer::Opened { path, opened, last, kept }
         }
-        Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), program: workflows_view::program(), path, stop },
+        Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), program: program(sources), path, stop },
         Job::Start(path) => Answer::Started { started: workflows_view::start(&path), path },
     }
 }
@@ -246,7 +256,8 @@ fn open(ws: &mut Ws, path: PathBuf, out: &mut Vec<Effect>) {
 /// Opens the workflow at `path` and asks where its jobs run.
 fn open_flow(ws: &mut Ws, path: PathBuf) -> Job {
     let stop = Stop::default();
-    ws.ci_ui.flow = Some(Flow { path: path.clone(), stop: stop.clone(), check: Check::Going, job: None, run: Run::NotKnown });
+    let run = if ws.ci_ui.starting.contains(&path) { Run::Starting } else { Run::NotKnown };
+    ws.ci_ui.flow = Some(Flow { path: path.clone(), stop: stop.clone(), check: Check::Going, job: None, run });
     Job::Judge { path, sources: ws.services.backends.ci, stop }
 }
 
@@ -290,6 +301,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
             let Some(flow) = ws.ci_ui.flow.as_mut().filter(|flow| may_start && flow.run != Run::Starting) else { return };
             flow.run = Run::Starting;
             let path = flow.path.clone();
+            ws.ci_ui.starting.insert(path.clone());
             job(Job::Start(path), out);
         }
     }
@@ -350,9 +362,10 @@ fn take_judged(ui: &mut CiUi, path: &Path, stop: &Stop, judged: Judged, program:
     }
 }
 
-/// A run that has begun is shown on the Runs tab, unless the person went elsewhere meanwhile.
+/// A run that has begun is shown on the Runs tab, unless the person went elsewhere meanwhile or has a sheet open: it may show a password, once.
 fn take_started(ws: &mut Ws, path: &Path, started: Started) {
-    let is_here = ws.view() == View::CiJobs;
+    ws.ci_ui.starting.remove(path);
+    let is_here = ws.view() == View::CiJobs && !crate::ws_sheet::is_open(ws);
     let flow = ws.ci_ui.flow.as_mut().filter(|flow| flow.path == path);
     let (run, code) = match started {
         Started::Runs(code) => (Run::Ready, Some(code)),

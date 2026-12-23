@@ -1612,24 +1612,35 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
     let root = &main_worktree(root);
     let branch = crate::github::ref_name(reference);
     let more = json!({"event_name": "workflow_dispatch"});
-    let env = [("AZCI_HOME", store.root.display().to_string()), (crate::door_guest::DEPTH, depth.to_string()), (FAMILY, family.unwrap_or(&run.to_string()).to_string())];
-    launch(exe, root, file, (run, &dir), Some(branch.trim_start_matches("refs/remotes/origin/")), more, &["--ref", reference], &env)
+    let env = [("AZCI_HOME", store.root.clone().into_os_string()), (crate::door_guest::DEPTH, depth.to_string().into()), (FAMILY, family.unwrap_or(&run.to_string()).into())];
+    launch(exe, root, file, (run, &dir), Some(branch.trim_start_matches("refs/remotes/origin/")), more, &["--ref", reference], &env, Patience::HalfAMinute)
+}
+
+/// How long the start of a run is waited for. Before its plan a run fetches what this computer does not have yet: the engine, the list of the tools.
+#[derive(Clone, Copy)]
+enum Patience {
+    /// The job that asked goes on; what is not known by then is taken for begun.
+    HalfAMinute,
+    /// Until it has a plan or has ended.
+    WhileItLives,
 }
 
 /// Starts `exe run FILE` in the repository `root`, as a person at this computer types it, and does not wait for its end. The answer is the code
-/// of the run.
+/// of the run, once it has a plan.
 ///
 /// # Errors
 ///
 /// The run did not start, and what it said.
 pub fn start_file(exe: &Path, store: &Store, root: &Path, file: &str) -> Result<String, String> {
     let (run, dir) = new_run(store)?;
-    launch(exe, root, file, (run, &dir), None, json!({}), &[], &[])
+    // the run starts in the repository: a store that is not named in full would be another one there
+    let home = std::path::absolute(&store.root).map_err(|e| crate::fsio::io_error(&store.root, &e))?;
+    launch(exe, root, file, (run, &dir), None, json!({}), &[], &[("AZCI_HOME", home.into_os_string())], Patience::WhileItLives)
 }
 
-/// Starts `exe run FILE` for the run whose folder is made already, and waits until it has a plan.
+/// Starts `exe run FILE` for the run whose folder is made already, and waits with `patience` until it has a plan.
 #[allow(clippy::too_many_arguments)]
-fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch: Option<&str>, more: Value, args: &[&str], env: &[(&str, String)]) -> Result<String, String> {
+fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch: Option<&str>, more: Value, args: &[&str], env: &[(&str, std::ffi::OsString)], patience: Patience) -> Result<String, String> {
     let failed = |e: std::io::Error| format!("the run {run}: {e}");
     let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
     // whoever looks for the run finds it from now on
@@ -1638,7 +1649,11 @@ fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch
         about[key] = value.clone();
     }
     crate::runs_view::note_run(dir, file, root, branch, &[], about);
-    let begun = || crate::runs_view::about(dir)["starting"] != true;
+    // a note that cannot be read says nothing
+    let begun = || {
+        let about = crate::runs_view::about(dir);
+        about.is_object() && about["starting"] != true
+    };
     let mut command = Command::new(exe);
     // the file first: by it `azci run` knows a run of workflows from a job of one command
     command.args(["run", file, "--run", &run.to_string()]).args(args);
@@ -1660,7 +1675,11 @@ fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch
     })?;
     // a run that ends before it has a plan did not start, and nobody is told that it did
     let began = Instant::now();
-    while !begun() && began.elapsed() < Duration::from_secs(30) {
+    let waits = || match patience {
+        Patience::HalfAMinute => began.elapsed() < Duration::from_secs(30),
+        Patience::WhileItLives => true,
+    };
+    while !begun() && waits() {
         if child.try_wait().map_err(failed)?.is_some() && !begun() {
             crate::runs_view::forget(dir);
             let log = read_capped(&dir.join("dispatch.log"), 1 << 20);

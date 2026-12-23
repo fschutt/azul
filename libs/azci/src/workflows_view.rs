@@ -295,7 +295,7 @@ fn short(text: &str) -> String {
 /// Whether the file is named like a workflow file.
 #[must_use]
 pub fn is_yml(path: &Path) -> bool {
-    path.extension().is_some_and(|end| end.eq_ignore_ascii_case("yml") || end.eq_ignore_ascii_case("yaml"))
+    path.extension().is_some_and(|end| end == "yml" || end == "yaml")
 }
 
 /// Opens what a person picked: a folder in a repository, or one workflow file.
@@ -632,6 +632,8 @@ pub fn start(path: &Path) -> Started {
     let Program::At(exe) = program() else { return Started::NotInstalled };
     let Some(root) = check::root_above(path) else { return Started::NoRepository };
     let Some(file) = path.strip_prefix(&root).ok().and_then(Path::to_str) else { return Started::NoRepository };
+    // `azci run` takes a name that begins with a dash for an option
+    let file = &if file.starts_with('-') { format!("./{file}") } else { file.to_string() };
     let begun = Store::default_root().and_then(Store::open_at).and_then(|store| ci_run::start_file(&exe, &store, &root, file));
     begun.map_or_else(|why| Started::Not(short(&why)), Started::Runs)
 }

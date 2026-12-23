@@ -109,3 +109,23 @@ fn a_run_that_has_begun_is_shown_on_the_runs_tab_and_one_that_has_not_says_why()
     reduce(&mut ws, CiAct::Run, &mut out);
     assert_eq!((out.len(), ws.ci_ui.flow.as_ref().expect("a workflow").run.clone()), (0, Run::Ready));
 }
+
+#[test]
+fn a_workflow_that_is_starting_starts_once_also_when_it_is_opened_again() {
+    let mut ws = shown("ci-jobs");
+    ws.services.sample_dns = None;
+    let run_of = |ws: &Ws| ws.ci_ui.flow.as_ref().expect("a workflow").run.clone();
+    let path = ws.ci_ui.flow.as_ref().expect("a workflow").path.clone();
+    let mut out = Vec::new();
+    reduce(&mut ws, CiAct::Run, &mut out);
+    assert_eq!((out.len(), run_of(&ws)), (1, Run::Starting));
+    reduce(&mut ws, CiAct::CloseFlow, &mut out);
+    reduce(&mut ws, CiAct::OpenFlow(path.clone()), &mut out);
+    reduce(&mut ws, CiAct::Run, &mut out);
+    assert_eq!((out.len(), run_of(&ws)), (2, Run::Starting), "one start and one check");
+    // a sheet that is open stays: it may show a password, once
+    ws.sheet = crate::ws::Sheet::Team(crate::ws_team::TeamSheet::Code);
+    let _next = apply(&mut ws, Answer::Started { path, started: Started::Runs("84a-he6g-uqu".to_string()) });
+    assert_eq!((ws.view(), run_of(&ws)), (View::CiJobs, Run::Ready));
+    assert!(crate::ws_sheet::is_open(&ws));
+}

@@ -1839,7 +1839,7 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     }
     assert!(start(begin, Some(&run)).unwrap_err().contains("at most"));
     // a person at this computer: the same words as in a terminal, and nothing of a call
-    crate::scratch::write_exe(&exe, &format!("#!/bin/sh\necho \"$@ $PWD\" > '{0}/said'; echo '{{}}' > \"{0}/store/ci/$4/about.json\"\n", dir.display())).unwrap();
+    crate::scratch::write_exe(&exe, &format!("#!/bin/sh\necho \"$@ $PWD\" > '{0}/said'; echo '{{}}' > \"$AZCI_HOME/ci/$4/about.json\"\n", dir.display())).unwrap();
     let run = start_file(&exe, &store, &dir, ".github/workflows/second.yml").unwrap();
     let said = fs::read_to_string(dir.join("said")).unwrap();
     assert!(said.starts_with(&format!("run .github/workflows/second.yml --run {run} /")), "{said}");
