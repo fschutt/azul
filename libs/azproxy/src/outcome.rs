@@ -223,7 +223,14 @@ pub fn sentence<T>(answers: &Answers<T>, what: &str, else_there: &str) -> String
 /// is `null`: the command says it for all of them.
 #[must_use]
 pub fn to_value<T>(answers: &Answers<T>) -> serde_json::Value {
-    serde_json::from_str(&answers.to_json(|_| "null".to_string())).unwrap_or_default()
+    to_value_with(answers, |_| serde_json::Value::Null)
+}
+
+/// [`to_value`] with what `did` makes of what each server did.
+#[must_use]
+pub fn to_value_with<T>(answers: &Answers<T>, mut did: impl FnMut(&T) -> serde_json::Value) -> serde_json::Value {
+    let text = answers.to_json(|one| did(one).to_string());
+    serde_json::from_str(&text).unwrap_or_else(|error| serde_json::json!({ "end": "not-known", "exit": End::NotKnown.code(), "servers": [], "text": format!("the rows cannot be shown: {error}") }))
 }
 
 /// Writes the reason of every row that is not done, one line for each.
