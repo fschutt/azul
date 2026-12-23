@@ -564,6 +564,15 @@ impl Guard {
         !matches!(self.state, State::Off)
     }
 
+    /// Whether the list names no compiled module for the file `digest`, whatever the engine and the machine: no row of the store can pass
+    /// [`Guard::module`] then, and nobody has to be asked for one. A package can hold a hundred programs.
+    pub fn names_no_module_of(&self, digest: &str) -> bool {
+        match &self.state {
+            State::Off | State::Unverified(_) => false,
+            State::Verified { list, .. } => !list.modules.iter().any(|m| m.module == digest),
+        }
+    }
+
     /// Whether a row of `artifacts` may be placed: a line of the list names its key and its digest.
     pub fn module(&self, row: &Row) -> Result<(), String> {
         let list = match &self.state {
