@@ -68,9 +68,12 @@ impl fmt::Display for DatabasesError {
 
 /// Which proxies took a relay binding change and which missed it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
 pub struct DbDelivery {
     pub done: Vec<String>,
     pub missed: Vec<String>,
+    /// The networks and single servers that said nothing: nobody knows whether they have the website.
+    pub silent: Vec<String>,
 }
 
 impl DbDelivery {
@@ -119,6 +122,12 @@ impl BindPlan {
             }
         }
         out
+    }
+
+    /// Arguments for `azproxy relay unbind --site HOST`.
+    #[must_use]
+    pub fn unbind_args(host: &str) -> Vec<String> {
+        vec!["relay".to_string(), "unbind".to_string(), "--site".to_string(), host.to_string()]
     }
 
     /// Arguments for `azproxy set --site HOST --secret NAME` (value passed on stdin, never argv/env).
@@ -248,6 +257,9 @@ pub struct AuditEntry {
     #[serde(default)]
     pub actor: Option<String>,
     pub outcome: String,
+    /// Why it did not run.
+    #[serde(default)]
+    pub reason: Option<String>,
     pub prev_hash: String,
     pub hash: String,
 }
@@ -309,13 +321,20 @@ pub trait DatabasesBackend: Send + Sync {
     /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`], or [`DatabasesError::Failed`].
     fn bind(&self, plan: &BindPlan) -> Result<DbDelivery, DatabasesError>;
 
+    /// Takes the database of `host` and its password away from the servers via `azproxy relay unbind`.
+    ///
+    /// # Errors
+    ///
+    /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`], or [`DatabasesError::Failed`].
+    fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError>;
+
     /// Sets or rotates a secret value on `host` via `azproxy set --site HOST --secret NAME` with
     /// the value passed strictly over stdin (zeroized in memory, never argv or environment).
     ///
     /// # Errors
     ///
     /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`], or [`DatabasesError::Failed`].
-    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError>;
+    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<DbDelivery, DatabasesError>;
 
     /// Checks connectivity for `(host, alias)`.
     ///

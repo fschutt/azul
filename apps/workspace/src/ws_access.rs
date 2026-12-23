@@ -16,7 +16,7 @@ use azworkspace_core::{
         model::{Place, Ref, Seen},
         plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted, Choice, Looks, Plan, Sites},
         seam::{AccessSystems, Off},
-        work::{Came, Removal, Start, StartWhat},
+        work::{Came, DayStep, Removal, Start, StartWhat},
     },
     admin_model::Workspace,
     checks::Level,
@@ -86,6 +86,8 @@ pub(crate) enum AccessAct {
     Release(String),
     /// Reads the log and shows it.
     ShowLog,
+    /// "The date is right": the memberships that ended by it end.
+    DayIsRight,
     /// The day changed, a step is due, or the places were not looked at for long.
     Tick,
 }
@@ -98,6 +100,14 @@ pub(crate) enum LastSave {
     Kept,
     /// It is not. Until it is, nothing is taken away from anybody, and the window says it.
     Failed { at: u64, why: Words },
+}
+
+/// The day is so much later than the last one that the clock may be ahead, and people would lose access by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Jump {
+    pub(crate) before: u32,
+    pub(crate) today: u32,
+    pub(crate) people: usize,
 }
 
 /// What the window keeps while it runs.
@@ -129,6 +139,8 @@ pub(crate) struct AccessUi {
     pub(crate) confirmed: bool,
     /// The entries on their way into the file of the log.
     logging: bool,
+    /// The day that waits for "The date is right".
+    jump: Option<Jump>,
     /// The drives of this computer. `None`: not read yet.
     pub(crate) drives: Option<Vec<(String, String)>>,
     /// The log as it was read last: its newest entries, and the first line that does not fit.
@@ -323,6 +335,15 @@ fn write(ws: &mut Ws, out: &mut Vec<Effect>) {
     out.push(Effect::Save);
 }
 
+/// The day on which the open steps, the looks and the strangers are judged: the one that was followed last. A clock that jumped ahead ends
+/// nobody's membership here before a person was asked, and one that was set back counts at once.
+fn sure_day(ws: &Ws) -> u32 {
+    match ws.workspace.access.day {
+        0 => ws.today(),
+        day => day.min(ws.today()),
+    }
+}
+
 /// Starts what may start now, and sends new entries to the log.
 fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     let now = ws.clock();
@@ -330,7 +351,7 @@ fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.access_ui.last_save != LastSave::Kept || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
         return;
     }
-    let started = ws.workspace.next_access(ws.today(), now);
+    let started = ws.workspace.next_access(sure_day(ws), now);
     if !started.is_empty() {
         let systems = systems(ws);
         for start in started {
@@ -388,7 +409,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             let mut back = false;
             let book = &ws.workspace.access;
             if let (Ok(found), false) = (&seen, book.gone.is_empty() && book.kept.is_empty()) {
-                let (today, lists) = (ws.today(), ws.workspace.clone());
+                let (today, lists) = (sure_day(ws), ws.workspace.clone());
                 back = ws.workspace.access.recheck(&|person, at| wanted(&lists, &lists.access, person, at, today), &|person| lists.person(person).is_some(), &place, found, now);
             }
             ws.access_ui.looks.insert(place, seen);
@@ -399,7 +420,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::LooksDone => {
             ws.access_ui.looking = 0;
             // the length of a sign-in is compared with the rules after every look, not only when a rule changes
-            let today = ws.today();
+            let today = sure_day(ws);
             match ws.workspace.enforce(&ws.access_ui.looks, today, now) {
                 Ok(true) => write(ws, &mut out),
                 Ok(false) => {}
@@ -463,7 +484,28 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
     let book = &ws.workspace.access;
     let looked = !ws.workspace.servers.is_empty() && now.saturating_sub(ws.access_ui.looked_at) >= LOOK_EVERY_SECS;
     let log = !book.log.is_empty() && ws.access_ui.unlogged.is_none_or(|at| now.abs_diff(at) >= LOG_AGAIN_SECS);
-    book.is_due(now) || log || book.day != ws.today() || looked
+    // a day that waits for a person does not ask again and again
+    let new_day = book.day != ws.today() && asked_day(ws).is_none();
+    book.is_due(now) || log || new_day || looked
+}
+
+/// The question about the day, when there is one: a clock that was set right takes it away.
+pub(crate) fn asked_day(ws: &Ws) -> Option<Jump> {
+    ws.access_ui.jump.filter(|jump| jump.today == ws.today() && jump.today != ws.workspace.access.day)
+}
+
+/// The memberships that ended by today end, and what is due starts.
+fn follow_the_day(ws: &mut Ws, places: &[Place], today: u32, now: u64, out: &mut Vec<Effect>) {
+    ws.access_ui.jump = None;
+    match ws.workspace.follow_days(&ws.access_ui.looks, places, today, now) {
+        Ok(true) => write(ws, out),
+        Ok(false) => start(ws, out),
+        Err(words) => {
+            ws.notice = Some(words);
+            // the days wait, the open steps do not
+            start(ws, out);
+        }
+    }
 }
 
 /// Whether the change from `before` to the workspace as it is now takes access away from somebody.
@@ -508,7 +550,7 @@ fn follow(ws: &mut Ws, before: Workspace, out: &mut Vec<Effect>) {
 
 /// What the buttons do.
 pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
-    let (actor, today, now) = (ws.actor(), ws.today(), ws.clock());
+    let (actor, today, day, now) = (ws.actor(), ws.today(), sure_day(ws), ws.clock());
     match act {
         AccessAct::Look => look(ws, true, out),
         AccessAct::Successor(address) => ws.access_ui.successor = Some(address),
@@ -522,7 +564,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 ws.access_ui.decided.push(item);
             }
         }
-        AccessAct::TakeStranger { person, place } => match ws.workspace.take_stranger(&person, &place, &ws.access_ui.looks, &actor, today, now) {
+        AccessAct::TakeStranger { person, place } => match ws.workspace.take_stranger(&person, &place, &ws.access_ui.looks, &actor, day, now) {
             Ok(_) => write(ws, out),
             Err(words) => ws.notice = Some(words),
         },
@@ -644,6 +686,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             let job = job(Job::ReadLog { dir: ws.dir.clone() });
             work(ws, "azworkspace-busy-access", job, out);
         }
+        AccessAct::DayIsRight => {
+            if asked_day(ws).is_some() {
+                let places = all_places(ws);
+                follow_the_day(ws, &places, today, now, out);
+            }
+        }
         AccessAct::Tick => {
             // what was decided is not on the disk yet: that comes before everything else
             if ws.access_ui.last_save != LastSave::Kept {
@@ -651,12 +699,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 return;
             }
             let places = all_places(ws);
-            match ws.workspace.follow_days(&ws.access_ui.looks, &places, today, now) {
-                Ok(true) => write(ws, out),
-                Ok(false) => start(ws, out),
-                Err(words) => {
-                    ws.notice = Some(words);
-                    // the days wait, the open steps do not
+            match ws.workspace.day_step(&ws.access_ui.looks, &places, today) {
+                DayStep::Follow => follow_the_day(ws, &places, today, now, out),
+                DayStep::Ask { before, people } => {
+                    // the open steps were decided before: they go on
+                    ws.access_ui.jump = Some(Jump { before, today, people });
                     start(ws, out);
                 }
             }
@@ -681,7 +728,7 @@ pub(crate) fn undecided(ws: &Ws, plan: &Plan) -> bool {
 /// Who is at a place of a group without being in it: the person and the place.
 pub(crate) fn strangers_here(ws: &Ws) -> Vec<(String, Place)> {
     let open = |person: &str, place: &Place| ws.workspace.access.jobs.iter().filter(|j| j.person.eq_ignore_ascii_case(person)).flat_map(|j| &j.steps).any(|s| !s.is_done() && s.work.place() == Some(place));
-    strangers(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, ws.today())
+    strangers(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, sure_day(ws))
         .into_iter()
         .filter_map(|(person, works)| Some((person, works.first()?.place()?.clone())))
         .filter(|(person, place)| !open(person, place))
@@ -694,9 +741,18 @@ pub(crate) fn open_steps(job: &azworkspace_core::access::Job) -> usize {
     job.open().iter().filter(|s| !matches!(s.work, Work::Hand(Hand::FileLinks { .. }))).count()
 }
 
-/// The lines for the overview: one per person whose access is still open somewhere.
+/// The lines for the overview: the question about the day, and one per person whose access is still open somewhere.
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
-    ws.workspace
+    let day = asked_day(ws).map(|jump| Line {
+        id: "access:day".to_string(),
+        level: Level::Warn,
+        source: crate::ws_groups::date_year_words(jump.today),
+        words: Words::new("azworkspace-access-day-line").arg("count", jump.people),
+        fix: None,
+        place: ws_lines::Place::People,
+    });
+    let open = ws
+        .workspace
         .access
         .open_jobs()
         .into_iter()
@@ -708,8 +764,8 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
             words: Words::new("azworkspace-access-line").arg("count", open_steps(job)),
             fix: None,
             place: ws_lines::Place::People,
-        })
-        .collect()
+        });
+    day.into_iter().chain(open).collect()
 }
 
 /// The things at the places that belong to nobody the workspace knows.

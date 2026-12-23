@@ -106,12 +106,12 @@ pub fn sources(workspace: &Workspace, env: &Env) -> Vec<Arc<dyn Source>> {
 }
 
 /// How often a part is looked at, given the base step of the settings: the names of the domains and
-/// the account of the storage change slowly and cost a few questions to other people's servers, so
-/// they are asked at most every five minutes.
+/// the account of the storage change slowly and cost a few questions to other people's servers, and the numbers of a page come in
+/// steps of five minutes, so they are asked at most every five minutes.
 #[must_use]
 pub fn cadence(part: Part, base: u64) -> u64 {
     match part {
-        Part::Domains | Part::Storage => base.max(SLOW_STEP),
+        Part::Domains | Part::Storage | Part::Pages => base.max(SLOW_STEP),
         _ => base,
     }
 }

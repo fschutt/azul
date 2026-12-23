@@ -22,6 +22,11 @@ fn all() -> Vec<Talk> {
         Talk::Release { screen: ScreenId(0) },
         Talk::TakenBack { screen: ScreenId(u32::MAX) },
         Talk::Show { screen: ScreenId(0), file: "a/b c.rs".to_string(), page: 0 },
+        Talk::Offer { gift: 3, name: "Parser \u{fc}bersicht".to_string(), size: 70_000, hash: [5; 32] },
+        Talk::Want { gift: 3, from: 48 },
+        Talk::Part { gift: 3, from: 48, bytes: vec![1, 2, 3] },
+        Talk::Got { gift: 3 },
+        Talk::NoGift { gift: u32::MAX },
         Talk::Ping,
         Talk::Pong,
         Talk::Leave,
@@ -101,5 +106,7 @@ fn lists_and_numbers_are_held_to_their_caps() {
     });
     assert_eq!(decode(&twice.expect("bytes")), Err(DecodeError::BadValue { field: "screen" }));
     assert!(encode(&Talk::Show { screen: ScreenId(0), file: "a".to_string(), page: MAX_PAGE_COUNT + 1 }).is_err());
+    assert!(encode(&Talk::Part { gift: 1, from: 0, bytes: vec![0; GIFT_PART_BYTES] }).is_ok(), "the largest part fits a frame");
+    assert!(encode(&Talk::Part { gift: 1, from: 0, bytes: vec![0; GIFT_PART_BYTES + 1] }).is_err());
     assert_eq!(decode(&vec![SESSION_MAGIC; MAX_SESSION_FRAME_BYTES + 1]), Err(DecodeError::TooLarge { len: MAX_SESSION_FRAME_BYTES + 1, max: MAX_SESSION_FRAME_BYTES }));
 }

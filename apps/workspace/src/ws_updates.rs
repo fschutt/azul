@@ -76,8 +76,13 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
         ),
     ];
     // more apps can be installed at any time; an empty list has the button in its card
-    if crate::can_install(m) && !m.apps.is_empty() {
-        let held = if install_waits(m) { t("azworkspace-busy") } else { String::new() };
+    let way = crate::install_way(m);
+    let held = match way {
+        crate::InstallWay::Blocked(why) => t(why),
+        crate::InstallWay::Open if install_waits(m) => t("azworkspace-busy"),
+        crate::InstallWay::Open | crate::InstallWay::NotHere => String::new(),
+    };
+    if way != crate::InstallWay::NotHere && !m.apps.is_empty() {
         buttons.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
     }
     let mut children = vec![controls(buttons)];
@@ -89,8 +94,8 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     }
     if m.apps.is_empty() {
         let mut empty = vec![plain(&t("azworkspace-no-apps"))];
-        if crate::can_install(m) {
-            empty.push(controls(vec![crate::ws_overview::install_button(app)]));
+        if way != crate::InstallWay::NotHere {
+            empty.push(controls(vec![crate::ws_overview::install_button(app, &held)]));
         }
         children.push(card("workspace-updates-empty", empty));
     }

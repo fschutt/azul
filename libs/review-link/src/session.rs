@@ -10,7 +10,8 @@
 //! leaves or the program ends. One question at a time, a no holds for five minutes, and after three requests without a yes nobody new may ask
 //! for as long, however they ended: somebody between two computers who asks both and gives up before the digits are shown has tried once.
 //!
-//! WHAT IS SHARED: which file and page each screen shows, and who drives it. Nothing else.
+//! WHAT IS SHARED: which file and page each screen shows, and who drives it. Nothing else goes by itself; a board goes when somebody hands a copy
+//! of it over (`session_gift.rs`), and comes in when the person here says yes (from an own computer, at once).
 //!
 //! WHO DRIVES A SCREEN is `claims.rs`: a page is shown on a screen here only for the computer that holds it. An own computer gets a screen at
 //! once, a person after a yes, and the one in front of it takes it back whenever he likes. FOLLOWING needs nobody's leave: this side goes where
@@ -27,14 +28,15 @@ use crate::claims::{Claim, Claims};
 use crate::discovery::{Discovery, Nearby};
 use crate::frame::Role;
 use crate::limits::{
-    CLAIM_AGAIN_MS, CONFIRM_TIMEOUT_MS, DECLINED_MS, HELLO_TIMEOUT_MS, JOIN_DIAL_MS, LAST_WORD_MS, MAX_CLAIMS, MAX_KNOWN, MAX_MEMBERS, MAX_NOT_NOW,
-    MAX_SCREENS, MAX_SESSION_LINKS, MAX_STRANGERS, MAX_STRANGER_FRAMES, MAX_TRIES, ORDERS_PER_SECOND, PEER_TIMEOUT_MS, PING_INTERVAL_MS, PLACE_MAX_HZ,
+    CLAIM_AGAIN_MS, CONFIRM_TIMEOUT_MS, DECLINED_MS, GIFT_IDLE_MS, GIFT_OFFER_MS, HELLO_TIMEOUT_MS, JOIN_DIAL_MS, LAST_WORD_MS, MAX_CLAIMS, MAX_KNOWN, MAX_MEMBERS, MAX_NOT_NOW,
+    MAX_GIFT_BYTES, MAX_OFFERS, MAX_SCREENS, MAX_SESSION_LINKS, MAX_STRANGERS, MAX_STRANGER_FRAMES, MAX_TRIES, ORDERS_PER_SECOND, PEER_TIMEOUT_MS, PING_INTERVAL_MS, PLACE_MAX_HZ,
     REJOIN_FIRST_MS, REJOIN_MAX_MS, SESSION_MIN_PROTOCOL, SESSION_PROTOCOL, STRANGER_BEATS, STRANGER_BEAT_MS, STRANGER_IDLE_MS, TRIES_PER_PRESS,
 };
 use crate::link::{Delivery, Link, LinkEvent, Millis, PeerHandle};
 use crate::pace::Pacer;
 use crate::pairing::Entropy;
 use crate::session_frame::{mark_of, Greeting, Hold, Refused, ScreenCard, Talk};
+use crate::session_gift::{hash_of, stretch, Incoming, Step};
 use crate::session_join::{code_of, keeps_promise, new_number, promise_of, Number};
 use crate::session_wire::{decode, encode};
 use crate::wire::DecodeError;
@@ -81,6 +83,22 @@ pub enum Question {
     Waiting { who: Who, code: Option<u32> },
     /// May this person drive the screen? ([`Session::answer_claim`])
     Claim { who: Who, screen: ScreenId },
+    /// This person hands a board over: is a copy of it wanted? ([`Session::answer_gift`])
+    Gift { who: Who, name: String, size: u32 },
+}
+
+/// What became of handing a board over ([`Session::give`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Given {
+    /// The other side is asked whether it wants it.
+    Offered,
+    /// It is empty, or larger than any that may be sent.
+    NotThisSize,
+    /// Another one is under way.
+    OneIsUnderWay,
+    /// The other computer is not in the session.
+    NotHere,
 }
 
 /// What the person says to a joining.
@@ -150,6 +168,14 @@ pub enum SessionEvent {
     LeadEnded(Who),
     /// The screen this side asked for is not given.
     LeadRefused(Who),
+    /// A board came, whole and as it was offered. (Its bytes are another computer's: what reads them holds them to limits of its own.)
+    Gift { who: Who, name: String, bytes: Vec<u8> },
+    /// The board this side handed over is there.
+    GiftTaken(Who),
+    /// It is not wanted.
+    GiftRefused(Who),
+    /// It broke off, in one direction or the other.
+    GiftLost(Who),
     /// For the log.
     Diagnostic(String),
 }
@@ -208,6 +234,27 @@ struct Shown {
     origin: u64,
 }
 
+/// A board that goes out.
+struct Giving {
+    to: String,
+    gift: u32,
+    bytes: Vec<u8>,
+    /// How far it was asked for (`None`: nobody has said yes yet).
+    at: Option<usize>,
+    last: Millis,
+}
+
+/// A board that comes in, or that the person is asked about.
+struct Getting {
+    from: String,
+    gift: u32,
+    name: String,
+    size: u32,
+    hash: [u8; 32],
+    copy: Option<Incoming>,
+    last: Millis,
+}
+
 /// A press of Join.
 #[derive(Clone, Copy)]
 struct Press {
@@ -262,6 +309,11 @@ pub struct Session<L: Link> {
     /// The people who were told that they do not get a screen, and those who asked for one.
     claims_refused: Vec<(String, Millis)>,
     claims_asked: Vec<(String, Millis)>,
+    giving: Option<Giving>,
+    getting: Option<Getting>,
+    gifts: u32,
+    /// The people who offered a board.
+    offers: Vec<(String, Millis)>,
     events: Vec<SessionEvent>,
 }
 
@@ -300,6 +352,10 @@ impl<L: Link> Session<L> {
             origin,
             claims_refused: Vec::new(),
             claims_asked: Vec::new(),
+            giving: None,
+            getting: None,
+            gifts: 0,
+            offers: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -369,6 +425,11 @@ impl<L: Link> Session<L> {
         if let Some((screen, peer)) = self.claims.question() {
             if let Some(p) = self.peers.iter().find(|p| p.id == peer) {
                 out.push(Question::Claim { who: p.who(), screen });
+            }
+        }
+        if let Some(g) = self.getting.as_ref().filter(|g| g.copy.is_none()) {
+            if let Some(p) = self.peers.iter().find(|p| p.id == g.from) {
+                out.push(Question::Gift { who: p.who(), name: g.name.clone(), size: g.size });
             }
         }
         out
@@ -598,6 +659,67 @@ impl<L: Link> Session<L> {
         }
     }
 
+    // ---- a board, handed over
+
+    /// Offers `id` a copy of a board.
+    pub fn give(&mut self, now: Millis, id: &str, name: &str, bytes: Vec<u8>) -> Given {
+        let Some(size) = u32::try_from(bytes.len()).ok().filter(|n| (1..=MAX_GIFT_BYTES).contains(&(*n as usize))) else {
+            return Given::NotThisSize;
+        };
+        if self.giving.is_some() {
+            return Given::OneIsUnderWay;
+        }
+        self.gifts = self.gifts.wrapping_add(1);
+        let (gift, name) = (self.gifts, crate::limits::cut_bytes(name, crate::limits::MAX_GIFT_NAME_BYTES, "gift name").0);
+        if !self.send_to(now, id, &Talk::Offer { gift, name, size, hash: hash_of(&bytes) }) {
+            return Given::NotHere;
+        }
+        self.giving = Some(Giving { to: id.to_string(), gift, bytes, at: None, last: now });
+        self.events.push(SessionEvent::Changed);
+        Given::Offered
+    }
+
+    /// The board that goes out: to whom, and how much of it is there, in percent (`None`: he has not said yes yet).
+    #[must_use]
+    pub fn giving(&self) -> Option<(&str, Option<u8>)> {
+        self.giving.as_ref().map(|g| (g.to.as_str(), g.at.map(|at| u8::try_from(at * 100 / g.bytes.len()).unwrap_or(100))))
+    }
+
+    /// The board that comes in: from whom, and how much of it is here, in percent.
+    #[must_use]
+    pub fn getting(&self) -> Option<(&str, u8)> {
+        self.getting.as_ref().and_then(|g| Some((g.from.as_str(), g.copy.as_ref()?.percent())))
+    }
+
+    /// The word of the person at this computer about [`Question::Gift`].
+    pub fn answer_gift(&mut self, now: Millis, yes: bool) {
+        let Some(mut getting) = self.getting.take_if(|g| g.copy.is_none()) else {
+            return;
+        };
+        self.events.push(SessionEvent::Changed);
+        let (from, gift) = (getting.from.clone(), getting.gift);
+        match Incoming::new(getting.size, getting.hash).filter(|_| yes) {
+            Some(mut copy) => {
+                let at = copy.ask();
+                self.want(now, &from, gift, at);
+                getting.copy = Some(copy);
+                getting.last = now;
+                self.getting = Some(getting);
+            }
+            None => {
+                self.send_to(now, &from, &Talk::NoGift { gift });
+            }
+        }
+    }
+
+    /// The board that goes out goes no further.
+    pub fn stop_giving(&mut self, now: Millis) {
+        if let Some(g) = self.giving.take() {
+            self.send_to(now, &g.to, &Talk::NoGift { gift: g.gift });
+            self.events.push(SessionEvent::Changed);
+        }
+    }
+
     /// What the screens of this computer show now, the one the person works at first. A move of his own ends the following, and goes to the
     /// screen that is driven from here.
     pub fn set_here(&mut self, now: Millis, here: Vec<Here>) {
@@ -770,6 +892,11 @@ impl<L: Link> Session<L> {
             }
         }
         if peer.joined {
+            let going = self.giving.take_if(|g| g.to == peer.id).is_some();
+            let coming = self.getting.take_if(|g| g.from == peer.id).is_some_and(|g| g.copy.is_some());
+            if going || coming {
+                self.events.push(SessionEvent::GiftLost(peer.who()));
+            }
             self.claims.gone(&peer.id);
             if matches!(&self.lead, Lead::Asked { id, .. } | Lead::Held { id, .. } if *id == peer.id) {
                 self.lead = Lead::None;
@@ -905,6 +1032,119 @@ impl<L: Link> Session<L> {
                 }
             }
             Talk::Show { screen, file, page } => self.on_show(now, index, screen, file, page),
+            Talk::Offer { gift, name, size, hash } => self.on_offer(now, index, gift, &name, size, hash),
+            Talk::Want { gift, from } => self.on_want(now, index, gift, from),
+            Talk::Part { gift, from, bytes } => self.on_part(now, index, gift, from, &bytes),
+            Talk::Got { gift } => {
+                let who = self.peers[index].who();
+                if self.giving.take_if(|g| g.to == who.id && g.gift == gift && g.at.is_some()).is_some() {
+                    self.events.extend([SessionEvent::GiftTaken(who), SessionEvent::Changed]);
+                }
+            }
+            Talk::NoGift { gift } => {
+                let who = self.peers[index].who();
+                if let Some(g) = self.giving.take_if(|g| g.to == who.id && g.gift == gift) {
+                    self.events.push(if g.at.is_some() { SessionEvent::GiftLost(who.clone()) } else { SessionEvent::GiftRefused(who.clone()) });
+                }
+                if self.getting.take_if(|g| g.from == who.id && g.gift == gift).is_some_and(|g| g.copy.is_some()) {
+                    self.events.push(SessionEvent::GiftLost(who));
+                }
+                self.events.push(SessionEvent::Changed);
+            }
+        }
+    }
+
+    fn want(&mut self, now: Millis, id: &str, gift: u32, from: usize) {
+        self.send_to(now, id, &Talk::Want { gift, from: u32::try_from(from).unwrap_or(u32::MAX) });
+    }
+
+    fn on_offer(&mut self, now: Millis, index: usize, gift: u32, name: &str, size: u32, hash: [u8; 32]) {
+        let (id, own) = (self.peers[index].id.clone(), self.peers[index].mine == Some(TrustGroup::MyDevices));
+        self.offers.retain(|(_, at)| now.saturating_sub(*at) < CLAIM_AGAIN_MS);
+        let too_many = !own && self.offers.iter().filter(|(p, _)| *p == id).count() >= MAX_OFFERS;
+        if self.getting.is_some() || too_many || Incoming::new(size, hash).is_none() {
+            self.send_to(now, &id, &Talk::NoGift { gift });
+            return;
+        }
+        if !own {
+            self.offers.push((id.clone(), now));
+        }
+        self.getting = Some(Getting { from: id, gift, name: clean(name), size, hash, copy: None, last: now });
+        self.events.push(SessionEvent::Changed);
+        if own {
+            // its person has just sent it
+            self.answer_gift(now, true);
+        }
+    }
+
+    fn on_want(&mut self, now: Millis, index: usize, gift: u32, from: u32) {
+        let id = self.peers[index].id.clone();
+        let Some(g) = self.giving.as_mut().filter(|g| g.to == id && g.gift == gift) else {
+            self.send_to(now, &id, &Talk::NoGift { gift });
+            return;
+        };
+        let from = from as usize;
+        // (it goes one way: whoever asks for the same stretch again and again makes this side send for ever)
+        if from >= g.bytes.len() || g.at.map_or(from != 0, |at| from <= at) {
+            self.giving = None;
+            self.send_to(now, &id, &Talk::NoGift { gift });
+            self.events.extend([SessionEvent::GiftLost(self.peers[index].who()), SessionEvent::Changed]);
+            return;
+        }
+        g.at = Some(from);
+        g.last = now;
+        let parts: Vec<Talk> =
+            stretch(&g.bytes, from).into_iter().map(|(at, part)| Talk::Part { gift, from: u32::try_from(at).unwrap_or(u32::MAX), bytes: part.to_vec() }).collect();
+        for part in &parts {
+            self.send_to(now, &id, part);
+        }
+        self.events.push(SessionEvent::Changed);
+    }
+
+    fn on_part(&mut self, now: Millis, index: usize, gift: u32, from: u32, bytes: &[u8]) {
+        let who = self.peers[index].who();
+        // (parts of one that was given up meanwhile are still on their way: they are nothing)
+        let Some(copy) = self.getting.as_mut().filter(|g| g.from == who.id && g.gift == gift).and_then(|g| {
+            g.last = now;
+            g.copy.as_mut()
+        }) else {
+            return;
+        };
+        match copy.take(from, bytes) {
+            Step::Wait => {}
+            Step::Ask(at) => {
+                self.want(now, &who.id, gift, at);
+                self.events.push(SessionEvent::Changed);
+            }
+            Step::Whole(bytes) => {
+                let name = self.getting.take().map(|g| g.name).unwrap_or_default();
+                self.send_to(now, &who.id, &Talk::Got { gift });
+                self.events.extend([SessionEvent::Gift { who, name, bytes }, SessionEvent::Changed]);
+            }
+            Step::Broken(why) => {
+                self.getting = None;
+                self.send_to(now, &who.id, &Talk::NoGift { gift });
+                self.events.extend([SessionEvent::Diagnostic(format!("a board that came was thrown away: {why}")), SessionEvent::GiftLost(who), SessionEvent::Changed]);
+            }
+        }
+    }
+
+    /// A gift that nobody answers, or that stands still, is over.
+    fn tick_gifts(&mut self, now: Millis) {
+        let late = |last: Millis, under_way: bool| now.saturating_sub(last) > if under_way { GIFT_IDLE_MS } else { GIFT_OFFER_MS };
+        let who_is = |peers: &[Peer], id: &str| peers.iter().find(|p| p.id == id).map(Peer::who);
+        if let Some(g) = self.giving.take_if(|g| late(g.last, g.at.is_some())) {
+            self.send_to(now, &g.to, &Talk::NoGift { gift: g.gift });
+            let lost = g.at.is_some();
+            self.events.extend(who_is(&self.peers, &g.to).map(|who| if lost { SessionEvent::GiftLost(who) } else { SessionEvent::GiftRefused(who) }));
+            self.events.push(SessionEvent::Changed);
+        }
+        if let Some(g) = self.getting.take_if(|g| late(g.last, g.copy.is_some())) {
+            self.send_to(now, &g.from, &Talk::NoGift { gift: g.gift });
+            if g.copy.is_some() {
+                self.events.extend(who_is(&self.peers, &g.from).map(SessionEvent::GiftLost));
+            }
+            self.events.push(SessionEvent::Changed);
         }
     }
 
@@ -1288,6 +1528,7 @@ impl<L: Link> Session<L> {
     }
 
     fn tick(&mut self, now: Millis) {
+        self.tick_gifts(now);
         let (over, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing).into_iter().partition(|(_, until)| now >= *until);
         self.closing = open;
         for (handle, _) in over {

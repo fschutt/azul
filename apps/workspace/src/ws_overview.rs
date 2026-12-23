@@ -67,7 +67,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     .with_id("workspace-overview-status");
     let mut children = vec![status];
     // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
-    if crate::can_install(m) && !crate::any_app(m) && !m.ws.phone {
+    if crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) {
         children.push(cards("workspace-install", vec![install_card(app)]));
     }
     if !ws.workspace.onboarding.finished {
@@ -90,7 +90,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 
 /// The card of a computer with no Azlin app: what is missing and the button that installs apps.
 fn install_card(app: &RefAny) -> Dom {
-    pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t("azworkspace-install-none"))), install_button(app)])
+    pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t("azworkspace-install-none"))), install_button(app, "")])
         .with_id("workspace-install-card")
 }
 
@@ -116,10 +116,15 @@ fn setup_card(app: &RefAny, onboarding: &Onboarding) -> Dom {
 }
 
 /// The button that starts the install of apps (the Overview's card, an empty Updates).
-pub(crate) fn install_button(app: &RefAny) -> Dom {
-    Button::create(AzString::from(t("azworkspace-install-start")))
+/// It is grey with `held` (made words) when that is not empty.
+pub(crate) fn install_button(app: &RefAny, held: &str) -> Dom {
+    let mut button = Button::create(AzString::from(t("azworkspace-install-start")))
         .with_button_type(ButtonType::Primary)
-        .with_on_click(app.clone(), on_install as ButtonOnClickCallbackType)
+        .with_on_click(app.clone(), on_install as ButtonOnClickCallbackType);
+    if !held.is_empty() {
+        button = button.with_disabled(AzString::from(held));
+    }
+    button
         .dom()
         .with_id(AzString::from("workspace-install-start"))
 }

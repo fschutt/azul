@@ -10,9 +10,13 @@ use crate::{
     ws_look::{button, code, muted},
 };
 
-/// The line `text` with the words that say what it is, and the button that copies it. `id` is the id of the box.
-pub(crate) fn command(app: &RefAny, id: &str, text: &str) -> Dom {
-    pieces::column(
+/// The line `text` with the words that say what it is, and the button that copies it. `id` is the id of the box. `None` on a phone, which
+/// has no terminal to type it into.
+pub(crate) fn command(app: &RefAny, id: &str, text: &str) -> Option<Dom> {
+    if app.clone().downcast_ref::<crate::Manager>().is_some_and(|m| m.ws.phone) {
+        return None;
+    }
+    let line = pieces::column(
         "gap: 3px; min-width: 0px;",
         vec![
             muted(&t("azworkspace-cli-same")),
@@ -22,7 +26,8 @@ pub(crate) fn command(app: &RefAny, id: &str, text: &str) -> Dom {
             ),
         ],
     )
-    .with_id(id)
+    .with_id(id);
+    Some(line)
 }
 
 #[cfg(test)]

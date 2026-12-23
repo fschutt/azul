@@ -302,6 +302,7 @@ azcalendar-add-a-calendar = Kalender hinzufügen
 azcalendar-status-links-label = Besprechungslinks
 azcalendar-goto-placeholder = Zu einem Datum: 24. Dez, 2026-12-24, +1w, heute
 azcalendar-goto-not-a-date = Das ist kein gültiges Datum. Beispiele: 24. Dez, 2026-12-24, +1w oder heute.
+azcalendar-jump-field = Zu einem Datum springen
 azcalendar-select-event = Einen Termin auswählen
 azcalendar-preview-title = Termin
 azcalendar-preview-pane = Vorschau
