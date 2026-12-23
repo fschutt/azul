@@ -33,10 +33,16 @@ fn a_text_that_is_no_passed_request_is_none() {
 }
 
 #[test]
-fn only_a_request_for_the_upgrade_is_one_for_a_link() {
-    let ask = |head: &str| wanted(&http::parse(head.as_bytes()).unwrap(), head.as_bytes());
-    assert_eq!(ask("GET /.well-known/azproxy-link/main HTTP/1.1\r\nUpgrade: azproxy-link-1"), Some("main".to_string()));
-    assert_eq!(ask("GET /.well-known/azproxy-link/main HTTP/1.1\r\nUpgrade: websocket"), None);
-    assert_eq!(ask("GET /.well-known/azproxy-link/main HTTP/1.1"), None);
-    assert_eq!(ask("GET /main HTTP/1.1\r\nUpgrade: azproxy-link-1"), None);
+fn a_connection_that_starts_with_tls_is_a_link_and_nothing_is_taken_from_it() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    for (first, link) in [(&b"\x16\x03\x01"[..], true), (b"GET / HTTP/1.1\r\n", false), (b"", false)] {
+        let mut from = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        from.write_all(first).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        assert_eq!(is_link(&stream, Duration::from_millis(500)), link, "{first:?}");
+        drop(from);
+        let mut there = Vec::new();
+        stream.read_to_end(&mut there).unwrap();
+        assert_eq!(there, first);
+    }
 }

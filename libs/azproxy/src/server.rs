@@ -1241,6 +1241,12 @@ impl Lane {
                 Err(response) => early = Some(response),
             }
         }
+        // Another server of a network opens a link: from here on the connection is one. Nobody else is looked at for that, since a visitor of this port speaks HTTP.
+        if let (Mode::Redirect { .. }, None, Some(hub), Some(address)) = (&self.mode, &early, self.sites.hub(), origin.address) {
+            if hub.is_server_at(address) && crate::peers::answer::is_link(&stream, Duration::from_secs(self.limits.read_seconds)) {
+                return crate::peers::answer::serve(hub, stream, address, &self.limits);
+            }
+        }
         let wire = match self.tls() {
             Some((config, certificates)) => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(self.limits.read_seconds)) {
                 Ok(tls) => {
@@ -1411,13 +1417,6 @@ impl Lane {
                 if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
                     wire.finish();
                 }
-                return None;
-            }
-        }
-        // Another server of a network asks for a link: from here on the connection is one.
-        if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
-            if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
-                crate::peers::answer::serve(hub, &network, wire, address, rest, limits);
                 return None;
             }
         }

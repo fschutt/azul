@@ -2,193 +2,177 @@
 //! a request of an app. What it passes runs here or is refused; it is never passed on.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     io::{self, BufReader, Cursor, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpStream},
-    sync::{atomic::Ordering, Arc, Condvar, Mutex, PoisonError},
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
+use azlin_mesh::{
+    door::Caller,
+    fault::{Fault, Odd},
+    link::Link,
+    peer::ANSWERER_WAITS,
+    record::{Kind, PIECE},
+};
 use azrun::{
     bridge::Visit,
     http::{self as raw, Request},
     stands::Stands,
 };
-use azul_crypto::rng::OsRng;
 
 use super::{
-    channel::{self, Channel, Kind, MOST_QUESTION, PIECE},
     health,
     hub::Hub,
     neighbour,
     numbers::Word,
-    pass::{run_here, status_of, Refused, Which},
-    peer::{lock, HANDSHAKE_TIME},
+    pass::{run_here, status_of, Refused, Which, MOST_QUESTION},
 };
-use crate::{app::Reach, http, limits::Limits, server::Wire};
-
-/// The seconds a link waits for the next question.
-pub const IDLE_SECONDS: u64 = 60;
-/// The handshakes that run at the same moment at most. The next one waits for its place as long as a handshake may take.
-const MOST_HANDSHAKES: usize = 32;
-/// Places that callers take and give back; one that finds none waits.
-#[derive(Debug, Default)]
-pub struct Places {
-    taken: Mutex<usize>,
-    bell: Condvar,
-}
-
-impl Places {
-    /// Takes one of `most` places, waiting at most `wait`. Returns whether it has one.
-    fn take(&self, most: usize, wait: Duration) -> bool {
-        let taken = lock(&self.taken);
-        let (mut taken, _) = self.bell.wait_timeout_while(taken, wait, |taken| *taken >= most).unwrap_or_else(PoisonError::into_inner);
-        let free = *taken < most;
-        *taken += usize::from(free);
-        free
-    }
-
-    fn give_back(&self) {
-        let mut taken = lock(&self.taken);
-        *taken = taken.saturating_sub(1);
-        drop(taken);
-        self.bell.notify_one();
-    }
-}
+use crate::{app::Reach, limits::Limits};
 
 /// The most seconds an app may be given.
 const MOST_WAIT: u64 = 3600;
 /// The bytes of a body that are read and dropped after a refusal, so that the link can be used again.
 const MOST_DRAINED: u64 = 1024 * 1024;
+/// The first byte of a connection that speaks TLS, as a link does. No request of HTTP begins with it.
+const TLS: u8 = 0x16;
 
-/// The network a request asks a link of, when it is one.
-#[must_use]
-pub fn wanted(request: &http::Request, head: &[u8]) -> Option<String> {
-    let network = request.path.strip_prefix(channel::PATH_PREFIX)?;
-    let asks = std::str::from_utf8(head).ok()?.lines().any(|line| line.split_once(':').is_some_and(|(name, value)| name.eq_ignore_ascii_case("upgrade") && value.trim() == channel::PROTOCOL));
-    (asks && crate::home::valid_name(network)).then(|| network.to_string())
+/// Whether another server opens a link on `stream`, and nobody asks something over HTTP. It waits at most `wait` for the first byte and leaves it there.
+pub(crate) fn is_link(stream: &TcpStream, wait: Duration) -> bool {
+    let mut first = [0u8; 1];
+    stream.set_read_timeout(Some(wait)).is_ok() && matches!(stream.peek(&mut first), Ok(1)) && first[0] == TLS
 }
 
-/// Takes a link on `wire` from the server at `from` (behind a balancer the address in its PROXY header) and answers its questions until it
-/// ends. `rest` is what came after the request.
-pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, from: Option<IpAddr>, rest: Vec<u8>, limits: &Limits) {
-    let Wire::Plain(mut stream) = wire else { return };
-    // Only an address of the signed list gets as far as the handshake, as with the other questions of servers. The same words for a network
-    // that is not here: a stranger learns nothing from them.
-    let expected = from.map(|from| hub.roster().at(Some(network), from, hub.own())).unwrap_or_default();
-    if expected.is_empty() {
-        let words = format!("no link: {} is no other server of that network", from.map_or_else(|| "this address".to_string(), |from| from.to_canonical().to_string()));
-        let _ = http::write_response(&mut stream, &http::plain(403, &words, hub.now()), None);
-        return;
+/// Another server that asks, over the link that it has opened.
+pub(super) struct Asker {
+    link: Link,
+    /// The fingerprint of its key, which is its name inside azproxy.
+    pub(super) id: String,
+    /// The time each record has to go out.
+    each: Duration,
+}
+
+impl Asker {
+    pub(super) fn send(&mut self, kind: Kind, bytes: &[u8]) -> Result<(), Fault> {
+        self.link.send(kind, bytes, Instant::now() + self.each)
     }
-    let place = Cell::new(false);
-    let opened = open(hub, &expected, stream, network, rest, &place);
-    if place.get() {
-        hub.handshakes.give_back();
+
+    fn receive(&mut self, wait: Duration) -> Result<(Kind, Vec<u8>), Fault> {
+        self.link.receive(Instant::now() + wait)
     }
-    let Some(mut channel) = opened else { return };
-    let _ = channel.set_write_time(Duration::from_secs(limits.write_seconds));
-    let own = hub.own().to_string();
-    while let Ok((Kind::Ask, question)) = channel.receive(Instant::now() + Duration::from_secs(IDLE_SECONDS)) {
-        // A server that was taken off the list is heard no more, on a link that is open too.
-        if !hub.roster().is_member(network, &channel.peer, &own) {
-            return;
+
+    /// A short answer: its first record, its body, the end.
+    pub(super) fn say(&mut self, first: &str, body: &[u8], load: &str) -> Result<(), Fault> {
+        self.send(Kind::Reply, first.as_bytes())?;
+        for piece in body.chunks(PIECE) {
+            self.send(Kind::Data, piece)?;
         }
-        let Ok(question) = String::from_utf8(question) else { return };
-        if answer(hub, &mut channel, &question, limits).is_err() {
-            return;
-        }
+        self.send(Kind::End, load.as_bytes())
     }
 }
 
-/// The handshake with a caller whose key is one of `expected`. A place among the handshakes that run is taken once the caller has named
-/// such a key (`place` says so), so connections that say nothing keep nobody out.
-fn open(hub: &Arc<Hub>, expected: &[String], mut stream: TcpStream, network: &str, rest: Vec<u8>, place: &Cell<bool>) -> Option<Channel> {
-    stream.write_all(channel::accepted().as_bytes()).ok()?;
-    let mut admit = |id: &str| {
-        if !expected.iter().any(|have| have == id) {
-            return false;
-        }
-        place.set(hub.handshakes.take(MOST_HANDSHAKES, HANDSHAKE_TIME));
-        place.get()
+/// Takes a link on `stream` from the server at `from` (behind a balancer the address in its PROXY header) and answers its questions until it
+/// ends. The caller has seen that an address of the signed list is there; who it is says the proof on the link.
+pub(crate) fn serve(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Limits) {
+    let fault = match open(hub, stream, from, limits) {
+        Ok(mut asker) => loop {
+            let answered = asker.link.question(Instant::now() + ANSWERER_WAITS).and_then(|question| answer(hub, &mut asker, &String::from_utf8(question).map_err(|_| Fault::Odd(Odd::Words))?, limits));
+            if let Err(fault) = answered {
+                break fault;
+            }
+        },
+        Err(NoAsker::NotYet) => return,
+        Err(NoAsker::Full(full)) => return hub.say_of_caller(from, full.to_string()),
+        Err(NoAsker::Fault(fault)) => fault,
     };
-    channel::answer(stream, rest, network, hub.key(), &mut admit, &mut OsRng, Instant::now() + HANDSHAKE_TIME).ok()
-}
-
-/// A short answer: its first record, its body, the end.
-fn say(channel: &mut Channel, first: &str, body: &[u8], load: &str) -> io::Result<()> {
-    channel.send(Kind::Reply, first.as_bytes())?;
-    for piece in body.chunks(PIECE) {
-        channel.send(Kind::Data, piece)?;
+    match fault {
+        // How links end: the other side closed it, or nothing was asked for a while, or it is an hour old, or the server was taken off the list.
+        Fault::Closed | Fault::Late | Fault::TooOld | Fault::Broken | Fault::NotMember => {}
+        Fault::MemberNotKnown | Fault::OtherServer | Fault::NoProof(_) | Fault::TurnedAway | Fault::OtherVersion | Fault::Tls(_) | Fault::OtherNetwork | Fault::Odd(_) | Fault::Own(_) | Fault::Io(_) => hub.say_of_caller(from, fault.to_string()),
     }
-    channel.send(Kind::End, load.as_bytes())
 }
 
-fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits) -> io::Result<()> {
+/// Why a caller becomes no [`Asker`].
+enum NoAsker {
+    /// This server has just started and has not asked the others for a newer list yet.
+    NotYet,
+    Full(azlin_mesh::door::Full),
+    Fault(Fault),
+}
+
+fn open(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Limits) -> Result<Asker, NoAsker> {
+    let place = hub.door().ok_or(NoAsker::NotYet)?.enter(Caller::At(from)).map_err(NoAsker::Full)?;
+    let link = azlin_mesh::link::answer(hub.me(), place, stream, Vec::new()).map_err(NoAsker::Fault)?;
+    // It is on the list, or there was no link.
+    let id = hub.roster().server(link.network(), link.peer()).ok_or(NoAsker::Fault(Fault::NotMember))?;
+    Ok(Asker { link, id, each: Duration::from_secs(limits.write_seconds) })
+}
+
+fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) -> Result<(), Fault> {
     let (first, rest) = question.split_once('\n').unwrap_or((question, ""));
     let words: Vec<&str> = first.split(' ').collect();
     match words.as_slice() {
         // There is one form; a second one is chosen here.
-        ["health", words @ ..] if health::form_for(words).is_some() => say(channel, "ok", hub.report().to_text().as_bytes(), ""),
+        ["health", words @ ..] if health::form_for(words).is_some() => asker.say("ok", hub.report().to_text().as_bytes(), ""),
         ["changed", app, boot, writes] => {
-            let peer = channel.peer.clone();
             if let (Ok(boot), Ok(writes)) = (boot.parse(), writes.parse()) {
-                hub.heard(&peer, app, boot, writes);
+                hub.heard(&asker.id, app, boot, writes);
             }
-            say(channel, "ok", b"", "")
+            asker.say("ok", b"", "")
         }
         // Each server speaks for itself alone.
-        ["changed", _, _, _, _] => match Word::parse(question).filter(|word| *word.origin == *channel.peer) {
+        ["changed", _, _, _, _] => match Word::parse(question).filter(|word| *word.origin == *asker.id) {
             Some(word) => {
                 hub.hear(&word);
-                say(channel, "ok", b"", "")
+                asker.say("ok", b"", "")
             }
-            None => say(channel, "no", b"", ""),
+            None => asker.say("no", b"", ""),
         },
         ["missed", boot, first, last] => match (boot.parse(), first.parse(), last.parse()) {
             (Ok(boot), Ok(first), Ok(last)) => match hub.missed_by(boot, first, last).filter(|_| hub.shares_apps()) {
-                Some(word) => say(channel, "ok", word.text().as_bytes(), ""),
-                None => say(channel, "gone", b"", ""),
+                Some(word) => asker.say("ok", word.text().as_bytes(), ""),
+                None => asker.say("gone", b"", ""),
             },
-            _ => say(channel, "no", b"", ""),
+            _ => asker.say("no", b"", ""),
         },
         ["page", host, words @ ..] => {
             let (first, body) = neighbour::words(hub.page_for(host, words, rest));
-            say(channel, first, &body, "")
+            asker.say(first, &body, "")
         }
         ["written", boot] => {
             if let Ok(boot) = boot.parse() {
-                hub.tables_written(&channel.peer.clone(), boot, rest);
+                hub.tables_written(&asker.id, boot, rest);
             }
-            say(channel, "ok", b"", "")
+            asker.say("ok", b"", "")
         }
         ["secret", app, name] => match hub.secret_for_others(app, name) {
-            Some(secret) => say(channel, "ok", secret.to_text().as_bytes(), ""),
-            None => say(channel, "none", b"", ""),
+            Some(secret) => asker.say("ok", secret.to_text().as_bytes(), ""),
+            None => asker.say("none", b"", ""),
         },
         ["files", app] => {
-            let peer = channel.peer.clone();
-            say(channel, if hub.files_heard(&peer, app, rest) { "ok" } else { "no" }, b"", "")
+            let heard = hub.files_heard(&asker.id, app, rest);
+            asker.say(if heard { "ok" } else { "no" }, b"", "")
         }
         ["files-digest", app] => match hub.files_digests(app) {
-            Some(text) => say(channel, "ok", text.as_bytes(), ""),
-            None => say(channel, "none", b"", ""),
+            Some(text) => asker.say("ok", text.as_bytes(), ""),
+            None => asker.say("none", b"", ""),
         },
         ["files-index", app, folder] => match hub.files_index(app, folder) {
-            Some(text) => say(channel, "ok", text.as_bytes(), ""),
-            None => say(channel, "none", b"", ""),
+            Some(text) => asker.say("ok", text.as_bytes(), ""),
+            None => asker.say("none", b"", ""),
         },
         ["file", app, folder, path] => {
             // Only a folder that every server has: the others hold what no other server may read.
-            let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return say(channel, "none", b"", "") };
-            super::files::send(hub, channel, app, folder, path)
+            let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return asker.say("none", b"", "") };
+            super::files::send(hub, asker, app, folder, path)
         }
-        ["pass", app] => pass(hub, channel, app, rest, limits),
+        ["pass", app] => pass(hub, asker, app, rest, limits),
         ["numbers", words @ ..] => {
-            let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
-            say(channel, &first, &body, "")
+            let (first, body) = crate::numbers::sync::answer(hub, &asker.id, words);
+            asker.say(&first, &body, "")
         }
-        _ => say(channel, "unknown", b"", ""),
+        _ => asker.say("unknown", b"", ""),
     }
 }
 
@@ -240,7 +224,7 @@ fn read_pass(text: &str) -> Option<Passed> {
 
 /// The body of a request as it comes over the link.
 struct Body<'a, 'b> {
-    channel: &'a RefCell<&'b mut Channel>,
+    asker: &'a RefCell<&'b mut Asker>,
     held: Cursor<Vec<u8>>,
     ended: &'a RefCell<bool>,
     wait: Duration,
@@ -253,10 +237,10 @@ impl Read for Body<'_, '_> {
             if count > 0 || buffer.is_empty() || *self.ended.borrow() {
                 return Ok(count);
             }
-            match self.channel.borrow_mut().receive(Instant::now() + self.wait)? {
+            match self.asker.borrow_mut().receive(self.wait)? {
                 (Kind::Data, piece) => self.held = Cursor::new(piece),
                 (Kind::End, _) => *self.ended.borrow_mut() = true,
-                _ => return Err(io::ErrorKind::InvalidData.into()),
+                (Kind::Ask | Kind::Reply, _) => return Err(Fault::Odd(Odd::NoQuestion).into()),
             }
         }
     }
@@ -264,9 +248,10 @@ impl Read for Body<'_, '_> {
 
 /// The answer on its way back over the link: its status first, then its bytes as they come.
 struct Back<'a, 'b> {
-    channel: &'a RefCell<&'b mut Channel>,
+    asker: &'a RefCell<&'b mut Asker>,
     started: bool,
-    failed: bool,
+    /// Why the way back ended before the answer did.
+    lost: Option<Fault>,
 }
 
 impl Write for Back<'_, '_> {
@@ -274,16 +259,24 @@ impl Write for Back<'_, '_> {
         if buffer.is_empty() || buffer.starts_with(b"HTTP/1.1 100 ") && !self.started {
             return Ok(buffer.len());
         }
-        let mut channel = self.channel.borrow_mut();
+        if self.lost.is_some() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let mut asker = self.asker.borrow_mut();
         let sent = (|| {
             if !self.started {
-                channel.send(Kind::Reply, format!("answer {}", status_of(buffer).unwrap_or(200)).as_bytes())?;
+                asker.send(Kind::Reply, format!("answer {}", status_of(buffer).unwrap_or(200)).as_bytes())?;
                 self.started = true;
             }
-            buffer.chunks(PIECE).try_for_each(|piece| channel.send(Kind::Data, piece))
+            buffer.chunks(PIECE).try_for_each(|piece| asker.send(Kind::Data, piece))
         })();
-        self.failed |= sent.is_err();
-        sent.map(|()| buffer.len())
+        match sent {
+            Ok(()) => Ok(buffer.len()),
+            Err(fault) => {
+                self.lost = Some(fault);
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -291,9 +284,9 @@ impl Write for Back<'_, '_> {
     }
 }
 
-fn refuse(channel: &mut Channel, refused: &Refused, load: &str) -> io::Result<()> {
+fn refuse(asker: &mut Asker, refused: &Refused, load: &str) -> Result<(), Fault> {
     let retry = refused.retry_after.map_or_else(|| "-".to_string(), |seconds| seconds.to_string());
-    say(channel, &format!("refused {} {retry} {} {}\n{}", refused.status, u8::from(refused.again), refused.app.word(), refused.text), b"", load)
+    asker.say(&format!("refused {} {retry} {} {}\n{}", refused.status, u8::from(refused.again), refused.app.word(), refused.text), b"", load)
 }
 
 /// Whether this server runs the request, or with what it refuses it. The caps are the lower ones of both sides: the site here has its own.
@@ -345,26 +338,26 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
 }
 
 /// Runs a request that another server passed, or refuses it.
-fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &Limits) -> io::Result<()> {
-    let time = || Instant::now() + Duration::from_secs(limits.read_seconds.saturating_add(5));
+fn pass(hub: &Arc<Hub>, asker: &mut Asker, app: &str, text: &str, limits: &Limits) -> Result<(), Fault> {
+    let wait = Duration::from_secs(limits.read_seconds.saturating_add(5));
     let mut admitted = admit(hub, app, text);
     let offer = is_offer(text);
     if offer {
         if let Err(refused) = &admitted {
-            return refuse(channel, refused, &hub.load_words(app));
+            return refuse(asker, refused, &hub.load_words(app));
         }
-        channel.send(Kind::Reply, b"go")?;
+        asker.send(Kind::Reply, b"go")?;
     }
     // The app starts when the other side has the `go`: the first piece of the body, or the end, says so. Until then it may ask elsewhere.
-    let (first, only) = match channel.receive(time())? {
+    let (first, only) = match asker.receive(wait)? {
         (Kind::Data, piece) => (piece, false),
         (Kind::End, _) => (Vec::new(), true),
-        _ => return Err(io::ErrorKind::InvalidData.into()),
+        (Kind::Ask | Kind::Reply, _) => return Err(Fault::Odd(Odd::NoQuestion)),
     };
-    let link = RefCell::new(channel);
+    let asker = RefCell::new(asker);
     let ended = RefCell::new(only);
-    let mut reader = BufReader::new(Body { channel: &link, held: Cursor::new(first), ended: &ended, wait: Duration::from_secs(limits.read_seconds.saturating_add(5)) });
-    let mut back = Back { channel: &link, started: false, failed: false };
+    let mut reader = BufReader::new(Body { asker: &asker, held: Cursor::new(first), ended: &ended, wait });
+    let mut back = Back { asker: &asker, started: false, lost: None };
     let outcome = match &mut admitted {
         Ok(passed) => {
             let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: passed.patient };
@@ -373,36 +366,38 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
             let mut outlet = crate::outage::Outlet::new(&mut back, &passed.request, &passed.add, || hub.missed(app));
             let ran = run_here(hub, app, &passed.request, &mut reader, &mut outlet, &visit).map(|relayed| outlet.end(relayed)).map_err(|(refused, _)| refused);
             // A page for everybody that lacks an answer of the database is none: the other server hears that it broke off.
-            back.failed |= passed.address == azrun::bridge::RENDERER && hub.missed(app) != missed;
+            if passed.address == azrun::bridge::RENDERER && hub.missed(app) != missed {
+                back.lost.get_or_insert(Fault::Broken);
+            }
             ran
         }
         Err(refused) => Err(refused.clone()),
     };
-    if back.failed {
-        return Err(io::ErrorKind::BrokenPipe.into());
+    if let Some(fault) = back.lost {
+        return Err(fault);
     }
     let started = back.started;
     // An answer that broke off gets no end: the other side sees the link break and knows that it has a part.
     if outcome.as_ref().is_ok_and(|relayed| started && !relayed.whole) {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+        return Err(Fault::Broken);
     }
     // What is left of the body: the end alone, or the body of a request that was refused before it was read.
     let mut left = MOST_DRAINED;
     while !*ended.borrow() {
-        let received = link.borrow_mut().receive(time())?;
+        let received = asker.borrow_mut().receive(wait)?;
         match received {
             (Kind::End, _) => *ended.borrow_mut() = true,
             (Kind::Data, piece) if piece.len() as u64 <= left => left -= piece.len() as u64,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
+            (Kind::Data | Kind::Ask | Kind::Reply, _) => return Err(Fault::Odd(Odd::NoQuestion)),
         }
     }
-    let channel = link.into_inner();
+    let asker = asker.into_inner();
     let load = hub.load_words(app);
     match outcome {
-        Err(refused) => refuse(channel, &refused, &load),
-        Ok(_) if started => channel.send(Kind::End, load.as_bytes()),
+        Err(refused) => refuse(asker, &refused, &load),
+        Ok(_) if started => asker.send(Kind::End, load.as_bytes()),
         // The app gave no byte at all.
-        Ok(_) => refuse(channel, &Refused { status: 502, text: "the app gave no answer".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown }, &load),
+        Ok(_) => refuse(asker, &Refused { status: 502, text: "the app gave no answer".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown }, &load),
     }
 }
 

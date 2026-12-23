@@ -125,7 +125,7 @@ impl Hub {
                 continue;
             }
             let text = format!("written {}\n{away}{lines}", self.boot());
-            if peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok() {
+            if peer.ask(self.me(), &text, 1024, WORD_TIME).is_ok() {
                 lock(&self.told.missed_away).remove(&peer.id);
                 match way {
                     Way::Counts => {

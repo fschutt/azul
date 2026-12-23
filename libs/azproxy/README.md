@@ -577,7 +577,7 @@ desktop program, named for `make-manifest.sh` (`server-x86_64-linux=...`, `serve
 ## The record of a proxy
 
 `azproxy connect` keeps one file per proxy in the folder of azproxy on this computer (`proxies/NAME`). The lines are in a
-fixed order: `azproxy-record 1`, `login`, `ssh-port`, `key`, `bind`, `port`, `bridge-public`, `version`, then, when there
+fixed order: `azproxy-record 1`, `login`, `ssh-port`, `key`, `bind`, `port`, `bridge-public`, `version`, `link`, then, when there
 are any, `object`, `drive`, `publisher` and `instance`.
 
 `object` is the file the proxy follows (or the address of a public link). `drive` says in which drive that object is:
