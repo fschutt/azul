@@ -262,6 +262,9 @@ fn a_new_site_says_it_while_it_is_a_preview_and_the_version_that_writes_counts()
     bench.put(2, ON_A_FILE, Put::AsSet);
     assert_eq!(Need::of_site(&bench.site, NOW), Need::Writes);
     bench.put(3, NO_FILE, Put::AsSet);
+    // the newest one does not say it, and the one that is rolled out writes
+    bench.plan(2);
+    assert_eq!(Need::of_site(&bench.site, NOW), Need::Writes);
     let list = crate::sitelist::collect(&bench.proxy, NOW, Some(HOST)).unwrap();
     assert_eq!(list[0].to_json()["services"]["database"], list[0].services.database.word());
 }

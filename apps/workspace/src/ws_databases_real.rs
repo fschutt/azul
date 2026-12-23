@@ -180,7 +180,8 @@ pub(crate) fn serving(json: &[u8], host: &str, name: &str) -> Option<Vec<String>
     Some(proxies.iter().filter(|proxy| has(proxy) || !answers(proxy)).filter_map(|proxy| proxy.get("name")?.as_str().map(str::to_string)).collect())
 }
 
-/// What the servers in the JSON of `azproxy site list` say that `host` does with its database, one word for each server that has it.
+/// What the servers in the JSON of `azproxy site list` say that `host` does with its database, one word for each server that has it. One
+/// that does not answer may have a version that writes: it is not said.
 pub(crate) fn needs_in(json: &[u8], host: &str) -> Vec<SiteNeed> {
     let Ok(value) = serde_json::from_slice::<Value>(json) else { return Vec::new() };
     // the list of one server has its `sites` only
@@ -188,10 +189,14 @@ pub(crate) fn needs_in(json: &[u8], host: &str) -> Vec<SiteNeed> {
     let lists = proxies.map_or_else(|| vec![&value], |proxies| proxies.iter().collect());
     lists
         .into_iter()
-        .filter_map(|list| list.get("sites").and_then(Value::as_array))
-        .flatten()
-        .filter(|site| site.get("host").and_then(Value::as_str) == Some(host))
-        .map(|site| SiteNeed::of_word(site.pointer("/services/database").and_then(Value::as_str)))
+        .filter_map(|list| {
+            let site = list.get("sites").and_then(Value::as_array).and_then(|sites| sites.iter().find(|site| site.get("host").and_then(Value::as_str) == Some(host)));
+            match site {
+                Some(site) => Some(SiteNeed::of_word(site.pointer("/services/database").and_then(Value::as_str))),
+                None if list.get("reachable").and_then(Value::as_bool) == Some(false) => Some(SiteNeed::NotSaid),
+                None => None,
+            }
+        })
         .collect()
 }
 
@@ -394,7 +399,9 @@ impl DatabasesBackend for AzproxyDatabases {
             found.add(&name, serving(&list.out, host, &name));
             needs.extend(needs_in(&list.out, host));
         }
-        found.or_nobody(host)?;
+        if !found.or_nobody(host)?.silent.is_empty() {
+            needs.push(SiteNeed::NotSaid);
+        }
         Ok(needs.into_iter().max().unwrap_or(SiteNeed::NotSaid))
     }
 

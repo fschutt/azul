@@ -186,7 +186,7 @@ pub(crate) enum AccessDraft {
     Said { host: String, need: SiteNeed },
     /// Nobody could tell about the page `host`.
     NoAnswer { host: String, why: Words },
-    /// The person chose while the page `host` stood in the form; it is empty when none did.
+    /// The person chose for the page `host`.
     Chosen { host: String, access: DbAccess },
 }
 
@@ -203,7 +203,7 @@ impl AccessDraft {
     /// The access that the page `host` gets: what the person chose for it, else what its own file says.
     pub(crate) fn start(&self, host: &str) -> Start {
         match self {
-            AccessDraft::Chosen { host: of, access } if of.is_empty() || of == host => Start::With(*access),
+            AccessDraft::Chosen { host: of, access } if of == host => Start::With(*access),
             AccessDraft::Said { host: of, need } if of == host => match need {
                 SiteNeed::Reads => Start::With(DbAccess::ReadOnly),
                 SiteNeed::Writes => Start::With(DbAccess::ReadWrite),
@@ -217,8 +217,7 @@ impl AccessDraft {
     fn is_open_for(&self, host: &str) -> bool {
         match self {
             AccessDraft::Open | AccessDraft::NoAnswer { .. } => true,
-            AccessDraft::Asked { host: of } | AccessDraft::Said { host: of, need: _ } => of != host,
-            AccessDraft::Chosen { host: of, access: _ } => !of.is_empty() && of != host,
+            AccessDraft::Asked { host: of } | AccessDraft::Said { host: of, need: _ } | AccessDraft::Chosen { host: of, access: _ } => of != host,
         }
     }
 }
@@ -447,13 +446,50 @@ fn all_took(delivery: DbDelivery) -> Result<Vec<String>, DatabasesError> {
     Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", delivery.missed.join(", "))))
 }
 
-/// The words for a change that went through: the text `silent` when somebody (`who`) said nothing and may have the page too.
-fn done_words(who: &[String], all: &str, silent: &str) -> Words {
-    if who.is_empty() {
-        Words::new(all)
-    } else {
-        Words::new(silent).arg("silent", who.join(", "))
+/// The texts of a change of a page's servers, by how it went.
+struct Texts {
+    all: &'static str,
+    /// Somebody said nothing and may have the page too.
+    silent: &'static str,
+    /// Somebody did not take it.
+    missed: &'static str,
+    missed_and_silent: &'static str,
+}
+
+static BIND_TEXTS: Texts = Texts {
+    all: "azworkspace-databases-done-bind",
+    silent: "azworkspace-databases-bind-silent",
+    missed: "azworkspace-databases-bind-partial",
+    missed_and_silent: "azworkspace-databases-bind-partial-silent",
+};
+
+static SECRET_TEXTS: Texts = Texts {
+    all: "azworkspace-databases-done-secret",
+    silent: "azworkspace-databases-secret-silent",
+    missed: "azworkspace-databases-secret-partial",
+    missed_and_silent: "azworkspace-databases-secret-partial-silent",
+};
+
+/// The words for a change that at least one server took.
+fn done_words(answer: &Answer, texts: &Texts) -> Words {
+    let (missed, silent) = (answer.missed.join(", "), answer.silent.join(", "));
+    let words = match (missed.is_empty(), silent.is_empty()) {
+        (true, true) => Words::new(texts.all),
+        (true, false) => Words::new(texts.silent).arg("silent", silent),
+        (false, true) => Words::new(texts.missed).arg("missed", missed),
+        (false, false) => Words::new(texts.missed_and_silent).arg("missed", missed).arg("silent", silent),
+    };
+    words.arg("host", &answer.host)
+}
+
+/// Both lists of names, each name once.
+fn joined(mut names: Vec<String>, more: Vec<String>) -> Vec<String> {
+    for name in more {
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
+    names
 }
 
 /// Runs `job`. Blocking: invoke on a worker thread.
@@ -474,9 +510,10 @@ pub(crate) fn run(job: Job) -> Answer {
                 (Some(_), None) | (None, _) => Ok(Vec::new()),
             };
             drop(secret);
-            match sent.and_then(|_| backend.bind(&plan)) {
-                Ok(delivery) => {
-                    (answer.missed, answer.silent) = (delivery.missed, delivery.silent);
+            // who said nothing to the password may be back for the binding: it still has no password, or the old one
+            match sent.and_then(|silent| Ok((silent, backend.bind(&plan)?))) {
+                Ok((silent, delivery)) => {
+                    (answer.missed, answer.silent) = (delivery.missed, joined(silent, delivery.silent));
                     answer.bound = Some((id, plan));
                 }
                 Err(err) => answer.result = Err(err.words()),
@@ -500,18 +537,14 @@ pub(crate) fn run(job: Job) -> Answer {
                 // the secret first: the binding names it
                 let sent = backend.set_secret(&host, &name, &value).and_then(all_took);
                 let bound = sent.and_then(|silent| match binds.iter().find(|plan| plan.host == host) {
-                    Some(plan) => backend.bind(plan).and_then(all_took),
+                    Some(plan) => backend.bind(plan).and_then(all_took).map(|more| joined(silent, more)),
                     None => Ok(silent),
                 });
                 match bound {
                     Ok(names) => {
                         done.push(host);
                         // two sites can wait for the same network: it is named once
-                        for name in names {
-                            if !silent.contains(&name) {
-                                silent.push(name);
-                            }
-                        }
+                        silent = joined(silent, names);
                     }
                     Err(err) => {
                         first.get_or_insert_with(|| err.words());
@@ -939,7 +972,7 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
 /// Applies the result of a completed relay backend job into UI state.
 pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
-    if let Some(heard) = answer.heard {
+    if let Some(heard) = answer.heard.clone() {
         st.asking = st.asking.saturating_sub(1);
         // another page stands in the form by now, or the person chose: the answer comes too late
         if st.access == (AccessDraft::Asked { host: answer.host.clone() }) {
@@ -981,31 +1014,26 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
             Err(_) => return vec![Cmd::Notice(Some(Words::new("azworkspace-databases-gone-meanwhile").arg("host", &answer.host)))],
         }
     }
-    if let Err(words) = answer.result {
-        cmds.push(Cmd::Notice(Some(words)));
+    if let Err(words) = &answer.result {
+        cmds.push(Cmd::Notice(Some(words.clone())));
+        // one server may have taken it, although another did not: the list says how it is
+        if matches!(answer.what, What::ApproveStatement | What::DisableStatement) {
+            dispatch(f, "azworkspace-busy-databases", Call::Statements { host: answer.host }, &mut cmds);
+        }
         return cmds;
     }
     match answer.what {
         // `heard` is what it brings
         What::Need => {}
         What::Bind => {
-            if answer.missed.is_empty() {
-                cmds.push(Cmd::Notice(Some(done_words(&answer.silent, "azworkspace-databases-done-bind", "azworkspace-databases-bind-silent").arg("host", &answer.host))));
-            } else {
-                cmds.push(Cmd::Notice(Some(
-                    Words::new("azworkspace-databases-bind-partial")
-                        .arg("host", &answer.host)
-                        .arg("missed", answer.missed.join(", ")),
-                )));
-            }
+            cmds.push(Cmd::Notice(Some(done_words(&answer, &BIND_TEXTS))));
         }
         What::Unbind => {
             let done = if answer.missed.is_empty() { Words::new("azworkspace-databases-done-unbind") } else { Words::new("azworkspace-databases-unbind-partial").arg("missed", answer.missed.join(", ")) };
             cmds.push(Cmd::Notice(Some(done.arg("host", &answer.host))));
         }
         What::SetSecret => {
-            let done = if answer.missed.is_empty() { done_words(&answer.silent, "azworkspace-databases-done-secret", "azworkspace-databases-secret-silent") } else { Words::new("azworkspace-databases-secret-partial").arg("missed", answer.missed.join(", ")) };
-            cmds.push(Cmd::Notice(Some(done.arg("host", &answer.host))));
+            cmds.push(Cmd::Notice(Some(done_words(&answer, &SECRET_TEXTS))));
         }
         What::Check => {
             if let Some(health) = answer.health {

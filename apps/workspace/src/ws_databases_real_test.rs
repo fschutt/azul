@@ -221,7 +221,11 @@ fn the_need_of_a_site_is_read_from_the_list_of_its_proxies() {
     }
     let several = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}},{}]}}"#, site("reads"), site("writes"));
     assert_eq!(of(&several).into_iter().max(), Some(SiteNeed::Writes), "one of two servers has a version that writes");
+    let silent = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}}]}}"#, site("reads"));
+    assert_eq!(of(&silent).into_iter().max(), Some(SiteNeed::NotSaid), "the silent one may have a version that writes");
     // a proxy of an earlier version does not say it
-    assert_eq!(of(&format!(r#"{{"sites":[{{"host":"{HOST}","services":{{}}}},{{"host":"{HOST}"}}]}}"#)), [SiteNeed::NotSaid, SiteNeed::NotSaid]);
+    for old in [r#""services":{}"#, r#""mode":"auto""#] {
+        assert_eq!(of(&format!(r#"{{"sites":[{{"host":"{HOST}",{old}}}]}}"#)), [SiteNeed::NotSaid]);
+    }
     assert!(of("nothing").is_empty());
 }
