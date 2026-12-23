@@ -8,6 +8,8 @@ use crate::{
     error::{Result, SdtError},
     jsontree::{self, line_column, Member, Node, Spot},
     sitefile::{self, FILE},
+    sitemeta::Redirect,
+    templates::{self, Template},
 };
 
 /// What an app says about itself.
@@ -299,6 +301,90 @@ pub fn of_app(facts: &AppFacts<'_>) -> String {
         root.push(member("idle_controls", Node::Int(i64::try_from(facts.idle_controls).unwrap_or(i64::MAX))));
     }
     jsontree::pretty(&Node::Obj(root))
+}
+
+/// What is known of the finished folder of a project, besides the template of its framework.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectFacts<'a> {
+    pub name: &'a str,
+    pub host: &'a str,
+    /// `package.root`: the folder of the finished pages, from the folder of the `azproxy.json`.
+    pub root: &'a str,
+    pub exclude: &'a [String],
+    /// `routes.not_found`; `None` leaves the one of the template.
+    pub not_found: Option<&'a str>,
+    pub redirects: &'a [Redirect],
+    /// Rules that answer with another file when none is there, from and to.
+    pub rewrites: &'a [(String, String)],
+    /// A pattern and the headers it sets.
+    pub headers: &'a [(String, Vec<(String, String)>)],
+}
+
+/// Changes the object `key` of `members`, which is made when it is not there.
+fn in_object(members: &mut Vec<Member>, key: &str, change: impl FnOnce(&mut Vec<Member>)) {
+    if let Some(Member { value: Spot { node: Node::Obj(inner), .. }, .. }) = members.iter_mut().find(|member| member.key == key) {
+        change(inner);
+        return;
+    }
+    let mut inner = Vec::new();
+    change(&mut inner);
+    set(members, key, Node::Obj(inner));
+}
+
+fn set(members: &mut Vec<Member>, key: &str, node: Node) {
+    match members.iter_mut().find(|member| member.key == key) {
+        Some(old) => old.value.node = node,
+        None => members.push(member(key, node)),
+    }
+}
+
+/// The `azproxy.json` of a project: the one of its template, with the host, the folder and the rules of the project.
+///
+/// The rules of the project stand before the ones of the template, but a rewrite for the whole site (`/*`, the start page of an app) stands
+/// behind them: it would answer every address.
+///
+/// # Errors
+///
+/// What [`sitefile::parse`] says about the result.
+pub fn of_project(template: &Template, facts: &ProjectFacts<'_>, program_version: &str) -> Result<String> {
+    let site = template.files.iter().find(|file| file.path == FILE).ok_or_else(|| SdtError::input("sdt-pack-folder", format!("the template {} has no {FILE}", template.name)))?;
+    let mut members = members_of(&templates::fill(site.text, facts.name, facts.name))?;
+    in_object(&mut members, "site", |site| set(site, "hosts", texts(&[facts.host.to_string()])));
+    in_object(&mut members, "package", |package| {
+        set(package, "root", text(facts.root));
+        let mut left_out = match package.iter().find(|member| member.key == "exclude").map(|member| member.value.node.clone()) {
+            Some(Node::Arr(rows)) => rows,
+            Some(_) | None => Vec::new(),
+        };
+        left_out.extend(facts.exclude.iter().map(|path| Spot { at: 0, node: text(path) }));
+        if !left_out.is_empty() {
+            set(package, "exclude", Node::Arr(left_out));
+        }
+    });
+    if let Some(page) = facts.not_found {
+        in_object(&mut members, "routes", |routes| set(routes, "not_found", text(page)));
+    }
+    if !facts.redirects.is_empty() {
+        let rows = facts.redirects.iter().map(|rule| Spot { at: 0, node: Node::Obj(vec![member("from", text(&rule.from)), member("to", text(&rule.to)), member("status", Node::Int(i64::from(rule.status)))]) });
+        set(&mut members, "redirects", Node::Arr(rows.collect()));
+    }
+    if !facts.rewrites.is_empty() {
+        let row = |(from, to): &(String, String)| Spot { at: 0, node: Node::Obj(vec![member("from", text(from)), member("to", text(to))]) };
+        let (whole, parts): (Vec<_>, Vec<_>) = facts.rewrites.iter().partition(|(from, _)| from == "/*");
+        let mut rows: Vec<Spot> = parts.into_iter().map(row).collect();
+        if let Some(Node::Arr(own)) = members.iter().find(|member| member.key == "rewrites").map(|member| member.value.node.clone()) {
+            rows.extend(own);
+        }
+        rows.extend(whole.into_iter().map(row));
+        set(&mut members, "rewrites", Node::Arr(rows));
+    }
+    if !facts.headers.is_empty() {
+        let rows = facts.headers.iter().map(|(pattern, pairs)| Spot { at: 0, node: Node::Obj(vec![member("match", text(pattern)), member("set", Node::Obj(pairs.iter().map(|(name, value)| member(name, text(value))).collect()))]) });
+        set(&mut members, "headers", Node::Arr(rows.collect()));
+    }
+    let made = jsontree::pretty(&Node::Obj(members));
+    sitefile::parse(&made, program_version)?;
+    Ok(made)
 }
 
 /// [`fill`] with [`of_app`] and with `more`, the text of an `azproxy.json` with the parts that the packer of the app makes (`client`,

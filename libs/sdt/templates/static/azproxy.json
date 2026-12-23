@@ -3,6 +3,7 @@
   "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
   "package": { "root": "." },
   "routes": { "index": ["index.html"], "not_found": "/404.html" },
+  "rewrites": [{ "from": "/*", "to": "/*.html" }],
   "cache": [{ "match": "/assets/*", "ttl": "1h" }],
-  "optimize": { "variants": ["br", "gzip"] }
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": "off" }
 }

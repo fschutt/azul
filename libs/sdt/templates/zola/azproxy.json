@@ -1,0 +1,8 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "public" },
+  "routes": { "index": ["index.html"], "not_found": "/404.html" },
+  "cache": [{ "match": "/processed_images/*", "ttl": "1d" }],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": "off" }
+}

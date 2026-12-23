@@ -41,7 +41,7 @@ pub static NEEDS_RUNNER_TEXT: &str = "needs a proxy that has the app runner (azp
 const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/azproxy.json, then: azproxy package @DIR@ @DIR@.sdt";
 
 /// Every template, in the order `template list` prints them.
-pub static TEMPLATES: [Template; 12] = [
+pub static TEMPLATES: [Template; 22] = [
     Template {
         name: "static",
         kind: "static",
@@ -109,6 +109,86 @@ pub static TEMPLATES: [Template; 12] = [
         about: "an Angular app (the build folder dist/APP/browser)",
         files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/angular/azproxy.json") }],
         next: &["Next: make the site in @DIR@ with its own tool, for example: npx @angular/cli new APP && ng build (write the name of your app in place of APP, also in @DIR@/azproxy.json)", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "docusaurus",
+        kind: "static",
+        about: "a Docusaurus site (the build folder build)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/docusaurus/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx create-docusaurus@latest . classic && npm run build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "eleventy",
+        kind: "static",
+        about: "an Eleventy site (the build folder _site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/eleventy/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npm init -y && npm install @11ty/eleventy && npx @11ty/eleventy", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "hexo",
+        kind: "static",
+        about: "a Hexo blog (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/hexo/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx hexo init . && npx hexo generate", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "hugo",
+        kind: "static",
+        about: "a Hugo site (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/hugo/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: hugo new site . --force && hugo build --gc --minify", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "jekyll",
+        kind: "static",
+        about: "a Jekyll site (the build folder _site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/jekyll/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: jekyll new . --force && bundle exec jekyll build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "mkdocs",
+        kind: "static",
+        about: "a MkDocs site (the build folder site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/mkdocs/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: mkdocs new . && mkdocs build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "pelican",
+        kind: "static",
+        about: "a Pelican site (the build folder output)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/pelican/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: pelican-quickstart && pelican content -s publishconf.py", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "sphinx",
+        kind: "static",
+        about: "Sphinx documentation (the build folder build/html)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/sphinx/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: sphinx-quickstart --sep && make html", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "vitepress",
+        kind: "static",
+        about: "a VitePress site (the build folder docs/.vitepress/dist)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/vitepress/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx vitepress init && npx vitepress build docs", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "zola",
+        kind: "static",
+        about: "a Zola site (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/zola/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: zola init --force . && zola build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {

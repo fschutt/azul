@@ -1,0 +1,8 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "_site" },
+  "routes": { "index": ["index.html"], "not_found": "/404.html" },
+  "rewrites": [{ "from": "/*", "to": "/*.html" }],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": "off" }
+}
