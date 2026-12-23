@@ -110,6 +110,43 @@ fn a_server_takes_a_higher_serial_keeps_the_same_and_refuses_older_and_twins() {
     assert_eq!(networks(store.root()), vec!["main".to_string()]);
 }
 
+/// What azproxy 0.2.0 holds for a network of these members: no link in a line, another first line, and a signature that is no matter here.
+fn old_form(list: &ProxyList) -> String {
+    let body: Vec<String> = list.body().lines().map(|line| line.replace(LIST_HEADER, "azproxy-proxy-list 1").split_once(" link ").map_or_else(|| line.replace(LIST_HEADER, "azproxy-proxy-list 1"), |(head, tail)| format!("{head}{}", &tail[96..]))).collect();
+    format!("{}\nsig 00\n", body.join("\n"))
+}
+
+#[test]
+fn a_list_of_another_version_gives_way_to_the_first_one_of_the_owner_and_to_no_other() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
+    let store = server(&dir, "a", &public);
+    let two = || vec![member("a", 1), member("b", 2)];
+    let old = old_form(&list(5, two()));
+    assert!(old.starts_with("azproxy-proxy-list 1\nnetwork main\nserial 5\n") && !old.contains("link"), "{old}");
+    perm::make_private_dir(&super::dir(store.root())).unwrap();
+    std::fs::write(file(store.root(), "main"), &old).unwrap();
+    assert_eq!((kept(store.root(), "main").unwrap(), held(store.root(), "main").unwrap_err().code), (Kept::OtherForm, OTHER_FORM.to_string()));
+    let foreign = sign(&list(9, two()), &stranger, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &foreign, NOW).unwrap_err().code, "list-signature");
+    assert_eq!(accept(&store, &old, NOW).unwrap_err().code, "list-malformed");
+    assert_eq!(std::fs::read_to_string(file(store.root(), "main")).unwrap(), old, "neither moved it");
+    // Its number has nothing to do with the one of the old list.
+    let one = sign(&list(1, two()), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOf { network: "main".to_string(), serial: 1, was: Unread::OtherForm });
+    assert_eq!(kept(store.root(), "main").unwrap(), Kept::List(list(1, two())));
+    assert_eq!(std::fs::read_to_string(super::dir(store.root()).join("main.other-form")).unwrap(), old);
+    assert_eq!(networks(store.root()), ["main"], "the one beside it is no list of a network");
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::Same { network: "main".to_string(), serial: 1 });
+    // A torn file is not one of another version, and gives way in the same manner.
+    std::fs::write(file(store.root(), "main"), "azproxy-proxy-list x\n").unwrap();
+    assert!(matches!(kept(store.root(), "main").unwrap(), Kept::Damaged(_)) && held(store.root(), "main").unwrap_err().code == "list-damaged");
+    assert_eq!(accept(&store, &foreign, NOW).unwrap_err().code, "list-signature");
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOf { network: "main".to_string(), serial: 1, was: Unread::Damaged });
+    assert_eq!(std::fs::read_to_string(super::dir(store.root()).join("main.damaged")).unwrap(), "azproxy-proxy-list x\n");
+}
+
 #[test]
 fn a_server_that_trusts_no_owner_or_gets_a_stranger_list_keeps_nothing() {
     let dir = TempDir::new("azproxy-list");
@@ -238,6 +275,72 @@ fn a_list_travels_to_a_server_at_a_private_address() {
     assert_eq!(ListPuller { store: &b, limits: &limits, transport: &peer_transport() }.look(NOW), ["proxy list of main: serial 2 taken (it held 1) from a"]);
     stop.stop();
     running.join().unwrap();
+}
+
+/// Two servers of azproxy 0.2.0 are updated one after the other: nothing is signed before both have the program that reads it.
+#[cfg(feature = "install")]
+#[test]
+fn the_list_is_signed_anew_when_the_last_server_is_updated_and_not_before() {
+    use azlin_sdt::network::Network;
+    use azworkspace_core::ssh::pin;
+
+    use crate::{
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+    let dir = TempDir::new("azproxy-after-update");
+    let home = Home::new(dir.path().join("home"));
+    let record = |name: &str, key: u8, link: Option<LinkId>| {
+        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], link, version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    };
+    record("one", 1, None);
+    record("two", 2, None);
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    network.add("two").unwrap();
+    let update = |answers: Vec<_>| {
+        let ssh = Scripted::new(1).answering(answers);
+        std::fs::create_dir_all(home.dir()).unwrap();
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let resolve = |_: &str| vec!["203.0.113.5".parse().unwrap()];
+        let done = after_update(&ssh, &home, &network, resolve, NOW, &mut OsRng, &mut Vec::new());
+        (done, ssh.scripts())
+    };
+    let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
+    let (done, scripts) = update(Vec::new());
+    assert!(matches!(done, AfterUpdate::Same) && scripts.is_empty(), "this computer cannot sign: {done:?}");
+    home.control_keys(true).unwrap();
+    assert!(matches!(update(Vec::new()).0, AfterUpdate::WaitsFor(servers) if servers == ["one", "two"]), "there is none yet, and nobody could read it");
+    let path = home.dir().join("lists/main.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = old_form(&list(5, vec![member("one", 1), member("two", 2)]));
+    std::fs::write(&path, &old).unwrap();
+    for (link, waits_for) in [(None, vec!["one", "two"]), (Some(link(1)), vec!["two"])] {
+        record("one", 1, link);
+        let (done, scripts) = update(Vec::new());
+        assert!(matches!(&done, AfterUpdate::WaitsFor(servers) if *servers == waits_for) && scripts.is_empty(), "{done:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old, "what 0.2.0 reads stays");
+    }
+    record("two", 2, Some(link(2)));
+    // The second one does not take it, so the next update gives it again.
+    let (done, scripts) = update(vec![taken()]);
+    let AfterUpdate::Signed(published) = done else { panic!("{done:?}") };
+    assert_eq!((published.list.serial, published.given, published.failed.len(), scripts.len()), (1, vec!["one".to_string()], 1, 2));
+    assert!(matches!(update(vec![taken(), taken()]).0, AfterUpdate::Signed(published) if published.failed.is_empty() && published.list.serial == 2));
+    let (done, scripts) = update(Vec::new());
+    assert!(matches!(done, AfterUpdate::Same) && scripts.is_empty(), "{done:?}");
+    // One that says the key of another server gets no list signed, and the owner can still take it out.
+    let signed = std::fs::read_to_string(&path).unwrap();
+    record("two", 2, Some(link(1)));
+    let (done, scripts) = update(Vec::new());
+    assert!(matches!(&done, AfterUpdate::NotSigned(failure) if failure.code == "twin-key" && failure.message.contains("one and two")) && scripts.is_empty(), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), signed);
+    let mut alone = network.clone();
+    alone.remove("two").unwrap();
+    assert_eq!(build(&home, &alone, |_: &str| Vec::new(), NOW).unwrap().members.len(), 1);
+    // A server that was set up anew has another key.
+    record("two", 2, Some(link(3)));
+    assert!(matches!(update(vec![taken(), taken()]).0, AfterUpdate::Signed(published) if published.list.members[1].link == link(3)));
 }
 
 #[cfg(feature = "install")]

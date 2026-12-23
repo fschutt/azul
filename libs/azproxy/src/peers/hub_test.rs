@@ -1485,6 +1485,55 @@ fn a_list_that_nobody_can_read_lets_nobody_in_and_the_one_before_it_stays() {
     assert_eq!(again.roster().member("main", &of_a), Member::NotKnown);
 }
 
+/// Two servers with the list of azproxy 0.2.0 are updated one after the other. Each has a runner, as they had with 0.2.0, which passed nothing on.
+#[test]
+fn servers_with_a_list_of_another_version_serve_by_themselves_and_talk_when_the_new_one_is_there() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    let old = "azproxy-proxy-list 1\nnetwork main\nserial 5\nissued 1\nproxy a id 00 addr 127.0.0.1\nsig 00\n";
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    for node in [&mut a, &mut b] {
+        std::fs::create_dir_all(dir_of(node)).unwrap();
+        std::fs::write(dir_of(node).join("main.txt"), old).unwrap();
+        let hub = opened(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
+        node.sites.set_hub(Arc::clone(&hub));
+        node.hub = Some(hub);
+    }
+    look_around(&[&a, &b]);
+    for (node, name, other) in [(&a, "a", &b), (&b, "b", &a)] {
+        assert_eq!(node.hub().look_at_lists(), None, "it is no trouble that goes away by looking again");
+        assert!(node.hub().partners().is_empty() && node.hub().roster().lists.is_empty() && node.hub().may_start_alone(HOST));
+        assert_eq!(node.hub().roster().member("main", &crate::fixtures::link_of(&other.store)), Member::NotKnown);
+        assert!(get(node, "/hello").ends_with(&format!("{name} 0")), "its own app answers");
+        assert!(get(node, "/static/a.css").contains("body{}"));
+        let status = node.hub().status();
+        assert!(status["problems"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("until all servers of main are updated")), "{status}");
+    }
+    list(&[&a, &b], &[&a, &b], 1);
+    look_around(&[&a, &b]);
+    for node in [&a, &b] {
+        assert!(node.hub().partners().len() == 1 && node.hub().partners()[0].is_up());
+        assert!(get(node, "/hello").starts_with("HTTP/1.1 200"));
+        assert!(node.hub().roster().unread.is_empty());
+    }
+}
+
+/// Its first network is updated, and the second one waits for a server still: which of the two an app belongs to, nobody knows.
+#[test]
+fn a_server_whose_second_list_says_nothing_gives_nothing_of_its_apps() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    assert!(b.hub().shares_apps() && b.hub().partners().len() == 1);
+    for text in ["azproxy-proxy-list 1\nnetwork test\nserial 5\n", "torn"] {
+        std::fs::write(dir_of(&b).join("test.txt"), text).unwrap();
+        b.hub().look_at_lists();
+        assert!(!b.hub().shares_apps() && b.hub().partners().is_empty(), "{text}");
+        assert!(b.hub().status()["problems"].to_string().contains("this server is in 2 networks"), "{}", b.hub().status());
+        assert!(get(&b, "/hello").ends_with("b 0"), "it runs its app itself");
+    }
+}
+
 /// Puts `node` into a second network with the same servers.
 fn into_a_second_network(node: &Node) {
     let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");

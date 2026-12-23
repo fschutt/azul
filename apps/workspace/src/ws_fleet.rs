@@ -574,6 +574,9 @@ fn end_words(name: &str, back: bool, steps: &[(String, Step)]) -> Words {
     if let Some(server) = first(|step| matches!(step, Step::RolledBack(_) | Step::Failed(_))) {
         return Words::new("azworkspace-fleet-stopped").arg("server", server);
     }
+    if let Some(server) = first(|step| matches!(step, Step::NoList(_))) {
+        return Words::new("azworkspace-fleet-no-list").arg("server", server);
+    }
     match first(|step| matches!(step, Step::NoProgram)) {
         Some(server) => Words::new("azworkspace-fleet-no-program").arg("server", server),
         None => Words::new("azworkspace-fleet-done").arg("network", name).arg("count", version_count),
