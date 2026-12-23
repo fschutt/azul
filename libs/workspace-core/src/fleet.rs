@@ -133,6 +133,8 @@ pub enum Step {
     NoProgram,
     /// The update ended before its turn.
     Skipped,
+    /// It runs the new programs and does not have the server list of its network that they read. The text says why, for the activity list.
+    NoList(String),
 }
 
 impl Step {
@@ -152,6 +154,7 @@ impl Step {
             Step::TakenBack => Words::new("azworkspace-fleet-step-taken-back"),
             Step::Failed(_) => Words::new("azworkspace-fleet-step-failed"),
             Step::Skipped => Words::new("azworkspace-fleet-step-skipped"),
+            Step::NoList(_) => Words::new("azworkspace-fleet-step-no-list"),
         }
     }
 
@@ -159,7 +162,7 @@ impl Step {
     #[must_use]
     pub fn log_text(&self) -> Option<&str> {
         match self {
-            Step::Failed(why) | Step::Unknown(why) => Some(why).map(String::as_str).filter(|why| !why.is_empty()),
+            Step::Failed(why) | Step::Unknown(why) | Step::NoList(why) => Some(why).map(String::as_str).filter(|why| !why.is_empty()),
             _ => None,
         }
     }
@@ -167,7 +170,7 @@ impl Step {
     /// Whether the server runs the release after it.
     #[must_use]
     pub const fn good(&self) -> bool {
-        matches!(self, Step::Updated | Step::Current)
+        matches!(self, Step::Updated | Step::Current | Step::NoList(_))
     }
 
     /// Whether the run goes on at this server.

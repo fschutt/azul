@@ -72,7 +72,7 @@ fn standing(seen: Option<&Result<ServerSeen, azworkspace_core::words::Words>>, s
         let level = match step {
             Step::Updating | Step::Preparing | Step::Watching | Step::Skipped => None,
             Step::Updated | Step::Current => Some(Level::Ok),
-            Step::TakenBack | Step::RolledBack(_) | Step::Failed(_) | Step::NoProgram => Some(Level::Warn),
+            Step::TakenBack | Step::RolledBack(_) | Step::Failed(_) | Step::NoProgram | Step::NoList(_) => Some(Level::Warn),
             Step::Broken(_) | Step::Unknown(_) => Some(Level::Fail),
         };
         return (level, ws_look::say(&step.words()));
