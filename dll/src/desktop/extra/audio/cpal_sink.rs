@@ -39,12 +39,13 @@ impl CpalSink {
         } else {
             host.output_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
         };
-        if chosen.is_none() && !name.is_empty() {
-            super::say_gone("speaker", name);
-        }
-        let device = chosen
-            .or_else(|| host.default_output_device())
-            .ok_or_else(|| String::from("no audio output device (WASAPI has no default output)"))?;
+        let none = String::from("no audio output device (WASAPI has no default output)");
+        let own = || host.default_output_device();
+        super::chosen_or_own("speaker", name, chosen, own, none, |device| Self::open_device(&device, rate, channels))
+    }
+
+    /// `device` playing `rate` x `channels`.
+    fn open_device(device: &cpal::Device, rate: u32, channels: u16) -> Result<CpalSink, String> {
         let config = cpal::StreamConfig {
             channels: channels.max(1),
             sample_rate: cpal::SampleRate(if rate == 0 { 48_000 } else { rate }),

@@ -52,6 +52,17 @@ impl AvfSink {
         ) {
             crate::plog_warn!("[audio] {why}: playing in the default session");
         }
+        match device {
+            Some(id) => Self::start(rate, channels, Some(id)).or_else(|why| {
+                crate::plog_warn!("[audio] the chosen speaker does not open ({why}): the system's own is used");
+                Self::start(rate, channels, None)
+            }),
+            None => Self::start(rate, channels, None),
+        }
+    }
+
+    /// An engine that plays on `device`, or on the system's own.
+    fn start(rate: u32, channels: u16, device: Option<u32>) -> Result<AvfSink, String> {
         let ch = channels.max(1) as u32;
         let sample_rate = if rate == 0 { 48_000.0 } else { rate as f64 };
         unsafe {
@@ -72,9 +83,7 @@ impl AvfSink {
             let engine = AVAudioEngine::new();
             let player = AVAudioPlayerNode::new();
             if let Some(id) = device {
-                if let Err(why) = set_output_device(&engine, id) {
-                    crate::plog_warn!("[audio] {why}: playing on the system's own output");
-                }
+                set_output_device(&engine, id)?;
             }
             engine.attachNode(&player);
             let mixer = engine.mainMixerNode();

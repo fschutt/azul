@@ -40,17 +40,16 @@ pub fn mic_open(_rate: u32, _channels: u16, name: &str) -> u64 {
     } else {
         host.input_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
     };
-    if chosen.is_none() && !name.is_empty() {
-        super::say_gone("microphone", name);
-    }
-    let device = match chosen.or_else(|| host.default_input_device()) {
-        Some(d) => d,
-        None => return 0,
-    };
-    let config = match device.default_input_config() {
-        Ok(c) => c,
-        Err(_) => return 0,
-    };
+    let own = || host.default_input_device();
+    super::chosen_or_own("microphone", name, chosen, own, String::from("no microphone"), open_device).unwrap_or_else(|why| {
+        crate::plog_warn!("[audio] no microphone opens: {why}");
+        0
+    })
+}
+
+/// `device` running, as the handle of [`mic_open`].
+fn open_device(device: cpal::Device) -> Result<u64, String> {
+    let config = device.default_input_config().map_err(|e| e.to_string())?;
     let channels = config.channels();
     let fmt = config.sample_format();
     let cfg: cpal::StreamConfig = config.into();
@@ -87,20 +86,15 @@ pub fn mic_open(_rate: u32, _channels: u16, name: &str) -> u64 {
             err_cb,
             None,
         ),
-        _ => return 0,
+        other => return Err(format!("it gives {other:?} samples")),
     };
-    let stream = match stream {
-        Ok(st) => st,
-        Err(_) => return 0,
-    };
-    if stream.play().is_err() {
-        return 0;
-    }
-    Box::into_raw(Box::new(CpalMic {
+    let stream = stream.map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(Box::into_raw(Box::new(CpalMic {
         _stream: stream,
         shared,
         channels,
-    })) as u64
+    })) as u64)
 }
 
 /// Drain captured interleaved-f32 samples into `out`. Returns the frame count

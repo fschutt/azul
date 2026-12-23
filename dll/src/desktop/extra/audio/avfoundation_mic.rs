@@ -274,28 +274,33 @@ pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> u64 {
         } else {
             #[allow(deprecated)] // the discovery session that replaces it wants device types that older systems do not know
             let list = AVCaptureDevice::devicesWithMediaType(media);
-            let found = list.iter().find(|d| d.localizedName().to_string() == name);
-            if found.is_none() {
-                super::say_gone("microphone", name);
-            }
-            found
+            list.iter().find(|d| d.localizedName().to_string() == name)
         };
+        let own = || AVCaptureDevice::defaultDeviceWithMediaType(media);
+        #[cfg(target_os = "macos")]
+        let opened = super::chosen_or_own("microphone", name, chosen, own, String::from("no microphone"), |device| open_device(&device, rate, channels));
         #[cfg(not(target_os = "macos"))]
-        let chosen = {
+        let opened = {
             let _ = name;
-            None
+            own().ok_or_else(|| String::from("no microphone")).and_then(|device| open_device(&device, rate, channels))
         };
-        let device = match chosen.or_else(|| AVCaptureDevice::defaultDeviceWithMediaType(media)) {
-            Some(d) => d,
-            None => return 0,
-        };
-        let input = match AVCaptureDeviceInput::deviceInputWithDevice_error(&device) {
-            Ok(i) => i,
-            Err(_) => return 0,
-        };
+        opened.unwrap_or_else(|why| {
+            crate::plog_warn!("[audio] no microphone opens: {why}");
+            0
+        })
+    }
+}
+
+/// `device` running, as the handle of [`mic_open`].
+///
+/// # Safety
+/// The capture classes of AVFoundation are there, and the person allowed the microphone.
+unsafe fn open_device(device: &AVCaptureDevice, rate: u32, channels: u16) -> Result<u64, String> {
+    unsafe {
+        let input = AVCaptureDeviceInput::deviceInputWithDevice_error(device).map_err(|e| e.localizedDescription().to_string())?;
         let session = AVCaptureSession::new();
         if !session.canAddInput(&input) {
-            return 0;
+            return Err(String::from("the session does not take it"));
         }
         session.addInput(&input);
 
@@ -308,16 +313,16 @@ pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> u64 {
             Some(&queue),
         );
         if !session.canAddOutput(&output) {
-            return 0;
+            return Err(String::from("the session gives no sound out"));
         }
         session.addOutput(&output);
         session.startRunning();
 
-        Box::into_raw(Box::new(AvfMic {
+        Ok(Box::into_raw(Box::new(AvfMic {
             session,
             _delegate: delegate,
             slot,
-        })) as u64
+        })) as u64)
     }
 }
 
