@@ -184,7 +184,7 @@ fn the_usual_variables_of_a_database_name_the_relay_whatever_the_version_says() 
         assert!(words.contains(&format!("--env {expected}")), "{expected}: {words}");
     }
     assert!(!words.contains("DATABASE_URL"), "it holds a password: {words}");
-    assert!(env.contains(&("DATABASE_URL".to_string(), "mysql://azl:the-password-of-the-app@127.0.0.1:20009/wp?serverVersion=8.0".to_string())), "{env:?}");
+    assert!(env.lines().any(|line| line == "DATABASE_URL=\"mysql://azl:the-password-of-the-app@127.0.0.1:20009/wp?serverVersion=8.0\""), "{env}");
     set(&mut plan, &[("APP_MODE", "live")]);
     assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("--env DB_"), "a version that asks for none gets none");
 }
