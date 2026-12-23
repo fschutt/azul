@@ -1,0 +1,74 @@
+fix(wasix): a child has ended when its files are closed, and its signals come before its end
+
+waitpid told of a killed child while its files were still open, so who waited for it found
+them busy, and it told of an end before the handler of a signal from that child had run.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 7f84fa9, b23866b.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after epoll-after-accept.patch.
+
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 52852b8..3d7e78b 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -446,6 +446,9 @@ struct WasiThreadState {
+     stopper: Mutex<Option<ThreadStopper>>,
+     /// The signal for which the thread was stopped.
+     stopped_by: Mutex<Option<Signal>>,
++    /// How the thread is about to end, for a signal that came. It has ended
++    /// when its files are closed: until then nobody who waits for it is told.
++    ends_with: Mutex<Option<ExitCode>>,
+ 
+     // Registers the task termination with the ControlPlane on drop.
+     // Never accessed, since it's a drop guard.
+@@ -475,6 +478,7 @@ impl WasiThread {
+                 deep_sleeping: AtomicBool::new(false),
+                 stopper: Mutex::new(None),
+                 stopped_by: Mutex::new(None),
++                ends_with: Mutex::new(None),
+                 _task_count_guard: guard,
+             }),
+             layout,
+@@ -519,11 +523,15 @@ impl WasiThread {
+         // The process ends by the signal: the parent's waitpid sees WIFSIGNALED with `sig`,
+         // and the host's exit status is 128 + sig (ExitCode::raw).
+         let default_exitcode = ExitCode::signaled(sig);
+-        // This will only set the status code if its not already set
+-        self.set_status_finished(Ok(default_exitcode));
+-        self.try_join()
+-            .map(|r| r.unwrap_or(default_exitcode))
+-            .unwrap_or(default_exitcode)
++        match self.try_join() {
++            Some(ended) => ended.unwrap_or(default_exitcode),
++            None => *self
++                .state
++                .ends_with
++                .lock()
++                .unwrap()
++                .get_or_insert(default_exitcode),
++        }
+     }
+ 
+     /// Marks the thread as finished (which will cause anyone that
+diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
+index 5d0203d..f19fc39 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_join.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
+@@ -46,7 +46,7 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+     // This lambda will look at what we wrote in the status variable
+     // and use this to determine the return code sent back to the caller
+     let ret_result = {
+-        move |ctx: FunctionEnvMut<'_, WasiEnv>, status: JoinStatusResult| {
++        move |mut ctx: FunctionEnvMut<'_, WasiEnv>, status: JoinStatusResult| {
+             let mut ret = Errno::Success;
+ 
+             let view = unsafe { ctx.data().memory_view(&ctx) };
+@@ -80,6 +80,9 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+                 }
+             };
+             wasi_try_mem_ok!(status_ptr.write(&view, status));
++            // What the child sent before it ended has arrived: the handler has run
++            // when the program learns of the end, as on Linux.
++            WasiEnv::process_signals_and_exit(&mut ctx)?;
+             Ok(ret)
+         }
+     };
