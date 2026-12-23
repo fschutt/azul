@@ -28,6 +28,8 @@ pub mod secrets;
 pub mod serverside;
 pub mod serverside_sets;
 pub mod sitejson;
+#[cfg(feature = "smaller")]
+pub mod smaller;
 pub mod split;
 pub mod walk;
 
