@@ -609,4 +609,14 @@ fn what_went_wrong_after_the_sheet_was_closed_is_told() {
     ws.notice = None;
     apply(&mut ws, Answer::Kept { domain: SHOP.to_string(), saved: Ok(()) });
     assert_eq!(ws.notice, None);
+
+    // the sheet of this domain: closed, the window says it; open, the sheet does
+    ws.mover.domain = SHOP.to_string();
+    let failed = |phase| Answer::Failed { domain: SHOP.to_string(), why: why.clone(), phase };
+    ws.sheet = Sheet::None;
+    apply(&mut ws, failed(None));
+    assert_eq!((ws.notice.take().as_ref(), ws.mover.problem.take().as_ref()), (Some(&why), Some(&why)));
+    ws.sheet = Sheet::Move(MoveSheet::Run);
+    apply(&mut ws, failed(None));
+    assert_eq!((ws.notice.as_ref(), ws.mover.problem.as_ref()), (None, Some(&why)));
 }

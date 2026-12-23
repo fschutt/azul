@@ -53,10 +53,60 @@ fn what_a_sign_out_ends_is_in_the_activity_and_told_with_the_next_sign_in() {
     assert!(next.jobs.is_empty() && ws.ssh_ui.upgrading.is_empty());
 }
 
+/// "Update all" was at its first network: the others were forgotten without a word. And a purchase whose answer was lost was not looked
+/// at again after the next sign-in.
+#[test]
+fn a_sign_out_tells_of_the_updates_that_were_to_follow() {
+    let mut ws = window();
+    ws.buy.loaded = true;
+    ws.lock();
+    assert_eq!((ws.left_off.as_slice(), ws.buy.loaded), ([].as_slice(), false));
+    let network = ws.workspace.networks.list[0].id.clone();
+    ws.fleet_ui.later.push(network);
+    ws.lock();
+    assert_eq!(ws.left_off, [Left::Update]);
+}
+
+/// The buttons of a page stayed grey, and the sheet of a new mailbox said for ever that the test mail was on its way.
+#[test]
+fn what_a_screen_waited_for_is_let_go() {
+    let mut ws = window();
+    ws.requests_ui.busy = true;
+    ws.mail_test = Some(crate::ws::MailTest { address: "ada@example.org".to_string(), check: None });
+    let target = azworkspace_core::ssh::Target { host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("k"), known_hosts: std::path::PathBuf::from("h") };
+    let mail = WsJob::TestMail { target, address: "ada@example.org".to_string(), password: azworkspace_core::stalwart_plan::Secret::from_string("x".to_string()), services: ws.services.clone() };
+    let look = crate::ws_actions::reduce(&mut ws, crate::ws_actions::Act::Requests(crate::ws_requests::RequestsAct::Look)).into_iter().find_map(|effect| match effect {
+        crate::ws_actions::Effect::Job(job) => Some(*job),
+        _ => None,
+    });
+    let look = look.expect("a look");
+    ws.left_off.clear();
+    let mut next = Next { jobs: vec![mail, look], ..Next::nothing() };
+    hold_back(&mut ws, &mut next);
+    assert!(next.jobs.is_empty() && !ws.requests_ui.busy && ws.mail_test.is_none());
+    assert_eq!(ws.left_off, [Left::TestMail]);
+}
+
 /// Every sentence exists, in both languages.
 #[test]
 fn each_kind_has_its_sentence() {
-    const ALL: [Left; 12] = [Left::ServerCheck, Left::HostKey, Left::MailServer, Left::Mailbox, Left::TestMail, Left::Names, Left::Keys, Left::Drive, Left::Settings, Left::Order, Left::Page, Left::Update];
+    const ALL: [Left; 15] = [
+        Left::ServerCheck,
+        Left::HostKey,
+        Left::MailServer,
+        Left::Mailbox,
+        Left::TestMail,
+        Left::Names,
+        Left::Keys,
+        Left::Drive,
+        Left::Settings,
+        Left::Order,
+        Left::Page,
+        Left::Install,
+        Left::Update,
+        Left::Servers,
+        Left::Listed,
+    ];
     let said = || ALL.map(|left| azul_appkit::l10n::t(&left.words().key));
     let english = {
         let _words = crate::l10n::in_english();

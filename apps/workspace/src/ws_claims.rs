@@ -3,7 +3,7 @@
 //! and nobody lists which answers are a step and which one is the end.
 //!
 //! `Ws::running` is what the pages read. It is written here and nowhere else (the gate `answers_gate` of azlin-srcgate): one more with
-//! a press ([`Ws::waits_for`]), one less with a last word ([`Ws::one_less`]), and what the claims say with every answer and every step of
+//! a press ([`Ws::waits_for`]), one less with a last word ([`Ws::last_word`]), and what the claims say with every answer and every step of
 //! the timer ([`Ws::recount`]).
 
 use std::sync::{Arc, Weak};
@@ -161,6 +161,9 @@ impl Ws {
     pub(crate) fn waits_for(&mut self, job: &WsJob, words: Option<&str>) {
         self.running += 1;
         self.holds |= crate::ws_close::holds(job, words);
+        if let Some(account) = self.login.signed_in_id() {
+            self.acted = Some(account.to_string());
+        }
     }
 
     /// The jobs that follow an answer are on their way.
@@ -174,9 +177,14 @@ impl Ws {
         self.is_free();
     }
 
-    /// The last word of a job came, or nobody waits for it any more.
-    pub(crate) fn one_less(&mut self) {
+    /// The last word of a job came. What the foot says of it stays until it is known whether more follows ([`Ws::waits_for_all`]).
+    pub(crate) fn last_word(&mut self) {
         self.running = self.running.saturating_sub(1);
+    }
+
+    /// A job is over and nothing follows it, or nobody waits for it any more.
+    pub(crate) fn one_less(&mut self) {
+        self.last_word();
         self.is_free();
     }
 

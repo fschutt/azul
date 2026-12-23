@@ -65,6 +65,30 @@ fn nobody_waits_for_work_that_was_stopped() {
     assert_eq!((ws.recount(&[]), ws.running), (Counted::Right, 0));
 }
 
+/// "Restart", then the look at the server: the buttons were grey, and the foot said nothing.
+#[test]
+fn the_foot_keeps_its_words_until_nothing_follows() {
+    let mut ws = window();
+    let look = releases_job(&ws);
+    ws.busy = Some(Words::new("azworkspace-busy-versions"));
+    ws.waits_for(&look, None);
+    ws.last_word();
+    ws.waits_for_all(std::slice::from_ref(&look));
+    assert_eq!((ws.running, ws.busy.is_some()), (1, true));
+    ws.last_word();
+    ws.waits_for_all(&[]);
+    assert_eq!((ws.running, ws.busy.is_some()), (0, false));
+}
+
+/// The timer looks at the domains: "Work is still running" stood over the window that somebody closed.
+#[test]
+fn a_look_of_the_timer_does_not_hold_the_window() {
+    let mut ws = window();
+    let env = crate::ws_buy::env(&ws);
+    ws.waits_for(&WsJob::Buy(Box::new(crate::ws_buy_jobs::Job::Look { env })), None);
+    assert_eq!((ws.running, ws.holds), (1, false));
+}
+
 /// The agent of the keys lives as long as the window: the window waits until it has started, and one that could not start ends its job too.
 #[test]
 fn the_agent_is_waited_for_until_it_has_started() {

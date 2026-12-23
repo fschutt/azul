@@ -198,10 +198,12 @@ impl Ws {
     }
 
     /// Who acts: the person whose account key this computer holds and has proven, by address; an account that is none of the people by its id
-    /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in.
+    /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in, but for an answer to work that was
+    /// started before.
     pub(crate) fn actor(&self) -> String {
         if self.has_sign_in() {
-            return self.login.signed_in_id().map_or_else(String::new, |account| self.workspace.known_as(account));
+            let account = self.login.signed_in_id().or(self.answers_for.as_deref());
+            return account.map_or_else(String::new, |account| self.workspace.known_as(account));
         }
         // The samples, the pictures and the tests have no account: the one named, else the first owner, else the first admin, else the maker.
         if let Some(named) = &self.groups_ui.actor {
