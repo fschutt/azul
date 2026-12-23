@@ -1,0 +1,9 @@
+site_name: "@NAME@"
+site_url: "https://@HOST@/"
+theme:
+  name: mkdocs
+  highlightjs: false
+extra_css: [style.css]
+nav:
+  - Start: index.md
+  - Install: install.md
