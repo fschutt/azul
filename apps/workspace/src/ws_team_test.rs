@@ -770,3 +770,39 @@ fn a_list_that_is_not_whole_takes_nobody_out() {
     act(&mut ws, TeamAct::TakeOut(his));
     assert_eq!((count(&ws), ws.team.strangers.len()), (1, 0));
 }
+
+/// The first look of a new administrator saw a list without the line that lets him in (a program that copies files brings them one by one). With the
+/// next one everything in the list was taken for something that he had taken away.
+#[test]
+fn an_administrator_whose_line_comes_late_takes_nothing_away() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
+    look(&mut anna);
+    act(&mut anna, TeamAct::Invite("ben@example.org".to_string()));
+    let (_, code) = anna.team.code.clone().unwrap();
+    let mut ben = at_ben.start();
+    press(&mut ben, Act::Login(LoginAct::Create));
+    act(&mut ben, TeamAct::OpenJoin);
+    ben.drafts.team_folder = folder.path().display().to_string();
+    ben.drafts.team_code = code.to_string();
+    act(&mut ben, TeamAct::Join);
+    look(&mut anna);
+    let (log, last) = list_of(&folder);
+    let one = anna.team.arrivals.first().cloned().unwrap();
+    act(&mut anna, TeamAct::LetIn { address: one.address, member: one.member });
+    // the lines that let him in are not there yet
+    let aside = TempDir::new("team-late");
+    let late: Vec<(PathBuf, PathBuf)> = (last + 1..=list_of(&folder).1).map(|number| line_in(&log, number)).map(|line| (aside.path().join(line.file_name().unwrap()), line)).collect();
+    late.iter().for_each(|(there, line)| std::fs::rename(line, there).unwrap());
+    act(&mut ben, TeamAct::Look);
+    assert!(ben.team.file.as_ref().is_some_and(|file| file.state.read > 0 && file.me().is_none()) && ben.workspace.servers.is_empty());
+    late.iter().for_each(|(there, line)| std::fs::rename(there, line).unwrap());
+    look(&mut ben);
+    look(&mut ben);
+    look(&mut anna);
+    for ws in [&anna, &ben] {
+        assert_eq!((ws.workspace.people.len(), ws.workspace.servers.len()), (2, 1));
+    }
+    assert_eq!(ben.actor_role(), Some(Role::Admin));
+}

@@ -335,6 +335,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 }
             }
         }
+        // The looks before saw a list that did not name him yet: nothing of it is in the workspace, and he took nothing of it away.
+        if ws.workspace.list_read < before.read {
+            take_list(ws, &before);
+        }
         let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
         merged.overtaken.extend(found.overtaken);
         ws.workspace.list_read = file.state.read;
@@ -493,6 +497,11 @@ pub(crate) fn restore(ws: &mut Ws) {
         add_new(&mut file.news, vec![Words::new("azworkspace-team-older-here")]);
     }
     let state = file.state.clone();
+    take_list(ws, &state);
+}
+
+/// Everything that is shared is what the list says.
+fn take_list(ws: &mut Ws, state: &Team) {
     own_numbers(ws);
     state.put_all(&mut ws.workspace);
     ws.workspace.list_read = state.read;

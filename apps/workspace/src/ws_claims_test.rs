@@ -70,7 +70,7 @@ fn nobody_waits_for_work_that_was_stopped() {
 fn the_foot_keeps_its_words_until_nothing_follows() {
     let mut ws = window();
     let look = releases_job(&ws);
-    ws.busy = Some(Words::new("azworkspace-busy-versions"));
+    ws.busy = Some(crate::ws::Busy { words: Words::new("azworkspace-busy-versions") });
     ws.waits_for(&look, None);
     // the restart would stop in the middle, the look after it would not
     ws.holds = true;
@@ -119,6 +119,6 @@ fn work_that_follows_an_answer_is_counted_once() {
     ws.waits_for_all(&jobs);
     assert_eq!(ws.running, 2);
     // a save runs beside the window
-    ws.waits_for_all(&[WsJob::Save { dir: std::path::PathBuf::from("/x"), workspace: Box::new(sample()) }]);
+    ws.waits_for_all(&[WsJob::Save { dir: std::path::PathBuf::from("/x"), workspace: Box::new(sample()), team: crate::ws_jobs::TeamSave::Leave }]);
     assert_eq!(ws.running, 2);
 }
