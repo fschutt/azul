@@ -195,3 +195,115 @@ fn a_selection_inside_of_a_ligature_is_painted_over_its_letters() {
     assert_eq!(painted(caret(2, LEAD), caret(2, TRAIL)), [(18.0, 8.0)]);
     assert_eq!(painted(caret(0, LEAD), caret(2, TRAIL)), [(0.0, 26.0)]);
 }
+
+/// `cluster` as one the layout put in itself, `advance` wide: a hyphen at the end of a line, a kashida.
+fn made_up(cluster: &ShapedItem, text: &str, advance: f32) -> ShapedItem {
+    let mut cluster = cluster.as_cluster().expect("a letter").clone();
+    cluster.source_cluster_id = GraphemeClusterId { source_run: u32::MAX, start_byte_in_run: u32::MAX };
+    cluster.source_text = Arc::from(text);
+    cluster.source_byte_len = u16::try_from(text.len()).expect("short");
+    cluster.flags = ClusterFlags::classify(text);
+    cluster.advance = advance;
+    cluster.glyphs[0].kind = GlyphKind::Hyphen;
+    cluster.glyphs[0].advance = advance;
+    ShapedItem::Cluster(cluster)
+}
+
+const BROKEN: &str = "xx abcdef";
+
+/// [`BROKEN`] on two lines: "xx abc" with a hyphen behind it, from 56 to 60, and "def".
+fn broken_word() -> UnifiedLayout {
+    let mut layout = line(
+        BROKEN,
+        &[
+            ("x", 10.0),
+            ("x", 10.0),
+            (" ", 6.0),
+            ("a", 10.0),
+            ("b", 10.0),
+            ("c", 10.0),
+            ("d", 10.0),
+            ("e", 10.0),
+            ("f", 10.0),
+        ],
+        BidiDirection::Ltr,
+    );
+    let height = layout.items[0].item.bounds().height;
+    assert!(height > 5.0, "premise: a line has a height");
+    for item in &mut layout.items[6..] {
+        item.line_index = 1;
+        item.position = Point { x: item.position.x - 56.0, y: height };
+    }
+    let hyphen = made_up(&layout.items[5].item, "-", 4.0);
+    layout
+        .items
+        .insert(6, PositionedItem { item: hyphen, position: Point { x: 56.0, y: 0.0 }, line_index: 0 });
+    layout
+}
+
+/// End on a line that breaks inside a word set the caret behind the hyphen drawn there, which is in no
+/// text: what was typed next was lost, and so was a click behind such a line.
+#[test]
+fn no_way_to_a_caret_ends_at_the_hyphen_of_a_broken_line() {
+    let layout = broken_word();
+    let dense = DenseText::from_unified(&layout);
+    let first_line_end = caret(5, TRAIL);
+    for from in [caret(0, LEAD), caret(4, LEAD), first_line_end] {
+        assert_eq!(layout.move_cursor_to_line_end(from, &mut None), first_line_end, "{from:?}");
+        assert_eq!(dense.move_cursor_to_line_end(from), first_line_end, "{from:?}");
+    }
+    assert_eq!(cursor_byte_offset_in_run(BROKEN, &first_line_end), "xx abc".len());
+    for x in [57.0, 59.0, 500.0] {
+        assert_eq!(layout.hittest_cursor(LogicalPosition::new(x, 5.0)), Some(first_line_end), "at {x}");
+        assert_eq!(dense.hittest_cursor(Point { x, y: 5.0 }), Some(first_line_end), "at {x}");
+    }
+    let below = caret(8, TRAIL);
+    assert_eq!(layout.move_cursor_up(below, &mut Some(59.0), &mut None), first_line_end);
+    assert_eq!(dense.move_cursor_up(below, &mut Some(59.0)), first_line_end);
+    let stops = layout.grapheme_stops();
+    assert_eq!(stops.len(), BROKEN.len());
+    assert_eq!(stops, dense.grapheme_stops());
+}
+
+/// Ctrl+A on a text with a broken word ended at its hyphen, so nothing was copied or replaced.
+#[test]
+fn the_end_of_a_text_is_its_last_letter_and_not_a_hyphen_of_the_layout() {
+    let layout = broken_word();
+    let dense = DenseText::from_unified(&layout);
+    let (start, end) = (caret(0, LEAD), caret(8, TRAIL));
+    assert_eq!((layout.get_first_cluster_cursor(), layout.end_cursor()), (Some(start), Some(end)));
+    assert_eq!((dense.first_cluster_cursor(), dense.last_cluster_cursor()), (Some(start), Some(end)));
+    let all = select_paragraph_at_cursor(&caret(4, LEAD), &layout).expect("a paragraph");
+    assert_eq!((all.start, all.end), (start, end));
+    assert_eq!(layout.get_selection_rects(&all).len(), 2, "both lines are painted");
+}
+
+/// The hyphen of a broken line is no punctuation of the text: a step by words went into the middle of
+/// the word.
+#[test]
+fn a_word_step_goes_over_the_hyphen_of_a_broken_line() {
+    let layout = broken_word();
+    let dense = DenseText::from_unified(&layout);
+    let (word, end) = (caret(3, LEAD), caret(8, TRAIL));
+    assert_eq!(layout.move_cursor_to_next_word(word, &mut None), end);
+    assert_eq!(dense.move_cursor_to_next_word(word), end);
+    assert_eq!(layout.move_cursor_to_prev_word(end, &mut None), word);
+    assert_eq!(dense.move_cursor_to_prev_word(end), word);
+}
+
+/// What the layout puts between two letters to stretch their word is selected with them.
+#[test]
+fn a_selection_has_no_gap_where_the_layout_stretched_a_word() {
+    let mut layout = line("ab", &[("a", 10.0), ("b", 10.0)], BidiDirection::Ltr);
+    layout.items[1].position.x = 16.0;
+    let stretch = made_up(&layout.items[0].item, "\u{640}", 6.0);
+    layout
+        .items
+        .insert(1, PositionedItem { item: stretch, position: Point { x: 10.0, y: 0.0 }, line_index: 0 });
+    let painted: Vec<(f32, f32)> = layout
+        .get_selection_rects(&SelectionRange { start: caret(0, LEAD), end: caret(1, TRAIL) })
+        .iter()
+        .map(|r| (r.origin.x, r.size.width))
+        .collect();
+    assert_eq!(painted, [(0.0, 26.0)]);
+}
