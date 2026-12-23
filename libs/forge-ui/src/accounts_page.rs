@@ -472,6 +472,8 @@ impl AccountsPage {
         match (account.forge, account.host.as_str()) {
             (ForgeKind::Gitlab, "gitlab.com") => Choice::Gitlab,
             (ForgeKind::Gitlab, _) => Choice::GitlabSelfHosted,
+            (ForgeKind::Forgejo, "codeberg.org") => Choice::Codeberg,
+            (ForgeKind::Forgejo, _) => Choice::Forgejo,
             (_, "github.com") => Choice::Github,
             _ => Choice::GithubEnterprise,
         }
