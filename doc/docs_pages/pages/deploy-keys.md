@@ -98,7 +98,8 @@ azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site H
 - `--key-env` takes the name of the variable, never the key.
 - `--commit`: the commit for the list. Without it the job's own variable is used on GitHub, Forgejo, GitLab and azci.
 - `--at`: ask this server instead of every address of the site's name.
-- `--json`: one line with `did`, `version`, `link`, `until`, `end`, `exit` and `servers`, which has a row for each address of the site with its `state`. When no version was put there, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree, `deploy-no-room` when the disk of the server is too full.
+- A site whose app gets its pages made before a version is live: the job waits for them, up to 200 seconds.
+- `--json`: one line with `did`, `version`, `link`, `until`, `end`, `exit` and `servers`, which has a row for each server of the site with its `state`. An IPv4 and an IPv6 address of one server are one row. When no version was put there, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree, `deploy-no-room` when the disk of the server is too full.
 - Exit status of a deploy with a key: 0 when every server of the site has the version, 1 when one refused it, 75 when one did not answer or its state is not known. The version is live on the servers that the line names. When it is on no server: 2 refused, 64 wrong words, 75 nobody answered.
 - Exit status of `deploy-key`: 0 when every server has the new list, 1 when one refused it, 75 when one did not answer.
 
