@@ -16,6 +16,7 @@ use azlin_sdt::{
     keys::OwnerKeys,
     convert::{self, Conversion},
     fate::Fates,
+    hashed::Years,
     limits::{bytes_text, Limits as SdtLimits},
     pack, pack_checks, parts,
     partfile::PartFile,
@@ -85,6 +86,13 @@ struct Made<'a> {
     /// How many photos do not say any more where they were taken.
     places: usize,
     sent: Sent,
+    years: Years,
+}
+
+/// What a browser keeps for a year without asking, and what says so; nothing for a site without such files.
+fn years_line(years: &Years) -> String {
+    let said: Vec<String> = [(years.by_name, "with a hash in the name"), (years.listed, "on the list hashed_names")].into_iter().filter(|(count, _)| *count > 0).map(|(count, why)| format!("{} {why}", count_text(count, "file"))).collect();
+    if said.is_empty() { String::new() } else { format!("kept by a browser for a year: {}\n", said.join(", ")) }
 }
 
 /// What a visitor gets, in one line; nothing for a site where nothing became smaller.
@@ -114,6 +122,7 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
     if made.places > 0 {
         text.push_str(&format!("the place where it was taken is out of {}\n", count_text(made.places, "photo")));
     }
+    text.push_str(&years_line(&made.years));
     if next {
         text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
     }
@@ -122,7 +131,7 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
 
 /// The lines that say what [`package_folder`] made.
 pub(crate) fn made_text(from: &str, to: &str, made: &pack::Packaged, next: bool) -> String {
-    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher, fates: &made.fates, places: made.places, sent: made.sent }, next)
+    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher, fates: &made.fates, places: made.places, sent: made.sent, years: made.years }, next)
 }
 
 /// What to package.
@@ -450,7 +459,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     part.commit().map_err(|error| failure_of(to, &error))?;
     record_builds(home, &hosts, version, written.build_id, env.now, err);
     let files = container.manifest().files.len();
-    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher, fates: &Fates::default(), places: 0, sent: Sent::default() }, true))?;
+    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher, fates: &Fates::default(), places: 0, sent: Sent::default(), years: Years::default() }, true))?;
     Ok(exit::OK)
 }
 

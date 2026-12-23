@@ -133,4 +133,8 @@ fn the_site_says_detect_off_or_a_list() {
         assert_eq!(keep(path, &list), Keep::Ask(Why::NotListed), "{path}");
     }
     assert_eq!(keep("/assets/demo.html", &list), Keep::Ask(Why::Page), "a page is on no list");
+    let files = ["/assets/a.js", "/assets/demo.html", "/v1.css", "/app.3f9c1e2a.js"];
+    assert_eq!(years(files.into_iter(), &list), Years { by_name: 0, listed: 2 });
+    assert_eq!(years(files.into_iter(), &Hashed::Detect), Years { by_name: 1, listed: 0 });
+    assert_eq!(years(files.into_iter(), &Hashed::Off), Years::default());
 }

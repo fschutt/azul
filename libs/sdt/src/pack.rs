@@ -22,6 +22,7 @@ use crate::{
     browser_check,
     error::{Result, SdtError},
     fate::{Fate, Fates, Step, Why},
+    hashed::{self, Years},
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
     pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
@@ -268,6 +269,8 @@ pub struct Packaged {
     pub places: usize,
     /// What a visitor gets: the bytes of the folder, and the ones that go out.
     pub sent: Sent,
+    /// The files that a browser keeps for a year without asking.
+    pub years: Years,
     /// The bytes of the files unpacked.
     pub unpacked_bytes: u64,
     /// The bytes of the `.sdt` file.
@@ -844,6 +847,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     fates.extend(copies.fates);
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
     let sent = sent_of(&found.files, &changed, &variants, &smaller.files)?;
+    let years = hashed::years(found.files.iter().map(|file| file.path.as_str()), &meta.optimize.hashed_names);
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {
@@ -891,6 +895,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         variants: variants.len() + added.files.iter().filter(|extra| extra.br.is_some()).count(),
         fates,
         places: smaller.places,
+        years,
         sent,
         unpacked_bytes: found.total + added.files.iter().map(|extra| extra.bytes.len() as u64).sum::<u64>(),
         size: written.size,

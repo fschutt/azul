@@ -197,6 +197,29 @@ pub fn keep(path: &str, rule: &Hashed) -> Keep {
     }
 }
 
+/// How many files a browser keeps for a year, and what says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Years {
+    /// The name holds a hash.
+    pub by_name: usize,
+    /// The site lists them.
+    pub listed: usize,
+}
+
+/// Counts the files of a site under its `rule`.
+#[must_use]
+pub fn years<'a>(paths: impl Iterator<Item = &'a str>, rule: &Hashed) -> Years {
+    let mut years = Years::default();
+    for path in paths {
+        match keep(path, rule) {
+            Keep::Hash(_) => years.by_name += 1,
+            Keep::Listed => years.listed += 1,
+            Keep::Ask(_) => {}
+        }
+    }
+    years
+}
+
 #[cfg(test)]
 #[path = "hashed_test.rs"]
 mod tests;
