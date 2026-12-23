@@ -60,8 +60,16 @@ fn a_picture_or_a_box_without_a_size_takes_the_box() {
 
 /// The boxes of the clips and of the picture the page paints for an image of 40 x 40 in a node of 200 x 100 with `css`.
 fn painted(css: &str) -> (Vec<LogicalRect>, Vec<LogicalRect>) {
-    let image = Dom::create_image(ImageRef::null_image(40, 40, RawImageFormat::RGBA8, Vec::new()))
-        .with_css(&format!("width: 200px; height: 100px; {css}"));
+    let (clips, images) = painted_in(css, |image| image);
+    (clips, images.into_iter().map(|(bounds, _)| bounds).collect())
+}
+
+/// [`painted`] for the image inside what `around` puts around it, each picture with the radius of its top left corner.
+fn painted_in(css: &str, around: impl FnOnce(Dom) -> Dom) -> (Vec<LogicalRect>, Vec<(LogicalRect, f32)>) {
+    let image = around(
+        Dom::create_image(ImageRef::null_image(40, 40, RawImageFormat::RGBA8, Vec::new()))
+            .with_css(&format!("width: 200px; height: 100px; {css}")),
+    );
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(640.0, 480.0);
@@ -79,7 +87,7 @@ fn painted(css: &str) -> (Vec<LogicalRect>, Vec<LogicalRect>) {
     for item in &list.items {
         match item {
             DisplayListItem::PushClip { bounds, .. } => clips.push(*bounds.inner()),
-            DisplayListItem::Image { bounds, .. } => images.push(*bounds.inner()),
+            DisplayListItem::Image { bounds, border_radius, .. } => images.push((*bounds.inner(), border_radius.top_left)),
             _ => {}
         }
     }
@@ -98,11 +106,44 @@ fn a_page_paints_the_picture_in_its_box_and_clips_it_to_the_node() {
 
 #[test]
 fn an_image_in_a_line_of_text_is_fitted_too() {
-    // its line paints it, and its own box does: every copy is fitted
     let (_, whole) = painted("display: inline;");
-    let node = *whole.first().expect("a picture");
+    let [node] = whole[..] else { panic!("painted once: {whole:?}") };
     assert_eq!(node.size, LogicalSize::new(200.0, 100.0));
     let (clips, images) = painted("display: inline; object-fit: cover;");
-    assert_eq!(images, vec![rect(node.origin.x, node.origin.y - 50.0, 200.0, 200.0); whole.len()]);
+    assert_eq!(images, [rect(node.origin.x, node.origin.y - 50.0, 200.0, 200.0)]);
     assert!(clips.contains(&node), "{clips:?}");
+}
+
+/// Its line and the box of its own both painted it: a see-through picture was twice as dense, one with round corners had
+/// its square ones below, one that is hidden was there all the same.
+#[test]
+fn an_image_in_a_line_is_painted_once_with_what_its_box_says() {
+    let before = || Dom::create_div().with_css("display: inline-block; width: 30px; height: 10px;");
+    let arounds: [(&str, fn(Dom, Dom) -> Dom); 3] = [
+        ("a paragraph", |before, image| Dom::create_div().with_child(before).with_child(image)),
+        ("a span", |before, image| {
+            Dom::create_div().with_child(Dom::create_span().with_child(before).with_child(image))
+        }),
+        ("a span in a span", |before, image| {
+            Dom::create_div()
+                .with_child(before)
+                .with_child(Dom::create_span().with_child(Dom::create_span().with_child(image)))
+        }),
+    ];
+    for (name, around) in arounds {
+        let of = |css: &str| painted_in(css, |image| around(before(), image)).1;
+        for (css, radius) in [
+            ("", 0.0),
+            ("border-radius: 12px;", 12.0),
+            ("opacity: 0.5;", 0.0),
+            ("position: relative; left: 0px;", 0.0),
+        ] {
+            let images = of(&format!("display: inline; {css}"));
+            let [(bounds, corner)] = images[..] else { panic!("{name}, {css}: painted once: {images:?}") };
+            assert_eq!((bounds.origin.x, bounds.size), (30.0, LogicalSize::new(200.0, 100.0)), "{name}, {css}");
+            assert_eq!(corner, radius, "{name}, {css}");
+        }
+        let hidden = of("display: inline; visibility: hidden;");
+        assert!(hidden.is_empty(), "{name}: {hidden:?}");
+    }
 }
