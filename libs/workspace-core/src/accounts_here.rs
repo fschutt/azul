@@ -34,7 +34,7 @@ const MOST_BYTES: u64 = 4 << 20;
 /// An account this computer knows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
-    /// The public half: "Sign in" checks the key against it.
+    /// The public half: "Log in" checks the key against it.
     pub account: AccountFile,
     /// What the person calls it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +78,14 @@ pub fn folder_of(home: &Path, id: &str) -> PathBuf {
     home.join(FOLDERS).join(id)
 }
 
+/// The ids of the folders in `home` that are an account's.
+pub(crate) fn folders(home: &Path) -> Vec<String> {
+    let Ok(folders) = std::fs::read_dir(home.join(FOLDERS)) else { return Vec::new() };
+    let mut ids: Vec<String> = folders.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|id| account::is_id(id)).collect();
+    ids.sort();
+    ids
+}
+
 fn is_sound(known: &Known) -> bool {
     account::is_id(known.id()) && known.account.public.keys().is_ok() && (known.entry == ACCOUNT_KEY_NAME || known.entry == account::own_entry(known.id()))
 }
@@ -97,7 +105,8 @@ impl Default for AccountsHere {
 
 impl AccountsHere {
     /// The list of the home folder `home`; without a file an empty one. The account whose file lies in `home` is always in it. A file that is
-    /// no list of this version is put aside (`.broken`), never written over: it names the entries of the keys in the keyring.
+    /// no list of this version is put aside (`.broken`), never written over: it names the entries of the keys in the keyring. The accounts are found
+    /// again by their folders then, without their names.
     #[must_use]
     pub fn load(home: &Path) -> AccountsHere {
         let mut here = AccountsHere::read(home);
@@ -105,6 +114,14 @@ impl AccountsHere {
             if !here.accounts.iter().any(|known| known.id() == file.key_id()) {
                 // it signed in before there was a list
                 here.know(&file, ACCOUNT_KEY_NAME, false, false);
+            }
+        }
+        // the list was lost: the folders name their accounts
+        for id in folders(home) {
+            if !here.accounts.iter().any(|known| known.id() == id) {
+                if let Some(file) = account::load_file(&folder_of(home, &id)).filter(|file| file.key_id() == id) {
+                    here.know(&file, &account::own_entry(&id), false, true);
+                }
             }
         }
         here
@@ -211,10 +228,11 @@ impl AccountsHere {
 
     /// The account `id` signed in at `now`.
     pub fn used(&mut self, id: &str, now: u64) {
-        if let Some(known) = self.get_mut(id) {
+        if let Some(at) = self.accounts.iter().position(|known| known.id() == id) {
+            let mut known = self.accounts.remove(at);
             known.last_used = Some(now);
+            self.accounts.insert(0, known);
         }
-        self.accounts.sort_by_key(|known| std::cmp::Reverse(known.last_used));
     }
 
     /// The person calls the account `id` `name`; an empty one takes the name away.

@@ -544,13 +544,15 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 /// Puts the answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // what went is gone, also when nobody waited for it any more, and when a file of it is left for the next start
-    if answer.accounts.get(&answer.id).is_none() {
-        return gone(ws, &answer.id, answer.result.err());
+    if ws.services.is_real() {
+        if answer.accounts.get(&answer.id).is_none() {
+            return gone(ws, &answer.id, answer.result.err().filter(|words| words.key == "azworkspace-forget-files"));
+        }
+        ws.login.accounts = answer.accounts;
     }
     if answer.is_stopped() {
         return Next::nothing();
     }
-    ws.login.accounts = answer.accounts;
     let Some(removal) = ws.accounts_ui.removal.as_mut().filter(|removal| removal.id == answer.id && removal.stage.waits()) else {
         return Next::nothing();
     };
@@ -587,7 +589,8 @@ fn gone(ws: &mut Ws, id: &str, left: Option<Words>) -> Next {
             ws.lock();
         }
         let next = AccountsHere::load(&ws.home);
-        match next.all().next().map(|known| known.account.clone()) {
+        let first = next.all().next().map(|known| known.account.clone());
+        match first {
             Some(file) => {
                 let login = ws.login.with_chosen(file, next);
                 ws.go_to(login);
@@ -614,11 +617,15 @@ struct ChoiceRef {
     chosen: String,
 }
 
+impl ChoiceRef {
+    /// What the line `index` does: an account is chosen by it; the last line is the removal.
+    fn act(&self, index: usize) -> LoginAct {
+        self.ids.get(index).map_or_else(|| LoginAct::Forget(self.chosen.clone()), |id| LoginAct::Choose(id.clone()))
+    }
+}
+
 extern "C" fn on_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let Some((mut app, act)) = data.downcast_ref::<ChoiceRef>().map(|list| {
-        let act = list.ids.get(index).map_or_else(|| LoginAct::Forget(list.chosen.clone()), |id| LoginAct::Choose(id.clone()));
-        (list.app.clone(), act)
-    }) else {
+    let Some((mut app, act)) = data.downcast_ref::<ChoiceRef>().map(|list| (list.app.clone(), list.act(index))) else {
         return Update::DoNothing;
     };
     crate::ws_actions::run(&mut app, &mut info, Act::Login(act))

@@ -141,7 +141,7 @@ pub(crate) struct LoginUi {
     /// The public half of the account this device knows, read from `account.json` at the start.
     pub(crate) file: Option<AccountFile>,
     pub(crate) step: Step,
-    /// How "Sign in" reaches the key here.
+    /// How "Log in" reaches the key here.
     pub(crate) route: Route,
     /// The month the screen was opened in, by the local date: it picks the picture.
     pub(crate) month: u32,
@@ -268,7 +268,7 @@ impl LoginUi {
         self.signed_in_id().map(account::short_id)
     }
 
-    /// How "Sign in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
+    /// How "Log in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
     /// the form of the window decides (a phone's keystore, a computer's keyring).
     pub(crate) fn route_on(&self, phone: bool) -> Route {
         if self.route == Route::Passkey {
@@ -515,7 +515,9 @@ pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
         let Some((words, way)) = found else {
             log::note(&job.home, "recovery code", &id, &refusal.key);
             let detail = Some(format!("recovery code: {}", refusal.key));
-            return Answer::refused(&job, refusal, detail);
+            // the entry of the account's key was refused: that is said as at every other login
+            let is_account = is_unread(&refusal) && matches!(refusal.get("name"), Some(account::ACCOUNT_KEY_NAME | crate::ws_recovery::NEWEST));
+            return Answer::refused(&job, if is_account { Words::new("azworkspace-login-not-read") } else { refusal }, detail);
         };
         said = words;
         (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet);
@@ -544,6 +546,7 @@ pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
         "azworkspace-key-store-failed" if job.doing == Doing::Create => Words::new("azworkspace-login-not-kept"),
         "azworkspace-key-store-failed" => Words::new("azworkspace-login-not-read"),
         "azworkspace-login-no-key" if job.file.is_some() => Words::new("azworkspace-login-key-gone"),
+        "azworkspace-login-failed" if words.get("why") == Some("key-bad") => Words::new("azworkspace-login-key-bad"),
         _ => words,
     });
     // the public half is written when it is new, or when the file of the device was lost

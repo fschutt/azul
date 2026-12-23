@@ -1,11 +1,15 @@
-use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
+use azul_storage::{
+    keyring::{KeyringGate, MemoryKeyring},
+    testing::TempDir,
+};
 use azworkspace_core::{admin_model::Role, limits::Limits};
 
 use super::*;
 use crate::{
-    ws::Services,
+    ws::{Maker, Services},
     ws_actions::reduce as press_one,
     ws_e2e::press,
+    ws_keystore::OfAccount,
     ws_login::{LoginAct, Step},
 };
 
@@ -23,17 +27,24 @@ impl Computer {
 
     /// The program as it starts for users on the folder `dir`, with the keyrings of this computer.
     fn start(&self, dir: &TempDir) -> Ws {
-        let mut services = Services::sample();
-        services.sample_dns = None;
-        let of_account = |keyring: Arc<MemoryKeyring>| crate::ws_keystore::OfAccount::new(keyring, services.chosen.clone());
-        let copy = |keyring: Arc<dyn KeyringStore>, service| WithCopy::new(keyring, service, dir.path().to_path_buf(), services.proven.clone());
-        let (shared, owner) = (copy(of_account(self.shared.clone()), SHARED), copy(self.owner.clone(), OWNER));
-        (services.timer_keyring, services.timer_owner) = (of_account(self.shared.clone()), self.owner.clone());
-        (services.keyring, services.owner_keyring) = (shared, owner);
-        let mut ws = Ws::open(dir.path().to_path_buf(), services);
-        // the one of the stores of CI is made at the start, of the keyring of the system
-        ws.services.ci_keyring = Some(self.ci.clone());
-        ws
+        let (shared, owner, ci) = (self.shared.clone(), self.owner.clone(), self.ci.clone());
+        let maker: Maker = Arc::new(move |gate, dir, entry| {
+            let (proven, of_account) = (Proven::default(), OfAccount::new(shared.clone(), entry));
+            let copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());
+            Services {
+                sample_dns: None,
+                keyring: copy(of_account.clone(), SHARED),
+                timer_keyring: of_account,
+                owner_keyring: copy(owner.clone(), OWNER),
+                timer_owner: owner.clone(),
+                ci_keyring: Some(ci.clone()),
+                gate: gate.clone(),
+                proven: proven.clone(),
+                ..Services::sample()
+            }
+        });
+        let services = Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), dir.path(), ACCOUNT_KEY_NAME) };
+        Ws::open(dir.path().to_path_buf(), services)
     }
 }
 
@@ -94,10 +105,10 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     assert_eq!(other.owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("control"));
 }
 
-/// The key was gone and he made a new account first: the page of a stranger has the way back, and the new key is not lost.
+/// The key was gone and he made a new account first: the old one is on the list, the code brings it back, and the new key is not lost.
 #[test]
 fn somebody_who_made_another_account_comes_back_with_the_code() {
-    let (mac, dir) = (Computer::new(), TempDir::new("recovery-stranger"));
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-another"));
     let mut ws = anna(&mac, &dir);
     let before = ws.login.signed_in_id().unwrap().to_string();
     let code = write_down(&mut ws);
@@ -106,12 +117,15 @@ fn somebody_who_made_another_account_comes_back_with_the_code() {
     let other = Computer::new();
     let mut ws = other.start(&dir);
     press(&mut ws, Act::Login(LoginAct::Create));
-    assert!(ws.is_stranger() && ws.recovery.is_there);
     let made = ws.login.signed_in_id().unwrap().to_string();
+    assert!(!ws.is_stranger() && ws.workspace.people.is_empty(), "a workspace of its own");
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    press(&mut ws, Act::Login(LoginAct::Choose(before.clone())));
+    assert!(ws.recovery.is_there);
     ws.drafts.recovery_code = code;
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.is_stranger()), (Some(before.as_str()), false));
-    assert!(other.shared.get(&format!("{ACCOUNT_KEY_NAME}-{made}")).unwrap().is_some(), "the key of the other account is put aside");
+    assert!(other.shared.get(&account::own_entry(&made)).unwrap().is_some());
     // whoever has a role here is not asked for a code
     assert!(press_one(&mut ws, Act::Login(LoginAct::Recover)).is_empty() && ws.login.signed_in());
 }
@@ -214,11 +228,11 @@ fn half_a_way_back_does_not_look_like_a_whole_one() {
     let code = write_down(&mut anna(&mac, &dir));
     let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
     let broken = Keyrings { shared: shared.clone(), owner: Arc::new(Full(owner.clone())), ci: None };
-    assert!(restore(dir.path(), &code, &broken).is_err());
+    assert!(restore(dir.path(), dir.path(), &code, &broken).is_err());
     assert_eq!(shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
     let whole = Keyrings { owner: owner.clone(), ..broken };
     owner.set(azproxy::keychain::CONTROL_ITEM, "of another program").unwrap();
-    let said = restore(dir.path(), &code, &whole).unwrap().unwrap();
+    let said = restore(dir.path(), dir.path(), &code, &whole).unwrap().unwrap();
     assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-not-back", Some(azproxy::keychain::CONTROL_ITEM)));
     assert_eq!(owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("of another program"), "it is not replaced");
     assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
@@ -303,44 +317,36 @@ fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     let id = ws.login.signed_in_id().unwrap().to_string();
     let code = write_down(&mut ws);
     ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
-    press(&mut ws, Act::Login(LoginAct::AskForget));
-    press(&mut ws, Act::Login(LoginAct::Forget));
+    press(&mut ws, Act::Login(LoginAct::Forget(id.clone())));
+    press(&mut ws, Act::Login(LoginAct::ForgetNow));
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
     assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
     assert!(ws.login.shown() && ws.recovery.is_there);
-    // the end of a sign-in ends the keyrings of the window: the way back is the one of a new window
-    let mut ws = mac.start(&dir);
-    assert!(ws.login.shown() && ws.login.file.is_none());
+    assert!(ws.login.file.is_none());
     ws.drafts.recovery_code = code;
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
 }
 
-/// The one that was put aside by the code is on the list of the next start, and signs in again.
+/// The list of the accounts is lost: the accounts are found by their folders, and each signs in.
 #[test]
-fn the_account_that_made_room_is_still_on_the_list() {
+fn a_lost_list_loses_no_account() {
     let (mac, dir) = (Computer::new(), TempDir::new("recovery-list"));
     let mut ws = anna(&mac, &dir);
     let first = ws.login.signed_in_id().unwrap().to_string();
-    let code = write_down(&mut ws);
-    drop(ws);
-    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
-    let other = Computer::new();
-    let mut ws = other.start(&dir);
+    press(&mut ws, Act::Login(LoginAct::SignOut));
     press(&mut ws, Act::Login(LoginAct::Create));
     let second = ws.login.signed_in_id().unwrap().to_string();
-    // the list is of a program before it knew the second one
-    std::fs::remove_file(dir.path().join(azworkspace_core::accounts_here::FILE)).unwrap();
-    ws.drafts.recovery_code = code;
-    press(&mut ws, Act::Login(LoginAct::Recover));
-    assert_eq!(ws.login.signed_in_id(), Some(first.as_str()));
     press(&mut ws, Act::Login(LoginAct::SignOut));
-    let mut ws = other.start(&dir);
-    press(&mut ws, Act::Login(LoginAct::Choose(second.clone())));
-    press(&mut ws, Act::Login(LoginAct::LogIn));
-    assert_eq!(ws.login.signed_in_id(), Some(second.as_str()));
-    assert!(other.shared.get(ACCOUNT_KEY_NAME).unwrap().is_some(), "and the first one's key is where it was");
+    std::fs::remove_file(dir.path().join(azworkspace_core::accounts_here::FILE)).unwrap();
+    for id in [second, first] {
+        let mut ws = mac.start(&dir);
+        press(&mut ws, Act::Login(LoginAct::Choose(id.clone())));
+        press(&mut ws, Act::Login(LoginAct::LogIn));
+        assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
+        press(&mut ws, Act::Login(LoginAct::SignOut));
+    }
 }
 
 /// Another window took the account away and made a new one: this window, which still shows the old one, removes nothing.
@@ -348,13 +354,16 @@ fn the_account_that_made_room_is_still_on_the_list() {
 fn a_window_that_shows_an_older_account_removes_no_key() {
     let (mac, dir) = (Computer::new(), TempDir::new("recovery-stale"));
     let mut old = anna(&mac, &dir);
-    write_down(&mut old);
+    let id = old.login.signed_in_id().unwrap().to_string();
     let mut other = mac.start(&dir);
-    press(&mut other, Act::Login(LoginAct::Forget));
-    let mut other = mac.start(&dir);
+    press(&mut other, Act::Login(LoginAct::Forget(id.clone())));
+    press(&mut other, Act::Login(LoginAct::ForgetNow));
     press(&mut other, Act::Login(LoginAct::Create));
+    let made = other.login.signed_in_id().unwrap().to_string();
     let key = mac.shared.get(ACCOUNT_KEY_NAME).unwrap().expect("the new key");
-    press(&mut old, Act::Login(LoginAct::Forget));
-    assert_eq!(old.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-failed"));
+    press(&mut old, Act::Login(LoginAct::Forget(id)));
+    press(&mut old, Act::Login(LoginAct::ForgetNow));
+    assert_eq!(old.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), Some(key));
+    assert!(old.login.shown() && old.login.accounts.get(&made).is_some(), "it shows who is here now");
 }

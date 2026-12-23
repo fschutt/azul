@@ -1,6 +1,6 @@
 //! The login screen without a window: the buttons, the work, the answers.
 
-use azul_storage::testing::TempDir;
+use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 use azworkspace_core::{
     account::{create_with_session_now, load_file, remembered_now, save_session, ACCOUNT_KEY_NAME, SESSION_MAX_SECONDS},
     key_store::MemoryKeyStore,
@@ -15,8 +15,9 @@ fn required() -> LoginUi {
     LoginUi { required: true, ..LoginUi::default() }
 }
 
-fn job(doing: Doing, file: Option<AccountFile>, store: Arc<dyn KeyStore>, dir: &TempDir) -> Job {
-    Job { doing, file, store, quiet: None, keyring: None, entry: ACCOUNT_KEY_NAME.to_string(), pause: std::time::Duration::ZERO, dir: dir.path().to_path_buf(), now: NOW, any_account: false, recover: None }
+fn job(doing: Doing, file: Option<AccountFile>, keyring: Arc<dyn KeyringStore>, dir: &TempDir) -> Job {
+    let home = dir.path().to_path_buf();
+    Job { doing, file, keyring, quiet: None, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, going: Vec::new(), stop: Stop::default() }
 }
 
 #[test]
@@ -26,7 +27,7 @@ fn a_sample_run_starts_signed_in_and_a_real_start_on_the_screen() {
     let st = LoginUi::at_start(dir.path(), false);
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
-    assert_eq!(st.leads(), Doing::Create, "no account file: Create Account leads");
+    assert_eq!(st.leads(), Doing::Create, "no account file: it leads to a new one");
     assert_eq!(st.route, Route::Keyring);
     assert_eq!(LoginUi::at_start(dir.path(), true).route, Route::Keystore);
 }
@@ -48,20 +49,20 @@ fn a_press_asks_the_host_for_the_work_and_a_second_press_waits() {
     let mut st = required();
     let cmds = update(&mut st, &stage.facts(), LoginAct::Create);
     assert_eq!(st.step, Step::Working(Doing::Create));
-    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::Job { doing: Doing::Create, file: None }))));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::Job { doing: Doing::Create, file: None, is_sure: false }))));
     assert!(update(&mut st, &stage.facts(), LoginAct::LogIn).is_empty(), "one press at a time");
 }
 
 #[test]
 fn create_then_log_in_through_the_work_writes_the_file_once() {
     let dir = TempDir::new("login-run");
-    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let mut st = required();
     let made = run(job(Doing::Create, None, store.clone(), &dir), &Limits::default());
     let _ = apply(&mut st, made);
     let account = st.account().expect("signed in").clone();
     assert!(!st.shown());
-    assert_eq!(load_file(dir.path()).expect("read"), Some(account.file.clone()));
+    assert_eq!(load_file(dir.path()), Some(account.file.clone()));
     // the next start: the file is read, Log in leads, and the key of the store opens it
     let mut st = LoginUi::at_start(dir.path(), false);
     let again = run(job(Doing::LogIn, st.file.clone(), store, &dir), &Limits::default());
@@ -75,7 +76,7 @@ fn create_then_log_in_through_the_work_writes_the_file_once() {
 #[test]
 fn a_refusal_is_shown_and_the_buttons_come_back() {
     let dir = TempDir::new("login-refused");
-    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let mut st = required();
     let stage = Stage::new("anna@example.org");
     let _ = update(&mut st, &stage.facts(), LoginAct::LogIn);
@@ -93,10 +94,10 @@ fn a_refusal_is_shown_and_the_buttons_come_back() {
 }
 
 #[test]
-fn the_buttons_say_create_account_and_sign_in_on_every_route() {
+fn the_buttons_say_the_same_on_every_route() {
     let _english = crate::l10n::in_english();
-    assert_eq!(azul_appkit::l10n::t(label(Doing::Create)), "Create Account");
-    assert_eq!(azul_appkit::l10n::t(label(Doing::LogIn)), "Sign in");
+    assert_eq!(azul_appkit::l10n::t(label(Doing::Create)), "Create new account");
+    assert_eq!(azul_appkit::l10n::t(label(Doing::LogIn)), "Log in");
 }
 
 #[test]
@@ -112,11 +113,11 @@ fn the_route_follows_the_form_of_the_window() {
 #[test]
 fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
     let dir = TempDir::new("login-remember");
-    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
     let (account, expires_at) = answer.result.expect("signed in");
     assert_eq!(expires_at, NOW + SESSION_MAX_SECONDS);
-    let file = load_file(dir.path()).expect("read");
+    let file = load_file(dir.path());
     assert_eq!(remembered_now(dir.path(), file.as_ref(), NOW), Some(expires_at), "the sign-in is remembered");
     let next = LoginUi::at_start_at(dir.path(), false, NOW);
     assert_eq!(next.step, Step::Remembered);
@@ -135,7 +136,7 @@ fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
 #[test]
 fn expire_if_due_forgets_the_marker_and_shows_the_login_screen() {
     let dir = TempDir::new("login-expire");
-    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
     let (_account, expires_at) = answer.result.expect("signed in");
     let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
@@ -162,7 +163,7 @@ fn sign_out_shows_the_screen_again_and_asks_the_host_to_forget() {
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
     assert_eq!(st.session_expires_at, None);
-    assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Sign in leads");
+    assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Log in leads");
     assert!(update(&mut st, &stage.facts(), LoginAct::SignOut).is_empty(), "signed out already: nothing to do");
     let mut sample = LoginUi::default();
     assert!(update(&mut sample, &stage.facts(), LoginAct::SignOut).is_empty(), "a sample run has no login");

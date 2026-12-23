@@ -196,7 +196,7 @@ fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if let Some(chooser) = ws_accounts::chooser(ws, app) {
         rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![chooser, primary(app, label, log_in.0, log_in.1)]));
         rows.extend(ws_accounts::about_chosen(ws));
-        if st.is_refused("azworkspace-login-key-gone") && !ws.recovery.is_there {
+        if (st.is_refused("azworkspace-login-key-gone") || st.is_refused("azworkspace-login-key-bad")) && !ws.recovery.is_there {
             rows.push(muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"));
         }
         rows.push(pieces::column("padding-top: 12px; align-items: flex-start;", vec![button(app, ws_login::label(Doing::Create), create.0, create.1)]));

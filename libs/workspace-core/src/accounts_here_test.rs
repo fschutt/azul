@@ -35,8 +35,9 @@ fn the_one_that_was_used_last_is_the_first() {
     let mut list = AccountsHere::default();
     list.know(&anna, ACCOUNT_KEY_NAME, true, false);
     list.know(&ben, &account::own_entry(ben.key_id()), false, true);
-    list.used(ben.key_id(), 2);
-    list.used(anna.key_id(), 1);
+    list.used(anna.key_id(), 2);
+    // the clock of the computer was set back in between
+    list.used(ben.key_id(), 1);
     assert_eq!(list.all().map(Known::id).collect::<Vec<_>>(), [ben.key_id(), anna.key_id()]);
 }
 

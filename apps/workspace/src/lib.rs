@@ -51,6 +51,12 @@ mod ws_connect;
 mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
+#[path = "ws_mac_test.rs"]
+mod ws_mac_test;
+#[cfg(test)]
+#[path = "ws_login_ways_test.rs"]
+mod ws_login_ways_test;
+#[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
 mod ws_connect_signer_test;
 #[cfg(test)]

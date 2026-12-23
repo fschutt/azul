@@ -1,10 +1,10 @@
 //! The account of the person who uses the workspace: one signing key pair, no password, no e-mail.
 //!
-//! "Create Account" makes the key pair under the suite the policy writes first
+//! "Create new account" makes the key pair under the suite the policy writes first
 //! ([`sig::default_suite`], suite 3 today: two signatures that must both hold, one of them
 //! post-quantum), puts the private half into the key store (the keyring of a computer, the keystore of
 //! a phone) under [`ACCOUNT_KEY_NAME`], reads it back, and proves it by signing a fresh challenge that
-//! the public half verifies. "Sign in" reads the key, checks that it is the key of the account this
+//! the public half verifies. "Log in" reads the key, checks that it is the key of the account this
 //! device knows, and proves it the same way. No call names an algorithm: a later suite changes the
 //! number in the stored text and nothing here.
 //!
@@ -134,7 +134,7 @@ pub struct Account {
     pub suite: u16,
     /// The file of the account, as it is (or is to be) on the disk.
     pub file: AccountFile,
-    /// The key was made now ("Create Account"), not read.
+    /// The key was made now ("Create new account"), not read.
     pub made: bool,
 }
 
@@ -145,7 +145,7 @@ pub fn short_id(key_id: &str) -> String {
     digits.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
-/// How "Sign in" reaches the key on this platform.
+/// How "Log in" reaches the key on this platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     /// The keyring of a computer (the macOS Keychain, the Windows Credential Manager, the Secret Service).
@@ -395,7 +395,7 @@ pub enum Place {
     Own,
 }
 
-/// "Create Account": a new key pair in the key store, read back and proven. Returns the account
+/// "Create new account": a new key pair in the key store, read back and proven. Returns the account
 /// and the unlocked [`SigningKeys`] so the caller can sign a session marker without re-reading the
 /// keyring.
 fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
@@ -420,7 +420,7 @@ fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dy
     Ok((account_of(file, true), keys))
 }
 
-/// "Sign in": reads and proves the key of the store, returning the account and unlocked keys.
+/// "Log in": reads and proves the key of the store, returning the account and unlocked keys.
 fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
     let text = store.get(ACCOUNT_KEY_NAME)?.ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
     let keys = keys_of_text(&text).map_err(|_| failed("key-bad"))?;
@@ -438,7 +438,7 @@ fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy
     Ok((account_of(file, false), keys))
 }
 
-/// "Create Account": a new key pair in the key store, read back and proven. The caller writes the
+/// "Create new account": a new key pair in the key store, read back and proven. The caller writes the
 /// file of the returned account.
 ///
 /// # Errors
@@ -469,7 +469,7 @@ pub fn create_with_session(
     Ok((account, session))
 }
 
-/// "Sign in": the key of the store, checked against the account file this device knows (when there is
+/// "Log in": the key of the store, checked against the account file this device knows (when there is
 /// one) and proven. Without a file the key is the account, and the returned file is written again.
 ///
 /// # Errors

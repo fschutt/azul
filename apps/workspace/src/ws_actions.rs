@@ -185,7 +185,7 @@ pub(crate) enum Act {
     File(crate::ws_openfile::FileAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
-    /// A button of the login screen: "Create Account", "Sign in".
+    /// A button of the login screen: "Create new account", "Log in".
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),

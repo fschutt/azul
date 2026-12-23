@@ -11,7 +11,7 @@ use std::{fs, path::Path};
 
 use crate::{
     account,
-    accounts_here::{folder_of, AccountsHere, Known},
+    accounts_here::{folder_of, folders, AccountsHere, Known},
     limits::Limits,
     recovery,
     words::{Outcome, Words},
@@ -120,11 +120,7 @@ pub fn is_gone(home: &Path, id: &str, limits: &Limits) -> Outcome<AccountsHere> 
 /// The accounts that are not known here any more and left the file of their recovery code: their ids.
 #[must_use]
 pub fn left_behind(home: &Path, accounts: &AccountsHere) -> Vec<String> {
-    let Ok(folders) = fs::read_dir(home.join(crate::accounts_here::FOLDERS)) else { return Vec::new() };
-    let ids = folders.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|id| account::is_id(id));
-    let mut ids: Vec<String> = ids.filter(|id| accounts.get(id).is_none() && folder_of(home, id).join(recovery::FILE).is_file()).collect();
-    ids.sort();
-    ids
+    folders(home).into_iter().filter(|id| accounts.get(id).is_none() && folder_of(home, id).join(recovery::FILE).is_file()).collect()
 }
 
 #[cfg(test)]

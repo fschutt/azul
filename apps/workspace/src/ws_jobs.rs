@@ -1382,16 +1382,9 @@ pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
     next
 }
 
-/// An answer came back from the worker.
-pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let app = data.clone();
-    let Some((result, turn)) = msg.downcast_ref::<Said>().map(|said| (said.result.clone(), said.turn)) else {
-        return Update::DoNothing;
-    };
-    let Some(mut guard) = data.downcast_mut::<crate::Manager>() else {
-        return Update::DoNothing;
-    };
-    let m = &mut *guard;
+/// The window after the answer of work that began in its turn `turn`: what was found for the workspace of another account is not put into
+/// this one, and the window is free when nothing runs any more.
+pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next {
     // a save is no work the window shows, and neither is the monitor's or a look at the runs: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
         || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
@@ -1404,16 +1397,29 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
         || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
-        m.ws.running = m.ws.running.saturating_sub(1);
+        ws.running = ws.running.saturating_sub(1);
     }
-    // what was found for the workspace of another account is not put into this one
-    let next = if turn.is_none_or(|turn| turn == m.ws.turn) { settle(&mut m.ws, result) } else { Next::nothing() };
-    m.ws.running += next.jobs.len();
-    m.ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
-    if m.ws.running == 0 {
-        m.ws.busy = None;
-        m.ws.holds = false;
+    let next = if turn.is_none_or(|turn| turn == ws.turn) { settle(ws, result) } else { Next::nothing() };
+    ws.running += next.jobs.len();
+    ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
+    if ws.running == 0 {
+        ws.busy = None;
+        ws.holds = false;
     }
+    next
+}
+
+/// An answer came back from the worker.
+pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    let Some((result, turn)) = msg.downcast_ref::<Said>().map(|said| (said.result.clone(), said.turn)) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = data.downcast_mut::<crate::Manager>() else {
+        return Update::DoNothing;
+    };
+    let m = &mut *guard;
+    let next = answered(&mut m.ws, turn, result);
     let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
     let alerts = std::mem::take(&mut m.ws.monitor.to_notify);

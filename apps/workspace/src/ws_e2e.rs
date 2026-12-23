@@ -350,6 +350,12 @@ pub(crate) static SCENES: [&str; 354] = [
     "login-not-read",
     "login-gone",
     "login-several",
+    "login-works",
+    "login-late",
+    "login-details",
+    "login-forget",
+    "login-forget-refused",
+    "account-forget",
     "login-signed-in",
     "dashboard-start",
     "dashboard",
@@ -540,33 +546,61 @@ fn login_scene(ws: &mut Ws, name: &str) {
     account_scene(ws, name);
 }
 
-/// What the page says of an account in the scenes `login-named` (the person gave it a name), `login-asks` (the system asks next), `login-not-read`
-/// (the question was refused, a recovery code is there), `login-gone` (the key is not there any more, no code) and `login-several`.
+/// What the page says of an account in the scenes `login-named` (the person gave it a name), `login-works` (the key is read), `login-asks` (the
+/// system asks), `login-late` (nobody answered it for 20 seconds), `login-not-read` (the question was refused, a recovery code is there),
+/// `login-details` (the same with its details), `login-gone` (the key is not there any more, no code), `login-several` (two accounts),
+/// `login-forget` (one of the two goes: the question), `login-forget-refused` (its key could not be read: it stays).
 fn account_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_login::{Doing, Step};
+    use crate::ws_login::{Doing, LoginAct, Step, LATE};
     let Some(id) = ws.login.file.as_ref().map(|file| file.key_id().to_string()) else { return };
+    if name != "login-returning" && name != "login-refused" {
+        let _named = ws.login.accounts.call(&id, "Anna's work");
+    }
     match name {
-        "login-named" => {
-            let _named = ws.login.accounts.call(&id, "Anna's work");
-        }
+        "login-works" => ws.login.step = Step::Working(Doing::LogIn),
         "login-asks" => ws.login.step = Step::Asking(Doing::LogIn),
-        "login-not-read" => {
+        "login-late" => {
+            ws.login.step = Step::Asking(Doing::LogIn);
+            ws.login.wait.begin();
+            crate::ws_host_login::tick(ws, std::time::Instant::now() + LATE);
+        }
+        "login-not-read" | "login-details" => {
             ws.login.step = Step::Refused(Words::new("azworkspace-login-not-read"));
-            ws.recovery.is_there = true;
+            ws.recovery.is_there = name == "login-not-read";
+            ws.login.detail = Some("log in: azworkspace-login-not-read, Denied".to_string());
+            ws.accounts_ui.details = name == "login-details";
         }
         "login-gone" => ws.login.step = Step::Refused(Words::new("azworkspace-login-key-gone")),
-        "login-several" => {
+        "login-several" | "login-forget" | "login-forget-refused" => {
             let store = azworkspace_core::key_store::MemoryKeyStore::new();
             if let Ok(other) = azworkspace_core::account::create_now(&store, azul_appkit::update::unix_now()) {
-                ws.login.accounts.know(&other.file, "azlin-workspace-account-other", true);
+                ws.login.accounts.know(&other.file, &azworkspace_core::account::own_entry(&other.key_id), true, true);
                 let _named = ws.login.accounts.call(&other.key_id, "Garden club");
+            }
+            if name == "login-forget-refused" {
+                let _gone = ws.services.keyring.delete(azworkspace_core::account::ACCOUNT_KEY_NAME);
+            }
+            if name != "login-several" {
+                press(ws, Act::Login(LoginAct::Forget(id)));
             }
         }
         _ => {}
     }
 }
 
-/// Signed in after a press of Create Account (the key made in the sample keyring): the workspace of the sample
+/// Settings > Services, signed in: the account goes from this computer, and the sheet asks the one question.
+fn account_forget_scene(ws: &mut Ws) {
+    use crate::ws_login::LoginAct;
+    login_signed_in_scene(ws);
+    ws.notice = None;
+    ws.open_section(Section::Settings);
+    ws.tab = 1;
+    if let Some(id) = ws.login.signed_in_id().map(str::to_string) {
+        press(ws, Act::Login(LoginAct::Forget(id)));
+    }
+}
+
+/// Signed in after a press of Create new account (the key made in the sample keyring): the workspace of the sample
 /// opens on its first page, and no sentence says who signed in.
 fn login_signed_in_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
@@ -1377,7 +1411,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.sheet = Sheet::None;
             ws.workspace.onboarding.stopped = true;
         }
-        "login" | "login-returning" | "login-refused" | "login-named" | "login-asks" | "login-not-read" | "login-gone" | "login-several" => login_scene(ws, name),
+        "login" | "login-returning" | "login-refused" | "login-named" | "login-asks" | "login-not-read" | "login-gone" | "login-several" | "login-works" | "login-late" | "login-details" | "login-forget" | "login-forget-refused" => login_scene(ws, name),
+        "account-forget" => account_forget_scene(ws),
         month if month.starts_with("login-month-") => login_scene(ws, month),
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),

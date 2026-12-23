@@ -3755,6 +3755,7 @@ azworkspace-login-asks-confirm = macOS fragt jetzt nach Touch ID oder dem Passwo
 azworkspace-login-asks = Ihr Computer fragt jetzt nach Ihrem Passwort, um Ihren Kontoschlüssel zu lesen.
 azworkspace-login-not-read = AzWorkspace konnte Ihren Kontoschlüssel nicht lesen.
 azworkspace-login-again = Erneut versuchen
+azworkspace-login-key-bad = Der Schlüssel dieses Kontos auf diesem Computer ist beschädigt.
 azworkspace-login-key-gone = Der Schlüssel dieses Kontos ist nicht mehr auf diesem Computer.
 azworkspace-login-key-gone-no-code = Für dieses Konto gibt es hier keinen Wiederherstellungscode. Seine Dateien bleiben, wie sie sind. Hat ein anderer Computer dieses Konto, melden Sie sich dort an.
 azworkspace-forget = Von diesem Computer entfernen
