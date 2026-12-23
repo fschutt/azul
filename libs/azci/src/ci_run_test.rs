@@ -957,7 +957,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -1229,7 +1229,7 @@ fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }
@@ -1326,7 +1326,7 @@ fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let mut running = Vec::new();
     for id in ["Build (linux, x64)", "Build (linux_x64)"] {
         let mut job = entry(id, &[]);
@@ -1531,9 +1531,9 @@ impl Launcher for Machine {
         Ok(Box::new(OneTry { word, fault: None }))
     }
 
-    fn takes(&self, entry: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.secrets.serves(entry)?;
-        if self.takes { Ok(()) } else { Err("another version".to_string()) }
+        if self.takes { Ok(()) } else { Err(NotHere::OtherAzci) }
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -1668,7 +1668,7 @@ fn a_job_that_no_machine_takes_is_blocked_with_every_reason() {
     let (mut a, mut b) = (machine("box", &log, &["passes"]), machine("pc", &log, &["passes"]));
     (a.takes, b.takes) = (false, false);
     let done = spread_with(&[entry("a", &[])], &mut [a, b], 1, quick(), &Memo::default());
-    assert_eq!(done[0].end, Final::Blocked("no machine takes it: box: another version; pc: another version".to_string()));
+    assert_eq!(done[0].end, Final::Blocked(format!("no machine takes it: box: {0}; pc: {0}", NotHere::OtherAzci)));
     let mut shut = machine("box", &log, &["passes"]);
     shut.open = false;
     let done = spread_with(&[entry("a", &[])], &mut [shut], 1, quick(), &Memo::default());

@@ -8,11 +8,10 @@
 //! what must be said before the call: an empty field, a text over a cap, the rule for a target,
 //! a person who may not, a person who did not confirm.
 //!
-//! **Runners see names.** A runner's list holds the names of secrets ([`crate::runners`]), never
-//! values. The name in that list and the name in the store are the same text (compared without
-//! regard to case). Deleting the last secret of a name takes the name out of the list of the
-//! runners first and puts it back when the library does not delete ([`begin_delete`] and
-//! [`finish_delete`]); nothing else touches the lists.
+//! **The list of names.** The workspace keeps the names of its secrets ([`crate::runners`]), so that the settings of a runner can offer
+//! them, never values. The name in that list and the name in the store are the same text (compared without regard to case). Deleting the
+//! last secret of a name takes the name out of the list first and puts it back when the library does not delete ([`begin_delete`] and
+//! [`finish_delete`]).
 
 use std::fmt;
 
@@ -114,15 +113,6 @@ pub fn job_line(store: &str, active: bool, info: &SecretInfo) -> String {
 
 // ---- who may ----
 
-/// Why a machine does not get a secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unseen {
-    /// The runner of this name may see others, but not this one.
-    NotTicked(String),
-    /// The workspace has no runner that AzCI calls so.
-    NoRunner,
-}
-
 impl Workspace {
     /// Whether the person who acts may change stores and secrets, and see a value: the same
     /// people who may change the runners.
@@ -146,31 +136,10 @@ impl Workspace {
         self.runner_servers().into_iter().map(|server| (server.name.clone(), self.program_name(&server.id, Program::Azci))).collect()
     }
 
-    /// Why a job on the machine that AzCI calls `runner` does not get the secret `name`; `None`: it does. This computer is asked for no
-    /// tick. A machine that is no runner here has no list, so it gets nothing of what the workspace decides about: no secret that is in
-    /// its list of names, and none at all once there are runners (a runner that goes by another name in the network is such a machine).
+    /// Whether the workspace keeps a secret of this name.
     #[must_use]
-    pub fn runner_refused(&self, runner: &str, name: &str) -> Option<Unseen> {
-        if runner == LOCAL_RUNNER {
-            return None;
-        }
-        let runners = self.runner_servers();
-        let listed = self.runners.secrets.iter().find(|s| same_name(&s.name, name));
-        let Some(server) = runners.iter().find(|server| self.program_name(&server.id, Program::Azci) == runner) else {
-            return (listed.is_some() || !runners.is_empty()).then_some(Unseen::NoRunner);
-        };
-        let seen = listed.is_some_and(|s| self.runners.setting(&server.id).secrets.contains(&s.id));
-        (!seen).then(|| Unseen::NotTicked(server.name.clone()))
-    }
-
-    /// The names of the runners that may see the secret with this name, in the order of the
-    /// servers.
-    #[must_use]
-    pub fn runners_seeing_secret(&self, name: &str) -> Vec<String> {
-        let Some(secret) = self.runners.secrets.iter().find(|s| same_name(&s.name, name)) else {
-            return Vec::new();
-        };
-        self.runner_servers().into_iter().filter(|server| self.runners.setting(&server.id).secrets.contains(&secret.id)).map(|server| server.name.clone()).collect()
+    pub fn lists_secret(&self, name: &str) -> bool {
+        self.runners.secrets.iter().any(|s| same_name(&s.name, name))
     }
 
     /// Puts the name of a secret that was just saved into the list of the runners, so that a
@@ -180,7 +149,7 @@ impl Workspace {
     ///
     /// As [`Workspace::add_secret`]: the person may not, the list is full.
     pub fn link_secret_name(&mut self, c: &RunnersCtx<'_>, name: &str) -> Outcome<bool> {
-        if self.runners.secrets.iter().any(|s| same_name(&s.name, name)) {
+        if self.lists_secret(name) {
             return Ok(false);
         }
         self.add_secret(c, name).map(|_| true)
@@ -439,34 +408,26 @@ pub fn edit(stores: &dyn SecretStores, key: &SecretKey, expected: u64, value: &s
 
 // ---- deleting a secret ----
 
-/// What the question before a delete says: the secret, whether it is the last one of its name,
-/// and the runners that may see it.
+/// What the question before a delete says: the secret, and whether it is the last one of its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletePlan {
     pub key: SecretKey,
-    /// No other secret of this name is in the store (another scope's would still serve the
-    /// runners that see the name).
+    /// No other secret of this name is in the store (another scope's still has the name).
     pub last_of_name: bool,
-    /// The names of the runners that may see the secret. Empty unless it is the last of its name.
-    pub runners: Vec<String>,
 }
 
 /// The facts the confirmation shows. `listed` is the list of the store the secret is in.
 #[must_use]
-pub fn plan_delete(ws: &Workspace, listed: &[SecretInfo], key: &SecretKey) -> DeletePlan {
+pub fn plan_delete(listed: &[SecretInfo], key: &SecretKey) -> DeletePlan {
     let last_of_name = !listed.iter().any(|info| same_name(&info.name, &key.name) && info.scope != key.scope);
-    let runners = if last_of_name { ws.runners_seeing_secret(&key.name) } else { Vec::new() };
-    DeletePlan { key: key.clone(), last_of_name, runners }
+    DeletePlan { key: key.clone(), last_of_name }
 }
 
-/// The first step of a delete: the name leaves the lists of the runners, and what the lists were is
-/// kept in the ticket.
+/// The first step of a delete: the name leaves the list, and what the list was is kept in the ticket.
 #[derive(Clone, Debug)]
 pub struct DeleteTicket {
     pub key: SecretKey,
-    /// The runners that saw the name.
-    pub runners: Vec<String>,
-    /// The lists as they were; `None` when nothing was changed.
+    /// The list as it was; `None` when nothing was changed.
     backup: Option<Runners>,
 }
 
@@ -476,20 +437,17 @@ pub struct Deleted {
     pub key: SecretKey,
     /// How many versions the library removed.
     pub versions: u64,
-    /// From how many runners the name was taken away.
-    pub runners: usize,
 }
 
-/// The first step: the person may; the name leaves the list of the runners and every runner's
-/// list, when the secret is the last of its name. The second step is the library's delete, then
-/// [`finish_delete`].
+/// The first step: the person may; the name leaves the list, when the secret is the last of its name. The second step is the library's
+/// delete, then [`finish_delete`].
 ///
 /// # Errors
 ///
 /// The person may not. Nothing is changed.
 pub fn begin_delete(ws: &mut Workspace, c: &RunnersCtx<'_>, plan: &DeletePlan) -> Outcome<DeleteTicket> {
     ws.may_manage_secrets(c.actor)?;
-    let mut ticket = DeleteTicket { key: plan.key.clone(), runners: Vec::new(), backup: None };
+    let mut ticket = DeleteTicket { key: plan.key.clone(), backup: None };
     if !plan.last_of_name {
         return Ok(ticket);
     }
@@ -498,20 +456,18 @@ pub fn begin_delete(ws: &mut Workspace, c: &RunnersCtx<'_>, plan: &DeletePlan) -
     };
     let before = ws.runners.clone();
     ws.remove_secret(c, &id)?;
-    ticket.runners = plan.runners.clone();
     ticket.backup = Some(before);
     Ok(ticket)
 }
 
-/// The second step, with what the library answered. When it did not delete, the lists of the
-/// runners are put back as they were.
+/// The second step, with what the library answered. When it did not delete, the list is put back as it was.
 ///
 /// # Errors
 ///
-/// The words of the library's refusal. The lists are what they were before [`begin_delete`].
+/// The words of the library's refusal. The list is what it was before [`begin_delete`].
 pub fn finish_delete(ws: &mut Workspace, ticket: DeleteTicket, result: Result<u64, StoreError>) -> Outcome<Deleted> {
     match result {
-        Ok(versions) => Ok(Deleted { key: ticket.key, versions, runners: ticket.runners.len() }),
+        Ok(versions) => Ok(Deleted { key: ticket.key, versions }),
         Err(error) => {
             if let Some(before) = ticket.backup {
                 ws.runners = before;

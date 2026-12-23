@@ -78,7 +78,12 @@ pub fn summary(home: &Home) -> Result<Option<Summary>, String> {
 /// The line `azci status` shows under the listener line; `None` for a machine in no network.
 pub fn status_line() -> Option<String> {
     let home = Home::open().ok()?;
-    summary(&home).ok().flatten().map(|s| format!("network: {}", s.line()))
+    let have = summary(&home).ok().flatten()?;
+    let mut lines = vec![format!("network: {}", have.line())];
+    // a machine that never saw settings has nothing to tell about them
+    let told = if matches!(super::rights::load(&home), Ok(None)) && !home.rights_state_file().exists() { Vec::new() } else { super::rights::status_lines(&home) };
+    lines.extend(told.into_iter().map(|line| format!("settings of this machine: {line}")));
+    Some(lines.join("\n"))
 }
 
 /// The name and the short id of the network of this machine, read from the file; no question goes out on the network.
@@ -204,7 +209,11 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
     crate::say(&format!("list of members at epoch {} (owner fingerprint {})", have.epoch, have.fingerprint));
     for device in &signed.list.devices {
         let here = if device.id == have.this_id { "  (this machine)" } else { "" };
-        let key = if device.id == have.keeper_id { "  holds the owner key" } else { "  member" };
+        let key = match device.role.as_str() {
+            _ if device.id == have.keeper_id => "  holds the owner key",
+            devices::ROLE_AGENT => "  agent",
+            _ => "  member",
+        };
         crate::say(&format!("  {:<20}{key}{here}", device.name));
     }
     Ok(0)
@@ -232,14 +241,31 @@ pub fn remove_member(store: &Store, home: &Home, key: &str) -> Result<RemovedMem
     let gone = list.remove(key)?;
     let committed = devices::commit(home, &owner, &list)?;
     // the member is out from here on: what fails now is told for each machine that still has the old list, never as a removal that failed
-    let founder = committed.list.devices.iter().find(|d| d.role == devices::ROLE_FOUNDER).map(|d| d.id.clone());
-    let others: Vec<String> = committed.list.devices.iter().filter(|d| Some(&d.id) != founder.as_ref()).map(|d| d.name.clone()).collect();
-    let handed_to = if others.is_empty() {
-        Vec::new()
-    } else {
-        push_to_others(store, home, &committed, &gone.id).unwrap_or_else(|why| others.into_iter().map(|name| (name, Err(why.clone()))).collect())
-    };
+    let handed_to = hand_to_others(store, home, &committed, &gone.id);
     Ok(RemovedMember { name: gone.name, id: gone.id, network: committed.list.name, epoch: committed.list.epoch, handed_to })
+}
+
+/// Makes a member an agent, whose machine sends runs and takes none, or an agent a member again. The name of the member, the epoch of the
+/// list and the push result for each other machine; none of them when the member had the role already.
+pub fn change_role(store: &Store, home: &Home, key: &str, role: &str) -> Result<(String, u64, Vec<(String, Result<(), String>)>), String> {
+    let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key says who is an agent")?;
+    let mut list = client::my_list(home)?.list;
+    let name = list.devices.iter().find(|d| d.id == key || d.name == key).map_or_else(|| key.to_string(), |d| d.name.clone());
+    if !list.set_role(key, role)? {
+        return Ok((name, list.epoch, Vec::new()));
+    }
+    let committed = devices::commit(home, &owner, &list)?;
+    let handed_to = hand_to_others(store, home, &committed, "");
+    Ok((name, committed.list.epoch, handed_to))
+}
+
+/// Hands a list that is kept here to the other machines. The change is made already, so a machine that cannot be reached is told for itself.
+fn hand_to_others(store: &Store, home: &Home, committed: &devices::Signed, gone: &str) -> Vec<(String, Result<(), String>)> {
+    let others: Vec<String> = committed.list.devices.iter().filter(|d| d.role != devices::ROLE_FOUNDER).map(|d| d.name.clone()).collect();
+    if others.is_empty() {
+        return Vec::new();
+    }
+    push_to_others(store, home, committed, gone).unwrap_or_else(|why| others.into_iter().map(|name| (name, Err(why.clone()))).collect())
 }
 
 /// Hands the list to every member but this machine and `gone`: one outcome for each. `Err` when this machine cannot open a connection at all.
@@ -263,8 +289,7 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let home = Home::open()?;
     let removed = remove_member(store, &home, key)?;
     if json_out {
-        let handed: Vec<Value> = removed.handed_to.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect();
-        json_line(&json!({"v": 1, "ok": true, "kind": "network", "removed": removed.name, "id": removed.id, "epoch": removed.epoch, "handed_to": handed}));
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "removed": removed.name, "id": removed.id, "epoch": removed.epoch, "handed_to": handed_json(&removed.handed_to)}));
         return Ok(0);
     }
     crate::say(&format!(
@@ -274,11 +299,54 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         removed.network,
         removed.epoch
     ));
-    for (name, outcome) in removed.handed_to {
+    say_handed(&removed.handed_to);
+    Ok(0)
+}
+
+fn say_handed(handed_to: &[(String, Result<(), String>)]) {
+    for (name, outcome) in handed_to {
         match outcome {
             Ok(()) => crate::say(&format!("  {name} has the new list")),
             Err(why) => crate::say(&format!("  {name} could not be reached ({why}); it takes the list when it next talks to a machine that has it")),
         }
+    }
+}
+
+fn handed_json(handed_to: &[(String, Result<(), String>)]) -> Vec<Value> {
+    handed_to.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect()
+}
+
+/// `azci network role MACHINE agent|member [--json]`: on the machine that holds the owner key.
+pub fn role_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    let [key, role] = args.as_slice() else { return Err("usage: azci network role MACHINE agent|member [--json]".to_string()) };
+    let (name, epoch, handed_to) = change_role(store, &Home::open()?, key, role)?;
+    if json_out {
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "machine": name, "role": role, "epoch": epoch, "handed_to": handed_json(&handed_to)}));
+        return Ok(0);
+    }
+    crate::say(&format!("\"{name}\" is {} of the network; the list of members is at epoch {epoch}.", if role == devices::ROLE_AGENT { "an agent" } else { "a member" }));
+    say_handed(&handed_to);
+    Ok(0)
+}
+
+/// `azci network defaults [--json]`: on the machine that holds the owner key, every machine works by the defaults again.
+pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    if !args.is_empty() {
+        return Err("usage: azci network defaults [--json]".to_string());
+    }
+    let seen = super::rights_net::start_anew(store, &Home::open()?)?;
+    if json_out {
+        let machines: Vec<Value> = seen.rows.iter().map(|row| json!({"name": row.name, "id": row.id, "follows": row.follows.to_json()})).collect();
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "version": seen.epoch, "machines": machines}));
+        return Ok(0);
+    }
+    crate::say(&format!("Every machine of the network works by the defaults again (version {}).", seen.epoch));
+    for row in &seen.rows {
+        crate::say(&format!("  {}: {}", row.name, row.follows));
     }
     Ok(0)
 }
@@ -286,10 +354,10 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // leave
 
-/// Takes the files of the network away from this machine's folder: the list and the name file; an owner key is kept under
-/// the name of its network.
+/// Takes the files of the network away from this machine's folder: the list, the name file and the settings of its machines; an owner
+/// key is kept under the name of its network.
 pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
-    for file in [home.members_file(), home.network_file()] {
+    for file in [home.members_file(), home.network_file(), home.rights_file(), home.rights_state_file()] {
         if file.is_file() {
             std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         }

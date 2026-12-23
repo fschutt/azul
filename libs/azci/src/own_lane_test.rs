@@ -162,7 +162,7 @@ fn several_words_stay_the_words_of_one_program() {
 
 fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
     let store = Store { root: base.to_path_buf() };
-    let job = runner::prepare(&store, &Spec { command: text.to_string(), ..Spec::default() }, |_| Ok(())).unwrap();
+    let job = runner::prepare(&store, &Spec { command: text.to_string(), ..Spec::default() }, crate::rights::Asked::Judged, |_| Ok(())).unwrap();
     note_command(&job, folder).unwrap();
     (store, job)
 }

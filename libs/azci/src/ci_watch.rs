@@ -1539,7 +1539,11 @@ fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<
 }
 
 /// With `--native` the repository that is followed has to be on the list of this machine: its commits are what runs here, not those of origin.
+/// The settings of this machine are asked too, before a commit is fetched: a machine that takes no job looks for none.
 fn may_run(store: &Store, arguments: &Arguments, repo: &Path) -> Result<(), String> {
+    if let Some(applied) = crate::rights::here()? {
+        applied.takes(&crate::rights::Kinds::default(), crate::rights::Origin::Here, crate::rights::Size::here())?;
+    }
     if arguments.extra.iter().any(|word| word == "--native") {
         crate::own_lane::admitted_from(&store.root, repo, &arguments.remote)?;
     }

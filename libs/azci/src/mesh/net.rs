@@ -24,7 +24,7 @@
 //! find each other by mDNS on the local network. A relay is used only when the person names one (`azci mesh set relay`).
 //! No port is open and no endpoint is made until a mesh command asks for it; nothing runs at program start.
 //!
-//! Modules: `keys` (the key of a machine, the owner key), `devices` (the signed list of members), `pair` (the join protocol),
+//! Modules: `keys` (the key of a machine, the owner key), `devices` (the signed list of members), `rights` (what each machine may do, signed by the owner), `pair` (the join protocol),
 //! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `wire` (frames), `blobs` (files by hash), `seal` (the secrets of a job),
 //! `ci_net` (the members a workflow run spreads over), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
@@ -45,6 +45,8 @@ pub mod network;
 pub mod pair;
 pub mod release;
 pub mod remote;
+pub mod rights;
+pub mod rights_net;
 pub mod seal;
 pub mod serve;
 pub mod signed;

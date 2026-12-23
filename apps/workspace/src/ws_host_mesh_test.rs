@@ -27,7 +27,7 @@ fn named(id: &str) -> crate::ws_mesh::Named {
     crate::ws_mesh::Named { id: id.to_string(), name: id.to_string() }
 }
 
-/// The sample with a mesh of runners and the stand-in mesh of the sample: three machines and one request to join.
+/// The sample with a mesh of runners and the stand-in mesh of the sample: five machines and one request to join.
 fn window() -> Ws {
     let (workspace, machines) = sample_world();
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), workspace, Limits::default(), Services::sample(), None);
@@ -94,7 +94,7 @@ fn a_server_of_the_house_fills_the_form_and_the_name_of_the_person_stays() {
 fn a_look_fills_the_machines_and_the_requests_and_tells_the_system_once() {
     let mut ws = window();
     press(&mut ws, mesh(MeshAct::Look));
-    assert_eq!(ws.mesh_ui.machines.len(), 3);
+    assert_eq!(ws.mesh_ui.machines.len(), 5);
     assert_eq!(ws.mesh_ui.requests.len(), 1);
     assert!(ws.mesh_ui.error.is_none());
     assert_eq!(ws.outbox.len(), 1);

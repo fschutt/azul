@@ -964,7 +964,7 @@ pub struct Record {
 impl Record {
     pub fn start(store: &Store, id: &str, checkout: &Path) -> Result<Record, String> {
         let spec = Spec { command: format!("job {id}"), ..Spec::default() };
-        let job = runner::prepare(store, &spec, |_| Ok(()))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |_| Ok(()))?;
         runner::note_origin(&job, "local")?;
         runner::note_repo(&job, checkout)?;
         crate::fsio::write_whole(&job.dir.join(PLACE_FILE), "")?;
