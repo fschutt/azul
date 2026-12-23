@@ -85,15 +85,25 @@ impl Need {
         crate::site::meta_if_any(dir).map_or(Need::NotSaid, |meta| meta.as_ref().map_or(Need::Nothing, Need::of))
     }
 
-    /// What the site does: the version that is live, and the newest one, because a new site stays a preview until it has its database.
+    /// What the site does: the version that is live, the ones of a rollout, and the newest one, because a new site stays a preview until it
+    /// has its database.
     #[must_use]
     pub fn of_site(site: &Store, now: u64) -> Need {
-        let live = match site.current() {
-            Ok(dir) => dir.map(|dir| Need::of_version(&dir)),
-            Err(_) => Some(Need::NotSaid),
-        };
-        let newest = crate::deploykey::take::versions_of_the_site(site, now).into_iter().max().map(|name| Need::of_version(&site.versions_dir().join(name)));
-        live.into_iter().chain(newest).max().unwrap_or_default()
+        let mut said = Vec::new();
+        match site.current() {
+            Ok(live) => said.extend(live.map(|dir| Need::of_version(&dir))),
+            Err(_) => said.push(Need::NotSaid),
+        }
+        match crate::plan::Plan::load(site).map(|plan| plan.rollout) {
+            Ok(Some(rollout)) => {
+                let old = rollout.old.filter(|_| rollout.percent < 100);
+                said.extend(old.iter().chain([&rollout.new]).filter_map(|root| site.version_dir(root)).map(|dir| Need::of_version(&dir)));
+            }
+            Ok(None) => {}
+            Err(_) => said.push(Need::NotSaid),
+        }
+        said.extend(crate::deploykey::take::versions_of_the_site(site, now).into_iter().max().map(|name| Need::of_version(&site.versions_dir().join(name))));
+        said.into_iter().max().unwrap_or_default()
     }
 }
 
