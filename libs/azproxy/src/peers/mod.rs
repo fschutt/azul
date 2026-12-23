@@ -1,9 +1,9 @@
 //! The servers of a network among themselves: they know how each other stands and pass the requests of apps to the one that can run them.
 //!
-//! - [`channel`]: the link between two servers, proved by the keys of the signed list.
-//! - [`health`]: what a server says about itself, and when it counts as down.
+//! - [`azlin_mesh`]: the link between two servers, proved by the keys that the signed list names, and when one counts as down.
+//! - [`health`]: what a server says about itself.
 //! - [`choose`]: which server runs a request, a pure function.
-//! - [`peer`]: one other server, its links and its load.
+//! - [`peer`]: one other server and its load.
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
 //!
@@ -29,7 +29,6 @@ use crate::store::Store;
 pub mod ahead;
 pub mod answer;
 pub mod changes;
-pub mod channel;
 pub mod choose;
 pub mod files;
 pub mod health;
