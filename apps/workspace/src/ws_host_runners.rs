@@ -21,18 +21,14 @@ impl Ws {
     }
 }
 
-/// The runner the page shows: the one chosen if it is still a runner, else the first.
-pub(crate) fn open_runner(ws: &Ws) -> Option<String> {
-    ws_runners::open_runner(&ws.runners_ui, &ws.workspace)
-}
-
 /// What the window does with what the screen asks only for itself: the form that adds a server opens.
-fn carry_out(ws: &mut Ws, asked: Out, _out: &mut Vec<Effect>) {
+fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::AddServer(role) => {
             ws.drafts.server_role = Some(role);
             crate::ws_actions::open_server_form(ws);
         }
+        Out::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, out),
     }
 }
 
@@ -60,29 +56,18 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let which = match view {
         View::Secrets => RunnersPage::Secrets,
         View::Agents => RunnersPage::Agents,
-        View::Compute => RunnersPage::Compute,
         _ => RunnersPage::Runners,
     };
-    // the card of the publish of the settings is the one of the Runners tab
-    let publish = (which == RunnersPage::Runners).then(|| crate::ws_publish_ui::card_of(ws, app));
-    ws_runners_ui::page(&ws.runners_ui, &ws.mesh_ui, &ws.workspace, &f, app, which, publish)
+    ws_runners_ui::page(&ws.runners_ui, &ws.mesh_ui, &ws.workspace, &f, app, which)
 }
 
 /// The title (a key) and the content of a sheet of the Runners section.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &RunnerSheet) -> (&'static str, Dom) {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Runners);
-    ws_runner_sheets::sheet(&ws.runners_ui, &ws.workspace, &f, app, sheet)
+    ws_runner_sheets::sheet(&ws.runners_ui, &ws.mesh_ui, &ws.workspace, &f, app, sheet)
 }
 
 #[cfg(test)]
 #[path = "ws_host_runners_test.rs"]
 mod ws_host_runners_test;
-
-#[cfg(test)]
-#[path = "ws_host_runners_ui_test.rs"]
-mod ws_host_runners_ui_test;
-
-#[cfg(test)]
-#[path = "ws_host_runner_sheets_test.rs"]
-mod ws_host_runner_sheets_test;

@@ -3,7 +3,6 @@ use std::{path::PathBuf, sync::Arc};
 use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
     limits::Limits,
-    runners::RunnersCtx,
     runners_sample::sample_with_runners,
     secret_stores::StoreKind,
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck},
@@ -111,17 +110,14 @@ fn the_kept_secrets_are_rows_with_four_buttons_and_never_a_value() {
 }
 
 #[test]
-fn a_secret_says_which_runners_may_see_its_name_and_the_others_say_that_none_does() {
+fn a_secret_says_which_runners_have_it_in_their_settings() {
+    use azworkspace_core::mesh::MeshBackend;
     let _words = crate::l10n::in_english();
     let (mut m, _fake) = manager(true);
-    let (actor, today) = (m.ws.actor(), m.ws.today());
-    let runner = m.ws.workspace.runner_servers().first().map(|s| s.id.clone()).expect("a runner");
-    let c = RunnersCtx { actor: &actor, today, limits: &m.ws.limits };
-    let added = m.ws.workspace.add_secret(&c, "PAGES_DEPLOY_KEY").expect("a name");
-    m.ws.workspace.set_secret_access(&c, &runner, &added.id, true).expect("access");
+    assert_eq!(said_on(&page(&m, &app())).matches("Seen by").count(), 0);
+    m.ws.mesh_ui.rules = azworkspace_core::mesh_fake::FakeMesh::sample(1_800_000_000).rules().expect("asked");
     let said = said_on(&page(&m, &app()));
-    assert_eq!(said.matches("Seen by: Build runner 1").count(), 1, "{said}");
-    assert_eq!(said.matches("No runner sees it.").count(), 2, "{said}");
+    assert_eq!(said.matches("Seen by: build-server").count(), 1, "{said}");
 }
 
 #[test]

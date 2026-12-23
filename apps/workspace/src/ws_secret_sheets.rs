@@ -23,6 +23,7 @@ use crate::{
     ws_group_sheets::said,
     ws_groups_ui::chip,
     ws_look::{self, area, button, code_block, controls, danger, field, heading, muted, plain, primary, secret_field},
+    ws_runners_ui::seen_by,
     ws_secrets::{SecretField, SecretSheet, SecretsAct},
 };
 
@@ -202,9 +203,9 @@ fn delete_secret(ws: &Ws, app: &RefAny, plan: &DeletePlan) -> Vec<Dom> {
         muted(&ws_look::say(&scope_words(&plan.key.scope))),
         plain(&t("azworkspace-kept-delete-lead")),
     ];
-    if !plan.runners.is_empty() {
-        rows.push(plain(&t_args("azworkspace-kept-delete-runners", &[("runners", Arg::from(plan.runners.join(", ")))])));
-    } else if !plan.last_of_name {
+    if plan.last_of_name {
+        rows.extend(seen_by(&ws.mesh_ui, &plan.key.name).map(|line| muted(&line)));
+    } else {
         rows.push(muted(&t("azworkspace-kept-delete-other-scope")));
     }
     rows.extend(said(ws));
