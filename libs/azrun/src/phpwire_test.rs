@@ -58,6 +58,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     assert!(env.lines().any(|line| line == "AZL_DB_PASSWORD=\"the-password-of-the-app\""), "{env}");
     let text = fs::read_to_string(scratch.path().join("run/secrets").join(PREPEND_FILE)).unwrap();
     assert!(text.contains("'DB_ENGINE' => 'mysql'") && text.ends_with("require '/app/old prepend.php';\n") && !text.contains("the-password"), "{text}");
+    assert!(text.contains("error_log(sprintf('the database cannot be reached: error %d, %s'"), "the log names what a visitor does not see: {text}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
     // A job of the version is PHP too; another program is not.
     let (job, _) = argv(&plan, scratch.path(), &["php".to_string(), "/app/wp-cron.php".to_string()]);

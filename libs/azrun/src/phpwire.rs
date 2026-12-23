@@ -176,6 +176,13 @@ static DATABASE: &str = r"// The database of the site is behind the relay of the
     foreach ($values as $name => $value) {
         defined($name) || define($name, $value);
     }
+    // WordPress tells a visitor that there is a database error, and the log nothing.
+    register_shutdown_function(static function (): void {
+        $number = http_response_code() === 500 && function_exists('mysqli_connect_errno') ? mysqli_connect_errno() : 0;
+        if ($number !== 0) {
+            error_log(sprintf('the database cannot be reached: error %d, %s', $number, mysqli_connect_error()));
+        }
+    });
 })();
 ";
 
