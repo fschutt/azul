@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{
     azci_json::How,
-    ci_handover::{self, Files, SiteFile, Uploaded},
+    ci_handover::{self, Files, Uploaded},
     ci_run::{art_of, Done, Entry, Fate, Final},
     expr::Tri,
     workflow::{Job, What, Workflow},
@@ -32,6 +32,8 @@ use crate::{
 const ARTIFACT: &str = "github-pages";
 /// The most of what azproxy said that a line of the summary holds.
 const MOST_SAID: usize = 400;
+/// The most sentences of azproxy beside a deploy that went well.
+const MOST_NOTES: usize = 10;
 /// azproxy ends with this code when no server of the site answers: it is asked once more after a while.
 const NO_SERVER: i32 = 75;
 const LATER: Duration = Duration::from_secs(30);
@@ -123,7 +125,8 @@ impl Site {
             }
             // one that ends before it has read the key says why
             drop(sent);
-            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &errors).map(|said| with_notes(said, &errors));
         }
     }
 }
@@ -178,12 +181,24 @@ fn program() -> String {
     std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "azproxy".to_string())
 }
 
+/// What azproxy says beside a deploy that went well (`azproxy: ...` on its error output): the rules that it could not take over, the notes of a server.
+fn with_notes(said: String, errors: &str) -> String {
+    let mut notes = errors.lines().filter_map(|line| line.strip_prefix("azproxy: ")).map(|note| crate::textfmt::one_line(note, MOST_SAID)).filter(|note| !note.is_empty());
+    let mut out: Vec<String> = std::iter::once(said).filter(|said| !said.is_empty()).collect();
+    out.extend(notes.by_ref().take(MOST_NOTES));
+    let more = notes.count();
+    if more > 0 {
+        out.push(format!("and {more} more notes"));
+    }
+    out.join("; ")
+}
+
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     let program = program();
     let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     let said = |bytes: &[u8]| crate::textfmt::one_line(&String::from_utf8_lossy(bytes), MOST_SAID);
-    if out.status.success() { Ok(said(&out.stdout)) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
+    if out.status.success() { Ok(with_notes(said(&out.stdout), &String::from_utf8_lossy(&out.stderr))) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
 }
 
 /// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job. `files`: the `azproxy.json` of
@@ -208,12 +223,15 @@ pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], 
             let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())).collect();
             match folders.as_slice() {
                 [folder] => {
-                    let laid = match files.get(&entries[at].id) {
-                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file),
+                    let went = match files.get(&entries[at].id) {
+                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
+                            Some(note) => format!("{said}; {note}"),
+                            None => said,
+                        }),
                         Some(Err(why)) => Err(why.text()),
-                        None => ci_handover::lay(dir, &entries[at].id, folder, &SiteFile::None),
+                        None => Err("nobody looked for the azproxy.json of these pages".to_string()),
                     };
-                    laid.and_then(|laid| put(laid.folder())).map_err(|why| format!("the pages were not deployed: {why}"))
+                    went.map_err(|why| format!("the pages were not deployed: {why}"))
                 }
                 [] => Err(format!("the pages were not deployed: no job of the run made the artifact {}", deploy.artifact)),
                 _ => Err(format!("the pages were not deployed: {} jobs made an artifact {}", folders.len(), deploy.artifact)),

@@ -28,6 +28,7 @@ use std::{
 use crate::{
     ci_run::Fate,
     dircache::Listing,
+    export::Unknown,
     follow::{self, StepLine},
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
@@ -195,7 +196,7 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
-        Fate::Run => match (unmet(job).or_else(|| other_version(job, listing.root())), verdict) {
+        Fate::Run => match (unmet(job).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
             (Some(why), _) => Fate::Block(why),
             (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             (None, _) => Fate::Run,
@@ -213,8 +214,8 @@ pub fn own_version(program: Program) -> Option<Ours> {
 }
 
 /// Why a job that asks for another major version than the one of azci is not started.
-fn other_version(job: &workflow::Job, root: &Path) -> Option<String> {
-    tool_version::of_job(job, Some(root), &own_version).iter().find_map(|(program, fit, have)| tool_version::refusal(*program, fit, have))
+fn other_version(plan: &job_run::Plan) -> Option<String> {
+    tool_version::of_plan(plan, &own_version).iter().find_map(|(program, fit, have)| tool_version::refusal(*program, fit, have))
 }
 
 /// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
@@ -367,7 +368,16 @@ pub(crate) fn starts_little(command: &mut Command, dir: &Path) {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = git_command(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    answer(git_command(dir), args)
+}
+
+/// [`git`] with the settings of the person, for a look at what a commit holds.
+pub(crate) fn look(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    answer(git_that_looks(dir), args)
+}
+
+fn answer(mut command: Command, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = command.args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -393,9 +403,9 @@ pub fn subject_of(checkout: &Path) -> String {
     git_line(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default()
 }
 
-/// How many files of the checkout differ from its commit: a job of this lane runs the commit.
-pub fn changed_files(checkout: &Path) -> usize {
-    git(checkout, &["status", "--porcelain", "-z", "--untracked-files=no"]).map_or(0, |out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
+/// How many files of the checkout differ from its commit: a job of this lane runs the commit. The error is why git does not say it.
+pub fn changed_files(checkout: &Path) -> Result<usize, String> {
+    git(checkout, &["status", "--porcelain", "-z", "--untracked-files=no"]).map(|out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
 }
 
 impl Place {
@@ -1203,7 +1213,7 @@ pub struct Own {
 fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_box::Needs, String> {
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
     // a job that is started by itself was not looked at before
-    if let Some(why) = other_version(of, &plan.root) {
+    if let Some(why) = other_version(plan) {
         return Err(why);
     }
     let with_node = plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node")));

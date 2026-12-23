@@ -11,10 +11,29 @@ use std::{
 
 use serde_json::Value;
 
-use crate::workflow::{Job, What};
+use crate::{
+    job_run::{Act, Plan},
+    textfmt::{cut, one_line},
+};
 
 /// The most bytes of a file that says a version.
-const MOST_FILE_BYTES: u64 = 4 << 20;
+const MOST_FILE_BYTES: u64 = 1 << 20;
+/// The longest text that is taken for a version.
+const MOST_VERSION: usize = 100;
+/// The names of the versions of Node with long support.
+static LONG_SUPPORT: [(&str, &str); 11] = [
+    ("argon", "4"),
+    ("boron", "6"),
+    ("carbon", "8"),
+    ("dubnium", "10"),
+    ("erbium", "12"),
+    ("fermium", "14"),
+    ("gallium", "16"),
+    ("hydrogen", "18"),
+    ("iron", "20"),
+    ("jod", "22"),
+    ("krypton", "24"),
+];
 
 /// A program whose version a workflow can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +63,16 @@ impl Program {
             Program::Python => "python",
             Program::Ruby => "ruby",
             Program::Go => "go",
+        }
+    }
+
+    /// Its names in `.tool-versions`.
+    fn listed(self) -> &'static [&'static str] {
+        match self {
+            Program::Node => &["nodejs", "node"],
+            Program::Python => &["python"],
+            Program::Ruby => &["ruby"],
+            Program::Go => &["golang", "go"],
         }
     }
 
@@ -139,12 +168,15 @@ pub enum Fit {
 /// What the inputs of the action name. `root` is the checkout, for an input that names a file.
 pub fn asked(program: Program, with: &BTreeMap<String, String>, root: Option<&Path>) -> Asked {
     let input = |name: &str| with.get(name).map(|text| text.trim()).filter(|text| !text.is_empty());
-    // the input of Ruby takes the name of a file as well, and without it the action looks for one
+    let shown = |text: &str| cut(&one_line(text, usize::MAX), MOST_VERSION);
+    // the action of Ruby looks for a file when it is told `default`, as without a word
+    let input = |name: &str| input(name).filter(|text| program != Program::Ruby || *text != "default");
+    // the input of Ruby takes the name of a file as well
     let file = input(&format!("{}-file", program.input())).or_else(|| input(program.input()).filter(|text| program == Program::Ruby && (text.starts_with('.') || *text == "Gemfile")));
     match (input(program.input()).filter(|text| Some(*text) != file), file) {
-        (Some(text), _) if text.contains("${{") => Asked::InTheRun(text.to_string()),
-        (Some(text), _) => Asked::Stated(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()),
-        (None, Some(file)) if file.contains("${{") => Asked::InTheRun(file.to_string()),
+        (Some(text), _) if text.contains("${{") => Asked::InTheRun(shown(text)),
+        (Some(text), _) => Asked::Stated(text.lines().map(shown).filter(|line| !line.is_empty()).collect()),
+        (None, Some(file)) if file.contains("${{") => Asked::InTheRun(shown(file)),
         (None, Some(file)) => in_file(program, file, root),
         (None, None) => by_itself(program, root),
     }
@@ -157,35 +189,62 @@ fn by_itself(program: Program, root: Option<&Path>) -> Asked {
         Program::Ruby => &[".ruby-version", ".tool-versions"],
         Program::Node | Program::Go => &[],
     };
-    match files.iter().find(|file| root.is_some_and(|root| root.join(file).is_file())) {
+    match files.iter().find(|file| root.is_some_and(|root| std::fs::symlink_metadata(root.join(file)).is_ok())) {
         Some(file) => in_file(program, file, root),
         None => Asked::NotStated,
     }
 }
 
 fn in_file(program: Program, file: &str, root: Option<&Path>) -> Asked {
-    let not_read = |why: &str| Asked::FileNotRead { file: file.to_string(), why: why.to_string() };
+    let not_read = |why: &str| Asked::FileNotRead { file: cut(&one_line(file, usize::MAX), MOST_VERSION), why: why.to_string() };
     let Some(root) = root else { return not_read("the checkout is not here") };
     if file.starts_with('/') || file.contains('\\') || file.split('/').any(|part| part == "..") {
         return not_read("it is no file of the checkout");
     }
-    let text = match crate::fsio::read_text_capped_as(&root.join(file), file, MOST_FILE_BYTES) {
-        Ok(text) => text,
-        Err(why) => return not_read(why.strip_prefix(&format!("{file}: ")).unwrap_or(&why)),
+    let text = match crate::fsio::read_inside(root, file, MOST_FILE_BYTES) {
+        Ok(Some(text)) => text,
+        Ok(None) => return not_read("it is not in the checkout"),
+        Err(why) => return not_read(&why),
     };
-    let line = |start: &str| text.lines().find_map(|line| line.trim().strip_prefix(start)?.strip_prefix([' ', '\t']).map(|rest| rest.split_whitespace().next().unwrap_or_default().to_string()));
+    let rest = |start: &str| text.lines().find_map(|line| line.trim().strip_prefix(start)?.strip_prefix([' ', '\t']).map(str::trim));
+    let line = |start: &str| rest(start)?.split_whitespace().next();
     let found = match file.rsplit('/').next().unwrap_or(file) {
         "package.json" => {
             let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             json["volta"]["node"].as_str().or_else(|| json["engines"]["node"].as_str()).map(str::to_string)
         }
-        "go.mod" | "go.work" => line("toolchain").map(|name| name.trim_start_matches("go").to_string()).or_else(|| line("go")),
-        ".tool-versions" => line(if program == Program::Node { "nodejs" } else { program.tool() }),
-        "Gemfile" => line("ruby").map(|word| word.trim_matches(['"', '\'', ',']).to_string()),
+        // `toolchain default` names none
+        "go.mod" | "go.work" => line("toolchain").and_then(|name| name.strip_prefix("go")).or_else(|| line("go")).map(str::to_string),
+        ".tool-versions" => program.listed().iter().find_map(|name| line(name)).map(str::to_string),
+        "Gemfile" => match rest("ruby").map(quoted) {
+            Some(Some(version)) => Some(version),
+            Some(None) => return not_read("azci does not read a version from its line for ruby"),
+            None => None,
+        },
         "pyproject.toml" => return not_read("azci does not read this file for a version"),
         _ => text.lines().map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim()).find(|line| !line.is_empty()).map(str::to_string),
     };
-    found.filter(|text| !text.is_empty()).map_or(Asked::NotStated, |text| Asked::Stated(vec![text]))
+    match found.filter(|text| !text.is_empty()) {
+        None => Asked::NotStated,
+        Some(text) if is_version(&text) => Asked::Stated(vec![text]),
+        // the text is not repeated: the file is not a list of versions
+        Some(_) => not_read("its text is no version"),
+    }
+}
+
+/// Whether a text can be a version or a range of versions (`v22.9.1`, `lts/jod`, `>=20 <25`, `ruby-3.4.1`).
+fn is_version(text: &str) -> bool {
+    text.len() <= MOST_VERSION && text.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+*/^~<>=!| ,@".contains(c))
+}
+
+/// The versions in quotes at the start of a line: `">= 3.2", "< 4", engine: "ruby"` has two.
+fn quoted(text: &str) -> Option<String> {
+    let one = |part: &str| {
+        let quote = part.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        part[1..].split_once(quote).map(|(inside, _)| inside.to_string())
+    };
+    let all: Vec<String> = text.split(',').map(str::trim).map_while(one).collect();
+    (!all.is_empty()).then(|| all.join(" "))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -204,10 +263,13 @@ impl Parts {
             if matches!(part, "x" | "X" | "*") {
                 break;
             }
-            // `3.14.0-rc.1` counts as 3.14.0
-            let digits = part.split(['-', '+']).next().unwrap_or_default();
+            let (digits, rest) = part.split_at(part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len()));
+            // `3.14.0-rc.1`, `1.23rc1` and `3.14.0b2` count as the version that they lead to
+            if !rest.is_empty() && !["-", "+", "rc", "alpha", "beta", "a", "b"].iter().any(|start| rest.starts_with(start)) {
+                return None;
+            }
             parts.push(digits.parse().ok()?);
-            if digits.len() < part.len() {
+            if !rest.is_empty() {
                 break;
             }
             if at > 3 {
@@ -304,8 +366,9 @@ pub fn fit(program: Program, asked: &Asked, have: &Ours) -> Fit {
     let mut worst = Fit::Same;
     for text in versions {
         let plain = text.trim_start_matches(&format!("{}-", program.tool()));
+        let plain = plain.strip_prefix("lts/").and_then(|name| LONG_SUPPORT.iter().find(|(known, _)| known.eq_ignore_ascii_case(name))).map_or(plain, |(_, major)| major);
         // names for the newest one, or for one with long support: any version of azci is one of them
-        let any = matches!(plain, "latest" | "current" | "node" | "stable" | "oldstable" | "lts/*") || (plain == "default" && program == Program::Ruby);
+        let any = matches!(plain, "latest" | "current" | "node" | "stable" | "oldstable" | "lts/*");
         match if any { Some(Holds::Yes) } else { range(plain, &ours) } {
             Some(Holds::Yes) => {}
             Some(Holds::Major) if worst == Fit::Same => worst = Fit::Instead { asked: text.clone() },
@@ -341,13 +404,14 @@ pub fn refusal(program: Program, fit: &Fit, have: &Ours) -> Option<String> {
     }
 }
 
-/// How the programs that the steps of a job set up fit. `have` gives the version of azci; a program without one is left out.
-pub fn of_job(job: &Job, root: Option<&Path>, have: &dyn Fn(Program) -> Option<Ours>) -> Vec<(Program, Fit, Ours)> {
-    let steps = job.steps.iter().filter_map(|step| match &step.what {
-        What::Uses { action, with, .. } => Some((Program::of_action(action)?, with)),
+/// How the programs that the steps of a job set up fit, with the steps inside of its local actions. A step whose `if:` is false sets up nothing.
+/// `have` gives the version of azci; a program without one is left out.
+pub fn of_plan(plan: &Plan, have: &dyn Fn(Program) -> Option<Ours>) -> Vec<(Program, Fit, Ours)> {
+    let steps = plan.steps.iter().filter_map(|step| match &step.act {
+        Act::StandIn { action, with, .. } => Some((Program::of_action(action)?, with)),
         _ => None,
     });
-    steps.filter_map(|(program, with)| have(program).map(|have| (program, fit(program, &asked(program, with, root), &have), have))).collect()
+    steps.filter_map(|(program, with)| have(program).map(|have| (program, fit(program, &asked(program, with, Some(&plan.root)), &have), have))).collect()
 }
 
 /// The lines for the start of a run, each once, with the jobs that it is about.

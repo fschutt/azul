@@ -334,7 +334,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 id: job.id.clone(),
                 needs: job.needs.clone(),
                 always: job.status_check,
-                fate: fate_of(workflow, job, verdict, listing),
+                fate: fate_of(workflow, job, verdict.map(|verdict| verdict.of_cell(&job.id)), listing),
                 stays: job_run::stays_with_the_repository(workflow, job, planned.as_ref(), &tools),
                 tools: tools.into_iter().collect(),
                 tool_marks: tool_marks.into_iter().collect(),
@@ -1710,7 +1710,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     // a native job runs a commit: its files, the workflow too, are read from a checkout of it and never from the folder of the person
     let mut options = options;
     if options.native && options.reference.is_none() {
-        let changed = own_lane::changed_files(&repo);
+        let changed = own_lane::changed_files(&repo)?;
         if changed > 0 {
             eprintln!("AzCI: {changed} changed files are not in this run: a native job runs the commit");
         }
@@ -1863,7 +1863,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let site = if pull || options.pages_to.is_some() { None } else { opened.rules.deploy().cloned() };
     let listing = listing.with_pages(options.pages_to.is_some() || site.is_some());
     // the commit of the files that run, before a job can make another one
-    let started_at = native.clone().or_else(|| crate::github::Facts::of(root).field("sha").map(str::to_string));
+    let head = own_lane::head_of(root);
+    let started_at = native.clone().or_else(|| head.clone().ok()).or_else(|| crate::github::Facts::of(root).field("sha").map(str::to_string));
     let changed = own_lane::changed_files(root);
     let mut uploads = false;
     let mut entries: Vec<Entry> = Vec::new();
@@ -1904,7 +1905,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         }
         let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
-            versions.add(&job.id, &tool_version::of_job(job, Some(root), &ours));
+            // a plan that cannot be made has blocked the job already
+            if let Ok(plan) = job_run::plan_with(&workflow, job, Unknown::Skip, &listing) {
+                versions.add(&job.id, &tool_version::of_plan(&plan, &ours));
+            }
         }
         if let Some((cache, run_info)) = step_cache.as_mut() {
             step_lines.extend(crate::step_plan::lines_for(&workflow, root, &mut **cache, run_info));
@@ -2050,15 +2054,21 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let site = site.filter(|_| entries.iter().any(|entry| entry.pages.is_some()));
     // how the pages are served stands in the commit, not in what a job made: read before the jobs start
     let site_files = if pages.is_some() || site.is_some() {
-        let built = match &started_at {
-            Some(sha) if options.reference.is_none() && (options.native || changed == 0) => ci_handover::Built::Commit { root, sha },
-            Some(_) | None => ci_handover::Built::Folder(root),
+        let built = match (&head, &changed) {
+            (Ok(sha), Ok(0)) => ci_handover::Built::Commit { root, sha },
+            // with changes that no commit has, or without a repository: the files as they lie there
+            (Ok(_) | Err(_), _) => ci_handover::Built::Folder(root),
         };
         ci_handover::find_all(built, &entries)
     } else {
         ci_handover::Files::new()
     };
-    site_files.values().filter_map(|file| file.as_ref().err()).for_each(|why| eprintln!("AzCI: {}", plain(&format!("the pages will not be deployed: {}", why.text()))));
+    for file in site_files.values() {
+        match file {
+            Ok(file) => file.note().into_iter().for_each(|note| eprintln!("AzCI: {}", plain(&note))),
+            Err(why) => eprintln!("AzCI: {}", plain(&format!("the pages will not be deployed: {}", why.text()))),
+        }
+    }
     // read apart from the secrets of the jobs: they run without it
     let key = site.as_ref().map(|site| {
         let from: Vec<_> = from_stores.iter().filter(|(name, ..)| *name == site.secret && !options.wanted.names.contains(name)).cloned().collect();
@@ -2135,10 +2145,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 None
             } else if word.is_none() {
                 Some(format!("{} is for azci run ci:EVENT, which runs the workflows that the branch starts", site.how.word()))
-            } else if !options.native && options.reference.is_none() && changed > 0 {
-                Some(format!("{} is for a commit, and {changed} files had changes that no commit has", site.how.word()))
-            } else {
+            } else if options.native || options.reference.is_some() {
                 None
+            } else {
+                match &changed {
+                    Ok(0) => None,
+                    Ok(changed) => Some(format!("{} is for a commit, and {changed} files had changes that no commit has", site.how.word())),
+                    Err(why) => Some(format!("{} is for a commit, and whether files have changes is not known: {why}", site.how.word())),
+                }
             };
             ci_pages::publish(dir, &entries, &site_files, &mut done, &site.site, &|folder| match (&shut, &key) {
                 (Some(why), _) => Err(why.clone()),

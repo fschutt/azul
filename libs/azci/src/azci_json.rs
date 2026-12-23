@@ -508,22 +508,23 @@ pub fn at_commit(root: &Path, commit: &str) -> Result<Option<File>, String> {
     blob_at(root, commit, NAME, LARGEST)?.map(|text| read(&text)).transpose()
 }
 
-/// The text of the file `name` (from the top of the repository) as a commit has it, at most `most` bytes; `None` when the commit has none.
+/// The text of the file `name` (from the top of the repository) as a commit has it, at most `most` bytes; `None` when the commit has none. A commit
+/// that git cannot read is an error, and so is a link, a folder or a submodule of that name.
 pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Option<String>, String> {
-    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(root).args(args).stderr(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"));
-    let object = format!("{commit}:{name}");
-    let size = git(&["cat-file", "-s", &object])?;
-    if !size.status.success() {
-        return Ok(None);
-    }
-    if String::from_utf8_lossy(&size.stdout).trim().parse::<u64>().map_or(true, |size| size > most) {
-        return Err(format!("{name} is larger than {most} bytes"));
-    }
-    let text = git(&["cat-file", "blob", &object])?;
-    if !text.status.success() {
+    let git = |args: &[&str]| crate::own_lane::look(root, args);
+    // `100644 blob <id> <size>TAB<name>`
+    let row = git(&["ls-tree", "-l", "-z", "--full-tree", commit, "--", name])?;
+    let row = String::from_utf8_lossy(&row);
+    let Some((facts, _)) = row.split_once('\t') else { return Ok(None) };
+    let facts: Vec<&str> = facts.split_whitespace().collect();
+    let [mode, "blob", id, size] = facts.as_slice() else { return Err(format!("{name} of {commit} is not a file")) };
+    if !mode.starts_with("100") {
         return Err(format!("{name} of {commit} is not a file"));
     }
-    String::from_utf8(text.stdout).map(Some).map_err(|_| format!("{name} is not text"))
+    if size.parse::<u64>().map_or(true, |size| size > most) {
+        return Err(format!("{name} is larger than {most} bytes"));
+    }
+    String::from_utf8(git(&["cat-file", "blob", id])?).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
 /// What counts: the file with the lines that were approved.

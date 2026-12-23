@@ -458,7 +458,8 @@ fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ma
     }
     assert_eq!(found[8].0, Verdict::Missing, "{found:?}");
     assert!(found[8].1.contains("bundler-cache: true runs bundle install, which azci leaves to a step of the job"), "{found:?}");
-    assert_eq!(found[9].0, Verdict::Unsure, "{found:?}");
+    // what is not known refuses nothing
+    assert_eq!(found[9].0, Verdict::Patched, "{found:?}");
     assert!(found[9].1.contains("known when the job runs"), "{found:?}");
 }
 

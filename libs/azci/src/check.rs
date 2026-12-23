@@ -725,9 +725,10 @@ impl Checker<'_> {
         match &fit {
             Fit::Same | Fit::Instead { .. } | Fit::NotStated => {}
             Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, &have).map(|why| (Verdict::Missing, why))),
-            Fit::InTheRun { asked } => found.push((Verdict::Unsure, format!("{} {asked} is known when the job runs; azci has {}", program.input(), have.text(program)))),
-            Fit::FileNotRead { file, why } => found.push((Verdict::Unsure, format!("the version in {file} was not read ({why}); azci has {}", have.text(program)))),
-            Fit::OursNotKnown { asked } => found.push((Verdict::Unsure, format!("{} {asked} is asked; azci has {}", program.input(), have.text(program)))),
+            // what is not known refuses nothing: the job runs, and the run says it (`tool_version::Told`)
+            Fit::InTheRun { asked } => found.push((Verdict::Patched, format!("{} {asked} is known when the job runs; azci has {}", program.input(), have.text(program)))),
+            Fit::FileNotRead { file, why } => found.push((Verdict::Patched, format!("the version in {file} was not read ({why}); azci has {}", have.text(program)))),
+            Fit::OursNotKnown { asked } => found.push((Verdict::Patched, format!("{} {asked} is asked; azci has {}", program.input(), have.text(program)))),
         }
         if program == Program::Ruby && with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
             found.push((Verdict::Missing, "bundler-cache: true runs bundle install, which azci leaves to a step of the job".to_string()));

@@ -3,7 +3,7 @@
 //! `package.root` of that file, in a folder of the run: azproxy deploys that folder.
 //!
 //! No job can bring or change this file: it is read from the commit (or from the checkout, when files are changed that no commit has). A repository
-//! without one is deployed as the pages alone.
+//! without one is deployed as the pages alone, and pages that hold one which a job made are not deployed.
 
 use std::{
     collections::BTreeMap,
@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::{
     azci_json::blob_at,
     ci_run::{slug, Entry},
+    expr::Tri,
     workflow::{Workflow, What},
 };
 
@@ -23,6 +24,11 @@ use crate::{
 const NAME: &str = "azproxy.json";
 /// The most bytes of it: what azproxy takes of one.
 const LARGEST: u64 = 1 << 20;
+/// The other name of it, which azproxy takes as well.
+const OLD_NAME: &str = "sdt.toml";
+/// The most files of the name that a sentence lists, and the most characters of them.
+const MOST_NAMED: usize = 3;
+const MOST_LISTED: usize = 300;
 /// The deepest folder whose parents are looked through.
 const DEEPEST: usize = 32;
 
@@ -47,8 +53,35 @@ pub enum Built<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SiteFile {
     /// The repository has none for these pages.
-    None,
+    None { beside: Beside },
     There { text: String, root: String },
+}
+
+/// The files of this name in a repository that has none for the pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    Nothing,
+    /// They are for other folders.
+    Files(Vec<String>),
+    /// git does not list the files, and only the folders above the pages were looked at.
+    NotLooked { why: String },
+}
+
+/// The first of the files, for a sentence.
+fn listed(files: &[String]) -> String {
+    let named = crate::textfmt::cut(&files.iter().take(MOST_NAMED).map(String::as_str).collect::<Vec<_>>().join(", "), MOST_LISTED);
+    if files.len() > MOST_NAMED { format!("{named} and {} more", files.len() - MOST_NAMED) } else { named }
+}
+
+impl SiteFile {
+    /// What the person has to know of a site that goes out without the rules of a file.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            SiteFile::There { .. } | SiteFile::None { beside: Beside::Nothing } => None,
+            SiteFile::None { beside: Beside::Files(files) } => Some(format!("not used, because no package.root there is the folder that the workflow hands over: {}", listed(files))),
+            SiteFile::None { beside: Beside::NotLooked { why } } => Some(format!("whether the project has an {NAME} for these pages is not known: {why}")),
+        }
+    }
 }
 
 /// Why the pages cannot go with the `azproxy.json` that is there.
@@ -95,7 +128,8 @@ fn inside(path: &str) -> Option<String> {
 /// The folder that the jobs of the workflow make `artifact` of.
 pub fn uploaded(workflow: &Workflow, artifact: &str) -> Uploaded {
     let mut found: Option<Option<String>> = None;
-    for step in workflow.jobs.iter().flat_map(|job| &job.steps) {
+    // what does not run hands nothing over
+    for step in workflow.jobs.iter().filter(|job| job.condition != Tri::False).flat_map(|job| &job.steps).filter(|step| step.condition != Tri::False) {
         let What::Uses { action, with, .. } = &step.what else { continue };
         if action != "actions/upload-pages-artifact" {
             continue;
@@ -134,20 +168,23 @@ impl Built<'_> {
                 None if fs::symlink_metadata(root.join(file)).is_ok() => Err(Unfit::NotCommitted { file: file.to_string() }),
                 None => Ok(None),
             },
-            Built::Folder(root) => {
-                let path = root.join(file);
-                match fs::symlink_metadata(&path) {
-                    Ok(meta) if meta.is_file() => {}
-                    Ok(_) => return Err(failed("not a file".to_string())),
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
-                    Err(e) => return Err(failed(e.to_string())),
-                }
-                // a folder on the way may be a link that leads out of the checkout
-                let real = |path: &Path| path.canonicalize().map_err(|e| failed(e.to_string()));
-                if !real(&path)?.starts_with(real(root)?) {
-                    return Err(failed("it lies outside of the checkout".to_string()));
-                }
-                crate::fsio::read_text_capped_as(&path, file, LARGEST).map(Some).map_err(failed)
+            Built::Folder(root) => crate::fsio::read_inside(root, file, LARGEST).map_err(failed),
+        }
+    }
+
+    /// Every file of the name, wherever it lies.
+    fn beside(self) -> Beside {
+        let names = match self {
+            Built::Commit { root, sha } => crate::own_lane::look(root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", sha]),
+            Built::Folder(root) => crate::own_lane::look(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]),
+        };
+        match names {
+            Err(why) => Beside::NotLooked { why },
+            Ok(names) => {
+                let mut files: Vec<String> = names.split(|byte| *byte == 0).filter(|name| name.rsplit(|byte| *byte == b'/').next() == Some(NAME.as_bytes())).map(|name| String::from_utf8_lossy(name).into_owned()).collect();
+                files.sort();
+                files.dedup();
+                if files.is_empty() { Beside::Nothing } else { Beside::Files(files) }
             }
         }
     }
@@ -164,13 +201,20 @@ fn root_of(file: &str, text: &str) -> Result<String, Unfit> {
     }
 }
 
-/// The nearest `azproxy.json` above the pages whose `package.root` is their folder.
+/// The nearest `azproxy.json` above the pages whose `package.root` is their folder, else the one that the commit has in the folder itself.
 pub fn find(built: Built<'_>, uploaded: &Uploaded) -> Result<SiteFile, Unfit> {
-    let Uploaded::At(uploaded) = uploaded else {
-        return match built.text(NAME)? {
-            Some(_) => Err(Unfit::FolderNotKnown { file: NAME.to_string() }),
-            None => Ok(SiteFile::None),
-        };
+    let uploaded = match uploaded {
+        Uploaded::At(uploaded) => uploaded,
+        Uploaded::NotKnown => {
+            if built.text(NAME)?.is_some() {
+                return Err(Unfit::FolderNotKnown { file: NAME.to_string() });
+            }
+            return match built.beside() {
+                Beside::Nothing => Ok(SiteFile::None { beside: Beside::Nothing }),
+                Beside::Files(files) => Err(Unfit::FolderNotKnown { file: listed(&files) }),
+                Beside::NotLooked { why } => Err(Unfit::Unreadable { file: NAME.to_string(), why }),
+            };
+        }
     };
     let shown = |folder: &str| if folder.is_empty() { ".".to_string() } else { folder.to_string() };
     let above = |dir: &str| dir.rsplit_once('/').map_or(String::new(), |(above, _)| above.to_string());
@@ -190,12 +234,13 @@ pub fn find(built: Built<'_>, uploaded: &Uploaded) -> Result<SiteFile, Unfit> {
         }
         dir = above(&dir);
     }
-    let Some(other) = other else { return Ok(SiteFile::None) };
-    // finished pages that are in the repository with their own file bring it along; one that only lies in the checkout is what a deploy by hand left
-    match built.text(&joined(uploaded, NAME)) {
-        Ok(Some(_)) if !uploaded.is_empty() => Ok(SiteFile::None),
-        Ok(_) | Err(Unfit::NotCommitted { .. }) => Err(other),
-        Err(why) => Err(why),
+    // finished pages that are in the repository with their own file bring it along, as the commit has it
+    match (built.text(&joined(uploaded, NAME)), other) {
+        (Ok(Some(text)), _) => Ok(SiteFile::There { text, root: String::new() }),
+        // one that only lies in the checkout is what a deploy by hand left
+        (Ok(None) | Err(Unfit::NotCommitted { .. }), Some(other)) => Err(other),
+        (Ok(None) | Err(Unfit::NotCommitted { .. }), None) => Ok(SiteFile::None { beside: built.beside() }),
+        (Err(why), _) => Err(why),
     }
 }
 
@@ -204,18 +249,39 @@ pub fn find_all(built: Built<'_>, entries: &[Entry]) -> Files {
     entries.iter().filter_map(|entry| Some((entry.id.clone(), find(built, &entry.pages.as_ref()?.uploaded)))).collect()
 }
 
-/// The folder for azproxy. `folder` holds the finished pages, `dir` is the folder of the run and `id` the job that deploys.
+/// The name of the file at the top of the pages that azproxy would take for the one of the site.
+fn own_file(folder: &Path) -> Result<Option<String>, String> {
+    let failed = |e: std::io::Error| crate::fsio::io_error(folder, &e);
+    for item in fs::read_dir(folder).map_err(failed)? {
+        let name = item.map_err(failed)?.file_name().to_string_lossy().into_owned();
+        // a disk that does not tell large and small letters apart finds every spelling
+        if [NAME, OLD_NAME].iter().any(|known| name.eq_ignore_ascii_case(known)) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// The folder for azproxy, a copy: azproxy writes into it, and the artifact stays as the job made it. `folder` holds the finished pages, `dir` is the
+/// folder of the run and `id` the job that deploys.
 pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid, String> {
-    let SiteFile::There { text, root } = file else { return Ok(Laid::AsMade(folder.to_path_buf())) };
+    let root = match file {
+        SiteFile::There { root, .. } => root.as_str(),
+        SiteFile::None { .. } => match own_file(folder)? {
+            Some(name) => return Err(format!("a job made the {name} of the pages, and it would say how they are served: commit the {NAME} of the project")),
+            None => "",
+        },
+    };
     let pages = dir.join("pages");
     crate::private::make_folder(&pages).map_err(|e| crate::fsio::io_error(&pages, &e))?;
     let place = pages.join(slug(id));
     // a folder of this name would mix two builds
     fs::create_dir(&place).map_err(|e| crate::fsio::io_error(&place, &e))?;
-    let laid = Laid::WithFile(place.clone());
+    let laid = Laid(place.clone());
     let to = place.join(root);
     fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
     copy_pages(folder, &to)?;
+    let SiteFile::There { text, .. } = file else { return Ok(laid) };
     // the pages of a project that is its own output folder hold a file of this name: the one of the commit counts
     let target = place.join(NAME);
     if fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_dir()) {
@@ -247,30 +313,20 @@ fn copy_pages(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The folder that azproxy deploys.
+/// The folder that azproxy deploys; it goes when the deploy is over.
 #[derive(Debug)]
-pub enum Laid {
-    /// The artifact itself.
-    AsMade(PathBuf),
-    /// A copy with the file of the site; it goes when the deploy is over.
-    WithFile(PathBuf),
-}
+pub struct Laid(PathBuf);
 
 impl Laid {
     pub fn folder(&self) -> &Path {
-        match self {
-            Laid::AsMade(folder) | Laid::WithFile(folder) => folder,
-        }
+        &self.0
     }
 }
 
 impl Drop for Laid {
     fn drop(&mut self) {
-        match self {
-            Laid::AsMade(_) => {}
-            // the artifact of the run keeps the pages: a copy that stays costs only its place
-            Laid::WithFile(folder) => drop(fs::remove_dir_all(folder)),
-        }
+        // the artifact of the run keeps the pages: a copy that stays costs only its place
+        drop(fs::remove_dir_all(&self.0));
     }
 }
 

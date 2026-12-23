@@ -101,8 +101,71 @@ fn a_file_of_the_project_says_the_version() {
     assert_eq!(asked(Program::Python, &with(&[]), Some(&dir)), Asked::NotStated);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_version_file_shows_no_file_of_this_machine() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tool-link-{}", std::process::id())));
+    fs::create_dir_all(dir.join("project")).unwrap();
+    fs::write(dir.join("token"), "ghp_abcdefghijklmnop\n").unwrap();
+    for link in [".nvmrc", ".python-version", ".ruby-version"] {
+        std::os::unix::fs::symlink("../token", dir.join("project").join(link)).unwrap();
+    }
+    std::os::unix::fs::symlink("..", dir.join("project/up")).unwrap();
+    fs::write(dir.join("project/long"), "x".repeat(MOST_VERSION + 1)).unwrap();
+    fs::write(dir.join("project/words"), "KEY=\"a b\"\n").unwrap();
+    let root = dir.join("project");
+    let of = |program: Program, words: &[(&str, &str)]| asked(program, &with(words), Some(&root));
+    let mut found = vec![of(Program::Python, &[]), of(Program::Ruby, &[])];
+    found.extend([".nvmrc", "up/token", "long", "words"].map(|file| of(Program::Node, &[("node-version-file", file)])));
+    for asked in found {
+        assert!(matches!(&asked, Asked::FileNotRead { why, .. } if !why.contains("ghp_")), "{asked:?}");
+        let have = ours("22.24.0");
+        assert_eq!(refusal(Program::Node, &fit(Program::Node, &asked, &have), &have), None);
+    }
+}
+
+#[test]
+fn the_names_and_the_early_versions_are_read() {
+    assert_eq!(node("lts/jod"), Fit::Same);
+    assert_eq!(node("lts/krypton"), Fit::Other { asked: "lts/krypton".to_string() });
+    assert_eq!(fit(Program::Go, &Asked::Stated(vec!["1.27rc1".to_string()]), &ours("1.27.5")), Fit::Same);
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tool-names-{}", std::process::id())));
+    fs::create_dir_all(&*dir).unwrap();
+    let read = |program: Program, name: &str, text: &str| {
+        fs::write(dir.join(name), text).unwrap();
+        asked(program, &with(&[(&format!("{}-file", program.input()), name)]), Some(&dir))
+    };
+    let stated = |text: &str| Asked::Stated(vec![text.to_string()]);
+    assert_eq!(read(Program::Go, "go.mod", "module x\ngo 1.23\ntoolchain default\n"), stated("1.23"));
+    assert_eq!(read(Program::Go, "go.mod", "module x\ngo 1.23\ntoolchain go1.24.1\n"), stated("1.24.1"));
+    assert_eq!(read(Program::Go, ".tool-versions", "golang 1.23.4\n"), stated("1.23.4"));
+    assert_eq!(asked(Program::Ruby, &with(&[("ruby-version", "Gemfile")]), Some(&dir)), Asked::FileNotRead { file: "Gemfile".to_string(), why: "it is not in the checkout".to_string() });
+    for (text, version) in [("ruby \"~> 3.4\"\n", "~> 3.4"), ("ruby '>= 3.2', '< 4', engine: 'ruby'\n", ">= 3.2 < 4")] {
+        fs::write(dir.join("Gemfile"), text).unwrap();
+        let asked = asked(Program::Ruby, &with(&[("ruby-version", "Gemfile")]), Some(&dir));
+        assert_eq!((asked.clone(), fit(Program::Ruby, &asked, &ours("3.4.13"))), (stated(version), Fit::Same));
+    }
+    // `default` is the file that the action looks for
+    fs::write(dir.join(".ruby-version"), "3.3.1\n").unwrap();
+    assert_eq!(asked(Program::Ruby, &with(&[("ruby-version", "default")]), Some(&dir)), stated("3.3.1"));
+}
+
+#[test]
+fn a_step_of_a_local_action_is_compared_and_one_that_does_not_run_is_not() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tool-local-{}", std::process::id())));
+    fs::create_dir_all(dir.join(".github/actions/setup")).unwrap();
+    fs::write(dir.join(".github/actions/setup/action.yml"), "name: setup\ninputs:\n  node:\n    default: '20'\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-node@v4\n      with:\n        node-version: ${{ inputs.node }}\n").unwrap();
+    let flow = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/setup\n      - uses: actions/setup-python@v5\n        if: false\n        with:\n          python-version: '2.7'\n";
+    let flow = workflow::read(flow, "w.yml", &Options { root: Some(dir.to_path_buf()), ..Options::default() }).unwrap();
+    let plan = crate::job_run::plan(&flow, &flow.jobs[0], crate::export::Unknown::Skip, &dir).unwrap();
+    let found = of_plan(&plan, &|program| Some(ours(if program == Program::Node { "22.24.0" } else { "3.13.20" })));
+    assert_eq!(found, [(Program::Node, Fit::Other { asked: "20".to_string() }, ours("22.24.0"))]);
+}
+
 #[test]
 fn the_start_of_the_run_says_each_version_once() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tool-told-{}", std::process::id())));
+    fs::create_dir_all(&*dir).unwrap();
     let flow = "jobs:\n  a: &job\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22.9.1\n      - uses: actions/setup-python@v5\n  b: *job\n";
     let flow = workflow::read(flow, "w.yml", &Options::default()).unwrap();
     let have = |program: Program| match program {
@@ -111,8 +174,9 @@ fn the_start_of_the_run_says_each_version_once() {
         Program::Ruby | Program::Go => None,
     };
     let mut told = Told::default();
-    told.add("a", &of_job(&flow.jobs[0], None, &have));
+    let plan = |at: usize| crate::job_run::plan(&flow, &flow.jobs[at], crate::export::Unknown::Skip, &dir).unwrap();
+    told.add("a", &of_plan(&plan(0), &have));
     assert_eq!(told.lines().collect::<Vec<_>>(), ["Node 22.24.0 instead of 22.9.1 (job a)", "Python 3.13.20: the project states no version (job a)"]);
-    told.add("b", &of_job(&flow.jobs[1], None, &have));
+    told.add("b", &of_plan(&plan(1), &have));
     assert_eq!(told.lines().next().unwrap(), "Node 22.24.0 instead of 22.9.1 (2 jobs)");
 }
