@@ -672,7 +672,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         }
         WsJob::CfWrite { domain, company, token, records, replace, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
-            let result = token.read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::write(services.http.as_ref(), limits, &wanted, company, key, replace));
+            let result = crate::ws_cloudflare::write_from(services.http.as_ref(), services.keyring.as_ref(), limits, &wanted, company, token, replace);
             WsResult::CfWritten { domain, company, result }
         }
         WsJob::Look { domain, records, source, ptr, services } => {

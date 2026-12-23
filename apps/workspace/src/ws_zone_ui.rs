@@ -146,7 +146,7 @@ fn check_rows(st: &ZoneUi, app: &RefAny, domain: &str) -> Vec<Dom> {
     };
     let token = |level: Level, text: String| row("workspace-zone-row-token", dot(level), &t("azworkspace-zone-row-token"), &text, Vec::new());
     let mut rows = Vec::new();
-    let mut lacks = false;
+    let lacks;
     match check {
         TokenCheck::Unknown => {
             rows.push(token(Level::Fail, t("azworkspace-zone-token-unknown")));
