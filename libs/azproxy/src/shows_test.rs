@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    outcome::{NOT_DONE, NOT_KNOWN},
+    outcome::End,
     serving::Gives,
     sitelist::{Monitor, PreviewInfo, ProxySites, VersionRef},
 };
@@ -47,16 +47,16 @@ fn a_rollback_to_a_version_that_one_server_lacks_is_not_done_for_everybody() {
     let want = Want { host: HOST, everybody: Some(root(4)), numbers: &numbers, ..Want::default() };
     let (answers, _) = after(&["a", "b"], &want, |_, name| Ok(vec![if name == "a" { row(Some(live(4)), 4, &[5]) } else { row(Some(live(5)), 5, &[]) }]));
     assert!(answers.all_done().is_none());
-    assert_eq!(answers.status(), NOT_DONE);
+    assert_eq!(answers.end(), End::NotDone);
     let words = words_of(HOST, &answers);
-    assert!(words.contains("done on a, and not on every server") && words.contains("b: not done, what the visitors get: v4 is not on this server, so it goes on with v5"), "{words}");
+    assert!(words.contains("done on a, and not on every server") && words.contains("b: not done: v4 is not on this server, so it goes on with v5"), "{words}");
 }
 
 #[test]
 fn a_server_that_does_not_run_gives_nobody_anything() {
     let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
     let (answers, _) = after(&["a"], &want, |_, _| Ok(vec![row(None, 5, &[])]));
-    assert_eq!(answers.status(), NOT_DONE, "the file is there, and no program");
+    assert_eq!(answers.end(), End::NotDone, "the file is there, and no program");
     assert!(words_of(HOST, &answers).contains("azproxy does not run there"));
 }
 
@@ -73,7 +73,7 @@ fn a_server_is_asked_until_it_gives_the_version_and_the_ones_that_do_are_not_ask
 fn a_server_that_goes_on_with_the_old_version_is_not_known_yet() {
     let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
     let (answers, asked) = after(&["a"], &want, |_, _| Ok(vec![row(Some(live(4)), 5, &[4])]));
-    assert_eq!(answers.status(), NOT_KNOWN);
+    assert_eq!(answers.end(), End::NotKnown);
     assert!(asked.len() > 1);
     assert!(words_of(HOST, &answers).contains("still gives v4"));
 }
@@ -84,7 +84,7 @@ fn a_server_that_makes_its_pages_first_gets_more_time() {
     let began = Instant::now();
     let (answers, _) = after(&["a"], &want, |_, _| Ok(vec![row(Some(Gives { next: Some((5, root(5))), ..live(4) }), 4, &[5])]));
     assert!(began.elapsed() >= QUICK.ready);
-    assert_eq!(answers.status(), NOT_KNOWN);
+    assert_eq!(answers.end(), End::NotKnown);
     assert!(words_of(HOST, &answers).contains("it makes v5 ready"));
 }
 
@@ -95,30 +95,30 @@ fn a_share_has_to_be_the_one_that_was_ordered() {
     let gives = |share| Ok(vec![row(Some(Gives { share, ..live(4) }), 4, &[5])]);
     assert!(after(&["a"], &want, |_, _| gives(share)).0.all_done().is_some());
     for other in [None, Some((5, root(5), root(4)))] {
-        assert_eq!(after(&["a"], &want, |_, _| gives(other)).0.status(), NOT_KNOWN);
+        assert_eq!(after(&["a"], &want, |_, _| gives(other)).0.end(), End::NotKnown);
     }
     let everybody = Want { host: HOST, everybody: Some(root(4)), ..Want::default() };
-    assert_eq!(after(&["a"], &everybody, |_, _| gives(share)).0.status(), NOT_KNOWN, "a share that goes on is not everybody");
+    assert_eq!(after(&["a"], &everybody, |_, _| gives(share)).0.end(), End::NotKnown, "a share that goes on is not everybody");
 }
 
 #[test]
 fn a_server_that_falls_silent_after_the_order_is_not_done() {
     let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
     let (answers, _) = after(&["a", "b"], &want, |_, name| if name == "a" { Ok(vec![row(Some(live(5)), 5, &[])]) } else { Err("b did not answer".to_string()) });
-    assert_eq!(answers.status(), NOT_KNOWN);
-    assert!(matches!(&answers.rows()[1].1, Answer::NoAnswer { sent: Sent::Maybe, .. }));
+    assert_eq!(answers.end(), End::NotKnown);
+    assert!(matches!(&answers.rows()[1].1, Answer::Partly { left, .. } if matches!(&left[..], [Left::Open(reason)] if reason.why == Cause::NotSeen)));
     let whole = settle(Answers::ask(&["a"], |_| Answer::Done(())), &want, &QUICK, &mut |_| Err(Failure::usage("no list")));
-    assert_eq!(whole.status(), NOT_KNOWN);
+    assert_eq!(whole.end(), End::NotKnown);
 }
 
 #[test]
 fn a_server_that_did_not_take_the_order_is_not_asked_and_keeps_its_row() {
     let want = Want { host: HOST, kept: Some(root(5)), ..Want::default() };
-    let first = Answers::ask(&["a", "b"], |name| if name == "a" { Answer::Done(()) } else { Answer::Refused(Why::new("full", "no room")) });
+    let first = Answers::ask(&["a", "b"], |name| if name == "a" { Answer::Done(()) } else { Answer::Refused(Reason::new(Cause::MemoryFull, "no room")) });
     let answers = settle(first, &want, &QUICK, &mut |names| {
         assert_eq!(names, ["a"]);
         Ok(Listing { proxies: vec![server("a", Ok(vec![row(None, 4, &[5])]))] })
     });
     assert_eq!(answers.rows()[0].1, Answer::Done(()), "a file that waits needs no running server");
-    assert!(matches!(&answers.rows()[1].1, Answer::Refused(why) if why.code == "full"));
+    assert!(matches!(&answers.rows()[1].1, Answer::Refused(reason) if reason.why == Cause::MemoryFull));
 }

@@ -198,12 +198,10 @@ pub fn members_of(home: &Home, name: &str) -> Result<Network, Failure> {
     Ok(network)
 }
 
-/// Does `action` for each of `servers`, one after the other. One that fails does not stop the others: it is a line on `err`, and its row says
-/// what came of it.
+/// Does `action` for each of `servers`, one after the other. One that fails does not stop the others: its row says what
+/// came of it, and the caller prints the rows ([`outcome::say_troubles`], [`outcome::summary`]).
 pub fn for_each<T>(servers: &[String], out: &mut dyn Write, err: &mut dyn Write, action: &mut dyn FnMut(&str, &mut dyn Write, &mut dyn Write) -> Answer<T>) -> Answers<T> {
-    let answers = Answers::ask(servers, |server| action(server, out, err));
-    outcome::say_troubles(&answers, err);
-    answers
+    Answers::ask(servers, |server| action(server, out, err))
 }
 
 /// [`for_each`] for all servers at once, each in a thread of its own: a deploy to a network takes as long as its slowest server, not
@@ -226,7 +224,6 @@ pub fn for_each_at_once<T: Send>(servers: &[String], out: &mut dyn Write, err: &
             let _ = out.write_all(said);
         }
     }
-    outcome::say_troubles(&answers, err);
     answers
 }
 

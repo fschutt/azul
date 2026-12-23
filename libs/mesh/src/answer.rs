@@ -68,12 +68,13 @@ pub enum Net {
 
 /// Why something is not done: the enum of a program, one variant for each cause that a reader acts on.
 pub trait Cause: Clone + fmt::Debug + PartialEq + From<Net> {
-    /// The word of the cause in what the program prints for other programs. It never changes and is no sentence.
-    fn word(&self) -> &'static str;
+    /// The word of the cause in what the program prints for other programs. It never changes and is no sentence. A program that reads a word it
+    /// does not know has a row that is not known to it.
+    fn word(&self) -> &str;
 }
 
 impl Cause for Net {
-    fn word(&self) -> &'static str {
+    fn word(&self) -> &str {
         match self {
             Net::Unreachable => "unreachable",
             Net::NoLink => "no-link",

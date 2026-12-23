@@ -14,7 +14,7 @@ use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::text::hex;
 
 use crate::{
-    outcome::{Answer, Answers, Left, Sent, Why},
+    outcome::{Answer, Answers, Cause, Left, Reason, Sent},
     sitelist::{Listing, SiteInfo},
 };
 
@@ -53,10 +53,12 @@ impl Default for Patience {
 #[derive(Debug, PartialEq, Eq)]
 enum Look {
     There,
-    /// It may still come: what is left, and whether the server says that it is at work on it.
-    NotYet(Left, bool),
+    /// The server says that it is at work on it.
+    AtWork(Reason),
+    /// It may still come.
+    Waits(Reason),
     /// It does not come by itself.
-    Never(Left),
+    Never(Reason),
 }
 
 /// The words for the version with the root `root`.
@@ -71,15 +73,14 @@ fn name_of(row: &SiteInfo, want: &Want<'_>, root: &[u8; 32]) -> String {
 }
 
 fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
-    let visitors = "what the visitors get";
-    let Some(row) = row else { return Look::Never(Left::undone(visitors, Why::new("no-site", format!("this server has no site {}", want.host)))) };
+    let Some(row) = row else { return Look::Never(Reason::new(Cause::NoSite, format!("this server has no site {}", want.host))) };
     let needed = want.kept.iter().chain(&want.everybody).chain(want.share.iter().flat_map(|(_, new, old)| [new, old]));
     let missing: Vec<String> = needed.filter(|root| !row.holds(root)).map(|root| name_of(row, want, root)).collect();
     if want.everybody.is_none() && want.share.is_none() {
-        return if missing.is_empty() { Look::There } else { Look::Never(Left::undone("the file", Why::new("version-missing", format!("{} is not on this server", missing.join(", "))))) };
+        return if missing.is_empty() { Look::There } else { Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server", missing.join(", ")))) };
     }
     let Some(gives) = &row.monitor.gives else {
-        return Look::Never(Left::undone(visitors, Why::new("no-server", "azproxy does not run there, so nobody gets anything from this server until it is started")));
+        return Look::Never(Reason::new(Cause::NoServer, "azproxy does not run there, so nobody gets anything from this server until it is started"));
     };
     let live = gives.live.as_ref().map(|(_, root)| root);
     let fits = match (&want.everybody, &want.share) {
@@ -91,11 +92,11 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
     }
     let now = live.map_or_else(|| "nothing".to_string(), |root| name_of(row, want, root));
     if !missing.is_empty() {
-        return Look::Never(Left::undone(visitors, Why::new("version-missing", format!("{} is not on this server, so it goes on with {now}", missing.join(", ")))));
+        return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server, so it goes on with {now}", missing.join(", "))));
     }
     match (&gives.next, &want.everybody) {
-        (Some((_, next)), Some(root)) if next == root => Look::NotYet(Left::unknown(visitors, Why::new("prepares", format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root)))), true),
-        _ => Look::NotYet(Left::unknown(visitors, Why::new("not-yet", format!("it took the order and still gives {now}"))), false),
+        (Some((_, next)), Some(root)) if next == root => Look::AtWork(Reason::new(Cause::Preparing, format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root)))),
+        _ => Look::Waits(Reason::new(Cause::NotYet, format!("it took the order and still gives {now}"))),
     }
 }
 
@@ -103,11 +104,17 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
 /// gives the site of the servers that it is told.
 pub fn settle(answers: Answers<()>, want: &Want<'_>, patience: &Patience, ask: &mut dyn FnMut(&[String]) -> Result<Listing, Failure>) -> Answers<()> {
     let began = Instant::now();
-    let mut waiting: Vec<String> = answers.rows().iter().filter(|(_, answer)| matches!(answer, Answer::Done(()) | Answer::Partly { .. })).map(|(server, _)| server.clone()).collect();
+    let mut waiting: Vec<String> = Vec::new();
+    for (server, answer) in answers.rows() {
+        match answer {
+            Answer::Done(()) | Answer::Partly { .. } => waiting.push(server.clone()),
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => {}
+        }
+    }
     let mut found: Vec<(String, Answer<()>)> = Vec::new();
     while !waiting.is_empty() {
         let listing = ask(&waiting);
-        let mut works = false;
+        let mut most = patience.soon;
         let mut late: Vec<(String, Answer<()>)> = Vec::new();
         for server in waiting.drain(..) {
             let row = match &listing {
@@ -116,16 +123,17 @@ pub fn settle(answers: Answers<()>, want: &Want<'_>, patience: &Patience, ask: &
             };
             match row.map(|sites| look_at(sites.iter().find(|info| info.host == want.host), want)) {
                 Ok(Look::There) => found.push((server, Answer::Done(()))),
-                Ok(Look::Never(left)) => found.push((server, Answer::Partly { did: (), left: vec![left] })),
-                Ok(Look::NotYet(left, at_work)) => {
-                    works |= at_work;
-                    late.push((server, Answer::Partly { did: (), left: vec![left] }));
+                Ok(Look::Never(reason)) => found.push((server, Answer::Partly { did: (), left: vec![Left::Undone(reason)] })),
+                Ok(Look::Waits(reason)) => late.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] })),
+                Ok(Look::AtWork(reason)) => {
+                    most = patience.ready;
+                    late.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] }));
                 }
                 // It took the order. What it gives now nobody knows.
-                Err(why) => late.push((server, Answer::NoAnswer { sent: Sent::Maybe, why: Why::new("not-seen", format!("it took the order and did not say what visitors get: {why}")) })),
+                Err(why) => late.push((server, Answer::Partly { did: (), left: vec![Left::Open(Reason::new(Cause::NotSeen, format!("it took the order and did not say what visitors get: {why}")))] })),
             }
         }
-        if began.elapsed() >= if works { patience.ready } else { patience.soon } {
+        if began.elapsed() >= most {
             found.append(&mut late);
         } else {
             waiting = late.into_iter().map(|(server, _)| server).collect();
@@ -134,12 +142,12 @@ pub fn settle(answers: Answers<()>, want: &Want<'_>, patience: &Patience, ask: &
             thread::sleep(patience.pause);
         }
     }
-    answers.then(|server, ()| found.iter().find(|(name, _)| name == server).map_or_else(|| Answer::Refused(Why::new("not-seen", "it was not asked what visitors get")), |(_, answer)| answer.clone()))
+    answers.then(|server, ()| found.iter().find(|(name, _)| name == server).map_or_else(|| Answer::NotKnown(Reason::new(Cause::NotSeen, "it was not asked what visitors get")), |(_, answer)| answer.clone()))
 }
 
 /// The rows of `first`, each with what `second`, the next step for the same servers, gave.
 pub fn joined(first: Answers<()>, second: &Answers<()>) -> Answers<()> {
-    first.then(|server, ()| second.rows().iter().find(|(name, _)| name == server).map_or_else(|| Answer::NotAsked(Why::new("not-asked", "the next step was not for this server")), |(_, answer)| answer.clone()))
+    first.then(|server, ()| second.rows().iter().find(|(name, _)| name == server).map_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "the next step was not for this server")), |(_, answer)| answer.clone()))
 }
 
 /// What is said when not every server does it: a line with those that do, and a line for each other one with the reason.
