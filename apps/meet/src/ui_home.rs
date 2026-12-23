@@ -639,6 +639,7 @@ fn room_side(page: &RoomPage, data: &RefAny, actions: &Actions, phone: bool, lea
         .with_id(ids::ROOM_FACTS)
         .with_css(format!("display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; {place}").as_str());
     side.with_child(ui::room_facts(page, data, actions, phone, leaving))
+        .with_children(crate::ui_record::shelf(page, data).into_iter().collect::<Vec<_>>().into())
         .with_child(Dom::create_div().with_css(pad).with_child(ui::participants(page, data, actions)))
         .with_child(Dom::create_div().with_css(pad).with_child(ui::security(page)))
 }
