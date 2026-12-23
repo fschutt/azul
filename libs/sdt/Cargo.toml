@@ -26,6 +26,8 @@ azlin-keyfind = { path = "../keyfind" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The br variants of the packager (pure Rust, the codec that libs/compress uses; no new package in Cargo.lock).
 brotli = "8"
+# package.json, angular.json and package-lock.json of a project, for the recognition of its framework (already in the tree).
+serde_json = "1"
 # Keys are wiped when they are dropped.
 zeroize = { version = "1.8", features = ["alloc"] }
 

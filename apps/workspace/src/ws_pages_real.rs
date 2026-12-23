@@ -9,12 +9,16 @@
 //! key of the records) are azproxy's, in the keyring of its own service; no key is ever made here. Every call blocks: only a job
 //! makes it.
 
-use std::{collections::BTreeSet, net::IpAddr, path::Path};
+use std::{
+    collections::BTreeSet,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
 
 use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
     package::{
-        project::{self, Look, Wanted},
+        project::{self, Look, Says, SetupValues, Wanted},
         recognise::{Output, Project, Recognised},
         workflow::{self, NoWorkflow},
     },
@@ -24,23 +28,33 @@ use azlin_sdt::workflow::Cannot;
 use azworkspace_core::{
     connect::OWN_PAIR,
     networks::{self, Learned, MemberChange, NetworkKind, NetworkSync},
-    new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan, SiteBinding},
+    new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan, SiteBinding, SiteFiles},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport, Synced},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
 };
 use azproxy::{
     firstrun::{Do, For, Silence, Stage, Why},
-    firstrun_order::{new_password, End},
+    firstrun_order::{check_values, new_password, BadSetup, End},
 };
 use serde_json::Value;
 
 use crate::ws_connect_real::{notes_of, said_of, AzproxyConnect, Ran, LATER};
+
+/// The words for a `setup.json` that the setup of its site does not take.
+fn bad_setup(bad: &BadSetup) -> Words {
+    match bad {
+        BadSetup::NoJson { .. } | BadSetup::NoNames => Words::new("azworkspace-newsite-setup-broken"),
+        BadSetup::Password => Words::new("azworkspace-newsite-setup-password"),
+        BadSetup::Database => Words::new("azworkspace-newsite-setup-value").arg("name", "database"),
+        BadSetup::List(name) | BadSetup::Kind(name) | BadSetup::NotTaken { name, .. } => Words::new("azworkspace-newsite-setup-value").arg("name", name),
+    }
+}
 
 /// The words for a project that gets no workflow.
 fn no_workflow(why: &Cannot) -> PagesError {
@@ -101,6 +115,45 @@ impl AzproxyPages {
         self.azproxy.keychain_with_key(&failed).map_err(PagesError::Refused)
     }
 
+    /// Makes the folder `own` of a person ready to be the site at `host`. `sites` holds what this program made for the sites before.
+    fn take_folder(&self, own: &Path, host: &str, sites: &Path) -> Result<(), PagesError> {
+        if self.azproxy.holds_the_home(own) {
+            return Err(PagesError::Failed(format!("{}: not the folder of a site", own.display())));
+        }
+        let limits = azproxy::limits::Limits::default().sdt;
+        // several addresses are the choice of a person
+        let hosts = project::hosts(own, &limits).map_err(|failure| PagesError::Failed(failure.message))?;
+        if let ([first, _, ..], false) = (hosts.as_slice(), hosts.iter().any(|named| named == host)) {
+            return Err(PagesError::Refused(Words::new("azworkspace-newsite-folder-other").arg("host", first)));
+        }
+        // a later try without the folder does not take this file for the one of its own app. An earlier try may have made the folder itself.
+        let fetched = sites.join(host);
+        if !is_same_folder(own, &fetched) {
+            gone(&fetched.join("setup.json"))?;
+        }
+        std::fs::create_dir_all(sites).map_err(|error| PagesError::Failed(format!("{}: {error}", sites.display())))?;
+        project::set_host(own, host, &limits).map_err(|failure| PagesError::Failed(failure.message))
+    }
+
+    /// The values of the setup of `plan`: what the form says, over what its folder says already. A value that the step of the site does not
+    /// take is said here: it would be refused at the end, when the site has its version and its database.
+    fn setup_of(plan: &MakePlan) -> Result<String, PagesError> {
+        let folder = match &plan.files {
+            SiteFiles::Fetched => return Ok(plan.setup_json()),
+            SiteFiles::Folder(own) => Path::new(own),
+        };
+        let refused = |bad: &BadSetup| PagesError::Refused(bad_setup(bad));
+        let values = match project::setup_text(folder).map_err(|failure| PagesError::Failed(failure.message))? {
+            Some(own) => plan.setup_json_over(&own).ok_or_else(|| refused(&BadSetup::NoNames))?,
+            None => plan.setup_json(),
+        };
+        let step = project::setup_step(folder, &azproxy::limits::Limits::default().sdt).map_err(|failure| PagesError::Failed(failure.message))?;
+        if let Some(step) = step {
+            check_values(values.as_bytes(), &step).map_err(|bad| refused(&bad))?;
+        }
+        Ok(values)
+    }
+
     /// A strong password, made here.
     fn password(&self) -> Result<Secret, PagesError> {
         let text = new_password().map_err(|failure| PagesError::Failed(failure.message))?;
@@ -149,6 +202,14 @@ fn said(ran: &Ran) -> String {
     let last = text.lines().rev().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("Next: "));
     let why = last.filter(|_| ran.why.starts_with("exit ")).unwrap_or(&ran.why);
     why.chars().take(300).collect()
+}
+
+/// Whether both paths lead to one folder. A path that leads nowhere is not the same as any other.
+fn is_same_folder(one: &Path, other: &Path) -> bool {
+    match (one.canonicalize(), other.canonicalize()) {
+        (Ok(one), Ok(other)) => one == other,
+        (Ok(_) | Err(_), Err(_)) | (Err(_), Ok(_)) => false,
+    }
 }
 
 /// Whether two texts of `setup.json` need the same files in the package: the language and the kind of the database decide.
@@ -521,30 +582,48 @@ impl PagesBackend for AzproxyPages {
     fn make_site(&self, plan: &MakePlan, secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
         let folder = self.azproxy.sites_dir().ok_or_else(|| PagesError::Failed("no home folder".to_string()))?;
-        let (dir, file) = (folder.join(&plan.host), folder.join(format!("{}.sdt", plan.host)));
+        let file = folder.join(format!("{}.sdt", plan.host));
+        let fetched = folder.join(&plan.host);
+        // the values of the setup are written beside the files that this program made, never into a folder of the person
+        let (dir, values) = match &plan.files {
+            SiteFiles::Fetched => (fetched.clone(), fetched.join("setup.json")),
+            SiteFiles::Folder(own) => (PathBuf::from(own), folder.join(format!("{}.setup.json", plan.host))),
+        };
         let (dir_text, file_text) = (dir.to_string_lossy().to_string(), file.to_string_lossy().to_string());
         let run = |args: Vec<String>, input: Option<&Secret>| -> Result<Ran, PagesError> { Ok(self.azproxy.run(self.keychain()?, &args, input)) };
         let must = |ran: Ran| if ran.status == 0 { Ok(ran) } else { Err(PagesError::Failed(said(&ran))) };
         on(MakeStep::Files);
-        let values = dir.join("setup.json");
         // A file that is there is the one of an earlier try: it goes on where that one stopped. A site that somebody else put there is left alone.
         let tried = file.is_file();
-        let whole = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &plan.setup_json()));
+        let setup = AzproxyPages::setup_of(plan)?;
+        let same = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &setup));
         let place = self.of_the_list(&plan.network, |json| place_of(json, &plan.host))?;
         let is_open = match place {
             Place::Free => true,
             Place::Begun => tried,
-            Place::Stands => whole,
+            Place::Stands => same,
         };
         if !is_open {
             return Err(PagesError::Refused(Words::new("azworkspace-newsite-taken").arg("host", &plan.host)));
         }
+        let whole = match (place, &plan.files) {
+            // it keeps the version that it has
+            (Place::Stands, SiteFiles::Fetched | SiteFiles::Folder(_)) => true,
+            (Place::Free | Place::Begun, SiteFiles::Fetched) => same,
+            // the person may have changed the folder since
+            (Place::Free | Place::Begun, SiteFiles::Folder(_)) => false,
+        };
         if !whole {
             gone(&file)?;
-            must(run(plan.init_args(&dir_text), None)?)?;
+            match &plan.files {
+                SiteFiles::Fetched => {
+                    must(run(plan.init_args(&dir_text), None)?)?;
+                }
+                SiteFiles::Folder(_) => self.take_folder(&dir, &plan.host, &folder)?,
+            }
             must(self.azproxy.run(self.keychain_with_key()?, &plan.package_args(&dir_text, &file_text), None))?;
         }
-        std::fs::write(&values, plan.setup_json()).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
+        std::fs::write(&values, setup).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
         on(MakeStep::Servers);
         let made = self.read_file(&file_text)?;
         let (delivery, binding) = match place {
@@ -669,7 +748,13 @@ impl PagesBackend for AzproxyPages {
             return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
         }
         match project::look(Path::new(folder)) {
-            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile { workflow: workflow::offered(Path::new(folder), &azproxy::limits::Limits::default().sdt) }),
+            Ok(Look::HasSiteFile) => {
+                let (folder, limits) = (Path::new(folder), azproxy::limits::Limits::default().sdt);
+                // drop: a file that says nothing is told by the deploy, with the line where it is wrong
+                let Says { host, setup } = project::says(folder, &limits).unwrap_or_default();
+                let setup = setup.map(|SetupValues { title, language }| FolderSetup { title, language });
+                Ok(FolderLook::HasSiteFile { workflow: workflow::offered(folder, &limits), address: host, setup })
+            }
             Ok(Look::Php(name)) => Ok(FolderLook::Php(name)),
             Ok(Look::Web(Recognised::Known(found))) => Ok(FolderLook::Sites(vec![site(&found)])),
             Ok(Look::Web(Recognised::Several(found))) => Ok(FolderLook::Sites(found.iter().map(site).collect())),

@@ -43,6 +43,20 @@ struct Bench {
     bridge: BridgeKey,
 }
 
+/// No network: pages in HTML need none.
+struct Offline;
+
+impl azul_storage::Transport for Offline {
+    fn send(&self, call: &azul_storage::HttpCall) -> Result<azul_storage::HttpReply, String> {
+        panic!("{} was asked", call.url)
+    }
+}
+
+/// The order of a website in HTML.
+fn html(key: &str) -> Order {
+    Order { starter: &azlin_sdt::starters::STARTERS[0], key: key.to_string(), language: "en_US" }
+}
+
 /// The `azproxy.json` of the folder of the bench: the host of the page is in it.
 const SITE_FILE: &str = "{ \"format\": 3, \"site\": { \"name\": \"Site\", \"hosts\": [\"site.test\"], \"kind\": \"static\" } }";
 const HOST: &str = "site.test";
@@ -372,32 +386,12 @@ fn the_words_after_deploy_are_the_name_of_the_proxy_and_no_more() {
 }
 
 #[test]
-fn a_template_makes_its_folder_and_its_files_and_overwrites_nothing() {
-    let dir = TempDir::new("azdrive-template");
-    let drive = LocalDrive::new(dir.path().join("drive"));
-    assert_eq!(make_template(&drive, 0, "My page/").unwrap(), "My page/");
-    let index = fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap();
-    assert!(index.contains("<h1>My page</h1>"), "{index}");
-    assert!(dir.path().join("drive/My page/assets/site.css").is_file(), "a file in a folder of the template");
-    let text = fs::read_to_string(dir.path().join("drive/My page/azproxy.json")).unwrap();
-    assert!(text.contains("\"name\": \"My page\"") && text.contains("\"hosts\": [\"my-page.example.org\"]") && !text.contains('@'), "{text}");
-    fs::write(dir.path().join("drive/My page/index.html"), "mine").unwrap();
-    let again = make_template(&drive, 0, "My page/");
-    assert!(again.is_err(), "a file that is there is not written over");
-    assert_eq!(fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap(), "mine");
-    assert!(make_template(&drive, 99, "Missing/").is_err(), "a template that is none makes no folder");
-    assert!(!dir.path().join("drive/Missing").exists());
-    assert!(make_template(&drive, 1, "Inside/Deeper app/").is_ok(), "a folder in a folder is named by its last part");
-    let deeper = fs::read_to_string(dir.path().join("drive/Inside/Deeper app/azproxy.json")).unwrap();
-    assert!(deeper.contains("\"name\": \"Deeper app\"") && deeper.contains("\"hosts\": [\"deeper-app.example.org\"]"), "{deeper}");
-}
-
-#[test]
-fn a_folder_made_from_a_template_is_a_page_after_the_host_is_written_into_it() {
+fn a_new_website_is_a_page_after_the_host_is_written_into_it() {
     let bench = bench();
     install(&bench, "web", None);
     let drive = LocalDrive::new(bench.drive_root.clone());
-    make_template(&drive, 0, "Fresh/").unwrap();
+    let made = new_website::make(&drive, &Offline, html("Fresh/"));
+    assert!(made.is_ok(), "{made:?}");
     let mut asked = ask(&bench, false);
     asked.folder = bench.drive_root.join("Fresh");
     let keyring = MemoryKeyring::new();
@@ -417,18 +411,18 @@ fn a_job_says_what_it_needs_and_runs_on_its_own() {
     let bench = bench();
     install(&bench, "web", Some("pages/site.sdt"));
     let drive: Arc<dyn Drive> = Arc::new(LocalDrive::new(bench.dir.path().join("templates")));
-    let template = PageJob::Template { drive, index: 0, key: String::from("Fresh/") };
-    assert!(!template.needs_owner_key(), "a template folder asks no keyring");
-    assert!(template.cuts_data());
+    let website = PageJob::Website { drive, order: html("Fresh/") };
+    assert!(!website.needs_owner_key(), "a new website asks no keyring");
+    assert!(website.cuts_data());
     let keyring = MemoryKeyring::new();
-    assert!(matches!(template.run(&keyring), PageDone::Template(Ok(key)) if key == "Fresh/"));
+    assert!(matches!(website.run(&keyring), PageDone::Website(made) if made.is_ok()));
     assert!(keyring.names().is_empty());
     let package = PageJob::Package { plan: Box::new(plan(&ask(&bench, true)).unwrap()), upload: None, now: 1_800_000_000 };
     assert!(package.needs_owner_key());
     assert!(package.cuts_data());
     match package.run(&keyring) {
         PageDone::Page(made) => assert!(made.is_ok(), "{made:?}"),
-        other @ (PageDone::Template(_) | PageDone::Send(_)) => panic!("{other:?}"),
+        other @ (PageDone::Website(_) | PageDone::Send(_) | PageDone::Looked(..) | PageDone::AzWorkspace(_)) => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), [OWNER_ITEM]);
 }
@@ -523,7 +517,7 @@ fn a_page_for_a_bucket_is_uploaded_at_its_object_and_the_words_name_the_drive() 
     let job = PageJob::Package { plan: Box::new(planned), upload: Some(Arc::new(LocalDrive::new(bench.dir.path().join("bucket2")))), now: 1_800_000_000 };
     match job.run(&keyring) {
         PageDone::Page(made) => assert!(made.is_ok(), "{made:?}"),
-        other @ (PageDone::Template(_) | PageDone::Send(_)) => panic!("{other:?}"),
+        other @ (PageDone::Website(_) | PageDone::Send(_) | PageDone::Looked(..) | PageDone::AzWorkspace(_)) => panic!("{other:?}"),
     }
     assert!(bench.dir.path().join("bucket2/pages/site.sdt").is_file());
     // A drive that refuses has words with its name.

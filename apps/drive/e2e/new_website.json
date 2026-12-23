@@ -1,0 +1,724 @@
+[
+ {
+  "name": "azdrive_new_website_desktop_en",
+  "description": "New website: the search, the list in its groups, the name and Create; a search for the word of a group leaves its rows.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Garden",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "dialog": {
+      "kind": "new_website",
+      "starter": "next",
+      "name": "Website"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_name"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_create"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Documentation",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 1100
+   },
+   {
+    "op": "print",
+    "text": "SHOT New website, desktop, en-US"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "blog"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Hugo",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Next.js",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A search for blog, desktop, en-US"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "wait_frame"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_new_website_desktop_de",
+  "description": "New website: the search, the list in its groups, the name and Create; a search for the word of a group leaves its rows.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Garden",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "dialog": {
+      "kind": "new_website",
+      "starter": "next",
+      "name": "Website"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "set_system_language",
+    "locale": "de-DE"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_name"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_create"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Dokumentation",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 1100
+   },
+   {
+    "op": "print",
+    "text": "SHOT New website, desktop, de-DE"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "blog"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Hugo",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Next.js",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A search for blog, desktop, de-DE"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "wait_frame"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_new_website_phone_en",
+  "description": "New website: the search, the list in its groups, the name and Create; a search for the word of a group leaves its rows.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Garden",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "dialog": {
+      "kind": "new_website",
+      "starter": "next",
+      "name": "Website"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_name"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_create"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Documentation",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 412
+   },
+   {
+    "op": "print",
+    "text": "SHOT New website, phone, en-US"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "blog"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Hugo",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Next.js",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A search for blog, phone, en-US"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "wait_frame"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_new_website_phone_de",
+  "description": "New website: the search, the list in its groups, the name and Create; a search for the word of a group leaves its rows.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Garden",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "dialog": {
+      "kind": "new_website",
+      "starter": "next",
+      "name": "Website"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_system_language",
+    "locale": "de-DE"
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_name"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_website_create"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Dokumentation",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_website"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 412
+   },
+   {
+    "op": "print",
+    "text": "SHOT New website, phone, de-DE"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_website_search"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "blog"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Hugo",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Next.js",
+    "dom_id": 0
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A search for blog, phone, de-DE"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_system_language",
+    "locale": "en-US"
+   },
+   {
+    "op": "wait_frame"
+   }
+  ]
+ }
+]

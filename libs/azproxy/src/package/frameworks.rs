@@ -17,7 +17,7 @@ use crate::sqlgate::allowlist::toml_string;
 use super::{
     detect::{Detection, Framework},
     secrets::{Class, Finding},
-    walk::{self, Tree},
+    walk::{self, under, Tree},
 };
 
 /// A folder that the framework writes to.
@@ -467,16 +467,6 @@ pub fn of_template(detection: &Detection) -> OfTemplate {
 
 /// The installer of WordPress, its pages and their files, in whatever folder of a site it lies: whoever reaches it first owns the site.
 pub static WORDPRESS_INSTALL: [&str; 2] = ["*/wp-admin/install.php", "*/wp-admin/setup-config.php"];
-
-/// `dir/path`, or `path` when `dir` is the top.
-#[must_use]
-pub fn under(dir: &str, path: &str) -> String {
-    if dir.is_empty() {
-        path.to_string()
-    } else {
-        format!("{dir}/{path}")
-    }
-}
 
 /// The folder that holds all the marks of `platform`: the shallowest, at most two folders deep, outside `vendor/`.
 fn folder_of(tree: &Tree, platform: &Platform) -> Option<String> {

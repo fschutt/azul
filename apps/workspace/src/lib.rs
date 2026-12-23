@@ -34,6 +34,7 @@ mod sample_tests;
 mod screen_tests;
 #[cfg(test)]
 mod storage_tests;
+mod wish;
 mod wizard;
 mod ws;
 mod ws_actions;
@@ -228,6 +229,7 @@ mod ws_upgrade;
 mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
+mod ws_waiting;
 mod ws_zone;
 mod ws_zone_ui;
 mod ws_vm_fakes;
@@ -257,6 +259,7 @@ use azul_appkit::{
     args::{AppArgs, AppSpec, LanguagePref},
     azlin_config::{self, AzlinConfig, UpdatesSection},
     l10n::{t, t_args, Arg},
+    one_program,
     shortcuts::Shortcut,
     ui as kit,
     update::{self, AzulEngine},
@@ -265,6 +268,7 @@ use azul_appkit::{
 use crate::{
     jobs::{Job, JobKind, Progress},
     model::{Fetching, Installed, Os, Places},
+    wish::Wish,
 };
 
 /// The names `--screen` takes. Every start opens the frame of the workspace; the names of the old screens open
@@ -333,6 +337,33 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     }
 }
 
+/// Puts the window of a start where `wish` says. A folder to deploy waits until its form can show ([`ws_waiting`]).
+fn take_wish(m: &mut Manager, wish: Wish) {
+    match wish {
+        Wish::Window => begin(m, None, false),
+        Wish::Screen(name) => begin(m, Some(&name), false),
+        Wish::Update(_) => begin(m, None, true),
+        Wish::Deploy(_) => {
+            begin(m, None, false);
+            ws_waiting::add(&mut m.ws, wish);
+        }
+    }
+}
+
+/// AzWorkspace was started again: this window takes over what it was started for, as soon as nothing is open that would be lost.
+fn on_wish(app: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update {
+    let Some(wish) = Wish::of_text(text) else {
+        eprintln!("[azworkspace] another start wants something this version does not know: {:?}", text.lines().next().unwrap_or_default());
+        return Update::DoNothing;
+    };
+    match app.downcast_mut::<Manager>() {
+        Some(mut m) => ws_waiting::add(&mut m.ws, wish),
+        None => return Update::DoNothing,
+    }
+    let _update = ws_waiting::go_on(app, info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
+    Update::RefreshDom
+}
+
 /// What the window shows: the login first while it is asked for and nobody signed in, or somebody whom the workspace does not know, then the
 /// frame. This is the one gate of the window: no page checks the login itself. There is no window other than these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +426,8 @@ pub(crate) struct Manager {
     pub(crate) kit: RefAny,
     /// Where the manager reads and writes.
     pub(crate) places: Places,
+    /// The files of the workspace are this program's, until the window watches for other starts (`one_program`).
+    pub(crate) holder: Option<one_program::Holder>,
     /// The config's `updates` section as last read: the policy every job works with.
     pub(crate) updates: UpdatesSection,
     /// The update root key(s) this build was made with (`anchors::UPDATE_ROOT_KEYS`; a test
@@ -496,6 +529,7 @@ impl Manager {
             apps_failed: false,
             checking: false,
             last_check_unix: 0,
+            holder: None,
             ws: ws::Ws::open(azlin_dir, ws::Services::sample()),
         }
     }
@@ -778,7 +812,11 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     // The names page looks again every half minute while it is open: the lines the user adds at the provider turn
     // green by themselves.
     let after = ws_actions::on_tick(&mut data, &mut info);
-    if checks {
+    let opened = match ws_waiting::go_on(&mut data, &mut info.callback_info, ws_waiting::When::Later) {
+        Update::DoNothing => false,
+        Update::RefreshDom | Update::RefreshDomAllWindows => true,
+    };
+    if checks || opened {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     after
@@ -929,18 +967,22 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The window exists: the `--shot` timer, the request poll.
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some(m) = data.downcast_ref::<Manager>() else {
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
     let kit_ref = m.kit.clone();
     let place = place_name(&m);
+    let holder = m.holder.take();
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
+    if let Some(holder) = holder {
+        one_program::watch_wishes(holder, &mut info, app.clone(), on_wish);
+    }
     let timer = Timer::create(app, on_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(POLL_MS)));
     info.add_timer(TimerId::unique(), timer);
     println!("AZWORKSPACE_SCREEN {place}");
-    Update::DoNothing
+    ws_waiting::go_on(&mut data, &mut info, ws_waiting::When::Asked)
 }
 
 // ==== Entry ====
@@ -954,7 +996,13 @@ fn azul_android_init() {
 }
 
 pub fn start() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = match std::env::args_os().skip(1).map(std::ffi::OsString::into_string).collect() {
+        Ok(argv) => argv,
+        Err(word) => {
+            eprintln!("{}: not UTF-8", word.to_string_lossy());
+            std::process::exit(2);
+        }
+    };
     // `AzWorkspace ci-secrets`: the azci of this computer asks for the secrets of a job, without a window.
     if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
         std::process::exit(ws_secrets::answer_azci());
@@ -967,7 +1015,7 @@ pub fn start() {
         azlin_start_mode::print_help(&usage::usage(&SPEC));
         std::process::exit(azlin_start_mode::EXIT_HELP);
     }
-    let (apply, rest) = match model::split_switches(argv) {
+    let (wish, rest) = match model::split_switches(argv) {
         Ok(split) => split,
         Err(why) => {
             eprintln!("{why}");
@@ -1012,6 +1060,16 @@ pub fn start() {
     if agent_mode {
         std::process::exit(ws_sshagent::headless(places.azlin_dir.clone()));
     }
+    let wish = match (wish, &args.screen) {
+        (Wish::Window, Some(name)) => Wish::Screen(name.clone()),
+        (wish, _) => wish,
+    };
+    // A sample and a picture write nothing of the workspace: they run beside an open window.
+    let holder = if args.sample || args.shot.is_some() {
+        None
+    } else {
+        one_program::hold_or_hand_over("AzWorkspace", &places.azlin_dir, "workspace", &wish.text())
+    };
     let (cohort, problem) = update::machine_cohort(&AzulEngine::default(), &places.config, &updates);
     if let Some(problem) = problem {
         eprintln!("[workspace] {problem}");
@@ -1036,7 +1094,7 @@ pub fn start() {
     let apps = model::installed(&AzulEngine::default(), &places, &updates);
     // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
     // the table, so a picture does not depend on the machine it is taken on.
-    let sample_apps = args.sample && matches!(args.screen.as_deref(), Some("apps" | "updates")) && apply.is_none();
+    let sample_apps = args.sample && matches!(&wish, Wish::Screen(name) if name == "apps" || name == "updates");
     let apps = if sample_apps {
         model::sample_installed(update::unix_now())
     } else {
@@ -1089,11 +1147,12 @@ pub fn start() {
         confirm_uninstall: None,
         checking: false,
         // An app's "Update now" first: the periodic check waits its turn.
-        last_check_unix: if apply.is_some() { update::unix_now() } else { 0 },
+        last_check_unix: if matches!(wish, Wish::Update(_)) { update::unix_now() } else { 0 },
+        holder,
         ws,
     };
     let mut state = state;
-    begin(&mut state, args.screen.as_deref(), apply.is_some());
+    take_wish(&mut state, wish);
     let (size, min) = if state.ws.form == FormFactor::Phone {
         ((412.0, 915.0), (320.0, 480.0))
     } else {

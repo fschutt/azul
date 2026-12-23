@@ -100,7 +100,7 @@ pub(crate) fn looks_like_path(typed: &str) -> bool {
 
 /// The commands, in the order a bare slash offers them before use counts reorder them. A command's number is its place here and in
 /// [`ACTIONS`].
-pub(crate) static COMMANDS: [Command; 43] = [
+pub(crate) static COMMANDS: [Command; 44] = [
     // the folder
     Command::new("go", 0).aliases(&["cd"]).keywords(&["path", "folder", "place"]).icon("folder_open").title("azdrive-bar-go").args(Args::Required("<path>")),
     Command::new("sh", 1).aliases(&["shell", "run"]).keywords(&["program", "terminal"]).icon("terminal").title("azdrive-bar-sh").args(Args::Required("<command>")),
@@ -152,10 +152,11 @@ pub(crate) static COMMANDS: [Command; 43] = [
     Command::new("index drive", 41).keywords(&["full text"]).icon("manage_search").title("azdrive-ribbon-index-drive"),
     // pages
     Command::new("deploy", 42).keywords(&["page", "publish", "azproxy"]).icon("publish").title("azdrive-bar-deploy").args(Args::Optional("[proxy]")),
+    Command::new("new website", 43).keywords(&["site", "framework", "wordpress", "create"]).icon("language").title("azdrive-ribbon-new-website"),
 ];
 
 /// What each command runs, by the number of the command.
-pub(crate) static ACTIONS: [BarAction; 43] = [
+pub(crate) static ACTIONS: [BarAction; 44] = [
     BarAction::Go,
     BarAction::Shell,
     BarAction::Do(Action::Back),
@@ -199,6 +200,7 @@ pub(crate) static ACTIONS: [BarAction; 43] = [
     BarAction::Do(Action::HideSelected),
     BarAction::Do(Action::IndexDrive),
     BarAction::Deploy,
+    BarAction::Do(Action::NewWebsite(crate::new_website::NewIn::OpenFolder)),
 ];
 
 #[cfg(test)]

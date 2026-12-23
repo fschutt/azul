@@ -354,6 +354,13 @@ fn a_project_without_a_site_file_is_packaged_and_deployed_with_the_file_that_its
     assert!(code == 64 && err.contains("in its azproxy.json"), "{err}");
     let (code, _, err) = go(&env, &format!("package {shown} {}", file.display()));
     assert!(code == 0 && file.is_file() && !err.contains("is new"), "{err}");
+    // A site that still has the example address of its template takes one.
+    let written = std::fs::read_to_string(blog.join("azproxy.json")).unwrap();
+    std::fs::write(blog.join("azproxy.json"), written.replace("blog.test", "blog.example.org")).unwrap();
+    let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test --site b.test", file.display()));
+    assert!(code == 64 && std::fs::read_to_string(blog.join("azproxy.json")).unwrap().contains("blog.example.org"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test", file.display()));
+    assert!(code == 0 && err.contains("blog.test now") && std::fs::read_to_string(blog.join("azproxy.json")).unwrap().contains("blog.test"), "{err}");
 }
 
 #[test]

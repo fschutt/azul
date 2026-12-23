@@ -2,20 +2,13 @@
 //! them into the folder of the site. A file that is there already is left as it is, so a call that was cut off goes on where it stopped: the
 //! file that proves a part is written last.
 
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{fs, io::Write, path::Path};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
     error::SdtError,
-    parts::{self, Part},
-    text::hex,
-    unzip,
+    parts::{self, Known, Part},
 };
-use azul_crypto::compat::sha256;
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
 use crate::cli::say;
@@ -31,10 +24,9 @@ fn fetch(transport: &dyn Transport, part: &Part, language: &str) -> Result<Vec<u
     if reply.status != 200 {
         return Err(Failure::new(exit::TRY_LATER, "download", format!("{url} answered with status {}", reply.status)));
     }
-    let sum = hex(&sha256(&reply.body));
-    match part.sha256 {
-        Some(wanted) if wanted != sum => Err(Failure::new(exit::REFUSED, "download", format!("{url} is another file than the one that this program knows (sha256 {sum}, not {wanted}): nothing of it was used"))),
-        _ => Ok(reply.body),
+    match parts::known(part, &reply.body) {
+        Known::Yes => Ok(reply.body),
+        Known::Other(sum) => Err(Failure::new(exit::REFUSED, "download", format!("{url} is another file than the one that this program knows (sha256 {sum}, not {}): nothing of it was used", part.sha256.unwrap_or_default()))),
     }
 }
 
@@ -52,34 +44,13 @@ fn put(path: &Path, bytes: &[u8]) -> Result<bool, SdtError> {
     Ok(true)
 }
 
-/// Unpacks `bytes` into the folder `dir` of the site.
+/// Unpacks `bytes` into the folder `dir` of the site. How many files were written.
 fn unpack(part: &Part, language: &str, bytes: &[u8], dir: &Path) -> Result<usize, SdtError> {
-    let into = dir.join(part.into);
-    let proof = dir.join(parts::fill(part.proof, language));
-    let mut last: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut count = 0;
-    unzip::each(bytes, unzip::CAPS, &mut |name, body| {
-        let Some(name) = name.strip_prefix(part.strip) else { return Ok(()) };
-        if !part.only.is_empty() && !part.only.iter().any(|end| name.ends_with(end)) {
-            return Ok(());
-        }
-        if let Some((_, target)) = part.again.filter(|(from, _)| *from == name) {
-            last.push((dir.join(target), body.clone()));
-        }
-        let target = into.join(name);
-        if target == proof {
-            last.push((target, body));
-        } else if put(&target, &body)? {
-            count += 1;
-        }
+    parts::unpack(part, language, bytes, &mut |path, body| {
+        count += usize::from(put(&dir.join(path), body)?);
         Ok(())
     })?;
-    for (target, body) in last {
-        count += usize::from(put(&target, &body)?);
-    }
-    if fs::symlink_metadata(&proof).is_err() {
-        return Err(SdtError::unzip(format!("it has no {}", proof.display())));
-    }
     Ok(count)
 }
 

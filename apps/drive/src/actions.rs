@@ -32,13 +32,15 @@ use crate::{
     go,
     jobs::{Job, PreviewContent},
     page_deploy::{self, PageJob},
-    page_templates,
     keys::{self, Command, Key, Mods, Step},
     l10n::drive_error_text,
     listing,
     model::{self, GroupBy, ViewLayout},
+    new_website::NewIn,
     open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
-    ui_view, with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
+    ui_view,
+    website_folder::{self, Offer},
+    with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
     Renaming, Slot, TransferJob, UndoOp,
 };
 #[cfg(not(feature = "encryption"))]
@@ -103,10 +105,12 @@ pub(crate) enum Action {
     Share,
     Email,
     Zip,
-    /// The files of template number `n` in a new folder of the open folder ("New folder from template").
-    NewFromTemplate(usize),
+    /// "New website": the window that makes the folder of one.
+    NewWebsite(NewIn),
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
+    /// The folder is a website: AzWorkspace opens its deploy form with it.
+    DeployToAzPages,
     /// The page (a folder, or a `.sdt` file) goes to an admin who approves it ("Send to admin").
     SendPage,
     /// What became of the pages that were sent.
@@ -259,8 +263,13 @@ pub(crate) extern "C" fn on_action(mut data: RefAny, mut info: CallbackInfo) -> 
 
 /// A menu entry running `action`; `disabled` greys it.
 pub(crate) fn menu_item(app: &RefAny, text: &str, action: Action, disabled: bool) -> MenuItem {
+    menu_item_of(app, label(text), action, disabled)
+}
+
+/// The same with words that are made already.
+fn menu_item_of(app: &RefAny, words: AzString, action: Action, disabled: bool) -> MenuItem {
     let mut item =
-        StringMenuItem::create(label(text)).with_callback(action_ref(app, action), on_action);
+        StringMenuItem::create(words).with_callback(action_ref(app, action), on_action);
     if disabled {
         item.menu_item_state = MenuItemState::Greyed;
     }
@@ -316,8 +325,9 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::Versions
             | Action::Email
             | Action::Zip
-            | Action::NewFromTemplate(_)
+            | Action::NewWebsite(_)
             | Action::PackageAsPage
+            | Action::DeployToAzPages
             | Action::SendPage
             | Action::SentPages
             | Action::Deploy(_)
@@ -354,8 +364,9 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::ChooseLocation(TransferKind::Move)
             | Action::Upload
             | Action::Zip
-            | Action::NewFromTemplate(_)
+            | Action::NewWebsite(_)
             | Action::PackageAsPage
+            | Action::DeployToAzPages
             | Action::SendPage
             | Action::Deploy(_)
     )
@@ -411,9 +422,11 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::Rename => need_selection()
             .or_else(|| (s.selection.len() != 1).then(|| String::from("azdrive-why-rename-one"))),
         Action::NewFolder | Action::NewItemMenu | Action::NewTextDocument
-        | Action::NewEmptyFile | Action::NewFromTemplate(_) | Action::Upload | Action::SelectAll
+        | Action::NewEmptyFile | Action::Upload | Action::SelectAll
         | Action::InvertSelection => need_folder(),
+        Action::NewWebsite(into) => crate::new_website::place(s, *into).err().map(String::from),
         Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
+        Action::DeployToAzPages => need_folder().or_else(|| website_folder::why_not(s).map(|why| String::from(why.key()))),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
@@ -617,10 +630,13 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Versions => {}
         Action::Email => email_selected(s),
         Action::Zip => zip_selected(info, app, s),
-        Action::NewFromTemplate(index) => new_from_template(info, app, s, index),
+        Action::NewWebsite(into) => crate::new_website::open(s, into),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
+        Action::DeployToAzPages => website_folder::deploy(info, app, s),
         Action::SendPage => crate::page_send::open_form(info, app, s),
         Action::SentPages => crate::page_send::open_sent(info, app, s),
+        // A website goes the way of its menu entry. With a server's name the file goes to that one.
+        Action::Deploy(args) if args.trim().is_empty() && website_folder::is_for_azworkspace(s) => website_folder::deploy(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
@@ -3315,6 +3331,7 @@ pub(crate) fn open_properties(
 /// The selection changed: the preview pane's file (fetched on a thread),
 /// and the details pane's metadata of a cloud file.
 pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    website_folder::see_selected(info, app, s);
     let Some(entry) = s.preview_subject().cloned() else {
         s.clear_preview();
         return;
@@ -3562,21 +3579,6 @@ fn zip_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
             zip_key,
         },
     );
-}
-
-/// New folder from template: the files of template `index` in a new folder of the open folder, by the drive's own calls.
-fn new_from_template(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, index: usize) {
-    let Ok(chosen) = page_templates::template(index) else {
-        s.error(Text::key("azdrive-page-template-failed"));
-        return;
-    };
-    let taken: Vec<String> = s.entries.iter().map(|e| e.name.to_lowercase()).collect();
-    let name = fileops::new_name(&t(chosen.offer.folder_key), &|n: &str| taken.contains(&n.to_lowercase()));
-    let key = format!("{}{name}/", s.prefix());
-    let Some(drive) = open_current(s) else {
-        return;
-    };
-    spawn(info, app, s, Job::Page(PageJob::Template { drive, index, key }));
 }
 
 /// The folder "Package as page" and `/deploy` make a page of and the root of its drive: the selected folder when one folder is
@@ -3935,26 +3937,15 @@ fn delete_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
     ]
 }
 
-/// New: a folder, a text document, an empty file.
+/// New: a folder, a website, a text document, an empty file.
 fn new_items(app: &RefAny) -> Vec<MenuItem> {
     vec![
         menu_item(app, "azdrive-menu-new-folder", Action::NewFolder, false),
-        template_menu(app),
+        menu_item(app, "azdrive-menu-new-website", Action::NewWebsite(NewIn::OpenFolder), false),
         MenuItem::Separator,
         menu_item(app, "azdrive-menu-new-text", Action::NewTextDocument, false),
         menu_item(app, "azdrive-menu-new-empty", Action::NewEmptyFile, false),
     ]
-}
-
-/// "New folder from template": its entry lists the templates, one entry each (at most [`page_templates::MAX_TEMPLATES`]).
-fn template_menu(app: &RefAny) -> MenuItem {
-    let templates: Vec<MenuItem> = page_templates::OFFERS
-        .iter()
-        .take(page_templates::MAX_TEMPLATES)
-        .enumerate()
-        .map(|(index, offer)| menu_item(app, offer.name_key, Action::NewFromTemplate(index), false))
-        .collect();
-    MenuItem::String(StringMenuItem::create(label("azdrive-menu-new-from-template")).with_children(templates))
 }
 
 /// Open's choices.
@@ -4112,7 +4103,16 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
             item("azdrive-menu-zip", Action::Zip),
         ]);
         if one_folder {
-            items.push(item("azdrive-menu-package-page", Action::PackageAsPage));
+            items.push(item("azdrive-menu-new-website", Action::NewWebsite(NewIn::SelectedFolder)));
+            let deploy = || {
+                let disabled = why_not(s, &Action::DeployToAzPages).is_some();
+                menu_item_of(app, AzString::from(website_folder::deploy_label(s)), Action::DeployToAzPages, disabled)
+            };
+            match website_folder::offer(s) {
+                Offer::Deploy => items.push(deploy()),
+                Offer::DeployOrPackage => items.extend([deploy(), item("azdrive-menu-package-page", Action::PackageAsPage)]),
+                Offer::Package => items.push(item("azdrive-menu-package-page", Action::PackageAsPage)),
+            }
         }
         if crate::page_send::source(s).is_ok() {
             items.push(item("azdrive-menu-send-page", Action::SendPage));
@@ -4176,7 +4176,7 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
                 "azdrive-menu-new",
                 vec![
                     item("azdrive-menu-new-folder", Action::NewFolder),
-                    template_menu(app),
+                    item("azdrive-menu-new-website", Action::NewWebsite(NewIn::OpenFolder)),
                     item("azdrive-menu-new-text", Action::NewTextDocument),
                 ],
             ),

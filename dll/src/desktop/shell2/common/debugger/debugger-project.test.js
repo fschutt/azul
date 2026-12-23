@@ -186,6 +186,33 @@ test('the project tests replace browser tests of the same name and keep the othe
     assert.ok(merged[2].id != null && merged[2].id !== 1 && merged[2].id !== 2);
 });
 
+test('two tests of one name are both kept, and an equal test keeps its breakpoints', () => {
+    const at = (x) => [{ op: 'click', params: { x: x }, breakpoint: false }];
+    const cur = [{ id: 1, name: 'T', steps: at(1) }, { id: 2, name: 'T', steps: [{ op: 'click', params: { x: 2 }, breakpoint: true }] }];
+    const same = [{ name: 'T', steps: at(2) }, { name: 'T', steps: at(1) }];
+    assert.deepStrictEqual(L.mergeTests(cur, same), cur);
+    assert.deepStrictEqual(L.lostByLoading(cur, same, null, []), []);
+    const other = [{ name: 'T', steps: at(3) }, { name: 'T', steps: at(1) }, { name: 'T', steps: at(4) }];
+    assert.deepStrictEqual(L.mergeTests(cur, other).map((t) => t.steps[0].params.x), [1, 3, 4]);
+    assert.deepStrictEqual(L.lostByLoading(cur, other, null, []), ['test T']);
+});
+
+test('the tests and snapshots that a project would replace are named, and equal ones are not', () => {
+    const own = [
+        { id: 1, name: 'Login', steps: [{ op: 'click', params: { x: 1, y: 2 }, breakpoint: true }] },
+        { id: 2, name: 'Same', steps: [{ op: 'click', params: { x: 1, y: 2 } }] },
+        { id: 3, name: 'Mine', steps: [] },
+    ];
+    const loaded = [
+        L.testFromFile({ name: 'Login', steps: [{ op: 'click', x: 9, y: 2 }] }),
+        L.testFromFile({ name: 'Same', steps: [{ y: 2, op: 'click', x: 1 }] }),
+        L.testFromFile({ name: 'New', steps: [] }),
+    ];
+    const snapshots = [{ alias: 'a', state: { n: 2 } }, { alias: 'b', state: { m: 1, n: 1 } }, { alias: 'c', state: 1 }];
+    assert.deepStrictEqual(L.lostByLoading(own, loaded, { a: { n: 1 }, b: { n: 1, m: 1 } }, snapshots), ['test Login', 'snapshot a']);
+    assert.deepStrictEqual(L.lostByLoading(null, loaded, null, snapshots), []);
+});
+
 test('snapshots round-trip through their project files', () => {
     assert.strictEqual(L.snapshotPath('Empty cart!'), 'snapshots/empty-cart.json');
     const f = L.snapshotFile('Empty cart!', { items: [] });

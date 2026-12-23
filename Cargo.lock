@@ -2406,6 +2406,7 @@ dependencies = [
  "azlin-storage",
  "brotli",
  "flate2",
+ "serde_json",
  "unicode-normalization",
  "zeroize",
 ]

@@ -1,0 +1,7 @@
+title: "@NAME@"
+url: "https://@HOST@"
+permalink: /:title/
+exclude: [README.md, azproxy.json, Gemfile, Gemfile.lock, vendor]
+defaults:
+  - scope: { path: "" }
+    values: { layout: page }

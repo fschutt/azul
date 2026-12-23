@@ -35,8 +35,9 @@ pub(crate) fn op_of(action: &Action) -> Option<BucketOp> {
         | Action::NewEmptyFile
         | Action::Upload
         | Action::Zip
-        | Action::NewFromTemplate(_)
+        | Action::NewWebsite(_)
         | Action::PackageAsPage
+        | Action::DeployToAzPages
         | Action::SendPage
         | Action::Deploy(_)
         | Action::Undo

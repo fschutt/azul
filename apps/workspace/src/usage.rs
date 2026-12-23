@@ -11,11 +11,14 @@ pub struct OwnSwitch {
 }
 
 /// The switches of AzWorkspace itself, besides azlin-appkit's. `model::split_switches` takes each of them out of the arguments.
-pub static OWN_SWITCHES: [OwnSwitch; 1] = [OwnSwitch {
-    flag: "--apply",
-    value: "<APP>",
-    help: "Installs the update that the app APP staged once the app has quit, and starts the app again (APP is the key of the app, such as azwriter)",
-}];
+pub static OWN_SWITCHES: [OwnSwitch; 2] = [
+    OwnSwitch {
+        flag: "--apply",
+        value: "<APP>",
+        help: "Installs the update that the app APP staged once the app has quit, and starts the app again (APP is the key of the app, such as azwriter)",
+    },
+    OwnSwitch { flag: "--deploy", value: "<FOLDER>", help: "Opens the form that deploys the website in FOLDER" },
+];
 
 /// The heading over the switches of AzWorkspace itself.
 pub static OWN_HEADING: &str = "AZWORKSPACE:";

@@ -131,10 +131,11 @@ fn the_commands_of_the_palette_are_all_commands() {
 }
 
 #[test]
-fn deploy_is_the_last_command_and_takes_the_proxy_and_the_site() {
-    assert_eq!(COMMANDS.len(), 43);
-    let deploy = COMMANDS.last().expect("a last command");
-    assert_eq!((deploy.name, deploy.action), ("deploy", 42));
+fn the_last_commands_are_the_ones_of_the_websites_and_deploy_takes_the_proxy_and_the_site() {
+    assert_eq!(COMMANDS.len(), 44);
+    let last: Vec<_> = COMMANDS[42..].iter().map(|command| (command.name, command.action)).collect();
+    assert_eq!(last, [("deploy", 42), ("new website", 43)]);
+    assert_eq!(run("new website", ""), Outcome::Do(Action::NewWebsite(crate::new_website::NewIn::OpenFolder)));
     assert_eq!(listed("deploy")[0], "deploy");
     assert_eq!(listed("dep")[0], "deploy", "a prefix finds it");
     assert_eq!(run("deploy", ""), Outcome::Do(Action::Deploy(String::new())));

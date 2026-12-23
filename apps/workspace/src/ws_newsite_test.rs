@@ -27,6 +27,7 @@ struct Seen {
     sheet: Option<NewSheet>,
     copied: Vec<String>,
     log: Vec<Words>,
+    from: Vec<(Id, String)>,
     steps: usize,
 }
 
@@ -44,6 +45,7 @@ fn press(stage: &Stage, st: &mut NewUi, model: &mut Workspace, seen: &mut Seen, 
                 }
                 Cmd::Copy(text) => seen.copied.push(text),
                 Cmd::Log(_, words) => seen.log.push(words),
+                Cmd::Out(Out::From { page, folder }) => seen.from.push((page, folder)),
                 Cmd::Out(Out::Job { job, .. }) => {
                     let mut heard = Vec::new();
                     let answer = run(job, &mut |answer| heard.push(answer));
@@ -156,4 +158,48 @@ fn the_admin_of_a_page_gets_a_new_password() {
     let mut seen = Seen::default();
     press(&other, &mut st, &mut model, &mut seen, NewAct::Open);
     assert_eq!((seen.said.as_deref(), seen.sheet), (Some("azworkspace-pages-not-allowed"), None));
+}
+
+/// The folder of a WordPress that AzDrive made: its title and its language are in the form, and its page gets the next version from it.
+#[test]
+fn a_site_is_made_from_a_folder_and_the_next_form_knows_nothing_of_it() {
+    let (stage, mut model, mut st, pages) = world();
+    let mut seen = Seen::default();
+    let from = |language: &str, address: Option<&str>| {
+        let setup = FolderSetup { title: "Mein Laden".to_string(), language: language.to_string() };
+        NewAct::OpenFor(Box::new(FromFolder { folder: "/home/ada/laden ".to_string(), address: address.map(str::to_string), setup }))
+    };
+    press(&stage, &mut st, &mut model, &mut seen, from("xx_XX", Some("shop.kestrel.test")));
+    assert_eq!((st.title.as_str(), st.address.as_str()), ("Mein Laden", "shop.kestrel.test"));
+    assert!(LANGUAGES.iter().any(|(word, _)| *word == st.language), "a language that is not offered is not taken over: {}", st.language);
+    press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", None));
+    assert_eq!((seen.sheet.as_ref(), st.language.as_str(), st.address.as_str()), (Some(&NewSheet::Form), "de_DE_formal", ""));
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    st.set(NewField::DbAddress, "mysql://wp@db.example.org/wp");
+    st.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!(seen.sheet, Some(NewSheet::Made), "{:?}", seen.said);
+    assert!(pages.calls().iter().any(|call| call.ends_with(" from /home/ada/laden ")), "{:?}", pages.calls());
+    assert_eq!(seen.from, [(model.pages.list[0].id.clone(), "/home/ada/laden ".to_string())]);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", None));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    assert_eq!((st.files(), st.title.as_str()), (SiteFiles::Fetched, ""));
+    // the folder is the one of a page that is there: another address would take it away from that page
+    model.pages.list[0].address = "laden.kestrel.test".to_string();
+    press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", Some("laden.kestrel.test")));
+    st.set(NewField::Address, "neu.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    st.set(NewField::DbAddress, "mysql://wp@db.example.org/neu");
+    st.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!((seen.said.as_deref(), st.making), (Some("azworkspace-newsite-folder-other"), false));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    // a site that is being made keeps its form
+    st.making = true;
+    press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", None));
+    assert_eq!((st.folder.as_ref(), seen.said.as_deref()), (None, Some("azworkspace-busy")));
 }

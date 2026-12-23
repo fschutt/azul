@@ -15,20 +15,21 @@ use azlin_sdt::{
     limits::Limits as SdtLimits,
     sitefile,
     sitefill::{self, ProjectFacts},
+    sitemeta::SiteMeta,
+    sitemeta_run::Setup,
     templates::{self, Template},
 };
 use azul_crypto::Rng;
 
 use super::{
     detect::{self, Framework as Kind},
-    frameworks::under,
     hostfiles::{self, HostFile, MAX_FILE_BYTES},
     recognise::{named, Project, Recognised},
-    walk::{self, walk, Tree, WalkLimits, HARD_WALK, LOOK_WALK},
+    walk::{self, under, walk, Tree, WalkLimits, HARD_WALK, LOOK_WALK},
 };
 use crate::{
     args::Parsed,
-    packager::{failure, site_of},
+    packager::{failure, rewrite, site_of, SETUP_FILE},
 };
 
 /// The program version that an `azproxy.json` is checked against.
@@ -364,6 +365,128 @@ fn rules_of(template: &Template) -> Result<usize, Failure> {
 // The azproxy.json
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
+/// Whether the `azproxy.json` of the folder names no address but the example of its template.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn is_unnamed(folder: &Path, limits: &SdtLimits) -> Result<bool, Failure> {
+    let hosts = site_of(folder, limits)?.meta.site.hosts;
+    Ok(!hosts.is_empty() && hosts.iter().all(|host| templates::is_example(host)))
+}
+
+/// The site gets the address of `--site` when it has none but the example of its template.
+fn give_host(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+    let Some(host) = wanted.host.filter(|host| !templates::is_example(host)) else { return Ok(()) };
+    if !is_unnamed(folder, limits)? {
+        return Ok(());
+    }
+    if !crate::store::valid_site_name(host) {
+        return Err(no_host_name(host));
+    }
+    rewrite(folder, limits, err, |base| sitefill::hosted(base, host, PROGRAM_VERSION))?;
+    let _ = writeln!(err, "azproxy: site.hosts of {} is {host} now, it was the example of the template", folder.join(sitefile::FILE).display());
+    Ok(())
+}
+
+/// The site of the folder is the one at `host` from now on, whatever address its `azproxy.json` had. The file stays as it is when it names that
+/// host already.
+///
+/// # Errors
+///
+/// (64) for a `host` that is no host name, the error of a file that is no `azproxy.json`, (74) for one that cannot be written.
+pub fn set_host(folder: &Path, host: &str, limits: &SdtLimits) -> Result<(), Failure> {
+    if !crate::store::valid_site_name(host) {
+        return Err(no_host_name(host));
+    }
+    if site_of(folder, limits)?.meta.site.hosts.iter().any(|named| named == host) {
+        return Ok(());
+    }
+    // drop: the notes of the writer are about a file of before, which a folder of today does not have
+    rewrite(folder, limits, &mut io::sink(), |base| sitefill::hosted(base, host, PROGRAM_VERSION))
+}
+
+/// What the `azproxy.json` of a folder says to whoever makes a page for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Says {
+    /// Its first address; `None` while it has only the example of its template.
+    pub host: Option<String>,
+    /// A WordPress that is set up once, on the servers: what its `setup.json` says already.
+    pub setup: Option<SetupValues>,
+}
+
+/// The values of a setup that a person looks at before it runs. Empty: the folder does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupValues {
+    pub title: String,
+    pub language: String,
+}
+
+/// The largest `setup.json` that is read.
+const MAX_SETUP: u64 = 64 * 1024;
+
+/// Reads what the folder says.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn says(folder: &Path, limits: &SdtLimits) -> Result<Says, Failure> {
+    let meta = site_of(folder, limits)?.meta;
+    let is_wordpress = folder.join(&meta.package.root).join("wp-login.php").is_file();
+    let has_setup = meta.run.as_ref().is_some_and(|run| run.setup.is_some());
+    let host = named_hosts(&meta).next();
+    Ok(Says { host, setup: (is_wordpress && has_setup).then(|| values_of(folder)) })
+}
+
+/// The addresses that `site.hosts` names, without the example of the template.
+fn named_hosts(meta: &SiteMeta) -> impl Iterator<Item = String> + '_ {
+    meta.site.hosts.iter().filter(|host| !templates::is_example(host)).cloned()
+}
+
+/// The addresses of the site in `folder`; none while it has only the example of its template.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn hosts(folder: &Path, limits: &SdtLimits) -> Result<Vec<String>, Failure> {
+    Ok(named_hosts(&site_of(folder, limits)?.meta).collect())
+}
+
+/// The `setup.json` of `folder`; `None` when it has none.
+///
+/// # Errors
+///
+/// (74) for a file that cannot be read, is no plain file or is larger than 64 KB.
+pub fn setup_text(folder: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    let path = folder.join(SETUP_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(_) | Err(_) => azlin_sdt::source::read_plain_file(&path, None, MAX_SETUP).map(Some).map_err(|error| failure(&error)),
+    }
+}
+
+/// The setup step of the site in `folder`; `None` when it has none.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn setup_step(folder: &Path, limits: &SdtLimits) -> Result<Option<Setup>, Failure> {
+    Ok(site_of(folder, limits)?.meta.run.and_then(|run| run.setup))
+}
+
+/// The values in the `setup.json` of `folder`. A file that is missing or broken says nothing: the person types them.
+fn values_of(folder: &Path) -> SetupValues {
+    let bytes = setup_text(folder).ok().flatten().unwrap_or_default();
+    // drop: the form shows the empty fields, the person fills them in, and the site is made of what is typed
+    let values: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let text = |key: &str| values.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    SetupValues { title: text("title"), language: text("language") }
+}
+
+fn no_host_name(host: &str) -> Failure {
+    Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))
+}
+
 /// A folder whose `azproxy.json` is there: it decides, and a folder that the person names has to be the one in it.
 pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
     let site = site_of(folder, limits)?;
@@ -381,7 +504,7 @@ pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimi
 }
 
 /// Makes the folder ready to be packaged: one without an `azproxy.json` gets it, made of the template of its framework and of the rules in its
-/// `_redirects` and `_headers`. `err` says what was recognised, and each line of the two files that has no equal here.
+/// `_redirects` and `_headers`. One that was made of a template and has no address yet gets the wanted one. `err` says what was recognised, and each line of the two files that has no equal here.
 ///
 /// # Errors
 ///
@@ -390,7 +513,8 @@ pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimi
 pub fn ready(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
     let shown = folder.display().to_string();
     if sitefile::present(folder) {
-        return has_site_file(folder, wanted, limits, err);
+        has_site_file(folder, wanted, limits, err)?;
+        return give_host(folder, wanted, limits, err);
     }
     let tree = tree_of(folder, LOOK_WALK)?;
     let found = match look_in(&tree) {
@@ -412,7 +536,7 @@ pub(super) fn new_host<'a>(shown: &str, project: &Project, wanted: &Wanted<'a>) 
     template_of(shown, project)?;
     let host = wanted.host.ok_or_else(|| Failure::usage(format!("{}: {shown} is {name} and has no azproxy.json: name the host of the site with --site HOST, and azproxy writes one", wanted.verb)))?;
     if !crate::store::valid_site_name(host) {
-        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+        return Err(no_host_name(host));
     }
     Ok(host)
 }

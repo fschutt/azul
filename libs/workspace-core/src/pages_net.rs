@@ -310,14 +310,23 @@ impl DeploySource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum FolderLook {
-    /// An `azproxy.json`: it says what is served. `workflow`: the framework of a project that can get a workflow as it is.
-    HasSiteFile { workflow: Option<Framework> },
+    /// An `azproxy.json`: it says what is served. `workflow`: the framework of a project that can get a workflow as it is. `address`: the one it
+    /// names, none while it is the example of its template. `setup`: an app that is set up once, on the servers.
+    HasSiteFile { workflow: Option<Framework>, address: Option<String>, setup: Option<FolderSetup> },
     /// A PHP site without one; its name.
     Php(String),
     /// The sites that are known, one or several.
     Sites(Vec<FolderSite>),
     /// None that is known.
     NoneKnown,
+}
+
+/// What the folder of a WordPress says of the site that is made of it. Empty: it does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderSetup {
+    pub title: String,
+    /// The word of WordPress for it (`de_DE_formal`).
+    pub language: String,
 }
 
 /// A site in a folder: what makes its pages and where they lie.

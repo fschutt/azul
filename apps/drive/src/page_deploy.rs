@@ -46,10 +46,15 @@ use azul_storage::{
     config::DriveLocation,
     ctl::Quiet,
     keyring::{KeyringError, KeyringStore},
-    Drive, DriveError, Precondition,
+    Drive,
 };
+use azul_storage_azul::azul_transport::AzulTransport;
 
-use crate::page_templates::{self, Refused};
+use crate::{
+    new_website::{self, Order},
+    website_folder,
+    USER_AGENT,
+};
 
 /// The name of the file of a legacy owner key in azproxy's folder.
 const LEGACY_KEY_FILE: &str = "owner.key";
@@ -435,64 +440,42 @@ pub(crate) fn send(made: &Made, drive: Option<&dyn Drive>) -> Result<(), Text> {
     drive.put_file(object, &made.plan.out, &Quiet).map(|_bytes| ()).map_err(|error| words(error.to_string()))
 }
 
-/// The files a template makes: its folder (`key` ends in `/`) and each file in it, by the drive's own calls, so a
-/// cloud drive gets them as well as a folder of this computer. The title and the example host in `azproxy.json` come from the name of
-/// the folder. Nothing that is there is overwritten.
-///
-/// # Errors
-///
-/// A refusal for a template that is none, a drive error for the folder or a file.
-pub(crate) fn make_template(drive: &dyn Drive, index: usize, key: &str) -> Result<String, DriveError> {
-    let unsupported = |refused: Refused| match refused {
-        Refused::Unknown(number) => DriveError::Unsupported(format!("there is no template {number}")),
-        Refused::Malformed(why) => DriveError::Unsupported(format!("the template cannot be made: {why}")),
-    };
-    let chosen = page_templates::template(index).map_err(unsupported)?;
-    let name = key.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    let files = page_templates::files(&chosen, name).map_err(unsupported)?;
-    drive.create_folder(key)?;
-    let mut folders: Vec<String> = files.iter().filter_map(|(path, _)| path.rsplit_once('/').map(|(folder, _)| format!("{key}{folder}/"))).collect();
-    folders.sort();
-    folders.dedup();
-    for folder in &folders {
-        drive.create_folder(folder)?;
-    }
-    for (path, text) in files {
-        let file_key = format!("{key}{path}");
-        match drive.put_if(&file_key, text.as_bytes(), &Precondition::Absent) {
-            Ok(_) => {}
-            Err(DriveError::Unsupported(_)) => drive.put(&file_key, text.as_bytes())?,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(key.to_string())
-}
-
 /// What a page job answers.
 #[derive(Debug)]
 pub(crate) enum PageDone {
-    /// The folder of a template: its key, or what failed.
-    Template(Result<String, DriveError>),
+    /// A new website ([`crate::new_website`]).
+    Website(new_website::Made),
     /// A page: what was made, or the words for what failed.
     Page(Box<Result<Made, Text>>),
     /// "Send to admin" ([`crate::page_send`]).
     Send(Box<crate::page_send::Done>),
+    /// What a folder is, when the look at it took longer than the window waits ([`crate::website_folder`]).
+    Looked(PathBuf, website_folder::Look),
+    /// AzWorkspace, which got a folder, ended.
+    AzWorkspace(website_folder::End),
 }
 
-/// The work of "New folder from template", "Package as page" and `/deploy`, for a worker thread.
+/// The work of "New website", "Package as page" and `/deploy`, for a worker thread.
 pub(crate) enum PageJob {
-    /// The files of template `index` in the new folder `key`.
-    Template { drive: Arc<dyn Drive>, index: usize, key: String },
+    /// A new website in a folder of `drive`.
+    Website { drive: Arc<dyn Drive>, order: Order },
     /// A page by a plan, at the time `now`. `upload` is the drive of a plan that puts the file into a bucket.
     Package { plan: Box<Plan>, upload: Option<Arc<dyn Drive>>, now: u64 },
     /// A step of "Send to admin".
     Send(Box<crate::page_send::Work>),
+    /// Waits for the look at a folder.
+    Look(website_folder::LateLook),
+    /// Waits for the end of AzWorkspace, which got a folder.
+    AzWorkspace(website_folder::Started),
 }
 
 impl PageJob {
     /// Whether a close that cut the job off leaves something half done: a folder with some of its files, a file that is not whole.
     pub(crate) const fn cuts_data(&self) -> bool {
-        true
+        match self {
+            PageJob::Website { .. } | PageJob::Package { .. } | PageJob::Send(_) => true,
+            PageJob::Look(_) | PageJob::AzWorkspace(_) => false,
+        }
     }
 
     /// Whether the job asks the keyring: only what signs does, for the owner key.
@@ -500,19 +483,24 @@ impl PageJob {
         match self {
             PageJob::Package { .. } => true,
             PageJob::Send(work) => work.signs(),
-            PageJob::Template { .. } => false,
+            PageJob::Website { .. } | PageJob::Look(_) | PageJob::AzWorkspace(_) => false,
         }
     }
 
     /// Does the work. `owner` is the keyring of the owner key.
     pub(crate) fn run(self, owner: &dyn KeyringStore) -> PageDone {
         match self {
-            PageJob::Template { drive, index, key } => PageDone::Template(make_template(&*drive, index, &key)),
+            PageJob::Website { drive, order } => PageDone::Website(new_website::make(&*drive, &AzulTransport::foreign(USER_AGENT), order)),
             PageJob::Package { plan, upload, now } => {
                 let made = package(&plan, owner, now, &mut OsRng).and_then(|made| send(&made, upload.as_deref()).map(|()| made));
                 PageDone::Page(Box::new(made))
             }
             PageJob::Send(work) => PageDone::Send(Box::new(crate::page_send::run(*work, owner))),
+            PageJob::Look(late) => {
+                let (folder, found) = late.wait();
+                PageDone::Looked(folder, found)
+            }
+            PageJob::AzWorkspace(started) => PageDone::AzWorkspace(started.wait()),
         }
     }
 }

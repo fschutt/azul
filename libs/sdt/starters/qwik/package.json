@@ -1,0 +1,15 @@
+{
+  "name": "website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --mode ssr",
+    "build": "vite build && vite build --config adapters/static/vite.config.js"
+  },
+  "devDependencies": {
+    "@builder.io/qwik": "1.20.5",
+    "@builder.io/qwik-city": "1.20.5",
+    "vite": "7.3.8"
+  }
+}

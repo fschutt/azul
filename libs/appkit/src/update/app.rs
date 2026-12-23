@@ -363,10 +363,7 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
 
 /// The manager's program, from its registration.
 fn manager_program(u: &AppUpdates) -> Option<PathBuf> {
-    let azlin_dir = u.config.parent()?;
-    let r: Registration = read_json(&azlin_dir.join(super::APPS_DIR).join(MANAGER_KEY).join(super::REGISTRATION_FILE))?;
-    let program = PathBuf::from(r.binary);
-    program.exists().then_some(program)
+    super::program_of(u.config.parent()?, MANAGER_KEY)
 }
 
 /// The page of the app whose downloads are in `folder`: they are called by the same word.

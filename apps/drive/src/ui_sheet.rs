@@ -15,6 +15,7 @@ use azul_appkit::l10n::label;
 
 use crate::{
     actions::{self, why_not, Action},
+    new_website::NewIn,
     browse::Entry,
     fileops::TransferKind,
     ui_more, ui_overlays, ui_sidebar, with_state, DriveState,
@@ -94,6 +95,11 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         ),
         row("azdrive-sheet-trash", "delete", ItemAct::Do(Action::Delete), true),
     ];
+    // A website is made inside the folder.
+    if entry.is_folder {
+        let at = rows.len() - 2;
+        rows.insert(at, row("azdrive-menu-new-website", "language", ItemAct::Do(Action::NewWebsite(NewIn::SelectedFolder)), false));
+    }
     // A folder of this computer can be made a page, before Properties and Delete.
     if entry.is_folder && !cloud {
         let at = rows.len() - 2;
@@ -127,10 +133,20 @@ fn versions_row() -> ItemRow {
     ItemRow { label: "azdrive-menu-versions", icon: "history", act: ItemAct::Do(Action::Versions), danger: false }
 }
 
+/// "Deploy to AzPages" in the place of "Package as page", for a folder that is a website. The tag of the row stays.
+fn for_website(s: &DriveState, row: ItemRow) -> ItemRow {
+    let is_deployed = row.act == ItemAct::Do(Action::PackageAsPage) && crate::website_folder::offer(s) == crate::website_folder::Offer::Deploy;
+    if is_deployed {
+        ItemRow { label: "azdrive-menu-deploy-azpages", icon: "cloud_upload", act: ItemAct::Do(Action::DeployToAzPages), danger: false }
+    } else {
+        row
+    }
+}
+
 /// The rows of an item's sheet with their tags: [`item_rows`], and "Versions" before Properties. Its tag is the one after all
 /// others: whether a drive keeps versions can change while the sheet is open, and no other row may change its tag with it.
 fn rows_of(s: &DriveState, entry: &Entry, cloud: bool) -> Vec<(usize, ItemRow)> {
-    let mut rows: Vec<_> = item_rows(entry, cloud, s.can_share).into_iter().enumerate().collect();
+    let mut rows: Vec<_> = item_rows(entry, cloud, s.can_share).into_iter().map(|row| for_website(s, row)).enumerate().collect();
     if !entry.is_folder && actions::has_versions(s) {
         let tag = rows.len();
         rows.insert(tag - 2, (tag, versions_row()));
@@ -238,6 +254,7 @@ fn run_item(
     if !s.selection.contains(key) {
         actions::click_item(info, app, s, key, false, false);
     }
+    let row = for_website(s, row);
     println!("AZDRIVE_SHEET {}", row.label);
     match row.act {
         ItemAct::Preview => ui_overlays::toggle_quick_look(info, app, s),

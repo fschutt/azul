@@ -810,12 +810,12 @@ fn the_documents_stylesheet_is_saved_in_document_json_and_loads_back_into_the_wi
 /// palette of AzBuilder had lost every component.
 #[test]
 fn a_file_does_not_take_the_place_of_the_built_in_components() {
-    let library = |name: &str, component: &str, replace: bool| {
+    let library = |name: &str, component: &str, shown: &str, replace: bool| {
         serde_json::json!({
             "op": "import_component_library",
             "replace": replace,
             "library": { "name": name, "version": "1.0", "description": "", "components": [
-                { "name": component, "display_name": "Mine" }
+                { "name": component, "display_name": shown }
             ] }
         })
     };
@@ -823,24 +823,240 @@ fn a_file_does_not_take_the_place_of_the_built_in_components() {
         "import_over_the_builtins",
         true,
         vec![
-            library("builtin", "mine", true),
+            library("builtin", "mine", "Mine", true),
             serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "div" }),
-            library("mylib", "mine", false),
+            library("mylib", "mine", "Mine", false),
             /* 3: the file of somebody else, with a library of the same name */
-            library("mylib", "theirs", false),
+            library("mylib", "theirs", "Theirs", false),
             serde_json::json!({ "op": "builder_insert", "parent": 0, "library": "mylib", "component": "mine" }),
             serde_json::json!({ "op": "builder_insert", "parent": 0, "library": "mylib", "component": "theirs" }),
-            library("mylib", "mine", false),
-            library("mylib", "mine", true),
+            library("mylib", "mine", "Another", false),
+            serde_json::json!({ "op": "get_library_components", "library": "mylib" }),
+            /* 8: the same file again takes nothing away */
+            library("mylib", "mine", "Mine", false),
+            library("mylib", "mine", "Another", true),
+            serde_json::json!({ "op": "get_library_components", "library": "mylib" }),
         ],
     );
     let of = |i: usize| result.steps.iter().find(|s| s.step_index == i).expect("the step ran");
     assert_eq!(of(0).status, "fail", "{}", failures(&result));
     assert!(of(0).error.as_deref().unwrap_or_default().contains("another name"), "{}", failures(&result));
     assert_eq!(of(1).status, "pass", "the built-in div is still there: {}", failures(&result));
-    for step in [2, 3, 4, 5, 7] {
+    for step in 2..=10 {
         assert_eq!(of(step).status, "pass", "step {step}: {}", failures(&result));
     }
-    assert_eq!(of(6).status, "fail", "nothing of the person's own is replaced without a word");
-    assert!(of(6).error.as_deref().unwrap_or_default().contains("already: mine."), "{}", failures(&result));
+    assert_eq!(would_replace(&result, 6), ["mylib:mine"]);
+    let shown = |step: usize| {
+        let answer = of(step).response.clone().expect("the components");
+        let of_mine = answer["value"]["components"].as_array().expect("a list").iter().find(|c| c["tag"] == "mine").cloned();
+        of_mine.expect("mine is there")["display_name"].clone()
+    };
+    assert_eq!((shown(7), shown(10)), ("Mine".into(), "Another".into()), "only after the yes");
+    assert_eq!((would_replace(&result, 8), would_replace(&result, 9)), (Vec::new(), Vec::new()));
+}
+
+/// What step `i` would have replaced; empty when it did what it was asked.
+fn would_replace(result: &E2eTestResult, i: usize) -> Vec<String> {
+    let step = result.steps.iter().find(|s| s.step_index == i).expect("the step ran");
+    let answer = step.response.clone().unwrap_or_else(|| panic!("step {i} answered nothing: {:?}", step.error));
+    if answer["type"] != "would_replace" {
+        return Vec::new();
+    }
+    answer["value"]["names"].as_array().expect("the names").iter().map(|name| name.as_str().expect("a name").to_string()).collect()
+}
+
+/// Imports `entries` into the project at `root`. The answers are those of the open (0) and of the import (1).
+fn import(root: &TempDir, entries: &[(&str, &str)], replace: bool) -> E2eTestResult {
+    run(
+        "project_import",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            serde_json::json!({ "op": "project_import_zip", "data": zip_base64(entries), "replace": replace }),
+        ],
+    )
+}
+
+/// Every file of the project but its manifest, with its text.
+fn files_of(root: &TempDir) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(root.path()).expect("below the root").to_string_lossy().replace('\\', "/");
+                files.push((name, read(&path)));
+            }
+        }
+    }
+    files.retain(|(name, _)| name != "azul-project.json");
+    files.sort();
+    files
+}
+
+fn texts(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect()
+}
+
+/// "Import ZIP" wrote over the files of the project without a word.
+#[test]
+fn a_zip_replaces_files_of_the_project_only_after_a_yes() {
+    let root = TempDir::new("zip-asks");
+    write(&root.path().join("styles/app.css"), "mine");
+    write(&root.path().join("notes.txt"), "mine too");
+    let archive = [("styles/app.css", "theirs"), ("styles/deep/new.css", "new"), ("notes.txt", "theirs too")];
+    let asked = import(&root, &archive, false);
+    assert_eq!(would_replace(&asked, 1), ["styles/app.css", "notes.txt"]);
+    assert_eq!(files_of(&root), texts(&[("notes.txt", "mine too"), ("styles/app.css", "mine")]), "\"Cancel\" is that nothing more comes");
+    assert!(!root.path().join("styles/deep").exists());
+
+    let done = import(&root, &archive, true);
+    assert_eq!(step(&done, 1).0, "pass", "{}", failures(&done));
+    assert_eq!(would_replace(&done, 1), [""; 0]);
+    let all = [("notes.txt", "theirs too"), ("styles/app.css", "theirs"), ("styles/deep/new.css", "new")];
+    assert_eq!(files_of(&root), texts(&all), "and no folder of the import is left");
+}
+
+#[test]
+fn names_that_differ_only_in_capital_letters_are_one_file() {
+    let root = TempDir::new("zip-capitals");
+    write(&root.path().join("styles/app.css"), "mine");
+    let archive = [("Styles/APP.css", "theirs")];
+    assert_eq!(would_replace(&import(&root, &archive, false), 1), ["styles/app.css"], "the name on the disk");
+    assert_eq!(files_of(&root), texts(&[("styles/app.css", "mine")]));
+    let done = import(&root, &archive, true);
+    assert_eq!(step(&done, 1).0, "pass", "{}", failures(&done));
+    assert_eq!(files_of(&root), texts(&[("styles/app.css", "theirs")]));
+    // two of the archive that would be one file
+    let (status, why) = step(&import(&root, &[("a.css", "1"), ("A.css", "2")], true), 1);
+    assert_eq!(status, "fail");
+    assert!(why.contains("same file") && why.contains("a.css"), "{why}");
+    assert_eq!(files_of(&root), texts(&[("styles/app.css", "theirs")]));
+}
+
+#[test]
+fn a_zip_brings_no_git_folder_and_does_not_put_a_file_in_the_place_of_a_folder() {
+    let root = TempDir::new("zip-git");
+    write(&root.path().join("styles/app.css"), "mine");
+    let done = import(&root, &[(".git/config", "[core] fsmonitor = evil"), (".GIT/config", "evil"), ("a.css", "a")], false);
+    assert_eq!(step(&done, 1).0, "pass", "{}", failures(&done));
+    let after = texts(&[("a.css", "a"), ("styles/app.css", "mine")]);
+    assert_eq!(files_of(&root), after);
+    for entry in ["styles", "a.css/b.css"] {
+        let (status, why) = step(&import(&root, &[("b.css", "b"), (entry, "x")], true), 1);
+        assert_eq!(status, "fail", "{entry}");
+        assert!(why.contains("in the project"), "{why}");
+        assert_eq!(files_of(&root), after, "{entry}");
+    }
+}
+
+/// The copies of the old files lie in a folder of the import while it runs: an archive that names it could write over them.
+#[test]
+fn a_zip_does_not_reach_the_copies_of_the_old_files() {
+    let root = TempDir::new("zip-copies");
+    write(&root.path().join("styles/app.css"), "mine");
+    let archive = [(".azul-import-0/old-1", "evil"), ("styles/app.css", "theirs"), ("zz", "1"), ("zz/b", "2")];
+    let (status, why) = step(&import(&root, &archive, true), 1);
+    assert_eq!(status, "fail");
+    assert!(why.contains("nothing was changed"), "{why}");
+    assert_eq!(files_of(&root), texts(&[("styles/app.css", "mine")]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zip_does_not_reach_the_git_folder_through_a_link() {
+    let root = TempDir::new("zip-git-link");
+    write(&root.path().join(".git/hooks/readme"), "mine");
+    std::os::unix::fs::symlink(".git/hooks", root.path().join("hooks")).expect("the link");
+    let done = import(&root, &[("hooks/pre-commit", "evil"), ("Hooks/readme", "evil")], true);
+    assert_eq!(step(&done, 1).0, "pass", "{}", failures(&done));
+    assert!(!root.path().join(".git/hooks/pre-commit").exists());
+    assert_eq!(read(&root.path().join(".git/hooks/readme")), "mine");
+}
+
+/// The third file cannot be moved to its place: the two before it go back.
+#[cfg(unix)]
+#[test]
+fn an_import_that_fails_in_the_middle_leaves_the_old_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new("zip-middle");
+    write(&root.path().join("styles/app.css"), "mine");
+    write(&root.path().join("tests/t.json"), "mine too");
+    let before = files_of(&root);
+    let locked = root.path().join("tests");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("the folder is locked");
+    let result = import(&root, &[("styles/app.css", "theirs"), ("new/deep/a.css", "new"), ("tests/t.json", "theirs too")], true);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("and open again");
+    let (status, why) = step(&result, 1);
+    assert_eq!(status, "fail");
+    assert!(why.contains("tests/t.json") && why.contains("nothing was changed"), "{why}");
+    assert_eq!(files_of(&root), before);
+    assert!(!root.path().join("new").exists(), "no folder of it either");
+}
+
+/// The folder has another name on the disk than in the archive, and leads out of the project.
+#[cfg(unix)]
+#[test]
+fn a_zip_does_not_follow_a_link_out_of_the_project_under_another_spelling() {
+    let root = TempDir::new("zip-link");
+    let outside = TempDir::new("zip-link-out");
+    write(&outside.path().join("app.css"), "secret");
+    std::fs::create_dir_all(root.path()).expect("the project folder");
+    std::os::unix::fs::symlink(outside.path(), root.path().join("themes")).expect("the link");
+    for name in ["themes/app.css", "Themes/app.css", "THEMES/new.css"] {
+        let (status, why) = step(&import(&root, &[(name, "theirs")], true), 1);
+        assert_eq!(status, "fail", "{name}");
+        assert!(why.contains("outside"), "{name}: {why}");
+    }
+    assert_eq!(files_of(&outside), texts(&[("app.css", "secret")]));
+}
+
+/// Loading a project replaced a component of the window that had the same name, and the question named only `document.json`.
+#[test]
+fn loading_a_project_names_what_it_would_replace_in_the_window() {
+    let root = TempDir::new("load-asks");
+    let card = |shown: &str| serde_json::json!({ "format": "azul-component", "version": 1, "library": "user", "name": "card", "display_name": shown });
+    write(&root.path().join("components/user/card.json"), &card("On the disk").to_string());
+    write(&root.path().join("components/user/other.json"), r#"{ "format": "azul-component", "library": "user", "name": "other" }"#);
+    write(
+        &root.path().join("document.json"),
+        r#"{ "format": "azul-builder-document", "version": 1, "root": { "kind": "element", "tag": "body", "attrs": {}, "children": [
+            { "kind": "element", "tag": "p", "attrs": { "id": "from-disk", "text": "Hi" }, "children": [] } ] } }"#,
+    );
+    let load = |replace: bool| serde_json::json!({ "op": "project_load", "replace": replace, "also": if replace { vec![] } else { vec!["test Login"] } });
+    let result = run(
+        "project_load_asks",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            serde_json::json!({ "op": "import_component_library", "library": { "name": "user", "version": "1", "description": "",
+                "components": [{ "name": "card", "display_name": "In the window" }] } }),
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "p", "attrs": { "id": "mine", "text": "x" } }),
+            /* 3 */
+            load(false),
+            serde_json::json!({ "op": "get_library_components", "library": "user" }),
+            serde_json::json!({ "op": "builder_get_document" }),
+            /* 6 */
+            load(true),
+            serde_json::json!({ "op": "get_library_components", "library": "user" }),
+            serde_json::json!({ "op": "builder_get_document" }),
+            /* 9: the same once more takes nothing away, not even the history */
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "p", "attrs": { "id": "second", "text": "x" } }),
+            serde_json::json!({ "op": "project_save" }),
+            serde_json::json!({ "op": "project_load" }),
+            serde_json::json!({ "op": "builder_undo" }),
+            serde_json::json!({ "op": "builder_get_document" }),
+        ],
+    );
+    assert_passes(&result);
+    let answer = |i: usize| result.steps.iter().find(|s| s.step_index == i).and_then(|s| s.response.clone()).expect("an answer").to_string();
+    assert_eq!(would_replace(&result, 3), ["document.json", "user:card", "test Login"], "and not the one that the window does not have");
+    assert!(answer(4).contains("In the window") && !answer(4).contains("\"other\"") && answer(5).contains("mine"), "nothing has changed");
+    assert_eq!(would_replace(&result, 6), [""; 0]);
+    assert!(answer(7).contains("On the disk") && answer(8).contains("from-disk"));
+    assert_eq!(would_replace(&result, 11), [""; 0]);
+    assert!(answer(13).contains("from-disk") && !answer(13).contains("second"), "undone after the load");
 }

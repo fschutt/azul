@@ -32,7 +32,7 @@ fn no_scene_name_is_there_twice() {
 
 #[test]
 fn the_scenes_of_the_pages_are_on_the_pages_section_with_the_company_site_open() {
-    for name in ["net-pages", "net-page-detail", "net-sheet-deploy", "net-sheet-rollout", "net-sheet-rollback", "net-sheet-preview", "net-sheet-preview-links", "net-networks", "net-sheet-network-new", "net-sheet-network-add"] {
+    for name in ["net-pages", "net-page-detail", "net-sheet-deploy", "net-sheet-folder-pages", "net-sheet-folder-new", "net-sheet-folder-wordpress", "net-sheet-rollout", "net-sheet-rollback", "net-sheet-preview", "net-sheet-preview-links", "net-networks", "net-sheet-network-new", "net-sheet-network-add"] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(state(&ws)["section"], "pages", "{name}");
@@ -48,6 +48,9 @@ fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
     for (name, sheet) in [
         ("net-pages", "none"),
         ("net-sheet-deploy", "deploy"),
+        ("net-sheet-folder-pages", "deploy-into"),
+        ("net-sheet-folder-new", "page-add-for"),
+        ("net-sheet-folder-wordpress", "new-site"),
         ("net-sheet-rollout", "rollout"),
         ("net-sheet-rollback", "rollback"),
         ("net-sheet-preview", "preview"),

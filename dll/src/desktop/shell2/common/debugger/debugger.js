@@ -161,7 +161,7 @@ const app = {
             'get_component_registry':    { desc: 'Get registered components',      examples: ['/get_component_registry'],                     params: [] },
             'get_libraries':             { desc: 'List registered libraries',      examples: ['/get_libraries'],                              params: [] },
             'get_library_components':    { desc: 'Get components in library',      examples: ['/get_library_components library builtin'],      params: [{ name: 'library', type: 'text', placeholder: 'builtin' }] },
-            'import_component_library':  { desc: 'Import component library (JSON)', examples: ['/import_component_library'],                    params: [{ name: 'library', type: 'text', placeholder: '{"name":"mylib","version":"1.0","components":[]}' }] },
+            'import_component_library':  { desc: 'Import component library (JSON)', examples: ['/import_component_library'],                    params: [{ name: 'library', type: 'text', placeholder: '{"name":"mylib","version":"1.0","components":[]}' }, { name: 'replace', type: 'bool', placeholder: 'true', optional: true }] },
             'export_component_library':  { desc: 'Export component library (JSON)', examples: ['/export_component_library library mylib'],       params: [{ name: 'library', type: 'text', placeholder: 'mylib' }] },
             'export_code':               { desc: 'Export app code for language',     examples: ['/export_code language rust'],                    params: [{ name: 'language', type: 'text', placeholder: 'rust' }] },
             'export_code_zip':           { desc: 'Export code as ZIP download',     examples: ['/export_code_zip language rust'],                 params: [{ name: 'language', type: 'text', placeholder: 'rust' }, { name: 'library', type: 'text', placeholder: 'mylib' }] },
@@ -687,6 +687,17 @@ const app = {
             var ms = Math.round(performance.now() - t0);
             app.debugLog('[' + ms + 'ms] ' + JSON.stringify(json).substring(0, 400), 'response');
             return json;
+        },
+
+        /**
+         * Sends `msg`, which can replace something the person has. The server names what that would be and changes nothing; only the
+         * button `yes` sends it again with `replace: true`. `null`: cancelled.
+         */
+        postAsking: async function(msg, question, yes) {
+            var res = await app.api.post(msg);
+            if (!res || !res.data || res.data.type !== 'would_replace') return res;
+            if (!await window.azExport.askToReplace(question, res.data.value.names, yes)) return null;
+            return app.api.post(Object.assign({}, msg, { replace: true }));
         },
 
         postE2e: async function(tests) {
@@ -1343,7 +1354,7 @@ const app = {
                         }
                     } else {
                         html += '<div class="form-group"><label class="form-label">' + p.name + ' (' + p.type + ')</label>' +
-                            '<input type="' + (p.type === 'number' ? 'number' : 'text') + '" class="form-control step-param-input" data-name="' + p.name + '" placeholder="' + (p.placeholder || '') + '" value="' + (p.value !== undefined ? p.value : '') + '"></div>';
+                            '<input type="' + (p.type === 'number' ? 'number' : 'text') + '" class="form-control step-param-input" data-name="' + p.name + '" data-type="' + p.type + '" placeholder="' + (p.placeholder || '') + '" value="' + (p.value !== undefined ? p.value : '') + '"></div>';
                     }
                 });
             }
@@ -1750,14 +1761,9 @@ const app = {
                         alert('Invalid component library JSON: must have "name" and "components" array.');
                         return;
                     }
-                    // A component of the same name is replaced only when the person says so.
-                    var there = await app.api.post({ op: 'get_library_components', library: libJson.name });
-                    var known = there.status === 'ok' ? ((there.data && there.data.value) || there.data || {}).components || [] : [];
-                    var same = libJson.components.map(function(c) { return c.name; }).filter(function(name) {
-                        return known.some(function(k) { return k.tag === name; });
-                    });
-                    if (same.length > 0 && !confirm('Library "' + libJson.name + '" has these components already: ' + same.join(', ') + '. Replace them?')) return;
-                    var res = await app.api.post({ op: 'import_component_library', library: libJson, replace: same.length > 0 });
+                    var res = await app.api.postAsking({ op: 'import_component_library', library: libJson },
+                        'Replace these components with those in ' + file.name + '?', 'Replace components');
+                    if (!res) return;
                     if (res.status === 'ok') {
                         var d = (res.data && res.data.value) ? res.data.value : (res.data || {});
                         var action = d.was_update ? 'Updated' : 'Imported';
@@ -1904,7 +1910,9 @@ const app = {
             var inputs = document.querySelectorAll('.step-param-input');
             var params = {};
             inputs.forEach(function(inp) {
-                if (inp.value !== '') params[inp.dataset.name] = inp.type === 'number' ? parseFloat(inp.value) : inp.value;
+                if (inp.value === '') return;
+                if (inp.dataset.type === 'bool') params[inp.dataset.name] = inp.value === 'true';
+                else params[inp.dataset.name] = inp.type === 'number' ? parseFloat(inp.value) : inp.value;
             });
             var test = app.state.tests.find(function(t) { return t.id === app.state.activeTestId; });
             test.steps.push({ op: op, params: params, breakpoint: false });
@@ -4948,6 +4956,8 @@ function _parseSlashCommand(input) {
                     var val = args[i];
                     if (param.type === 'number') {
                         payload[key] = parseFloat(val);
+                    } else if (param.type === 'bool') {
+                        payload[key] = val === 'true';
                     } else if (key === 'addresses') {
                         payload[key] = val.split(',');
                     } else if (key === 'state') {
@@ -4973,6 +4983,8 @@ function _parseSlashCommand(input) {
             var v = args[i];
             if (p.type === 'number') {
                 payload[p.name] = parseFloat(v);
+            } else if (p.type === 'bool') {
+                payload[p.name] = v === 'true';
             } else if (p.name === 'classes') {
                 payload[p.name] = args.slice(i);
                 break;

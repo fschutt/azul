@@ -218,7 +218,7 @@ fn the_scene_of_a_state_holds_what_the_state_shows() {
             assert_eq!(values.get("endpoint").map(String::as_str), Some("https://s3.example.org"));
             assert!(!values.contains_key("secret_access_key"), "a secret typed in a form is not written");
         }
-        Some(SceneDialog::Links { .. } | SceneDialog::Versions { .. }) | None => panic!("the form"),
+        Some(SceneDialog::Links { .. } | SceneDialog::Versions { .. } | SceneDialog::NewWebsite { .. }) | None => panic!("the form"),
     }
 }
 
@@ -536,6 +536,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         sheet: _,
         can_share: _,
         follow: _,
+        website: _,
         text_scale: _,
         renaming: _,
         column_drag: _,

@@ -28,7 +28,6 @@ pub mod phpscan;
 pub mod places;
 pub mod project;
 pub mod propose;
-pub mod recognise;
 pub mod report;
 pub mod review;
 pub mod rewrite;
@@ -42,6 +41,8 @@ pub mod split;
 pub mod values;
 pub mod walk;
 pub mod workflow;
+
+pub use azlin_sdt::recognise;
 
 use std::{
     fs,
@@ -330,7 +331,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let overlay_paths: Vec<String> = overlay.iter().flat_map(|laid| laid.files.iter().map(|file| file.path.clone())).collect();
     let mut warnings = Vec::new();
     if tree.capped {
-        warnings.push(format!("the repository has more files than the cap of {}: the rest were not looked at", request.walk.capped().max_files));
+        warnings.push({
+            let caps = request.walk.capped();
+            format!("the repository has more than {} files or more than {} folders: the rest were not looked at", caps.max_files, caps.max_folders)
+        });
     }
     for (path, why) in &tree.skipped {
         warnings.push(format!("{path}: left out, {why}"));

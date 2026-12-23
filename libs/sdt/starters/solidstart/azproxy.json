@@ -1,0 +1,11 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": ".output/public" },
+  "routes": { "index": ["index.html"] },
+  "cache": [
+    { "match": "/_build/assets/*", "ttl": "1y", "immutable": true },
+    { "match": "*.html", "ttl": "0", "revalidate": true }
+  ],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/_build/assets/*"] }
+}

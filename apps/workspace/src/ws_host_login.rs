@@ -202,6 +202,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
             ws.lock();
+            // whoever signs in next is asked anew
+            ws.waiting.clear();
             if crate::ws_team::waits_untold(ws) {
                 out.push(Effect::Save);
             }

@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block main %}
+<h1>{{ page.title }}</h1>
+{{ page.content | safe }}
+<p><a href="/">{{ config.title }}</a></p>
+{% endblock %}

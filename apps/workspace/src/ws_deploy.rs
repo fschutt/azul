@@ -28,7 +28,7 @@ use azworkspace_core::{
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -46,6 +46,8 @@ use crate::{
 pub(crate) enum DeploySheet {
     /// The form of a new version: the folder or the file, where it goes, whether it waits.
     Deploy { page: String },
+    /// A folder came from another program: the question which page it goes to.
+    Into { folder: String },
     /// The share of the visitors that gets a version.
     Rollout { page: String },
     /// The question before the visitors go back.
@@ -63,7 +65,7 @@ impl DeploySheet {
     pub(crate) fn page(&self) -> &str {
         match self {
             DeploySheet::Deploy { page } | DeploySheet::Rollout { page } | DeploySheet::RollBack { page } | DeploySheet::Preview { page } | DeploySheet::Links { page } => page,
-            DeploySheet::Memory { .. } => "",
+            DeploySheet::Into { .. } | DeploySheet::Memory { .. } => "",
         }
     }
 }
@@ -140,6 +142,12 @@ pub(crate) enum DeployAct {
     Sheet(DeploySheet),
     /// A sheet is left: a phone goes back to the page it was opened from.
     Back(Option<String>),
+    /// Another program (AzDrive) wants this folder deployed.
+    Folder(String),
+    /// The form of a new version of `page` opens with `folder` in it.
+    Form { page: String, folder: String },
+    /// This folder gets a page of its own.
+    NewPage(String),
     Source(SourceKind),
     /// Reads what the folder in the form holds.
     LookFolder,
@@ -269,6 +277,10 @@ pub(crate) struct DeployUi {
     /// The folder or file each page was deployed from last in this run (the form starts with it).
     pub(crate) paths: BTreeMap<String, String>,
     pub(crate) drafts: DeployDrafts,
+    /// The path in the form as another program, a dialog or the last deploy gave it: every letter of it counts, a space at its end too.
+    pub(crate) given: String,
+    /// The folder that gets a page of its own, while the look says which form it needs.
+    pub(crate) new_page: Option<String>,
 }
 
 impl DeployUi {
@@ -277,10 +289,21 @@ impl DeployUi {
         self.shown.clear();
     }
 
+    /// Puts a path into the form that nobody typed.
+    pub(crate) fn give(&mut self, path: String) {
+        self.given.clone_from(&path);
+        self.drafts.path = path;
+    }
+
+    /// The path in the form. The spaces around a typed one are none of it.
+    pub(crate) fn path(&self) -> &str {
+        if self.drafts.path == self.given { &self.given } else { self.drafts.path.trim() }
+    }
+
     /// What the folder that stands in the form holds; none while nobody looked at it.
     pub(crate) fn look(&self) -> Option<&FolderLook> {
         match &self.folder {
-            FolderState::Seen { path, look } if path == self.drafts.path.trim() && self.source == SourceKind::Folder => Some(look),
+            FolderState::Seen { path, look } if path == self.path() && self.source == SourceKind::Folder => Some(look),
             FolderState::Seen { .. } | FolderState::Unseen | FolderState::Looking { .. } | FolderState::Unread { .. } => None,
         }
     }
@@ -315,7 +338,7 @@ impl DeployUi {
     /// Whether the project in the folder can get a workflow: its pages are not made, and azci has the program that makes them. For a project with an
     /// `azproxy.json` azproxy has said it.
     pub(crate) fn can_have_a_workflow(&self) -> bool {
-        if let Some(FolderLook::HasSiteFile { workflow }) = self.look() {
+        if let Some(FolderLook::HasSiteFile { workflow, .. }) = self.look() {
             return workflow.is_some();
         }
         let made = self.chosen_site().and_then(|at| self.sites().get(at)).is_some_and(|site| site.pages == SitePages::Made);
@@ -361,6 +384,8 @@ impl Default for DeployUi {
             notified: BTreeSet::new(),
             paths: BTreeMap::new(),
             drafts: DeployDrafts::default(),
+            given: String::new(),
+            new_page: None,
         }
     }
 }
@@ -392,7 +417,7 @@ impl Job {
     /// What it does, as far as a sign-out goes.
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
-            Call::Look | Call::Folder { .. } | Call::Smaller { .. } => Kind::Looks,
+            Call::Look | Call::Folder { .. } | Call::NewPage { .. } | Call::Smaller { .. } => Kind::Looks,
             Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Sync { .. } | Call::Pin { .. } | Call::Memory { .. } | Call::Workflow { .. } => Kind::Changes,
         }
     }
@@ -401,7 +426,7 @@ impl Job {
     pub(crate) const fn left(&self) -> Left {
         match &self.call {
             Call::Sync { .. } => Left::Servers,
-            Call::Look | Call::Folder { .. } | Call::Smaller { .. } | Call::Workflow { .. } | Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Pin { .. } | Call::Memory { .. } => Left::Page,
+            Call::Look | Call::Folder { .. } | Call::NewPage { .. } | Call::Smaller { .. } | Call::Workflow { .. } | Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Pin { .. } | Call::Memory { .. } => Left::Page,
         }
     }
 }
@@ -423,6 +448,8 @@ enum Call {
     Look,
     /// What a folder of this computer holds. It asks no machine.
     Folder { path: String },
+    /// The same for a folder that gets a page of its own.
+    NewPage { folder: String },
     /// The workflow of a project of this computer. It asks no machine.
     Workflow { page: Id, plan: WorkflowPlan },
 }
@@ -445,6 +472,7 @@ pub(crate) enum What {
     Smaller,
     Look,
     Folder,
+    NewPage,
     Workflow,
 }
 
@@ -475,6 +503,8 @@ pub(crate) struct Answer {
     pub(crate) memory: Option<(u64, u64)>,
     /// What a folder holds, after a look at one.
     pub(crate) folder: Option<FolderState>,
+    /// The folder that gets a page of its own, and what it holds.
+    pub(crate) for_page: Option<(String, Result<FolderLook, PagesError>)>,
     /// The folder that was read, and what it has made smaller.
     pub(crate) smaller: Option<(String, Vec<Smaller>)>,
     /// The Pages network that was changed (its name), and what that showed about it.
@@ -491,7 +521,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, for_page: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -511,7 +541,7 @@ impl Collected {
     }
 
     /// Keeps the answer of a call; after a refusal the rest of the calls are not made.
-    fn take(&mut self, result: Result<Delivery, azworkspace_core::pages_backend::PagesError>) -> bool {
+    fn take(&mut self, result: Result<Delivery, PagesError>) -> bool {
         match result {
             Ok(delivery) => {
                 self.deliveries.push(delivery);
@@ -525,7 +555,7 @@ impl Collected {
     }
 
     /// Keeps the first refusal: its words, and what azproxy said.
-    fn refuse(&mut self, error: &azworkspace_core::pages_backend::PagesError) {
+    fn refuse(&mut self, error: &PagesError) {
         if self.failure.is_none() {
             self.failure = Some(error.words());
             self.why = error.log_text().map(|text| text.chars().take(300).collect());
@@ -681,6 +711,12 @@ pub(crate) fn run(job: Job) -> Answer {
             });
             answer
         }
+        Call::NewPage { folder } => {
+            let mut answer = Answer::new(What::NewPage, None, at);
+            let look = backend.look_folder(&folder);
+            answer.for_page = Some((folder, look));
+            answer
+        }
         Call::Workflow { page, plan } => {
             let mut answer = Answer::new(What::Workflow, Some(page), at);
             match backend.write_workflow(&plan) {
@@ -726,6 +762,10 @@ pub(crate) enum Out {
     Quietly(Job),
     /// The page is shown (a phone's sheet of a page), after a sheet of the calls was left.
     Page(String),
+    /// The form of a new page opens, for this folder. `address`: the one the folder names already.
+    NewPage { folder: String, address: Option<String> },
+    /// The form of a new site opens, for the WordPress in this folder.
+    NewSite { folder: String, address: Option<String>, setup: FolderSetup },
 }
 
 /// What the screen asks of its host.
@@ -768,7 +808,7 @@ pub(crate) fn due(st: &DeployUi, model: &Workspace, f: &Facts<'_>) -> Option<Dep
 
 /// The look at the folder that stands in the form, when nobody looked at it yet.
 pub(crate) fn folder_due(st: &DeployUi, sheet: Option<&DeploySheet>) -> Option<DeployAct> {
-    let path = st.drafts.path.trim();
+    let path = st.path();
     let open = matches!(sheet, Some(DeploySheet::Deploy { .. })) && st.source == SourceKind::Folder && !path.is_empty();
     (open && st.folder.path() != Some(path)).then_some(DeployAct::LookFolder)
 }
@@ -800,6 +840,7 @@ pub(crate) fn lines(st: &DeployUi, model: &Workspace) -> Vec<Line> {
 pub(crate) fn name(sheet: &DeploySheet) -> &'static str {
     match sheet {
         DeploySheet::Deploy { .. } => "deploy",
+        DeploySheet::Into { .. } => "deploy-into",
         DeploySheet::Rollout { .. } => "rollout",
         DeploySheet::RollBack { .. } => "rollback",
         DeploySheet::Preview { .. } => "preview",
@@ -837,7 +878,8 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
         return;
     }
     st.forget_links();
-    st.drafts.path.clear();
+    st.new_page = None;
+    st.give(String::new());
     cmds.push(Cmd::Unfocus);
     cmds.push(Cmd::Notice(None));
     let page = sheet.page().to_string();
@@ -847,14 +889,14 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
             st.forget_folder();
             st.staged = true;
             st.advanced = Advanced::Closed;
-            st.drafts.path = st.paths.get(&page).cloned().unwrap_or_default();
+            st.give(st.paths.get(&page).cloned().unwrap_or_default());
         }
         DeploySheet::Rollout { .. } | DeploySheet::Preview { .. } => {
             st.version = default_version(model, &page);
             st.percent = 25;
             st.minutes = DEFAULT_MINUTES;
         }
-        DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
+        DeploySheet::Into { .. } | DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
         DeploySheet::Memory { network } => {
             let net = model.network(network);
             st.drafts.memory_mb = net.and_then(|n| n.memory_mb).unwrap_or(DEFAULT_MEMORY_MB).to_string();
@@ -862,6 +904,74 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
         }
     }
     cmds.push(Cmd::Open(sheet));
+}
+
+/// The pages that a new version can go to now.
+pub(crate) fn pages_that_take(model: &Workspace, f: &Facts<'_>) -> Vec<Id> {
+    model.pages.list.iter().filter(|page| why_not(model, f, &page.id).is_none()).map(|page| page.id.clone()).collect()
+}
+
+/// Why no folder can be taken from another program now; `None` when one can.
+pub(crate) fn takes_no_folder(model: &Workspace, f: &Facts<'_>) -> Option<Words> {
+    if !f.may_manage_servers(model) {
+        return Some(Words::new("azworkspace-pages-not-allowed"));
+    }
+    let has_servers = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().any(|network| !network.members.is_empty());
+    (!has_servers).then(|| Words::new("azworkspace-file-no-servers"))
+}
+
+/// A folder came from another program. The one page that was deployed from it in this run gets the next version; else the person says which
+/// page, and where there is none yet, the folder gets one of its own.
+fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
+    if let Some(words) = takes_no_folder(model, f) {
+        cmds.push(Cmd::Notice(Some(words)));
+        return;
+    }
+    let pages = pages_that_take(model, f);
+    let its_pages: Vec<&Id> = pages.iter().filter(|page| st.paths.get(*page) == Some(&folder)).collect();
+    match its_pages.as_slice() {
+        [page] => open_form(st, model, f, (*page).clone(), folder, cmds),
+        [] if pages.is_empty() => new_page(st, f, folder, cmds),
+        [] | [_, _, ..] => open_sheet(st, model, f, DeploySheet::Into { folder }, cmds),
+    }
+}
+
+/// A folder gets a page of its own: a look at it says which form asks for the rest.
+fn new_page(st: &mut DeployUi, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
+    st.new_page = Some(folder.clone());
+    cmds.push(Cmd::Notice(None));
+    cmds.push(Cmd::Out(Out::Quietly(Job { backend: f.backends.pages.clone(), call: Call::NewPage { folder }, looks: Vec::new() })));
+}
+
+/// The look came back: a WordPress that is set up on the servers needs an admin and a database, any other site a name and an address.
+fn new_page_for(st: &mut DeployUi, folder: String, look: Result<FolderLook, PagesError>, at: u64, cmds: &mut Vec<Cmd>) {
+    // something else was opened meanwhile
+    if st.new_page.as_ref() != Some(&folder) {
+        return;
+    }
+    st.new_page = None;
+    match look {
+        Ok(FolderLook::HasSiteFile { address, setup: Some(setup), .. }) => cmds.push(Cmd::Out(Out::NewSite { folder, address, setup })),
+        Ok(FolderLook::HasSiteFile { address, setup: None, .. }) => cmds.push(Cmd::Out(Out::NewPage { folder, address })),
+        Ok(FolderLook::Php(_) | FolderLook::Sites(_) | FolderLook::NoneKnown) => cmds.push(Cmd::Out(Out::NewPage { folder, address: None })),
+        Err(error) => {
+            if let Some(why) = error.log_text() {
+                cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
+            }
+            cmds.push(Cmd::Notice(Some(error.words())));
+        }
+    }
+}
+
+/// The form of a new version of `page`, with `folder` in it. A page that takes no version now says why.
+fn open_form(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, page: String, folder: String, cmds: &mut Vec<Cmd>) {
+    if let Some(reason) = why_not(model, f, &page) {
+        cmds.push(Cmd::Close);
+        cmds.push(Cmd::Notice(Some(Words::new(reason))));
+        return;
+    }
+    open_sheet(st, model, f, DeploySheet::Deploy { page }, cmds);
+    st.give(folder);
 }
 
 // ---- the plans: what the model makes of a button ----
@@ -898,7 +1008,7 @@ fn folder_not_ready(st: &DeployUi) -> Option<Words> {
 }
 
 fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
-    let path = st.drafts.path.trim();
+    let path = st.path();
     if path.is_empty() {
         return Err(Words::new("azworkspace-pages-deploy-path-empty"));
     }
@@ -920,7 +1030,7 @@ fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> P
 
 /// The workflow of the folder in the form, for the host of the page. No server is asked before or after it.
 fn plan_workflow(st: &DeployUi, model: &Workspace, page: &str) -> Planned {
-    let path = st.drafts.path.trim();
+    let path = st.path();
     if path.is_empty() {
         return Err(Words::new("azworkspace-pages-deploy-path-empty"));
     }
@@ -937,7 +1047,7 @@ fn plan_workflow(st: &DeployUi, model: &Workspace, page: &str) -> Planned {
 }
 
 fn plan_smaller(st: &DeployUi) -> Planned {
-    match st.drafts.path.trim() {
+    match st.path() {
         "" => Err(Words::new("azworkspace-pages-deploy-path-empty")),
         folder => Ok((Call::Smaller { folder: folder.to_string() }, Vec::new())),
     }
@@ -1047,7 +1157,7 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
     let version = || st.version.clone().or_else(|| default_version(model, page));
     match sheet {
         DeploySheet::Deploy { .. } => {
-            let typed = st.drafts.path.trim();
+            let typed = st.path();
             let empty = match st.source {
                 SourceKind::Folder => "FOLDER",
                 SourceKind::Sdt => "FILE",
@@ -1064,7 +1174,7 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
             .and_then(|label| model.plan_page_preview(&c, page, &label, st.minutes).ok())
             .map(|plans| plans.iter().map(azworkspace_core::pages_net::PreviewPlan::command).collect())
             .unwrap_or_default(),
-        DeploySheet::Links { .. } => Vec::new(),
+        DeploySheet::Into { .. } | DeploySheet::Links { .. } => Vec::new(),
         DeploySheet::Memory { network } => {
             let Ok((memory_mb, headroom_mb)) = parse_memory_drafts(st) else { return Vec::new() };
             model.plan_network_memory(&c, network, memory_mb, headroom_mb).map(|plan| vec![plan.command()]).unwrap_or_default()
@@ -1102,9 +1212,12 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
                 cmds.push(Cmd::Close);
             }
         },
+        DeployAct::Folder(folder) => take_folder(st, model, f, folder, &mut cmds),
+        DeployAct::Form { page, folder } => open_form(st, model, f, page, folder, &mut cmds),
+        DeployAct::NewPage(folder) => new_page(st, f, folder, &mut cmds),
         DeployAct::Source(kind) => st.source = kind,
         DeployAct::LookFolder => {
-            let path = st.drafts.path.trim().to_string();
+            let path = st.path().to_string();
             st.forget_folder();
             st.folder = FolderState::Looking { path: path.clone() };
             cmds.push(Cmd::Out(Out::Quietly(Job { backend: f.backends.pages.clone(), call: Call::Folder { path }, looks: Vec::new() })));
@@ -1133,7 +1246,7 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
                 Some(DeploySheet::Deploy { page }) => {
                     let planned = plan_deploy(st, model, f, page);
                     if planned.is_ok() {
-                        let path = st.drafts.path.trim().to_string();
+                        let path = st.path().to_string();
                         st.paths.insert(page.clone(), path);
                     }
                     if start(f, planned, "azworkspace-busy-pages-deploy", &mut cmds) {
@@ -1239,7 +1352,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
         What::Memory => Some(Words::new("azworkspace-pages-done-memory")),
         What::Workflow => Some(Words::new("azworkspace-pages-done-workflow").arg("file", answer.label.clone()?)),
-        What::Preview | What::Sync | What::Smaller | What::Look | What::Folder => None,
+        What::Preview | What::Sync | What::Smaller | What::Look | What::Folder | What::NewPage => None,
     }
 }
 
@@ -1272,11 +1385,15 @@ pub(crate) fn update_silence(st: &mut DeployUi, model: &Workspace, reads: &[Netw
 }
 
 /// Puts an answer into the screen: the words for the person, what the model notes, what the machines hold.
-pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
+pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    if let Some((folder, look)) = answer.for_page.take() {
+        new_page_for(st, folder, look, answer.at, &mut cmds);
+        return cmds;
+    }
     if let Some(found) = &answer.folder {
         // the answer to a path that was changed meanwhile is nobody's
-        if found.path() == Some(st.drafts.path.trim()) {
+        if found.path() == Some(st.path()) {
             st.folder = found.clone();
             st.choose(Made::Unsaid);
         }
@@ -1321,6 +1438,8 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
                 let name_of = |proxy: &str| model.proxy_label(proxy);
                 delivery.words(&name_of)
             };
+            // a folder that comes from another program next opens its form over the sentence
+            cmds.extend(missed.iter().map(|words| Cmd::Log(answer.at, words.clone())));
             let learned = answer.learned.as_ref().and_then(|(network, learned)| model.learn(NetworkKind::Pages, network, learned, f.limits));
             // after a change that no machine knows, a machine that was taken out is shown again: no other computer put it in
             let waits = answer.learned.as_ref().and_then(|(network, _)| answer.sent.iter().find(|(name, _)| name == network)).and_then(|(_, sent)| sent.words());

@@ -21,6 +21,8 @@ use azul_appkit::{
     },
 };
 
+use crate::wish::Wish;
+
 /// One megabyte.
 pub const MB: u64 = 1024 * 1024;
 
@@ -1744,38 +1746,54 @@ pub fn civil_date(unix: u64) -> (i32, u32, u32, u32) {
     (year, month, day, weekday)
 }
 
-/// Takes the manager's own switch out of `argv` (without the program name): `--apply <key>`,
-/// an app's "Update now" (the app's key, `azwriter`). The rest, in order, is azlin-appkit's.
+/// Takes the own switches of AzWorkspace out of `argv` (without the program name): `--apply <key>`, an app's "Update now" (the app's key,
+/// `azwriter`), and `--deploy <folder>`, AzDrive's "Deploy to AzPages". The rest, in order, is azlin-appkit's.
 ///
 /// # Errors
 ///
-/// The reason, for an `--apply` without a key or with one no app has.
-pub fn split_switches<I, S>(argv: I) -> Result<(Option<String>, Vec<String>), String>
+/// The reason: a switch without its value, a key that no app has, a folder that is not there, or more than one of the switches.
+pub fn split_switches<I, S>(argv: I) -> Result<(Wish, Vec<String>), String>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let argv: Vec<String> = argv.into_iter().map(Into::into).collect();
-    let mut apply = None;
-    let mut rest = Vec::with_capacity(argv.len());
-    let mut i = 0;
-    while i < argv.len() {
-        let key = match argv[i].split_once('=') {
-            Some(("--apply", v)) => Some(v.to_string()),
-            _ if argv[i] == "--apply" => {
-                i += 1;
-                Some(argv.get(i).cloned().ok_or("--apply needs an app's key")?)
-            }
-            _ => None,
+    let mut argv = argv.into_iter().map(Into::into);
+    let mut wish = Wish::Window;
+    let mut rest = Vec::new();
+    while let Some(word) = argv.next() {
+        let (flag, value) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (word.as_str(), None),
         };
-        match key {
-            Some(key) if entry(&key).is_some() => apply = entry(&key).map(|e| e.key.to_string()),
-            Some(key) => return Err(format!("--apply: no app is called {key:?}")),
-            None => rest.push(argv[i].clone()),
+        let next = match flag {
+            "--apply" => {
+                let key = value.or_else(|| argv.next()).ok_or("--apply needs an app's key")?;
+                Wish::Update(entry(&key).ok_or_else(|| format!("--apply: no app is called {key:?}"))?.key.to_string())
+            }
+            "--deploy" => {
+                let folder = value.or_else(|| argv.next()).ok_or("--deploy needs a folder")?;
+                Wish::Deploy(folder_of(&folder)?)
+            }
+            _ => {
+                rest.push(word);
+                continue;
+            }
+        };
+        if wish != Wish::Window {
+            return Err("--apply and --deploy: one of them at a time".to_string());
         }
-        i += 1;
+        wish = next;
     }
-    Ok((apply, rest))
+    Ok((wish, rest))
+}
+
+/// The folder of `--deploy` from the top of the disk: the window that shows it may have been started in another folder.
+fn folder_of(typed: &str) -> Result<String, String> {
+    let folder = std::path::absolute(typed).map_err(|error| format!("--deploy {typed:?}: {error}"))?;
+    if !folder.is_dir() {
+        return Err(format!("--deploy: there is no folder {typed:?}"));
+    }
+    folder.into_os_string().into_string().map_err(|_| format!("--deploy: the name of {typed:?} is not UTF-8"))
 }
 
 /// The update source as the user typed it: `None` for an empty field (no source), the address
@@ -3256,8 +3274,8 @@ mod model_tests {
     #[test]
     fn an_app_installed_under_its_former_name_is_the_app_under_its_new_one() {
         assert_eq!(entry("azkeys").map(|e| e.key), Some("azpasswordmanager"));
-        let (apply, _) = split_switches(["--apply", "azkeys"]).unwrap();
-        assert_eq!(apply.as_deref(), Some("azpasswordmanager"));
+        let (wish, _) = split_switches(["--apply", "azkeys"]).unwrap();
+        assert_eq!(wish, Wish::Update("azpasswordmanager".to_string()));
         let dir = TempDir::new("installmgr-renamed");
         let f = fetching(dir.path());
         write_json(
@@ -3278,14 +3296,32 @@ mod model_tests {
 
     #[test]
     fn the_apply_switch_names_an_app_and_the_rest_is_the_kits() {
-        let (apply, rest) = split_switches(["--apply", "azwriter", "--theme=flora"]).unwrap();
-        assert_eq!(apply.as_deref(), Some("azwriter"));
+        let (wish, rest) = split_switches(["--apply", "azwriter", "--theme=flora"]).unwrap();
+        assert_eq!(wish, Wish::Update("azwriter".to_string()));
         assert_eq!(rest, vec!["--theme=flora"]);
-        let (apply, rest) = split_switches(["--apply=azmail"]).unwrap();
-        assert_eq!((apply.as_deref(), rest.len()), (Some("azmail"), 0));
+        let (wish, rest) = split_switches(["--apply=azmail"]).unwrap();
+        assert_eq!((wish, rest.len()), (Wish::Update("azmail".to_string()), 0));
         assert!(split_switches(["--apply"]).is_err());
         assert!(split_switches(["--apply", "notepad"]).is_err());
-        assert_eq!(split_switches(Vec::<String>::new()).unwrap(), (None, Vec::new()));
+        assert_eq!(split_switches(Vec::<String>::new()).unwrap(), (Wish::Window, Vec::new()));
+    }
+
+    #[test]
+    fn the_deploy_switch_names_a_folder_that_is_there() {
+        let dir = TempDir::new("installmgr-deploy-switch");
+        let folder = dir.path().join("My = site");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = folder.to_str().unwrap().to_string();
+        let (wish, rest) = split_switches(["--size", "800x600", "--deploy", &text]).unwrap();
+        assert_eq!((wish, rest), (Wish::Deploy(text.clone()), vec!["--size".to_string(), "800x600".to_string()]));
+        // an equals sign in the name stays
+        assert_eq!(split_switches([format!("--deploy={text}")]).unwrap().0, Wish::Deploy(text.clone()));
+        assert!(split_switches(["--deploy"]).is_err());
+        assert!(split_switches(["--deploy", &format!("{text}-gone")]).is_err());
+        assert!(split_switches(["--deploy", &text, "--apply", "azwriter"]).is_err());
+        // a folder that is named from here is said from the top of the disk
+        let (wish, _) = split_switches(["--deploy", "."]).unwrap();
+        assert!(matches!(wish, Wish::Deploy(folder) if std::path::Path::new(&folder).is_absolute()));
     }
 
     #[test]
