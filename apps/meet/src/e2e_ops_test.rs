@@ -107,7 +107,7 @@ fn the_stage_op_puts_people_pictures_a_screen_and_menus_into_the_demo_call() {
     assert_eq!(view.stage.as_ref().map(|t| (t.kind(), t.name.as_str())), Some((tiles::TileKind::Screen, "Bernd")));
     let tile = |name: &str| view.tiles.iter().find(|t| t.name == name).expect("a tile").clone();
     assert!(tile("Anna").speaking && tile("Anna").still.is_some() && tile("Carla").muted && tile("Dario").hand);
-    assert!(view.call.hand && view.mic_denied && view.call.popup.is_some());
+    assert!(view.call.hand && view.microphone == crate::mic_state::MicState::NotAllowed && view.call.popup.is_some());
     assert_eq!((view.call.reactions.len(), view.call.captions.len(), view.knocks.len()), (1, 1, 1));
     assert!(stage(&mut s, &serde_json::json!({ "pinned": "Nobody" })).is_err());
     assert_eq!(stage(&mut s, &serde_json::json!({ "people": 100_000 })), Ok(MAX_PEOPLE), "capped");

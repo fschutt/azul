@@ -218,6 +218,7 @@ mod l10n;
 mod l10n_tests;
 mod pace;
 mod peer_chat;
+mod mic_state;
 mod nav;
 mod notes;
 mod rate;
@@ -870,6 +871,8 @@ struct MeetState {
     camera_denied: bool,
     /// The system refused the microphone: the level meter says so instead of sitting at zero.
     mic_denied: bool,
+    /// When it was switched on and heard last (`mic_state.rs`).
+    mic_clock: mic_state::MicClock,
     /// A still of the test pattern, made once with `pattern_video`: the own camera tile and the
     /// waiting room's preview show it as a camera would show its picture.
     pattern_still: Option<ImageRef>,
@@ -1116,6 +1119,7 @@ impl MeetState {
             pattern_video: false,
             camera_denied: false,
             mic_denied: false,
+            mic_clock: mic_state::MicClock::default(),
             pattern_still: None,
             pattern_clocks: [
                 video_wire::PatternClock::new(video_wire::PATTERN_FPS),
@@ -1836,7 +1840,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         tone_mic: s.tone_mic,
         pattern_video: s.pattern_video,
         camera_denied: s.camera_denied,
-        mic_denied: s.mic_denied,
+        microphone: mic_state::state(s),
         pattern_still: s.pattern_still.clone(),
         mirror: s.mirror,
         screen_renditions: my_renditions(s, SCREEN_TRACK),
@@ -1900,7 +1904,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             form: s.form,
         },
         call: stage_view(s),
-        no_microphone: s.devices_listed && s.mics.is_empty() && !s.tone_mic,
         room_title: current_room_title(s),
         link_strength: link_strength_now(s),
         transcribe: transcribe::view(s),
