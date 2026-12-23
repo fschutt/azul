@@ -731,6 +731,10 @@ fn move_in(
     move_files(hands, incoming, &at.current())
 }
 
+/// How long a lock is asked for before it counts as taken. A lock that was let go can stay for a moment: a program that this one starts holds
+/// all its open files, the lock too, until it runs its own code.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The lock of an app while something is installed, reverted or removed. AzWorkspace may run twice, and an app asks for its own update.
 pub struct Lock {
     _file: std::fs::File,
@@ -753,14 +757,24 @@ impl Lock {
             .truncate(false)
             .open(path)
             .map_err(|e| Refusal::disk(path, &e, Why::NotWritable))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Lock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                refuse(Why::Busy, format!("{} is taken", path.display()))
+        let end = std::time::Instant::now() + PATIENCE;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                    std::thread::sleep(PATIENCE / 50);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return refuse(Why::Busy, format!("{} is taken", path.display()));
+                }
+                // A disk without locks: nothing holds two at once apart there, as for every other program on it.
+                Err(std::fs::TryLockError::Error(e)) if knows_no_locks(&e) => {
+                    return Ok(Lock { _file: file });
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(Refusal::disk(path, &e, Why::NotWritable));
+                }
             }
-            // A disk without locks: nothing holds two at once apart there, as for every other program on it.
-            Err(std::fs::TryLockError::Error(e)) if knows_no_locks(&e) => Ok(Lock { _file: file }),
-            Err(std::fs::TryLockError::Error(e)) => Err(Refusal::disk(path, &e, Why::NotWritable)),
         }
     }
 }
