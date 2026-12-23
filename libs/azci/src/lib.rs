@@ -235,6 +235,7 @@ mod tools;
 mod tools_list;
 pub mod update;
 pub mod update_record;
+mod upload_paths;
 mod workaround;
 mod workaround_cmd;
 mod workflow;

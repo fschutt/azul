@@ -46,7 +46,9 @@ use crate::{
     stepwise::{tail_of, Workspace},
     swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
-    tool_use, workaround,
+    tool_use,
+    upload_paths::{self, Hidden},
+    workaround,
     workflow::{self, Arch, Job, Step, What, Workflow},
 };
 
@@ -72,7 +74,7 @@ pub enum Act {
     Run { script: String, interpreter: String, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
     Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
     /// `must`: a step that finds no file has failed (`if-no-files-found: error`).
-    Upload { name: String, paths: Vec<String>, must: bool },
+    Upload { name: String, paths: Vec<String>, must: bool, hidden: Hidden },
     /// `actions/cache`: restore the folders, and save them when the job has passed. `left_out` paths were not below the job's folder.
     Cache { key: String, restore_keys: Vec<String>, paths: Vec<String>, restore: bool, save: bool, left_out: usize },
     Toolchain { command: String },
@@ -370,13 +372,14 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         return Act::NoRun("azci does not put artifacts together".to_string());
     }
     if is("actions/upload-artifact") {
-        let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
-        return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error") };
+        let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+        let hidden = if with.get("include-hidden-files").is_some_and(|v| v == "true") { Hidden::Taken } else { Hidden::LeftOut };
+        return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error"), hidden };
     }
     // the pages of a site are an artifact; where they go is the business of the run (`ci_pages.rs`)
     if is("actions/upload-pages-artifact") {
         let (name, paths) = crate::ci_pages::upload_of(with);
-        return Act::Upload { name, paths, must: true };
+        return Act::Upload { name, paths, must: true, hidden: Hidden::Taken };
     }
     if is("actions/configure-pages") {
         return Act::Own("the address of the pages is the one that azproxy serves".to_string(), Vec::new());
@@ -1321,35 +1324,21 @@ fn give_artifact(from: &Path, work: &Path, to: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies a file or a folder of the work folder into an artifact, links as the files they point at (as `actions/upload-artifact` does). A
-/// link that leads out of the work folder, or to a folder, is refused.
-fn take_artifact(work: &Path, source: &Path, to: &Path) -> Result<(), String> {
-    fn take(inside: &Path, from: &Path, to: &Path) -> Result<(), String> {
-        let failed = |e: std::io::Error| crate::fsio::io_error(from, &e);
-        let meta = fs::symlink_metadata(from).map_err(failed)?;
-        if meta.is_dir() {
-            fs::create_dir_all(to).map_err(|e| crate::fsio::io_error(to, &e))?;
-            for entry in fs::read_dir(from).map_err(failed)? {
-                let entry = entry.map_err(failed)?;
-                if step_place::is_ours(&entry.file_name().to_string_lossy()) {
-                    continue;
-                }
-                take(inside, &entry.path(), &to.join(entry.file_name()))?;
-            }
-            return Ok(());
-        }
-        let real = if meta.file_type().is_symlink() { from.canonicalize().map_err(failed)? } else { from.to_path_buf() };
-        if meta.file_type().is_symlink() && !(real.starts_with(inside) && real.is_file()) {
-            return Err(format!("{} is a link that leads out of the job's folder or to a folder", from.display()));
-        }
-        // a pipe or a device would hold azci for ever
-        if !fs::metadata(&real).map_err(failed)?.is_file() {
-            return Err(format!("{} is no file and no folder", from.display()));
-        }
-        fs::copy(&real, to).map(|_| ()).map_err(failed)
-    }
+/// Copies a file of the work folder into an artifact, a link as the file it points at (as `actions/upload-artifact` does). A link that leads out
+/// of the work folder, or to a folder, is refused.
+fn take_artifact(work: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| crate::fsio::io_error(from, &e);
     let inside = work.canonicalize().map_err(|e| crate::fsio::io_error(work, &e))?;
-    take(&inside, source, to)
+    let is_link = fs::symlink_metadata(from).map_err(failed)?.file_type().is_symlink();
+    let real = if is_link { from.canonicalize().map_err(failed)? } else { from.to_path_buf() };
+    if is_link && !(real.starts_with(inside) && real.is_file()) {
+        return Err(format!("{} is a link that leads out of the job's folder or to a folder", from.display()));
+    }
+    // a pipe or a device would hold azci for ever
+    if !fs::metadata(&real).map_err(failed)?.is_file() {
+        return Err(format!("{} is no file and no folder", from.display()));
+    }
+    fs::copy(&real, to).map(|_| ()).map_err(failed)
 }
 
 /// Moves a folder to its place, into the one that is there when a step before made an artifact of this name.
@@ -1365,14 +1354,8 @@ fn move_into(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(from, to).map_err(failed)
 }
 
-/// The reason of a collect that meets a link: a link leads out of the folder of the job, and only the files themselves are copied.
-fn link_reason(path: &str, link: &Path) -> (StepEnd, String) {
-    (StepEnd::CouldNotRun, format!("the path {path:?} goes through the link {}: only files and folders of the job are copied, so name the file itself", link.display()))
-}
-
-/// What `upload-artifact` does with `--collect`: the files go into a folder of the artifact's name. A path that is a link, or goes
-/// through one, is refused with the link named, and so is a name that a pattern matches when it is a link.
-fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepEnd, String) {
+/// What `upload-artifact` does with `--collect`: the files that the lines of `path` take ([`upload_paths`]) go into a folder of the artifact's name.
+fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidden) -> (StepEnd, String) {
     if !plain_relative(name) || name.contains('/') {
         return (StepEnd::CouldNotRun, format!("the artifact name {name:?} is not a folder name"));
     }
@@ -1380,60 +1363,29 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepEnd, 
     if let Err(why) = fs::create_dir_all(&target) {
         return (StepEnd::CouldNotRun, format!("{}: {why}", target.display()));
     }
-    let mut copied = 0usize;
-    let mut sources: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        if !plain_relative(path.trim_end_matches('/')) {
-            return (StepEnd::CouldNotRun, format!("the path {path:?} is not a path below the job's folder"));
-        }
-        if path.split('/').any(step_place::is_ours) {
-            return (StepEnd::CouldNotRun, format!("the path {path:?} is in the folder that azci uses for the home and the temporary files of the job: it is outside of the workspace on GitHub"));
-        }
-        let path = path.trim_end_matches('/');
-        match path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b)) {
-            (folder, last) if last.contains('*') => {
-                if let Some(link) = step_place::link_on_the_way(work, folder) {
-                    return link_reason(path, &link);
-                }
-                let names: Vec<PathBuf> = fs::read_dir(work.join(folder))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| glob_match(last, &e.file_name().to_string_lossy()) && !step_place::is_ours(&e.file_name().to_string_lossy()))
-                    .map(|e| e.path())
-                    .collect();
-                if let Some(link) = names.iter().find(|n| fs::symlink_metadata(n).is_ok_and(|meta| meta.file_type().is_symlink())) {
-                    return link_reason(path, link);
-                }
-                sources.extend(names);
-            }
-            _ => {
-                if let Some(link) = step_place::link_on_the_way(work, path) {
-                    return link_reason(path, &link);
-                }
-                sources.push(work.join(path));
-            }
-        }
-    }
-    if sources.iter().map(|s| bytes_of(s)).sum::<u64>() > MOST_ARTIFACT_BYTES {
+    let chosen = match upload_paths::choose(work, paths, hidden) {
+        Ok(chosen) => chosen,
+        Err(why) => return (StepEnd::CouldNotRun, why.text()),
+    };
+    if chosen.files.iter().map(|(file, _)| fs::metadata(file).map_or(0, |meta| meta.len())).sum::<u64>() > MOST_ARTIFACT_BYTES {
         return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
     }
-    let one_folder = sources.len() == 1 && sources[0].is_dir();
-    for source in sources {
-        let done = if source.is_dir() {
-            let to = if one_folder { target.clone() } else { target.join(source.file_name().unwrap_or_default()) };
-            fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| take_artifact(work, &source, &to))
-        } else if source.exists() {
-            take_artifact(work, &source, &target.join(source.file_name().unwrap_or_default()))
-        } else {
-            continue;
-        };
-        if let Err(why) = done {
-            return (StepEnd::CouldNotRun, format!("copying {}: {why}", source.display()));
+    for (file, place) in &chosen.files {
+        let to = target.join(place);
+        let made = to.parent().map_or(Ok(()), |folder| fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e)));
+        if let Err(why) = made.and_then(|()| take_artifact(work, file, &to)) {
+            return (StepEnd::CouldNotRun, format!("copying {}: {why}", file.display()));
         }
-        copied += 1;
     }
-    (StepEnd::Collected, format!("{copied} paths copied to {}", target.display()))
+    let count = |number: usize, one: &str, many: &str| if number == 1 { format!("1 {one}") } else { format!("{number} {many}") };
+    let mut said = format!("{} copied to {}", count(chosen.files.len(), "file", "files"), target.display());
+    if chosen.hidden > 0 {
+        said.push_str(&format!("; {} stayed out, as on GitHub without include-hidden-files", count(chosen.hidden, "hidden name", "hidden names")));
+    }
+    if chosen.links > 0 {
+        said.push_str(&format!("; nobody looked behind {}", count(chosen.links, "link to a folder", "links to folders")));
+    }
+    (StepEnd::Collected, said)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1925,14 +1877,17 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 let (end, reason) = download(options, uploads, &work, name, pattern, path, *merge);
                 report.set(end, reason);
             }
-            (Act::Upload { name, paths, must }, _) => match &options.collect {
+            (Act::Upload { name, paths, must, hidden }, _) => match &options.collect {
                 Some(into) => {
                     // beside the artifacts of the job until it is whole and was searched: nobody finds it there
                     let part = into.parent().unwrap_or(Path::new("")).join(format!(".part-{}-{}-{}", into.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), planned.number));
                     let _ = fs::remove_dir_all(&part);
-                    let (mut end, mut reason) = collect(&part, &work, name, paths);
-                    if *must && end == StepEnd::Collected && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none()) {
-                        (end, reason) = (StepEnd::Failed, format!("no file was found for the artifact {name} ({})", paths.join(", ")));
+                    let (mut end, mut reason) = collect(&part, &work, name, paths, *hidden);
+                    let empty = end == StepEnd::Collected && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none());
+                    if empty {
+                        // GitHub makes no artifact then, and the step is green unless `if-no-files-found` says error
+                        reason = format!("no file was found for the artifact {name} ({}): there is none", paths.join(", "));
+                        end = if *must { StepEnd::Failed } else { StepEnd::Collected };
                     }
                     let holds = if end == StepEnd::Collected { exec.secret_in(&part.join(name)) } else { Ok(None) };
                     let place = |file: &Path| file.strip_prefix(part.join(name)).unwrap_or(file).display().to_string();
@@ -1950,7 +1905,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                         report.guess = true;
                         notes.push(format!("{} of it has a stand-in where GitHub has the value of the secret {secret}", place(&file)));
                     }
-                    if found.is_none() && end == StepEnd::Collected {
+                    if found.is_none() && end == StepEnd::Collected && !empty {
                         match fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e)).and_then(|()| move_into(&part.join(name), &into.join(name))) {
                             Ok(()) => reason = notes.iter().fold(reason.replace(&part.display().to_string(), &into.display().to_string()), |text, note| format!("{text}; {note}")),
                             Err(why) => (end, reason) = (StepEnd::CouldNotRun, why),

@@ -149,7 +149,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
     assert!(matches!(acts[4], Act::Asks(_, why, true) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::LeftOut(Cause::IfUnknown, why) if why.contains("not known")), "{:?}", acts[5]);
-    assert!(matches!(acts[6], Act::Upload { name, paths, must: false } if name == "out" && paths == &["out.txt".to_string()]));
+    assert!(matches!(acts[6], Act::Upload { name, paths, must: false, hidden: Hidden::LeftOut } if name == "out" && paths == &["out.txt".to_string()]));
     assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
     // the step whose `if` is not known is left out, and that is said
     assert!(plan.steps[5].guess && !plan.steps[3].guess);
@@ -357,15 +357,15 @@ fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_nam
     let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     // files and folders of the job are copied, a folder as one folder
     let into = scratch("collect-links-into");
-    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]));
+    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]), Hidden::LeftOut);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("good/plain.txt")).unwrap(), "plain");
-    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]));
+    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]), Hidden::LeftOut);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("dir/b.txt")).unwrap(), "b");
     // a link to a file, a link to a folder, a path through a link and a pattern in a link: each is refused with the link named, and no file is made
     for (name, path, link) in [("one", "leak", "leak"), ("two", "leakdir", "leakdir"), ("three", "leakdir/secret.txt", "leakdir"), ("four", "leakdir/*", "leakdir"), ("five", "out/*", "inside-link")] {
-        let (state, said) = collect(&into, &work, name, &paths(&[path]));
+        let (state, said) = collect(&into, &work, name, &paths(&[path]), Hidden::LeftOut);
         assert_eq!(state, StepEnd::CouldNotRun, "{path}: {said}");
         assert!(said.contains("goes through the link") && said.contains(link) && said.contains("name the file itself"), "{path}: {said}");
         assert!(fs::read_dir(into.join(name)).unwrap().next().is_none(), "{path} left a file");
@@ -1626,13 +1626,13 @@ fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused(
     fs::create_dir_all(work.join("out")).unwrap();
     fs::write(work.join("real.txt"), "real").unwrap();
     std::os::unix::fs::symlink("../real.txt", work.join("out/link.txt")).unwrap();
-    let (state, said) = collect(&into, &work, "good", &["out".to_string()]);
+    let (state, said) = collect(&into, &work, "good", &["out".to_string()], Hidden::LeftOut);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert!(fs::symlink_metadata(into.join("good/link.txt")).unwrap().is_file());
     assert_eq!(fs::read_to_string(into.join("good/link.txt")).unwrap(), "real");
     fs::write(outside.join("secret"), "x").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap().join("secret"), work.join("out/leak")).unwrap();
-    let (state, said) = collect(&into, &work, "bad", &["out".to_string()]);
+    let (state, said) = collect(&into, &work, "bad", &["out".to_string()], Hidden::LeftOut);
     assert!(state == StepEnd::CouldNotRun && said.contains("leads out of the job's folder"), "{said}");
     assert!(!into.join("bad/leak").exists());
 }
@@ -1646,6 +1646,29 @@ fn an_upload_that_must_find_a_file_and_finds_none_is_no_pass() {
     assert!(matches!(upload(&[("if-no-files-found", "error")]), Act::Upload { must: true, .. }));
     assert!(matches!(upload(&[("if-no-files-found", "warn")]), Act::Upload { must: false, .. }));
     assert!(matches!(upload(&[]), Act::Upload { must: false, .. }));
+    assert!(matches!(upload(&[("include-hidden-files", "true")]), Act::Upload { hidden: Hidden::Taken, .. }));
+}
+
+#[test]
+fn an_artifact_of_two_files_with_one_name_holds_both_and_one_without_a_file_is_none() {
+    let flow = of("on: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo made\n      - uses: actions/upload-artifact@v4\n        with:\n          name: both\n          path: |\n            a/out.txt\n            b/out.txt\n            !b/*.map\n      - uses: actions/upload-artifact@v4\n        with:\n          name: none\n          path: nothing/*.txt\n");
+    let job = job_of(&flow, "j");
+    let plan = plan(&flow, job, Unknown::Block, Path::new("/there-is-no-such-checkout")).unwrap();
+    let mut exec = Fake::new("both-work", Place::Native, Vec::new());
+    for file in ["a/out.txt", "b/out.txt", "b/out.map"] {
+        fs::create_dir_all(exec.work.join(file).parent().unwrap()).unwrap();
+        fs::write(exec.work.join(file), file).unwrap();
+    }
+    let into = scratch("both-into");
+    let options = Options { collect: Some(into.join("j")), ..Options::default() };
+    let report = run(&plan, job, &[], &mut exec, &options, &[]);
+    assert_eq!(ended(&report), is("passed", 0), "{}", text(&report));
+    for file in ["a/out.txt", "b/out.txt"] {
+        assert_eq!(fs::read_to_string(into.join("j/both").join(file)).unwrap(), file);
+    }
+    assert!(!into.join("j/both/b/out.map").exists());
+    // GitHub warns, the step is green and there is no artifact
+    assert!(!into.join("j/none").exists() && report.steps[2].reason.contains("no file was found for the artifact none"), "{}", report.steps[2].reason);
 }
 
 #[test]
@@ -1657,12 +1680,12 @@ fn an_artifact_leaves_the_folders_of_azci_out() {
         fs::write(work.join(file), text).unwrap();
     }
     for (name, paths) in [("whole", vec![".".to_string()]), ("star", vec!["*".to_string()])] {
-        let (state, said) = collect(&into, &work, name, &paths);
+        let (state, said) = collect(&into, &work, name, &paths, Hidden::Taken);
         assert_eq!(state, StepEnd::Collected, "{said}");
         assert!(into.join(name).join("index.html").exists() && into.join(name).join("sub/a").exists() && into.join(name).join(".nojekyll").exists(), "{name}");
         assert!(!into.join(name).join(".azci-job").exists() && !into.join(name).join(".azci-github-env").exists(), "{name}");
     }
-    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()]);
+    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()], Hidden::Taken);
     assert_eq!(state, StepEnd::CouldNotRun);
     assert!(said.contains("outside of the workspace on GitHub"), "{said}");
 }
