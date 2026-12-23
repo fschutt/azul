@@ -144,6 +144,37 @@ fn a_share_waits_while_the_version_for_the_rest_would_begin_with_a_file() {
     assert_eq!(shared.get().unwrap().version, 1);
 }
 
+/// The owner dropped the folder by mistake, and the data is still here.
+#[test]
+fn a_site_goes_back_to_the_file_that_it_left_here_until_it_had_an_address() {
+    for had_an_address in [false, true] {
+        let bench = bench();
+        bench.put(1, ON_A_FILE, Put::Known);
+        if had_an_address {
+            bench.give_an_address();
+        }
+        assert!(matches!(bench.put(2, NO_FILE, Put::AsSet), Accepted::Live { version: 2, .. }));
+        if had_an_address {
+            std::fs::remove_file(bench.site.relay_dir().join("config.toml")).unwrap();
+        }
+        let (old, new) = (bench.root_of(1), bench.root_of(2));
+        Plan::update(&bench.site, |plan| {
+            plan.mode = Mode::Staged;
+            plan.rollout = Some(Rollout { new, old: Some(old), percent: 0, issued: NOW });
+            Ok(())
+        })
+        .unwrap();
+        let shared = Shared::new(None);
+        let note = crate::rollout::take(&bench.site, &Limits::default(), &shared);
+        if had_an_address {
+            assert!(note.unwrap().contains("no database address") && shared.get().is_none(), "what is in the file is old");
+        } else {
+            assert_eq!(note, None);
+            assert_eq!(shared.get().unwrap().version, 1);
+        }
+    }
+}
+
 /// The other server of the network lives on a file too, or it has an address that this one was not given.
 #[test]
 fn what_the_owner_released_goes_live_when_the_network_keeps_it_in_a_file() {
