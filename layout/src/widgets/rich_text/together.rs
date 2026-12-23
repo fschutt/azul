@@ -101,10 +101,13 @@ fn text_changes(old: &str, new: &str) -> Vec<Change> {
     changes(&chars(old), &chars(new)).into_iter().map(in_bytes).collect()
 }
 
-/// Where the place `at` is after `changes`: behind what came in right there, and at the start of a change in
+/// Where the place `at` is after `changes`: in front of what came in right there, and at the start of a change in
 /// the middle of which it was.
+///
+/// In front: a caret stays behind the letter this person typed last. If it went along with what a colleague types at the same
+/// place, the next letter would stand behind the colleague's, theirs behind that one, and the two words would mix letter by letter.
 fn after_changes(changes: &[Change], at: usize) -> usize {
-    match changes.iter().rfind(|(from, _)| from.start < at || from.end <= at) {
+    match changes.iter().rfind(|(from, _)| from.start < at) {
         Some((from, to)) if from.end <= at => at - from.end + to.end,
         Some((_, to)) => to.start,
         None => at,

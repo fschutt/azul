@@ -85,6 +85,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
     ("node", &["node", "npm", "pnpm"]),
     ("php", &["php", "composer"]),
+    // git: the programs of a tool, which run inside of the guest
     ("git", &["git", "git-remote-http", "git-remote-https"]),
     ("curl", &["curl"]),
     ("wget", &["wget"]),
@@ -253,6 +254,7 @@ impl Catalogue {
     pub fn brings(tool: &str) -> &'static [&'static str] {
         match tool {
             "cargo" => &["rustc"],
+            // git: a tool that another one needs
             "gh" => &["git", "sed"],
             "git" => &["sed"],
             "node-tools" => &["node"],

@@ -29,7 +29,7 @@ use crate::{
     door_reach::Reach,
     export::Unknown,
     job::Store,
-    job_run,
+    job_run::{self, Act, Planned},
     replicate::Setup,
     terminal::plain,
     verdict::{self, JobVerdict, Lane},
@@ -425,19 +425,30 @@ fn in_order(workflow: &Workflow) -> Vec<&Job> {
     out
 }
 
-/// The store of azci on this computer, when there is one. It is not made for a look.
-fn store_here() -> Option<Store> {
-    Store::default_root().ok().filter(|root| root.is_dir()).map(|root| Store { root })
+/// Whether the engine of this computer has `feature`. When there is none yet, a run fetches the one that this program names, and that has both
+/// that are asked for here.
+fn engine_has(store: &Store, feature: &str) -> bool {
+    let is_here = std::env::var_os("AZCI_WASMER").is_some() || crate::runtime::has(store);
+    match engine_here() {
+        Engine::Any if is_here => door_guest::machine_has(store, feature, false),
+        Engine::Any => true,
+        Engine::NoneForThisSystem => false,
+    }
 }
 
-/// What a job of this computer reaches: what `azci.json` opens, or the hosts that its workflow names, when the engine that is here has a door.
+/// What a job of this computer reaches: what `azci.json` opens, or the hosts that its workflow names, when its engine has a door.
 fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
-    let Some(store) = store_here().filter(|store| door_guest::machine_has_one(store, false)) else { return Ok(Reach::none()) };
+    // a store that is not there yet is not made for a look
+    let store = Store { root: Store::default_root()? };
+    if !engine_has(&store, "net-via") {
+        return Ok(Reach::none());
+    }
     let mut opened = crate::azci_approve::load(&store.root, root, None)?;
     if opened.file.is_none() {
         opened.rules.derived = crate::azci_derive::of_run(&store.root, root, &[path.to_path_buf()], None).hosts;
     }
-    Ok(Reach::new(opened.rules).with_services(door_guest::machine_has(&store, "net-loopback", false)))
+    let pages = opened.rules.deploy().is_some();
+    Ok(Reach::new(opened.rules).with_services(engine_has(&store, "net-loopback")).with_pages(pages))
 }
 
 /// The list of the tools: the one of the store, else the copy that this computer keeps, else the one in this program.
@@ -469,17 +480,20 @@ pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
         Sources::Kept => &Nobody,
     };
     let jobs = match (tools_from(sources), reach) {
-        (Ok(tools), Ok(reach)) => Jobs::Placed(places_of(&workflow, root.as_deref(), &tools, reach, source)),
+        (Ok(tools), Ok(reach)) => places_of(&workflow, root.as_deref(), &tools, reach, source),
         (Err(why), _) | (_, Err(why)) => Jobs::Failed(short(&why)),
     };
     Judged { row: row_of(path, &Ok(workflow)), jobs }
 }
 
-fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> BTreeMap<String, Place> {
+fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> Jobs {
     // azci answers for GitHub where the jobs have a door: a step that writes there runs then
     let has_gh = tools.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built);
-    let listing = root.map_or_else(Listing::none, Listing::new).answering(reach.has_a_door(), has_gh);
+    let listing = root.map_or_else(Listing::none, Listing::new).answering(reach.has_a_door(), has_gh).with_pages(reach.has_pages());
     let mut report = check::check_from(source, workflow, tools, root, reach);
+    if report.is_cut {
+        return Jobs::Failed("too large for a check".to_string());
+    }
     ci_run::without_what_stays_out(workflow, &mut report, &listing);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
     let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);
@@ -510,13 +524,15 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
             *known = place;
         }
     }
-    places
+    Jobs::Placed(places)
 }
 
 /// The place of a job that runs: here, with the steps that stay out.
 fn here(workflow: &Workflow, job: &Job, listing: &Listing) -> Place {
+    // the pages of a run that has a site for them go there after the jobs
+    let goes_later = |step: &Planned| listing.has_pages() && matches!(step.act, Act::LeftOut(crate::end::Cause::DeploysPages, _));
     let plan = job_run::plan_with(workflow, job, Unknown::Skip, listing);
-    let out: Vec<String> = plan.iter().flat_map(|plan| &plan.steps).filter(|step| ci_run::stays_out(&step.act, listing)).take(MOST_NAMES).map(|step| short(&step.label)).collect();
+    let out: Vec<String> = plan.iter().flat_map(|plan| &plan.steps).filter(|step| ci_run::stays_out(&step.act, listing) && !goes_later(step)).take(MOST_NAMES).map(|step| short(&step.label)).collect();
     if out.is_empty() { Place::Here } else { Place::Part(out) }
 }
 

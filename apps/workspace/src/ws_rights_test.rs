@@ -12,7 +12,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce, Effect},
     ws_groups::{GroupSheet, PeopleAct},
-    ws_login::{Answer, Came, Doing, LoginAct, SignedIn, Step},
+    ws_login::{Answer, Came, Doing, Folder, LoginAct, SignedIn, Step},
 };
 
 /// A workspace with an owner and a member, each with the account that is given.
@@ -137,7 +137,7 @@ fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
     account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
     account::save_session(copy.path(), &session, &Limits::default()).unwrap();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
     assert!(ws.is_stranger());
     let ws = start(&copy);
     assert!(ws.is_stranger(), "after a restart too");
@@ -197,7 +197,7 @@ fn sign_in(ws: &mut Ws) -> String {
     account::save_file(&ws.dir, &made.file, &Limits::default()).unwrap();
     account::save_session(&ws.dir, &session, &Limits::default()).unwrap();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
+    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
     id
 }
 
@@ -274,7 +274,7 @@ fn whoever_makes_a_workspace_is_its_owner() {
     let (made, session) = made_now();
     let anna = made.key_id.clone();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
     for name in ["anna", "ben"] {

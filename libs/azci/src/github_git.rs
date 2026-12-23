@@ -18,9 +18,9 @@ use serde_json::Value;
 use crate::{
     door::{Asked, Provided, Reply},
     door_http::Answer,
+    git,
     github_api::{broken, Local, Said},
     github_kept::REFS,
-    repo_steps,
 };
 
 /// The repository that takes the pushes, in the folder of what this repository has here.
@@ -201,12 +201,10 @@ impl Local {
     }
 
     fn in_depot(&self, depot: &Path, words: &[&str], input: &str) -> Result<String, Answer> {
-        let mut command = Command::new("git");
-        repo_steps::without_settings(&mut command);
-        // `depot` writes the refs as files
-        command.env(LARGEST_IN_MEMORY.0, LARGEST_IN_MEMORY.1).env("GIT_DEFAULT_REF_FORMAT", "files");
+        let mut command = git::own(depot, None);
+        command.env(LARGEST_IN_MEMORY.0, LARGEST_IN_MEMORY.1);
         let failed = |e: io::Error| broken(format!("git: {e}"));
-        fed(command.arg("-C").arg(depot).args(words), input).map_err(failed)?.ok_or_else(|| broken(format!("git {}", words.first().unwrap_or(&""))))
+        fed(command.args(words), input).map_err(failed)?.ok_or_else(|| broken(format!("git {}", words.first().unwrap_or(&""))))
     }
 
     /// The refs as GitHub would have them for this run.
@@ -232,11 +230,11 @@ impl Local {
     fn depot(&self) -> Result<(PathBuf, BTreeMap<String, String>), Answer> {
         let depot = self.folder().join(DEPOT);
         let failed = |path: &Path, e: &io::Error| broken(crate::fsio::io_error(path, e));
-        let common = PathBuf::from(self.git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or_else(|| broken("the clone is no git repository"))?);
+        let common = git::Repository::at(&self.clone).map_err(|why| broken(why.to_string()))?.common;
         let format = self.git_line(&["rev-parse", "--show-object-format"]).unwrap_or_else(|| "sha1".to_string());
         if !depot.join("HEAD").is_file() {
             crate::private::make_folder(&depot).map_err(|e| failed(&depot, &e))?;
-            self.in_depot(&depot, &["init", "-q", "--bare", "--template=", &format!("--object-format={format}")], "")?;
+            git::init(&depot, git::Made::Bare, if format == "sha256" { git::Format::Sha256 } else { git::Format::Sha1 }).map_err(|why| broken(why.to_string()))?;
         }
         // written each time: what stands there is never what a job has put there
         let (version, extension) = if format == "sha256" { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
@@ -297,13 +295,12 @@ impl Local {
         let (mut out, back) = self.scratch()?;
         let failed = |e: io::Error| broken(format!("git: {e}"));
         out.write_all(first).map_err(failed)?;
-        let mut command = Command::new("git");
-        repo_steps::without_settings(&mut command);
+        let mut command = git::own(depot, None);
         command.env(LARGEST_IN_MEMORY.0, LARGEST_IN_MEMORY.1);
         if let Some(version) = protocol(asked) {
             command.env("GIT_PROTOCOL", version);
         }
-        let mut child = command.args(words).arg(depot).stdin(input).stdout(out).stderr(Stdio::null()).spawn().map_err(failed)?;
+        let mut child = command.args(words).arg(std::path::absolute(depot).map_err(failed)?).stdin(input).stdout(out).stderr(Stdio::null()).spawn().map_err(failed)?;
         if !ended(&mut child) {
             return Err(broken("git could not serve this request"));
         }

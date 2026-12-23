@@ -34,9 +34,11 @@ use crate::{
     ws::Ws,
     ws_accounts::{self, Waits},
     ws_actions::Act,
+    ws_host_login,
     ws_login::{self, Doing, LoginAct, Open, Refusal, Step},
     ws_login_art::{self, Miniature},
     ws_look::{button, dot, idle_button, muted, plain, primary, say},
+    ws_recovery::Asks,
 };
 
 /// The ground of the form: the window's.
@@ -120,15 +122,22 @@ fn stranger(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
-/// "Enter your recovery code", then the field for it.
+/// "Enter your recovery code", and on a computer without a workspace "Restore workspace"; then the fields for the one that was
+/// pressed, and the other below them.
 fn with_code(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    if !ws.recovery.asks {
-        return vec![button(app, "azworkspace-recovery-enter", "workspace-login-code", Act::Login(LoginAct::AskCode))];
-    }
+    let code = ws.recovery.is_there.then(|| button(app, "azworkspace-recovery-enter", "workspace-login-code", Act::Login(LoginAct::AskCode)));
+    let copy = ws_host_login::takes_copy(ws).then(|| button(app, "azworkspace-copy-bring", "workspace-login-copy", Act::Login(LoginAct::AskCopy)));
+    let (mut rows, other) = match ws.recovery.asks {
+        Asks::Nothing => return code.into_iter().chain(copy).collect(),
+        Asks::Code => (Vec::new(), copy),
+        Asks::Copy => (vec![crate::ws_recovery::file_field(ws, app)], code),
+    };
     let go = "azworkspace-recovery-go";
     let act = Act::Login(LoginAct::Recover);
     let press = if ws.login.is_busy() { idle_button(app, go, "workspace-login-recover", act, "azworkspace-busy-login") } else { primary(app, go, "workspace-login-recover", act) };
-    vec![crate::ws_recovery::code_field(ws, app), press]
+    rows.extend([crate::ws_recovery::code_field(ws, app), press]);
+    rows.extend(other);
+    rows
 }
 
 /// The name of the app in `size` px, and the one accent of the screen: a thin line under it.
@@ -190,9 +199,7 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         rows.push(muted(&say(words)).with_id("workspace-login-said"));
     }
     rows.extend(buttons(ws, app));
-    if ws.recovery.is_there {
-        rows.extend(with_code(ws, app));
-    }
+    rows.extend(with_code(ws, app));
     rows
 }
 

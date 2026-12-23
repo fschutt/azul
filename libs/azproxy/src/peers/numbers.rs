@@ -90,6 +90,27 @@ pub struct Gap {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen(BTreeMap<Arc<str>, (u64, u64)>);
 
+/// The most servers of a [`Seen`] that is read.
+const MOST_SERVERS: usize = 1_024;
+
+impl Seen {
+    /// `ORIGIN BOOT NUMBER` for each server, in one line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.0.iter().map(|(origin, (boot, number))| format!("{origin} {boot} {number}")).collect::<Vec<_>>().join(" ")
+    }
+
+    /// `None` for a text that is none.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Seen> {
+        let words: Vec<&str> = text.split(' ').collect();
+        if words.len() % 3 != 0 || words.len() > 3 * MOST_SERVERS {
+            return None;
+        }
+        words.chunks_exact(3).map(|words| Some((Arc::from(*words.first().filter(|origin| !origin.is_empty())?), (words.get(1)?.parse().ok()?, words.get(2)?.parse().ok()?)))).collect::<Option<_>>().map(Seen)
+    }
+}
+
 /// What the changes since a [`Seen`] can say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Since {

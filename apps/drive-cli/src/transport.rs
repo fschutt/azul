@@ -50,7 +50,7 @@ impl UreqTransport {
     /// (`distrusted_roots` in the `trust` section of the shared config).
     #[must_use]
     pub fn new() -> UreqTransport {
-        UreqTransport::believing(Trust::public_of_this_person(), ClientTls::strict(), None, true)
+        UreqTransport::believing(&Trust::public_of_this_person(), ClientTls::strict(), None, true)
     }
 
     /// A transport that trusts `roots` and nothing else (a test's throw-away root), with the hybrid groups
@@ -64,7 +64,7 @@ impl UreqTransport {
     /// too (`ClientTls::allowing`: the host, why, who set it).
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqTransport {
-        UreqTransport::believing(Ok(only(roots)), tls, None, true)
+        UreqTransport::believing(&only(roots), tls, None, true)
     }
 
     /// The transport of a program that follows a link that a person gave it: the roots of [`UreqTransport::new`], the hybrid groups, and a host that
@@ -73,13 +73,13 @@ impl UreqTransport {
     /// name that answers differently the next time cannot pass).
     #[must_use]
     pub fn for_links(private_ok: bool) -> UreqTransport {
-        UreqTransport::believing(Trust::public_of_this_person(), ClientTls::strict(), None, private_ok)
+        UreqTransport::believing(&Trust::public_of_this_person(), ClientTls::strict(), None, private_ok)
     }
 
     /// [`UreqTransport::with_policy`] with the time the connection may take to be made (`None`: only the time of the whole request), and
     /// whether the addresses of this computer and of private networks may be connected to.
     fn believing(
-        trust: Result<Trust, String>,
+        trust: &Trust,
         tls: ClientTls,
         connect: Option<Duration>,
         private_ok: bool,
@@ -87,7 +87,7 @@ impl UreqTransport {
         // The connector keeps one TLS configuration and the group each host took, so a host
         // without the first hybrid group costs its retry once (every request sets timeouts, and
         // ureq builds a configuration for each such request).
-        let make = |tls| {
+        let make = move |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)
@@ -106,7 +106,7 @@ impl UreqTransport {
             )
         };
         UreqTransport {
-            agents: Agents::following(trust, tls, make),
+            agents: Agents::trusting(trust, tls, make),
         }
     }
 }
@@ -120,6 +120,12 @@ fn only(roots: ureq::tls::RootCerts) -> Trust {
 }
 
 impl UreqTransport {
+    /// Why no server is believed now: the `trust` section of the shared config cannot be read.
+    #[must_use]
+    pub fn unreadable(&self) -> Option<String> {
+        self.agents.unreadable()
+    }
+
     /// The key exchange policy for a certificate authority that is asked over ACME: the hybrid groups for every host, and a classical
     /// group for the host of `directory_url` and for no other (`ClientTls::allowing`). Public authorities offer no hybrid group at the
     /// address of their directory (checked in the ledger row PQ-ACME), so this one host is the exception; every use of it is written on
@@ -151,7 +157,7 @@ impl UreqTransport {
     /// As [`UreqTransport::acme_policy`].
     pub fn for_acme(directory_url: &str, now: u64) -> Result<UreqTransport, String> {
         Ok(UreqTransport::believing(
-            Trust::public_of_this_person(),
+            &Trust::public_of_this_person(),
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
             true,
@@ -181,7 +187,7 @@ impl UreqTransport {
             return Err("the trust file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string());
         }
         Ok(UreqTransport::believing(
-            Ok(only(ureq::tls::RootCerts::from(certificates))),
+            &only(ureq::tls::RootCerts::from(certificates)),
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
             true,

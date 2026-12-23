@@ -78,7 +78,8 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(content)
         .with_child(overlay_dom(s, &app, look))
-        .with_child(about_modal(s, &app));
+        .with_child(about_modal(s, &app))
+        .with_children(azul::vec::DomVec::from_vec(azlin_together_ui::program::sheet(s, &app).into_iter().collect()));
     let column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(area);
@@ -476,6 +477,7 @@ pub fn delete_forever(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, i
     if s.open.as_deref() == Some(id) {
         open_next(info, app, s, id);
     }
+    azlin_together_ui::program::forget(s, id);
     s.library.notes.retain(|n| n.id != id);
     s.touched_since_scan.insert(id.to_string());
     if saved {

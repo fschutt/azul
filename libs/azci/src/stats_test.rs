@@ -1,4 +1,4 @@
-use std::thread;
+use std::{process::Command, thread};
 
 use azlin_metrics::tally::jobs::Jobs;
 

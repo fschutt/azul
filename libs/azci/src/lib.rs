@@ -70,6 +70,9 @@ mod forge;
 mod forge_bed;
 mod forge_source;
 mod forge_status;
+/// The one file that starts git, and the reader of its settings.
+mod git;
+mod git_config;
 mod github;
 mod ghwatch;
 mod hook;

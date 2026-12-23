@@ -18,6 +18,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    app_install::ENGINE_PATH,
     home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
     machines::{networks_of, remove, How},
@@ -57,6 +58,10 @@ pub struct Seen {
     pub triple: String,
     pub azproxy: Option<Running>,
     pub azrun: Option<Running>,
+    /// The engine of the app runner: a file, so it has no version here and no service.
+    pub engine: Option<Running>,
+    /// The packages of the app runner, each by its SHA-256.
+    pub tools: Vec<String>,
     /// azci of the user that signs in, or of the system.
     pub azci: Option<Running>,
     /// The networks whose signed server list the proxy holds, with the serial of each.
@@ -90,14 +95,23 @@ impl Seen {
         match part {
             Part::Proxy => self.azproxy.as_ref(),
             Part::Runner => self.azrun.as_ref(),
-            // They are files of the runner, and no server says of them what it runs.
-            Part::Engine | Part::Php => None,
+            Part::Engine => self.engine.as_ref(),
+            // One of the packages: `standing` looks for it by its SHA-256.
+            Part::Php => None,
         }
     }
 
     /// How `part` stands against `release`.
     #[must_use]
     pub fn standing(&self, part: Part, release: &Release) -> Standing {
+        if part == Part::Php && self.azrun.is_some() {
+            return match release.file(part, &self.triple) {
+                Some(file) if self.tools.contains(&file.sha256) => Standing::Current,
+                Some(_) if self.serial.is_some_and(|serial| serial > release.serial) => Standing::Newer,
+                Some(_) => Standing::Outdated,
+                None => Standing::Unknown,
+            };
+        }
         let Some(running) = self.part(part) else { return Standing::Absent };
         match release.file(part, &self.triple) {
             Some(file) if running.sha256.len() == 64 => {
@@ -117,7 +131,14 @@ impl Seen {
     /// Whether a program of the server is not the one of `release`.
     #[must_use]
     pub fn outdated(&self, release: &Release) -> bool {
-        [Part::Proxy, Part::Runner].into_iter().any(|part| self.standing(part, release) == Standing::Outdated)
+        self.standing(Part::Proxy, release) == Standing::Outdated || self.runner_standing(release) == Standing::Outdated
+    }
+
+    /// How the app runner stands against `release` with all that belongs to it: its program, its engine and its PHP. An update brings the three.
+    #[must_use]
+    pub fn runner_standing(&self, release: &Release) -> Standing {
+        let of_the_runner = [Part::Runner, Part::Engine, Part::Php];
+        if of_the_runner.into_iter().any(|part| self.standing(part, release) == Standing::Outdated) { Standing::Outdated } else { self.standing(Part::Runner, release) }
     }
 
     /// Whether a rollback has a program to start.
@@ -189,10 +210,18 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; fi\n", azrun::unit::BINARY_PATH, service = names.service()),
+            Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $SUDO ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))
+}
+
+/// The most packages of the app runner that are listed of one server.
+const MAX_TOOLS: usize = 200;
+
+/// A SHA-256 as the server wrote it, or `None` for anything else.
+fn digest(text: &str) -> Option<String> {
+    (text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| text.to_string())
 }
 
 /// The program `name` in the answer of [`look_script`].
@@ -208,7 +237,9 @@ pub fn parse_look(output: &Output) -> Seen {
     let triple = pick(output, "ARCH").and_then(|arch| triple_for(&arch).ok()).unwrap_or_default().to_string();
     let lists = values(&output.stdout, "LIST", 120).into_iter().take(MAX_LISTS).filter_map(|line| line.split_once(' ')).filter(|(name, _)| valid_name(name)).filter_map(|(name, serial)| Some((name.to_string(), serial.parse().ok()?))).collect();
     let sites = values(&output.stdout, "SITE", 260).into_iter().filter(|site| crate::store::valid_site_name(site)).take(SITES_MOST).map(str::to_string).collect();
-    Seen { triple, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
+    let engine = pick(output, "ENGINE_SHA").map(|text| Running { sha256: digest(&text).unwrap_or_default(), active: true, ..Running::default() });
+    let tools = values(&output.stdout, "TOOL", 80).into_iter().take(MAX_TOOLS).filter_map(digest).collect();
+    Seen { triple, engine, tools, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
 }
 
 /// The login of the proxy `record`, with its host key checked against the one that was confirmed. Nothing is confirmed here.

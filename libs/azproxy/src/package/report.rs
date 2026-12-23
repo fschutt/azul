@@ -122,6 +122,7 @@ pub fn text(outcome: &Outcome) -> String {
             let _ = writeln!(out, "  {}: {}", fact.code, fact.text);
         }
     }
+    old_php(&mut out, outcome);
     let rules = &outcome.rules;
     let translated = rules.fronts.len() + rules.pages.len() + rules.redirects.len() + rules.cache.len() + rules.headers.len() + rules.deny.len() + rules.ini.len();
     if translated + rules.dropped.len() + rules.refused.len() > 0 {
@@ -146,6 +147,28 @@ pub fn text(outcome: &Outcome) -> String {
         }
     }
     out
+}
+
+/// What the build changed of old PHP, and the places to look at.
+fn old_php(out: &mut String, outcome: &Outcome) {
+    let old = &outcome.old_php;
+    if !old.counts.is_empty() {
+        let _ = writeln!(out, "\nOld PHP, changed in the build ({} files):", old.changed);
+        for (what, count) in &old.counts {
+            let _ = writeln!(out, "  {count} x {what}");
+        }
+    }
+    if !old.facts.shims.is_empty() {
+        let names: Vec<&str> = old.facts.shims.iter().map(String::as_str).collect();
+        let _ = writeln!(out, "\nFunctions that PHP 8 does not have, and the build brings along: {}", names.join(", "));
+    }
+    if !old.review.counts.is_empty() {
+        let _ = writeln!(out, "\nOld PHP, to look at (every place is in .azproxy/php-review.md):");
+        for (kind, changed, _) in super::review::KINDS.iter().filter(|(kind, _, _)| old.review.counts.contains_key(kind)) {
+            let places: Vec<String> = old.review.items.iter().filter(|item| item.kind == *kind).take(3).map(|item| format!("{}:{}", item.path, item.line)).collect();
+            let _ = writeln!(out, "  {} x {kind}: {changed}. First: {}", old.review.counts[kind], places.join(", "));
+        }
+    }
 }
 
 /// `migration.md`: every SQL site, what was done, and what is offered for the ones that were not rewritten.

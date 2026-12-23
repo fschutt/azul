@@ -17,6 +17,7 @@ pixel-diff | python3 -I scripts/test_e2e_pixel_diff.py
 offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
+git-in-one-place | python3 scripts/ci/git_gate.py
 public-tree | python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 panic-surface | python3 scripts/panic_surface.py
 workspace-test-coverage | bash scripts/workspace_test_coverage.sh

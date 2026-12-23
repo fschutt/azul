@@ -87,15 +87,17 @@ impl Refresh {
 
 /// Every page and every answer of the database that is kept of a site.
 fn make_old(shared: &Shared) {
-    if let Some(relay) = shared.relay() {
-        relay.visitors().into_iter().for_each(|relay| relay.app_wrote(SOMETHING));
-        // The other servers of the network hear of this too.
-        relay.answers().into_iter().for_each(|answers| answers.ran(SOMETHING));
-    }
-    shared.kept.marks.all_changed();
-    if let Some(live) = shared.kept.live() {
-        shared.kept.all_old(&live.root);
-    }
+    shared.everything_changed(|| {
+        if let Some(relay) = shared.relay() {
+            relay.visitors().into_iter().for_each(|relay| relay.app_wrote(SOMETHING));
+            // The other servers of the network hear of this too.
+            relay.answers().into_iter().for_each(|answers| answers.ran(SOMETHING));
+        }
+        shared.kept.marks.all_changed();
+        if let Some(live) = shared.kept.live() {
+            shared.kept.all_old(&live.root);
+        }
+    });
 }
 
 /// `azproxy refresh --site HOST (--proxy NAME | --network NAME | --root DIR)`.

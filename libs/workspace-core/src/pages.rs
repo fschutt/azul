@@ -249,6 +249,8 @@ pub struct PageRow {
     /// Whether every machine of the network says the same, in words, and how bad it is when not.
     pub agree: Words,
     pub agree_level: Level,
+    /// The worst thing that does not work on a machine that answered ([`crate::pages_net::PageTrouble`]).
+    pub trouble_level: Level,
     /// Whether the page is kept pinned in memory on its proxies.
     pub pinned: bool,
 }
@@ -360,11 +362,18 @@ impl Workspace {
                         return (Level::Warn, Words::new("azworkspace-pages-state-cert-soon").arg("days", until - today));
                     }
                 }
+                let trouble = page.reports.iter().filter(|report| report.reachable).flat_map(|report| &report.troubles).max_by_key(|trouble| trouble.level());
+                if let Some(trouble) = trouble.filter(|trouble| trouble.level() == Level::Fail) {
+                    return (Level::Fail, trouble.words());
+                }
                 if let Some(quiet) = vms.iter().find(|s| server_level(s) == Level::Warn) {
                     return (Level::Warn, Words::new("azworkspace-pages-state-vm-quiet").arg("vm", &quiet.name));
                 }
                 if let crate::pages_net::Agreement::Differs { odd, .. } = self.page_agreement(page) {
                     return (Level::Warn, Words::new("azworkspace-pages-state-differs").arg("count", odd.len()));
+                }
+                if let Some(trouble) = trouble {
+                    return (trouble.level(), trouble.words());
                 }
             }
         }
@@ -409,6 +418,7 @@ impl Workspace {
                     rollout: page.rollout.as_ref().map(|r| (r.version.clone(), r.percent)),
                     agree,
                     agree_level,
+                    trouble_level: page.reports.iter().filter(|report| report.reachable).map(ProxyReport::level).max().unwrap_or(Level::Ok),
                     pinned: page.pin_in_memory,
                 }
             })

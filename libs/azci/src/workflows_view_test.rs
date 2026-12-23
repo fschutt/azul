@@ -179,3 +179,30 @@ fn azci_is_looked_for_where_it_is_installed_and_then_on_the_path() {
     fs::create_dir_all(home.join(".local/bin")).expect("a folder");
     assert_eq!(exe(".local/bin"), find("@/one"));
 }
+
+#[test]
+fn pages_that_the_run_brings_online_itself_are_not_left_out() {
+    let text = "on: push\njobs:\n  site:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sort a\n      - uses: actions/deploy-pages@v4\n";
+    let workflow = crate::workflow::read(text, "ci.yml", &crate::workflow::Options::default()).expect("a workflow");
+    let place = |pages: bool| here(&workflow, &workflow.jobs[0], &Listing::none().with_pages(pages));
+    assert!(matches!(place(false), Place::Part(steps) if steps.len() == 1));
+    assert_eq!(place(true), Place::Here);
+}
+
+#[test]
+fn a_key_that_reads_as_the_job_of_a_called_file_is_refused() {
+    let root = repository("key", &[(".github/workflows/ci.yml", "on: push\njobs:\n  \"a / b\":\n    runs-on: ubuntu-latest\n    steps:\n      - run: sort a\n")]);
+    let Opened::File(file) = open(&root.join(".github/workflows/ci.yml")) else { panic!("a workflow file") };
+    assert!(matches!(&file.read, Read::Broken(why) if why.contains("a / b")), "{:?}", file.read);
+}
+
+#[test]
+fn a_computer_without_an_engine_has_what_a_run_fetches() {
+    let root = repository("no-engine", &[]);
+    let store = Store { root: root.join("no-store") };
+    let pinned = std::env::var_os("AZCI_WASMER").is_none() && crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH).is_some();
+    if pinned {
+        assert!(engine_has(&store, "net-via") && engine_has(&store, "net-loopback"));
+    }
+    assert!(!store.root.exists(), "a look makes no store");
+}

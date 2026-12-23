@@ -9,7 +9,7 @@ fn the_defaults_round_trip() {
 
 #[test]
 fn a_changed_config_round_trips() {
-    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, runtime: None };
+    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, network_pages: NetworkPages::Shared, runtime: None };
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
 }
 
@@ -30,6 +30,18 @@ fn a_bad_value_is_refused_with_the_name_of_the_line() {
         assert_eq!(error.code, "config-bad", "{to}");
         assert!(error.message.contains(word), "{}", error.message);
     }
+}
+
+#[test]
+fn the_pages_of_a_network_are_own_until_the_file_says_shared() {
+    let usual = Config::default();
+    assert_eq!(usual.network_pages, NetworkPages::Own);
+    let shared = Config { network_pages: NetworkPages::Shared, ..Config::default() };
+    assert_eq!(shared.to_text(), format!("{}network-pages shared\n", usual.to_text()));
+    assert_eq!(Config::parse(&shared.to_text()).unwrap(), shared);
+    assert_eq!(Config::parse(&format!("{}network-pages own\n", usual.to_text())).unwrap(), usual);
+    let error = Config::parse(&format!("{}network-pages on\n", usual.to_text())).unwrap_err();
+    assert!(error.message.contains("own or shared"), "{}", error.message);
 }
 
 #[test]

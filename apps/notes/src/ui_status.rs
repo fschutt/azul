@@ -35,10 +35,14 @@ pub(crate) fn is_silent(notice: &str, status: &Status) -> bool {
 
 /// The footer: the notice of the last problem, else the status of the failed save.
 pub(crate) fn footer(s: &AppState) -> Dom {
-    if is_silent(&s.notice, &s.status) {
-        return Dom::create_div();
-    }
-    let said = if s.notice.is_empty() { status_text(s) } else { s.notice.clone() };
+    // A page that is open with others says who is there, or what is wrong with it.
+    let others = s.open.as_deref().and_then(|id| s.shared.status(id));
+    let said = match others {
+        Some(words) if is_silent(&s.notice, &s.status) => words,
+        None if is_silent(&s.notice, &s.status) => return Dom::create_div(),
+        _ if s.notice.is_empty() => status_text(s),
+        _ => s.notice.clone(),
+    };
     let ink = if is_error(&s.status) { "system:danger" } else { "system:secondary-text" };
     Dom::create_div()
         .with_id(ids::FOOTER)

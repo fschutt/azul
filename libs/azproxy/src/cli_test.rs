@@ -2601,3 +2601,39 @@ fn check_names_the_site_it_needs_and_the_network_it_cannot_guess() {
     assert_eq!(run(&words("check --site pages.test"), &env, &mut out, &mut err), 64);
     assert!(String::from_utf8_lossy(&err).contains("there is no network yet"), "{}", String::from_utf8_lossy(&err));
 }
+
+/// A server that was off when the owner took a site from the network shows it still: the next install must not sign it back.
+#[cfg(feature = "install")]
+#[test]
+fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
+    use crate::{netsite::NetworkSite, sitelist::{Listing, ProxySites, SiteInfo}};
+
+    let dir = TempDir::new("azproxy-cli");
+    let home = Home::new(dir.path().join("home"));
+    let shown = |host: &str| SiteInfo::from_json(&serde_json::json!({"host": host, "mode": "auto", "live": {"version": 1, "root": "00"}, "staged": [], "previews": {"count": 0, "open": 0, "last_end": 0}, "bytes": 0, "changed": 0})).unwrap();
+    let hosts = ["both.test", "gone.test", "here.test", "never.test", "torn.test"];
+    let server = |name: &str, sites: Vec<SiteInfo>| ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    for network in ["main", "other"] {
+        home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
+    }
+    for (network, host, gone) in [("main", "gone.test", true), ("main", "both.test", true), ("other", "both.test", false), ("main", "here.test", false)] {
+        let text = NetworkSite { network: network.to_string(), host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, gone, issued: 1_800_000_000 };
+        crate::netsite::note(&home, &text).unwrap();
+    }
+    let torn = home.dir().join("network-sites/main/torn.test.txt");
+    std::fs::write(&torn, "azproxy-netw").unwrap();
+    // Nobody knows what it says: the removal from one server leaves it.
+    assert!(crate::netsite::forget_last(&home, "main", "torn.test").is_err() && torn.is_file());
+    // The removal from one server, as the line says it: the note of the network stays.
+    crate::netsite::forget_last(&home, "main", "gone.test").unwrap();
+    let mut listing = Listing { proxies: vec![server("fra1", hosts.map(shown).to_vec()), server("new1", vec![shown("gone.test")])] };
+    let without = leave_out_gone(&home, &mut listing, "main", "new1");
+    let left = |at: usize| listing.proxies[at].sites.as_ref().unwrap().iter().map(|site| site.host.as_str()).collect::<Vec<_>>();
+    assert_eq!((left(0), left(1)), (vec!["here.test", "never.test"], vec!["gone.test"]));
+    let ends: Vec<(&str, End)> = without.iter().map(|(host, why)| (host.as_str(), why.end())).collect();
+    assert_eq!(ends, [("both.test", End::Done), ("gone.test", End::Done), ("torn.test", End::NotKnown)]);
+    let words: Vec<String> = without.iter().map(|(host, why)| why.words(host, "main")).collect();
+    // the advice would take away the site of the other network
+    assert!(words[0].ends_with("fra1 has it for the network other"), "{words:?}");
+    assert!(words[1].contains("azproxy site remove gone.test --proxy fra1") && words[2].contains("torn.test.txt is damaged"), "{words:?}");
+}

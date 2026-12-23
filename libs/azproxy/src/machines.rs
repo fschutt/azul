@@ -233,7 +233,8 @@ mod remote_part {
 
     /// The script that stops the service of the instance and keeps it from starting at boot. It deletes nothing, unless
     /// `uninstall` is set: then it also deletes the unit, the settings, the state folder (the keys and the pages), the user, and
-    /// the program when no other unit of azproxy is left on the server. It says `PROGRAM=removed` or `PROGRAM=kept`.
+    /// the program when no other unit of azproxy is left on the server. It says `PROGRAM=removed` or `PROGRAM=kept`, and `STAYS=` for each
+    /// [`Part`] that is still there when it looks at the end.
     #[must_use]
     pub fn remove_script(instance: &Instance, uninstall: bool) -> String {
         let (service, user, root, config) = (instance.service(), instance.user(), instance.root(), instance.config_path());
@@ -258,7 +259,11 @@ mod remote_part {
                  $SUDO rmdir /etc/azproxy >/dev/null 2>&1 || true\n\
                  case {root} in /var/lib/azproxy|/var/lib/azproxy-[a-z]*) $SUDO rm -rf -- {root};; esac\n\
                  $SUDO userdel {user} >/dev/null 2>&1 || true\n\
-                 if ls /etc/systemd/system/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else $SUDO rm -f {BINARY_PATH}; echo 'PROGRAM=removed'; fi\n"
+                 if ls /etc/systemd/system/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else $SUDO rm -f {BINARY_PATH}; if [ -e {BINARY_PATH} ]; then echo 'STAYS=program'; else echo 'PROGRAM=removed'; fi; fi\n\
+                 if [ -e /etc/systemd/system/{service} ]; then echo 'STAYS=unit'; fi\n\
+                 if $SUDO test -e {config}; then echo 'STAYS=settings'; fi\n\
+                 if $SUDO test -e {root}; then echo 'STAYS=folder'; fi\n\
+                 if id {user} >/dev/null 2>&1; then echo 'STAYS=user'; fi\n"
             ));
         }
         script
@@ -284,10 +289,54 @@ mod remote_part {
                  rm -f \"{config}\"\n\
                  rmdir \"{config_dir}\" >/dev/null 2>&1 || true\n\
                  case \"{root}\" in \"$HOME\"/.local/share/azproxy|\"$HOME\"/.local/share/azproxy-[a-z]*) rm -rf -- \"{root}\";; esac\n\
-                 if ls \"$HOME\"/.config/systemd/user/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else rm -f \"{binary}\"; echo 'PROGRAM=removed'; fi\n"
+                 if ls \"$HOME\"/.config/systemd/user/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else rm -f \"{binary}\"; if [ -e \"{binary}\" ]; then echo 'STAYS=program'; else echo 'PROGRAM=removed'; fi; fi\n\
+                 if [ -e \"{unit}\" ]; then echo 'STAYS=unit'; fi\n\
+                 if [ -e \"{config}\" ]; then echo 'STAYS=settings'; fi\n\
+                 if [ -e \"{root}\" ]; then echo 'STAYS=folder'; fi\n"
             ));
         }
         script
+    }
+
+    /// A part of a proxy on its server that `--uninstall` deletes. The words are the ones of the script.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Part {
+        Unit,
+        Settings,
+        Folder,
+        User,
+        Program,
+    }
+
+    impl Part {
+        const ALL: [Part; 5] = [Part::Unit, Part::Settings, Part::Folder, Part::User, Part::Program];
+
+        const fn word(self) -> &'static str {
+            match self {
+                Part::Unit => "unit",
+                Part::Settings => "settings",
+                Part::Folder => "folder",
+                Part::User => "user",
+                Part::Program => "program",
+            }
+        }
+
+        /// What it is, with its place on the server.
+        fn named(self, instance: &Instance) -> String {
+            match self {
+                Part::Unit => format!("the unit {}", shown(&instance.unit_path())),
+                Part::Settings => format!("the settings {}", shown(&instance.config_path())),
+                Part::Folder => format!("the folder {} with its keys and pages", shown(&instance.root())),
+                Part::User => format!("the user {}", instance.user()),
+                Part::Program => format!("the program {}", shown(&instance.binary())),
+            }
+        }
+    }
+
+    /// The parts that the script found when everything was deleted. A word that this program does not know is one too.
+    pub(super) fn stays(output: &str, instance: &Instance) -> Vec<String> {
+        let words = output.lines().filter_map(|line| line.trim().strip_prefix("STAYS="));
+        words.map(|word| Part::ALL.into_iter().find(|part| part.word() == word).map_or_else(|| word.to_string(), |part| part.named(instance))).collect()
     }
 
     /// `a, b, and c`: the parts of a list in a sentence.
@@ -325,7 +374,8 @@ mod remote_part {
     ///
     /// A failure (2) for a proxy this computer does not know or that is a member of a network (`in-network`: the sentence names
     /// the command that takes it out), a connection that does not work, a host key that is not the confirmed one, a service
-    /// that cannot be stopped; (74) for the disk.
+    /// that cannot be stopped; (74) for the disk. `uninstall-left` (1) when a part of it is still on the server after `--uninstall`: the
+    /// record stays in the list, so that the command can be said again.
     pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, now: u64) -> Result<Removed, Failure> {
         let record = home.record(name)?;
         super::check_not_in_network(home, name)?;
@@ -341,6 +391,14 @@ mod remote_part {
             let mut never = |_: &HostKey| false;
             crate::remote::trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
             let output = remote.run_ok(&remove_script(&instance, how == How::Uninstall), SCRIPT_SECONDS, "stopping the service")?;
+            let stays = stays(&output.stdout, &instance);
+            if !stays.is_empty() {
+                return Err(Failure::new(
+                    exit::FAILED,
+                    "uninstall-left",
+                    format!("{} on {} is stopped, and not everything could be deleted. Still on the server: {}. {name:?} stays in your list: delete these on the server, or say the command again", instance.service(), record.login, listed(&stays)),
+                ));
+            }
             program_kept = pick(&output, "PROGRAM").as_deref() != Some("removed");
             if pick(&output, "SERVICE").as_deref() == Some("stopped") {
                 Stopped::Stopped

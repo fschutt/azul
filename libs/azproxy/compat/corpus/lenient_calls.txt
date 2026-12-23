@@ -1,0 +1,9 @@
+012
+NULL
+bool(true)
+bool(false)
+NULL
+int(3)
+NULL
+NULL
+1-23-4

@@ -1,7 +1,15 @@
 //! The file that PHP runs before each script of a packaged site (`auto_prepend_file`, `azrun-start.php`): it gives the framework its
 //! variables and folders, and brings back what PHP 8 took from old code (`compat/azl-compat.php`), when the site needs it.
 
-use super::frameworks::Platform;
+use super::{
+    facts::{Facts, LONG_ARRAYS},
+    frameworks::Platform,
+};
+
+/// The functions that PHP 7 and 8 took, and `azl\lenient` (see the head of the file).
+pub static LIBRARY: &str = include_str!("../../compat/azl-compat.php");
+/// Its name in the app folder; `/azrun-*` is never served.
+pub const LIBRARY_NAME: &str = "azrun-compat.php";
 
 /// What the start file does.
 #[derive(Clone, Debug, Default)]
@@ -12,6 +20,12 @@ pub struct Start {
     pub lines: String,
     /// Folders made when they are not there.
     pub folders: Vec<String>,
+    /// The library is read: the functions with its names that the site defines itself.
+    pub library: Option<Vec<String>>,
+    /// The library escapes what visitors send, as `magic_quotes_gpc` did.
+    pub escapes: bool,
+    /// The variables of PHP 4 that the site reads (`HTTP_GET_VARS`), with what each is now.
+    pub long_arrays: Vec<(String, String)>,
     /// The prepend file of the old server, run last.
     pub then: Option<String>,
 }
@@ -20,13 +34,25 @@ impl Start {
     #[must_use]
     pub fn of(platform: Option<&Platform>) -> Start {
         let own = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect();
-        platform.map_or_else(Start::default, |platform| Start { server_vars: own(platform.server_vars), lines: platform.start.to_string(), folders: own(platform.folders), then: None })
+        platform.map_or_else(Start::default, |platform| Start { server_vars: own(platform.server_vars), lines: platform.start.to_string(), folders: own(platform.folders), ..Start::default() })
+    }
+
+    /// Adds what the code of the site needs; `lenient`: the build calls `azl\lenient`.
+    pub fn add_legacy(&mut self, facts: &Facts, lenient: bool, escapes: bool) {
+        self.escapes = escapes;
+        if lenient || escapes || !facts.shims.is_empty() {
+            self.library = Some(facts.own_shims.iter().cloned().collect());
+        }
+        self.long_arrays = LONG_ARRAYS.iter().filter(|(old, _)| facts.long_arrays.contains(*old)).map(|(old, new)| ((*old).to_string(), (*new).to_string())).collect();
+        if facts.mysqli && !facts.mysqli_throws && !facts.is_php_8 {
+            self.lines.push_str("// PHP 8.1 throws on an error of the database; the code of the site looks at the answer.\nextension_loaded('mysqli') && mysqli_report(MYSQLI_REPORT_OFF);\n");
+        }
     }
 
     /// Whether there is anything to do besides the prepend file of the old server.
     #[must_use]
     pub fn is_needed(&self) -> bool {
-        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty()
+        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty() || self.library.is_some() || !self.long_arrays.is_empty()
     }
 }
 
@@ -54,6 +80,15 @@ pub fn start_php(start: &Start) -> String {
     out.push_str(&start.lines);
     if !start.server_vars.is_empty() || !start.folders.is_empty() {
         out.push_str("unset($azName);\n");
+    }
+    if let Some(own) = &start.library {
+        if start.escapes {
+            out.push_str("define('AZL_COMPAT_ESCAPES', true);\n");
+        }
+        out.push_str(&format!("define('AZL_COMPAT_OWN', {});\nrequire __DIR__ . '/{LIBRARY_NAME}';\n", php_list(own)));
+    }
+    for (old, new) in &start.long_arrays {
+        out.push_str(&format!("${old} = &${new};\n"));
     }
     if let Some(path) = &start.then {
         out.push_str(&format!("require {};\n", php_string(path)));

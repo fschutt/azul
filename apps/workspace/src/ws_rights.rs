@@ -12,7 +12,7 @@
 use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words};
 
 use crate::{
-    ws::Ws, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
+    ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
@@ -51,7 +51,7 @@ const fn people() -> Need {
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
         // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
-        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) => Need::Nothing,
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) | Act::Browse(Field::RecoveryPath, _) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
@@ -257,7 +257,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
-        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest) => false,
+        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
         // the keys of the space are in the keyring
         Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
         act => !matches!(need(ws, act), Need::Right(..)),

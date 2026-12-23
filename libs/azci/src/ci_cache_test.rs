@@ -217,6 +217,9 @@ fn a_folder_that_is_not_a_checkout_says_so() {
 fn files_in(name: &str) -> (Files, Scratch) {
     let root = scratch(name);
     let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start: None };
+    for id in ["build", "lint"] {
+        put(&root, &format!("{}/logs/{id}.log", c(10)), "it passed");
+    }
     (files, root)
 }
 
@@ -297,9 +300,17 @@ fn what_a_job_uploaded_must_still_be_there_to_be_recalled_and_is_linked_into_the
     let recalled = memory.recall("here", &lint).unwrap();
     memory.adopt(&lint, &recalled).unwrap();
     assert!(!memory.run_dir.join("art/lint").exists());
+    // the log comes along at once
+    assert_eq!(fs::read_to_string(memory.run_dir.join("logs/lint.log")).unwrap(), "it passed");
     // the folder is gone: the job is run again
     fs::remove_dir_all(&art).unwrap();
     assert_eq!(memory.recall("here", &build), None);
+    // so is one whose log was cleaned up
+    fs::remove_file(root.join(format!("{}/logs/lint.log", c(10)))).unwrap();
+    assert_eq!(memory.recall("here", &lint), None);
+    // and one whose log goes between the two calls
+    fs::remove_file(memory.run_dir.join("logs/lint.log")).unwrap();
+    assert!(memory.adopt(&lint, &recalled).unwrap_err().contains("is gone"));
 }
 
 #[test]
@@ -484,6 +495,7 @@ fn a_pass_is_not_remembered_when_the_files_were_edited_during_the_run() {
     git(&["add", "a.txt"]);
     let at_start = Some((repo.clone(), Tree::read(&repo).unwrap()));
     let files = Files { dir: root.join("memory"), run: Some(Code::from_value(10).unwrap()), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start };
+    put(&root, &format!("{}/logs/build.log", c(10)), "it passed");
     let build = printed("build");
     let passed = Done::without_running(Final::Passed);
     // the person repairs the file while the run goes on, and the job passes with it

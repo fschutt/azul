@@ -521,11 +521,16 @@ impl<'s, C: Conn> Session<'s, C> {
             _ if !selected => self.bad(&tag, "Select a mailbox first"),
             CommandKind::Close => {
                 let read_only = self.selected().is_some_and(|s| s.read_only);
-                if !read_only {
-                    let _ = self.expunge_deleted(None, false);
+                let removed = if read_only { Ok(()) } else { self.expunge_deleted(None, false) };
+                match removed {
+                    Ok(()) => {
+                        self.state = State::Authenticated;
+                        self.ok(&tag, "CLOSE completed")
+                    }
+                    // The mails are still there and still marked: the mailbox stays selected, and the program can say it again.
+                    Err(Some(e)) => self.store_no(&tag, &e),
+                    Err(None) => Next::Close,
                 }
-                self.state = State::Authenticated;
-                self.ok(&tag, "CLOSE completed")
             }
             CommandKind::Unselect => {
                 self.state = State::Authenticated;

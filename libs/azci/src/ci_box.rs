@@ -146,22 +146,9 @@ fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
 /// Makes the checkout a git folder whose index names every file: a job copies the files that git knows. The settings of the user of this
 /// machine are left out, and no content goes into the git folder.
 fn make_checkout(src: &Path) -> Result<(), String> {
-    let git = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(src)
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .map_err(|e| format!("git: {e}"))?;
-        out.status.success().then_some(()).ok_or_else(|| format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-    };
-    git(&["init", "-q"])?;
-    git(&["add", "-f", "-N", "."])?;
+    crate::git::init(src, crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
+    // git: files without a repository among them, which are looked for before
+    crate::git::out(crate::git::own(&src.join(".git"), Some(src)).args(["add", "-f", "-N", "."]))?;
     // on no branch: the name of the branch that `git init` picks would pass for the ref of a run whose ref is not known
     fs::write(src.join(".git/HEAD"), format!("{}\n", "0".repeat(40))).map_err(|e| format!("the checkout of the job: {e}"))
 }
@@ -175,9 +162,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     if let Some(base) = crate::tool_use::BASE.iter().find(|base| !spec.tools.iter().any(|used| crate::tool_use::base_of(used).is_some_and(|of| of.tool == base.tool))) {
         return Err(format!("the job came without the {} that this machine runs jobs from (another version of azci: azci update)", base.tool));
     }
-    if Command::new("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
-        return Err("this machine has no git, which a workflow job needs".to_string());
-    }
+    crate::git::version().map_err(|why| format!("a workflow job needs git: {why}"))?;
     // who sends it and which secrets it names, before a file is taken
     let origin = rights::Origin::Member(sender);
     let applied = rights::here()?;

@@ -1182,6 +1182,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     let mut needs: Vec<(usize, Vec<String>)> = Vec::new();
     for (key, job) in jobs {
         let Some(key) = key.as_str() else { continue };
+        // the jobs of a called file have such names: the key of the caller, and theirs
+        if key.contains(" / ") {
+            return Err(format!("{file}: a job has letters, digits, - and _ in its key: {}", crate::textfmt::cut(key, 100)));
+        }
         let matrix = get(job, "strategy").and_then(|s| get(s, "matrix"));
         let expanded = match matrix {
             Some(matrix) if weight(matrix) > LARGEST_MATRIX => return Err(format!("{file}: the matrix of job {key} is too large")),

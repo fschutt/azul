@@ -1004,6 +1004,16 @@ impl Team {
     }
 }
 
+/// Whether `workspace` has nothing that the list of others would take the place of. A name alone, and the rules for groups that are not there, are
+/// nothing.
+#[must_use]
+pub fn has_nothing(workspace: &Workspace) -> bool {
+    Team::default().changes(workspace).iter().all(|change| match change.kind {
+        Kind::About | Kind::GroupRules => true,
+        Kind::Person | Kind::Group | Kind::Membership | Kind::Server | Kind::Domain | Kind::Network | Kind::Page | Kind::Secret | Kind::Agent | Kind::Runner => false,
+    })
+}
+
 /// The workspace belongs to this computer alone again, or is shared for the first time: nobody in it is a member of a space.
 pub fn nobody_is_in(workspace: &mut Workspace) {
     workspace.people.iter_mut().for_each(|person| person.member = None);

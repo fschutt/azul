@@ -2,7 +2,7 @@
 //!
 //! A rate is counted over a window that slides: what was done in the window before counts for the part of it that the last `per` seconds
 //! still reach, so nobody gets twice the number by waiting for the border. The number of keys is capped; when there is no room for a new
-//! one, all new ones share one count, so a flood of new keys is limited too and pushes nobody out.
+//! one, all new ones share one count, so a flood of new keys is limited too and pushes nobody out. A key whose count is empty has no place.
 
 use std::{
     collections::HashMap,
@@ -143,12 +143,16 @@ impl Window {
         if self.now.saturating_add(still).saturating_add(amount) <= most {
             return 0;
         }
-        if self.now.saturating_add(amount) > most {
-            // Not before the next window, whatever was before.
-            return ((self.per_ms - gone) / 1000).max(1);
-        }
-        let too_much = u128::from(self.now + still + amount - most);
-        u64::try_from((too_much * u128::from(self.per_ms)).div_ceil(u128::from(self.before.max(1))).div_ceil(1000)).unwrap_or(u64::MAX).max(1)
+        // The milliseconds until `much` of `count` is out of reach, for a window that is over.
+        let until = |much: u64, count: u64| (u128::from(much.min(count)) * u128::from(self.per_ms)).div_ceil(u128::from(count.max(1)));
+        let over = self.now.saturating_add(amount).saturating_sub(most);
+        let wait_ms = if over > 0 {
+            // Not before the next window, whatever was before; and there what is in this one still counts for a part.
+            u128::from(self.per_ms - gone) + until(over, self.now)
+        } else {
+            until(self.now + still + amount - most, self.before)
+        };
+        u64::try_from(wait_ms.div_ceil(1000)).unwrap_or(u64::MAX).max(1)
     }
 }
 
@@ -159,10 +163,41 @@ struct State {
     cleaned_ms: u64,
 }
 
+/// The first limit that is full, and the seconds after which it makes sense to try again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Full {
+    /// Its place in the list that was asked about.
+    pub at: usize,
+    /// Whose count it is: [`Who::Rest`] for one who found no room.
+    pub who: Who,
+    pub wait_s: u64,
+}
+
+/// What one count was charged, and in which of its windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Charge {
+    key: (String, Who),
+    amount: u64,
+    per_ms: u64,
+    number: u64,
+}
+
+/// The counts in which something stands, to take it out again ([`Counts::give_back`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Charged(Vec<Charge>);
+
 /// The counts of one site.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Counts {
     state: Mutex<State>,
+    /// How many times the rate of one the count of all who found no room may use.
+    rest: u64,
+}
+
+impl Default for Counts {
+    fn default() -> Counts {
+        Counts::with_rest(1)
+    }
 }
 
 /// Something that is held at the moment; it counts until it is dropped.
@@ -189,6 +224,12 @@ impl Drop for Hold {
 }
 
 impl Counts {
+    /// Counts where all who find no room may do together what `rest` of them may.
+    #[must_use]
+    pub fn with_rest(rest: u64) -> Counts {
+        Counts { state: Mutex::default(), rest }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -209,28 +250,73 @@ impl Counts {
     ///
     /// As [`Counts::spend`].
     pub fn spend_all(&self, things: &[(&str, u64, Who, Rate)], now_ms: u64) -> Result<(), u64> {
+        self.spend_or_full(things, now_ms).map(|_| ()).map_err(|full| full.wait_s)
+    }
+
+    /// [`Counts::spend_all`], for whoever has to know which limit it was, or may give it back.
+    ///
+    /// # Errors
+    ///
+    /// The first limit that is full.
+    pub fn spend_or_full(&self, things: &[(&str, u64, Who, Rate)], now_ms: u64) -> Result<Charged, Full> {
         let mut state = self.state();
         if state.windows.len() >= MOST_KEYS && now_ms.saturating_sub(state.cleaned_ms) >= 1_000 {
             state.cleaned_ms = now_ms;
             state.windows.retain(|_, window| now_ms / window.per_ms <= window.number + 1);
         }
-        let mut next = Vec::with_capacity(things.len());
-        for (what, amount, who, rate) in things {
+        let mut next: Vec<((String, Who), Window)> = Vec::with_capacity(things.len());
+        let mut charged = Vec::with_capacity(things.len());
+        for (at, (what, amount, who, rate)) in things.iter().enumerate() {
             let per_ms = rate.per_s.max(1).saturating_mul(1_000);
             let mut key = ((*what).to_string(), who.clone());
             if !state.windows.contains_key(&key) && state.windows.len() + next.len() >= MOST_KEYS && *who != Who::Site {
                 key.1 = Who::Rest;
             }
-            let mut window = state.windows.get(&key).copied().unwrap_or_default().at(per_ms, now_ms);
-            let wait = window.wait_s(*amount, rate.most, now_ms);
+            let most = self.most_of(&key.1, *rate);
+            // An address and its network that both found no room are one count: it is charged once.
+            let twice = next.iter().find(|(other, _)| *other == key).map(|(_, window)| *window);
+            let whose = key.1.clone();
+            let wait = match twice {
+                Some(window) => window.wait_s(0, most, now_ms),
+                None => {
+                    let mut window = state.windows.get(&key).copied().unwrap_or_default().at(per_ms, now_ms);
+                    let wait = window.wait_s(*amount, most, now_ms);
+                    window.now = window.now.saturating_add(*amount);
+                    charged.push(Charge { key: key.clone(), amount: *amount, per_ms, number: window.number });
+                    next.push((key, window));
+                    wait
+                }
+            };
             if wait > 0 {
-                return Err(wait);
+                return Err(Full { at, who: whose, wait_s: wait });
             }
-            window.now = window.now.saturating_add(*amount);
-            next.push((key, window));
         }
         state.windows.extend(next);
-        Ok(())
+        Ok(Charged(charged))
+    }
+
+    fn most_of(&self, who: &Who, rate: Rate) -> u64 {
+        match who {
+            Who::Rest => rate.most.saturating_mul(self.rest),
+            Who::Site | Who::Address(_) | Who::Network(_) | Who::Visitor(_) | Who::Receiver(_) => rate.most,
+        }
+    }
+
+    /// Takes something out of the counts again: it cost nothing. An empty count gives its place back, so what costs nothing fills no place either.
+    pub fn give_back(&self, charged: &Charged) {
+        let mut state = self.state();
+        for Charge { key, amount, per_ms, number } in &charged.0 {
+            let Some(window) = state.windows.get_mut(key).filter(|window| window.per_ms == *per_ms) else { continue };
+            // The window may have ended since, or the one after it.
+            if window.number == *number {
+                window.now = window.now.saturating_sub(*amount);
+            } else if window.number == *number + 1 {
+                window.before = window.before.saturating_sub(*amount);
+            }
+            if window.now == 0 && window.before == 0 {
+                state.windows.remove(key);
+            }
+        }
     }
 
     /// Counts what was done already, whatever the limit says: [`Counts::is_over`] looks at it afterwards.
@@ -248,8 +334,8 @@ impl Counts {
     #[must_use]
     pub fn is_over(&self, what: &str, who: &Who, rate: Rate, now_ms: u64) -> bool {
         let state = self.state();
-        let window = state.windows.get(&(what.to_string(), who.clone())).or_else(|| state.windows.get(&(what.to_string(), Who::Rest)));
-        window.is_some_and(|window| window.at(rate.per_s.max(1).saturating_mul(1_000), now_ms).wait_s(0, rate.most, now_ms) > 0)
+        let found = [who.clone(), Who::Rest].into_iter().find_map(|who| state.windows.get(&(what.to_string(), who.clone())).map(|window| (window, self.most_of(&who, rate))));
+        found.is_some_and(|(window, most)| window.at(rate.per_s.max(1).saturating_mul(1_000), now_ms).wait_s(0, most, now_ms) > 0)
     }
 
     /// Takes one more of `what` for each of `limits`; `None` when one of them has its most.

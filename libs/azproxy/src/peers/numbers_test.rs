@@ -96,3 +96,15 @@ fn a_server_cannot_make_another_one_hold_pieces_without_end() {
     assert!(here.others["s1"].pieces.len() <= MOST_PIECES);
     assert!(here.has_gaps());
 }
+
+#[test]
+fn what_was_known_is_read_as_it_was_written() {
+    let mut here = Numbers::new("me", 1);
+    here.note(vec!["x".to_string()]).expect("a word");
+    here.hear_of(&Arc::from("s1"), 7, 40);
+    let seen = here.seen();
+    assert_eq!((seen.text().as_str(), Seen::parse(&seen.text())), ("me 1 1 s1 7 40", Some(seen)));
+    for bad in ["", "me", "me 1", "me 1 x", " 1 1", "me 1 1 ", "me 1 1 s1"] {
+        assert_eq!(Seen::parse(bad), None, "{bad:?}");
+    }
+}

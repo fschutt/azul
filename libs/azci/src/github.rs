@@ -3,7 +3,6 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde_json::Value;
@@ -11,6 +10,7 @@ use serde_json::Value;
 use crate::{
     expr::{Context, Value as Expr},
     forge_source::place_of,
+    git::Repository,
 };
 
 /// Where `$GITHUB_ENV`, `$GITHUB_OUTPUT` and `$GITHUB_STEP_SUMMARY` point: in the job's sandbox, outside its
@@ -74,24 +74,16 @@ pub struct Facts {
 impl Facts {
     /// Reads the checkout and the variables of this process. Inside a run on GitHub its variables know better than the checkout.
     pub fn of(checkout: &Path) -> Facts {
-        let git = |args: &[&str]| -> Option<String> {
-            let mut command = Command::new("git");
-            crate::own_lane::starts_little(&mut command, checkout);
-            let out = command.args(args).output().ok()?;
-            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        };
+        let repository = Repository::at(checkout).ok();
+        let git = |args: &[&str]| repository.as_ref()?.line(args).ok();
         Facts::read(&git, &|name| std::env::var(name).ok())
     }
 
     /// [`Facts::of`] for a job of a workflow: the event and the ref are those that `azci run` says. A runner of GitHub that carries this one job
     /// (`azci job --forge`) has an event and a branch of its own, which say nothing of the file.
     pub fn of_job(checkout: &Path) -> Facts {
-        let git = |args: &[&str]| -> Option<String> {
-            let mut command = Command::new("git");
-            crate::own_lane::starts_little(&mut command, checkout);
-            let out = command.args(args).output().ok()?;
-            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        };
+        let repository = Repository::at(checkout).ok();
+        let git = |args: &[&str]| repository.as_ref()?.line(args).ok();
         Facts::read(&git, &|name| of_a_run(name, &|name| std::env::var(name).ok()))
     }
 
@@ -310,8 +302,7 @@ pub fn origin(checkout: &Path) -> Option<String> {
     if matches!(crate::ci_ref::git_folder(checkout), crate::ci_ref::GitFolder::NotFollowed) {
         return None;
     }
-    let out = Command::new("git").arg("-C").arg(checkout).args(["remote", "get-url", "origin"]).output().ok()?;
-    let (host, path) = place_of(String::from_utf8_lossy(&out.stdout).trim()).filter(|_| out.status.success())?;
+    let (host, path) = place_of(&Repository::at(checkout).and_then(|repository| repository.address("origin")).ok()?)?;
     Some(format!("{host}/{path}").to_ascii_lowercase())
 }
 

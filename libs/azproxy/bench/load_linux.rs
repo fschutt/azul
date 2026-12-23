@@ -109,6 +109,8 @@ struct Conn {
     left: Option<usize>,
     asked: Instant,
     writes: bool,
+    /// The server closes it after this answer: it carries so many requests and no more.
+    ends: bool,
     two: Option<Two>,
 }
 
@@ -124,6 +126,8 @@ struct Two {
     rest: Vec<u8>,
     /// The bytes of answers since the server got room for more last.
     taken: u32,
+    /// The server takes no more requests on this connection.
+    ends: bool,
 }
 
 const PAGE_ROOM: u32 = 1 << 24;
@@ -176,7 +180,7 @@ impl Two {
             // The last field that was named is number 62.
             next.push(0x80 | (62 + fields.len() - 1 - at) as u8);
         }
-        Two { first, next, knows: false, stream: 1, open: Vec::new(), rest: Vec::new(), taken: 0 }
+        Two { first, next, knows: false, stream: 1, open: Vec::new(), rest: Vec::new(), taken: 0, ends: false }
     }
 
     fn hello() -> Vec<u8> {
@@ -208,6 +212,12 @@ impl Two {
                 // 200 and 304 have a number of their own in the table that everybody knows.
                 1 if body.first() == Some(if same { &0x8b } else { &0x88 }) => {}
                 4 if flags & 1 == 0 => frame(out, 4, 1, 0, &[]),
+                // Without an error: it carried as many as it may. What was asked for after the last stream that is named gets no answer.
+                7 if body.get(4..8) == Some(&[0; 4]) => {
+                    let last = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) & 0x7fff_ffff;
+                    self.open.retain(|(open, _)| *open <= last);
+                    self.ends = true;
+                }
                 1 | 3 | 7 => return Err(io::Error::other(format!("another answer: frame {kind}, {:?}", &body[..body.len().min(16)]))),
                 _ => {}
             }
@@ -258,7 +268,7 @@ impl Worker<'_> {
         };
         self.next += 1;
         epoll::add(&self.epoll, &sock, EventData::new_u64(self.next), EventFlags::IN | EventFlags::OUT)?;
-        let mut conn = Conn { sock, tls, out: self.request.to_vec(), out_at: 0, head: Vec::new(), left: None, asked: Instant::now(), writes: true, two: (self.plan.streams > 0).then(|| Two::new(self.request)) };
+        let mut conn = Conn { sock, tls, out: self.request.to_vec(), out_at: 0, head: Vec::new(), left: None, asked: Instant::now(), writes: true, ends: false, two: (self.plan.streams > 0).then(|| Two::new(self.request)) };
         if let Some(tls) = &mut conn.tls {
             conn.out.clear();
             if let Some(two) = &mut conn.two {
@@ -340,11 +350,14 @@ impl Worker<'_> {
                 for asked in ended {
                     self.done += 1;
                     self.times.push(u32::try_from((now - asked).as_micros()).unwrap_or(u32::MAX));
-                    if self.plan.rate > 0 {
-                        self.idle.push_back(key);
-                    } else {
-                        two.ask(now, &mut out);
+                    match self.plan.rate {
+                        _ if two.ends => {}
+                        0 => two.ask(now, &mut out),
+                        _ => self.idle.push_back(key),
                     }
+                }
+                if two.ends && two.open.is_empty() {
+                    return Ok(true);
                 }
                 if let Some(tls) = conn.tls.as_mut().filter(|_| !out.is_empty()) {
                     tls.writer().write_all(&out)?;
@@ -361,6 +374,7 @@ impl Worker<'_> {
                 }
                 let length = std::str::from_utf8(&conn.head[..end]).ok().and_then(|head| head.split("\r\n").find_map(|line| line.strip_prefix("Content-Length: "))).and_then(|text| text.parse().ok()).unwrap_or(0usize);
                 let came = conn.head.len() - end - 4;
+                conn.ends = conn.head[..end].split(|byte| *byte == b'\n').any(|line| line.trim_ascii().eq_ignore_ascii_case(b"connection: close"));
                 conn.head.clear();
                 conn.left = Some(length.checked_sub(came).ok_or_else(|| io::Error::other("more bytes than announced"))?);
                 part = &[];
@@ -376,6 +390,9 @@ impl Worker<'_> {
                 self.resumed += u64::from(conn.tls.as_ref().is_some_and(|tls| tls.handshake_kind() == Some(rustls::HandshakeKind::Resumed)));
                 return Ok(true);
             }
+            if conn.ends {
+                return Ok(true);
+            }
             conn.left = None;
             if self.plan.rate > 0 {
                 self.idle.push_back(key);
@@ -389,12 +406,25 @@ impl Worker<'_> {
         }
     }
 
+    /// Opens a connection in the place of one that is over.
+    fn renew(&mut self, key: u64) -> io::Result<()> {
+        self.conns.remove(&key);
+        self.open(self.plan.rate == 0)?;
+        if self.plan.rate > 0 {
+            (0..self.plan.streams.max(1)).for_each(|_| self.idle.push_back(self.next));
+        }
+        Ok(())
+    }
+
     /// With a rate: asks for what is due. The time of a request that finds no free connection runs from the moment it was due.
     fn ask_what_is_due(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         let step = Duration::from_nanos(1_000_000_000 * self.plan.threads as u64 / self.plan.rate as u64);
         while self.due <= Instant::now() {
             let Some(key) = self.idle.pop_front() else { break };
             let Some(conn) = self.conns.get_mut(&key) else { continue };
+            if conn.two.as_ref().is_some_and(|two| two.ends) {
+                continue;
+            }
             if let (Some(two), Some(tls)) = (&mut conn.two, &mut conn.tls) {
                 let mut out = Vec::new();
                 two.ask(self.due, &mut out);
@@ -407,7 +437,9 @@ impl Worker<'_> {
                 }
             }
             self.due += step;
-            self.turn(key, buffer)?;
+            if self.turn(key, buffer)? {
+                self.renew(key)?;
+            }
         }
         Ok(())
     }
@@ -497,8 +529,7 @@ impl Worker<'_> {
             let keys: Vec<u64> = events.iter().map(|event| { let data = event.data; data.u64() }).collect();
             for key in keys {
                 if self.turn(key, &mut buffer)? {
-                    self.conns.remove(&key);
-                    self.open(true)?;
+                    self.renew(key)?;
                 }
             }
         }

@@ -18,7 +18,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
-    ws_login::{self, Answer, Came, Doing, Going, Job, LoginAct, Out, Step, Way},
+    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Step, Way},
 };
 
 /// How long the line about the question of the system is on the screen before the question comes.
@@ -66,6 +66,7 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, asks: bool, is_sure
         any_account,
         is_first,
         recover: None,
+        copy: None,
         going: going(ws),
         stop,
     }
@@ -87,12 +88,21 @@ pub(crate) fn prove(ws: &mut Ws, act: Act, out: &mut Vec<Effect>) {
     }
 }
 
-/// Where the code may bring an account back: the one that is chosen, else those that were removed from this computer and left their file.
+/// Whether a copy of a workspace may come to this computer: the home folder has none, or an empty one.
+pub(crate) fn takes_copy(ws: &Ws) -> bool {
+    ws.dir == ws.home && ws.workspace.has_nothing() && ws.team.file.is_none() && ws.unreadable.is_none()
+}
+
+/// Where the code may bring an account back: the home folder for a copy, else the account that is chosen, else those that were removed from
+/// this computer and left their file.
 fn ways(ws: &Ws) -> Vec<Way> {
     let way = |dir: std::path::PathBuf, entry: String| {
         let services = ws.services.at(&dir, &entry);
         Way { keyrings: services.keyrings(), quiet: services.quiet_keyrings(), dir, entry }
     };
+    if ws.recovery.asks == crate::ws_recovery::Asks::Copy {
+        return vec![way(ws.home.clone(), account::ACCOUNT_KEY_NAME.to_string())];
+    }
     if ws.dir.join(azworkspace_core::recovery::FILE).is_file() {
         return vec![way(ws.dir.clone(), ws.login.entry())];
     }
@@ -103,6 +113,10 @@ fn ways(ws: &Ws) -> Vec<Way> {
 /// needs no code. What was typed stays until it worked.
 fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.login.is_busy() || (ws.login.signed_in() && !ws.is_stranger()) {
+        return;
+    }
+    // a save of the empty workspace is being written this moment and would come after the one of the copy: the next press goes on
+    if ws.recovery.asks == crate::ws_recovery::Asks::Copy && ws.saving {
         return;
     }
     ws.login.step = Step::Working(Doing::LogIn);
@@ -116,7 +130,11 @@ fn recovery_job(ws: &mut Ws, asks: bool) -> Job {
     let _opened = ws.services.gate.open("recovery code");
     let code = azworkspace_core::secret_stores::Zeroizing::new(ws.drafts.recovery_code.to_string());
     let ways = ways(ws);
-    Job { recover: Some((code, ways)), ..job(ws, Doing::LogIn, None, asks, false) }
+    let copy = match ws.recovery.asks {
+        crate::ws_recovery::Asks::Copy => Some(std::path::PathBuf::from(ws.drafts.recovery_path.trim())),
+        crate::ws_recovery::Asks::Code | crate::ws_recovery::Asks::Nothing => None,
+    };
+    Job { recover: Some((code, ways)), copy, ..job(ws, Doing::LogIn, None, asks, false) }
 }
 
 /// Nobody waits any more for the work that was started last: the window is as free as if its answer had come.
@@ -213,7 +231,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
             }
         }
         LoginAct::AskCode => {
-            ws.recovery.asks = true;
+            ws.recovery.asks = crate::ws_recovery::Asks::Code;
+            return;
+        }
+        LoginAct::AskCopy => {
+            ws.recovery.asks = crate::ws_recovery::Asks::Copy;
             return;
         }
         LoginAct::Recover => {
@@ -249,9 +271,35 @@ fn forget_sign_in(ws: &mut Ws, dir: &std::path::Path) {
     }
 }
 
+/// The files of a copy lie in the folder of the window now: it reads them. Whoever is signed in was so in the workspace before. The code stays on
+/// the page until the account signed in, and the file is not needed any more.
+fn read_copy(ws: &mut Ws, back: azworkspace_core::recovery_copy::Back) {
+    if ws.login.signed_in() {
+        ws.lock();
+        ws.login.step = Step::Idle;
+    }
+    let (step, wait, is_by_code) = (ws.login.step.clone(), ws.login.wait.clone(), ws.login.is_by_code);
+    let code = std::mem::take(&mut ws.drafts.recovery_code);
+    let accounts = AccountsHere::load(&ws.home);
+    let login = match account::load_file(&ws.dir) {
+        Some(file) => ws.login.with_chosen(file, accounts),
+        None => ws_login::LoginUi { accounts, ..ws.login.clone() },
+    };
+    ws.go_to(login);
+    (ws.login.step, ws.login.wait, ws.login.is_by_code) = (step, wait, is_by_code);
+    ws.drafts.recovery_code = code;
+    (ws.recovery.asks, ws.recovery.back) = (crate::ws_recovery::Asks::Code, Some(back));
+}
+
 /// The answer of work that nobody waits for any more, also when the window has gone to another account since: nobody is signed in by it. An
 /// account that was made in that moment is listed.
 pub(crate) fn thrown_away(ws: &mut Ws, answer: &Answer) {
+    match &answer.folder {
+        Folder::Same => {}
+        Folder::OfCopy(back) if ws.dir == answer.dir => read_copy(ws, back.clone()),
+        // the window went to another account: the one of the copy is listed beside it
+        Folder::OfCopy(_) => ws.login.accounts = AccountsHere::load(&ws.home),
+    }
     match &answer.came {
         Came::SignedIn(_) => {}
         Came::HasToAsk(_) | Came::Refused(_) | Came::Stopped => return,
@@ -290,6 +338,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     if answer.stop.is_set() {
         thrown_away(ws, &answer);
         return Next::nothing();
+    }
+    match answer.folder {
+        Folder::Same => {}
+        Folder::OfCopy(back) => read_copy(ws, back),
     }
     let came = match answer.came {
         Came::HasToAsk(_) => return ask(ws, answer.doing),
@@ -345,8 +397,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     next.jobs.extend(proven(ws, proof));
     // he wanted a recovery code before the account goes from this computer
     next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
-    if answer.said.is_some() {
-        ws.notice = answer.said;
+    let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
+    let said = match back {
+        Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),
+        None => answer.said,
+    };
+    if said.is_some() {
+        ws.notice = said;
     }
     next
 }

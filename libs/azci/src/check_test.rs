@@ -1363,3 +1363,20 @@ fn a_run_that_deploys_its_pages_itself_opens_no_action_for_it() {
     let judged = |reach: Reach| check_all(&workflow, &Catalogue::default(), None, Some(&Closed), reach).jobs["site"];
     assert_eq!((judged(Reach::none().with_pages(true)), judged(Reach::none())), (Verdict::Ok, Verdict::Unsure));
 }
+
+#[test]
+fn a_script_has_one_name_however_its_path_is_written() {
+    for path in ["x/s.sh", "./x/s.sh", "x//s.sh", "x/./s.sh"] {
+        assert_eq!(one_spelling(path), "x/s.sh");
+    }
+    assert_eq!(one_spelling("../x/s.sh"), "../x/s.sh");
+    assert_eq!(one_spelling("/x//s.sh"), "/x//s.sh");
+}
+
+#[test]
+fn a_check_that_left_something_out_says_so() {
+    assert!(!of("      - run: sort a\n").is_cut);
+    let root = scripts("cut", &[("s.sh", &"sort a\n".repeat(500))]);
+    let jobs: String = (0..500).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
+    assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
+}
