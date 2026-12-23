@@ -1372,7 +1372,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
                 e.id == event_id
                     && e.meeting
                         .as_ref()
-                        .is_some_and(|m| m.pending && m.server == server)
+                        .is_some_and(|m| m.pending && (m.server == server || m.server.is_empty()))
             });
             if !still_here {
                 return Update::DoNothing;
