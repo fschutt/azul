@@ -346,11 +346,11 @@ mod recovery_keys;
 /// Recovery health: plain data in the settings.
 pub mod recovery_health;
 mod jobs;
-/// "New folder from template", "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+/// "New from template".
 mod new_website;
+/// "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod page_deploy;
 mod page_send;
-/// The templates of "New folder from template": plain data, capped.
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -474,7 +474,7 @@ use l10n::drive_error_text;
 use fileops::{ConflictChoice, Plan, SourceItem, TransferKind, TransferQueue};
 use jobs::{Done, FolderSize, Job, JobInit, Outcome, PreviewContent};
 use page_deploy::PageDone;
-use model::{Selection, Settings, TypeAhead};
+use model::{PaneWhen, Selection, Settings, TypeAhead};
 
 pub(crate) const USER_AGENT: &str = "AzDrive/0.2";
 /// The view settings' key in the data tree (layout, sort, columns, panes, pins). The app theme
@@ -1245,7 +1245,7 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
-    /// "New website": what it is made with, and its name (`new_website`).
+    /// "New from template": what the website is made with, and its name (`new_website`).
     NewWebsite(Box<new_website::Dialog>),
     /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
     PageSend(Box<page_send::Dialog>),
@@ -4248,6 +4248,7 @@ pub(crate) fn with_state(
         return Update::DoNothing;
     };
     f(info, &app, &mut guard);
+    ui_preview::come_and_go(info, &app, &mut guard);
     // What waited for the keyring starts when this action opened it (`lifecycle.rs`).
     lifecycle::drain(info, &app, &mut guard);
     // A dialog that waited for the one the user just closed.
@@ -4258,8 +4259,8 @@ pub(crate) fn with_state(
 /// The preview pane's width at the window's right until it is dragged (px): the widget's
 /// default, for the estimates of what the content pane has.
 const PREVIEW_WIDTH_PX: f32 = 320.0;
-/// The preview pane's height at a phone's foot until it is dragged (px).
-const PREVIEW_HEIGHT_PX: f32 = 168.0;
+/// The preview pane's height at a phone's foot until it is dragged (px): the widget's default too.
+const PREVIEW_HEIGHT_PX: f32 = 212.0;
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for the text that is no DOM text node (titles, tooltips, menus);

@@ -133,11 +133,11 @@ pub(crate) struct SheetRow {
 }
 
 /// The rows of the phone's sheet: the same list flat - a group's ways one row each, the lines
-/// left out, and "New website" first.
+/// left out, and "New from template" first.
 #[must_use]
 pub(crate) fn sheet_rows() -> Vec<SheetRow> {
     // A phone has no ribbon and no menu of the empty space.
-    let mut out = vec![SheetRow { label: "azdrive-menu-new-website", icon: "language", action: Action::NewWebsite(NewIn::OpenFolder) }];
+    let mut out = vec![SheetRow { label: "azdrive-menu-new-template", icon: "dashboard_customize", action: Action::NewWebsite(NewIn::OpenFolder) }];
     for row in rows() {
         match row {
             Row::Item { label, icon, action } => out.push(SheetRow { label, icon, action }),

@@ -24,8 +24,8 @@ node layout, AzDrive's stdout markers and the files on disk:
      9. Home > Copy / Paste into the new folder, again: the conflict dialog, "Keep both files";
     10. Delete: into the trash folder (on disk), Ctrl+Z brings it back;
     11. Backspace (up), Alt+Left (back), Alt+Right (forward);
-    12. the panes: the preview pane from the start (the design's default), View > Preview pane
-        off and on (a text and an image preview), a thumbnail in the list and in Large icons,
+    12. the panes: the preview comes for a file and goes for a folder, View > Preview pane
+        off, its handle back (a text and an image preview), a thumbnail in the list and in Large icons,
         Navigation pane off / on (the source list open / the rail), the Details pane in the preview
         pane's place (they share the right side) and off, Alt+P: the preview pane again;
     13. Properties (Alt+Enter) in the in-window sheet, OK;
@@ -990,20 +990,24 @@ def run(args, logs):
 
         if want("12"):
             try:
-                # 12. The panes (View tab): the preview pane and the details pane share the window's right
-                # side (Explorer's rule), so the preview pane's switch takes the details pane away.
-                # The preview pane shows from the start (the design's default), the details pane not.
+                # 12. The pane beside the files comes for one file that it can show and goes for a folder (Auto, the
+                # start). The preview and the details share it, so the details' switch takes the preview away.
                 side_open(app)
-                app.until("the preview pane laid out", lambda: pane_title(app) == "Preview")
-                app.tab("View")
-                app.after("the preview pane off", "AZDRIVE_PANES", r"true false false",
-                          lambda: app.ribbon("Preview pane"))
-                app.until("no preview pane", lambda: not app.has(PREVIEW_PANE))
-                app.after("the preview pane on again", "AZDRIVE_PANES", r"true true false",
-                          lambda: app.ribbon("Preview pane"))
-                app.until("the preview pane laid out again", lambda: pane_title(app) == "Preview")
                 app.after("a text preview", "AZDRIVE_PREVIEW", r"text Documents/notes\.txt",
                           lambda: select_item(app, "notes.txt"))
+                app.until("the preview came by itself", lambda: pane_title(app) == "Preview")
+                app.after("the preview goes for a folder", "AZDRIVE_PANES", r"true false false auto",
+                          lambda: select_item(app, "New folder"))
+                app.until("no preview for a folder", lambda: not app.has(PREVIEW_PANE))
+                app.after("the preview comes again", "AZDRIVE_PANES", r"true true false auto",
+                          lambda: select_item(app, "notes.txt"))
+                app.tab("View")
+                app.after("the preview pane off", "AZDRIVE_PANES", r"true false false off",
+                          lambda: app.ribbon("Preview pane"))
+                app.until("no preview pane", lambda: not app.has(PREVIEW_PANE))
+                app.after("the handle brings it back", "AZDRIVE_PANES", r"true true false auto",
+                          lambda: app.click(selector="#" + I("preview-handle")))
+                app.until("the preview pane laid out again", lambda: pane_title(app) == "Preview")
                 app.until("the text in the preview", lambda: app.has("#" + I("preview-text")))
                 app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
                 app.after("Pictures", "AZDRIVE_LISTED", r"home Pictures/ \d+",
@@ -1022,8 +1026,6 @@ def run(args, logs):
                 app.screenshot(os.path.join(out, "12-list-thumbnails.png"))
                 app.after("Details again", "AZDRIVE_LAYOUT", r"details",
                           lambda: app.key("6", primary=True, shift=True))
-                # A folder opens with its first row selected and previewed (gradient.png is the first of Pictures): another
-                # picture first, so that selecting gradient.png is a change the preview answers
                 app.after("another picture's preview", "AZDRIVE_PREVIEW", r"image Pictures/tower\.png",
                           lambda: select_item(app, "tower.png"))
                 app.after("an image preview", "AZDRIVE_PREVIEW", r"image Pictures/gradient\.png",
@@ -1037,20 +1039,20 @@ def run(args, logs):
                 app.screenshot(os.path.join(out, "12-thumbnails.png"))
                 app.after("back to Details", "AZDRIVE_LAYOUT", r"details",
                           lambda: app.key("6", primary=True, shift=True))
-                app.after("the navigation pane off", "AZDRIVE_PANES", r"false true false",
+                app.after("the navigation pane off", "AZDRIVE_PANES", r"false true false auto",
                           lambda: app.ribbon("Navigation pane"))
                 app.until("no tree", lambda: not app.has(SIDE_OPEN))
-                app.after("the navigation pane on", "AZDRIVE_PANES", r"true true false",
+                app.after("the navigation pane on", "AZDRIVE_PANES", r"true true false auto",
                           lambda: app.ribbon("Navigation pane"))
                 app.until("the tree back", lambda: app.has(SIDE_OPEN))
                 app.after("the details pane in the preview pane's place", "AZDRIVE_PANES",
-                          r"true false true", lambda: app.ribbon("Details pane"))
+                          r"true false true auto", lambda: app.ribbon("Details pane"))
                 app.until("the details pane laid out", lambda: pane_title(app) == "Details")
                 app.until("no preview pane", lambda: pane_title(app) != "Preview")
-                app.after("the details pane off", "AZDRIVE_PANES", r"true false false",
+                app.after("the details pane off", "AZDRIVE_PANES", r"true false false off",
                           lambda: app.ribbon("Details pane"))
                 app.until("no details pane", lambda: not app.has(PREVIEW_PANE))
-                app.after("Alt+P: the preview pane again", "AZDRIVE_PANES", r"true true false",
+                app.after("Alt+P: the preview pane again", "AZDRIVE_PANES", r"true true false auto",
                           lambda: app.key("p", alt=True))
                 app.until("the preview pane back", lambda: app.has(PREVIEW_PANE))
                 log("12. View: Preview pane (text and image), the thumbnail in Large icons, Navigation "
@@ -1085,9 +1087,7 @@ def run(args, logs):
                 app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
                 app.after("Music", "AZDRIVE_LISTED", r"home Music/ \d+",
                           lambda: open_item(app, "Music"))
-                # Music holds one file, which the first-row rule of a folder selects and previews as the folder opens
-                app.until("an audio preview", lambda: app.printed("AZDRIVE_PREVIEW", r"audio Music/chime\.wav"))
-                select_item(app, "chime.wav")
+                app.after("an audio preview", "AZDRIVE_PREVIEW", r"audio Music/chime\.wav", lambda: select_item(app, "chime.wav"))
                 app.until("the sound's preview", lambda: app.has("#" + I("preview-audio")))
                 app.until("its Play button", lambda: app.has("#" + I("preview-play")))
                 log("13b. chime.wav previews as a sound with Play")

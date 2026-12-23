@@ -1,6 +1,5 @@
 use std::sync::Mutex;
 
-use azlin_sdt::starters::MadeWith;
 use azul_storage::{testing::TempDir, HttpReply, LocalDrive};
 
 use super::*;
@@ -34,7 +33,7 @@ fn order(id: &str, key: &str) -> Order {
 }
 
 fn dialog() -> Dialog {
-    Dialog { drive_id: "home".to_string(), folder: String::new(), place: "Home".to_string(), query: String::new(), hot: 0, name: "Website".to_string(), stage: Stage::Choosing, error: Text::default() }
+    Dialog { drive_id: "home".to_string(), folder: String::new(), place: "Home".to_string(), fixed: None, query: String::new(), hot: 0, name: "Website".to_string(), stage: Stage::Choosing, error: Text::default() }
 }
 
 #[test]
@@ -53,6 +52,18 @@ fn every_row_without_a_download_makes_its_folder_and_asks_nobody() {
         }
     }
     assert!(web.asked.lock().unwrap().is_empty());
+}
+
+/// Every template of the menu stands in the list, in the list's order, and a window for it asks for the name alone.
+#[test]
+fn the_templates_of_the_menu_are_rows_of_the_list() {
+    let places: Vec<usize> = MOST_USED.iter().map(|with| STARTERS.iter().position(|starter| starter.with == *with).unwrap()).collect();
+    assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{places:?}");
+    let astro = starter("astro");
+    let mut dialog = dialog();
+    dialog.fixed = starter_of(astro.with);
+    assert_eq!(dialog.chosen().map(Starter::id), Some("astro"));
+    assert_eq!(dialog.scene(), None);
 }
 
 #[test]

@@ -44,7 +44,7 @@ use crate::{
     jobs::PreviewContent,
     keyrings,
     location_tabs::{LocationTabs, TabState},
-    model::{Density, GroupBy, Selection, Settings, SidebarMode, ViewLayout},
+    model::{Density, GroupBy, PaneShows, PaneWhen, Selection, Settings, SidebarMode, ViewLayout},
     ui_command_bar::RunState,
     DriveState, Popup, PreviewState, Slot, StateParts, DATA_ID, HOME_ID,
 };
@@ -790,6 +790,10 @@ impl DriveScene {
             state.window_width = window.width;
             state.window_height = window.height;
         }
+
+        // A scene is a window at rest: the pane has come, or it has gone.
+        let wanted = crate::ui_preview::wanted(&state);
+        state.pane.set(wanted.as_deref());
 
         // The tabs: every tab parked, the one showing live.
         if !self.tabs.is_empty() {

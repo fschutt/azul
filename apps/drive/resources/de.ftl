@@ -497,7 +497,12 @@ azdrive-quick-access = Schnellzugriff
 azdrive-options-panes = Bereiche
 azdrive-options-navigation-pane = Navigationsbereich
 azdrive-options-preview-pane = Vorschaufenster
-azdrive-options-details-pane = Detailbereich
+azdrive-options-pane-shows = Zeigt
+azdrive-pane-auto = Automatisch
+azdrive-pane-always = Immer
+azdrive-pane-off = Aus
+azdrive-preview-show = Vorschau zeigen
+azdrive-preview-close = Vorschau schließen
 azdrive-options-s3-at = s3://{ $bucket } bei { $endpoint }
 azdrive-options-redeem-voucher = Gutschein einlösen
 azdrive-options-restore = Wiederherstellen auf den Stand von…
@@ -2886,8 +2891,9 @@ azdrive-forge-open-failed = Konnte nicht geöffnet werden: { $why }
 azdrive-forge-no-local-file = In diesem Klon gibt es die Datei { $path } nicht.
 
 # Neue Website, Als Website verpacken, /deploy (new_website.rs, page_deploy.rs)
-azdrive-menu-new-website = Neue Website
-azdrive-ribbon-new-website = Neue Website
+azdrive-menu-new-template = Neu aus Vorlage
+azdrive-menu-more-templates = Weitere Vorlagen…
+azdrive-website-title-of = Neue Website mit { $name } in „{ $place }“
 azdrive-website-title = Neue Website in „{ $place }“
 azdrive-website-search = Suchen
 azdrive-website-group-websites = Websites

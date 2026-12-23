@@ -10,7 +10,7 @@ use crate::{
     actions::Action,
 };
 
-const WRITES: [Action; 10] = [
+const WRITES: [Action; 11] = [
     Action::Upload,
     Action::NewFolder,
     Action::NewTextDocument,
@@ -18,6 +18,7 @@ const WRITES: [Action; 10] = [
     Action::Rename,
     Action::Zip,
     Action::NewWebsite(crate::new_website::NewIn::OpenFolder),
+    Action::NewFromTemplate(crate::new_website::NewIn::OpenFolder, azlin_sdt::starters::MadeWith::WordPress),
     Action::PackageAsPage,
     Action::DeployToAzPages,
     Action::Deploy(String::new()),

@@ -79,6 +79,8 @@ pub(crate) struct Pane {
     put_away: Option<String>,
     /// The height before the swipe that goes on, for the next time the sheet comes.
     height_before: Option<f32>,
+    /// What the selection wanted last.
+    wanted: Option<String>,
     /// The changes so far: a wait that another change overtook does nothing.
     changes: u64,
 }
@@ -93,8 +95,17 @@ impl Pane {
         self.item.as_deref()
     }
 
+    /// Whether the selection wants something else than before.
+    pub(crate) fn is_news(&self, wanted: Option<&str>) -> bool {
+        self.wanted.as_deref() != wanted
+    }
+
     /// The selection wants the pane for `wanted` (none: for nothing).
     pub(crate) fn wants(&mut self, wanted: Option<&str>, wait: u64) -> Step {
+        if !self.is_news(wanted) {
+            return Step::Stays;
+        }
+        self.wanted = wanted.map(str::to_string);
         self.changes += 1;
         let wanted = wanted.filter(|key| self.put_away.as_deref() != Some(*key));
         match (self.item.is_some(), wanted) {
@@ -124,17 +135,34 @@ impl Pane {
     /// The pane is there for `wanted`, or away, without a wait.
     pub(crate) fn set(&mut self, wanted: Option<&str>) {
         self.item = wanted.map(str::to_string);
+        self.wanted.clone_from(&self.item);
     }
 
-    /// The person chose an item: one that was swiped away comes again.
+    /// The person chose an item: the one that was swiped away comes again.
     pub(crate) fn chosen(&mut self) {
-        self.put_away = None;
+        if self.put_away.take().is_some() {
+            self.wanted = None;
+        }
+    }
+
+    /// The sheet of a phone shows the item at the top edge of the list, while `wanted` is what the selection wants.
+    pub(crate) fn moves_to(&mut self, key: &str, wanted: Option<&str>) {
+        if self.item.is_some() {
+            self.item = Some(key.to_string());
+            self.wanted = wanted.map(str::to_string);
+        }
+    }
+
+    /// Whether it was swiped away and the item is still selected.
+    pub(crate) fn is_put_away(&self) -> bool {
+        self.put_away.is_some()
     }
 
     /// Another folder: nothing of the last one is left.
     pub(crate) fn leave(&mut self) {
         self.changes += 1;
         self.item = None;
+        self.wanted = None;
         self.put_away = None;
     }
 

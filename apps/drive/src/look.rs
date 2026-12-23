@@ -440,6 +440,15 @@ pub(crate) const PREVIEW_STAGE: &str = themed!(
     "background: linear-gradient(to bottom, #242424, #1D1D1D); border-bottom: 1px solid #2E2E2E;",
 );
 
+/// The handle at the edge that brings the pane back.
+pub(crate) const PANE_HANDLE: &str = themed!(
+    "display: flex; align-items: center; justify-content: center; cursor: pointer; box-sizing: border-box; user-select: none;",
+    "background: #EEF1F5; color: #4A5260; border: 1px solid #D5DAE1; :hover { background: #E2E7EE; }",
+    "background: #333333; color: #D0D0D0; border: 1px solid #454545; :hover { background: #404040; }",
+    "background: #F3EFE4; color: #55534B; border: 1px solid #D9D4C6; :hover { background: #E9E3D3; }",
+    "background: #2E2E2E; color: #C8C8C8; border: 1px solid #434343; :hover { background: #3A3A3A; }",
+);
+
 /// The item's facts under the preview.
 pub(crate) const PREVIEW_INFO: &str =
     "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 14px 16px;";
