@@ -2617,8 +2617,13 @@ mod deploy_acme {
         let (servers, first) = crate::scripted::Servers::new(&["four", "one", "two"], NOW);
         assert_eq!(typed(&servers, &first, "create main four one two").0.unwrap(), 0);
         let second = servers.computer("second", &first, &["two"]);
+        assert_eq!(typed(&servers, &second, "add main two").0.unwrap(), 0);
+        let (_, shown, _) = typed(&servers, &second, "show main");
+        assert!(shown.contains("proxies 3 of at most 15\n") && shown.contains("  one              no login on this computer: azproxy install --ssh USER@SERVER --name one --network main\n"), "{shown}");
         let (status, out, err) = typed(&servers, &second, "remove main two");
         assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
+        let (_, shown, _) = typed(&servers, &second, "show main");
+        assert!(shown.contains("proxies 2 of at most 15\n") && !shown.contains("  two "), "{shown}");
         assert!(out.contains("four did not take it (this computer has no login for it)") && out.contains("no server has this list"), "{out}");
         assert!(err.contains("has no login for the servers that stay in main") && err.contains("--name four --network main"), "{err}");
         assert_eq!(crate::proxylist::undelivered(&second, "main"), ["four", "one"]);

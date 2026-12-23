@@ -184,14 +184,32 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
         return Err(Failure::usage("network show: it takes one name"));
     }
     let network = home.network(name)?;
-    say(out, &format!("network {name}\nepoch {}\nproxies {} of at most {MAX_MEMBERS}\n", network.epoch, network.members.len()))?;
+    let foreign = without_login(home, &network)?;
+    say(out, &format!("network {name}\nepoch {}\nproxies {} of at most {MAX_MEMBERS}\n", network.epoch, network.members.len() + foreign.len()))?;
     for member in &network.members {
         match home.record(member) {
             Ok(record) => say(out, &format!("  {member:<16} {}:{}  http://{}/  {}\n", record.login, record.ssh_port, record.address(), record.object.as_deref().map_or_else(|| "not connected".to_string(), |object| format!("follows {object}"))))?,
             Err(_) => say(out, &format!("  {member:<16} no record on this computer: azproxy network remove {name} {member}\n"))?,
         }
     }
+    for member in foreign {
+        say(out, &format!("  {member:<16} no login on this computer: azproxy install --ssh USER@SERVER --name {member} --network {name}\n"))?;
+    }
     Ok(exit::OK)
+}
+
+/// The servers that another computer of the owner put into `network` and that this one has no login for: they are in the signed list only.
+#[cfg(feature = "install")]
+fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure> {
+    let list = crate::proxylist::saved(home, &network.name)?.list();
+    let names = list.into_iter().flat_map(|list| list.members).map(|member| member.name);
+    Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
+}
+
+/// A program without `install` signs no list.
+#[cfg(not(feature = "install"))]
+fn without_login(_home: &Home, _network: &Network) -> Result<Vec<String>, Failure> {
+    Ok(Vec::new())
 }
 
 /// The network `name`, which must have at least one proxy.
