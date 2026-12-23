@@ -23,6 +23,7 @@ use azrun::{
 };
 
 use super::{
+    ahead::Heard,
     channel::{Kind, MOST_QUESTION, PIECE},
     hub::{Hub, Step},
     peer::{patient, Lease, NoLink, Peer},
@@ -190,8 +191,9 @@ impl Write for Outlet<'_> {
 pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, (Refused, bool)> {
     let _running = hub.begin(app);
     let mut reader = Once { inner: reader, used: false };
-    let mut outlet = Outlet::new(writer, hub, app, &request.method);
-    let whose = hub.whose(app, request);
+    let whose = hub.whose(app, request, visit.peer);
+    let mut heard = Heard::new(writer, Some(&whose));
+    let mut outlet = Outlet::new(&mut heard, hub, app, &request.method);
     let visit = Visit { ahead: whose.name(), ..*visit };
     let relayed = bridge::relay_marked(&Link::new(hub.runner().to_path_buf()), request, &mut reader, &mut outlet, &visit);
     match outlet.refused(&relayed, request, reader.used) {

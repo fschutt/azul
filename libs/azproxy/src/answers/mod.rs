@@ -10,7 +10,8 @@
 //! same is good again.
 //!
 //! What stands behind the name of a table is asked of the database ([`Behind`]): a view is never kept, and a write to a table with a trigger or a
-//! cascade counts for every table. Until that is known nothing is kept.
+//! cascade counts for every table. Until that is known nothing is kept. It is read again after a statement that changes tables, and every ten minutes, for
+//! somebody may add a trigger or a key in a console ([`Changed`]).
 
 pub mod ahead;
 pub mod judge;
@@ -234,6 +235,37 @@ pub struct Behind {
     pub unique: HashMap<String, HashMap<String, bool>>,
     /// What the columns of a table take. One that is not here may make another value of any.
     pub rooms: HashMap<String, HashMap<String, rows::Room>>,
+}
+
+/// What another reading of [`Behind`] says about the answers that were kept by the one before.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// Nothing that makes one of them wrong.
+    Nothing,
+    /// A write to one of these tables was taken for one that leaves some of its answers as they are, or the table is gone.
+    Tables(Vec<String>),
+    /// A write to one table was one to others too, and nobody knows to which.
+    Everything,
+}
+
+impl Behind {
+    /// What is another now than `before`. A new table is nothing: no answer over it was kept.
+    fn since(&self, before: &Behind) -> Changed {
+        if self.database != before.database || !self.more.is_subset(&before.more) {
+            return Changed::Everything;
+        }
+        let is_other = |name: &&String| {
+            let is_new_in = |now: &HashSet<String>, then: &HashSet<String>| now.contains(*name) && !then.contains(*name);
+            !self.tables.contains(*name) || is_new_in(&self.views, &before.views) || is_new_in(&self.computed, &before.computed) || self.unique.get(*name) != before.unique.get(*name) || self.rooms.get(*name) != before.rooms.get(*name)
+        };
+        let mut tables: Vec<String> = before.tables.iter().filter(is_other).cloned().collect();
+        if tables.is_empty() {
+            return Changed::Nothing;
+        }
+        tables.sort();
+        Changed::Tables(tables)
+    }
 }
 
 #[derive(Default)]
@@ -797,17 +829,25 @@ impl Answers {
         self.look.swap(false, Ordering::SeqCst)
     }
 
-    /// What stands behind the tables; `None` when the database did not say. Then nothing is kept, and it is asked again.
-    pub fn set_behind(&self, behind: Option<Behind>) {
+    /// What stands behind the tables; `None` when the database did not say. Then nothing is kept, and it is asked again. The caller tells everybody who
+    /// keeps something what has changed since the last time.
+    pub fn set_behind(&self, behind: Option<Behind>) -> Changed {
         if behind.is_none() {
             self.look.store(true, Ordering::SeqCst);
         }
-        *self.behind.write().unwrap_or_else(PoisonError::into_inner) = behind;
+        let changed = {
+            let mut own = self.behind.write().unwrap_or_else(PoisonError::into_inner);
+            let changed = behind.as_ref().zip(own.as_ref()).map_or(Changed::Nothing, |(now, before)| now.since(before));
+            *own = behind;
+            changed
+        };
         let mut inner = self.lock();
         let gone: Vec<Key> = inner.entries.iter().filter(|(_, entry)| !self.may_keep(&entry.tables.iter().map(|name| name.to_string()).collect::<Vec<_>>())).map(|(key, _)| *key).collect();
         for entry in gone.iter().filter_map(|key| inner.entries.remove(key)).collect::<Vec<_>>() {
             inner.bytes = inner.bytes.saturating_sub(entry.size());
         }
+        drop(inner);
+        changed
     }
 
     /// Waits until something may have to be asked again, at most `time`.

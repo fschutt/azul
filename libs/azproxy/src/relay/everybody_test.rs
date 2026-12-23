@@ -12,6 +12,7 @@ struct Bed {
     _dir: TempDir,
     front: Front,
     db: Db,
+    target: Arc<Target>,
     answers: Arc<Answers>,
 }
 
@@ -25,11 +26,11 @@ fn bed_as(version: &'static str) -> Bed {
     let told = Arc::clone(&answers);
     let target = Arc::new(Target::new(dialer, false, 4, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
     attend(&target);
-    let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(target)).unwrap();
+    let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(Arc::clone(&target))).unwrap();
     until("what stands behind the tables is known", || answers.may_keep(&[]));
     // Without a word of the test the database answers with the number of the connection, which is another one now and then.
     db.says.lock().unwrap().extend([("SELECT @@SESSION", vec![vec!["NO_ZERO_DATE"]]), (POSTS, vec![vec!["7"], vec!["8"]]), (COUNT, vec![vec!["2"]])]);
-    Bed { _dir: dir, front, db, answers }
+    Bed { _dir: dir, front, db, target, answers }
 }
 
 fn until(what: &str, mut check: impl FnMut() -> bool) {
@@ -125,6 +126,37 @@ fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
     assert_eq!(bed.asked(), Vec::<String>::new());
 }
 
+/// Somebody adds a trigger in the console of the database: no proxy hears of it, and from then on a write of the posts is one of the settings too.
+#[test]
+fn a_trigger_that_comes_later_is_found_in_its_turn() {
+    static TRIGGERS: &str = "SELECT event_object_table FROM information_schema.triggers";
+    let bed = bed();
+    for start in ["SELECT table_name FROM information_schema.views", TRIGGERS, "SELECT referenced_table_name FROM", "SELECT DISTINCT table_name FROM", "SELECT CONCAT("] {
+        bed.says(start, "nothing");
+    }
+    let _ = bed.answers.set_behind(Some(behind(&bed.target).unwrap()));
+    let start = Instant::now();
+    let mut reading = Reading { next: start, last: Some(start), is_lost: false };
+    bed.says(OPTIONS, "My shop");
+    let blogname = || String::from_utf8_lossy(&bed.page(EVERYBODY)[3].concat()).to_string();
+    let write_a_post = || drop(bed.app(APP_USER).query("UPDATE wp_posts SET a = 1 WHERE ID = 7", 1));
+    assert!((0..3).map(|_| blogname()).all(|name| name.contains("My shop")));
+    bed.says(TRIGGERS, "wp_posts");
+    bed.says(OPTIONS, "Our shop");
+    reading.look(&bed.target, &bed.answers, start + LOOK_IN_TURN - Duration::from_secs(1));
+    write_a_post();
+    assert!(blogname().contains("My shop"), "nobody knows of it yet");
+    bed.answers.set_visited(false);
+    reading.look(&bed.target, &bed.answers, start + LOOK_IN_TURN);
+    assert!(blogname().contains("My shop"), "without visitors nothing is asked");
+    bed.answers.set_visited(true);
+    reading.look(&bed.target, &bed.answers, start + LOOK_IN_TURN);
+    assert!(blogname().contains("Our shop"), "what the write has left as it was is asked again");
+    bed.says(OPTIONS, "Your shop");
+    write_a_post();
+    assert!(blogname().contains("Your shop"), "from now on each write of the posts counts for the settings");
+}
+
 /// A visitor with a cart: what the page asks of the products is the same as for everybody, and what it asks for him alone is kept for nobody.
 #[test]
 fn a_visitor_gets_the_kept_answers_and_leaves_none() {
@@ -193,12 +225,11 @@ fn what_a_connection_has_for_itself_is_asked_of_the_database_in_the_settings_of_
 /// The page of a person that was opened before: its questions are asked at once when the request begins, and its connection asks none of them.
 #[test]
 fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
-    use crate::answers::ahead::Ahead;
     let bed = bed();
     bed.says(OPTIONS, "My shop");
     bed.says("SELECT * FROM wp_users", "ann");
     let person = |id: &str, write: bool| {
-        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/list"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap();
+        let running = open_as_ann(&bed, id, "/list");
         let mut app = bed.app(&format!("azl.{}", running.id()));
         let mut said = Vec::new();
         for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5), ("SELECT * FROM wp_users WHERE ID = 1", 5), (POSTS, 6), (COUNT, 5)] {
@@ -233,17 +264,33 @@ fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
     assert_eq!(bed.answers.ahead.counts().1, 4);
 }
 
+/// An app that keeps its connections for the next request: the one of a request that is over is closed soon, also one that has something of its own.
+#[test]
+fn a_connection_that_an_app_keeps_after_its_request_does_not_stay() {
+    let bed = bed();
+    for (id, first) in [("a1", OPTIONS), ("b2", "CREATE TEMPORARY TABLE own (a int)")] {
+        let running = open_as_ann(&bed, id, "/list");
+        let mut app = bed.app(&format!("azl.{id}"));
+        app.query(first, if first == OPTIONS { 5 } else { 1 });
+        thread::sleep(Duration::from_millis(400));
+        assert!(!app.is_closed(), "{id}: its request runs");
+        drop(running);
+        thread::sleep(Duration::from_millis(400));
+        assert!(!app.is_closed(), "{id}: a script may go on for a moment");
+        until("the connection is closed", || app.is_closed());
+    }
+}
+
 /// At a TiDB every connection sees a write that was answered, so what the page asks after its own write is asked again while the app goes on. Its own
 /// connection has the settings of the page said when it comes again.
 #[test]
 fn at_a_tidb_a_page_that_writes_finds_the_answers_from_after_its_write() {
-    use crate::answers::ahead::Ahead;
     const USERS: &str = "SELECT * FROM wp_users WHERE ID = 1";
     let bed = bed_as("8.0.11-TiDB-v8.5.4");
     bed.says(OPTIONS, "My shop");
     bed.says("SELECT * FROM wp_users", "ann");
     let save = |id: &str| {
-        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/save"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap();
+        let running = open_as_ann(&bed, id, "/save");
         let mut app = bed.app(&format!("azl.{}", running.id()));
         let all = [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5), (USERS, 5), ("UPDATE wp_users SET a = 1 WHERE ID = 1", 1)];
         all.iter().for_each(|(text, count)| drop(app.query(text, *count)));
@@ -273,7 +320,7 @@ fn after_a_transaction_a_page_gets_its_answers_again() {
     bed.says(OPTIONS, "My shop");
     bed.says("SELECT * FROM wp_users", "ann");
     let page = |id: &str| {
-        let running = open_as_ann(&bed, id);
+        let running = open_as_ann(&bed, id, "/page");
         let mut app = bed.app(&format!("azl.{id}"));
         app.query("SET NAMES utf8mb4", 1);
         app.query("START TRANSACTION", 1);
@@ -450,8 +497,13 @@ fn a_connection_that_ended_while_it_rested_is_no_error_for_the_page() {
     assert_ne!(said[0][0], 0xFF, "{}", text_of(&said));
 }
 
-fn open_as_ann(bed: &Bed, id: &str) -> crate::answers::ahead::Running {
-    crate::answers::ahead::Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/page"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap()
+/// A request of the same person each time, whose page the app makes.
+fn open_as_ann(bed: &Bed, id: &str, page: &str) -> crate::answers::ahead::Running {
+    use crate::answers::ahead::{Ahead, Names, Page, Who};
+    let who = Who { name: key_of([&b"ann"[..]].into_iter()), from: [192, 0, 2, 1].into() };
+    let running = Ahead::begin(&bed.answers, id.to_string(), who, key_of([page.as_bytes()].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap();
+    running.answered(Page::Made, Names::Same);
+    running
 }
 
 #[test]
@@ -460,10 +512,10 @@ fn a_view_is_new_after_the_write_of_the_request() {
     let mut all = Vec::new();
     for version in ["11.4.2-MariaDB-test", "8.0.11-TiDB-v8.5.4"] {
         let bed = bed_as(version);
-        bed.answers.set_behind(Some(Behind { tables: ["wp_order_view", "wp_orders"].map(str::to_string).into(), views: HashSet::from(["wp_order_view".to_string()]), ..Behind::default() }));
+        let _ = bed.answers.set_behind(Some(Behind { tables: ["wp_order_view", "wp_orders"].map(str::to_string).into(), views: HashSet::from(["wp_order_view".to_string()]), ..Behind::default() }));
         for id in ["a1", "b2"] {
             bed.says("SELECT total", "value-before");
-            let running = open_as_ann(&bed, id);
+            let running = open_as_ann(&bed, id, "/page");
             let mut app = bed.app(&format!("azl.{id}"));
             app.query("SET NAMES utf8mb4", 1);
             app.query(VIEW, 5);
@@ -486,7 +538,7 @@ fn a_page_that_waits_for_another_request_sees_it_done() {
         let bed = bed_as(version);
         for id in ["a1", "b2"] {
             bed.says(JOB, "job-running");
-            let running = open_as_ann(&bed, id);
+            let running = open_as_ann(&bed, id, "/page");
             let mut app = bed.app(&format!("azl.{id}"));
             app.query("SET NAMES utf8mb4", 1);
             app.query(JOB, 5);
