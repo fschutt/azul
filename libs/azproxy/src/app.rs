@@ -1025,8 +1025,8 @@ fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: i
     match live.route(&probe.path, probe.query.as_deref()) {
         FileRoute::Denied(_) => live.preview_only(&probe.path) && preview(),
         FileRoute::Redirect { .. } => false,
-        FileRoute::File { file, .. } if file_method && live.gives(&probe.path, file) => false,
-        _ => true,
+        FileRoute::File { file, .. } | FileRoute::MissingFile(Some(file)) if file_method && live.gives(&probe.path, file) => false,
+        FileRoute::File { .. } | FileRoute::MissingFile(_) | FileRoute::Missing => true,
     }
 }
 

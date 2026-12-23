@@ -380,6 +380,7 @@ fn a_packaged_web_lifted_app_answers_every_deep_link_with_its_shell_under_one_po
         Route::File { file, status } => format!("{} {status}", file.path),
         Route::Redirect { to, status } => format!("redirect {to} {status}"),
         Route::Denied(_) => "denied".to_string(),
+        Route::MissingFile(_) => "missing file".to_string(),
         Route::Missing => "missing".to_string(),
     };
     assert_eq!(routed("/"), "index.html 200");
@@ -389,9 +390,10 @@ fn a_packaged_web_lifted_app_answers_every_deep_link_with_its_shell_under_one_po
     for path in ["/user/42", "/user/42/", "/user/new", "/user/new/", "/user/a-b_c"] {
         assert_eq!(routed(path), "index.html 200", "{path}");
     }
-    for path in ["/user/", "/user/42/more", "/nope", "/about/more", "/engine/missing.js"] {
+    for path in ["/user/", "/user/42/more", "/nope", "/about/more"] {
         assert_eq!(routed(path), "missing", "{path}");
     }
+    assert_eq!(routed("/engine/missing.js"), "missing file");
     assert_eq!(routed("/engine/boot.js"), "engine/boot.js 200");
     assert_eq!(routed("/app/routes.json"), "app/routes.json 200");
     // The shell answers a deep link under the policy of the app, and the hash of its inline script is in it.
