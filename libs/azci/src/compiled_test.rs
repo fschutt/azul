@@ -126,7 +126,7 @@ impl Fixture {
 
     /// The file of the engine for the module with this sha256.
     fn file_of(&self, sha256: &str) -> PathBuf {
-        self.cache.join("compiled").join("cranelift-opts-rkyv-v25").join(format!("{sha256}.bin"))
+        self.cache.join("compiled").join("cranelift-opts-rkyv-v26").join(format!("{sha256}.bin"))
     }
 }
 
@@ -151,7 +151,7 @@ fn wasmer_keeps_its_cache_where_the_variables_say_and_else_in_the_home_folder() 
 #[test]
 fn the_file_of_the_engine_is_named_by_the_sha256_of_the_module_in_upper_case() {
     let file = module_file(Path::new("/c"), &MODULE_SHA256.to_ascii_lowercase());
-    assert_eq!(file, PathBuf::from(format!("/c/compiled/cranelift-opts-rkyv-v25/{MODULE_SHA256}.bin")));
+    assert_eq!(file, PathBuf::from(format!("/c/compiled/cranelift-opts-rkyv-v26/{MODULE_SHA256}.bin")));
 }
 
 #[test]
