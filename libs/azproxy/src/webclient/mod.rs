@@ -4,8 +4,8 @@
 //!
 //! | Path | What | Kept by a browser |
 //! |---|---|---|
-//! | `/_azl/version` | `{"v": VERSION}`; `"kill"` when the owner says so; `"server": true` for a visitor with a session | asked each time (`no-cache`, a tag) |
-//! | `/_azl/sw.js` | the worker, or the one that removes itself | asked each time |
+//! | `/_azl/version` | `{"v": VERSION}`; `"kill"` and `"clean"` when the owner says so; `"server": true` for a visitor with a session | asked each time (`no-cache`, a tag) |
+//! | `/_azl/sw.js` | the worker with the versions of this visitor, or the one that removes itself | asked each time |
 //! | `/_azl/start.js` | the page script | asked each time |
 //! | `/_azl/m/VERSION.json` | the files of the version with their hashes ([`list`]) | one year |
 //!
@@ -17,7 +17,11 @@
 //! whole while another one is live. What the live version closes is closed in every version, and what needs a sign-in is not answered here. The
 //! owner's word `off` or `reload` ends it: then every file is the one of the live version.
 //!
-//! The worker trusts what it gets over TLS from its own origin. The owner's word ([`switch::Switch`]) comes to the proxy as a signed record.
+//! The worker trusts what it gets over TLS from its own origin, and nothing that lies in the caches of the browser: every script of the site can write
+//! there, also one that got in through a hole, and what it wrote would go on after the hole is closed. So the proxy writes into the worker which
+//! versions count ([`named`]): the list of a version has to have that hash, and each file the hash that the list names.
+//!
+//! The owner's word ([`switch::Order`]) comes to the proxy as a signed record.
 
 pub mod list;
 pub mod switch;
@@ -33,12 +37,18 @@ use crate::{
     site::{Route, Site},
 };
 
-use self::switch::Switch;
+use self::switch::{Switch, Told};
 
 /// The worker, the page script, and the worker that takes everything away.
 pub static WORKER: &str = include_str!("../../../php-client/web/sw.js");
 pub static START: &str = include_str!("../../../php-client/web/start.js");
 pub static OFF: &str = include_str!("../../../php-client/web/off.js");
+
+/// The lines of the two scripts that the proxy writes anew ([`named`], [`numbered`]).
+static WORKER_SITE: &str = "const SITE = { now: \"\", before: [], clean: 0 };";
+static START_CLEAN: &str = "const CLEAN = 0;";
+/// The most scripts that a site keeps ready: one worker for each version that visitors get, and the page script.
+const MADE: usize = 8;
 
 /// The paths of this module, and the folders whose files a version holds for the browser.
 pub const VERSION_PATH: &str = "/_azl/version";
@@ -85,6 +95,8 @@ pub fn is_file(path: &str) -> bool {
 pub struct Client {
     /// The first [`VERSION_DIGITS`] digits of the SHA-256 of the list: the name of the version for the browser.
     pub version: String,
+    /// All 64 digits.
+    digest: String,
     pub list: Kept,
 }
 
@@ -93,10 +105,23 @@ impl Client {
     #[must_use]
     pub fn of(site: &Site) -> Option<Client> {
         let text = list::of(site)?;
-        let mut version = azlin_sdt::text::hex(&sha256(text.as_bytes()));
-        version.truncate(VERSION_DIGITS);
-        Some(Client { version, list: Kept::new(text) })
+        let digest = azlin_sdt::text::hex(&sha256(text.as_bytes()));
+        Some(Client { version: digest[..VERSION_DIGITS].to_string(), digest, list: Kept::new(text) })
     }
+}
+
+/// The line of the worker for a visitor who gets the version `client`. Of the other versions that a tab may still show it says the second half of the
+/// hash only: a browser that has the list can check it, and nobody learns here the name by which the proxy gives out the files of an older version.
+fn named(shared: &Shared, client: &Client, clean: u64) -> String {
+    let mut before: Vec<String> = shared.released().iter().filter_map(|site| site.client()).filter(|other| other.digest != client.digest).map(|other| other.digest[VERSION_DIGITS..].to_string()).collect();
+    before.sort_unstable();
+    before.dedup();
+    format!("const SITE = {{ now: \"{}\", before: {}, clean: {clean} }};", client.digest, serde_json::json!(before))
+}
+
+/// The line of the page script.
+fn numbered(clean: u64) -> String {
+    format!("const CLEAN = {clean};")
 }
 
 /// A text that is sent often: with its tag, and packed once.
@@ -152,29 +177,47 @@ impl Kept {
     }
 }
 
-/// What the proxy holds for the browsers of one site besides its versions: the three scripts, packed once, and the owner's word.
+/// What the proxy holds for the browsers of one site besides its versions: the scripts, packed once, and the owner's word.
 #[derive(Debug)]
 pub struct Desk {
-    worker: Kept,
-    start: Kept,
+    /// The worker and the page script with a line of the proxy in them, by that line; the one that was made last is at the end.
+    made: RwLock<Vec<(String, Arc<Kept>)>>,
     off: Kept,
-    switch: RwLock<Switch>,
+    told: RwLock<Told>,
 }
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { worker: Kept::new(WORKER), start: Kept::new(START), off: Kept::new(OFF), switch: RwLock::default() }
+        Desk { made: RwLock::default(), off: Kept::new(OFF), told: RwLock::default() }
     }
 }
 
 impl Desk {
     #[must_use]
-    pub fn switch(&self) -> Switch {
-        *self.switch.read().unwrap_or_else(PoisonError::into_inner)
+    pub fn told(&self) -> Told {
+        *self.told.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn set_switch(&self, switch: Switch) {
-        *self.switch.write().unwrap_or_else(PoisonError::into_inner) = switch;
+    pub fn tell(&self, told: Told) {
+        *self.told.write().unwrap_or_else(PoisonError::into_inner) = told;
+    }
+
+    /// `script` with `line` in the place of `place`.
+    fn made(&self, script: &str, place: &str, line: String) -> Arc<Kept> {
+        let find = |made: &[(String, Arc<Kept>)]| made.iter().find(|(have, _)| *have == line).map(|(_, kept)| Arc::clone(kept));
+        if let Some(kept) = find(&self.made.read().unwrap_or_else(PoisonError::into_inner)) {
+            return kept;
+        }
+        let mut made = self.made.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = find(&made) {
+            return kept;
+        }
+        let kept = Arc::new(Kept::new(script.replacen(place, &line, 1)));
+        if made.len() >= MADE {
+            made.remove(0);
+        }
+        made.push((line, Arc::clone(&kept)));
+        kept
     }
 }
 
@@ -207,7 +250,7 @@ fn version_for(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) 
 /// another proxy) the request is an ordinary one, and the script finds by the hash that it got another file.
 fn named_version(shared: &Shared, request: &Request, version: &str, now: u64) -> Option<Arc<Site>> {
     // What else lies in the folder of the proxy (the list of statements) is for the proxy, in this version as in the live one.
-    if shared.desk.switch() != Switch::On || crate::relay::route::is_own(&request.path) {
+    if shared.desk.told().switch != Switch::On || crate::relay::route::is_own(&request.path) {
         return None;
     }
     let site = shared.open_to_visitors(now).into_iter().find(|site| site.client().is_some_and(|client| client.version == version))?;
@@ -256,23 +299,30 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
         return None;
     }
     let desk = &shared.desk;
-    let switch = desk.switch();
+    let Told { switch, clean } = desk.told();
     let on = switch != Switch::Off && shared.held().iter().any(|site| site.client().is_some());
     let response = match path {
         WORKER_PATH => {
-            let mut response = (if on { &desk.worker } else { &desk.off }).answer(request, JAVASCRIPT, "no-cache", now);
+            let (site, cookies) = version_for(shared, request, visit, now);
+            let mut response = match site.as_ref().filter(|_| on).and_then(|site| site.client()) {
+                // `private`: it names the version of this visitor.
+                Some(client) => desk.made(WORKER, WORKER_SITE, named(shared, client, clean)).answer(request, JAVASCRIPT, "private, no-cache", now),
+                None => desk.off.answer(request, JAVASCRIPT, "private, no-cache", now),
+            };
             response.headers.push(("Service-Worker-Allowed", "/".to_string()));
+            response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
             response
         }
-        START_PATH if on => desk.start.answer(request, JAVASCRIPT, "no-cache", now),
+        START_PATH if on => desk.made(START, START_CLEAN, numbered(clean)).answer(request, JAVASCRIPT, "no-cache", now),
         VERSION_PATH => {
             let (site, cookies) = version_for(shared, request, visit, now);
             let version = site.as_ref().filter(|_| on).and_then(|site| site.client()).map(|client| client.version.clone());
             let text = match version {
                 Some(version) => {
                     let kill = if switch == Switch::Reload { ",\"kill\":{\"do\":\"reload\"}" } else { "" };
+                    let clean = if clean == 0 { String::new() } else { format!(",\"clean\":{clean}") };
                     let server = if site.is_some_and(|site| has_session(&site, visit.extras.cookie.as_deref())) { ",\"server\":true" } else { "" };
-                    format!("{{\"v\":\"{version}\"{kill}{server}}}")
+                    format!("{{\"v\":\"{version}\"{clean}{kill}{server}}}")
                 }
                 None => ALL_OFF.to_string(),
             };

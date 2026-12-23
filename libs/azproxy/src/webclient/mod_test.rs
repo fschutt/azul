@@ -101,8 +101,9 @@ fn the_version_the_list_and_the_scripts_are_answered_from_memory() {
     assert!(azlin_sdt::text::hex(&sha256(text(&list).as_bytes())).starts_with(&version), "the name of the list is the hash of its bytes: the script checks it");
     assert_eq!(ask(&shared, &format!("/_azl/m/{}.json", "0".repeat(32))).status, 404);
     let worker = ask(&shared, WORKER_PATH);
-    assert_eq!((worker.header("Service-Worker-Allowed"), worker.header("Cache-Control"), worker.header("Content-Type")), (Some("/"), Some("no-cache"), Some("text/javascript; charset=utf-8")));
-    assert_eq!(text(&worker), WORKER);
+    assert_eq!((worker.header("Service-Worker-Allowed"), worker.header("Cache-Control"), worker.header("Content-Type")), (Some("/"), Some("private, no-cache"), Some("text/javascript; charset=utf-8")));
+    let digest = azlin_sdt::text::hex(&sha256(text(&list).as_bytes()));
+    assert_eq!(text(&worker), WORKER.replace(WORKER_SITE, &format!("const SITE = {{ now: \"{digest}\", before: [], clean: 0 }};")));
     assert_eq!(text(&ask(&shared, START_PATH)), START);
 }
 
@@ -138,14 +139,97 @@ fn the_word_of_the_owner_reaches_the_browsers() {
     let dir = TempDir::new("azproxy-webclient-switch");
     let shared = Shared::new(Some(load(dir.path(), APP, 1, &app_files("a"))));
     let version = version_said(&shared);
-    shared.desk.set_switch(Switch::Reload);
+    shared.desk.tell(Told { switch: Switch::Reload, clean: 0 });
     assert_eq!(text(&ask(&shared, VERSION_PATH)), format!("{{\"v\":\"{version}\",\"kill\":{{\"do\":\"reload\"}}}}"));
-    assert_eq!(text(&ask(&shared, WORKER_PATH)), WORKER);
-    shared.desk.set_switch(Switch::Off);
+    assert_eq!(site_line(&shared, &Extras::default()).0, version);
+    shared.desk.tell(Told { switch: Switch::Off, clean: 5 });
     assert_eq!(text(&ask(&shared, VERSION_PATH)), "{\"kill\":{\"do\":\"off\"}}");
     assert_eq!(text(&ask(&shared, WORKER_PATH)), OFF);
-    shared.desk.set_switch(Switch::On);
+    // All three say the number of the clean start: the worker deletes what has another one, the script writes under it, a tab of before loads again.
+    shared.desk.tell(Told { switch: Switch::On, clean: 1_800_000_000 });
+    assert_eq!(text(&ask(&shared, VERSION_PATH)), format!("{{\"v\":\"{version}\",\"clean\":1800000000}}"));
+    assert_eq!(site_line(&shared, &Extras::default()).2, 1_800_000_000);
+    assert_eq!(text(&ask(&shared, START_PATH)), START.replace(START_CLEAN, "const CLEAN = 1800000000;"));
+    shared.desk.tell(Told::default());
     assert_eq!(version_said(&shared), version);
+}
+
+/// What the worker says about the site: the name of the version of this visitor, the other ones, the number of the clean start.
+fn site_line(shared: &Shared, extras: &Extras) -> (String, Vec<String>, u64) {
+    let worker = text(&ask_with(shared, &request(WORKER_PATH), extras).unwrap());
+    let line = worker.lines().find(|line| line.starts_with("const SITE = ")).unwrap_or_else(|| panic!("no line in {worker}"));
+    let value = |name: &str, end: &str| line.split_once(&format!("{name}: ")).and_then(|(_, rest)| rest.split_once(end)).map(|(value, _)| value.to_string()).unwrap();
+    let now: String = serde_json::from_str(&value("now", ",")).unwrap();
+    assert_eq!(now.len(), 64, "{line}");
+    let before: Vec<String> = serde_json::from_str(&format!("{}]", value("before", "]"))).unwrap();
+    assert!(before.iter().all(|half| half.len() == 32), "{line}");
+    (now[..VERSION_DIGITS].to_string(), before, value("clean", " }").parse().unwrap())
+}
+
+#[test]
+fn the_line_of_the_proxy_stands_once_in_each_script() {
+    assert_eq!((WORKER.matches(WORKER_SITE).count(), WORKER.matches("SITE = ").count()), (1, 1));
+    assert_eq!((START.matches(START_CLEAN).count(), START.matches("CLEAN = ").count()), (1, 1));
+}
+
+/// The worker is the one thing in a browser that no script of a page can write, so it says which versions count.
+#[test]
+fn the_worker_names_the_version_of_this_visitor_and_not_the_name_of_another() {
+    let dir = TempDir::new("azproxy-webclient-line");
+    let shared = Shared::new(Some(load(dir.path(), APP, 1, &app_files("one"))));
+    let digest = |shared: &Shared| azlin_sdt::text::hex(&sha256(text(&ask(shared, &format!("/_azl/m/{}.json", version_said(shared)))).as_bytes()));
+    let one = digest(&shared);
+    let first = text(&ask(&shared, WORKER_PATH));
+    shared.set(load(dir.path(), APP, 2, &app_files("two")));
+    let two = digest(&shared);
+    let second = text(&ask(&shared, WORKER_PATH));
+    assert_ne!(first, second, "a new version is a new worker, so the browser takes it");
+    assert_eq!(site_line(&shared, &Extras::default()), (two[..32].to_string(), vec![one[32..].to_string()], 0));
+    assert!(!second.contains(&one[..32]), "by its name the proxy would give out the files of the version before");
+    // A preview: its visitor alone gets it named, and nobody else hears that there is one.
+    let preview = Arc::new(load(dir.path(), APP, 3, &app_files("three")));
+    let three = preview.client().unwrap().digest.clone();
+    let token = "ab".repeat(32);
+    let grant = rollout::Preview { token: crate::plan::token_hash("site.example.org", &token), until: NOW + 60, site: preview, of_key: false };
+    shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![grant], ..Picture::default() });
+    let invited = Extras { cookie: Some(format!("{}={token}", rollout::PREVIEW_COOKIE)), ..Extras::default() };
+    let (now, before, _) = site_line(&shared, &invited);
+    assert_eq!((now.as_str(), before.len()), (&three[..32], 2));
+    let everybody = text(&ask(&shared, WORKER_PATH));
+    assert!(everybody.contains(&two) && !everybody.contains(&three[..32]) && !everybody.contains(&three[32..]));
+}
+
+#[test]
+fn each_side_of_a_share_gets_a_worker_with_its_own_version() {
+    let dir = TempDir::new("azproxy-webclient-share-line");
+    let shared = Shared::new(None);
+    let split = Split { new: Arc::new(load(dir.path(), APP, 2, &app_files("two"))), old: Arc::new(load(dir.path(), APP, 1, &app_files("one"))), percent: 50 };
+    shared.set_picture(Picture { plan: Plan::default(), complete: true, staged: true, host: "site.example.org".to_string(), split: Some(split), previews: Vec::new() });
+    let mut seen = std::collections::BTreeSet::new();
+    for agent in 0..40 {
+        let extras = Extras { user_agent: Some(format!("browser {agent}")), ..Extras::default() };
+        let worker = ask_with(&shared, &request(WORKER_PATH), &extras).unwrap();
+        let cookie = worker.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
+        let kept = Extras { cookie: Some(cookie), user_agent: Some("another".to_string()), ..Extras::default() };
+        let (now, before, _) = site_line(&shared, &kept);
+        assert_eq!((now.clone(), before.len()), (site_line(&shared, &extras).0, 1));
+        assert!(text(&ask_with(&shared, &request(VERSION_PATH), &kept).unwrap()).contains(&now), "the worker and the answer about the version say the same");
+        seen.insert(now);
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn a_site_keeps_a_few_scripts_ready_and_not_one_for_each_version_it_ever_had() {
+    let desk = Desk::default();
+    let make = |n: u64| desk.made(START, START_CLEAN, numbered(n));
+    let first = make(0);
+    assert!(Arc::ptr_eq(&first, &make(0)), "made once");
+    for n in 1..100 {
+        make(n);
+    }
+    assert_eq!(desk.made.read().unwrap().len(), MADE);
+    assert!(Arc::ptr_eq(&make(99), &make(99)) && !Arc::ptr_eq(&first, &make(0)));
 }
 
 #[test]
@@ -335,7 +419,7 @@ fn a_file_of_a_named_version_is_for_this_visitor_and_only_while_the_version_may_
     shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![rollout::Preview { token: [1; crate::plan::HASH_BYTES], until, site: preview, of_key: false }], ..Picture::default() });
     assert!(named(&three, "/css/b.css", until - 1).is_some() && named(&three, "/css/b.css", until).is_none());
     for word in [Switch::Reload, Switch::Off] {
-        shared.desk.set_switch(word);
+        shared.desk.tell(Told { switch: word, clean: 0 });
         assert!(named(&one, "/css/b.css", NOW).is_none(), "{word:?}");
     }
 }

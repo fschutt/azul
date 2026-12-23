@@ -347,16 +347,20 @@ impl Shared {
         all
     }
 
-    /// The versions that visitors get today: the live one, the one before it, the two of a share, the previews that are on. The one that waits for
-    /// its hour is not among them.
-    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
-        let picture = self.picture();
+    /// The versions that everybody may get today: the live one, the one before it, the two of a share.
+    pub(crate) fn released(&self) -> Vec<Arc<Site>> {
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
-        if let Some(split) = &picture.split {
+        if let Some(split) = &self.picture().split {
             all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
         }
-        all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
+        all
+    }
+
+    /// The versions that visitors get today: the released ones and the previews that are on. The one that waits for its hour is not among them.
+    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
+        let mut all = self.released();
+        all.extend(self.picture().previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
         all
     }
 
