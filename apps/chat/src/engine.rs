@@ -218,8 +218,13 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
         Some(log) => s.index.take_places(home, log.places()),
         None => return,
     };
+    let server = s.net.server().to_string();
     for room in &made {
         s.logs.entry(room.clone()).or_default();
+        // the device that made the channel registers it
+        if let Some(sp) = s.index.find_mut(room) {
+            sp.registered.clone_from(&server);
+        }
         if s.net.live_count() < limits::MAX_LIVE_ROOMS {
             track(s, room, false);
         }
