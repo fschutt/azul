@@ -108,7 +108,7 @@ fn while_a_version_is_not_loaded_a_pause_of_any_name_holds_for_its_site_and_no_l
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("www.other.test.txt"), format!("{}sig 00\n", word.body())).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let mut lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, Some(std::time::Duration::ZERO)).unwrap();
+    let mut lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, Some(std::time::Duration::ZERO), &|| {}).unwrap();
     let run = lazy.fleet.run("pages.test").expect("the site runs");
     // the site could be the paused one under another name: nobody sees it, and its runner hears it before the version is announced
     lazy.fleet.scan(&mut |_| {});
@@ -142,7 +142,7 @@ fn the_ports_of_a_proxy_that_serves_open_when_its_sites_are_loaded_and_not_much_
 
     // `serve` loads side by side, and the ports open after that.
     let mut log = Vec::new();
-    let served = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60))).unwrap();
+    let served = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60)), &|| {}).unwrap();
     let place = |start: &str| log.iter().position(|line| line.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {log:?}"));
     assert!(place("pages.test: live at the start: version 1 (4 files)") < place("listening on http://"), "{log:?}");
     assert!(get(served.addr, "/").starts_with("HTTP/1.1 200 "));
@@ -150,7 +150,7 @@ fn the_ports_of_a_proxy_that_serves_open_when_its_sites_are_loaded_and_not_much_
 
     // A site that is not loaded when the time is up answers 503 with Retry-After until its own thread has loaded the version.
     let mut log = Vec::new();
-    let lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::ZERO)).unwrap();
+    let lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::ZERO), &|| {}).unwrap();
     assert!(!log.iter().any(|line| line.contains("live at the start")), "{log:?}");
     let waiting = get(lazy.addr, "/");
     assert!(waiting.starts_with("HTTP/1.1 503 ") && waiting.contains("Retry-After:"), "{waiting}");
@@ -174,13 +174,11 @@ fn the_other_servers_are_known_when_the_ports_open() {
     let proxy = proxy_with_key(&dir, &keyset());
     proxy.ensure_site("pages.test").unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let started = start_with(&proxy, &local(0), &Limits::default(), &clock, &mut |_| {}, Some(Duration::from_secs(60))).unwrap();
+    let started = start_with(&proxy, &local(0), &Limits::default(), &clock, &mut |_| {}, Some(Duration::from_secs(60)), &|| {}).unwrap();
     assert!(started.fleet.sites.hub().is_some() && started.fleet.run("pages.test").unwrap().shared.hub().is_some());
     started.stop();
 }
 
-/// `state/current` may still name a version that the owner has taken back to 0 percent: nobody gets it after a start, also not when its site is
-/// loaded late, or when the version before it is not there any more.
 #[test]
 fn a_pause_of_one_site_does_not_close_another_one_when_the_ports_open() {
     let dir = TempDir::new("azproxy-serve");
@@ -192,7 +190,7 @@ fn a_pause_of_one_site_does_not_close_another_one_when_the_ports_open() {
         let (bytes, _) = container(&keys, SITE, 1, &small_site());
         let file = dir.path().join(format!("{host}.sdt"));
         std::fs::write(&file, bytes).unwrap();
-        crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+        crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
     }
     let word = crate::pause::Pause { network: "main".to_string(), host: "paused.test".to_string(), paused: true, issued: 1_799_999_000 };
     let folder = proxy.root().join("pauses/main");
@@ -200,7 +198,7 @@ fn a_pause_of_one_site_does_not_close_another_one_when_the_ports_open() {
     std::fs::write(folder.join("paused.test.txt"), format!("{}sig 00\n", word.body())).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let mut log = Vec::new();
-    let started = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60))).unwrap();
+    let started = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60)), &|| {}).unwrap();
     // without another look at the folders: the first visitor may come now
     let paused = |host: &str| started.fleet.run(host).expect("it runs").shared.is_paused();
     assert!(!paused("pages.test") && paused("paused.test"));
@@ -208,6 +206,8 @@ fn a_pause_of_one_site_does_not_close_another_one_when_the_ports_open() {
     started.stop();
 }
 
+/// `state/current` may still name a version that the owner has taken back to 0 percent: nobody gets it after a start, also not when its site is
+/// loaded late, or when the version before it is not there any more.
 #[test]
 fn a_version_that_is_held_back_is_never_shown_after_a_start() {
     let dir = TempDir::new("azproxy-serve");
@@ -220,7 +220,7 @@ fn a_version_that_is_held_back_is_never_shown_after_a_start() {
         let (bytes, written) = container(&keys, SITE, version, &[("index.html", page.as_bytes())]);
         let file = dir.path().join(format!("{version}.sdt"));
         std::fs::write(&file, bytes).unwrap();
-        crate::push::accept(&store, &limits, version, &file, false).unwrap();
+        crate::push::accept(&store, &limits, version, &file, crate::push::Put::AsSet).unwrap();
         roots.push(written.root);
     }
     let names_two = store.current().unwrap().unwrap();
@@ -237,7 +237,7 @@ fn a_version_that_is_held_back_is_never_shown_after_a_start() {
 
     std::fs::write(store.current_file(), &current).unwrap();
     let mut log = Vec::new();
-    let started = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60))).unwrap();
+    let started = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60)), &|| {}).unwrap();
     let page = get(started.addr, "/");
     assert!(page.starts_with("HTTP/1.1 200 ") && page.ends_with("<h1>one</h1>"), "{page} {log:?}");
     started.stop();
@@ -247,6 +247,47 @@ fn a_version_that_is_held_back_is_never_shown_after_a_start() {
     let (alone, mut log) = (Shared::new(None), Vec::new());
     load_first(&store, &limits, &alone, None, &mut |line| log.push(line.to_string()));
     assert!(alone.get().is_none() && log.iter().any(|line| line.contains("held back")), "{log:?}");
+    // and not at the looks that follow, which put a version in place that `state/current` names
+    let sim = LinkSim::new();
+    let _ = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &alone, keeper: None, memory: None }.step(1_800_000_001);
+    assert!(alone.get().is_none(), "version {:?}", alone.get().map(|site| site.version));
+}
+
+/// A preview is loaded in the thread of its site: it is open when the ports are, and a site that takes long keeps nobody waiting. systemd gets
+/// a word after each step, so a slow start is not taken for a program that hangs.
+#[test]
+fn the_previews_are_open_when_the_ports_are_and_a_slow_site_holds_up_nothing() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let limits = Limits::default();
+    let store = proxy.ensure_site("pages.test").unwrap();
+    let mut roots = Vec::new();
+    for version in [1, 2] {
+        let (bytes, written) = container(&keys, SITE, version, &small_site());
+        let file = dir.path().join(format!("{version}.sdt"));
+        std::fs::write(&file, bytes).unwrap();
+        crate::push::accept(&store, &limits, version, &file, if version == 2 { crate::push::Put::Staged } else { crate::push::Put::AsSet }).unwrap();
+        roots.push(written.root);
+    }
+    let grant = crate::plan::Grant { root: roots[1], token: [7; crate::plan::HASH_BYTES], until: 1_900_000_000 };
+    crate::plan::Plan { mode: crate::plan::Mode::Staged, rollout: None, grants: vec![grant] }.save(&store).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let words = std::cell::Cell::new(0);
+    let started = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, Some(Duration::from_secs(60)), &|| words.set(words.get() + 1)).unwrap();
+    let picture = started.fleet.run("pages.test").unwrap().shared.picture();
+    assert_eq!(picture.previews.iter().map(|preview| preview.site.version).collect::<Vec<_>>(), [2]);
+    assert!(words.get() >= 3, "{} words", words.get());
+    started.stop();
+
+    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, true, &mut |_| {});
+    let _ = fleet.scan(&mut |_| {});
+    let run = fleet.run("pages.test").unwrap();
+    let slow = run.shared.loads.lock().unwrap();
+    let began = std::time::Instant::now();
+    let _ready = opening::load(fleet, Some(Duration::from_millis(100)), &mut |_| {}).place(&clock, &mut |_| {}).settle(&mut |_| {});
+    assert!(run.shared.get().is_none() && began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+    drop(slow);
 }
 
 /// The numbers of a site are written every few seconds by the loop of the server, which looks at the folders after that.

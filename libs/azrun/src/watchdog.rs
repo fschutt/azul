@@ -50,14 +50,19 @@ impl Watched {
         from.send_to(b"WATCHDOG=1", &self.socket).map(|_| ())
     }
 
+    /// [`Watched::tell`], with a line in the log when nobody took the word. For a start of several steps, each of which may take its time.
+    pub fn say(&self) {
+        if let Err(error) = self.tell() {
+            note(&format!("the watchdog of systemd did not take the word that this program works, and will start it again: {error}"));
+        }
+    }
+
     /// Tells systemd as long as `alive` says so, until `stop` is set.
     pub fn run(&self, stop: &AtomicBool, alive: &mut dyn FnMut() -> bool) {
         while !stop.load(Ordering::SeqCst) {
             let next = Instant::now() + self.every;
             if alive() {
-                if let Err(error) = self.tell() {
-                    note(&format!("the watchdog of systemd did not take the word that this program works, and will start it again: {error}"));
-                }
+                self.say();
             } else {
                 note(&format!("a question of this program to itself had no answer: when that goes on for {SECONDS} s, systemd starts it again"));
             }

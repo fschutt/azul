@@ -1,6 +1,9 @@
-//! What a proxy does before its ports open, in this order: the live versions are loaded, the other servers are known and where each app
-//! runs, the plans and the pauses are applied. Each step takes what the one before it gives, and only the last one gives [`Ready`],
+//! What a proxy does before its ports open, in this order: the live versions are loaded with their plans, the other servers are known and
+//! where each app runs, the pauses are settled. Each step takes what the one before it gives, and only the last one gives [`Ready`],
 //! which [`super::open_ports`] asks for. So a port that opens too early does not compile.
+//!
+//! Only the first step reads versions from the disk. It does so in one thread for each site and for [`CLOSED_AT_MOST`], so many previews
+//! or one large site do not keep the ports closed.
 //!
 //! Too early means: a request goes to the runner of this server although the app runs on another one, and writes into old files; or a
 //! visitor gets a version that is held back, or the page of a paused site from one that is not paused.
@@ -8,6 +11,7 @@
 use std::{
     collections::BTreeSet,
     io::Write as _,
+    path::Path,
     sync::{mpsc, Arc, PoisonError},
     thread,
     time::{Duration, Instant},
@@ -29,19 +33,28 @@ use crate::{
 /// the name, which is another server of the network; a 503 does not.
 pub const CLOSED_AT_MOST: Duration = Duration::from_secs(20);
 
-/// The live versions are loaded, or their time was up.
+/// The live versions are loaded and their plans applied, or the time was up.
 pub struct Loaded(Fleet);
 
 /// The other servers are known, and where each app runs.
 pub struct Placed(Fleet);
 
-/// The ports may open. Only [`Placed::plan`] makes one.
+/// The ports may open. Only [`Placed::settle`] makes one.
 pub struct Ready(Fleet);
 
-/// The first step. `patience` is the time for the live versions: without one they are there already ([`Fleet::open`] loaded them).
+/// The first step. `patience` is the time for the live versions and their plans ([`load_first`]): without one the versions are there already
+/// ([`Fleet::open`] loaded them), and only the plans are missing.
 pub fn load(fleet: Fleet, patience: Option<Duration>, log: &mut dyn FnMut(&str)) -> Loaded {
-    if let Some(patience) = patience.filter(|patience| !patience.is_zero()) {
-        load_all(&fleet, patience, log);
+    match patience {
+        Some(patience) if patience.is_zero() => {}
+        Some(patience) => load_all(&fleet, patience, log),
+        None => {
+            for run in fleet.runs.values() {
+                if let Some(note) = take_plan(&run.store, &fleet.limits, &run.shared, Some(fleet.sites.memory())) {
+                    log(&format!("{}: {note}", run.host));
+                }
+            }
+        }
     }
     Loaded(fleet)
 }
@@ -68,16 +81,10 @@ impl Loaded {
 }
 
 impl Placed {
-    /// The shares of the rollouts and the previews of the sites that are loaded, and which of them are paused: until its version was there,
-    /// a site was taken for paused when any was. One that comes later takes its plan with its version ([`load_first`]), and the next look
-    /// at the folders says whether it is paused.
-    pub fn plan(self, log: &mut dyn FnMut(&str)) -> Ready {
+    /// Which sites are paused: until its version was there, a site was taken for paused when any was. For a site that comes later the next
+    /// look at the folders says it.
+    pub fn settle(self, log: &mut dyn FnMut(&str)) -> Ready {
         let Placed(fleet) = self;
-        for run in fleet.runs.values().filter(|run| run.shared.get().is_some()) {
-            if let Some(note) = take_plan(&run.store, &fleet.limits, &run.shared, Some(fleet.sites.memory())) {
-                log(&format!("{}: {note}", run.host));
-            }
-        }
         fleet.settle_pauses(&mut |_| {});
         for run in fleet.runs.values().filter(|run| run.shared.get().is_some() && run.shared.is_paused()) {
             log(&format!("{}: paused: visitors get a short page and 503", run.host));
@@ -125,15 +132,21 @@ fn named(store: &Store) -> Named {
     }
 }
 
+/// Whether `dir` holds a version that the owner holds back, so that nobody gets it.
+#[must_use]
+pub fn is_held_back(store: &Store, dir: &Path) -> bool {
+    matches!(named(store), Named::Held { new } if store.version_dir(&new).is_some_and(|held| held.file_name() == dir.file_name()))
+}
+
 /// Loads the live version of a site that has none in memory yet, together with its plan: `state/current` may name a version that is held
-/// back, and nobody gets that one, not for a moment. A second caller waits for the first and finds it done.
+/// back, and nobody gets that one, not for a moment. The previews of the plan are loaded here too. A second caller waits for the first and
+/// finds it done.
 pub fn load_first(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&MemoryPool>, log: &mut dyn FnMut(&str)) {
     let _loads = shared.loads.lock().unwrap_or_else(PoisonError::into_inner);
     if shared.get().is_some() {
         return;
     }
-    let named = named(store);
-    match named {
+    match named(store) {
         Named::Held { .. } | Named::Shared => {
             if let Some(note) = take_plan(store, limits, shared, memory) {
                 log(&note);
@@ -146,18 +159,20 @@ pub fn load_first(store: &Store, limits: &Limits, shared: &Shared, memory: Optio
         Named::NotKnown => log("the plan of this site cannot be read: visitors get the version that was named last, which may be one that you held back"),
         Named::Open => {}
     }
+    if store.current().ok().flatten().is_some_and(|dir| is_held_back(store, &dir)) {
+        log("the version that was named last is held back and the one before it cannot be loaded: the site waits for a version");
+        return;
+    }
     let loaded = match memory {
         Some(pool) => load_current_with_pool(store, limits, &store.site_name().unwrap_or_default(), shared.is_pinned(), pool, log),
         None => load_current(store, limits, log),
     };
     let Some(site) = loaded else { return };
-    if matches!(named, Named::Held { new } if new == site.root) {
-        log(&format!("version {} is held back and the one before it cannot be loaded: the site waits for a version", site.version));
-        return;
-    }
-    shared.desk.set_switch(crate::webclient::switch::load(store));
     say_live(&site, log);
     shared.set(site);
+    if let Some(note) = take_plan(store, limits, shared, memory) {
+        log(&note);
+    }
 }
 
 fn say_live(site: &Site, log: &mut dyn FnMut(&str)) {

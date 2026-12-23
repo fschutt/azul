@@ -116,6 +116,10 @@ impl Runner<'_> {
         if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
             return;
         }
+        // The owner holds it back and the one before it is not there: the site waits, it does not show this one.
+        if crate::serve::is_held_back(self.store, &dir) {
+            return;
+        }
         // A version that is held back until its pages are made is loaded already.
         let held = self.shared.kept.next().map(|(next, _)| next).filter(|next| next.dir().file_name() == dir.file_name());
         if let Some(site) = held.or_else(|| self.load_site(&dir).ok().map(Arc::new)) {

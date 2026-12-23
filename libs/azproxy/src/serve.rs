@@ -54,7 +54,7 @@ use crate::{
 };
 
 mod opening;
-pub use opening::{load_first, take_plan, CLOSED_AT_MOST};
+pub use opening::{is_held_back, load_first, take_plan, CLOSED_AT_MOST};
 use opening::Ready;
 
 /// Something that is tried again and again: its failure is said when it begins, and once more when it is over, so a full disk does not
@@ -352,17 +352,17 @@ pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned
 ///
 /// A failure of the folders (74) or of an address (78, 74, 2 for a plain address that is public).
 pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
-    start_with(store, config, limits, clock, log, None)
+    start_with(store, config, limits, clock, log, None, &|| {})
 }
 
 /// [`start`] for a proxy that serves: the live versions are loaded side by side, and the ports open when all are there or `patience` is
 /// over. A site whose version is not loaded by then answers 503 with Retry-After until it is, so one large site does not hold up the others
-/// for long.
+/// for long. `word` is called after each step: a start that is slow is no program that hangs.
 ///
 /// # Errors
 ///
 /// As [`start`].
-pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), patience: Option<Duration>) -> Result<Started, Failure> {
+pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), patience: Option<Duration>, word: &dyn Fn()) -> Result<Started, Failure> {
     // Only the folder itself: the folders of the files of a site are made in the folder of the site.
     perm::make_private_dir(store.root())?;
     let mut capped = limits.clone();
@@ -382,7 +382,14 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         fleet.sites.uploads().wait_for_the_others(clock());
     }
     let _ = fleet.scan(log);
-    open_ports(opening::load(fleet, patience, log).place(clock, log).plan(log), store, config, limits, clock, log)
+    word();
+    let loaded = opening::load(fleet, patience, log);
+    word();
+    let placed = loaded.place(clock, log);
+    word();
+    let ready = placed.settle(log);
+    word();
+    open_ports(ready, store, config, limits, clock, log)
 }
 
 /// Opens the ports of a proxy that is [`Ready`].
@@ -435,7 +442,12 @@ fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clo
 /// As [`start`].
 #[allow(clippy::too_many_arguments)]
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
-    let mut started = start_with(store, config, limits, clock, log, Some(CLOSED_AT_MOST))?;
+    let watched = Watched::of(&|name| std::env::var(name).ok(), std::process::id());
+    let mut started = start_with(store, config, limits, clock, log, Some(CLOSED_AT_MOST), &|| {
+        if let Some(watched) = &watched {
+            watched.say();
+        }
+    })?;
     let memory_pool = Arc::clone(started.fleet.sites.memory());
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
@@ -444,7 +456,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
     // Goes up with every turn of the loop below, for the word to systemd that this program works.
     let turns = Arc::new(AtomicU64::new(0));
     thread::scope(|scope| {
-        if let Some(watched) = Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
+        if let Some(watched) = watched {
             let (flag, turns) = (Arc::clone(&control_stop), Arc::clone(&turns));
             let ports: Vec<SocketAddr> = [Some(started.addr), started.https_addr, started.redirect_addr].into_iter().flatten().collect();
             scope.spawn(move || {
