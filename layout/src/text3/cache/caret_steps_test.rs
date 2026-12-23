@@ -65,7 +65,7 @@ fn a_point_on_an_empty_line_is_that_lines_caret_and_one_on_text_is_none() {
     let (layout, blank) = text_with_empty_lines(u32::from(rows));
     // The distance of two lines, which is not the height of their glyphs.
     let top_of = |line: usize| {
-        layout.clusters().find(|(item, _)| item.line_index == line).map(|(item, _)| item.position.y).expect("text")
+        layout.text_clusters().find(|(item, _)| item.line_index == line).map(|(item, _)| item.position.y).expect("text")
     };
     let (top, height) = (top_of(0), (top_of(2) - top_of(0)) / 2.0);
     let runs: Vec<u32> = blank.iter().copied().collect();

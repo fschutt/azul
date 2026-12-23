@@ -15,10 +15,11 @@ use azul_core::{
 
 use super::{distance_outside, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
 
-/// The run an item of the layout comes from; `None` for one that is made up (a list's marker).
-const fn item_source_run(item: &ShapedItem) -> Option<u32> {
+/// The run an item of the layout comes from; `None` for one the layout made up (a hyphen at the end of
+/// a line).
+fn item_source_run(item: &ShapedItem) -> Option<u32> {
     match item {
-        ShapedItem::Cluster(cluster) => Some(cluster.source_cluster_id.source_run),
+        ShapedItem::Cluster(_) => item.as_text_cluster().map(|c| c.source_cluster_id.source_run),
         ShapedItem::CombinedBlock { source, .. }
         | ShapedItem::Object { source, .. }
         | ShapedItem::Tab { source, .. }
@@ -73,7 +74,7 @@ struct LinePlaces {
 impl LinePlaces {
     fn of(layout: &UnifiedLayout) -> Self {
         let mut with_text = BTreeMap::new();
-        for (item, _) in layout.clusters() {
+        for (item, _) in layout.text_clusters() {
             let (top, height) = with_text.entry(item.line_index).or_insert((f32::INFINITY, 0.0_f32));
             *top = top.min(item.position.y);
             *height = height.max(item.item.bounds().height);
@@ -150,12 +151,6 @@ fn first_and_last(clusters: &[(&PositionedItem, &ShapedCluster)]) -> Option<(Tex
 }
 
 impl UnifiedLayout {
-    fn clusters(&self) -> impl Iterator<Item = (&PositionedItem, &ShapedCluster)> {
-        self.items
-            .iter()
-            .filter_map(|item| item.item.as_cluster().map(|cluster| (item, cluster)))
-    }
-
     /// `cursor`, or - when it stands behind the last character of its run, where typing leaves it
     /// and where no cluster begins - the trailing edge of that character: the same place, named by a
     /// cluster that can be drawn and that a step can start from. In a run without a character that has
@@ -163,7 +158,7 @@ impl UnifiedLayout {
     pub(crate) fn on_a_cluster(&self, cursor: TextCursor) -> TextCursor {
         let at = cursor.cluster_id;
         let mut before: Option<&ShapedCluster> = None;
-        for (_, cluster) in self.clusters() {
+        for (_, cluster) in self.text_clusters() {
             let letters = cluster.letters();
             if letters.holds(at) {
                 return cursor;
@@ -211,7 +206,7 @@ impl UnifiedLayout {
         let mut first: Option<&ShapedCluster> = None;
         let mut last: Option<&ShapedCluster> = None;
         let (mut has_start, mut has_end) = (false, false);
-        for (_, cluster) in self.clusters() {
+        for (_, cluster) in self.text_clusters() {
             let letters = cluster.letters();
             has_start |= letters.holds(start.cluster_id);
             has_end |= letters.holds(end.cluster_id);
@@ -249,7 +244,7 @@ impl UnifiedLayout {
     /// The paragraphs of the text, and the one `run` is in.
     fn paragraphs(&self, run: u32) -> (Vec<Paragraph>, usize) {
         let with_text: BTreeSet<u32> = self
-            .clusters()
+            .text_clusters()
             .map(|(_, c)| c.source_cluster_id.source_run)
             .collect();
         let mut breaks: Vec<u32> = self
@@ -284,7 +279,7 @@ impl UnifiedLayout {
     }
 
     fn clusters_of(&self, p: Paragraph) -> Vec<(&PositionedItem, &ShapedCluster)> {
-        self.clusters()
+        self.text_clusters()
             .filter(|(_, c)| (p.first..p.end).contains(&c.source_cluster_id.source_run))
             .collect()
     }
