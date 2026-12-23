@@ -28,11 +28,12 @@ use std::{
 use crate::{
     ci_run::Fate,
     dircache::Listing,
+    end::{Cause, Full},
     follow::{self, StepLine},
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
-    own_end::{BoxEnd, Has, Left, NotStarted, Refused},
+    own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
     own_limits, private, runner, system,
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -196,7 +197,7 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
     match crate::ci_run::fate_of(workflow, job, None, listing) {
         Fate::Run if unmet(job).is_some() => Fate::Block(unmet(job).unwrap_or_default()),
         Fate::Run => match verdict {
-            Some(v) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
+            Some(v) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             _ => Fate::Run,
         },
         other => other,
@@ -985,15 +986,13 @@ impl Record {
     }
 
     pub fn step(&self, report: &StepReport, exit: Option<i32>) {
-        let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job: None, label: report.label.clone() };
-        let _ = follow::append_step(&self.job, &line);
-        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
-        crate::ci_log::line(&self.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
+        follow::note_step(&self.job, &StepLine::of(report, exit, None));
+        crate::ci_log::line(&self.job, &report.line());
     }
 
     /// Says how the job ended. One that was cancelled stays cancelled.
-    pub fn finish(&self, passed: bool) {
-        end(&self.job, if passed { Status::Passed } else { Status::Failed }, None, None);
+    pub fn finish(&self, status: Status) {
+        end(&self.job, status, None, None);
     }
 }
 
@@ -1248,7 +1247,7 @@ impl Own {
             Err(why) => {
                 let why = why.to_string();
                 crate::ci_log::line(&job, &why);
-                record.finish(false);
+                record.finish(Status::Failed);
                 Err(why)
             }
         }
@@ -1268,12 +1267,13 @@ impl Own {
         Ok(tools.join(" and "))
     }
 
-    pub fn finish(&self, passed: bool) {
+    /// Says how the job ended; `None` when it has no report.
+    pub fn finish(&self, report: Option<&job_run::Report>) {
         let log = self.sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES);
         if let Some(text) = crate::rustc_cache::said(&log) {
             crate::ci_log::line(&self.record.job, &text);
         }
-        self.record.finish(passed);
+        self.record.finish(report.map_or(Status::Failed, |report| job_run::note_end(&self.record.job, report)));
     }
 }
 
@@ -1296,7 +1296,7 @@ pub fn is_native(job: &Job) -> bool {
 }
 
 /// Runs the command of the job in its folder. How it ended: its status, exit code and signal.
-pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>) {
+pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
     let ran = (|| -> Result<BoxEnd, NotStarted> {
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
         // the list is read again: a repository that was taken off it runs nothing more
@@ -1342,11 +1342,16 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         crate::ci_log::line(job, &why.to_string());
         why.into()
     });
+    let done = |status, exit, signal, full| native_linux::Done { status, exit, signal, full, why: end.stopped().unwrap_or_default() };
     match &end {
-        BoxEnd::Passed => (Status::Passed, end.exit(), None),
-        BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => (Status::Failed, end.exit(), None),
-        BoxEnd::Signal(signal) => (Status::Failed, None, Some(*signal)),
-        BoxEnd::Cancelled => (Status::Cancelled, None, None),
+        BoxEnd::Passed => done(Status::Passed, end.exit(), None, None),
+        BoxEnd::Limit(Limit::Memory { megabytes }) => done(Status::Failed, None, None, Some(Full::Memory(*megabytes))),
+        BoxEnd::Limit(Limit::MachineFull { .. }) => done(Status::Failed, None, None, Some(Full::Disk)),
+        BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::NotCounted(_)) | BoxEnd::Code(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => {
+            done(Status::Failed, end.exit(), None, None)
+        }
+        BoxEnd::Signal(signal) => done(Status::Failed, None, Some(*signal), None),
+        BoxEnd::Cancelled => done(Status::Cancelled, None, None, None),
     }
 }
 

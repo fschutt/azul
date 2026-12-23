@@ -5073,7 +5073,10 @@ azworkspace-runs-state-passed = Bestanden
 azworkspace-runs-state-unchanged = Unverändert
 azworkspace-runs-state-failed = Fehlgeschlagen
 azworkspace-runs-state-cancelled = Gestoppt
-azworkspace-runs-state-skipped = Ausgelassen
+azworkspace-runs-state-skipped = Übersprungen
+azworkspace-runs-state-left-out = Ausgelassen
+azworkspace-runs-state-partly = Nicht vollständig
+azworkspace-runs-state-timed-out = Zeit abgelaufen
 azworkspace-runs-state-blocked = Kann hier nicht laufen
 azworkspace-runs-state-lost = Keine Antwort
 # $state: der Zustand des Laufs; $time: wie lange er dauerte, als Uhr; $code: der Code des Laufs

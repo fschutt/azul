@@ -7,13 +7,13 @@
 //! The answer is the file `result.json` of the folder that comes back, beside the artifacts:
 //!
 //! ```text
-//! <work folder of the job here>/result.json    {"v":1,"ask":"<digest of the question>","exit":0,"report":{..},"artifacts":[..],"files":[..]}
+//! <work folder of the job here>/result.json    {"v":2,"ask":"<digest of the question>","exit":0,"halt":null,"report":{..},"artifacts":[..],"files":[..]}
 //!                               art/<artifact>/...
 //! ```
 //!
-//! The rule of [`judge`]: a job passed when the other machine says `passed` with exit 0, and the answer is there, answers THIS
-//! question, says exit 0, holds a report that says the job ran, and names exactly the files that arrived, each with its digest. Anything
-//! else is no pass, and the reason says what was missing.
+//! The rule of [`judge`]: an answer counts when it is there, answers THIS question, says of the job what the other machine says of it, with a
+//! report whose steps say the same, and names exactly the files that arrived, each with its digest. Anything else is no pass, and the
+//! reason says what was missing.
 
 use std::{
     collections::BTreeMap,
@@ -23,12 +23,16 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::fsio::io_error;
+use crate::{
+    end::{self, Final},
+    fsio::io_error,
+    job::Status,
+};
 
 /// The first word of the command of such a job.
 pub const MARK: &str = "@azci-ci ";
 /// The version of the question and the answer. A machine tells the one it knows, and a run sends jobs to machines of the same one.
-pub const PROTOCOL: u64 = 1;
+pub const PROTOCOL: u64 = 2;
 /// The folder of the tree that carries what the jobs before it uploaded: `<GIVEN>/<number of the need>/<artifact>/...`.
 pub const GIVEN: &str = ".azci-given";
 /// The name of the answer, and of the folder of the artifacts beside it.
@@ -210,15 +214,77 @@ pub fn artifacts_in(root: &Path) -> Vec<String> {
     names
 }
 
+/// Why a job has no exit code of its own, and what the machine saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// The time that the machine gives one job was over.
+    Time(String),
+    /// Its log or the disk of the machine was full.
+    Full(String),
+    /// The one who sent it cancelled it, or did not ask for it any more.
+    Cancelled(String),
+    /// Something else than azci ended `azci job`.
+    Signal(String),
+    /// It did not start, or its answer could not be made.
+    NoAnswer(String),
+}
+
+impl Halt {
+    fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Halt::Time(why) => ("time", why),
+            Halt::Full(why) => ("full", why),
+            Halt::Cancelled(why) => ("cancelled", why),
+            Halt::Signal(why) => ("signal", why),
+            Halt::NoAnswer(why) => ("no-answer", why),
+        }
+    }
+
+    pub fn why(&self) -> &str {
+        self.parts().1
+    }
+
+    fn of(word: &str, why: String) -> Option<Halt> {
+        [Halt::Time, Halt::Full, Halt::Cancelled, Halt::Signal, Halt::NoAnswer].into_iter().map(|make| make(why.clone())).find(|halt| halt.parts().0 == word)
+    }
+
+    /// The end of the job in its run.
+    pub fn end(&self) -> Final {
+        let why = crate::terminal::plain(self.why());
+        match self {
+            Halt::Time(_) => Final::TimedOut(why),
+            Halt::Cancelled(_) => Final::Cancelled,
+            Halt::Full(_) | Halt::Signal(_) | Halt::NoAnswer(_) => Final::Failed(why),
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        match self {
+            Halt::Cancelled(_) => Status::Cancelled,
+            Halt::Time(_) | Halt::Full(_) | Halt::Signal(_) | Halt::NoAnswer(_) => Status::Failed,
+        }
+    }
+}
+
+/// How `azci job` ended on the other machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Code(i32),
+    Halted(Halt),
+}
+
+impl Default for Ended {
+    fn default() -> Ended {
+        Ended::Halted(Halt::NoAnswer(String::new()))
+    }
+}
+
 /// What comes back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
     /// [`digest_of`] the question.
     pub ask: String,
-    /// The exit code of `azci job`; `None` when a signal ended it or azci stopped it.
-    pub exit: Option<i32>,
-    /// Why the machine stopped the job, when it did (its time was over, the disk was full).
-    pub stopped: String,
+    pub end: Ended,
     /// The report of `azci job --json`.
     pub report: Value,
     pub artifacts: Vec<String>,
@@ -228,9 +294,32 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// The exit code of `azci job`.
+    pub fn exit(&self) -> Option<i32> {
+        match &self.end {
+            Ended::Code(code) => Some(*code),
+            Ended::Halted(_) => None,
+        }
+    }
+
+    /// What the answer says of the job. An exit code that its report does not bear out is a failure.
+    pub fn status(&self) -> Status {
+        match &self.end {
+            Ended::Halted(halt) => halt.status(),
+            Ended::Code(code) => match end::of_report(&self.report) {
+                Ok(verdict) if i32::from(verdict.exit_code()) == *code => verdict.status(),
+                Ok(_) | Err(_) => Status::Failed,
+            },
+        }
+    }
+
     pub fn to_text(&self) -> String {
+        let halt = match &self.end {
+            Ended::Code(_) => Value::Null,
+            Ended::Halted(halt) => json!({"kind": halt.parts().0, "why": halt.why()}),
+        };
         json!({
-            "v": PROTOCOL, "ask": self.ask, "exit": self.exit, "stopped": self.stopped, "report": self.report, "artifacts": self.artifacts,
+            "v": PROTOCOL, "ask": self.ask, "exit": self.exit(), "halt": halt, "report": self.report, "artifacts": self.artifacts,
             "files": self.files.iter().map(|f| json!({"p": f.path, "s": f.bytes, "h": f.digest})).collect::<Vec<_>>(), "log_bytes": self.log_bytes,
         })
         .to_string()
@@ -250,16 +339,18 @@ impl Answer {
                 digest: file.get("h").and_then(Value::as_str).ok_or("a file of the answer has no digest")?.to_string(),
             });
         }
-        // `exit` is always there: a missing one is an answer that was cut, a null one a job that a signal ended
-        let exit = match value.get("exit") {
-            Some(Value::Null) => None,
-            Some(number) => Some(number.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("the exit code of the answer is no number")?),
-            None => return Err("the answer has no exit code".to_string()),
+        // both are always there, and one of them is null: anything else is an answer that was cut
+        let end = match (value.get("exit"), value.get("halt")) {
+            (Some(Value::Null), Some(halt @ Value::Object(_))) => {
+                let kind = halt["kind"].as_str().unwrap_or("");
+                Ended::Halted(Halt::of(kind, crate::textfmt::cut(halt["why"].as_str().unwrap_or(""), 1000)).ok_or_else(|| format!("the answer says that the job was ended by {kind:?}, which is not known here"))?)
+            }
+            (Some(number @ Value::Number(_)), Some(Value::Null)) => Ended::Code(number.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("the exit code of the answer is no number")?),
+            _ => return Err("the answer does not say how the job ended".to_string()),
         };
         Ok(Answer {
             ask: value.get("ask").and_then(Value::as_str).ok_or("the answer names no question")?.to_string(),
-            exit,
-            stopped: value.get("stopped").and_then(Value::as_str).unwrap_or("").to_string(),
+            end,
             report: value.get("report").cloned().ok_or("the answer has no report")?,
             artifacts: texts(&value, "artifacts")?,
             files,
@@ -277,23 +368,6 @@ pub fn report_in(text: &str) -> Value {
     start.and_then(|at| serde_json::from_str(&text[at..]).ok()).unwrap_or(Value::Null)
 }
 
-/// The results of a report that count as a pass, as `job_run::Report::result` words them.
-static GOOD: [&str; 4] = ["passed", "assumed", "approximated", "assumed, approximated"];
-
-/// Whether the report of a job with exit 0 says that the job passed. A job that says 0 and gives no report, or one that says another
-/// thing, has no pass: something ended in a way nobody planned.
-pub fn report_passes(report: &Value) -> Result<(), String> {
-    let result = report.get("result").and_then(Value::as_str).ok_or("it gave no report of its steps")?;
-    if !GOOD.contains(&result) {
-        return Err(format!("its report says {result:?}"));
-    }
-    let steps = report.get("steps").and_then(Value::as_array).ok_or("its report has no steps")?;
-    if let Some(step) = steps.iter().find(|s| s["state"] == "failed") {
-        return Err(format!("its report has the failed step {}", step["n"]));
-    }
-    Ok(())
-}
-
 /// Reads and checks the answer in `folder` (where the files of the job arrived) to the question with the digest `ask`. `status` and
 /// `exit` are what the other machine says of the job. An error is a job without a usable answer.
 pub fn judge(ask: &str, status: &str, exit: Option<i32>, folder: &Path) -> Result<Answer, String> {
@@ -309,8 +383,14 @@ pub fn judge(ask: &str, status: &str, exit: Option<i32>, folder: &Path) -> Resul
     if answer.ask != ask {
         return Err("the answer is to another question".to_string());
     }
-    if (status == "passed") != (answer.exit == Some(0)) || (status == "passed" && exit != Some(0)) {
-        return Err(format!("the machine says {status} and the answer says exit {}", answer.exit.map_or("none".to_string(), |e| e.to_string())));
+    let own = answer.status();
+    let same = match own {
+        Status::Passed | Status::Partly => status == own.name() && exit == answer.exit(),
+        Status::Failed | Status::Cancelled | Status::Lost | Status::Preparing | Status::Running => status == own.name(),
+    };
+    if !same {
+        let told = |exit: Option<i32>| exit.map_or("no exit code".to_string(), |code| format!("exit {code}"));
+        return Err(format!("the machine says {status} with {}, and its answer says {} with {}", told(exit), own.name(), told(answer.exit())));
     }
     // an artifact with no file in it has no folder in the transfer
     for name in &answer.artifacts {

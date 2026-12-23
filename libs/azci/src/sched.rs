@@ -127,8 +127,10 @@ impl Config {
     /// `.azlin/ci.toml` of a repository is not read.
     pub fn load(root: &Path) -> Config {
         let mut config = Config::default();
-        if let Ok(text) = fs::read_to_string(root.join("ci.toml")) {
-            config.apply(&text, "ci.toml");
+        match crate::mesh::settings::text_in(root) {
+            Ok(None) => {}
+            Ok(Some(text)) => config.apply(&text, "ci.toml"),
+            Err(why) => eprintln!("AzCI: {why}: [sched] does not count"),
         }
         config
     }

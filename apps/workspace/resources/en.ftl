@@ -5073,7 +5073,10 @@ azworkspace-runs-state-passed = Passed
 azworkspace-runs-state-unchanged = Unchanged
 azworkspace-runs-state-failed = Failed
 azworkspace-runs-state-cancelled = Stopped
-azworkspace-runs-state-skipped = Left out
+azworkspace-runs-state-skipped = Skipped
+azworkspace-runs-state-left-out = Left out
+azworkspace-runs-state-partly = Not complete
+azworkspace-runs-state-timed-out = Time ran out
 azworkspace-runs-state-blocked = Cannot run here
 azworkspace-runs-state-lost = No answer
 # $state: the state of the run; $time: how long it took, as a clock; $code: the code of the run

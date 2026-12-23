@@ -99,6 +99,8 @@ pub enum Ask {
     Deploy(Deploy),
     /// More of the machine for a native job than the little that every one gets.
     Native(Limits),
+    /// A job passes although azci leaves this step of it out.
+    Without { step: String, job: Option<String>, file: Option<String> },
 }
 
 impl fmt::Display for Ask {
@@ -123,6 +125,11 @@ impl fmt::Display for Ask {
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
             Ask::Native(limits) => write!(f, "give a native job {} processors, {} MB of memory, {} MB of disk and {} minutes", limits.cpus, limits.memory, limits.disk, limits.minutes),
+            Ask::Without { step, job, file } => {
+                let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
+                let file = file.as_ref().map(|file| format!(" in {file}")).unwrap_or_default();
+                write!(f, "pass although the step {step:?} {job}{file} is left out here, when it only sends something away")
+            }
         }
     }
 }
@@ -465,15 +472,30 @@ fn native(value: &Value) -> Result<Limits, String> {
     Ok(Limits { cpus, minutes, memory, disk, processes: small.processes * times(cpus, small.cpus), files: small.files * times(disk, small.disk), log: small.log * times(minutes, small.minutes), open: if cpus > small.cpus { 65_536 } else { small.open } })
 }
 
+/// `"pass_without": [{"file": "release.yml", "job": "publish", "step": "Publish"}]`
+fn pass_without(value: &Value, file: &mut File) -> Result<(), String> {
+    let place = "pass_without";
+    for entry in list(value, place)? {
+        let map = object(entry, place, &["step", "job", "file"])?;
+        let one = |key: &str| map.get(key).map(|value| text(value, &format!("{place}.{key}")).map(str::to_string)).transpose();
+        let name = one("file")?;
+        if name.as_ref().is_some_and(|name| name.contains(['/', '\\']) || !(name.ends_with(".yml") || name.ends_with(".yaml"))) {
+            return Err(format!("{place}.file is the name of a workflow file, like release.yml"));
+        }
+        file.asks.insert(Ask::Without { step: needed(map, "step", place)?.to_string(), job: one("job")?, file: name });
+    }
+    Ok(())
+}
+
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "pass_without"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
         None => return Err("it needs \"version\": 1".to_string()),
     }
     let mut file = File::default();
-    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets), ("hooks", hooks)] {
+    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets), ("hooks", hooks), ("pass_without", pass_without)] {
         if let Some(value) = map.get(key) {
             read(value, &mut file)?;
         }
@@ -592,6 +614,16 @@ impl Rules {
     /// Where the pages go, when the owner of this machine approved it.
     pub fn deploy(&self) -> Option<&Deploy> {
         self.asks.iter().find_map(|ask| if let Ask::Deploy(to) = ask { Some(to) } else { None })
+    }
+
+    /// The names of the steps that a job passes without. `file` is the workflow, `job` the name of the job in it.
+    pub fn passes_without(&self, file: &str, job: &str) -> Vec<String> {
+        let name = Path::new(file).file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let named = |ask: &Ask| match ask {
+            Ask::Without { step, job: of, file } if of.as_deref().is_none_or(|of| of == job) && file.as_ref().is_none_or(|file| *file == name) => Some(step.clone()),
+            _ => None,
+        };
+        self.asks.iter().filter_map(named).collect()
     }
 
     /// The secrets that come from a store that the file names: the name, the store, the name there.

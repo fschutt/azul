@@ -2,9 +2,9 @@
 //! verdict.
 //!
 //! The [`Book`] is what is still to be told. It is kept with the state of the watcher, so a verdict is told after a restart too, and it is sent
-//! again until the server took it. A line says `success` only when the run kept a summary, a job of the workflow passed and none did anything
-//! else than pass or stay out because it is not for this event. Everything that is not known is an `error`: a run that was lost, stopped or done in
-//! part has no verdict, and the commit does not stay `pending` for it.
+//! again until the server took it. A line says `success` only when the run kept a summary and the jobs of the workflow passed ([`Verdict::mark`]).
+//! Everything that is not known is an `error`: a run that was lost, stopped or done in part has no verdict, and the commit does not stay
+//! `pending` for it.
 //!
 //! One commit can be on two refs, and each has its run. The first ref has the plain name of the workflow, any other one a name with the ref in
 //! it: under one name the run that ends last would cover the other.
@@ -14,7 +14,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::{
-    ci_run::STEP_LEFT_OUT,
+    end::{self, Final, Left, Part, Standing, Verdict},
     forge_source::{number_of, plain_letters, Host, Mark, Status, There, Trouble},
     job::Code,
     textfmt::id8,
@@ -42,6 +42,8 @@ pub enum Story {
     Stopped(Code, String),
     /// Its pull request is by somebody whose pull requests do not run here.
     Waits(String),
+    /// Its ref is none that a run can be started for, and why. The watcher does not look at it again, so the commit has to say it.
+    Unread(String),
 }
 
 /// One workflow of the commit.
@@ -131,6 +133,7 @@ impl Open {
             Story::Run(run) => ("run", run.to_string(), String::new()),
             Story::Stopped(run, why) => ("stopped", run.to_string(), why.clone()),
             Story::Waits(who) => ("waits", String::new(), who.clone()),
+            Story::Unread(why) => ("unread", String::new(), why.clone()),
         };
         let lines: Vec<Value> = self.lines.iter().map(|line| json!({"file": line.file, "context": line.context, "mark": line.sent.as_ref().map(|(mark, _)| mark.word()), "text": line.sent.as_ref().map(|(_, text)| text)})).collect();
         json!({"sha": self.sha, "ref": self.reference, "story": story, "run": run, "text": text, "lines": lines, "since": self.since, "tries": self.tries, "next": self.next, "commented": self.commented})
@@ -143,6 +146,7 @@ impl Open {
             "run" => Story::Run(run()?),
             "stopped" => Story::Stopped(run()?, text("text")?),
             "waits" => Story::Waits(text("text")?),
+            "unread" => Story::Unread(text("text")?),
             _ => return None,
         };
         let lines = value["lines"]
@@ -208,65 +212,62 @@ fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}")
 }
 
-/// The step of a passed job that was left out without anybody knowing whether it had to run.
-fn step_left_out(job: &Value) -> Option<String> {
-    // the note begins with the result of the job in brackets, then come the words of azci
-    let note = job["note"].as_str()?;
-    let words = note.strip_prefix('(').and_then(|rest| rest.split_once(") ")).map_or(note, |(_, words)| words).trim_start();
-    words.starts_with(STEP_LEFT_OUT).then(|| words.to_string())
-}
-
-/// Whether a job did what its workflow asks for: it passed with all of its steps, or it is not for this event.
-fn is_done(job: &Value) -> bool {
-    match job["state"].as_str() {
-        Some("passed" | "unchanged") => step_left_out(job).is_none(),
-        Some("skipped") => matches!(job["left_out"].as_str(), Some("if" | "need")),
-        _ => false,
-    }
-}
-
 /// The verdict of the jobs of one workflow, out of the summary of the run.
 pub fn verdict(document: &Value, file: &str) -> (Mark, String) {
-    let Some(all) = document["jobs"].as_array() else { return (Mark::Error, "the summary of the run cannot be read".to_string()) };
-    let name_of = |job: &Value| job["file"].as_str().map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string());
-    let jobs: Vec<&Value> = all.iter().filter(|job| name_of(job).as_deref() == Some(file)).collect();
+    of_workflow(document, file).unwrap_or_else(|why| (Verdict::Lost.mark(), format!("the summary of the run cannot be read: {why}")))
+}
+
+fn of_workflow(document: &Value, file: &str) -> Result<(Mark, String), String> {
+    let all = document["jobs"].as_array().ok_or("it has no jobs")?;
+    let own: Vec<Left> = end::left_of_json(&document["left_out"])?.into_iter().filter(|left| left.step == file).collect();
+    let is_of_it = |job: &&Value| job["file"].as_str().and_then(|path| path.rsplit(['/', '\\']).next()) == Some(file);
+    let mut jobs: Vec<(&str, Final, Vec<Left>)> = Vec::new();
+    for job in all.iter().filter(is_of_it) {
+        let (end, without) = Final::of_row(job)?;
+        jobs.push((job["id"].as_str().unwrap_or("a job"), end, without));
+    }
     if jobs.is_empty() {
-        return (Mark::Error, "no job of this workflow was in the run".to_string());
+        let why = own.first().map_or_else(|| "no job of this workflow was in the run".to_string(), Left::told);
+        return Ok((Verdict::NotRun.mark(), why));
     }
-    let first = |state: &[&str]| jobs.iter().find(|job| job["state"].as_str().is_some_and(|word| state.contains(&word)));
-    let count = |state: &str| jobs.iter().filter(|job| job["state"] == state).count();
-    let told = |job: &Value| {
-        let step = step_left_out(job).unwrap_or_default();
-        let reason = job["reason"].as_str().filter(|reason| !reason.is_empty()).unwrap_or(&step);
-        let id = job["id"].as_str().unwrap_or("a job");
-        if reason.is_empty() { id.to_string() } else { format!("{id}: {reason}") }
+    let parts = jobs.iter().flat_map(|(id, end, without)| end.parts(id, without)).chain(own.into_iter().map(Part::LeftOut));
+    let verdict = end::judge(parts);
+    let count = |standing: Standing| jobs.iter().filter(|(_, end, _)| end.standing() == standing).count();
+    let first = |standings: &[Standing]| {
+        let (id, end, _) = jobs.iter().find(|(_, end, _)| standings.contains(&end.standing()))?;
+        let reason = end.reason();
+        Some(if reason.is_empty() { format!("{id} {}", end.past()) } else { format!("{id}: {reason}") })
     };
-    if let Some(job) = first(&["failed"]) {
-        return (Mark::Failure, format!("{} of {} failed: {}", count("failed"), plural(jobs.len(), "jobs"), told(job)));
-    }
-    // blocked, only on GitHub, left out whole because one step of it publishes, or a word of a later azci: the workflow was not done
-    if let Some(job) = jobs.iter().find(|job| !is_done(job)) {
-        return (Mark::Error, format!("not run completely: {}", told(job)));
-    }
-    let good = count("passed") + count("unchanged");
-    if good == 0 {
-        return (Mark::Success, "no job is for this event".to_string());
-    }
-    // the files that were asked for did not arrive, or the summary says that something else is wrong
-    let whole = document["exit"].as_u64().unwrap_or(0);
-    let explained = all.iter().any(|job| !is_done(job));
-    if whole != 0 && !explained {
-        let why = document["missing"].as_array().and_then(|list| list.first()).and_then(Value::as_str).unwrap_or("the run ended with an error");
-        return (Mark::Error, format!("the jobs passed, but {why}"));
-    }
-    let mut text = plural(good, "passed");
-    if count("unchanged") > 0 {
-        text.push_str(&format!(" ({} unchanged since an earlier run)", count("unchanged")));
-    }
-    if count("skipped") > 0 {
-        text.push_str(&format!(", {} not for this event", count("skipped")));
-    }
-    (Mark::Success, text)
+    let text = match &verdict {
+        Verdict::Failed | Verdict::TimedOut => {
+            let bad = [Standing::Failed, Standing::TimedOut];
+            format!("{} of {} failed: {}", count(Standing::Failed) + count(Standing::TimedOut), plural(jobs.len(), "jobs"), first(&bad).unwrap_or_default())
+        }
+        Verdict::Partly(left) => format!("not run completely: {}", end::told(left)),
+        Verdict::NotRun | Verdict::Lost | Verdict::Cancelled => format!("not run completely: {}", first(&[Standing::Cancelled, Standing::Lost, Standing::Blocked]).unwrap_or_default()),
+        Verdict::Passed { without } => {
+            // the files that were asked for did not arrive: the run is not green, and neither is a line of it
+            if let Some(why) = document["missing"].as_array().ok_or("it does not say what is missing")?.first() {
+                return Ok((Verdict::Lost.mark(), format!("the jobs passed, but {}", why.as_str().unwrap_or("a file is missing"))));
+            }
+            // and the summary as a whole has to say what its jobs say
+            end::of_run(document)?;
+            let (unchanged, skipped) = (count(Standing::Unchanged), count(Standing::Skipped));
+            let good = count(Standing::Passed) + unchanged;
+            let mut text = if good == 0 { "no job is for this event".to_string() } else { plural(good, "passed") };
+            if unchanged > 0 {
+                text.push_str(&format!(" ({unchanged} unchanged since an earlier run)"));
+            }
+            if skipped > 0 && good > 0 {
+                text.push_str(&format!(", {skipped} not for this event"));
+            }
+            if !without.is_empty() {
+                text.push_str(&format!(", without: {}", end::told(without)));
+            }
+            text
+        }
+    };
+    Ok((verdict.mark(), text))
 }
 
 /// What is to stand beside the commit now, and whether that is the end.
@@ -274,6 +275,7 @@ fn wanted(open: &Open, line: &Line, seen: &Seen) -> (Mark, String, bool) {
     let run = match &open.story {
         Story::Waits(who) => return (Mark::Pending, format!("waits for approval: pull requests by {who} do not run here"), true),
         Story::Stopped(run, why) => return (Mark::Error, format!("run {run}: {why}"), true),
+        Story::Unread(why) => return (Verdict::NotRun.mark(), format!("not run: {why}"), true),
         Story::Run(run) => run,
     };
     if line.file.is_empty() {
@@ -281,10 +283,10 @@ fn wanted(open: &Open, line: &Line, seen: &Seen) -> (Mark, String, bool) {
     }
     let (mark, text) = match seen {
         Seen::Going => return (Mark::Pending, format!("run {run} goes on"), false),
-        Seen::Gone => (Mark::Error, "its files are gone, so nothing is known of it".to_string()),
+        Seen::Gone => (Verdict::Lost.mark(), "its files are gone, so nothing is known of it".to_string()),
         Seen::Done(document) => verdict(document, &line.file),
-        Seen::Cancelled => (Mark::Error, "it was cancelled, or ended without a summary".to_string()),
-        Seen::Lost => (Mark::Error, "it was lost: azci or the machine ended before it".to_string()),
+        Seen::Cancelled => (Verdict::Cancelled.mark(), "it was cancelled, or ended without a summary".to_string()),
+        Seen::Lost => (Verdict::Lost.mark(), "it was lost: azci or the machine ended before it".to_string()),
     };
     (mark, format!("run {run}: {text}"), true)
 }
@@ -484,7 +486,7 @@ impl Book {
 fn tell(open: &mut Open, host: &Host<'_>, around: &Around<'_>) -> Result<bool, Trouble> {
     let run = match &open.story {
         Story::Run(run) | Story::Stopped(run, _) => Some(*run),
-        Story::Waits(_) => None,
+        Story::Waits(_) | Story::Unread(_) => None,
     };
     let seen = run.map_or(Seen::Gone, |run| (around.seen)(run));
     let link = run.and_then(|run| (around.link)(run));
@@ -569,7 +571,7 @@ fn comment_of(open: &Open, seen: &Seen) -> Option<String> {
 pub fn link_of(pattern: Option<&str>, run: Code, folder: &Path) -> Option<String> {
     let pattern = pattern.filter(|pattern| pattern.starts_with("https://") && pattern.contains("{run}") && !pattern.contains(char::is_whitespace))?;
     let document: Value = serde_json::from_str(&crate::fsio::read_text_capped(&folder.join("run.json"), 64 << 20).ok()?).ok()?;
-    document["missing"].is_null().then(|| pattern.replace("{run}", &run.to_string()))
+    document["missing"].as_array().is_some_and(Vec::is_empty).then(|| pattern.replace("{run}", &run.to_string()))
 }
 
 #[cfg(test)]

@@ -99,6 +99,28 @@ fn a_log_that_was_not_kept_is_missing_for_the_place_and_for_who_asks_for_it() {
 }
 
 #[test]
+fn an_unchanged_job_has_the_log_of_the_run_that_it_passed_in() {
+    let store = store_in("unchanged-log");
+    let (older, _) = a_run(&store);
+    let now = Code::from_value(78).unwrap();
+    let dir = older.with_file_name(now.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let list = |dir: &Path| write_list(dir, now, "ci:push", &[entry("build")], &[Done::without_running(Final::Unchanged(run_code()))], &[]).unwrap();
+    let mut whole = list(&dir);
+    let place = Folder::Disk(store.root.join("place"));
+    assert_eq!(send(&store, &dir, &mut whole, Some(&place), None), Vec::<String>::new());
+    let log = fs::read_to_string(store.root.join("place").join(now.to_string()).join("build.log")).unwrap();
+    assert_eq!(log, "tools: this run uses jq\ntoken *** here\nlast line");
+    assert_eq!(whole["jobs"][0]["log_of"], run_code().to_string());
+    // the older run was cleaned up: who asked for the logs is told
+    fs::remove_file(older.join("logs/build.log")).unwrap();
+    fs::remove_file(dir.join("logs/build.log")).unwrap();
+    let mut without = list(&dir);
+    let missing = send(&store, &dir, &mut without, Some(&place), None);
+    assert_eq!(missing, [format!("the log of build: run {} made it and does not have it any more; --no-cache runs the job again", run_code())]);
+}
+
+#[test]
 fn a_secret_across_the_pieces_of_a_long_line_is_blanked() {
     let store = store_in("longline");
     let (from, to) = (store.root.join("a"), store.root.join("b"));

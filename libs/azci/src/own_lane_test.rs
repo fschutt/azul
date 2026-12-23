@@ -178,9 +178,9 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     let boxed = own_box::possible(&base);
     let ended = supervise(&store, &job);
     match boxed {
-        Ok(()) => assert_eq!(ended, (Status::Passed, Some(0), None)),
+        Ok(()) => assert_eq!((ended.status, ended.exit, ended.full), (Status::Passed, Some(0), None)),
         Err(why) => {
-            assert_eq!(ended, (Status::Failed, Some(127), None));
+            assert_eq!((ended.status, ended.exit, ended.full), (Status::Failed, Some(127), None));
             let log = fs::read_to_string(job.log_path()).unwrap();
             assert!(why.to_string().contains("closed box") && log.contains(&why.to_string()), "{why}: {log}");
             assert!(!repo.join("ran").exists(), "it ran on the machine itself");
@@ -189,7 +189,7 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     // off the list again: nothing runs
     native_linux::write(&base, &native_linux::List::default()).unwrap();
     let (store, job) = command(&base, &repo, "touch ran-too");
-    assert_eq!(supervise(&store, &job).1, Some(127));
+    assert_eq!(supervise(&store, &job).exit, Some(127));
     assert!(!repo.join("ran-too").exists());
 }
 

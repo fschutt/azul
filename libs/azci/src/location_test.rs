@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     bundled::Bundled,
-    replicate::{open_kept, ToolSource},
+    replicate::open_kept,
 };
 
 const ADDRESS: &str = "https://store.example.test:8443/v1/blobs/sha384-abc";
