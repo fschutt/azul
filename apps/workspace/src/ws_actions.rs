@@ -1316,11 +1316,13 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     if away && ws.suspended() {
         return true;
     }
-    if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.lock();
-        return true;
+    match ws.login.pass_time(&ws.dir, now(), ws.started.elapsed()) {
+        crate::ws_login::Session::Ended => {
+            ws.lock();
+            true
+        }
+        crate::ws_login::Session::Runs | crate::ws_login::Session::None => false,
     }
-    false
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.

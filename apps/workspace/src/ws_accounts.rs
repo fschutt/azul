@@ -608,11 +608,12 @@ pub(crate) fn closed(ws: &mut Ws) {
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.
 pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
-    let Some(removal) = ws.accounts_ui.removal.as_mut().filter(|removal| removal.wait.turns_late(now)) else { return false };
-    if let Some(during) = removal.stage.during() {
+    let Some(removal) = &mut ws.accounts_ui.removal else { return false };
+    let is_late = removal.wait.turns_late(now);
+    if let Some(during) = removal.stage.during().filter(|_| is_late) {
         removal.stage = Stage::NoAnswer(during);
     }
-    true
+    is_late
 }
 
 /// The recovery code before the removal: the account signs in, and the sheet with a new code opens.

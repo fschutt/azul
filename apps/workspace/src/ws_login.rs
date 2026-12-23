@@ -157,6 +157,17 @@ pub(crate) enum Step {
     Remembered,
 }
 
+/// What the time did to a session.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Session {
+    /// Nobody is signed in, or this run has no login.
+    None,
+    Runs,
+    /// It ended now, and the screen is shown.
+    Ended,
+}
+
 /// Why nobody is signed in: one variant for each reason.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +285,9 @@ pub(crate) struct LoginUi {
     pub(crate) month: u32,
     /// Unix timestamp when the current session expires (only tracked for real runs with a login).
     pub(crate) session_expires_at: Option<u64>,
+    /// The end of that session on the clock of the program, which no change of the time of day moves: which session (its end), and how long
+    /// the program will have run then.
+    pub(crate) ends_running: Option<(u64, Duration)>,
     /// The accounts this computer knows. The one of `file` is chosen.
     pub(crate) accounts: AccountsHere,
     /// The work of a press, or the proof of the key behind the screen.
@@ -285,7 +299,7 @@ pub(crate) struct LoginUi {
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, ends_running: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
     }
 }
 
@@ -309,6 +323,7 @@ impl LoginUi {
             route: Route::of(phone, false),
             month: crate::ws_login_art::this_month(),
             session_expires_at: expires_at,
+            ends_running: None,
             accounts,
             wait: Wait::default(),
             is_by_code: false,
@@ -317,7 +332,7 @@ impl LoginUi {
 
     /// The same screen with the account `file` chosen, and nothing going on.
     pub(crate) fn with_chosen(&self, file: AccountFile, accounts: AccountsHere) -> LoginUi {
-        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
+        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, ends_running: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
     }
 
     /// The folder of the workspace of the account that is chosen; without one, the home folder.
@@ -361,24 +376,31 @@ impl LoginUi {
         }
     }
 
-    /// Expires a live or remembered session when `now >= session_expires_at`: removes
-    /// `signed-in.json`, clears `session_expires_at`, and shows the login screen with an expiry
-    /// message. Returns `true` when the session expired now.
-    pub(crate) fn expire_if_due(&mut self, dir: &std::path::Path, now: u64) -> bool {
-        if !self.required || !self.signed_in() {
-            return false;
-        }
-        let Some(expires_at) = self.session_expires_at else {
-            return false;
+    /// Ends a live or remembered session at its time, by the time of day (`now`) or by how long the program has run (`running`), whichever
+    /// comes first: a clock that was ahead at the sign-in and is set back later does not make it longer. The end deletes `signed-in.json`
+    /// and shows the screen with its sentence.
+    pub(crate) fn pass_time(&mut self, dir: &std::path::Path, now: u64, running: Duration) -> Session {
+        let Some(expires_at) = self.session_expires_at.filter(|_| self.required && self.signed_in()) else {
+            return Session::None;
         };
-        if now < expires_at {
-            return false;
+        let ends = match self.ends_running {
+            Some((session, ends)) if session == expires_at => ends,
+            // the first look at this session
+            Some(_) | None => {
+                let ends = running.saturating_add(Duration::from_secs(expires_at.saturating_sub(now)));
+                self.ends_running = Some((expires_at, ends));
+                ends
+            }
+        };
+        if now < expires_at && running < ends {
+            return Session::Runs;
         }
         let forgotten = account::forget(dir);
         self.session_expires_at = None;
+        self.ends_running = None;
         // a marker that stays would sign the next start in: the person hears of it
         self.step = Step::Refused(forgotten.err().map_or(Refusal::Expired, Refusal::NotForgotten));
-        true
+        Session::Ended
     }
 
     /// The app was away (the computer slept): whoever was signed in signs in again. Answers whether somebody was.

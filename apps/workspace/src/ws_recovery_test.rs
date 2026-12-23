@@ -320,7 +320,6 @@ fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     press(&mut ws, Act::Login(LoginAct::Forget(id.clone())));
     press(&mut ws, Act::Login(LoginAct::ForgetNow));
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
-    press(&mut old, Act::Login(LoginAct::ForgetNow));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
     assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
     assert!(ws.login.shown() && ws.recovery.is_there);

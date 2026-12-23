@@ -165,18 +165,36 @@ fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
 }
 
 #[test]
-fn expire_if_due_forgets_the_marker_and_shows_the_login_screen() {
+fn the_end_of_a_session_forgets_the_marker_and_shows_the_login_screen() {
     let dir = TempDir::new("login-expire");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let SignedIn { expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
     let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
-    assert!(!st.expire_if_due(dir.path(), expires_at - 1));
+    let ran = Duration::from_secs(10);
+    assert_eq!(st.pass_time(dir.path(), expires_at - 1, ran), Session::Runs);
     assert!(!st.shown());
-    assert!(st.expire_if_due(dir.path(), expires_at));
+    assert_eq!(st.pass_time(dir.path(), expires_at, ran), Session::Ended);
     assert!(st.shown());
     assert_eq!(st.session_expires_at, None);
     assert_eq!(st.step, Step::Refused(Refusal::Expired));
     assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
+}
+
+/// The clock was five hours ahead at the sign-in and is right again now.
+#[test]
+fn a_clock_that_is_set_back_does_not_make_the_session_longer() {
+    let dir = TempDir::new("login-clock");
+    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
+    let SignedIn { expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
+    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
+    let (hour, start) = (3600, Duration::from_secs(60));
+    let signed_in = expires_at - 8 * hour;
+    assert_eq!(st.pass_time(dir.path(), signed_in, start), Session::Runs);
+    let right = |after: u64| signed_in - 5 * hour + after;
+    assert_eq!(st.pass_time(dir.path(), right(7 * hour), start + Duration::from_secs(7 * hour)), Session::Runs);
+    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), Session::Ended, "whatever the clock says");
+    assert!(st.shown() && !dir.path().join(account::SIGNED_IN_FILE).exists());
+    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start), Session::None);
 }
 
 #[test]

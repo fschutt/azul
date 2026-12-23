@@ -3,10 +3,7 @@
 use azul_crypto::{policy::Policy, rng::testing::SeqRng};
 
 use super::*;
-use crate::{
-    account::{create, log_in, AccountFile, Fault},
-    key_store::KeyStore,
-};
+use crate::account::{create, log_in, AccountFile, Fault};
 
 const NOW: u64 = 1_800_000_000;
 const PRF: [u8; PRF_BYTES] = [7; PRF_BYTES];
