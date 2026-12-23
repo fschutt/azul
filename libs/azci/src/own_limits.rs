@@ -262,6 +262,7 @@ impl Drop for Opened {
     fn drop(&mut self) {
         use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
         if let Some((folder, mode)) = &self.closed {
+            // drop: the folder of a job stays open for this user, and only the job had closed it
             let _ = fs::set_permissions(format!("/proc/self/fd/{}", folder.as_raw_fd()), fs::Permissions::from_mode(*mode));
         }
     }

@@ -492,7 +492,10 @@ fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer:
         // one question for each connection: what a program sends after it belongs to the next one, and it asks that again
         carry(&far, near);
         // it is read and dropped: a connection that is closed over words nobody has read takes the end of the answer with it
-        let _ = near.set_read_timeout(Some(LAST_WORDS));
+        if near.set_read_timeout(Some(LAST_WORDS)).is_err() {
+            // without a limit of time the words are not waited for
+            return;
+        }
         let (mut dropped, mut near_) = ([0u8; 4 << 10], near);
         for _ in 0..64 {
             if near_.read(&mut dropped).unwrap_or(0) == 0 {

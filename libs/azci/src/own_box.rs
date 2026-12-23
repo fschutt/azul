@@ -219,8 +219,10 @@ impl Raised {
         let number = self.steps.get();
         self.steps.set(number + 1);
         let file = self.own.join(format!("step-{number}.json"));
-        // a file that is not there is an error of the step
-        let _ = serde_json::to_string(request).map(|text| private::write(&file, text));
+        // a file that is not there is an error of the step: this says why
+        if let Err(why) = serde_json::to_string(request).map_err(std::io::Error::from).and_then(|text| private::write(&file, text)) {
+            eprintln!("AzCI: {}: {why}", file.display());
+        }
         let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
         command.arg(own_jail::STEP).arg(&self.socket).arg(file);
         command
@@ -258,6 +260,7 @@ impl Raised {
         let taken = gone(&self.name);
         let _ = self.first.kill();
         let _ = self.first.wait();
+        // drop: the folder of the sockets is this user's own, and a box of this name takes the file away before it listens
         let _ = fs::remove_file(&self.socket);
         taken
     }
@@ -481,6 +484,7 @@ fn gone(name: &str) -> bool {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         // the kernel ends all of them in one go, also those that rest
+        // drop: whether they are gone is what the next lines ask, again and again
         let _ = fs::write(scope.join("cgroup.kill"), "1");
         match fs::read_to_string(scope.join("cgroup.events")) {
             Err(e) => return e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(19),
@@ -532,6 +536,17 @@ fn in_bounds(store: &Path, own: &str, shared: &[(PathBuf, u64)], say: &mut dyn F
     })
 }
 
+/// Takes the folder of a box away that has ended, and its lock. One that stays is what tells the next job to try it again.
+fn away(own: &Path) {
+    let gone = crate::own_lane::remove_tree(own).and_then(|()| match fs::remove_file(own.with_extension("lock")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    });
+    if let Err(why) = gone {
+        eprintln!("AzCI: the folder of an earlier box stays until the next job: {why}");
+    }
+}
+
 /// Removes boxes whose azci is gone, and layers that nobody uses any more.
 fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder.join("run")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
@@ -542,8 +557,7 @@ fn sweep(folder: &Path) {
                 if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
                     cleared(&store.join("jobs").join(code));
                 }
-                let _ = crate::own_lane::remove_tree(&entry.path());
-                let _ = fs::remove_file(lock);
+                away(&entry.path());
             }
         }
     }
@@ -553,6 +567,7 @@ fn sweep(folder: &Path) {
         let old = fs::metadata(&used).and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() > LAYER_S);
         let free = old && fsio::lock_file(&used.with_extension("lock")).is_ok_and(|held| held.is_some());
         if free && crate::own_lane::remove_tree(&used.with_extension("")).is_ok() {
+            // drop: a note without its layer names nothing, and the next sweep finds it again
             let _ = fs::remove_file(&used);
         }
     }
@@ -782,7 +797,9 @@ impl Sealed {
 
     /// Ends every program of the job, and leaves the box: called when a step was over its limit or was cancelled.
     pub fn end_all(&self) {
-        let _ = own_jail::end_all(&self.raised.socket);
+        if let Err(why) = own_jail::end_all(&self.raised.socket) {
+            eprintln!("AzCI: the programs of the step go on until the box ends: {why}");
+        }
     }
 
     /// Stops everything in the box. Between two steps azci reads and writes files in the folders of the job: a program that still ran could put
@@ -830,8 +847,7 @@ impl Drop for Sealed {
     fn drop(&mut self) {
         // the folder of a box that stays is what tells the next job to take it away
         if self.raised.end() {
-            let _ = crate::own_lane::remove_tree(&self.raised.own);
-            let _ = fs::remove_file(self.raised.own.with_extension("lock"));
+            away(&self.raised.own);
             if let Some(job) = self.seen.parent() {
                 cleared(job);
             }

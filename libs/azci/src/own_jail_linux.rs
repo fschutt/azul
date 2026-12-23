@@ -217,7 +217,7 @@ fn limits(plan: &Plan) -> Done<bool> {
         return Err(format!("the limits of the first process: {}", io::Error::last_os_error()));
     }
     fs::write("/proc/self/oom_score_adj", "1000").map_err(|e| format!("the order when the memory runs out: {e}"))?;
-    let own = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let own = fs::read_to_string("/proc/self/cgroup").map_err(|e| format!("the cgroup of the box: {e}"))?;
     let own = own.lines().find_map(|line| line.strip_prefix("0::")).ok_or("this machine has no cgroups of version 2")?;
     let folder = Path::new("/sys/fs/cgroup").join(own.trim_start_matches('/'));
     if !own.ends_with(".scope") {
@@ -240,6 +240,7 @@ fn limits(plan: &Plan) -> Done<bool> {
 }
 
 fn listener(socket: &Path) -> Done<UnixListener> {
+    // drop: a file that is still in the way is the error of the next line
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     // SAFETY: the number is free or gets closed by the call, and the copy stays open over the start of the next program.
@@ -483,6 +484,7 @@ pub fn serve() -> Result<(), String> {
             let (running, under) = (running.clone(), under.clone());
             std::thread::spawn(move || {
                 let answer = serve_one(&asked, &running, under.as_deref()).unwrap_or_else(|why| Answer { code: NOT_STARTED, why });
+                // drop: whoever asked is gone, and with it everybody who wants the answer
                 let _ = (&asked).write_all(serde_json::to_string(&answer).unwrap_or_default().as_bytes());
             });
         }
@@ -511,6 +513,7 @@ fn reap(running: &Running) {
                 break;
             }
             if let Some(step) = steps.remove(&process) {
+                // drop: nobody waits for a step whose asker is gone
                 let _ = step.send(status);
             }
         }

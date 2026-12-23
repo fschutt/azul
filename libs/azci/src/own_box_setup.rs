@@ -73,8 +73,9 @@ pub fn command() -> Result<u8, String> {
     crate::say(&format!("the services of {user} go on when nobody is logged in"));
     run("loginctl", &["enable-linger", &user])?;
     let given = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers");
-    let given = fs::read_to_string(given).unwrap_or_default();
-    if !given.is_empty() && !given.split_whitespace().any(|name| name == "cpu") {
+    // the user has services since the line above, so a file that cannot be read is an error
+    let given = fs::read_to_string(&given).map_err(|e| format!("{given}: {e}"))?;
+    if !given.split_whitespace().any(|name| name == "cpu") {
         crate::say(&format!("{DELEGATED}: users give out processors to their services; it counts after the next start of the machine"));
         put(Path::new(DELEGATED), "# Written by `sudo azci native box`.\n[Service]\nDelegate=cpu cpuset io memory pids\n")?;
         run("systemctl", &["daemon-reload"])?;
