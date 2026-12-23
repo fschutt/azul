@@ -132,7 +132,7 @@ fn the_commands_of_the_palette_are_all_commands() {
 
 #[test]
 fn deploy_is_the_last_command_and_takes_the_proxy_and_the_site() {
-    assert_eq!(COMMANDS.len(), 43);
+    assert_eq!(COMMANDS.len(), 44);
     let deploy = COMMANDS.last().expect("a last command");
     assert_eq!((deploy.name, deploy.action), ("deploy", 42));
     assert_eq!(listed("deploy")[0], "deploy");
