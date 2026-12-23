@@ -38,7 +38,7 @@ azpasswordmanager-wrong-password-left =
         [one] Wrong password. 1 attempt left before a { $seconds } s wait.
        *[other] Wrong password. { $count } attempts left before a { $seconds } s wait.
     }
-azpasswordmanager-create-title = A new vault
+azpasswordmanager-create-title = Create vault
 azpasswordmanager-create-note = One encrypted file on this device. A lost master password cannot be recovered: keep a written copy.
 azpasswordmanager-name = Name
 azpasswordmanager-create-name-placeholder = Personal
@@ -169,7 +169,7 @@ azpasswordmanager-history =
 azpasswordmanager-created-changed = Created { $created }, changed { $changed }
 azpasswordmanager-delete-ask = Delete “{ $title }”?
 azpasswordmanager-delete = Delete
-azpasswordmanager-keep-it = Keep it
+azpasswordmanager-keep-it = Keep
 azpasswordmanager-edit = Edit
 azpasswordmanager-copy-of = { $what } of { $title }
 azpasswordmanager-copy-username = user name
@@ -186,10 +186,10 @@ azpasswordmanager-username = User name
 azpasswordmanager-username-placeholder = User name or email
 azpasswordmanager-generate = Generate
 azpasswordmanager-one-time-code = One-time code
-azpasswordmanager-totp-placeholder = otpauth://totp/... or the base32 secret
+azpasswordmanager-totp-placeholder = otpauth://totp/... or Base32 secret
 azpasswordmanager-website = Website
 azpasswordmanager-holder = Holder
-azpasswordmanager-holder-placeholder = Name on the card
+azpasswordmanager-holder-placeholder = Name on card
 azpasswordmanager-brand = Brand
 azpasswordmanager-brand-placeholder = Visa, Mastercard, ...
 azpasswordmanager-number = Number
@@ -207,7 +207,7 @@ azpasswordmanager-favourite = Favorite
 azpasswordmanager-discard-ask = Discard your changes?
 azpasswordmanager-discard = Discard
 azpasswordmanager-keep-editing = Keep editing
-azpasswordmanager-item-needs-title = Enter an item title.
+azpasswordmanager-item-needs-title = Enter a title for this entry.
 azpasswordmanager-totp-field = The one-time code field: { $problem }
 azpasswordmanager-nothing-edited = No entry selected
 azpasswordmanager-totp-empty = The one-time code field is empty.
@@ -222,7 +222,7 @@ azpasswordmanager-totp-no-secret = The otpauth URL has no secret.
 
 ## The generator
 
-azpasswordmanager-generator-title = Generate a password
+azpasswordmanager-generator-title = Generate password
 azpasswordmanager-mode-password = Password
 azpasswordmanager-mode-passphrase = Passphrase
 azpasswordmanager-mode-pin = PIN
@@ -414,7 +414,7 @@ azpasswordmanager-vault-not-renewed-write = The vault is open. It was not made n
 azpasswordmanager-cost-lowered = This device has little free memory, so the master password was set with { $mib } MiB, less than you chose. Set the master password again on a device with more memory to raise it.
 azpasswordmanager-cost-mib = { $mib } MiB
 azpasswordmanager-unlock-cost = Memory of a new master password
-azpasswordmanager-unlock-cost-label = Memory that a new master password asks for
+azpasswordmanager-unlock-cost-label = Memory for new master password
 azpasswordmanager-unlock-cost-note = Every unlock with the master password asks the device for this much memory. The value applies when a master password is set or a vault is made new. Lower it only if this device cannot give the memory. A lower value protects the vault less if someone copies the file.
 azpasswordmanager-unlock-cost-weak = Under 512 MiB the vault is easier to attack if someone copies the file. Use a long master password, and raise the value when you can.
 azpasswordmanager-kdf-weak-note = The master password of this vault is protected with a low cost. Set a new master password below to renew it.
