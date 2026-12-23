@@ -34,7 +34,7 @@ mkdir -p "$WORK/deb"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for tool in cargo rustup git clang curl dpkg-deb sha256sum readelf od flock python3; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+for tool in cargo rustup git cc curl dpkg-deb sha256sum readelf od flock python3 tar xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 [ "$FREE" -ge 10000 ] || die "$FREE MiB are free; the build needs 10000"
 exec 9> "$WORK/lock"
@@ -57,6 +57,23 @@ headers() { # ARCH URL SHA256
 }
 headers x86_64 http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb 4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2
 headers aarch64 http://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
+
+# The compiler of the C code: the clang inside zig, one pinned file, so that a host with another clang makes the same bytes. The clang of the host
+# is not asked.
+ZIG=0.17.1
+ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+archive="$WORK/deb/zig-x86_64-linux-$ZIG.tar.xz"
+if ! echo "$ZIG_SHA256  $archive" | sha256sum -c --quiet - 2> /dev/null; then
+  curl -fsSL --retry 3 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+  echo "$ZIG_SHA256  $archive.part" | sha256sum -c --quiet - || die "the zig of ziglang.org is not the pinned file"
+  mv "$archive.part" "$archive"
+fi
+rm -rf "${WORK:?}/zig"
+mkdir "$WORK/zig"
+tar -xJf "$archive" -C "$WORK/zig" --strip-components=1
+CLANG="$WORK/zig/zig"
+printf '#!/bin/sh\nexec %s ar "$@"\n' "$CLANG" > "$WORK/ar"
+chmod 0755 "$WORK/ar"
 
 SRC="$WORK/src"
 [ -d "$SRC/.git" ] || { git init -q "$SRC"; git -C "$SRC" remote add origin https://github.com/fschutt/azul; }
@@ -104,9 +121,9 @@ build() { # NAME ARCH LEVEL
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
   fi
   wrapper="$WORK/cc-$arch"
-  printf '#!/bin/sh\nexec clang --target=%s-linux-musl -nostdlibinc -isystem %s %s -ffile-prefix-map=%s=/cargo -ffile-prefix-map=%s=/build "$@"\n' "$arch" "$include" "$more" "$CARGO_FILES" "$WORK" > "$wrapper"
+  printf '#!/bin/sh\nexec %s clang --target=%s-linux-musl -nostdinc -isystem %s/zig/lib/include -isystem %s %s -ffile-prefix-map=%s=/cargo -ffile-prefix-map=%s=/build "$@"\n' "$CLANG" "$arch" "$WORK" "$include" "$more" "$CARGO_FILES" "$WORK" > "$wrapper"
   chmod 0755 "$wrapper"
-  export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$(command -v llvm-ar || command -v ar)"
+  export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$WORK/ar"
   # The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
   flags="$flags-L native=$WORK/libdl-$arch --remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$TARGETS=/build/target"
   upper="$(printf %s "$arch" | tr '[:lower:]' '[:upper:]')"
@@ -145,7 +162,7 @@ fi
   echo "commit $SHA"
   echo "version $version"
   rustc --version
-  echo "clang $(clang -dumpversion)"
+  echo "clang $("$CLANG" clang -dumpversion) of zig $ZIG"
   for file in "$OUT"/azci-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
 } > "$OUT/built.txt.part"
 mv "$OUT/built.txt.part" "$OUT/built.txt"
