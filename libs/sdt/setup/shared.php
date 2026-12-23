@@ -20,6 +20,7 @@ const AZL_FAILED = 1;
 const AZL_EMPTY = 3;
 const AZL_BUSY = 4;
 const AZL_TAKEN = 5;
+const AZL_UNSURE = 6;
 
 final class AzlEnd extends Exception
 {
@@ -31,8 +32,8 @@ interface AzlDb
     /** The rows of a query, each a list of texts. */
     public function rows(string $sql): array;
 
-    /** Runs a statement; false when it did not do what it says (a key that is there already). */
-    public function run(string $sql): bool;
+    /** Runs a statement, and throws what the database says when it refuses. */
+    public function run(string $sql): void;
 
     public function quote(string $text): string;
 
@@ -49,8 +50,8 @@ interface AzlApp
     /** Connects to the database. */
     public function open(string $do, array $values): AzlDb;
 
-    /** The kind of the app and its place in the database: two sites in one database have two. */
-    public function place(): string;
+    /** How the names of its tables begin, in small letters: two sites in one database have two. Empty when every table is the app's. */
+    public function prefix(): string;
 
     /** Of the names of all tables, the ones of this app. */
     public function own(array $tables): array;
@@ -77,8 +78,10 @@ interface AzlApp
      */
     public function make(array $values, array $secrets, bool $fresh, callable $seen): string;
 
-    /** Gives an admin a new password. Returns the sentence for the owner. */
-    public function password(array $values, array $secrets): string;
+    /**
+     * Gives an admin a new password. Returns the sentence for the owner. Hands `$stands` to azl_write, which writes the password.
+     */
+    public function password(array $values, array $secrets, callable $stands): string;
 }
 
 /** A database that PDO reaches: MySQL, MariaDB or a file of SQLite. */
@@ -104,18 +107,9 @@ final class AzlPdo implements AzlDb
         return $this->pdo->query($sql)->fetchAll(PDO::FETCH_NUM);
     }
 
-    public function run(string $sql): bool
+    public function run(string $sql): void
     {
-        try {
-            $this->pdo->exec($sql);
-            return true;
-        } catch (PDOException $error) {
-            // 23000: a key that is there already.
-            if ((string) $error->getCode() === '23000') {
-                return false;
-            }
-            throw $error;
-        }
+        $this->pdo->exec($sql);
     }
 
     public function quote(string $text): string
@@ -139,7 +133,8 @@ final class AzlMark
 {
     private string $where;
 
-    public function __construct(private AzlDb $db, private string $site)
+    /** `$prefix`: how the tables of the site begin; null for a row that is about no tables. */
+    public function __construct(private AzlDb $db, private string $site, private ?string $prefix)
     {
         $this->where = 'site = ' . $db->quote($site);
     }
@@ -172,14 +167,35 @@ final class AzlMark
 
     private function make_table(): void
     {
-        $this->db->run('CREATE TABLE IF NOT EXISTS azl_setup (site VARCHAR(64) NOT NULL PRIMARY KEY, id VARCHAR(64) NOT NULL, holder VARCHAR(64) NOT NULL, state VARCHAR(8) NOT NULL, began BIGINT NOT NULL, fresh INT NOT NULL, made TEXT NOT NULL)');
+        $this->db->run('CREATE TABLE IF NOT EXISTS azl_setup (site VARCHAR(64) NOT NULL PRIMARY KEY, id VARCHAR(64) NOT NULL, holder VARCHAR(64) NOT NULL, state VARCHAR(8) NOT NULL, began BIGINT NOT NULL, fresh INT NOT NULL, made TEXT NOT NULL, table_prefix VARCHAR(64))');
+    }
+
+    /** Writes the row of an order. One that is there already stays; whatever else the database refuses is said in its words. */
+    private function put(string $id, string $holder, int $began, bool $fresh): void
+    {
+        $this->make_table();
+        try {
+            $this->db->run('INSERT INTO azl_setup (site, id, holder, state, began, fresh, made, table_prefix) VALUES (' . $this->db->quote($this->site) . ', ' . $this->db->quote($id) . ', ' . $this->db->quote($holder) . ", 'begun', $began, " . ($fresh ? '1' : '0') . ", '', " . ($this->prefix === null ? 'NULL' : $this->db->quote($this->prefix)) . ')');
+        } catch (Throwable $error) {
+            if ($this->read() === null) {
+                throw $error;
+            }
+        }
+    }
+
+    /** How the tables of the other sites in this database begin. */
+    public function neighbours(): array
+    {
+        if (!in_array('azl_setup', $this->db->tables(), true)) {
+            return [];
+        }
+        return array_map('strval', array_column($this->db->rows("SELECT table_prefix FROM azl_setup WHERE NOT ($this->where) AND table_prefix IS NOT NULL"), 0));
     }
 
     /** Takes the empty place. Of two servers one gets it. `$fresh`: the site has no table yet. */
     public function claim(string $id, string $holder, bool $fresh): bool
     {
-        $this->make_table();
-        $this->db->run('INSERT INTO azl_setup (site, id, holder, state, began, fresh, made) VALUES (' . $this->db->quote($this->site) . ', ' . $this->db->quote($id) . ', ' . $this->db->quote($holder) . ", 'begun', " . $this->db->now() . ', ' . ($fresh ? '1' : '0') . ", '')");
+        $this->put($id, $holder, $this->db->now(), $fresh);
         return $this->is_mine($id, $holder, 'begun');
     }
 
@@ -214,13 +230,13 @@ final class AzlMark
         $this->make_table();
         $row = $this->read();
         if ($row === null) {
-            $this->db->run('INSERT INTO azl_setup (site, id, holder, state, began, fresh, made) VALUES (' . $this->db->quote($this->site) . ', ' . $this->db->quote($id) . ', ' . $this->db->quote($holder) . ", 'begun', $issued, 0, '')");
+            $this->put($id, $holder, $issued, false);
         } elseif ($row['id'] !== $id && (int) $row['began'] < $issued) {
             $this->db->run('UPDATE azl_setup SET id = ' . $this->db->quote($id) . ', holder = ' . $this->db->quote($holder) . ", state = 'begun', began = $issued WHERE $this->where AND began < $issued");
         }
         $row = $this->read() ?? throw new AzlEnd('the line of the order is gone');
         if ($row['id'] !== $id) {
-            return [AZL_FAILED, 'a later order has set the password already'];
+            return [AZL_FAILED, 'an order of ' . gmdate('Y-m-d H:i', (int) $row['began']) . ' UTC has set the password already, and this one is of ' . gmdate('Y-m-d H:i', $issued) . ' UTC: look at the clock of the computer that gives the order'];
         }
         if ($row['state'] === 'done') {
             return [AZL_SET_UP, 'this order was carried out'];
@@ -240,15 +256,20 @@ final class AzlMark
     }
 }
 
-/** The tables of this site. */
+/**
+ * The tables of this site. With `wp_` and `wp_blog_` in one database, the second site has the tables that begin with the longer word: the first
+ * neither counts them nor drops them.
+ */
 function azl_own(AzlApp $app, AzlDb $db): array
 {
-    return array_values(array_diff($app->own($db->tables()), ['azl_setup']));
+    $longer = array_filter(azl_mark($app, $db)->neighbours(), static fn ($prefix) => $prefix !== $app->prefix() && str_starts_with($prefix, $app->prefix()));
+    $is_other = static fn ($table) => array_filter($longer, static fn ($prefix) => str_starts_with(strtolower((string) $table), $prefix)) !== [];
+    return array_values(array_filter($app->own($db->tables()), static fn ($table) => $table !== 'azl_setup' && !$is_other($table)));
 }
 
 function azl_mark(AzlApp $app, AzlDb $db): AzlMark
 {
-    return new AzlMark($db, hash('sha256', $app->place()));
+    return new AzlMark($db, hash('sha256', 'tables ' . $app->prefix()), $app->prefix());
 }
 
 /** What the database holds: a code, and the words for it. */
@@ -262,6 +283,10 @@ function azl_stand(AzlApp $app, AzlDb $db, ?array $row): array
         return $row === null ? [AZL_EMPTY, 'the database is empty', $own] : [AZL_TAKEN, 'this site was set up once, and its tables are gone: bring them back from a backup, or give the site an empty database', $own];
     }
     if ($app->is_site($own)) {
+        // The mark goes when the setup is done. One that could not be removed then goes now, or at the next look.
+        if ($row !== null && $app->is_marked($own)) {
+            azl_unmark($app);
+        }
         return [AZL_SET_UP, 'the site is there', $own];
     }
     if ($app->can_finish($own)) {
@@ -271,10 +296,19 @@ function azl_stand(AzlApp $app, AzlDb $db, ?array $row): array
     return [AZL_TAKEN, 'the database holds tables of an unfinished site that this setup did not make: finish it where it comes from, or give the site an empty database', $own];
 }
 
-function azl_setup(AzlApp $app, AzlDb $db, array $input): array
+/** Removes the mark. The site is set up with it and without it, so trouble here does not end the setup. */
+function azl_unmark(AzlApp $app): void
+{
+    try {
+        $app->unmark();
+    } catch (Throwable) {
+    }
+}
+
+/** `$cut` is what to do when the setup ends in the middle, also by an app that ends the process: it writes down the tables made so far. */
+function azl_setup(AzlApp $app, AzlDb $db, array $input, ?Closure &$cut): array
 {
     [$id, $holder, $values, $secrets] = [(string) $input['id'], (string) $input['holder'], $input['values'], $input['secrets']];
-    $app->look($values, $secrets);
     $mark = azl_mark($app, $db);
     $row = $mark->read();
     [$code, $said, $own] = azl_stand($app, $db, $row);
@@ -284,6 +318,7 @@ function azl_setup(AzlApp $app, AzlDb $db, array $input): array
     if ($code === AZL_TAKEN) {
         return [$code, $said];
     }
+    $app->look($values, $secrets);
     if ($code === AZL_EMPTY) {
         $fresh = $own === [];
         if (!$mark->claim($id, $holder, $fresh)) {
@@ -308,29 +343,78 @@ function azl_setup(AzlApp $app, AzlDb $db, array $input): array
         $fresh = $row['fresh'] === '1';
     }
     // Of a site that was there before the setup no table is ever dropped, so none is written down.
-    $said = $app->make($values, $secrets, $fresh, static fn () => $mark->made($id, $holder, $fresh ? azl_own($app, $db) : []));
+    $cut = static fn () => $mark->made($id, $holder, $fresh ? azl_own($app, $db) : []);
+    $said = $app->make($values, $secrets, $fresh, $cut);
+    $cut = null;
     if (!$app->is_site(azl_own($app, $db))) {
         return [AZL_FAILED, 'the setup ran, and the site is not there'];
     }
     if (!$mark->done($id, $holder)) {
         return [AZL_BUSY, 'another server has taken the setup over'];
     }
-    $app->unmark();
+    azl_unmark($app);
     return [AZL_SET_UP, $said];
 }
 
-/** Gives an admin a new password, once for an order. A try that failed changed nothing, and the same order may be tried again. */
-function azl_password(AzlApp $app, AzlDb $db, array $input): array
+/**
+ * Gives an admin a new password, once for an order. A try that failed changed nothing, and the same order may be tried again. `$code` is the one
+ * of the process: an app can end it by itself, also when the password is set already.
+ */
+function azl_password(AzlApp $app, AzlDb $db, array $input, int &$code): array
 {
     [$id, $holder] = [(string) $input['id'], (string) $input['holder']];
-    $mark = new AzlMark($db, hash('sha256', 'password of ' . $app->place()));
+    $mark = new AzlMark($db, hash('sha256', 'password of ' . $app->prefix()), null);
     $over = $mark->once($id, $holder, (int) $input['issued']);
     if ($over !== null) {
         return $over;
     }
-    $said = $app->password($input['values'], $input['secrets']);
-    $mark->done($id, $holder);
-    return [AZL_SET_UP, $said];
+    $stands = static function (int $now) use (&$code): void {
+        $code = $now;
+    };
+    $said = null;
+    try {
+        $said = $app->password($input['values'], $input['secrets'], $stands);
+        $stands(AZL_SET_UP);
+        // The same order once more would set the same password.
+        $mark->done($id, $holder);
+    } catch (Throwable $error) {
+        if ($code === AZL_FAILED) {
+            throw $error;
+        }
+        $said ??= ($code === AZL_SET_UP ? 'the password is set; who was signed in may still be: ' : 'nobody can say whether the new password holds: ') . azl_why($error);
+    }
+    return [$code, $said];
+}
+
+/**
+ * Writes a password with `$write`, and finds out by `$read`, the hash that the database holds, what became of it. An app can fail, or end the
+ * process, before the password is written and after it: from the write to the look after it nobody can say which of the two holds.
+ */
+function azl_write(callable $stands, callable $write, callable $read): void
+{
+    $before = $read();
+    if ($before === '') {
+        throw new AzlEnd('the database does not answer, and nothing was changed');
+    }
+    $stands(AZL_UNSURE);
+    $trouble = null;
+    try {
+        $write();
+    } catch (Throwable $error) {
+        $trouble = $error;
+    }
+    $after = $read();
+    if ($after === '') {
+        throw $trouble ?? new AzlEnd('the database does not answer');
+    }
+    // Every hash has a salt of its own: the same password would give another one.
+    $stands($after === $before ? AZL_FAILED : AZL_SET_UP);
+    if ($trouble !== null) {
+        throw $trouble;
+    }
+    if ($after === $before) {
+        throw new AzlEnd('the database did not take the new password, and the old one holds');
+    }
 }
 
 function azl_name(string $table): string
@@ -368,10 +452,8 @@ function azl_drop(AzlApp $app, AzlDb $db, array $tables, callable $hold): void
             foreach ($tables as $table) {
                 $hold();
                 try {
-                    if (!$db->run('DROP TABLE ' . azl_name($table))) {
-                        $left[] = $table;
-                    }
-                } catch (PDOException) {
+                    $db->run('DROP TABLE ' . azl_name($table));
+                } catch (Throwable) {
                     $left[] = $table;
                 }
             }
@@ -413,8 +495,13 @@ function azl_text(array $values, string $name, string $else): string
 function azl_main(AzlApp $app): void
 {
     $code = AZL_FAILED;
+    $cut = null;
     // An app that ends the process by itself, with a page about its trouble, has not set anything up.
-    register_shutdown_function(static function () use (&$code): void {
+    register_shutdown_function(static function () use (&$code, &$cut): void {
+        try {
+            $cut === null || $cut();
+        } catch (Throwable) {
+        }
         exit($code);
     });
     $input = json_decode((string) stream_get_contents(STDIN), true);
@@ -432,11 +519,11 @@ function azl_main(AzlApp $app): void
     try {
         $db = $app->open($input['do'], $input['values']);
         if ($input['do'] === 'setup') {
-            [$end, $said] = azl_setup($app, $db, $input);
+            [$end, $said] = azl_setup($app, $db, $input, $cut);
         } else {
             [$end, $said] = azl_stand($app, $db, azl_mark($app, $db)->read());
             if ($input['do'] === 'password') {
-                [$end, $said] = $end === AZL_SET_UP ? azl_password($app, $db, $input) : [AZL_FAILED, $said];
+                [$end, $said] = $end === AZL_SET_UP ? azl_password($app, $db, $input, $code) : [AZL_FAILED, $said];
             }
         }
     } catch (Throwable $error) {
