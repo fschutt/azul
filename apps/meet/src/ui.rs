@@ -186,6 +186,8 @@ pub(crate) struct RoomPage {
     pub key_line: String,
     /// The notes of the room: whether they are being written, how it went, and their first lines.
     pub notes: crate::write_notes::View,
+    /// The recordings of the room on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One section of the statistics panel: a title and its lines.
