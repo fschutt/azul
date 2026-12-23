@@ -26,6 +26,7 @@ fn refusals() -> Vec<Refusal> {
         Refusal::NoKey { settings: 0 },
         Refusal::Agent,
         Refusal::Secret { name: "TOKEN".to_string(), settings: 7 },
+        Refusal::Stranger { name: "TOKEN".to_string() },
         Refusal::Unnamed { name: "TOKEN".to_string() },
         Refusal::TooHeavy { command: command() },
         Refusal::NoHardware,
