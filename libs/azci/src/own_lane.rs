@@ -309,12 +309,13 @@ pub fn submodules(files: &Path) -> Vec<(PathBuf, bool)> {
 }
 
 /// The worktrees of the repository at `common` that lie below the checkout `top`, by their way from there. The list is the one that this repository
-/// keeps, and what it names counts when it is there.
+/// keeps, and what it names counts when it is there. One in the `.git` of the checkout is left out: a job writes nothing there.
 pub fn worktrees(common: &Path, top: &Path) -> Vec<PathBuf> {
-    let lists = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path().join("gitdir"));
-    let named = lists.filter_map(|list| crate::fsio::read_text_capped(&list, MOST_CONTROL_BYTES).ok()).map(|text| PathBuf::from(text.trim_end_matches('\n')));
+    let lists = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path());
+    // with `worktree.useRelativePaths` the way begins at the folder of the list
+    let named = lists.filter_map(|at| crate::fsio::read_text_capped(&at.join("gitdir"), MOST_CONTROL_BYTES).ok().map(|text| at.join(text.trim_end_matches('\n'))));
     let there = named.filter(|own| fs::symlink_metadata(own).is_ok_and(|meta| meta.is_file())).filter_map(|own| fs::canonicalize(own.parent()?).ok());
-    let mut found: Vec<PathBuf> = there.filter_map(|at| at.strip_prefix(top).ok().filter(|below| !below.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+    let mut found: Vec<PathBuf> = there.filter_map(|at| at.strip_prefix(top).ok().filter(|below| !below.as_os_str().is_empty() && !below.starts_with(".git")).map(Path::to_path_buf)).collect();
     found.sort();
     found
 }

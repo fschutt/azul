@@ -1638,16 +1638,17 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let word = options.word.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     // found in the repository that the run is started in: the checkout of a commit is on no branch
     let event = word.as_deref().map(ci_files::event_of).transpose()?;
+    // git starts programs that the settings of a repository name, when it looks at files, writes them or misses a commit: nothing of it before the
+    // repository is let in
+    if options.native {
+        own_lane::admitted(&store.root, &repo)?;
+    }
     let (at, line) = ref_of(&options, &repo, event.as_deref(), &variable)?;
     if let Some(line) = line {
         eprintln!("AzCI: {line}");
     }
     // a native job runs a commit: its files, the workflow too, are read from a checkout of it and never from the folder of the person
     let mut options = options;
-    // git starts the filters that the settings of a repository name when it looks at files or writes them: nothing of it before the repository is let in
-    if options.native {
-        own_lane::admitted(&store.root, &repo)?;
-    }
     if options.native && options.reference.is_none() {
         let changed = own_lane::changed_files(&repo);
         if changed > 0 {

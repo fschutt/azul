@@ -303,7 +303,7 @@ impl fmt::Display for Refused {
                 write!(f, "the repository at {} says that it belongs to {}: a job could have made it, so nothing runs natively from it", made.display(), to.display())
             }
             Refused::HoldsStore { top, store } => {
-                write!(f, "the folder of azci, {}, lies in the checkout {}: a job there could write it, so nothing runs natively from it", store.display(), top.display())
+                write!(f, "the folder of azci, {}, lies in the checkout {}: a native command there could write it, so nothing runs natively from it", store.display(), top.display())
             }
             Refused::NoCheckout(why) => f.write_str(why),
         }

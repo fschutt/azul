@@ -474,6 +474,11 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     assert_eq!((inside.repo.as_str(), &inside.top, inside.below.as_path(), &inside.common), (REPO, &tree, Path::new("src"), &repo.join(".git")));
     assert_eq!(worktrees(&repo.join(".git"), &repo), [PathBuf::from("tree")]);
     assert!(worktrees(&repo.join(".git"), &tree).is_empty() && worktrees(&planted.join(".git"), &repo).is_empty());
+    // a newer git can write the way from the list; and one in `.git` is where no job writes
+    fs::write(repo.join(".git/worktrees/tree/gitdir"), "../../../tree/.git\n").unwrap();
+    in_git(&repo, &["worktree", "add", "-q", "--detach", repo.join(".git/wt/x").to_str().unwrap()]);
+    assert_eq!(worktrees(&repo.join(".git"), &repo), [PathBuf::from("tree")]);
+    fs::write(repo.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
     // its .git is a file that a job may write: one that names another repository, or a folder that only says that it belongs to this one, is no worktree
     let refused = Refused::OfAJob { made: tree.clone(), inside: repo.clone() };
     fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
