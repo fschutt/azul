@@ -135,7 +135,7 @@ fn versions_row() -> ItemRow {
 
 /// "Deploy to AzPages" in the place of "Package as page", for a folder that is a website. The tag of the row stays.
 fn for_website(s: &DriveState, row: ItemRow) -> ItemRow {
-    let is_deployed = row.act == ItemAct::Do(Action::PackageAsPage) && crate::website_folder::entries(s) == [Action::DeployToAzPages];
+    let is_deployed = row.act == ItemAct::Do(Action::PackageAsPage) && crate::website_folder::offer(s) == crate::website_folder::Offer::Deploy;
     if is_deployed {
         ItemRow { label: "azdrive-menu-deploy-azpages", icon: "cloud_upload", act: ItemAct::Do(Action::DeployToAzPages), danger: false }
     } else {

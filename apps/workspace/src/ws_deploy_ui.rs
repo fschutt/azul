@@ -290,7 +290,7 @@ fn made_by(st: &DeployUi, app: &RefAny) -> Vec<Dom> {
 
 /// What is made smaller: behind "Advanced" until the folder was read.
 fn advanced(st: &DeployUi, app: &RefAny) -> Vec<Dom> {
-    let Some(on) = st.advanced.of(st.drafts.path.trim()) else {
+    let Some(on) = st.advanced.of(st.path()) else {
         return vec![button(app, "azworkspace-pages-advanced", "workspace-deploy-advanced", act(DeployAct::Advanced))];
     };
     let mut rows = vec![heading(&t("azworkspace-pages-smaller"))];

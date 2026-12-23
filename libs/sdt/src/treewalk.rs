@@ -15,6 +15,8 @@ use std::{
 pub struct WalkLimits {
     /// The most files listed; the walk stops there and says so.
     pub max_files: usize,
+    /// The most folders listed; the walk stops there and says so.
+    pub max_folders: usize,
     /// The most bytes a reader takes of one file.
     pub max_file_bytes: u64,
     /// The deepest folder.
@@ -23,11 +25,11 @@ pub struct WalkLimits {
     pub not_entered: &'static [&'static str],
 }
 
-pub const DEFAULT_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 40, not_entered: &[] };
-pub const HARD_WALK: WalkLimits = WalkLimits { max_files: 500_000, max_file_bytes: 256 * 1024 * 1024, max_depth: 128, not_entered: &[] };
+pub const DEFAULT_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_folders: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 40, not_entered: &[] };
+pub const HARD_WALK: WalkLimits = WalkLimits { max_files: 500_000, max_folders: 500_000, max_file_bytes: 256 * 1024 * 1024, max_depth: 128, not_entered: &[] };
 /// The look at a folder that says what it is ([`crate::recognise`]): the packages of a tool and what lies deep are no sign, and they are most
 /// of the files.
-pub const LOOK_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 4, not_entered: &["node_modules", "vendor", "bower_components", "__pycache__", "venv", ".venv", ".cache", "target"] };
+pub const LOOK_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_folders: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 4, not_entered: &["node_modules", "vendor", "bower_components", "__pycache__", "venv", ".venv", ".cache", "target"] };
 
 impl Default for WalkLimits {
     fn default() -> WalkLimits {
@@ -41,6 +43,7 @@ impl WalkLimits {
     pub fn capped(self) -> WalkLimits {
         WalkLimits {
             max_files: self.max_files.clamp(1, HARD_WALK.max_files),
+            max_folders: self.max_folders.clamp(1, HARD_WALK.max_folders),
             max_file_bytes: self.max_file_bytes.clamp(1, HARD_WALK.max_file_bytes),
             max_depth: self.max_depth.clamp(1, HARD_WALK.max_depth),
             not_entered: self.not_entered,
@@ -66,7 +69,7 @@ pub struct Tree {
     pub files: Vec<Walked>,
     /// What was left out, and why.
     pub skipped: Vec<(String, &'static str)>,
-    /// The walk stopped at `max_files`.
+    /// The walk stopped at `max_files` or `max_folders`. The files of the named folder come first, before those of any folder in it.
     pub capped: bool,
     pub max_file_bytes: u64,
 }
@@ -80,7 +83,13 @@ pub fn walk(root: &Path, limits: WalkLimits) -> io::Result<Tree> {
     let limits = limits.capped();
     let mut tree = Tree { root: root.to_path_buf(), max_file_bytes: limits.max_file_bytes, ..Tree::default() };
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+    let mut folders = 0;
     'walk: while let Some((dir, prefix, depth)) = stack.pop() {
+        if folders >= limits.max_folders {
+            tree.capped = true;
+            break;
+        }
+        folders += 1;
         let mut names: Vec<(String, fs::FileType, u64)> = Vec::new();
         for item in fs::read_dir(&dir)? {
             let item = item?;

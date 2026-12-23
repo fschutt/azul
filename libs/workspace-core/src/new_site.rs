@@ -71,9 +71,19 @@ pub enum SiteData {
     New(String),
 }
 
+/// Where the files of a new site come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteFiles {
+    /// From the makers of the app, compared with their checksums.
+    Fetched,
+    /// They lie in this folder: AzDrive made it, and the person has put a theme or plugins into it.
+    Folder(String),
+}
+
 /// What the form says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSite {
+    pub files: SiteFiles,
     pub title: String,
     pub address: String,
     pub admin: String,
@@ -87,6 +97,7 @@ pub struct NewSite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MakePlan {
     pub kind: AppKind,
+    pub files: SiteFiles,
     pub host: String,
     /// The name of the network, and its proxies.
     pub network: String,
@@ -122,13 +133,15 @@ impl MakeStep {
     /// The steps, in order.
     pub const ALL: [MakeStep; 4] = [MakeStep::Files, MakeStep::Servers, MakeStep::Database, MakeStep::Setup];
 
+    /// What the step does, for a site made of `files`.
     #[must_use]
-    pub fn words(self) -> Words {
-        Words::new(match self {
-            MakeStep::Files => "azworkspace-newsite-step-files",
-            MakeStep::Servers => "azworkspace-newsite-step-servers",
-            MakeStep::Database => "azworkspace-newsite-step-database",
-            MakeStep::Setup => "azworkspace-newsite-step-setup",
+    pub fn words(self, files: &SiteFiles) -> Words {
+        Words::new(match (self, files) {
+            (MakeStep::Files, SiteFiles::Fetched) => "azworkspace-newsite-step-files",
+            (MakeStep::Files, SiteFiles::Folder(_)) => "azworkspace-newsite-step-folder",
+            (MakeStep::Servers, _) => "azworkspace-newsite-step-servers",
+            (MakeStep::Database, _) => "azworkspace-newsite-step-database",
+            (MakeStep::Setup, _) => "azworkspace-newsite-step-setup",
         })
     }
 }
@@ -431,7 +444,7 @@ impl Workspace {
             return Err(Words::new("azworkspace-newsite-database-mysql"));
         }
         let database = BindPlan { host: host.clone(), alias: DATABASE_ALIAS.to_string(), engine, url, access: DbAccess::ReadWrite, secret_name: Some(DATABASE_SECRET.to_string()) };
-        Ok(MakePlan { kind: AppKind::WordPress, network, proxies, title, admin, email, language, database, host })
+        Ok(MakePlan { kind: AppKind::WordPress, files: form.files.clone(), network, proxies, title, admin, email, language, database, host })
     }
 
     /// The site is made: its page, the name of its admin and its database are kept.

@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     args::Parsed,
-    packager::{failure, rewrite, site_of},
+    packager::{failure, rewrite, site_of, SETUP_FILE},
 };
 
 /// The program version that an `azproxy.json` is checked against.
@@ -385,6 +385,62 @@ fn give_host(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut d
     rewrite(folder, limits, err, |base| sitefill::hosted(base, host, PROGRAM_VERSION))?;
     let _ = writeln!(err, "azproxy: site.hosts of {} is {host} now, it was the example of the template", folder.join(sitefile::FILE).display());
     Ok(())
+}
+
+/// The site of the folder is the one at `host` from now on, whatever address its `azproxy.json` had. The file stays as it is when it names that
+/// host already.
+///
+/// # Errors
+///
+/// (64) for a `host` that is no host name, the error of a file that is no `azproxy.json`, (74) for one that cannot be written.
+pub fn set_host(folder: &Path, host: &str, limits: &SdtLimits) -> Result<(), Failure> {
+    if !crate::store::valid_site_name(host) {
+        return Err(no_host_name(host));
+    }
+    if site_of(folder, limits)?.meta.site.hosts.iter().any(|named| named == host) {
+        return Ok(());
+    }
+    // drop: the notes of the writer are about a file of before, which a folder of today does not have
+    rewrite(folder, limits, &mut io::sink(), |base| sitefill::hosted(base, host, PROGRAM_VERSION))
+}
+
+/// What the `azproxy.json` of a folder says to whoever makes a page for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Says {
+    /// Its first address; `None` while it has only the example of its template.
+    pub host: Option<String>,
+    /// A WordPress that is set up once, on the servers: what its `setup.json` says already.
+    pub setup: Option<SetupValues>,
+}
+
+/// The values of a setup that a person looks at before it runs. Empty: the folder does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupValues {
+    pub title: String,
+    pub language: String,
+}
+
+/// The largest `setup.json` that is read.
+const MAX_SETUP: u64 = 64 * 1024;
+
+/// Reads what the folder says.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn says(folder: &Path, limits: &SdtLimits) -> Result<Says, Failure> {
+    let meta = site_of(folder, limits)?.meta;
+    let is_wordpress = folder.join(&meta.package.root).join("wp-login.php").is_file();
+    let has_setup = meta.run.as_ref().is_some_and(|run| run.setup.is_some());
+    Ok(Says { host: meta.site.hosts.iter().find(|host| !templates::is_example(host)).cloned(), setup: (is_wordpress && has_setup).then(|| values_of(&folder.join(SETUP_FILE))) })
+}
+
+/// The values in `path`. A file that is missing or broken says nothing: the person types them.
+fn values_of(path: &Path) -> SetupValues {
+    let bytes = azlin_sdt::source::read_plain_file(path, None, MAX_SETUP).unwrap_or_default();
+    let values: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let text = |key: &str| values.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    SetupValues { title: text("title"), language: text("language") }
 }
 
 fn no_host_name(host: &str) -> Failure {

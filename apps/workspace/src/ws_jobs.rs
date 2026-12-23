@@ -1457,7 +1457,10 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     if let Some(act) = next.act {
         let mut app = app;
-        let _update = crate::ws_actions::run(&mut app, &mut info, act);
+        let _update = crate::ws_actions::run(&mut app, &mut info, act); // drop: the window is drawn anew below
+    } else {
+        let mut app = app;
+        let _update = crate::ws_waiting::go_on(&mut app, &mut info, crate::ws_waiting::When::Later); // drop: the same
     }
     Update::RefreshDom
 }

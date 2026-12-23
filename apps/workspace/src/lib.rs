@@ -229,6 +229,7 @@ mod ws_upgrade;
 mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
+mod ws_waiting;
 mod ws_zone;
 mod ws_zone_ui;
 mod ws_vm_fakes;
@@ -336,40 +337,31 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     }
 }
 
-/// Puts the window where `wish` says. A folder to deploy waits in the window until its form can show ([`ws_host_deploy::handed`]).
+/// Puts the window of a start where `wish` says. A folder to deploy waits until its form can show ([`ws_waiting`]).
 fn take_wish(m: &mut Manager, wish: Wish) {
     match wish {
         Wish::Window => begin(m, None, false),
         Wish::Screen(name) => begin(m, Some(&name), false),
         Wish::Update(_) => begin(m, None, true),
-        Wish::Deploy(folder) => {
+        Wish::Deploy(_) => {
             begin(m, None, false);
-            m.ws.handed = Some(folder);
+            ws_waiting::add(&mut m.ws, wish);
         }
     }
 }
 
-/// AzWorkspace was started again: this window takes over what it was started for. An install that is open is not left for it.
+/// AzWorkspace was started again: this window takes over what it was started for, as soon as nothing is open that would be lost.
 fn on_wish(app: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update {
-    let act = {
-        let Some(mut m) = app.downcast_mut::<Manager>() else {
-            return Update::DoNothing;
-        };
-        match Wish::of_text(text) {
-            Wish::Deploy(folder) => m.ws.handed = Some(folder),
-            Wish::Window => {}
-            wish @ (Wish::Screen(_) | Wish::Update(_)) => {
-                if !m.install_open {
-                    take_wish(&mut m, wish);
-                }
-            }
-        }
-        ws_host_deploy::handed(&m.ws)
+    let Some(wish) = Wish::of_text(text) else {
+        eprintln!("[azworkspace] another start wants something this version does not know: {:?}", text.lines().next().unwrap_or_default());
+        return Update::DoNothing;
     };
-    match act {
-        Some(act) => ws_actions::run(app, info, act),
-        None => Update::RefreshDom,
+    match app.downcast_mut::<Manager>() {
+        Some(mut m) => ws_waiting::add(&mut m.ws, wish),
+        None => return Update::DoNothing,
     }
+    let _update = ws_waiting::go_on(app, info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
+    Update::RefreshDom
 }
 
 /// What the window shows: the login first while it is asked for and nobody signed in, or somebody whom the workspace does not know, then the
@@ -820,7 +812,11 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     // The names page looks again every half minute while it is open: the lines the user adds at the provider turn
     // green by themselves.
     let after = ws_actions::on_tick(&mut data, &mut info);
-    if checks {
+    let opened = match ws_waiting::go_on(&mut data, &mut info.callback_info, ws_waiting::When::Later) {
+        Update::DoNothing => false,
+        Update::RefreshDom | Update::RefreshDomAllWindows => true,
+    };
+    if checks || opened {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     after
@@ -977,7 +973,6 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let kit_ref = m.kit.clone();
     let place = place_name(&m);
     let holder = m.holder.take();
-    let handed = ws_host_deploy::handed(&m.ws);
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
     if let Some(holder) = holder {
@@ -987,10 +982,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         .with_interval(Duration::System(SystemTimeDiff::from_millis(POLL_MS)));
     info.add_timer(TimerId::unique(), timer);
     println!("AZWORKSPACE_SCREEN {place}");
-    match handed {
-        Some(act) => ws_actions::run(&mut data, &mut info, act),
-        None => Update::DoNothing,
-    }
+    ws_waiting::go_on(&mut data, &mut info, ws_waiting::When::Asked)
 }
 
 // ==== Entry ====
@@ -1004,7 +996,13 @@ fn azul_android_init() {
 }
 
 pub fn start() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = match std::env::args_os().skip(1).map(std::ffi::OsString::into_string).collect() {
+        Ok(argv) => argv,
+        Err(word) => {
+            eprintln!("{}: not UTF-8", word.to_string_lossy());
+            std::process::exit(2);
+        }
+    };
     // `AzWorkspace ci-secrets`: the azci of this computer asks for the secrets of a job, without a window.
     if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
         std::process::exit(ws_secrets::answer_azci());

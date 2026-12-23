@@ -359,3 +359,28 @@ fn the_window_of_a_stranger_is_the_page_with_his_code() {
     assert!(!is_off(&screen, "workspace-login-copy-code") && !is_off(&screen, "workspace-login-sign-out"));
     assert!(find(&screen, "workspace-login-code").is_none(), "no recovery file here: the code is not offered");
 }
+
+/// AzDrive starts AzWorkspace with a folder, and a start asks the keyring nothing: the key is asked for with the press that changes something.
+#[test]
+fn a_form_is_opened_and_filled_in_without_the_key_of_the_person() {
+    let dir = TempDir::new("rights-forms");
+    let anna = account_on(&dir);
+    save(&dir, &team(Some(&anna), None));
+    let ws = start(&dir);
+    assert!(ws.login.step == Step::Remembered && ws.has_sign_in());
+    let folder = || "/home/anna/blog".to_string();
+    let from = crate::ws_newsite::FromFolder { folder: folder(), address: None, setup: Default::default() };
+    for act in [
+        Act::Deploy(DeployAct::Folder(folder())),
+        Act::Deploy(DeployAct::NewPage(folder())),
+        Act::Deploy(DeployAct::Form { page: "page-1".to_string(), folder: folder() }),
+        Act::NewSite(NewAct::Open),
+        Act::NewSite(NewAct::OpenFor(Box::new(from))),
+        Act::NewSite(NewAct::Language("en_US".to_string())),
+    ] {
+        assert!(!asks_key(&ws, &act), "{act:?}");
+    }
+    for act in [Act::Deploy(DeployAct::Deploy), Act::Deploy(DeployAct::Enter), Act::Deploy(DeployAct::RollBack), Act::Deploy(DeployAct::Remove("page-1".to_string())), Act::NewSite(NewAct::Make)] {
+        assert!(asks_key(&ws, &act) && asks_key(&ws, &Act::Sure(Box::new(act.clone()))), "{act:?}");
+    }
+}
