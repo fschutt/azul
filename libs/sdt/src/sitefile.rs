@@ -40,7 +40,7 @@ pub const SCHEMA_FILE: &str = "azproxy.schema.json";
 
 /// The keys that need a newer azproxy than 0.2.0, by their place in the signed text, and the version that reads them. [`parse`] raises
 /// `min_azproxy` by it, so a person never has to know.
-static SINCE: [(&[&str], &str); 9] = [(&["site", "web"], WEB_SINCE), (&["relay"], "0.3.0"), (&["deploy", "go_back"], "0.3.0"), (&["deploy", "go_back_requests"], "0.3.0"), (&["deploy", "go_back_percent"], "0.3.0"), (&["run", "mount", "on_every_server"], "0.3.1"), (&["run", "ask_ahead"], "0.3.2"), (&["run", "reach"], "0.3.2"), (&["run", "limits", "site_memory_mb"], "0.3.2")];
+static SINCE: [(&[&str], &str); 10] = [(&["site", "web"], WEB_SINCE), (&["relay"], "0.3.0"), (&["deploy", "go_back"], "0.3.0"), (&["deploy", "go_back_requests"], "0.3.0"), (&["deploy", "go_back_percent"], "0.3.0"), (&["run", "mount", "on_every_server"], "0.3.1"), (&["run", "ask_ahead"], "0.3.2"), (&["run", "cookies"], "0.3.2"), (&["run", "reach"], "0.3.2"), (&["run", "limits", "site_memory_mb"], "0.3.2")];
 
 /// A site file that was read and checked.
 #[derive(Clone, Debug)]

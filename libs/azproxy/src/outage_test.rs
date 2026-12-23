@@ -63,9 +63,10 @@ fn through(method: &str, answer: &str, loses: bool) -> (String, u16) {
 fn the_error_of_an_app_that_just_lost_its_database_is_the_page_of_the_proxy() {
     static ERROR: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n\r\nError establishing a database connection";
     static INSTALLS: &str = "HTTP/1.1 302 Found\r\nlocation: https://shop.example.org/wp-admin/install.php\r\n\r\n";
+    static INSTALLS_TOO: &str = "HTTP/1.1 303 See Other\r\nLocation: /core/install.php?langcode=de\r\n\r\n";
     static MOVES: &str = "HTTP/1.1 302 Found\r\nLocation: /wp-login.php\r\n\r\n";
     static PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nwp-admin/install.php";
-    for answer in [ERROR, INSTALLS] {
+    for answer in [ERROR, INSTALLS, INSTALLS_TOO] {
         let (seen, status) = through("GET", answer, true);
         assert!(seen.starts_with("HTTP/1.1 503") && seen.contains("no-store") && seen.contains("Please try again") && !seen.contains("establishing") && !seen.contains("the rest"), "{seen}");
         assert!(!seen.contains("what you sent") && seen.contains("Strict-Transport-Security: max-age=9") && !seen.contains("azp-bucket") && status == 503);
