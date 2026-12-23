@@ -200,6 +200,7 @@ pub(crate) static ACTIONS: [BarAction; 44] = [
     BarAction::Do(Action::HideSelected),
     BarAction::Do(Action::IndexDrive),
     BarAction::Deploy,
+    BarAction::Do(Action::NewWebsite(crate::new_website::NewIn::OpenFolder)),
 ];
 
 #[cfg(test)]

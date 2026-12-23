@@ -10,7 +10,7 @@ use crate::{
     actions::Action,
 };
 
-const WRITES: [Action; 9] = [
+const WRITES: [Action; 10] = [
     Action::Upload,
     Action::NewFolder,
     Action::NewTextDocument,
