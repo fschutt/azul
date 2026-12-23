@@ -19,6 +19,7 @@ use std::{
 
 use super::{load_current, load_current_with_pool, Fleet, SiteRun};
 use crate::{
+    config::NetworkPages,
     limits::Limits,
     memory::MemoryPool,
     peers::hub::Hub,
@@ -61,9 +62,9 @@ pub fn load(fleet: Fleet, patience: Option<Duration>, log: &mut dyn FnMut(&str))
 
 impl Loaded {
     /// What the runner has and where the apps run: those that run already go on without a pause.
-    pub fn place(self, clock: &Clock, log: &mut dyn FnMut(&str)) -> Placed {
+    pub fn place(self, network_pages: NetworkPages, clock: &Clock, log: &mut dyn FnMut(&str)) -> Placed {
         let Loaded(fleet) = self;
-        match Hub::new(&fleet.proxy, &fleet.sites, clock) {
+        match Hub::new(&fleet.proxy, &fleet.sites, clock, network_pages) {
             Ok(hub) => {
                 let hub = Arc::new(hub);
                 hub.look_at_runner();

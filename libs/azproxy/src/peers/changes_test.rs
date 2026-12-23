@@ -5,7 +5,15 @@ fn tables(names: &[&str]) -> Tables {
 }
 
 fn written(site: &str, names: &[&str]) -> Change {
-    Change { site: site.to_string(), what: What::Tables(names.iter().map(|name| (*name).to_string()).collect()) }
+    Change { site: site.to_string(), what: What::Tables(tables(names)) }
+}
+
+fn change(site: &str, what: What) -> Change {
+    Change { site: site.to_string(), what }
+}
+
+fn answer(here: &Changes, seen: &Seen, site: &str, names: &[&str]) -> Holds {
+    here.judge(seen, site, Of::Answer(&tables(names)))
 }
 
 #[test]
@@ -16,6 +24,9 @@ fn a_change_is_read_as_it_was_written() {
         (written("a.de", &["wp_posts", "wp,x"]), "a.de t wp_posts,wp%2Cx"),
         (row("a\nb %"), "a.de r wp%20options option%2Cname a%0Ab%20%25"),
         (page("/m%C3%BC?p=1&q=2"), "a.de p /m%25C3%25BC?p=1&q=2"),
+        (change("a.de", What::Tables(Tables::Unknown)), "a.de t *"),
+        (written("a.de", &["*"]), "a.de t %2A"),
+        (change("a.de", What::Shown), "a.de s"),
         (Change::all("a.de"), "a.de *"),
         (Change::all("*"), "* *"),
     ];
@@ -25,36 +36,49 @@ fn a_change_is_read_as_it_was_written() {
     }
     // Less exact, never less.
     assert_eq!(row(&"x".repeat(65)).line(), "a.de t wp%20options");
-    assert_eq!(written("a.de", &["t"; 65]).line(), "a.de *");
+    assert_eq!(written("a.de", &["t"; 65]).line(), "a.de t *");
     assert_eq!(written("a.de", &["ä".repeat(1_000).as_str(); 60]).line(), "a.de *");
-    assert_eq!(page(&"/".repeat(3_000)).line(), "a.de *");
+    assert_eq!(page(&"/".repeat(3_000)).line(), "a.de s");
     assert_eq!(Change::all(&"ä".repeat(9_000)).line(), "* *");
-    for bad in ["", "a.de", "a.de x y", "a.de t ", "a.de t a,,b", "a.de r a b", "a.de p %4", "a.de p %ff", "a.de t a b"] {
+    for bad in ["", "a.de", "a.de x y", "a.de t ", "a.de t a,,b", "a.de r a b", "a.de p %4", "a.de p %ff", "a.de t a b", "a.de s x"] {
         assert_eq!(Change::read(bad), Change::all("*"), "{bad:?}");
     }
 }
 
 #[test]
-fn a_kept_thing_is_old_when_one_of_its_tables_changed_after_it_was_asked_for() {
+fn an_answer_is_old_when_one_of_its_tables_changed_after_it_was_asked_for() {
     let (mut here, mut there) = (Changes::new("me", 1), Changes::new("s1", 7));
     let before = here.seen();
-    let judge = |here: &Changes, seen: &Seen, site: &str, names: &[&str]| here.judge(seen, site, Some("/p"), &tables(names));
     let word = there.note(&[written("a.de", &["posts"])]).expect("a word");
     assert_eq!(here.hear(&word), Heard { changes: vec![written("a.de", &["posts"])], judge_all: false });
-    assert_eq!(judge(&here, &before, "a.de", &["posts"]), Holds::No);
-    assert_eq!(judge(&here, &before, "a.de", &["users"]), Holds::Yes);
-    assert_eq!(judge(&here, &before, "b.de", &["posts"]), Holds::Yes);
-    assert_eq!(here.judge(&before, "a.de", None, &Tables::Unknown), Holds::No);
-    assert_eq!(judge(&here, &here.seen(), "a.de", &["posts"]), Holds::Yes);
-    // The same for a thing that the other server made, and for one that this one made before the other had heard of it.
-    assert_eq!(judge(&here, &there.seen(), "a.de", &["posts"]), Holds::Yes);
+    assert_eq!(answer(&here, &before, "a.de", &["posts"]), Holds::No);
+    assert_eq!(answer(&here, &before, "a.de", &["users"]), Holds::Yes);
+    assert_eq!(answer(&here, &before, "b.de", &["posts"]), Holds::Yes);
+    assert_eq!(here.judge(&before, "a.de", Of::Answer(&Tables::Unknown)), Holds::No);
+    assert_eq!(answer(&here, &here.seen(), "a.de", &["posts"]), Holds::Yes);
+    // The same for one that the other server asked for, and for one that this one asked for before the other had heard of it.
+    assert_eq!(answer(&here, &there.seen(), "a.de", &["posts"]), Holds::Yes);
     here.note(&[written("a.de", &["users"])]);
-    assert_eq!(judge(&here, &there.seen(), "a.de", &["users"]), Holds::No);
-    // One page.
+    assert_eq!(answer(&here, &there.seen(), "a.de", &["users"]), Holds::No);
+    // A write that nobody could read.
     let seen = here.seen();
-    here.hear(&there.note(&[Change { site: "a.de".to_string(), what: What::Page("/p".to_string()) }]).expect("a word"));
-    assert_eq!(judge(&here, &seen, "a.de", &[]), Holds::No);
-    assert_eq!(here.judge(&seen, "a.de", Some("/q"), &Tables::Unknown), Holds::Yes);
+    here.hear(&there.note(&[change("a.de", What::Tables(Tables::Unknown))]).expect("a word"));
+    assert_eq!(answer(&here, &seen, "a.de", &["users"]), Holds::No);
+}
+
+#[test]
+fn a_page_is_old_when_something_was_written_that_pages_show_and_not_with_every_table() {
+    let (mut here, mut there) = (Changes::new("me", 1), Changes::new("s1", 7));
+    let mut told = |what: What| {
+        let seen = here.seen();
+        here.hear(&there.note(&[change("a.de", what)]).expect("a word"));
+        ["/p", "/q"].map(|page| here.judge(&seen, "a.de", Of::Page(page)))
+    };
+    assert_eq!(told(What::Tables(tables(&["views"]))), [Holds::Yes, Holds::Yes]);
+    assert_eq!(told(What::Tables(Tables::Unknown)), [Holds::Yes, Holds::Yes]);
+    assert_eq!(told(What::Page("/p".to_string())), [Holds::No, Holds::Yes]);
+    assert_eq!(told(What::Shown), [Holds::No, Holds::No]);
+    assert_eq!(told(What::All), [Holds::No, Holds::No]);
 }
 
 #[test]
@@ -65,11 +89,11 @@ fn an_announced_change_leaves_things_unsure_until_it_comes() {
     let _lost = there.note(&[written("a.de", &["posts"])]);
     let (boot, last) = there.numbers().says();
     assert!(!here.hear_of(&Arc::from("s1"), boot, last));
-    assert_eq!(here.judge(&seen, "a.de", None, &tables(&["posts"])), Holds::Unsure);
+    assert_eq!(answer(&here, &seen, "a.de", &["posts"]), Holds::Unsure);
     let gap = here.numbers().gaps().remove(0);
     here.hear(&there.numbers().missed(&gap).expect("it is kept"));
-    assert_eq!(here.judge(&seen, "a.de", None, &tables(&["posts"])), Holds::No);
-    assert_eq!(here.judge(&seen, "a.de", None, &tables(&["users"])), Holds::Yes);
+    assert_eq!(answer(&here, &seen, "a.de", &["posts"]), Holds::No);
+    assert_eq!(answer(&here, &seen, "a.de", &["users"]), Holds::Yes);
 }
 
 #[test]
@@ -82,9 +106,9 @@ fn a_server_that_starts_again_makes_old_what_was_made_before_and_nothing_after()
     let mut there = Changes::new("s1", 8);
     let heard = here.hear(&there.note(&[written("b.de", &["posts"])]).expect("a word"));
     assert!(heard.judge_all);
-    assert_eq!(here.judge(&seen, "a.de", None, &tables(&["other"])), Holds::No);
+    assert_eq!(answer(&here, &seen, "a.de", &["other"]), Holds::No);
     // Its numbers begin at one again: the fifty of before do not count against what is made now.
-    assert_eq!(here.judge(&here.seen(), "a.de", None, &tables(&["posts"])), Holds::Yes);
+    assert_eq!(answer(&here, &here.seen(), "a.de", &["posts"]), Holds::Yes);
 }
 
 #[test]
@@ -95,7 +119,7 @@ fn more_names_than_are_noted_make_things_old_and_not_kept() {
         here.note(&[written("a.de", &[&format!("t{at}")])]);
     }
     assert!(here.sites["a.de"].tables.len() <= MOST_NAMES);
-    assert_eq!(here.judge(&seen, "a.de", None, &tables(&["t0"])), Holds::No);
+    assert_eq!(answer(&here, &seen, "a.de", &["t0"]), Holds::No);
     let many: Vec<Change> = (0..3_000).map(|at| written("b.de", &[&format!("t{at}")])).collect();
     assert_eq!(here.note(&many).map(|word| word.lines), Some(vec!["b.de *".to_string()]));
 }
@@ -152,7 +176,7 @@ fn whatever_the_network_does_no_old_thing_holds() {
             }
             for (seen, table, touched) in &made {
                 if touched.iter().any(|number| here.knows(number)) {
-                    assert_eq!(here.judge(seen, "a.de", None, &tables(&[table])), Holds::No, "{seen:?} {table} {touched:?}");
+                    assert_eq!(answer(&here, seen, "a.de", &[table]), Holds::No, "{seen:?} {table} {touched:?}");
                 }
             }
         }
@@ -169,10 +193,10 @@ fn whatever_the_network_does_no_old_thing_holds() {
             }
         }
         for (seen, table, touched) in &made {
-            let holds = here.judge(seen, "a.de", None, &tables(&[table]));
+            let holds = answer(&here, seen, "a.de", &[table]);
             assert_ne!(holds, Holds::Unsure);
             assert!(touched.is_empty() || holds == Holds::No, "everything has come, and {seen:?} {table} still holds: {touched:?}");
         }
-        assert_eq!(here.judge(&here.seen(), "a.de", None, &tables(&["t1"])), Holds::Yes);
+        assert_eq!(answer(&here, &here.seen(), "a.de", &["t1"]), Holds::Yes);
     }
 }
