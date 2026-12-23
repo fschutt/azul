@@ -30,17 +30,22 @@ use std::{
 use azlin_sdt::rng::{OsRng, Rng};
 
 use crate::{
-    gate::{Denied, Permit},
+    gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
-    instance::Instance,
+    instance::{Instance, Reached},
     logs,
     mounts,
+    phpwire::is_from_a_person,
     runner::Runner,
     stands::Stands,
 };
 
 /// The answers of an app may have a longer head than the requests of a visitor.
 const ANSWER_HEAD_FACTOR: usize = 4;
+/// The most seconds that somebody who writes or is signed in waits for a place.
+const PATIENCE: u64 = 30;
+/// How many times the queue of the readers who writes, buys or is signed in may wait in.
+pub(crate) const PERSONS: usize = 2;
 /// Interim answers (`100 Continue`) that are skipped before the real one.
 const MAX_INTERIM: usize = 4;
 
@@ -265,9 +270,7 @@ fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, port: u16, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool) -> Result<Done, Failure> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|error| Failure::new(502, format!("the app does not accept a connection: {error}")))?;
+fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, mut stream: TcpStream, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool) -> Result<Done, Failure> {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(instance.plan.run.limits.request_seconds.max(1))));
     let sent = (|| {
@@ -452,10 +455,11 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     instance.logs().line("request", &format!("{id} {} {} {status} {}ms {sent}B v{} (mount file)", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
 }
 
-/// A request that may go to the app now.
+/// A request that may go to the app now, the process that makes its page, and the connection to it.
 struct Admitted {
     permit: Permit,
-    port: u16,
+    reached: Reached,
+    app: TcpStream,
 }
 
 /// Why a request got no place in the app.
@@ -464,26 +468,45 @@ enum Turned {
     Busy,
     /// The app started again while the request was in the queue, and is not ready yet.
     Restarting,
+    /// The process is there and there is no connection to it.
+    NotReached(io::Error),
 }
 
-/// Waits for a place in the app. When the app starts again meanwhile, the request gives its place back, so that the start is not held up, and
-/// waits `patience` for the new process.
-fn place_in(instance: &Instance, patience: Duration) -> Result<Admitted, Turned> {
-    let limits = &instance.plan.run.limits;
-    let queue = usize::try_from(limits.queue).unwrap_or(usize::MAX);
-    let until = Instant::now() + patience;
+/// How a request stands in the queue for its place.
+struct Queued {
+    rank: Rank,
+    /// The requests that may wait beside it.
+    beside: usize,
+    wait: Duration,
+}
+
+/// Waits for a place in the app. When its only process starts again meanwhile, the request gives its place back, so that the start is not held up, and
+/// waits `patience` for the new process. A process that refuses the connection has ended: nothing of the request was sent, so it goes to another one.
+fn place_in(instance: &Instance, queued: &Queued, patience: Duration) -> Result<Admitted, Turned> {
+    let began = Instant::now();
+    // However often it stands in the queue, it waits no longer than once.
+    let (until, end) = (began + patience, began + patience.max(queued.wait));
     loop {
-        let permit = instance.gate().acquire(1, queue, Duration::from_secs(limits.queue_seconds)).map_err(|denied| match denied {
+        let round = end.min(Instant::now() + queued.wait);
+        let permit = instance.gate().acquire_as(queued.rank, 1, queued.beside, round.saturating_duration_since(Instant::now())).map_err(|denied| match denied {
             Denied::QueueFull => Turned::QueueFull,
             Denied::Waited => Turned::Busy,
         })?;
-        if let Some(port) = instance.port() {
-            return Ok(Admitted { permit, port });
+        if let Some(reached) = instance.reach(round) {
+            match TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, reached.port())), Duration::from_secs(5)) {
+                Ok(app) => return Ok(Admitted { permit, reached, app }),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    instance.refuses(&reached);
+                    continue;
+                }
+                Err(error) => return Err(Turned::NotReached(error)),
+            }
         }
         drop(permit);
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() || instance.wait_ready(left).is_err() {
-            return Err(Turned::Restarting);
+            // With workers every process may be at work the whole time.
+            return Err(if instance.port().is_some() { Turned::Busy } else { Turned::Restarting });
         }
     }
 }
@@ -515,7 +538,11 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return false;
         }
     };
-    let stands = || instance.state().stands();
+    let stands = || instance.stands();
+    let Some(_connected) = instance.connect(limits.share_of_a_site()) else {
+        refuse(writer, 503, "this site has as many connections as one site gets: try again in a moment", Some(5), Stands::Started);
+        return false;
+    };
     let framing = match http::framing(&request.headers) {
         Ok(framing) => framing,
         Err(why) => {
@@ -570,13 +597,38 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return true;
         }
     };
-    let Admitted { permit, port } = match place_in(&instance, patience) {
+    let mut beside = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
+    let mut seconds = run_limits.queue_seconds;
+    // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
+    let rank = if is_from_a_person(request) {
+        // What somebody wrote is not lost because many read: it waits longer, behind a longer queue. The proxy itself waits
+        // for the answer a little longer than a page may take, so the wait here is at most half of that.
+        beside = beside.saturating_mul(PERSONS);
+        seconds = seconds.max((run_limits.request_seconds / 2).min(PATIENCE));
+        Rank::First
+    } else {
+        Rank::Reader
+    };
+    let Admitted { permit, reached, app } = match place_in(&instance, &Queued { rank, beside, wait: Duration::from_secs(seconds) }, patience) {
         Ok(admitted) => admitted,
         Err(turned) => {
             let (text, app) = match turned {
+                Turned::NotReached(error) => {
+                    let text = format!("the app does not accept a connection: {error}");
+                    refuse(writer, 502, &text, Some(5), stands());
+                    instance.logs().line("request", &format!("{id} {} {} 502 {}ms 0B v{} ({text})", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
+                    return true;
+                }
                 Turned::QueueFull => ("the app is busy and its queue is full: try again in a moment", Stands::Started),
                 Turned::Busy => ("the app is busy: try again in a moment", Stands::Started),
-                Turned::Restarting => ("the app is restarting: try again in a moment", stands()),
+                Turned::Restarting => (
+                    "the app is restarting: try again in a moment",
+                    match stands() {
+                        // Its process is about to be another one.
+                        Stands::Started | Stands::Starting => Stands::Starting,
+                        ended @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => ended,
+                    },
+                ),
             };
             refuse(writer, 503, text, Some(5), app);
             return true;
@@ -584,11 +636,12 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
-    let outcome = exchange(&instance, request, &id, &mut spool, port, writer, deadline, limits.head_bytes, &mut head_sent);
+    let outcome = exchange(&instance, request, &id, &mut spool, app, writer, deadline, limits.head_bytes, &mut head_sent);
     // Before the place is free: the next one in the queue must not be given to a process that hangs.
     if matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })) {
-        instance.restart("a request ran over its time");
+        instance.over_time(&reached);
     }
+    drop(reached);
     drop(permit);
     drop(inflight);
     let done = match outcome {

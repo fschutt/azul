@@ -316,6 +316,8 @@ Restart=on-failure
 RestartSec=5
 WatchdogSec={watchdog}
 NotifyAccess=main
+# When the memory of the server runs out, the apps end before the proxy.
+OOMScoreAdjust=-900
 UMask=0077
 RuntimeDirectory=azproxy{suffix}
 RuntimeDirectoryMode=0700

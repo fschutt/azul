@@ -4500,6 +4500,19 @@ azworkspace-site-ready = Ready
 azworkspace-site-starting = Starting
 azworkspace-site-failed-state = Failed
 azworkspace-site-memory-of = { $used } of { $total }
+azworkspace-site-app-memory = App memory
+azworkspace-site-app-memory-now = { $memory }, { $count ->
+    [one] { $count } process
+   *[other] { $count } processes
+}
+azworkspace-site-app-memory-ended = { $memory }, ended { $count ->
+    [one] once
+   *[other] { $count } times
+}: not enough memory
+azworkspace-site-app-memory-no-process = No process runs
+azworkspace-site-app-memory-not-started = Not started on this server
+azworkspace-site-app-memory-no-answer = The app runner does not answer
+azworkspace-site-app-memory-not-known = Not known
 azworkspace-site-free = Kept free
 azworkspace-site-certificate = Certificate
 azworkspace-site-days = { $days } days
