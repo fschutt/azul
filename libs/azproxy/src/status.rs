@@ -42,6 +42,7 @@ fn write_there(file: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     }
     let temp = file.with_extension(format!("tmp-{}", std::process::id()));
+    // drop: one of a crash may lie there; when it cannot go, create_new below fails and that is returned
     let _ = fs::remove_file(&temp);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -49,6 +50,7 @@ fn write_there(file: &Path, bytes: &[u8]) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let written = options.open(&temp).and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all())).and_then(|()| fs::rename(&temp, file));
     if written.is_err() {
+        // drop: the error of the writing is the one the caller gets
         let _ = fs::remove_file(&temp);
     }
     written
