@@ -42,7 +42,7 @@ azmeet-messages-damaged = { $count ->
  }
 azmeet-own-record-refused = Andere Mitglieder können dieses Gerät nicht prüfen.
 azmeet-own-record-missing = Der Besprechungsserver führt dieses Gerät nicht mehr.
-azmeet-left-out-by = Dieses Gerät nehmen nicht an: { $names }.
+azmeet-left-out-by = Diese Mitglieder nehmen dieses Gerät nicht an: { $names }.
 azmeet-register-again = Neu anmelden
 azmeet-not-accepted = Nicht angenommen
 azmeet-not-accepted-signature = Signatur stimmt nicht

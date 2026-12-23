@@ -1053,8 +1053,8 @@ impl ChatRoom {
             OwnRecord::NotListed => Some(Text::key("azmeet-own-record-missing")),
             // one member's word, which nobody can check: it is said whose
             OwnRecord::LeftOut => {
-                let names = self.left_out_by.keys().map(|device| self.shown_name(device)).collect();
-                Some(Phrase::new("azmeet-left-out-by").arg("names", azul_appkit::l10n::and_list(names)).into())
+                let names: Vec<String> = self.left_out_by.keys().map(|device| self.shown_name(device)).collect();
+                Some(Phrase::new("azmeet-left-out-by").arg("names", names.join(", ")).into())
             }
         };
         lines.extend(own.map(|text| RoomLine { text, way_out: Some(WayOut::RegisterAgain) }));
