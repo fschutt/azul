@@ -144,7 +144,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--and-wait", "", "wait for the job (2 minutes unless --timeout says more) and print the answer of wait"),
             ("--timeout", "T", "how long --and-wait waits, such as 90s, 30m or 2h"),
             NODE,
-            ("-n", "NAME", "the network the job runs in: the network of this machine (azci network shows its name) or ci.azlin.io for the hosted network"),
+            ("-n", "NAME", "the network the job runs in: the network of this machine (azci network shows its name)"),
             ("--network", "NAME", "the same as -n"),
             ("--on-push", "", "with ci:EVENT: run every new commit of the remote as it arrives, from a service of your user"),
             ("--remote", "NAME", "with --on-push: the remote to look at (origin)"),

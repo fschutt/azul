@@ -6,6 +6,6 @@ connect-your-domain | Connect your domain | Add the DNS lines for mail, let Clou
 set-up-mail | Set up mail | Install the mail server, make mailboxes and read the health of mail
 send-mail-reliably | Send mail reliably | Open port 25 with your server company or send through a relay
 people-and-groups | People and groups | Roles, departments, teams, projects, group rules and removing a person
-ci-runners | CI runners | Add runner machines, secret names, agents and confidential compute
-publish-a-page | Publish a page | Serve a page from your own Pages VMs or a share link, with versions and rollback
+ci-runners | CI runners | Add runner machines, secret names and agents
+publish-a-page | Publish a page | Serve a page from your own Pages VMs, with versions and rollback
 mail-to-storage | Mail to your storage | Copy mail to your team drive and choose what happens to the server copy

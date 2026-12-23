@@ -133,7 +133,7 @@ azci watch CODE --hook ./on-end.sh
 
 - `--attach`: show the log until the job ends, exit with its exit code.
 - `--and-wait`: wait up to 2 minutes (or `--timeout T`, such as `90s`, `30m`, `2h`) and print the answer of `wait`.
-- `--node NAME`: run on that machine. `-n NAME` or `--network NAME`: the network the job runs in; `ci.azlin.io` is the hosted network.
+- `--node NAME`: run on that machine. `-n NAME` or `--network NAME`: the network the job runs in; `ci.azlin.io` is the hosted network of Azlin, which opens later.
 - `--use PKG`, `--tool NAME`, `--engine E`: packages, tools and engine of the job.
 - `--secret NAME`, `--repo R`, `--env E`, `--store NAME`: secrets, see [Secrets](/ci/docs/secrets).
 - `--logs-to PLACE`, `--artifacts-to PLACE`: send the logs and the files of a run to a folder or a drive, see [Drive integration](/ci/docs/drive-integration).

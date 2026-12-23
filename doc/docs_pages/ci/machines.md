@@ -106,7 +106,7 @@ azci native list
 
 ## Reference
 
-- `azci network [create NAME [--name MACHINE] | remove MACHINE]`: NAME is lower case letters, digits, hyphens and dots, at most 32 characters. Names ending in `.azlin.io` belong to the hosted network.
+- `azci network [create NAME [--name MACHINE] | remove MACHINE]`: NAME is lower case letters, digits, hyphens and dots, at most 32 characters. Names ending in `.azlin.io` belong to the hosted network of Azlin, which opens later.
 - `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE]`: waits up to 10 minutes for an accept. `--id SHORT` picks one of two networks with the same name.
 - `azci leave`: takes this machine out. The last machine that leaves ends the network.
 - `azci node requests | accept NAME CODE | refuse NAME | ask NAME CODE`
