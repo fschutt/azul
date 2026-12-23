@@ -147,6 +147,46 @@ mod remote {
         assert!(shared.to_text().contains("deleted: its unit, its settings, its folder with the keys and the pages, and its user\n"), "{}", shared.to_text());
     }
 
+    /// The folder with the keys could not be deleted. The command does not say that it is gone, and it can be said again.
+    #[test]
+    fn a_part_that_is_still_there_after_the_uninstall_is_named_and_the_proxy_stays_in_the_list() {
+        let (_dir, home) = home_with(&[("one", "u@example.org")]);
+        let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\nPROGRAM=removed\nSTAYS=folder\nSTAYS=user\n", ""), output(0, "SERVICE=none\nPROGRAM=removed\n", "")]);
+        pinned(&home, &ssh);
+        let left = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap_err();
+        assert_eq!((left.exit, left.code.as_str()), (1, "uninstall-left"));
+        assert!(left.message.contains("the folder /var/lib/azproxy with its keys and pages, and the user azproxy"), "{}", left.message);
+        assert_eq!(home.names(), ["one"]);
+        remove(&ssh, &home, "one", How::Uninstall, 8).unwrap();
+        assert!(home.names().is_empty());
+    }
+
+    /// The script itself, in a home of its own, with a `systemctl` that says yes and an `rm` that leaves folders alone.
+    #[test]
+    fn the_script_looks_at_what_is_left_and_does_not_believe_its_own_rm() {
+        use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
+        let instance = Instance::default().in_mode(crate::unit::Mode::User);
+        for (rm, left) in [("#!/bin/sh\ncase \"$1\" in -rf) exit 1;; esac\nexec /bin/rm \"$@\"\n", vec!["the folder ~/.local/share/azproxy with its keys and pages".to_string()]), ("#!/bin/sh\nexec /bin/rm \"$@\"\n", Vec::new())] {
+            let dir = azul_storage::testing::TempDir::new("uninstall");
+            let (home, tools) = (dir.path().join("home"), dir.path().join("tools"));
+            for folder in [".local/share/azproxy/keys", ".local/bin", ".config/azproxy", ".config/systemd/user"] {
+                fs::create_dir_all(home.join(folder)).unwrap();
+            }
+            fs::write(home.join(".local/share/azproxy/keys/proxy.key"), "x").unwrap();
+            fs::write(home.join(".local/bin/azproxy"), "x").unwrap();
+            fs::create_dir_all(&tools).unwrap();
+            for (name, text) in [("systemctl", "#!/bin/sh\nexit 0\n"), ("rm", rm)] {
+                fs::write(tools.join(name), text).unwrap();
+                fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+            let ran = Command::new("sh").arg("-c").arg(remove_script(&instance, true)).env("HOME", &home).env("PATH", path).output().unwrap();
+            let said = String::from_utf8(ran.stdout).unwrap();
+            assert!(ran.status.success() && said.contains("PROGRAM=removed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+            assert_eq!((stays(&said, &instance), home.join(".local/share/azproxy").exists()), (left.clone(), !left.is_empty()), "{said}");
+        }
+    }
+
     #[test]
     fn an_uninstalled_service_of_the_user_names_what_went_and_no_user() {
         let (_dir, home) = home_with(&[("one", "u@example.org")]);
