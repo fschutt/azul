@@ -1,5 +1,4 @@
-//! The phone's quick-action sheet for an open document (azul's `ActionSheet`): Show, switch
-//! collaboration on or off, the exports (PDF, Word, Markdown: written into the exports folder, then handed to
+//! The phone's quick-action sheet for an open document (azul's `ActionSheet`): Show, Share, the exports (PDF, Word, Markdown: written into the exports folder, then handed to
 //! the person by `commands::share_out`), Close. It opens from a long press on a document's row of the sidebar
 //! and lies over the whole frame; a scrim tap or Escape closes it. A desktop has no sheet (it has
 //! the ribbon, the File pages and the keys).
@@ -28,27 +27,17 @@ const EXPORT_PDF: usize = 4;
 const EXPORT_MD: usize = 5;
 const EXPORT_DOCX: usize = 6;
 
-/// What a row of the sheet asks for document `index`, whose collaboration is `collab` now.
+/// What a row of the sheet asks for document `index`.
 #[must_use]
-pub(crate) fn command_of(tag: usize, index: usize, collab: bool) -> Option<Command> {
+pub(crate) fn command_of(tag: usize, index: usize) -> Option<Command> {
     match tag {
         SHOW => Some(Command::Switch(index)),
-        COLLAB => Some(Command::Collab(index, !collab)),
+        COLLAB => Some(Command::Collab(index)),
         EXPORT_PDF => Some(Command::ExportOf(index, Export::Pdf)),
         EXPORT_MD => Some(Command::ExportOf(index, Export::Markdown)),
         EXPORT_DOCX => Some(Command::ExportOf(index, Export::Word)),
         CLOSE => Some(Command::Close(index)),
         _ => None,
-    }
-}
-
-/// The key of the collaboration row's words: it offers the state it would switch to.
-#[must_use]
-pub(crate) const fn collab_key(on: bool) -> &'static str {
-    if on {
-        "azwriter-sheet-collab-off"
-    } else {
-        "azwriter-sheet-collab-on"
     }
 }
 
@@ -63,7 +52,7 @@ pub(crate) fn sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
         .with_open(true)
         .with_on_event(app.clone(), on_sheet as ActionSheetOnEventCallbackType)
         .with_item(ActionSheetItem::create(label("azwriter-sheet-show"), "description", SHOW))
-        .with_item(ActionSheetItem::create(label(collab_key(doc.collab)), "group_add", COLLAB))
+        .with_item(ActionSheetItem::create(label("azshare-title"), "group_add", COLLAB))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-export-pdf"), "picture_as_pdf", EXPORT_PDF))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-export-word"), "description", EXPORT_DOCX))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-export-md"), "article", EXPORT_MD))
@@ -75,14 +64,12 @@ pub(crate) fn sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
 extern "C" fn on_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSheetEvent) -> Update {
     let asked = match data.downcast_mut::<AppState>() {
         Some(mut st) => {
-            let index = st.sheet_doc.take();
-            let collab = index.and_then(|i| st.open.get(i)).is_some_and(|d| d.collab);
-            index.map(|i| (i, collab))
+            st.sheet_doc.take()
         }
         None => return Update::DoNothing,
     };
     let command = match (event.kind, asked) {
-        (ActionSheetEventKind::ItemChosen, Some((index, collab))) => command_of(event.tag, index, collab),
+        (ActionSheetEventKind::ItemChosen, Some(index)) => command_of(event.tag, index),
         _ => None,
     };
     match command {

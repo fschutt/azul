@@ -97,6 +97,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         | WsJob::Releases { .. }
         | WsJob::LookInstall { .. }
         | WsJob::Runs(_)
+        | WsJob::Ci(_)
         | WsJob::Monitor(_)
         | WsJob::Times(_)
         // the copies of the keys are made with every sign-in
@@ -125,6 +126,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Buy(job) => next(job.kind(), Left::Order),
         WsJob::Upgrade(job) => next(job.kind(), Left::MailServer),
         WsJob::Move(job) => next(job.kind(), Left::Names),
+        WsJob::Zone(job) => next(job.kind(), Left::Names),
         WsJob::Drive(job) => next(job.kind(), Left::Drive),
         WsJob::GroupsFile(job) => next(job.kind(), Left::Settings),
         WsJob::Team(job) => next(job.kind(), Left::Settings),
@@ -213,12 +215,14 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Buy(_)
         | WsJob::Secrets(_)
         | WsJob::Runs(_)
+        | WsJob::Ci(_)
         | WsJob::Monitor(_)
         | WsJob::Pages(_)
         | WsJob::Mesh(_)
         | WsJob::File(_)
         | WsJob::Login(_)
         | WsJob::PageConnect(_)
+        | WsJob::Zone(_)
         | WsJob::Databases(_)
         | WsJob::Site(_)
         | WsJob::Access(_)

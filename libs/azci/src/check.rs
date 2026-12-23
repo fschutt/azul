@@ -49,6 +49,11 @@ const DEEPEST_SCRIPT: usize = 5;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
+/// The most characters of the name of what a finding is about, and of its note: a script can be one word.
+const LONGEST_WHAT: usize = 1_000;
+const LONGEST_NOTE: usize = 2_000;
+/// The bytes of all that a check keeps of a file. When they are full the check ends, and says so ([`Report::is_cut`]).
+const MOST_KEPT: usize = 256 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
 /// A script that one step calls this often or more is told in one diagnostic with its count.
@@ -187,7 +192,7 @@ pub struct StepWasm {
 const LONGEST_LABEL: usize = 60;
 
 /// The name of a step, else the first line of its script, else the action it uses.
-fn step_label(step: &Step) -> String {
+pub(crate) fn step_label(step: &Step) -> String {
     let text = if !step.name.is_empty() {
         step.name.clone()
     } else {
@@ -278,6 +283,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         artifacts: false,
         demands: Vec::new(),
         commands: Vec::new(),
+        kept: 0,
         images: Ok(docker_image::Table::default()),
         reach: Reach::none(),
         scope: Scope::default(),
@@ -327,6 +333,8 @@ pub struct Report {
     pub demands: Vec<Demand>,
     /// The programs that the steps start, also in the scripts of the checkout that they start.
     pub commands: Vec<Ran>,
+    /// The file is too large for a check: something was not looked at, and a job that reads as fine may not be.
+    pub is_cut: bool,
 }
 
 /// Whether the check knows what stands in for an action, or why nothing does.
@@ -493,6 +501,8 @@ struct Checker<'a> {
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
+    /// The bytes of the texts that are kept here, against [`MOST_KEPT`].
+    kept: usize,
     /// The images that the tools of the store stand in for.
     images: Result<docker_image::Table, String>,
     /// The platform, the cell and the inputs of the local action the step being read is in.
@@ -578,7 +588,7 @@ fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
 }
 
 /// What every job is, from the evidence of its commands: the highest class of its steps.
-fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
+fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], is_full: bool, verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
     let mut out = Vec::new();
     for job in workflow.defined().into_iter().filter(|job| job.condition != Tri::False) {
         let mine: Vec<&Evidence> = evidence.iter().filter(|e| e.job == job.key).collect();
@@ -649,7 +659,7 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
         };
         // a list that is full left something out, and nobody knows what
         let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.counted).collect();
-        if evidence.len() >= MOST_FINDINGS {
+        if is_full {
             found.insert(None);
         }
         out.push(JobClass {
@@ -679,9 +689,18 @@ impl Checker<'_> {
         self.add_linux(site, kind, what, verdict, note, None);
     }
 
+    /// Takes `bytes` and the names of `site` out of what the check may keep. `false`: there is no room.
+    fn keeps(&mut self, site: &Site, bytes: usize) -> bool {
+        if self.kept <= MOST_KEPT {
+            self.kept += 64 + site.job.len() + site.cell.len() + site.via.as_ref().map_or(0, String::len) + bytes;
+        }
+        self.kept <= MOST_KEPT
+    }
+
     /// [`Checker::add`] for a finding that may be a program of a `@linux` step.
     fn add_linux(&mut self, site: &Site, kind: Need, what: &str, verdict: Verdict, note: String, linux: Option<String>) {
-        if self.findings.len() >= MOST_FINDINGS {
+        let (short, line) = (crate::textfmt::cut(what, LONGEST_WHAT), crate::textfmt::cut(&note, LONGEST_NOTE));
+        if self.findings.len() >= MOST_FINDINGS || !self.keeps(site, short.len() + line.len()) {
             return;
         }
         self.findings.push(Finding {
@@ -689,12 +708,12 @@ impl Checker<'_> {
             cell: site.cell.clone(),
             step: site.step,
             kind,
-            what: what.to_string(),
+            what: short,
             verdict,
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             linux,
-            note,
+            note: line,
             via: site.via.clone(),
         });
     }
@@ -777,6 +796,9 @@ impl Checker<'_> {
                 .filter(|a| !a.starts_with('-'))
                 .collect();
             for name in crates {
+                if !self.keeps(site, name.len()) {
+                    break;
+                }
                 self.installed.insert((site.cell.clone(), name.to_string()));
             }
         }
@@ -815,6 +837,7 @@ impl Checker<'_> {
             return known.clone();
         }
         let commands = self.read_script(&path);
+        self.kept += commands.iter().flatten().map(size_of_command).sum::<usize>();
         self.scripts.insert(path, commands.clone());
         commands
     }
@@ -843,7 +866,10 @@ impl Checker<'_> {
     }
 
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
-        let path = path.trim_start_matches("./");
+        let path = &one_spelling(path);
+        if !self.keeps(site, path.len()) {
+            return;
+        }
         if seen.iter().any(|p| p == path) {
             return;
         }
@@ -925,8 +951,13 @@ impl Checker<'_> {
         self.note_counted(site, text, judgement, counted);
     }
 
+    /// Whether the evidence takes no more: something of it can be missing then.
+    fn is_full(&self) -> bool {
+        self.evidence.len() >= MOST_FINDINGS || self.kept > MOST_KEPT
+    }
+
     fn note_counted(&mut self, site: &Site, text: String, judgement: Judgement, counted: Option<Class>) {
-        if self.evidence.len() >= MOST_FINDINGS {
+        if self.is_full() || !self.keeps(site, text.len()) {
             return;
         }
         self.evidence.push(Evidence {
@@ -946,10 +977,11 @@ impl Checker<'_> {
             let root = self.root;
             let path_state = |p: &str| checkout_path_state(root, p);
             let read_text = |p: &str| checkout_text(root, p);
-            let earlier: Vec<(usize, String, Option<Class>)> = self
-                .evidence
+            // the jobs are looked at one after the other: what is there of this one stands at the end
+            let first = self.evidence.iter().rposition(|e| e.cell != site.cell).map_or(0, |last| last + 1);
+            let earlier: Vec<(usize, String, Option<Class>)> = self.evidence[first..]
                 .iter()
-                .filter(|e| e.cell == site.cell && e.step.zip(site.step).is_some_and(|(a, b)| a <= b))
+                .filter(|e| e.step.zip(site.step).is_some_and(|(a, b)| a <= b))
                 .map(|e| (e.step.unwrap_or(0), e.text.clone(), e.judgement.class))
                 .collect();
             let cx = Context {
@@ -971,7 +1003,8 @@ impl Checker<'_> {
     fn push_demand(&mut self, demand: Demand) {
         // the door of a job gives it a token for GitHub
         let given = demand.kind == Ask::Secret && demand.what == crate::action_context::TOKEN && self.reach.has_a_door();
-        if !given && self.demands.len() < ready::MOST_DEMANDS {
+        if !given && self.demands.len() < ready::MOST_DEMANDS && self.kept <= MOST_KEPT {
+            self.kept += demand.job.len() + demand.what.len();
             self.demands.push(demand);
         }
     }
@@ -999,14 +1032,21 @@ impl Checker<'_> {
     }
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
+        if self.kept > MOST_KEPT {
+            return;
+        }
         self.classify(site, command);
-        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS {
+        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, size_of_command(command)) {
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
             let closed = self.reach.closed(command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
+        }
+        // of the programs that start another one, this is the one that a guest does not have by itself
+        if command.wrappers.iter().any(|wrapper| wrapper == "xargs") {
+            self.program(site, "xargs");
         }
         match command.kind {
             Kind::Dynamic => self.add(
@@ -1143,7 +1183,7 @@ impl Checker<'_> {
         self.apt_commands += 1;
         let recommends = !apt::no_recommends(&command.args);
         for word in known.into_iter().map(|p| (p, false)).chain(dynamic.into_iter().map(|p| (p, true))) {
-            if self.packages.len() >= MOST_FINDINGS {
+            if self.packages.len() >= MOST_FINDINGS || !self.keeps(site, word.0.len()) {
                 break;
             }
             self.packages.push(PackageUse {
@@ -1440,8 +1480,12 @@ pub fn check_here(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path
 
 /// [`check_here`] for a machine whose jobs reach something: a command that goes there is no reason to leave the job out.
 pub fn check_reaching(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, reach: Reach) -> Report {
-    let source = crate::action_fetch::GitHub::public();
-    let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), &source));
+    check_from(&crate::action_fetch::GitHub::public(), workflow, catalogue, root, reach)
+}
+
+/// [`check_reaching`], with the place that the actions come from which this machine does not keep.
+pub fn check_from(source: &dyn crate::action_fetch::Source, workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, reach: Reach) -> Report {
+    let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), source));
     check_all(workflow, catalogue, root, shelf.as_ref().map(|shelf| shelf as &dyn Actions), reach)
 }
 
@@ -1471,6 +1515,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         artifacts: false,
         demands: Vec::new(),
         commands: Vec::new(),
+        kept: 0,
         images: root.map_or_else(|| Ok(docker_image::Table::built_in()), docker_image::Table::of),
         scope: Scope::default(),
     };
@@ -1506,7 +1551,11 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         let worst = jobs.entry(finding.job.clone()).or_insert(Verdict::Ok);
         *worst = (*worst).max(finding.verdict);
     }
-    let classes = classify_jobs(workflow, &checker.evidence, &jobs);
+    let is_cut = checker.is_full() || checker.findings.len() >= MOST_FINDINGS;
+    if is_cut {
+        checker.tell("the file is too large for a check: something was not looked at".to_string());
+    }
+    let classes = classify_jobs(workflow, &checker.evidence, checker.is_full(), &jobs);
     let steps_wasm = steps_wasm(workflow, &checker.findings);
     Report {
         file: workflow.file.clone(),
@@ -1527,7 +1576,21 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         steps_wasm,
         demands: checker.demands,
         commands: checker.commands,
+        is_cut,
     }
+}
+
+/// The bytes that a kept command takes, each word with a place in the memory of its own.
+fn size_of_command(command: &Command) -> usize {
+    let words = command.args.iter().chain(&command.env).chain(&command.wrappers);
+    size_of::<Command>() + command.program.len() + words.map(|word| size_of::<String>() + 16 + word.len()).sum::<usize>()
+}
+
+/// A path in the checkout by one spelling: `x//s.sh` and `./x/./s.sh` are `x/s.sh`.
+fn one_spelling(path: &str) -> String {
+    let path = path.trim_start_matches("./");
+    let is_plain = |part: &&str| !part.is_empty() && *part != ".";
+    if path.starts_with('/') { path.to_string() } else { path.split('/').filter(is_plain).collect::<Vec<_>>().join("/") }
 }
 
 impl Report {
@@ -2028,10 +2091,12 @@ pub fn require_tool_list(catalogue: &Catalogue) -> Result<(), String> {
 }
 
 pub fn repo_root() -> Option<std::path::PathBuf> {
-    let here = std::env::current_dir().ok()?;
-    here.ancestors()
-        .find(|folder| crate::workflow::FOLDERS.iter().any(|place| folder.join(place).is_dir()))
-        .map(Path::to_path_buf)
+    root_above(&std::env::current_dir().ok()?)
+}
+
+/// The folder with the workflows that `folder` is in: itself, or one above it.
+pub fn root_above(folder: &Path) -> Option<std::path::PathBuf> {
+    folder.ancestors().find(|folder| crate::workflow::FOLDERS.iter().any(|place| folder.join(place).is_dir())).map(Path::to_path_buf)
 }
 
 /// The folder of the downloaded package indexes, next to the tool cache.
@@ -2162,12 +2227,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             at = crate::ci_run::ref_of(&crate::ci_run::Arguments::default(), &root, Some(&name), &crate::ci_run::variable)?.0;
             let mut selection = ci_files::select(&root, &name, at.as_ref())?;
             notes = selection.notes;
-            // a check starts nothing: a file that is out because the branch is not known is looked at, and its line says what keeps it out
-            let open = at.as_ref().is_none_or(|at| name.starts_with("pull_request") && at.base().is_none());
-            if open {
-                selection.files.extend(std::mem::take(&mut selection.kept_out).into_iter().map(|(file, _)| file));
-                selection.files.sort();
-            }
+            // a check starts nothing: a file of which nobody knows whether it is started is looked at, and its line says why
+            selection.files.extend(std::mem::take(&mut selection.open).into_iter().map(|(file, _)| file));
+            selection.files.sort();
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", notes.join("\n  ")));
             }
@@ -2280,7 +2342,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
-        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)) {
+        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)).filter(|_| !options.json) {
             crate::say(&line);
         }
         if let Some(line) = third_party_line(&report, third_party) {
@@ -2314,6 +2376,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     }
     if let Some(library) = &library {
         apt_say(options.json, &library.summary());
+    }
+    if !options.json && crate::cgroup::Source::of_linux().is_none() {
+        crate::say(crate::cgroup::WITHOUT);
     }
     if !options.json && !lacking_all.is_empty() {
         let mut rows: Vec<(&String, &(usize, String))> = lacking_all.iter().collect();

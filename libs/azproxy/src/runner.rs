@@ -243,6 +243,7 @@ impl Runner<'_> {
         let mut round = 0u64;
         let mut app_note = String::new();
         let mut relay = crate::relay::service::Service::default();
+        let mut outside = crate::outside::Service::default();
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
@@ -281,6 +282,7 @@ impl Runner<'_> {
             let _ = self.refill(clock());
             refresh.look(self.store.root(), self.shared, log);
             relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
+            outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
             let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             let mut hurry_functions = functions.look(self.store, self.shared, clock(), log);
             if let Some(keeper) = self.keeper {

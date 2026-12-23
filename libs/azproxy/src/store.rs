@@ -162,6 +162,12 @@ impl Store {
         self.state_dir().join("app.txt")
     }
 
+    /// How the jobs of the app of the site stand ([`crate::app_jobs`]).
+    #[must_use]
+    pub fn jobs_state_file(&self) -> PathBuf {
+        self.state_dir().join("jobs.txt")
+    }
+
     /// The preview links that the running proxy has loaded ([`crate::rollout::loaded_previews`]).
     #[must_use]
     pub fn loaded_previews_file(&self) -> PathBuf {
@@ -172,6 +178,12 @@ impl Store {
     #[must_use]
     pub fn relay_state_file(&self) -> PathBuf {
         self.state_dir().join("relay.txt")
+    }
+
+    /// There when an earlier version of the site lived on a database in a file on this server ([`crate::app_database::note_file`]).
+    #[must_use]
+    pub fn database_file_note(&self) -> PathBuf {
+        self.state_dir().join("database-file.txt")
     }
 
     /// How the sign-in of the site stands, and the mark that it has one ([`crate::visitor::access::mark`]).
@@ -205,6 +217,37 @@ impl Store {
     pub fn reach_socket(&self, host: &str) -> PathBuf {
         let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-reach-socket\0", host.as_bytes()])[..8]);
         self.keys.join("relay").join(format!("{name}.sock"))
+    }
+
+    /// The socket through which the app of a site sends its mails ([`crate::outside::smtp`]), beside [`Store::relay_socket`].
+    #[must_use]
+    pub fn mail_socket(&self, host: &str) -> PathBuf {
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-mail-socket\0", host.as_bytes()])[..8]);
+        self.keys.join("relay").join(format!("{name}.sock"))
+    }
+
+    /// The socket through which the app of a site reaches the hosts of its list ([`crate::outside::hosts`]), beside [`Store::relay_socket`].
+    #[must_use]
+    pub fn hosts_socket(&self, host: &str) -> PathBuf {
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-hosts-socket\0", host.as_bytes()])[..8]);
+        self.keys.join("relay").join(format!("{name}.sock"))
+    }
+
+    /// The hosts that each version of the site reaches now, and the log of the ones that were refused.
+    #[must_use]
+    pub fn hosts_file(&self) -> PathBuf {
+        self.root.join("hosts").join("now.json")
+    }
+
+    #[must_use]
+    pub fn hosts_log_file(&self) -> PathBuf {
+        self.root.join("hosts").join("log.jsonl")
+    }
+
+    /// The log of the mails of the site.
+    #[must_use]
+    pub fn mail_log_file(&self) -> PathBuf {
+        self.root.join("mail").join("log.jsonl")
     }
 
     #[must_use]
@@ -489,6 +532,7 @@ impl Store {
     ///
     /// An IO failure (74).
     pub fn set_current(&self, name: &str) -> Result<(), Failure> {
+        crate::app_database::note_file(self)?;
         perm::write_file(&self.current_file(), format!("{CURRENT_HEADER}\ndir {name}\n").as_bytes(), 0o600, true)
     }
 

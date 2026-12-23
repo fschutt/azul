@@ -524,7 +524,7 @@ mod remote {
     fn the_program_knows_the_words_of_the_script_and_gives_the_day() {
         use crate::traffic::{Report, Step, Sums, STEP_SECONDS};
         let bench = super::bench();
-        let steps = (0..288u64).map(|at| Step { start: 6_000_000 * STEP_SECONDS + at * STEP_SECONDS, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
+        let steps = (0..288u64).map(|at| Step { start: 6_000_000 * STEP_SECONDS + at * STEP_SECONDS, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, limited: 1_234, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
         std::fs::create_dir_all(bench.store.traffic_file().parent().unwrap()).unwrap();
         std::fs::write(bench.store.traffic_file(), Report { checked: NOW, versions: Vec::new(), steps }.to_text()).unwrap();
         let ask = |site: Option<&str>| {

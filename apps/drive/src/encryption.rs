@@ -1052,7 +1052,7 @@ pub(crate) enum Dialog {
         typed: Zeroizing<String>,
         error: String,
     },
-    /// "Do you still have your recovery kit?": the code typed for a drill.
+    /// "Do you still have your emergency kit?": the code typed for a drill.
     Drill {
         drive_id: String,
         typed: Zeroizing<String>,
@@ -1062,7 +1062,7 @@ pub(crate) enum Dialog {
     Contacts(crate::recovery_contacts::Page),
     /// The drive's recovery keys: the kit's lookup, a second kit, a key removed.
     Keys(crate::recovery_keys::Page),
-    /// "Add a device": the join code made for it (a secret: never printed), as text, as a QR
+    /// "Add device": the join code made for it (a secret: never printed), as text, as a QR
     /// code and as a file.
     Invite {
         drive_id: String,
@@ -1097,6 +1097,14 @@ impl Dialog {
 
 fn drive_name(s: &DriveState, drive_id: &str) -> String {
     s.drive_name(&browse::Place::folder(drive_id, ""))
+}
+
+/// The line that says where the signature of the recovery code of the drive `drive_id` goes. Every dialog that ends in
+/// [`recovery_lockdown`] or [`cancel_lockdown`] shows it: a computer that lost the drive's keys has nothing but the list of
+/// drives to say whose the drive is, and the person sees it here. A drive that is not in the list is looked up at Azlin.
+pub(crate) fn goes_to(s: &DriveState, drive_id: &str) -> Dom {
+    let operator = s.slot_index(drive_id).and_then(|index| s.slots[index].entry.operator());
+    line(&t_text(&crate::way::goes_to(operator, s.keyrings.operators())))
 }
 
 /// A dialog's column of `children`.
@@ -1310,11 +1318,10 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::RecoveryLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-from-computer-lost-drive"),
-                label("azdrive-drill-code"),
-                code_field(app, on_recovery_lockdown),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-from-computer-lost-drive")]);
+            body.add_child(goes_to(s, drive_id));
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_recovery_lockdown));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -1384,12 +1391,10 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::CancelLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-lockdown-started-recovery-code"),
-                label("azdrive-drill-code"),
-                code_field(app, on_cancel_lockdown_signed)
-                    .with_id(crate::ids::LOCKDOWN_CANCEL_CODE),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-lockdown-started-recovery-code")]);
+            body.add_child(goes_to(s, drive_id));
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_cancel_lockdown_signed).with_id(crate::ids::LOCKDOWN_CANCEL_CODE));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -2472,7 +2477,7 @@ extern "C" fn on_encrypt(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-/// "Hide the code and check it": the second step of the sheet. The code leaves the clipboard now
+/// "Hide code and check": the second step of the sheet. The code leaves the clipboard now
 /// (when it is still the code), so that the check cannot be pasted - also when it got there by
 /// a Cmd-C of the selectable text and not by the Copy button, which is the only thing that sets
 /// `copied` (X-DELTA-AZDRIVE-KEYS-24).
@@ -2487,7 +2492,7 @@ extern "C" fn on_sheet_hide(mut data: RefAny, mut info: CallbackInfo) -> Update 
     })
 }
 
-/// "Show the code again": back to the first step.
+/// "Show code again": back to the first step.
 extern "C" fn on_sheet_show(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |_info, _app, s| {
         if let Some(Popup::Encryption(Dialog::Sheet(sheet))) = s.popup.as_mut() {
@@ -2902,7 +2907,7 @@ pub(crate) enum EncryptionJob {
     },
     /// A task of the recovery keys (the lookup, a second kit, a removal).
     Keys(crate::recovery_keys::KeysJob),
-    /// "Add a device": a join code of a new member family, the drive key sealed into it.
+    /// "Add device": a join code of a new member family, the drive key sealed into it.
     Invite {
         drive_id: String,
         auto: Arc<AutoEncrypted>,
@@ -3311,7 +3316,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             code,
             token_url,
         } => {
-            let result = cancel_lockdown(&drive_id, &code, &token_url);
+            let result = cancel_lockdown(&drive_id, &code, &token_url, keyrings.user());
             EncryptionOutcome::LockdownCancelled { drive_id, result }
         }
         EncryptionJob::RecoveryLockdown {
@@ -3365,7 +3370,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
                 .map_err(|e| e.to_string());
             EncryptionOutcome::DevicesCounted { drive_id, result }
         }
-        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job)),
+        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job, keyrings)),
         EncryptionJob::Invite {
             drive_id,
             auto,
@@ -3374,8 +3379,8 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             name,
         } => {
             let result = invite_job(&auto, &keyring, &|| {
-                let transport = AzulTransport::azlin(crate::USER_AGENT);
-                let server = TokenServer::new(&token_url, &transport).map_err(|e| e.to_string())?;
+                let way = crate::way::Way::to(&token_url, &shared).map_err(|e| e.to_string())?;
+                let server = way.server().map_err(|e| e.to_string())?;
                 shared
                     .invite(&server, &drive_id, &name, None)
                     .map_err(|e| e.to_string())
@@ -3499,7 +3504,7 @@ fn check_wrap(
     }
 }
 
-/// "Add a device" as the job runs it: a join code for another device whose drive key rides along, sealed to
+/// "Add device" as the job runs it: a join code for another device whose drive key rides along, sealed to
 /// a one-time key whose secret is in the code. The key permit's `Invite` cell is asked FIRST, before the
 /// token server makes the member family of the code (`make_code`): a key change that is not over would hand
 /// out the key it replaces, and a refusal after the family was made left it at the server, unseen, until a
@@ -3507,7 +3512,7 @@ fn check_wrap(
 ///
 /// The invite's wrap goes into the bucket BEFORE the member family is made (X-KEYS4-2): the family is the
 /// step that cannot be taken back, so it comes last, and nothing that can fail comes after it. The crash table
-/// (each row is a stop after the step; the next "Add a device" finds):
+/// (each row is a stop after the step; the next "Add device" finds):
 ///
 /// | after | the bucket | the token server | what is left |
 /// |---|---|---|---|
@@ -3857,7 +3862,7 @@ fn rotate_job(
 /// How big a join code's QR code draws its modules (it holds more than a recovery code).
 const INVITE_MODULE_PX: usize = 2;
 
-/// "Add a device" (the other devices' row of the recovery methods): a join code for it, made in
+/// "Add device" (the other devices' row of the recovery methods): a join code for it, made in
 /// the background.
 pub(crate) fn invite_device(
     info: &mut CallbackInfo,
@@ -3913,7 +3918,7 @@ pub(crate) fn adopt_join_key(
     spawn(info, app, s, Job::Encryption(job));
 }
 
-/// "Save to a file…" of the join code: the system's save dialog asks for the place, and the file is
+/// "Save to file…" of the join code: the system's save dialog asks for the place, and the file is
 /// written HERE, readable by this user only (`paper::save_private`) - `FileDialog::save_bytes`
 /// writes it with the default mode (0644 on Unix), and a join code is the drive token and the key
 /// seal of a computer that joins: whoever reads the file joins (X-DELTA-AZDRIVE-KEYS-24).
@@ -4092,10 +4097,14 @@ fn register(
     keyring: &azcloud_kit::SharedKeyring,
     pending: &PendingRegistration,
 ) -> (RegistrationAnswer, Option<String>) {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = match TokenServer::new(token_url, &transport) {
+    let not_asked = |e: azcloud_kit::TokenError| (RegistrationAnswer::NotSet { last: true }, Some(e.to_string()));
+    let way = match crate::way::Way::to(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return not_asked(e),
+    };
+    let server = match way.server() {
         Ok(server) => server,
-        Err(e) => return (RegistrationAnswer::NotSet { last: true }, Some(e.to_string())),
+        Err(e) => return not_asked(e),
     };
     // one key across the retries of each change (azcloud_kit::outbox): one whose answer was
     // lost is answered like the first when asked again
@@ -4269,9 +4278,16 @@ pub(crate) fn retry_registrations(
 /// answers it both when the lockdown was called off and when its notice ended and the drive was
 /// handed over, so a cancel that lost that race must not be shown as done (T1-N2) - it says what
 /// is known and sends the user to the drive's devices.
-fn cancel_lockdown(drive_id: &str, code: &RecoveryCode, token_url: &str) -> Result<(), String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+fn cancel_lockdown(
+    drive_id: &str,
+    code: &RecoveryCode,
+    token_url: &str,
+    keyring: &azcloud_kit::SharedKeyring,
+) -> Result<(), String> {
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     let cancelled = server
@@ -4305,8 +4321,10 @@ pub(crate) fn recovery_lockdown(
     token_url: &str,
     keyring: &azcloud_kit::SharedKeyring,
 ) -> Result<Option<u64>, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     // one key across the retries of this lockdown (azcloud_kit::outbox): one whose answer was
@@ -5212,7 +5230,7 @@ pub(crate) mod tests {
         let _words = crate::l10n::in_english();
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let sheet = Sheet::new("d_new", code.to_text()).for_new_drive();
-        assert_eq!(sheet.title(), "Your new drive's recovery code");
+        assert_eq!(sheet.title(), "Recovery code of your new drive");
         assert_eq!(Sheet::new("d_new", code.to_text()).title(), "Recovery code");
         assert_eq!(sheet.copied_note(), "");
         let copied = Sheet {
@@ -9883,7 +9901,7 @@ pub(crate) mod tests {
 
     /// X-KEYS4-2, the row after the wrap of the crash table: the process dies right after the wrap and before the
     /// family (the bucket answers nothing from then on, so the wrap cannot be taken back either). A wrap nobody
-    /// can open stays and no family was made; the next "Add a device" works, and its code carries ITS wrap - the
+    /// can open stays and no family was made; the next "Add device" works, and its code carries ITS wrap - the
     /// orphan is no one's.
     #[test]
     fn x_keys4_2_a_kill_between_the_wrap_and_the_family_leaves_a_wrap_nobody_can_open_and_no_family(
@@ -9917,7 +9935,7 @@ pub(crate) mod tests {
         assert!(refused.is_err());
         assert_eq!(families.get(), 0, "no family was made");
         assert_eq!(invite_wraps(&bucket), 1, "a wrap nobody can open stays");
-        // The next "Add a device", in a living process.
+        // The next "Add device", in a living process.
         let auto = drive_over(drive, Arc::clone(&keyring), Arc::clone(&bucket));
         let make = || {
             families.set(families.get() + 1);
@@ -9966,7 +9984,7 @@ pub(crate) mod tests {
             (1, 1),
             "a family at the server and the wrap of its invite, and nobody holds the code"
         );
-        // The next "Add a device" makes a family of its own: the first one is nobody's.
+        // The next "Add device" makes a family of its own: the first one is nobody's.
         drop(invite_job(&auto, keyring.as_ref(), &make).expect("the next invite works"));
         assert_eq!((families.get(), invite_wraps(&bucket)), (2, 2));
     }

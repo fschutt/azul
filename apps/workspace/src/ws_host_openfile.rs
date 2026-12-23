@@ -87,13 +87,17 @@ pub(crate) fn dropped_page<'a>(files: impl IntoIterator<Item = &'a str>) -> Opti
     files.into_iter().find(|file| file.to_ascii_lowercase().ends_with(".sdt")).map(str::to_string)
 }
 
-/// Files dropped on the window: a `.sdt` file is opened, whatever page is on show. Nothing happens while nobody is signed in.
+/// Files dropped on the window: a `.sdt` file is opened, whatever page is on show, and else a repository or a workflow file. Nothing happens while
+/// nobody is signed in.
 pub(crate) extern "C" fn on_dropped(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let dropped = info.get_dropped_files();
-    let page = dropped_page(dropped.as_ref().iter().map(|file| file.as_str()));
+    let files = || dropped.as_ref().iter().map(|file| file.as_str());
     let ready = data.downcast_ref::<Manager>().is_some_and(|m| !m.ws.login.shown() && !m.ws.onboarding_open);
-    match page {
-        Some(path) if ready => crate::ws_actions::run(&mut data, &mut info, Act::File(FileAct::Open(path))),
+    // a sheet may show a password once: a repository does not close it
+    let is_free = data.downcast_ref::<Manager>().is_some_and(|m| !crate::ws_sheet::is_open(&m.ws));
+    let act = dropped_page(files()).map(|path| Act::File(FileAct::Open(path))).or_else(|| crate::ws_ci::dropped(files()).filter(|_| is_free).map(Act::Ci));
+    match act {
+        Some(act) if ready => crate::ws_actions::run(&mut data, &mut info, act),
         _ => Update::DoNothing,
     }
 }

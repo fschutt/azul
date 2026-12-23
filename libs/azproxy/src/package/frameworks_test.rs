@@ -26,6 +26,8 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
         history: false,
         private_dir: None,
         filter_repo: false,
+        allow: &[],
+        lenient: false,
         fix_history: false,
     })
     .unwrap();
@@ -43,7 +45,7 @@ fn refusals_of(what: &str, files: &[(&str, &str)], history: bool) -> Vec<crate::
             crate::package::history::tests::git(repo.path(), args);
         }
     }
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     prepare(&request).unwrap().refusals
 }
 
@@ -70,6 +72,7 @@ fn drupal_7_with_its_code_in_other_endings() {
         &[
             ("index.php", "<?php\nrequire_once './includes/bootstrap.inc';\n"),
             ("includes/bootstrap.inc", "<?php\ndefine('VERSION', '7.103');\n"),
+            ("includes/database/database.inc", "<?php\n"),
             ("modules/system/system.module", "<?php\nfunction system_cron() {}\n"),
             ("sites/default/settings.php", "<?php\n$databases['default']['default'] = array('password' => getenv('DB_PASSWORD'));\n?>\n"),
             ("sites/default/files/a.png", "png"),
@@ -80,7 +83,7 @@ fn drupal_7_with_its_code_in_other_endings() {
         ],
     );
     assert_eq!(place_of(&outcome), ("Drupal 7.103".into(), "", ""));
-    assert_eq!(outcome.detection.php_files.len(), 6, "{:?}", outcome.detection.php_files);
+    assert_eq!(outcome.detection.php_files.len(), 7, "{:?}", outcome.detection.php_files);
     assert!(is_denied(&meta, "/includes/bootstrap.inc") && is_denied(&meta, "/sites/default/settings.php"));
     assert!(is_denied(&meta, "/install.php"), "a site with settings has its installer closed");
     assert_eq!(meta.routes.preview_only, ["/update.php", "/update.php/*", "/authorize.php"]);
@@ -90,6 +93,19 @@ fn drupal_7_with_its_code_in_other_endings() {
     let router = built(&outcome, "azrun-router.php");
     assert!(router.contains("['/', '/index.php', null],"), "{router}");
     assert!(outcome.warnings.iter().any(|warning| warning.contains("the files in sites/default/files are served")));
+}
+
+#[test]
+fn drupal_6_reads_its_database_from_one_address() {
+    let (outcome, meta, _repo) = package(
+        "pkg-drupal6",
+        &[("index.php", "<?php\n"), ("includes/bootstrap.inc", "<?php\n"), ("includes/database.inc", "<?php\n"), ("modules/system/system.module", "<?php\ndefine('VERSION', '6.38');\nfunction f($s) { return $s{0}; }\n")],
+    );
+    assert_eq!(place_of(&outcome), ("Drupal 6.38".into(), "", ""));
+    let settings = built(&outcome, "sites/default/settings.php");
+    assert!(settings.contains("$db_url = 'mysqli://'") && settings.contains("rawurlencode(getenv('DB_PASSWORD'))") && !settings.contains("$databases"), "{settings}");
+    assert!(built(&outcome, "modules/system/system.module").contains("return $s[0];"), "the code of Drupal 6 is changed too");
+    assert!(is_denied(&meta, "/modules/system/system.module") && meta.routes.preview_only.contains(&"/install.php".to_string()));
 }
 
 #[test]
@@ -145,7 +161,7 @@ fn joomla_5_with_its_three_front_controllers() {
     assert_eq!(outcome.rules.fronts.iter().map(|front| (front.dir.as_str(), front.script.as_str())).collect::<Vec<_>>(), [("/api/", "/api/index.php"), ("/", "/index.php"), ("/administrator/", "/administrator/index.php"), ("/installation/", "/installation/index.php")]);
     assert!(is_denied(&meta, "/configuration.php") && is_denied(&meta, "/installation/index.php") && is_denied(&meta, "/libraries/src/Version.php"));
     assert!(meta.package.exclude.contains(&"installation/*".to_string()), "the installer is left out: Joomla would open it");
-    assert!(meta.limits.iter().any(|rule| rule.pattern == "/administrator/index.php"));
+    assert!(meta.limits.iter().any(|rule| rule.pattern == "/administrator/*"));
     assert!(meta.routes.preview_only.is_empty());
 }
 
@@ -214,7 +230,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
     let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);
 }
@@ -278,7 +294,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     let value = ["Zq81", "Lm2pXr"].concat();
     let own = format!("<?php\n$password = '{value}';\n");
     let codes = |files: &[(&str, &str)]| refusals_of("pkg-in-git", files, true).into_iter().map(|refusal| refusal.code).collect::<Vec<_>>();
-    let wordpress = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-includes/pass.php", own.as_str()), ("wp-content/plugins/x/vendor/a/key.php", own.as_str())];
+    let wordpress = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-includes/pass.php", own.as_str()), ("wp-content/plugins/x/vendor/a/key.php", own.as_str()), ("wp-content/plugins/x/vendor/autoload.php", "<?php\n")];
     assert_eq!(codes(&wordpress), Vec::<&str>::new(), "the code of the release is in the history as well");
     let symfony = |env: &'static str| [("bin/console", "x"), ("composer.json", r#"{"require": {"symfony/framework-bundle": "7.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", "<?php\n"), (".env", env)];
     assert_eq!(codes(&symfony("APP_ENV=dev\nDATABASE_URL=\"sqlite:///%kernel.project_dir%/data.db\"\n")), Vec::<&str>::new());
@@ -299,7 +315,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     fs::write(repo.path().join(".gitignore"), "/.env\n").unwrap();
     git(repo.path(), &["add", ".gitignore"]);
     git(repo.path(), &["commit", "-q", "-m", "two"]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"], "the commit from before has it");
 }
@@ -317,22 +333,22 @@ fn the_owners_password_on_the_admin_pages_is_not_dropped() {
 }
 
 #[test]
-fn only_the_source_of_known_packages_is_let_through_with_the_marks_of_a_key() {
+fn only_certificates_and_programs_without_a_key_are_let_through_by_name() {
     let marks = ["<?php\n$a = '-----BEGIN ", "RSA PRIVATE KEY-----';\n"].concat();
     let keys = "vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/PKCS1.php";
     let files = [("index.php", "<?php\n"), (keys, marks.as_str()), ("vendor/other/keys/PKCS1.php", marks.as_str()), ("vendor/composer/ca-bundle/res/cacert.pem", "x"), ("myvendor/composer/ca-bundle/res/cacert.pem", "x"), ("vendor/composer/ca-bundle/res/mine.pem", "x")];
     let repo = fixture("pkg-allow", &files);
     let tree = walk::walk(repo.path(), WalkLimits::default()).unwrap();
     let found = crate::package::detect::detect(&tree, &[]);
-    assert_eq!(allowed_names(&tree, &found), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
+    assert_eq!(allowed_names(&tree, &found, &[keys.to_string()]), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
 }
 
 #[test]
 fn copies_and_dumps_stay_here_and_templates_go() {
-    for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie"] {
+    for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie", "a.sql.gz", "shop.mysql.txt"] {
         assert!(stays_here(path), "{path}");
     }
-    for path in ["index.php", "class.phpmailer.php", "page.php.twig", "mode.php.js", "environment.php", "img/old.png", "bakery.html", "a.sqlite", ".htaccess", ".well-known/x", "git/readme.txt", "x.phtml", "golden.txt"] {
+    for path in ["index.php", "class.phpmailer.php", "page.php.twig", "mode.php.js", "environment.php", "img/old.png", "bakery.html", "a.sqlite", ".htaccess", ".well-known/x", "git/readme.txt", "x.phtml", "golden.txt", "lib/class.mysql.php", "lib/db.mysql.inc", "lib/class.sql.php"] {
         assert!(!stays_here(path), "{path}");
     }
 }

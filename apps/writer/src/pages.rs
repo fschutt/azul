@@ -155,7 +155,8 @@ pub struct Area {
 /// The shared editor of the shown document at `scale`, where 1.0 is the text at its size on a sheet of 794 pixels.
 /// The preview passes `exact`. Its sheets are the print layout scaled, and sizes rounded to whole pixels would break lines elsewhere.
 /// Without `exact` the font size and the paragraph spacing are rounded to whole pixels.
-fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact: bool) -> RichTextEditor {
+fn editor_at(app: &RefAny, st: &AppState, doc: &crate::model::DocumentModel, scale: f32, exact: bool) -> RichTextEditor {
+    let is_view_only = st.shared.built(&doc.id);
     let px = |value: f32| if exact { value * scale } else { (value * scale).round() };
     RichTextEditor::create(doc.editor.clone())
         .with_id(ids::DOC_HOST)
@@ -165,7 +166,8 @@ fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact:
         .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
         .with_paragraph_spacing(px(paginate::SPACING_PX))
         // the first page of a file that is still opening cannot be typed into (`crate::opening`)
-        .with_read_only(doc.is_read_only())
+        // nor a document whose host lets this person read it only
+        .with_read_only(doc.is_read_only() || is_view_only)
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
 }
 
@@ -219,7 +221,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
     // A desktop's text takes the keyboard when it opens. A phone's keyboard comes with the first tap.
     let autofocus = !area.phone;
     if let Layout::Sheets { zoom: scale, preview } = layout_for(st.view, area.phone, area.width, zoom) {
-        let editor = editor_at(app, doc, scale, preview);
+        let editor = editor_at(app, st, doc, scale, preview);
         // The preview is read-only. A tap on it leaves it.
         let editor = if preview { editor.with_read_only(true) } else { editor };
         let starts = doc.pages.starts_for(doc.doc().block_count());
@@ -251,7 +253,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         };
         return flow::canvas_pages_clickable(pages, &o, &data_of, on_page_tap);
     }
-    let pages = editor_at(app, doc, zoom, false).page_doms(vec![0u32], 0, 1);
+    let pages = editor_at(app, st, doc, zoom, false).page_doms(vec![0u32], 0, 1);
     let page = pages.as_slice().first().cloned().unwrap_or_else(Dom::create_div);
     let o = FlowOptions {
         dom_id: ids::CANVAS.as_str().to_string(),
@@ -290,6 +292,8 @@ pub extern "C" fn on_editor_change(
     };
     let was_dirty = doc.is_dirty();
     let before = doc.generation;
+    // Others may have changed the document since the window was built (`crate::together`).
+    let (state, both) = st.shared.adopt(&doc.id, &doc.editor, state, &info);
     let update = azul_appkit::flow::after_change(&doc.editor, &state);
     doc.adopt(state);
     let changed = doc.generation != before;
@@ -303,7 +307,7 @@ pub extern "C" fn on_editor_change(
         st.quiet_ticks = 0;
     }
     paginate::ensure_when_due(st, &mut info, &handle);
-    if dirty != was_dirty {
+    if dirty != was_dirty || both == Update::RefreshDom {
         Update::RefreshDom
     } else {
         update
@@ -321,6 +325,9 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         segments.push(StatusBarSegment::create(s("azwriter-status-saving")).with_icon(AzString::from("cloud_upload")));
     }
     segments.extend(crate::jobs::job_segments(app, st));
+    if let Some(words) = st.doc().and_then(|d| st.shared.status(&d.id)) {
+        segments.push(StatusBarSegment::create(s(&words)).with_icon(AzString::from("group")));
+    }
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
     }

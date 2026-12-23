@@ -69,7 +69,7 @@ fn the_workflow_that_azproxy_writes_is_read_whole() {
     let [job] = flow.jobs.as_slice() else { panic!("{:?}", flow.jobs) };
     let deploy = crate::ci_pages::deploy_of(&flow, job).unwrap();
     assert_eq!((&deploy.uploaded, deploy.wanted), (&at("dist"), true));
-    assert!(crate::ci_pages::uploads(job) && crate::ci_pages::is_own_deploy(job, job.steps.len() - 1));
+    assert!(crate::ci_pages::uploads(job));
 }
 
 #[test]

@@ -151,7 +151,7 @@
   },
   {
     "name": "azdrive_a_folder_row_of_the_sidebar_navigates_and_a_parent_of_the_location_goes_back",
-    "description": "A click on a folder of the source list opens it and the location names it; a click on the first parent of the location (This PC) goes up to the overview.",
+    "description": "A click on a folder of the source list opens it and the location names it; a click on the first parent of the location (This computer, on a Mac This Mac) goes up to the overview.",
     "only_on": [
       "linux",
       "windows",
@@ -250,13 +250,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_text",
-        "selector": ".__azul-native-location-name",
-        "expected": "This PC"
+        "op": "assert_exists",
+        "selector": "#__azdrive_this_pc"
       },
       {
         "op": "print",
-        "text": "SHOT A click on the first parent of the location (This PC) went up to the overview"
+        "text": "SHOT A click on the first parent of the location (This computer, on a Mac This Mac) went up to the overview"
       },
       {
         "op": "take_screenshot"

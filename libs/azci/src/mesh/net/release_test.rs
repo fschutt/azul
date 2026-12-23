@@ -1,7 +1,7 @@
 use super::*;
 use crate::mesh::net::{
-    devices,
     keys::{Identity, Owner},
+    members,
     scratch,
 };
 
@@ -9,16 +9,12 @@ fn release(version: &str) -> Release {
     Release { version: version.to_string(), target: "x86_64-unknown-linux-musl".to_string(), id: format!("sha384:{}", "ab".repeat(48)), size: 2 << 20, issued: 1_765_000_000 }
 }
 
-fn owner_keys(owner: &Owner) -> String {
-    hex(&owner.verify.to_bytes())
-}
-
 #[test]
 fn a_signed_record_opens_for_its_owner_and_for_nobody_else() {
     let (owner, other) = (Owner::generate().unwrap(), Owner::generate().unwrap());
     let envelope = release("0.1.1").sign(&owner).unwrap();
-    assert_eq!(Release::open(&envelope, &owner_keys(&owner)).unwrap(), release("0.1.1"));
-    assert!(Release::open(&envelope, &owner_keys(&other)).unwrap_err().contains("another owner"));
+    assert_eq!(Release::open(&envelope, &owner.verify).unwrap(), release("0.1.1"));
+    assert!(Release::open(&envelope, &other.verify).unwrap_err().contains("another owner"));
 }
 
 #[test]
@@ -28,30 +24,30 @@ fn a_record_that_was_changed_does_not_open() {
     let body = unhex(envelope["body"].as_str().unwrap(), MAX_RELEASE_RECORD).unwrap();
     let changed = String::from_utf8(body).unwrap().replace("0.1.1", "9.9.9");
     envelope["body"] = json!(hex(changed.as_bytes()));
-    assert!(Release::open(&envelope, &owner_keys(&owner)).unwrap_err().contains("verify"));
+    assert!(Release::open(&envelope, &owner.verify).unwrap_err().contains("verify"));
     let mut no_sig = release("0.1.1").sign(&owner).unwrap();
     no_sig.as_object_mut().unwrap().remove("sig");
-    assert!(Release::open(&no_sig, &owner_keys(&owner)).is_err());
-    assert!(Release::open(&json!({"v": 2}), &owner_keys(&owner)).is_err());
+    assert!(Release::open(&no_sig, &owner.verify).is_err());
+    assert!(Release::open(&json!({"v": 2}), &owner.verify).is_err());
 }
 
 #[test]
 fn a_record_with_a_size_or_a_name_out_of_range_is_refused_even_when_signed() {
     let owner = Owner::generate().unwrap();
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let mut small = release("0.1.1");
     small.size = 10;
-    assert!(Release::open(&small.sign(&owner).unwrap(), &keys).unwrap_err().contains("bytes"));
+    assert!(Release::open(&small.sign(&owner).unwrap(), keys).unwrap_err().contains("bytes"));
     let mut huge = release("0.1.1");
     huge.size = MAX_RELEASE_BYTES + 1;
-    assert!(Release::open(&huge.sign(&owner).unwrap(), &keys).is_err());
+    assert!(Release::open(&huge.sign(&owner).unwrap(), keys).is_err());
     let mut id = release("0.1.1");
     id.id = "sha384:abc".to_string();
-    assert!(Release::open(&id.sign(&owner).unwrap(), &keys).is_err());
+    assert!(Release::open(&id.sign(&owner).unwrap(), keys).is_err());
     let mut target = release("0.1.1");
     target.target = "../etc".to_string();
-    assert!(Release::open(&target.sign(&owner).unwrap(), &keys).is_err());
-    assert!(Release::open(&release("v1").sign(&owner).unwrap(), &keys).is_err(), "a version starts with a digit");
+    assert!(Release::open(&target.sign(&owner).unwrap(), keys).is_err());
+    assert!(Release::open(&release("v1").sign(&owner).unwrap(), keys).is_err(), "a version starts with a digit");
 }
 
 #[test]
@@ -152,7 +148,7 @@ fn founded(name: &str) -> (Home, Owner, PathBuf, crate::scratch::Scratch) {
     let keep1 = scratch(name);
     let home = Home::at(keep1.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
-    devices::found(&home, &owner, &founder, "pc").unwrap();
+    let _ = members::found(&home, &owner, &founder, "pc", "home").unwrap();
     let file = home.dir.join("azci-x86_64-unknown-linux-musl");
     let mut bytes = b"\x7fELF".to_vec();
     bytes.resize(2 << 20, 7);
@@ -163,36 +159,36 @@ fn founded(name: &str) -> (Home, Owner, PathBuf, crate::scratch::Scratch) {
 #[test]
 fn the_founder_publishes_and_every_record_is_found_again() {
     let (home, owner, file, _kept) = founded("release-publish");
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let (envelope, published) = publish(&home, &owner, &file, "0.1.1", "x86_64-unknown-linux-musl").unwrap();
     assert_eq!(published.size, 2 << 20);
     assert!(blob_file(&home, &published.id).is_file(), "the file is kept by its hash");
-    let (again, held) = load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().unwrap();
+    let (again, held) = load(&home, keys, "x86_64-unknown-linux-musl").unwrap().unwrap();
     assert_eq!(held, published);
     assert_eq!(again, envelope);
-    assert!(load(&home, &keys, "aarch64-apple-darwin").unwrap().is_none());
-    let said = summary(&home, &keys);
+    assert!(load(&home, keys, "aarch64-apple-darwin").unwrap().is_none());
+    let said = summary(&home, keys);
     assert_eq!(said["x86_64-unknown-linux-musl"]["version"], "0.1.1");
     assert_eq!(said["x86_64-unknown-linux-musl"]["id"], published.id.as_str());
-    assert!(load(&home, &owner_keys(&Owner::generate().unwrap()), "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
+    assert!(load(&home, &Owner::generate().unwrap().verify, "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
 }
 
 #[test]
 fn the_file_of_each_processor_level_is_its_own_record() {
     let (home, owner, file, _kept) = founded("release-levels");
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let (v2, v3) = ("x86_64-unknown-linux-musl-x86-64-v2", "x86_64-unknown-linux-musl-x86-64-v3");
     publish(&home, &owner, &file, "0.1.1", v2).unwrap();
     publish(&home, &owner, &file, "0.1.1", v3).unwrap();
-    assert_eq!(load(&home, &keys, v2).unwrap().unwrap().1.target, v2);
-    assert_eq!(load(&home, &keys, v3).unwrap().unwrap().1.target, v3);
-    assert!(load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().is_none(), "no record without a level");
-    let said = summary(&home, &keys);
+    assert_eq!(load(&home, keys, v2).unwrap().unwrap().1.target, v2);
+    assert_eq!(load(&home, keys, v3).unwrap().unwrap().1.target, v3);
+    assert!(load(&home, keys, "x86_64-unknown-linux-musl").unwrap().is_none(), "no record without a level");
+    let said = summary(&home, keys);
     assert_eq!(said[v2]["version"], "0.1.1");
     assert_eq!(said[v3]["version"], "0.1.1");
     // a record is kept for its own kind only
-    let (envelope, _) = load(&home, &keys, v2).unwrap().unwrap();
-    assert_ne!(Release::open(&envelope, &keys).unwrap().target, v3);
+    let (envelope, _) = load(&home, keys, v2).unwrap().unwrap();
+    assert_ne!(Release::open(&envelope, keys).unwrap().target, v3);
 }
 
 #[test]
@@ -227,11 +223,11 @@ fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
     let old = release("0.2.0");
     let envelope = old.sign(&owner).unwrap();
     assert_eq!(keep(&home, &envelope, &old, None), Ok(false));
-    let held = load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1;
+    let held = load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1;
     assert_eq!(held, newest);
     let newer_one = release("0.4.0");
     assert_eq!(keep(&home, &newer_one.sign(&owner).unwrap(), &newer_one, None), Ok(true));
-    assert_eq!(load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
+    assert_eq!(load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
 }
 
 #[cfg(unix)]
@@ -243,6 +239,11 @@ mod swap {
         let path = dir.join(name);
         crate::scratch::write_exe(&path, &format!("#!/bin/sh\necho \"azci {says}\"\n")).unwrap();
         path
+    }
+
+    /// [`install`] with the digest that the file has.
+    fn swap_in(file: &Path, exe: &Path, version: &str) -> Result<PathBuf, NotReplaced> {
+        install(file, exe, version, Digest::Id(&blobs::id_of_file(file).unwrap()))
     }
 
     #[test]
@@ -264,7 +265,7 @@ mod swap {
         let dir = scratch("release-install");
         let exe = program(&dir, "azci", "0.1.0");
         let new = program(&dir, "downloaded", "0.1.1");
-        let prev = install(&new, &exe, &release("0.1.1")).unwrap();
+        let prev = swap_in(&new, &exe, "0.1.1").unwrap();
         assert_eq!(prev, dir.join("azci.prev"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
@@ -273,6 +274,58 @@ mod swap {
         rollback(&exe).unwrap();
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.1"));
+        // one that was ended after the program was back and before the other one had its name
+        fs::rename(dir.join("azci.prev"), dir.join("azci.swap")).unwrap();
+        rollback(&exe).unwrap();
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0"));
+        // what lies there does not run: the program stays
+        fs::write(dir.join("azci.prev"), "a part of a pro").unwrap();
+        assert!(rollback(&exe).unwrap_err().contains("nothing was changed"));
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+        let left: Vec<_> = fs::read_dir(&*dir).unwrap().flatten().map(|entry| entry.file_name()).filter(|name| [".part", ".swap", ".new"].iter().any(|end| name.to_string_lossy().ends_with(end))).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn there_is_a_program_at_every_moment_of_a_swap() {
+        let dir = scratch("release-moment");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = program(&dir, "downloaded", "0.1.1");
+        let (ends, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            let look = scope.spawn(|| {
+                let mut gone = 0;
+                while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                    gone += usize::from(!exe.is_file());
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                gone
+            });
+            for _ in 0..10 {
+                swap_in(&new, &exe, "0.1.1").unwrap();
+                rollback(&exe).unwrap();
+            }
+            ends.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(look.join().unwrap(), 0);
+        });
+        assert!(seen.into_inner() > 0);
+    }
+
+    #[test]
+    fn a_copy_with_other_bytes_is_not_started() {
+        let dir = scratch("release-bytes");
+        let exe = program(&dir, "azci", "0.1.0");
+        let mark = dir.join("started");
+        let new = dir.join("downloaded");
+        crate::scratch::write_exe(&new, &format!("#!/bin/sh\n: > '{}'\necho azci 0.1.1\n", mark.display())).unwrap();
+        let sha256 = crate::runtime::sha256(&new).unwrap();
+        for other in [Digest::Sha256(&"0".repeat(64)), Digest::Id("sha384:0")] {
+            assert_eq!(install(&new, &exe, "0.1.1", other), Err(NotReplaced::OtherBytes(dir.join("azci.new"))));
+            assert!(!mark.exists() && !dir.join("azci.new").exists() && !dir.join("azci.prev").exists());
+        }
+        install(&new, &exe, "0.1.1", Digest::Sha256(&sha256)).unwrap();
+        assert!(mark.exists());
     }
 
     #[test]
@@ -287,7 +340,7 @@ mod swap {
                 let new = program(&dir, "downloaded", "0.1.1");
                 // SAFETY: umask sets the mask of this process; the old mask is put back right after the install.
                 let saved = unsafe { libc::umask(umask) };
-                let done = install(&new, &exe, &release("0.1.1"));
+                let done = swap_in(&new, &exe, "0.1.1");
                 // SAFETY: as above.
                 unsafe { libc::umask(saved) };
                 done.unwrap();
@@ -316,8 +369,8 @@ mod swap {
         let dir = scratch("release-wrong");
         let exe = program(&dir, "azci", "0.1.0");
         let new = program(&dir, "downloaded", "0.0.9");
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains("nothing was changed"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
         assert!(!dir.join("azci.prev").exists());
@@ -329,7 +382,7 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0+gunknown");
         let new = program(&dir, "downloaded", "0.1.1+g1a2b3c4d5e6f");
         assert_eq!(version_of(&new).unwrap(), "0.1.1");
-        install(&new, &exe, &release("0.1.1")).unwrap();
+        swap_in(&new, &exe, "0.1.1").unwrap();
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1+g1a2b3c4d5e6f"));
         assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0+gunknown"));
     }
@@ -339,13 +392,13 @@ mod swap {
         let dir = scratch("release-commit-wrong");
         let exe = program(&dir, "azci", "0.1.0+gunknown");
         let new = program(&dir, "downloaded", "0.1.2+gunknown");
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains("nothing was changed"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
         assert!(!dir.join("azci.new").exists());
         assert!(!dir.join("azci.prev").exists());
         let said_nothing = program(&dir, "plain", "");
-        assert!(install(&said_nothing, &exe, &release("0.1.1")).is_err());
+        assert!(swap_in(&said_nothing, &exe, "0.1.1").is_err());
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
     }
 
@@ -355,14 +408,15 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0");
         let new = dir.join("downloaded");
         crate::scratch::write_exe(&new, "#!/bin/sh\nkill -ILL $$\n").unwrap();
-        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(why.contains(ILLEGAL_INSTRUCTION) && why.contains("the program is unchanged"), "{why}");
+        let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert_eq!(why, NotReplaced::IllegalInstruction);
+        assert!(why.to_string().contains("the program is unchanged"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
         // a file that does not run for another reason does not say it
         fs::write(&new, "#!/bin/sh\nexit 3\n").unwrap();
-        let other = install(&new, &exe, &release("0.1.1")).unwrap_err();
-        assert!(!other.contains(ILLEGAL_INSTRUCTION), "{other}");
+        let other = swap_in(&new, &exe, "0.1.1").unwrap_err();
+        assert!(matches!(other, NotReplaced::DoesNotFit(_)), "{other}");
     }
 
     #[test]
@@ -371,7 +425,7 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0");
         let new = dir.join("downloaded");
         fs::write(&new, b"not a program").unwrap();
-        assert!(install(&new, &exe, &release("0.1.1")).is_err());
+        assert!(swap_in(&new, &exe, "0.1.1").is_err());
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
     }

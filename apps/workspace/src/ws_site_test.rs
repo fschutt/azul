@@ -142,7 +142,7 @@ fn a_page_in_several_networks_is_watched_in_all_and_changed_in_none() {
 fn a_full_day_of_two_servers_is_read() {
     use azproxy::{sitelist::{Listing, Monitor, PreviewInfo, ProxySites, SiteInfo}, traffic::{Report, Step, Sums}};
     const NOW: u64 = 1_800_000_000;
-    let steps = (0..288u64).map(|at| Step { start: NOW - NOW % 300 - (287 - at) * 300, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
+    let steps = (0..288u64).map(|at| Step { start: NOW - NOW % 300 - (287 - at) * 300, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, limited: 0, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
     let traffic = Report { checked: NOW, versions: Vec::new(), steps }.to_json(true);
     let site = SiteInfo {
         host: "shop.example.org".to_string(), mode: "staged".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: None,

@@ -421,7 +421,7 @@ impl NoticeLog {
     }
 }
 
-/// The closed tiers someone asked to be told about ("Tell me when it is back"), kept on this
+/// The closed tiers someone asked to be told about ("Notify me"), kept on this
 /// computer only (D37: Azlin holds no address to tell).
 #[derive(Debug, Clone)]
 pub(crate) struct Waitlist {
@@ -924,8 +924,10 @@ pub(crate) fn renewals_seen(
             println!("AZDRIVE_TIER_CHANGED {drive_id} {tier}");
             s.success(change_text(&name, change));
         }
+        // The news are Azlin's: a tier of the same name at another operator has prices of its own.
+        let azlins = s.slots.iter().any(|slot| slot.entry.azlin() == Some(drive_id.as_str()) && slot.entry.operator().is_none());
         let notices = match (&s.tier_news, &renewal.lock) {
-            (Some(news), Some((tier, version))) => price_notices(&news.changes, tier, *version),
+            (Some(news), Some((tier, version))) if azlins => price_notices(&news.changes, tier, *version),
             _ => Vec::new(),
         };
         save_notices(info, app, s, &drive_id, notices);
@@ -1012,7 +1014,7 @@ pub(crate) fn tier_news_seen(info: &mut CallbackInfo, s: &mut DriveState, news: 
     s.tier_news = Some(news);
 }
 
-/// "Tell me when it is back" for the closed tier `tier`.
+/// "Notify me" for the closed tier `tier`.
 pub(crate) fn wait_for_tier(s: &mut DriveState, tier: &str) {
     match Waitlist::new(s.period_tokens.dir()).add(tier) {
         Ok(()) => {

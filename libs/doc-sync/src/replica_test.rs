@@ -1,11 +1,14 @@
 //! The property suite: random edits of several people, every fault there is, and at the end one document.
 
+use std::sync::Arc;
+
 use crate::{
+    merge3,
     op::{Kind, Owner, Place, Value},
     session::Pace,
     sim::{body, tick, Rng, World},
     state::Role,
-    Attrs, Node,
+    Attrs, Node, Refused, Unsent,
 };
 
 /// One world: `steps` random things happen to `people`, then everything calms down and is compared.
@@ -205,6 +208,49 @@ fn what_two_people_deleted_stays_deleted_when_one_takes_it_back() {
     assert!(w.sites[1].session.replica.undo(now + 1));
     w.settle();
     assert_eq!(text(&w, 0), "abc");
+}
+
+#[test]
+fn an_edit_that_is_refused_in_the_middle_leaves_nothing() {
+    let mut w = World::new(5, 2);
+    write(&mut w, 0, 0, "abc");
+    let (now, before) = (w.now(0), w.replica(0).read());
+    let too_long: Attrs = Arc::new([(Arc::from("link"), Value::text(&"x".repeat(3_000)))].into());
+    for _ in 0..3 {
+        let done = w.sites[0].session.replica.edit(now, true, |e| {
+            e.text(&body(), 3, "def", &Attrs::default())?;
+            e.text(&body(), 0, "g", &too_long)
+        });
+        assert_eq!(done, Err(Refused::TooBig));
+        assert_eq!(w.replica(0).read(), before);
+    }
+    write(&mut w, 0, 3, "d");
+    w.settle();
+    w.check();
+    assert_eq!(text(&w, 1), "abcd");
+}
+
+#[test]
+fn a_copy_that_was_left_has_only_what_the_log_has_not() {
+    let mut w = World::new(6, 2);
+    write(&mut w, 0, 0, "one ");
+    w.settle();
+    // The second one sees what the first one types, types, too, and is closed before anything of it is in the log.
+    write(&mut w, 0, 4, "two ");
+    let mut copy = w.replica(1).clone();
+    for change in w.replica(0).steps_from(0) {
+        assert!(copy.hear(change, Role::Edit));
+    }
+    copy.edit(w.now(1), false, |e| e.text(&body(), 8, "mine", &Attrs::default())).expect("typing");
+    w.settle();
+    let Unsent::Some { others, mine } = copy.unsent(w.replica(0)) else { panic!("it has a word of its own") };
+    let both = merge3(&others, &mine, &w.replica(0).read()).expect("they fit").node;
+    assert_eq!(both.texts["body"].iter().map(|b| b.text()).collect::<String>(), "one two mine", "nothing is there twice");
+    // Its line came into the log all the same.
+    w.sites[1].session.replica = copy.clone();
+    w.settle();
+    assert_eq!(text(&w, 0), "one two mine");
+    assert_eq!(copy.unsent(w.replica(0)), Unsent::Nothing);
 }
 
 #[test]

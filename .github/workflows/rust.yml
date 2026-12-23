@@ -1331,6 +1331,10 @@ jobs:
           git rev-parse -q --verify "$BEFORE^{commit}" > /dev/null || git fetch -q --no-tags --depth=2 origin "${BEFORE%\~1}"
           python3 scripts/ci/outcome_gate.py --exact --base "$BEFORE"
 
+      # A git that azci starts anywhere else would start the programs that the settings of somebody else's repository name.
+      - name: azci starts git in one place
+        run: python3 scripts/ci/git_gate.py
+
       # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
       # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
       # the real files of css/ and core/ and expect no unclosed group in any of them.
@@ -1480,12 +1484,12 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azlin-azproxy-server-tests.txt
 
       # AzCI as a node runs it: the command line only, without azul (`--no-default-features`), with the database of
-      # a run's measurements (`metrics-db`) and the test hooks (the keyring in a file). The e2e-dll profile is the
+      # a run's measurements (`metrics-db`), the network of its machines (`mesh`) and the test hooks (the keyring in a file). The e2e-dll profile is the
       # one the proofs of the tool ran in.
       - name: Run azlin-azci tests (the command line build)
         run: |
           set -o pipefail
-          cargo test --profile e2e-dll -p azlin-azci --no-default-features --features test-hooks,metrics-db \
+          cargo test --profile e2e-dll -p azlin-azci --no-default-features --features test-hooks,metrics-db,mesh \
             --no-fail-fast 2>&1 | tee azlin-azci-headless-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azci-headless-tests.txt
 

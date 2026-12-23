@@ -11,6 +11,7 @@ use std::{
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
+    framework::Framework,
     limits::Limits as SdtLimits,
     sitefile,
     sitemeta::Kind as SiteKind,
@@ -21,8 +22,8 @@ use azul_crypto::{rng::OsRng, Rng};
 use super::{
     installs,
     project::{self, refused, Look, Wanted},
-    recognise::{recognise, Recognised},
-    walk::{self, LOOK_WALK},
+    recognise::{recognise, Project, Recognised},
+    walk::{self, Tree, LOOK_WALK},
 };
 use crate::{args::Parsed, cli::say, limits::Limits, packager::site_of};
 
@@ -86,6 +87,30 @@ fn in_repository(below: &str, dir: &str) -> Result<String, Cannot> {
     walk::join(below, dir).ok_or_else(|| Cannot::Name(dir.to_string()))
 }
 
+/// A project that can have a workflow, before anything is written.
+struct Ready {
+    /// The top of the repository.
+    top: PathBuf,
+    tree: Tree,
+    made_of: Project,
+    host: String,
+    /// The folder of the finished pages, from the folder of the project.
+    place: String,
+    build: Build,
+}
+
+/// The framework of a project that has an `azproxy.json` and can get a workflow with it, for a button; `None` when [`write`] would refuse it. It writes
+/// nothing.
+#[must_use]
+pub fn offered(folder: &Path, limits: &SdtLimits) -> Option<Framework> {
+    if !sitefile::present(folder) {
+        return None;
+    }
+    let wanted = Wanted { verb: "workflow write", host: None, framework: None, output: None };
+    // drop: a project without this button is as before, and `azproxy workflow write` says why it has none
+    ready(folder, &wanted, limits, &mut std::io::sink()).ok().map(|ready| ready.build.framework)
+}
+
 /// Writes the workflow of the project in `folder`, and its `azproxy.json` when it has none. `err` says what that file could not take over.
 ///
 /// # Errors
@@ -93,6 +118,16 @@ fn in_repository(below: &str, dir: &str) -> Result<String, Cannot> {
 /// A refusal (2) for a folder that is not recognised, whose tool azci does not have, that is in no repository or has a workflow of this name already;
 /// a usage failure (64) without a host for a project that has no `azproxy.json`; an IO failure (74).
 pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Written, NoWorkflow> {
+    let ready = ready(folder, wanted, limits, err)?;
+    if !sitefile::present(folder) {
+        project::write_file(&ready.tree, &ready.made_of, &ready.host, &ready.place, rng, err)?;
+    }
+    let path = workflow::write(&ready.top, &ready.build, rng)?;
+    Ok(Written { path, project: ready.made_of.text(), host: ready.host })
+}
+
+/// Reads the project, and refuses what cannot have a workflow: such a project gets no `azproxy.json` either.
+fn ready(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<Ready, NoWorkflow> {
     let shown = folder.display().to_string();
     let repository = workflow::repository(folder)?;
     let there = repository.top.join(workflow::PATH);
@@ -144,13 +179,8 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
         output: in_repository(&repository.below, &place)?,
         branch: repository.branch,
     };
-    // What has no workflow gets no azproxy.json either.
     workflow::text(&build)?;
-    if site.is_none() {
-        project::write_file(&tree, &made_of, &host, &place, rng, err)?;
-    }
-    let path = workflow::write(&repository.top, &build, rng)?;
-    Ok(Written { path, project: made_of.text(), host })
+    Ok(Ready { top: repository.top, tree, made_of, host, place, build })
 }
 
 /// `azproxy workflow write [FOLDER]`.

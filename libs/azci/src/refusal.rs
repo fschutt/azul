@@ -143,6 +143,8 @@ pub enum Refusal {
     Agent,
     /// The settings do not have this secret.
     Secret { name: String, settings: u64 },
+    /// The machine is not in the network of the computer that has this secret.
+    Stranger { name: String },
     /// The secret came with a job that does not name it.
     Unnamed { name: String },
     /// Nobody decided about heavy runs, and the machine is too small for the ones of others.
@@ -175,6 +177,7 @@ impl Refusal {
             Refusal::NoKey { settings } => json!({"no": "no-key", "settings": settings}),
             Refusal::Agent => json!({"no": "agent"}),
             Refusal::Secret { name, settings } => json!({"no": "secret", "name": name, "settings": settings}),
+            Refusal::Stranger { name } => json!({"no": "stranger", "name": name}),
             Refusal::Unnamed { name } => json!({"no": "unnamed", "name": name}),
             Refusal::TooHeavy { command } => json!({"no": "too-heavy", "command": command}),
             Refusal::NoHardware => json!({"no": "no-hardware"}),
@@ -202,6 +205,7 @@ impl Refusal {
             Some("no-key") => Refusal::NoKey { settings },
             Some("agent") => Refusal::Agent,
             Some("secret") => Refusal::Secret { name: text("name"), settings },
+            Some("stranger") => Refusal::Stranger { name: text("name") },
             Some("unnamed") => Refusal::Unnamed { name: text("name") },
             Some("too-heavy") => Refusal::TooHeavy { command: text("command") },
             Some("no-hardware") => Refusal::NoHardware,
@@ -238,6 +242,7 @@ impl fmt::Display for Refusal {
             Refusal::NoKey { settings } => write!(f, "{} name who may send runs, and a run over ssh has no key of the network", By(*settings)),
             Refusal::Agent => write!(f, "the machine is an agent of the network: it sends runs and takes none"),
             Refusal::Secret { name, settings } => write!(f, "the secret {name} is not one that {} allow", By(*settings)),
+            Refusal::Stranger { name } => write!(f, "the machine is not in the network of this computer, so it does not get the secret {name}"),
             Refusal::Unnamed { name } => write!(f, "the secret {name} came with the job, which does not name it"),
             Refusal::TooHeavy { command } => write!(f, "a heavy run of another machine needs {HEAVY_CORES} processors and {HEAVY_MEMORY_GB} GB: {command}"),
             Refusal::NoHardware => write!(f, "the machine has no hardware for confidential compute (AMD SEV-SNP or Intel TDX)"),

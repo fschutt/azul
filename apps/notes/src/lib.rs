@@ -58,6 +58,7 @@ mod arrive;
 mod commands;
 mod import_other;
 mod nav;
+mod together;
 mod ui;
 mod ui_bar;
 mod ui_frame;
@@ -300,6 +301,8 @@ pub struct AppState {
     /// A notice the status line shows instead of the status (an export's place, a file changed on disk, a read
     /// that failed): the next edit or command clears it.
     pub notice: String,
+    /// The pages that are open with others, and the Share sheet (`together`).
+    pub shared: azlin_together_ui::program::WithOthers,
     pub query: Query,
     /// The open note's id.
     pub open: Option<String>,
@@ -457,6 +460,7 @@ pub fn start(args: Args) {
         loaded: false,
         pending_open: Vec::new(),
         notice: String::new(),
+        shared: azlin_together_ui::program::WithOthers::default(),
         query,
         open: None,
         nav: NavState {

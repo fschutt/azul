@@ -130,8 +130,18 @@ impl Choice {
 
     /// The engine in effect: the choice in `AZCI_ENGINE`, else the default. An unreadable value is the default here; the run itself says so.
     pub fn in_effect() -> Choice {
-        Choice::parse(std::env::var("AZCI_ENGINE").ok().as_deref()).unwrap_or(DEFAULT)
+        Choice::parse(asked().as_deref()).unwrap_or(DEFAULT)
     }
+}
+
+/// What the environment of azci asks for: `AZCI_ENGINE`, else `binary` where `AZCI_WASMER` names a program, which nothing else would run.
+fn asked() -> Option<String> {
+    asked_by(std::env::var("AZCI_ENGINE").ok(), std::env::var_os("AZCI_WASMER"))
+}
+
+fn asked_by(engine: Option<String>, wasmer: Option<std::ffi::OsString>) -> Option<String> {
+    let program = || wasmer.filter(|named| !named.is_empty()).map(|_| Choice::Binary.name().to_string());
+    engine.filter(|named| !named.trim().is_empty()).or_else(program)
 }
 
 impl Choice {
@@ -164,7 +174,7 @@ pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) 
 
 /// [`select`] with the choice in `AZCI_ENGINE`.
 pub fn select_from_env(backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
-    select(Choice::parse(std::env::var("AZCI_ENGINE").ok().as_deref())?, backend, wasmer, store)
+    select(Choice::parse(asked().as_deref())?, backend, wasmer, store)
 }
 
 /// Whether a job with these tools needs an engine with N-API: node is one, and npm, npx and yarn come with it.
@@ -183,7 +193,7 @@ fn choice_for(named: Option<&str>, default: Choice, tools: &[Used]) -> Result<Ch
 
 /// [`select_from_env`] for a job with these tools.
 pub fn select_for(backend: Backend, tools: &[Used], wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
-    select(choice_for(std::env::var("AZCI_ENGINE").ok().as_deref(), DEFAULT, tools)?, backend, wasmer, store)
+    select(choice_for(asked().as_deref(), DEFAULT, tools)?, backend, wasmer, store)
 }
 
 #[cfg(test)]

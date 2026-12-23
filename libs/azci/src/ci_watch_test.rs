@@ -123,6 +123,9 @@ impl Git for FakeGit {
         if self.broken.borrow().contains("no branches") {
             return Ok(None);
         }
+        if self.broken.borrow().contains("odd branches") {
+            return Ok(Some(("main".to_string(), "-topic".to_string())));
+        }
         Ok(Some(("main".to_string(), format!("topic-{}", reference.len()))))
     }
 
@@ -151,6 +154,8 @@ struct FakeRuns {
     refs: RefCell<Vec<RunRef>>,
     going: RefCell<BTreeSet<Code>>,
     stopped: RefCell<Vec<Code>>,
+    /// The runs whose process ended without a summary.
+    died: RefCell<BTreeMap<Code, WentAway>>,
 }
 
 fn c(n: u64) -> Code {
@@ -173,6 +178,10 @@ impl Runs for FakeRuns {
     fn stop(&self, run: Code) {
         self.stopped.borrow_mut().push(run);
         self.going.borrow_mut().remove(&run);
+    }
+
+    fn ending(&self, run: Code) -> Ending {
+        self.died.borrow().get(&run).cloned().map_or(Ending::Told, Ending::Died)
     }
 }
 
@@ -917,8 +926,9 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
         std::thread::sleep(Duration::from_millis(20));
     }
     for run in &dead {
-        assert!(runs.folder(*run).join("cancelled").exists(), "the folder of a dead run says so, azci status lists it as cancelled");
+        assert!(runs.folder(*run).join("cancelled").exists(), "no job of a dead run starts any more");
     }
+    assert!(dead.iter().all(|run| ci_run::run_state(&runs.folder(*run)) == ci_run::RunState::Lost), "nobody cancelled them");
     // a run without a result is no answer about its commit: the two run once more, and only once
     let second = look(&w, &mut state).unwrap();
     assert_eq!(second.iter().filter(|l| l.contains("ended without a result: it runs once more")).count(), 2, "{second:?}");
@@ -936,7 +946,49 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
     // a run that was stopped is no dead run
     let stopped = state.active[&pull(3)].run;
     runs.stop(stopped);
-    assert!(!runs.died(stopped));
+    assert_eq!(runs.ending(stopped), Ending::Told);
+}
+
+/// The jobs of a run on another machine go on when the process of the run dies: a second run would begin them a second time.
+#[test]
+fn a_run_that_died_runs_once_more_only_when_no_job_of_it_was_given_to_another_machine() {
+    let away = WentAway::Job { id: "build".to_string(), machine: "build-1".to_string() };
+    for (left, starts, says) in [(WentAway::NoJob, 2, "it runs once more"), (away, 1, "its job build may have begun on build-1: it is not run again"), (WentAway::NotKnown("a note".to_string()), 1, "is not known (a note): it is not run again")] {
+        let (git, runs) = (FakeGit::default(), FakeRuns::default());
+        let main = "refs/heads/main";
+        git.set(main, sha(1));
+        let mut state = State::default();
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        git.set(main, sha(2));
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        let run = state.active[main].run;
+        runs.going.borrow_mut().remove(&run);
+        runs.died.borrow_mut().insert(run, left);
+        let lines = look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert!(lines.iter().any(|line| line.contains(says)), "{lines:?}");
+        assert_eq!(runs.started.borrow().len(), starts, "{lines:?}");
+        // a service that starts again reads the same from its file
+        let mut state = State::parse(&state.to_text());
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert_eq!(runs.started.borrow().len(), starts);
+        git.set(main, sha(3));
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert_eq!(runs.started.borrow().last().unwrap().1, sha(3), "a new commit runs");
+    }
+}
+
+#[test]
+fn the_notes_of_a_run_say_whether_a_job_went_to_another_machine() {
+    let root = scratch("notes");
+    assert!(matches!(ci_run::went_away(&root.join("none")), WentAway::NotKnown(_)));
+    fs::create_dir_all(&root).unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::NoJob);
+    ci_run::note_place(&root, "lint", "here").unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::NoJob);
+    fs::write(root.join("a.on"), "half a no").unwrap();
+    assert!(matches!(ci_run::went_away(&root), WentAway::NotKnown(why) if why.contains("a.on")));
+    ci_run::note_place(&root, "test", "build-1").unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::Job { id: "test".to_string(), machine: "build-1".to_string() });
 }
 
 #[test]
@@ -1307,13 +1359,14 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     forge.1.broken.borrow_mut().clear();
     look(&w, &mut state).unwrap();
     assert_eq!(told(&runs).get(1).map(String::as_str), Some("--as refs/pull/7/merge --base main --head topic-16 --action synchronize"));
-    // a server that cannot be asked: the only workflow asks for the base, so nothing starts, and the line says which filter it was
+    // a server that cannot be asked: the only workflow asks for the base, and nobody knows whether it is for this commit. The run says that it left
+    // it out: a commit without a run would look as if no workflow were for it
     forge.1.broken.borrow_mut().insert("no branches".to_string());
     git(&work, &["commit", "--quiet", "--allow-empty", "-m", "a third"]);
     git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
     let lines = look(&w, &mut state).unwrap();
-    assert_eq!(runs.started.borrow().len(), 2);
-    assert!(lines.iter().any(|line| line.contains("no workflow of") && line.contains("pr.yml: not started by pull_request")), "{lines:?}");
+    assert_eq!(told(&runs).get(2).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
+    assert!(!lines.iter().any(|line| line.contains("no workflow of")), "{lines:?}");
     // a question that fails for good does not hold a pull request for ever: at the third time it runs without the workflows for a branch
     forge.1.broken.borrow_mut().clear();
     forge.1.broken.borrow_mut().insert("branches".to_string());
@@ -1323,9 +1376,9 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
     look(&w, &mut state).unwrap();
     look(&w, &mut state).unwrap();
-    assert_eq!(runs.started.borrow().len(), 2);
+    assert_eq!(runs.started.borrow().len(), 3);
     look(&w, &mut state).unwrap();
-    assert_eq!(told(&runs).get(2).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
+    assert_eq!(told(&runs).get(3).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
 }
 
 #[test]
@@ -1363,6 +1416,25 @@ fn the_options_of_the_statuses_reach_the_service() {
     for bad in ["ci:push --hook 80", "ci:push --hook x", "ci:push --hook 70000", "ci:push --hook", "ci:push --hook 9000 --once"] {
         assert!(parse(&words(bad)).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_ref_that_no_run_can_be_started_for_gets_a_mark_beside_its_commit() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    let (accept, _) = accepted(&[], false, "origin", &git);
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    let mut state = State { telling: Some(Telling { comment: false }), ..State::default() };
+    look(&w, &mut state).unwrap();
+    git.set(&pull(1), sha(1));
+    git.broken.borrow_mut().insert("odd branches".to_string());
+    let lines = look(&w, &mut state).unwrap();
+    assert!(lines.iter().any(|line| line.ends_with("\"-topic\" is not the name of a branch: not run")), "{lines:?}");
+    assert!(runs.started.borrow().is_empty());
+    // it is not looked at again, so the book holds it until the server has taken it
+    assert_eq!(look(&w, &mut state).unwrap(), Vec::<String>::new());
+    let open = &state.book.open[0];
+    assert_eq!((open.sha.clone(), open.story.clone()), (sha(1), Story::Unread("\"-topic\" is not the name of a branch".to_string())));
+    assert_eq!(State::parse(&state.to_text()).book, state.book);
 }
 
 #[test]

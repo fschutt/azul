@@ -83,6 +83,12 @@ pub const MAX_PRESIGNED_SECS: u64 = 7 * 24 * 3600;
 pub trait Presigner {
     /// A GET of `key` that works for `expires_secs` seconds.
     fn presigned_get(&self, key: &str, expires_secs: u64) -> Result<String, DriveError>;
+
+    /// The longest such a link may work, in seconds: what S3 takes, unless a server makes the addresses when they are
+    /// asked for.
+    fn longest(&self) -> u64 {
+        MAX_PRESIGNED_SECS
+    }
 }
 
 impl Presigner for S3Drive {
@@ -146,10 +152,10 @@ pub fn share_with<D: Drive>(
     presign: Option<&dyn Presigner>,
 ) -> Result<NewShare, DriveError> {
     let now = now_unix();
-    match (presign.is_some(), expires) {
-        (false, _) => {}
-        (true, Some(at)) if at > now && at - now <= MAX_PRESIGNED_SECS => {}
-        (true, _) => {
+    match (presign, expires) {
+        (None, _) => {}
+        (Some(presign), Some(at)) if at > now && at - now <= presign.longest() => {}
+        (Some(_), _) => {
             return Err(DriveError::InvalidConfig(String::from(
                 "presigned links last seven days at most and need an end within them; longer \
                  links come with the token server's share endpoint",

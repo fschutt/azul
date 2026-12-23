@@ -13,7 +13,7 @@ use crate::{
         VALUE_MAX,
     },
     seq::byte_at,
-    state::{Field, Role, State, COMMENTS, DAY, ITEMS_ALL, LIST_STEP, LIVE, NOTES, REACH_MAX},
+    state::{Field, Role, State, COMMENTS, DAY, ITEMS_ALL, KEPT, LIST_STEP, LIVE, NOTES, REACH_MAX},
     wire::{MAX_N, NAME_MAX},
 };
 
@@ -21,6 +21,8 @@ use crate::{
 const CHANGE_FULL: usize = 24_000;
 /// Where the first element of a sequence goes.
 const START: At = At { parent: None, side: Side::Right };
+/// A step names no more sessions than this one by one, if its author's last line says the same.
+const EXTRA: usize = 32;
 /// The most runs one deletion names.
 const RUNS: usize = 400;
 
@@ -44,6 +46,9 @@ pub(crate) struct Pending {
     /// The last change takes more steps.
     pub open: bool,
     weight: usize,
+    /// The line up to which all who are connected have read the log. Steps name what they need from the lines
+    /// after it one by one: who has not read those lines, but has the steps from their author, shows them at once.
+    pub floor: Option<u64>,
 }
 
 /// The document while it is being changed. Every call shows in the next one.
@@ -86,12 +91,19 @@ impl Edit<'_> {
         }
         let goes_on = self.pending.open && !full && self.pending.changes.last().is_some_and(|c| self.state.knew(c, &needs));
         if !goes_on {
-            let mut extra = self.state.live_among(&needs);
+            let base = self.pending.floor.unwrap_or(u64::MAX).max(self.state.horizon).min(self.state.line);
+            let mut base = base;
+            let mut extra = self.state.after(base, &needs);
+            if extra.len() > EXTRA {
+                // So much is new since then that naming the own last line is shorter.
+                base = self.state.line;
+                extra = self.state.after(base, &needs);
+            }
             extra.retain(|(actor, _)| *actor != self.me);
             let change = Change {
                 actor: self.me,
                 start: self.state.next.get(&self.me).copied().unwrap_or(0),
-                base: self.state.line,
+                base,
                 extra,
                 stamp: self.stamp(),
                 ops: Vec::new(),
@@ -717,6 +729,17 @@ impl Edit<'_> {
             self.node(Owner::Item(*id), was(ix), &rest, false)?;
         }
         Ok(())
+    }
+
+    /// Drops one of the texts that found no place ([`crate::Replica::kept`]).
+    ///
+    /// # Errors
+    ///
+    /// It is not there any more, or the person may not write.
+    pub fn drop_kept(&mut self, id: Id) -> Result<(), Refused> {
+        let place = Place::new(Owner::Root, Kind::List, KEPT);
+        let index = self.index_of_item(&place, id).ok_or(Refused::NotThere)?;
+        self.delete(&place, index, 1)
     }
 
     pub(crate) fn index_of_item(&self, place: &Place, item: Id) -> Option<u64> {

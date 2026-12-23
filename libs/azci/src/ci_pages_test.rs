@@ -3,6 +3,8 @@ use std::{cell::RefCell, fs, path::PathBuf};
 use super::*;
 use crate::{
     ci_handover::{Beside, SiteFile, Unfit},
+    ci_run::Fate,
+    end::Agreed,
     scratch::Scratch,
     workflow::{self, Options},
 };
@@ -31,7 +33,6 @@ const FLOW: &str = "jobs:
 ";
 
 fn entry(id: &str, needs: &[&str], pages: Option<Deploy>) -> Entry {
-    let fate = if pages.is_some() { Fate::Skip("step 1 publishes, and a run here never publishes: x".to_string()) } else { Fate::Run };
     Entry {
         file: PathBuf::from("w.yml"),
         key: id.to_string(),
@@ -40,7 +41,7 @@ fn entry(id: &str, needs: &[&str], pages: Option<Deploy>) -> Entry {
         id: id.to_string(),
         needs: needs.iter().map(ToString::to_string).collect(),
         always: false,
-        fate,
+        fate: Fate::Run,
         tools: Vec::new(),
         tool_marks: Vec::new(),
         caches: Vec::new(),
@@ -75,6 +76,11 @@ fn without_a_file(id: &str) -> Files {
     Files::from([(id.to_string(), Ok(SiteFile::None { beside: Beside::Nothing }))])
 }
 
+/// What a job says whose step `actions/deploy-pages` was left out for the run.
+fn kept_pages() -> Left {
+    Left { number: Some(2), step: "Deploy".to_string(), cause: Cause::DeploysPages, what: "actions/deploy-pages".to_string(), agreed: Agreed::No }
+}
+
 /// A run of `site` and `deploy`: `site` ended as `end`, and made the artifacts `made`.
 fn publish_with(name: &str, end: Final, made: &[&str], wanted: bool, answer: Result<&str, &str>) -> (Done, Vec<Vec<String>>) {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-{name}-{}", std::process::id())));
@@ -83,9 +89,9 @@ fn publish_with(name: &str, end: Final, made: &[&str], wanted: bool, answer: Res
     }
     let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::NotKnown, wanted }))];
     let art = (!made.is_empty()).then(|| dir.join("art/site"));
-    let mut done = [Done { art, ..Done::without_running(end) }, Done::without_running(Final::Skipped("publishes".to_string()))];
+    let mut done = [Done { art, ..Done::without_running(end) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
     let calls = RefCell::new(Vec::new());
-    publish(&dir, &entries, &without_a_file("deploy"), &mut done, "home", &|folder| {
+    publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| {
         calls.borrow_mut().push(Target::parse("home", None).unwrap().arguments(folder));
         answer.map(str::to_string).map_err(str::to_string)
     });
@@ -123,9 +129,9 @@ fn the_file_of_the_commit_goes_with_the_pages_and_one_of_a_job_stops_the_deploy(
     fs::write(made.join("index.html"), "page").unwrap();
     let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::At("dist".to_string()), wanted: true }))];
     let run = |files: Files| {
-        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Skipped("publishes".to_string()))];
+        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
         let seen = RefCell::new(Vec::new());
-        publish(&dir, &entries, &files, &mut done, "home", &|folder| {
+        publish(&dir, &entries, &files, &mut done, &|folder| {
             seen.borrow_mut().push((fs::read_to_string(folder.join("azproxy.json")).ok(), folder.join("dist/index.html").is_file()));
             Ok("version 4".to_string())
         });
@@ -165,8 +171,8 @@ fn a_workflow_cannot_name_a_folder_of_this_machine_as_its_pages() {
     fs::create_dir_all(dir.join("private")).unwrap();
     for artifact in ["../../private".to_string(), dir.join("private").display().to_string(), "..".to_string(), String::new()] {
         let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), uploaded: Uploaded::NotKnown, wanted: true }))];
-        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Skipped("publishes".to_string()))];
-        publish(&dir, &entries, &without_a_file("deploy"), &mut done, "home", &|folder| panic!("deployed {folder:?}"));
+        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
+        publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| panic!("deployed {folder:?}"));
         assert!(matches!(&done[1].end, Final::Failed(why) if why.contains("no name of an artifact")), "{artifact:?}: {:?}", done[1].end);
     }
 }
@@ -188,22 +194,33 @@ fn a_site_takes_the_pages_with_its_key_and_says_what_it_did() {
 #[test]
 fn a_job_that_makes_the_pages_and_deploys_them_runs_and_is_deployed_after_it() {
     let flow = workflow::read("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/upload-pages-artifact@v3\n      - uses: actions/deploy-pages@v4\n", "w.yml", &Options::default()).unwrap();
-    assert!(uploads(&flow.jobs[0]) && is_own_deploy(&flow.jobs[0], 1) && !is_own_deploy(&flow.jobs[0], 0));
-    let two = workflow::read(FLOW, "w.yml", &Options::default()).unwrap();
-    assert!(!is_own_deploy(two.jobs.iter().find(|job| job.key == "deploy").unwrap(), 0));
+    assert!(uploads(&flow.jobs[0]));
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-one-{}", std::process::id())));
     fs::create_dir_all(dir.join("art/all/github-pages")).unwrap();
-    let entries = [Entry { fate: Fate::Run, ..entry("all", &[], deploy_of(&flow, &flow.jobs[0])) }];
-    let run = |end: Final, answer: Result<&str, &str>| {
-        let mut done = [Done { art: Some(dir.join("art/all")), note: "approximated".to_string(), ..Done::without_running(end) }];
+    let entries = [entry("all", &[], deploy_of(&flow, &flow.jobs[0]))];
+    let run = |end: Final, without: Vec<Left>, answer: Result<&str, &str>| {
+        let mut done = [Done { art: Some(dir.join("art/all")), note: "(second try: box)".to_string(), without, ..Done::without_running(end) }];
         let calls = RefCell::new(0);
-        publish(&dir, &entries, &without_a_file("all"), &mut done, "a.example", &|_| {
+        publish(&dir, &entries, &without_a_file("all"), &mut done, &|_| {
             *calls.borrow_mut() += 1;
             answer.map(str::to_string).map_err(str::to_string)
         });
         (done[0].end.clone(), done[0].note.clone(), calls.into_inner())
     };
-    assert_eq!(run(Final::Passed, Ok("version 2 is a preview")), (Final::Passed, "approximated; version 2 is a preview".to_string(), 1));
-    assert!(matches!(run(Final::Passed, Err("no")), (Final::Failed(why), _, 1) if why.contains("not deployed: no")));
-    assert_eq!(run(Final::Failed("exit 1".to_string()), Ok("")).2, 0);
+    let left = || Final::Partly(vec![kept_pages()]);
+    let (said, note) = ("version 2 is a preview", "(second try: box); version 2 is a preview".to_string());
+    assert_eq!(run(left(), Vec::new(), Ok(said)), (Final::Passed, note.clone(), 1));
+    // azci.json may name the step: it is deployed all the same
+    assert_eq!(run(Final::Passed, vec![Left { agreed: Agreed::InAzciJson, ..kept_pages() }], Ok(said)), (Final::Passed, note.clone(), 1));
+    // another step that was left out stays left out
+    let other = Left { step: "Release".to_string(), cause: Cause::Publishes, ..kept_pages() };
+    assert_eq!(run(Final::Partly(vec![kept_pages(), other.clone()]), Vec::new(), Ok(said)), (Final::Partly(vec![other]), note, 1));
+    // so does one that only read the address of the pages: the deploy says nothing of it
+    let reader = Left { step: "Look at it".to_string(), cause: Cause::NeedsLeftOut, ..kept_pages() };
+    let (end, _, calls) = run(Final::Partly(vec![kept_pages(), reader.clone()]), Vec::new(), Ok(said));
+    assert_eq!((end.word(), &end, calls), ("partly", &Final::Partly(vec![reader]), 1));
+    assert!(matches!(run(left(), Vec::new(), Err("no")), (Final::Failed(why), _, 1) if why.contains("not deployed: no")));
+    // a job that failed deploys nothing, and one whose deploy step the workflow left out neither
+    assert_eq!(run(Final::Failed("exit 1".to_string()), Vec::new(), Ok("")).2, 0);
+    assert_eq!(run(Final::Passed, Vec::new(), Ok("")), (Final::Passed, "(second try: box)".to_string(), 0));
 }

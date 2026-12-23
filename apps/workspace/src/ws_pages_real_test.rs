@@ -8,6 +8,7 @@ use azlin_sdt::framework::Framework;
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
+    service_state::{ServiceState, Services, Word},
     sitelist::{Listing, PreviewInfo, ProxySites, RolloutInfo, SiteInfo, VersionRef},
 };
 use azul_storage::{
@@ -19,7 +20,7 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, SitePages, SitePlan, WorkflowFile, WorkflowPlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
 };
 
@@ -134,7 +135,7 @@ fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_aske
     }
     assert_eq!(keyring.counts(), before);
     std::fs::write(blog.join("azproxy.json"), "{}").unwrap();
-    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile);
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile { workflow: None });
     assert_eq!(pages.look_folder(&sites.display().to_string()).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo in blog".to_string(), output: OutputFolder::Named("blog/public".to_string()), pages: SitePages::NotMade }]));
     for path in ["/nowhere/at/all", "/", &dir.path().display().to_string()] {
         assert!(matches!(pages.look_folder(path), Err(PagesError::Failed(_))), "{path}: not there, or the home of the person lies in it");
@@ -155,7 +156,7 @@ fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its
     let docs = dir.path().join("sites/docs");
     std::fs::create_dir_all(docs.join("docs")).unwrap();
     std::fs::write(docs.join("mkdocs.yml"), "site_name: Docs\n").unwrap();
-    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: "docs.example.org".to_string(), framework, output: OutputFolder::Named(output.to_string()) };
+    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: "docs.example.org".to_string(), framework: Some(framework), output: OutputFolder::Named(output.to_string()) };
     let refused = |plan: &WorkflowPlan| match pages.write_workflow(plan) {
         Err(PagesError::Refused(words)) => words.key,
         other => panic!("{other:?}"),
@@ -168,8 +169,20 @@ fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its
     let WorkflowFile { path, notes } = pages.write_workflow(&plan(Framework::MkDocs, "site")).unwrap();
     assert!(notes.iter().any(|note| note.starts_with("_redirects line 1 (/shop) is not used")), "{notes:?}");
     assert!(path.ends_with(".github/workflows/pages.yml") && std::path::Path::new(&path).is_file(), "{path}");
-    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile);
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: None }, "it has one");
     assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-there");
+    // one that was removed is written again, and azproxy finds the framework by itself
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: Some(Framework::MkDocs) });
+    let again = WorkflowPlan { framework: None, output: OutputFolder::NotSaid, ..plan(Framework::MkDocs, "site") };
+    assert_eq!(pages.write_workflow(&again).unwrap().path, path);
+    // what azproxy says of the files is there also when no workflow comes of it
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(docs.join("site")).unwrap();
+    std::fs::write(docs.join("site/_redirects"), "/a /b\n").unwrap();
+    let other = WorkflowPlan { host: "other.example.org".to_string(), ..again };
+    let failed = pages.write_workflow(&other).unwrap_err();
+    assert!(failed.log_text().is_some_and(|text| text.contains("other.example.org")) && failed.notes().iter().any(|note| note.contains("site/_redirects")), "{failed:?}");
 }
 
 #[test]
@@ -264,6 +277,31 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
 }
 
+/// The app does not answer on one server, its backup failed there, and a file is damaged: each is one trouble of that server alone.
+#[test]
+fn what_a_server_says_does_not_work_reaches_the_report_of_the_page() {
+    let mut shop = site("shop.example.org", 3, &[]);
+    let job = |name: &str, last: &str, note: &str| azproxy::app_jobs::JobState { name: name.to_string(), end: azproxy::app_jobs::End::of_word(last), since: 5, note: note.to_string() };
+    shop.services = Services {
+        app: Some(ServiceState::new(1, Word::Failed, 3, "ended 5 times")),
+        relay: Some(ServiceState::new(1, Word::Ready, 0, "mysql")),
+        jobs: vec![job("backup", "failed", "exit code 1"), job("cron", "done", ""), job("later", "not-yet", ""), job("new", "a-new-word", "")],
+        site: vec!["the certificate status is damaged".to_string()],
+        ..Services::default()
+    };
+    shop.problem = Some("in one line".to_string());
+    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), ..sites(vec![shop]) }, ProxySites { proxy: "web2".to_string(), ..sites(vec![site("shop.example.org", 3, &[])]) }] };
+    let read = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
+    let [first, second] = read[0].proxies.as_slice() else { panic!("two servers: {read:?}") };
+    assert_eq!(second.troubles, Vec::new());
+    assert_eq!(first.troubles.len(), 4, "{:?}", first.troubles);
+    assert_eq!(first.troubles[0], PageTrouble::App { note: "ended 5 times".to_string() });
+    assert_eq!(first.troubles[1], PageTrouble::Job { name: "backup".to_string(), note: "failed: exit code 1".to_string() });
+    assert!(matches!(&first.troubles[2], PageTrouble::Job { name, note } if name == "new" && note.contains("a-new-word")), "a word that nobody knows is no good news");
+    assert_eq!(first.troubles[3], PageTrouble::Site { note: "the certificate status is damaged".to_string() });
+}
+
 #[test]
 fn the_link_of_a_preview_is_the_line_of_its_version() {
     let out = b"== web1 ==\nversion 4: https://shop.example.org/?azp-preview=0123abcd\nOpen each link once.\n";
@@ -277,6 +315,11 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     let members = names(&["web1"]);
     let pin_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::PinBudget, "no room")))]), &members).unwrap_err();
     assert_eq!(pin_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-pin-budget")));
+    // The words of azproxy name commands: the window has sentences of its own.
+    for (cause, key) in [(Cause::AccessUnsure, "azworkspace-pages-backend-access-unsure"), (Cause::AccessMissing, "azworkspace-pages-backend-access-missing")] {
+        let row = Answer::Refused(Reason::new(cause, "run azproxy access set --replace"));
+        assert_eq!(delivery_of(&ran(1, &[("web1", row)]), &members).unwrap_err(), PagesError::Refused(azworkspace_core::words::Words::new(key)));
+    }
     let full_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::MemoryFull, "no room")))]), &members).unwrap_err();
     assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
     let old = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::Unsupported, "an unknown kind of record")))]), &members).unwrap_err();

@@ -14,6 +14,7 @@ use azul::{
     pdf::Pdf,
     str::String as AzString,
 };
+use azlin_together_ui::program::{self, Found};
 use azul_appkit::{docs, flow, safe_write::Mark, ui as kit, FileJob};
 
 use crate::{
@@ -77,7 +78,16 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
+    let mut markdown = markdown;
+    // (What waited for another write is old by now, and the mark is that of the newest text.)
+    if let Some(doc) = st.open.iter().find(|d| d.id == id).filter(|_| st.shared.of(&id).is_some()) {
+        markdown = doc.markdown();
+        if let Some(mark) = st.shared.saving(&id, doc.doc()) {
+            st.text_marks.insert(id.clone(), mark);
+        }
+    }
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
+    let text = storage::with_text_mark(text, st.text_marks.get(&id).copied());
     st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
     let job = storage::save_job(&id, text, st.known(&id));
     st.pending_saves.push((id, markdown));
@@ -104,6 +114,31 @@ pub(crate) fn keep_origin(st: &mut AppState, info: &mut CallbackInfo, app: &RefA
     let jobs = storage::keep_jobs(id, &origin.bytes, origin.doc.as_ref().map(|was| was.to_markdown().as_str().to_string()));
     st.keeping += jobs.len();
     spawn(st, info, app, jobs, storage::tag::KEEP);
+}
+
+/// The file of document `id`, which others write in, is another one than the app knows: what was changed in it goes into the document, and the
+/// document is written again. `false`: it is open to nobody.
+pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(theirs);
+    let read = storage::from_file_text(&text);
+    let file = azul::widgets::RichTextDoc::create_from_markdown(read.markdown);
+    let Some(index) = st.index_of(id) else { return false };
+    let Some(doc) = st.open.get_mut(index) else { return false };
+    match st.shared.take_file(id, &mut doc.editor, *info, &file, read.together) {
+        Found::Alone => return false,
+        Found::Known(_) => {}
+        Found::New(_) => doc.touch(),
+    }
+    // What the file has now.
+    doc.saved = file.to_markdown().as_str().to_string();
+    let is_old = doc.is_dirty();
+    st.on_disk.insert(id.to_string(), Mark::of(theirs));
+    // drop: the one that waited is older than the text that is written now
+    let _ = st.take_queued(id);
+    if is_old {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
+    true
 }
 
 /// The file of document `id` is another one than the app knows: `markdown` was not written. The text of this device goes on as a document of
@@ -152,23 +187,11 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     save_all(st, info, app, storage::tag::SAVE);
 }
 
-/// Collaboration of open document `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
-fn set_collab(st: &mut AppState, index: usize, on: bool) -> Update {
-    let Some(doc) = st.open.get_mut(index) else {
-        return Update::DoNothing;
-    };
-    doc.collab = on;
-    st.notice = if on { azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-    Update::RefreshDom
-}
-
-/// Collaboration of the shown document switched: on when it is off, off when it is on (the command `/collaboration`).
-fn toggle_collab(st: &mut AppState) -> Update {
-    let index = st.active;
-    match st.open.get(index) {
-        Some(doc) => set_collab(st, index, !doc.collab),
-        None => Update::DoNothing,
-    }
+/// The Share sheet of open document `index`, which is shown for it.
+fn share_document(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
+    let shown = switch_to(st, info, app, index);
+    let sheet = program::toggle_sheet(st);
+    if sheet == Update::DoNothing { shown } else { sheet }
 }
 
 /// The shown document saved first when it has changes (switching documents
@@ -544,8 +567,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         Command::Jump(text) => jump_to(st, info, &text),
         Command::Switch(index) => switch_to(st, info, handle, index),
         Command::Close(index) => close_at(st, info, handle, index),
-        Command::Collab(index, on) => set_collab(st, index, on),
-        Command::ToggleCollab => toggle_collab(st),
+        Command::Collab(index) => share_document(st, info, &handle, index),
+        Command::ToggleCollab => program::toggle_sheet(st),
         Command::OpenDocument(index) => {
             let Some(id) = st.docs.get(index).map(|d| d.id.clone()) else {
                 return Update::DoNothing;
@@ -612,6 +635,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 st.deleted.push(removed.id.clone());
             }
             st.on_disk.remove(&removed.id);
+            program::forget(st, &removed.id);
             let mut jobs = storage::delete_jobs(&removed.id);
             jobs.push(storage::list_job());
             spawn(st, info, handle, jobs, storage::tag::DELETE);

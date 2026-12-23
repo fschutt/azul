@@ -63,6 +63,27 @@ jobs:
           python3 libs/deliver/server_binaries.py local server-tools
           libs/deliver/check-server-binaries.sh server-tools "$(sed -n 's/^version //p' server-tools/built.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # azproxy gives pages from memory, and the program that is published here is measured against the one that people have now: in turns on
+      # this machine, with the same client. Red when a case lost a third, and red when nothing was measured (libs/azproxy/bench/compare.sh).
+      - name: azproxy answers from memory as fast as the published one
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-musl
+          cargo build --release --target "$target" -p azlin-azproxy --no-default-features --features loopback-bench --example load
+          mkdir -p published
+          curl -fsS https://tools.azlin.io/install/azproxy/manifest -o published/manifest
+          sed -n 's/^version /the published version: /p' published/manifest
+          for platform in server-x86_64-linux runner-x86_64-linux; do
+            read -r name sum < <(awk -v p="$platform" '$1 == "file" && $2 == p { print $3, $4 }' published/manifest)
+            curl -fsS "https://tools.azlin.io/install/azproxy/$name" -o "published/$platform"
+            echo "$sum  published/$platform" | sha256sum -c -
+            chmod +x "published/$platform"
+          done
+          OLD=published/server-x86_64-linux NEW=server-tools/azproxy-$target RUNNER=published/runner-x86_64-linux \
+            LOAD=target/$target/release/examples/load ROUNDS=4 SECONDS_EACH=3 \
+            libs/azproxy/bench/compare.sh speed | tee -a "$GITHUB_STEP_SUMMARY"
+
       # The history of a server (`azdrive monitor`): the built program looks at the runner, writes its ring file, prints it back, and the
       # timer is put on the runner with the steps of the app's button "Install the history timer". The unit runs under its own user in its
       # sandbox, and the timer makes the next look by itself. Not optional: without `monitor` the button answers "program too old".

@@ -199,6 +199,16 @@ fn too_many_parts_are_not_read() {
 }
 
 #[test]
+fn a_text_that_grows_too_long_is_not_made() {
+    let mut context = Context::new();
+    context.set("env.LONG", Value::Text("x".repeat(LONGEST_MADE / 4)));
+    let five = "${{ env.LONG }}".repeat(5);
+    assert_eq!(interpolate(&five, &context), Value::unknown());
+    let filled = fill(&five, &context);
+    assert!(filled.len() <= LONGEST_MADE + "${{ env.LONG }}".len() && filled.ends_with("${{ env.LONG }}"), "{}", filled.len());
+}
+
+#[test]
 fn a_matrix_value_of_every_kind_is_read() {
     let mut context = Context::new();
     context.set_matrix(&[

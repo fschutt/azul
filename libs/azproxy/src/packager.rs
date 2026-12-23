@@ -282,7 +282,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
         }
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt --site HOST")) };
-    for flag in ["overlay", "sql", "engine", "dry-run", "no-history", "fix-history"] {
+    for flag in ["overlay", "sql", "engine", "dry-run", "no-history", "fix-history", "lenient"] {
         if parsed.has(flag) {
             return Err(Failure::usage(format!("package: --{flag} goes with the folder of a PHP site that has no azproxy.json (azproxy package REPO --site HOST)")));
         }

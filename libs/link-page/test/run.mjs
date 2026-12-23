@@ -7,6 +7,7 @@
 // addresses only, knows ranges, and writes down every request. OUT gets pictures and the zip file. Exit code 0 when everything was right.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -51,15 +52,38 @@ const web = http.createServer((request, reply) => {
 await new Promise((done) => web.listen(0, "127.0.0.1", done));
 const page = `http://127.0.0.1:${web.address().port}/`;
 
+/** Stands in for the token server: a ticket is the id of the list, and the passes are those of the example `links`. `token.secs` is how
+ * long its addresses work, as it says, and `token.mark` is in those that work now. */
+const token = { secs: 900, asked: 0, over: false, mark: "a1" };
+async function tickets(request, reply, [, ticket, more]) {
+  const cors = { "Access-Control-Allow-Origin": "*" };
+  const gone = () => reply.writeHead(404, cors).end('{"error":"no_such_link"}');
+  const signed = (key) => `http://127.0.0.1:${BUCKET}/${key}?X-Amz-Signature=${token.mark}`;
+  const list = `.azlin/shares/${ticket}.azs`;
+  if (token.over || !/^[0-9a-f]{32}$/.test(ticket) || !fs.existsSync(path.join(data, "bucket", list))) return gone();
+  if (!more) return request.method === "GET" ? reply.writeHead(200, cors).end(JSON.stringify({ list: signed(list), secs: token.secs })) : gone();
+  // Anything else than plain text would be asked for first (OPTIONS), and the real server answers no such question.
+  if (request.method !== "POST" || !request.headers["content-type"].startsWith("text/plain")) return gone();
+  let body = "";
+  for await (const part of request) body += part;
+  const { objects } = JSON.parse(body);
+  const pass = (key) => createHmac("sha256", Buffer.alloc(32, 7)).update(key).digest().subarray(0, 16).toString("base64url");
+  if (objects.length > 500 || !objects.every(([key, given]) => given === pass(key))) return gone();
+  token.asked += 1;
+  return reply.writeHead(200, cors).end(JSON.stringify({ addresses: objects.map(([key]) => signed(key)), secs: token.secs }));
+}
+
 const bucket = http.createServer((request, reply) => {
   note("bucket", request);
   const url = new URL(request.url, "http://x");
+  const ticket = /^\/l\/([^/]*)(\/objects)?$/.exec(url.pathname);
+  if (ticket) return tickets(request, reply, ticket);
   const key = decodeURIComponent(url.pathname.slice(1));
   const cors = { "Access-Control-Allow-Origin": page.slice(0, -1) };
   const fault = [...faults].find(([part]) => key.includes(part))?.[1] || {};
   if (fault.times !== undefined && fault.times-- > 0) return reply.writeHead(503, cors).end("<Error><Code>SlowDown</Code></Error>");
   const file = path.join(data, "bucket", key);
-  if (url.searchParams.get("X-Amz-Signature") !== "f00d" || fault.expired) return reply.writeHead(403, cors).end("<Error><Code>AccessDenied</Code></Error>");
+  if (!["f00d", token.mark].includes(url.searchParams.get("X-Amz-Signature")) || fault.expired) return reply.writeHead(403, cors).end("<Error><Code>AccessDenied</Code></Error>");
   if (!path.resolve(file).startsWith(path.resolve(data)) || !fs.existsSync(file)) return reply.writeHead(404, cors).end("<Error><Code>NoSuchKey</Code></Error>");
   let bytes = fs.readFileSync(file);
   if (fault.flip !== undefined) bytes[fault.flip < 0 ? bytes.length + fault.flip : fault.flip] ^= 1;
@@ -271,6 +295,70 @@ await visit("a folder with 3,000 files", links.many, async ({ run, press, head, 
   await press(say.download);
   assert.equal((await saved(1)).size, 9);
 });
+
+// A link that lasts longer than an address of the storage: the token server gives the addresses.
+await visit("a link of the token server, with a password", links.served, async ({ run, until, press, head, saved }) => {
+  await head(say.title);
+  await run(`(() => { const i = document.getElementById("password"); i.value = ${JSON.stringify(PASSWORD)}; return 1; })()`);
+  await press(say.open);
+  await head("folder");
+  await press("red.png");
+  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
+  assert.equal(token.asked, 1, "all addresses at once");
+  await press(say.back);
+  await head("folder");
+  await press("deep");
+  await press("big.bin");
+  await head("big.bin");
+  await press(say.download);
+  await saved(1);
+  assert.equal(await run(digest(1)), digests["folder/deep/big.bin"]);
+  assert.equal(token.asked, 1, "they are used again");
+});
+// The computer slept: the addresses are over, and the page does not know it yet.
+token.asked = 0;
+await visit("addresses that ended while the computer slept", links.served, async ({ run, until, press, head }) => {
+  await head(say.title);
+  await run(`(() => { const i = document.getElementById("password"); i.value = ${JSON.stringify(PASSWORD)}; return 1; })()`);
+  await press(say.open);
+  await head("folder");
+  await press("red.png");
+  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
+  token.mark = "b2";
+  await press(say.back);
+  await head("folder");
+  await press("deep");
+  await press("big.bin");
+  await head("big.bin");
+  await press(say.download);
+  await until("window.saved.length === 1");
+  assert.equal(token.asked, 2, "asked once more");
+});
+token.asked = 0;
+await visit("3,000 files of a link of the token server", links["served many"], async ({ press, head, saved }) => {
+  await head("many");
+  await press(say.all);
+  assert.equal((await saved(1)).name, "many.zip");
+  assert.ok(token.asked >= 6 && token.asked <= 9, `asked ${token.asked} times`);
+});
+// They work for less than half a minute: each file is asked for anew, and all is well.
+Object.assign(token, { asked: 0, secs: 20 });
+await visit("addresses that end soon", links["served many"], async ({ run, press, head, saved }) => {
+  await head("many");
+  for (const [folder, file] of [["00", "0.txt"], ["29", "2999.txt"]]) {
+    await press(folder);
+    await press(file);
+    await head(file);
+    await press(say.download);
+    await saved(folder === "00" ? 1 : 2);
+    await run("history.go(-2)");
+    await head("many");
+  }
+  assert.equal(token.asked, 2, "once for each file, which is kept for saving it");
+});
+Object.assign(token, { over: true, secs: 900 });
+await visit("a link of the token server that was stopped", links.served, ({ head }) => head(say.gone));
+token.over = false;
 
 // Whatever is wrong with a link, the page says the same: a stranger who tries hears nothing.
 const wrong = {

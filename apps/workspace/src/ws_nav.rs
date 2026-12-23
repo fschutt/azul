@@ -58,6 +58,8 @@ pub(crate) enum View {
     Compute,
     /// What the jobs of the runners cost in time.
     Times,
+    /// The workflows of a repository that a person opened, and where their jobs run.
+    CiJobs,
     /// The stores of secrets and what is kept in them: the last tab of the Runners section, so that the others keep their places.
     Stores,
     Pages,
@@ -146,7 +148,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Compute, View::Stores, View::Times],
+        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Compute, View::Stores, View::Times, View::CiJobs],
     },
     SectionDef {
         section: Section::Pages,
@@ -256,6 +258,7 @@ impl View {
             View::Agents => "azworkspace-view-agents",
             View::Compute => "azworkspace-view-compute",
             View::Times => "azworkspace-view-times",
+            View::CiJobs => "azworkspace-view-ci-jobs",
             View::Stores => "azworkspace-view-stores",
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",

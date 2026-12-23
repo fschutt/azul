@@ -38,3 +38,17 @@ fn owners_follow_their_names() {
     assert_eq!(numbers, HashMap::from([(33, 33), (1001, 1005)]));
     assert_eq!(unknown, ["gone?[2J"], "it is said, and it steers no terminal");
 }
+
+/// The new folder could not take its place, and the old one cannot go back: the owner is told where his folder is now.
+#[test]
+fn an_old_folder_that_cannot_go_back_is_named_with_its_new_place() {
+    let dir = TestDir::new("restore-back");
+    let (old, target) = (dir.join("www.before-1"), dir.join("www"));
+    fs::create_dir(&old).unwrap();
+    let failure = || Failure::new(exit::IO, "io", "the disk is full");
+    assert_eq!(back(&old, &target, failure()), failure());
+    assert!(target.is_dir() && !old.exists(), "it is back, and there is nothing to tell");
+    let told = back(&old, &target, failure());
+    assert!(told.message.starts_with("the disk is full. ") && told.message.contains("www.before-1 now"), "{}", told.message);
+    assert_eq!((told.exit, told.code.as_str()), (exit::IO, "io"));
+}

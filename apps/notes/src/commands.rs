@@ -41,10 +41,11 @@ pub(crate) mod id {
     pub const MODE: usize = 20;
     pub const SORT: usize = 21;
     pub const LINK: usize = 44;
+    pub const SHARE: usize = 45;
 }
 
 /// The commands of AzNotes and the kit's tools of a text, in the order the bar lists an empty `/`.
-pub(crate) static COMMANDS: [Command; 40] = [
+pub(crate) static COMMANDS: [Command; 41] = [
     Command::new("new page", id::NEW_PAGE).icon("note_add").title("aznotes-new-page").keys("Mod+N"),
     Command::new("new notebook", id::NEW_NOTEBOOK).icon("create_new_folder").title("aznotes-new-notebook"),
     Command::new("open", id::OPEN)
@@ -59,6 +60,7 @@ pub(crate) static COMMANDS: [Command; 40] = [
         .args(Args::Required("<all | pinned | trash | notebook | #tag>")),
     Command::new("pin", id::PIN).icon("push_pin").title("aznotes-pin-page").keys("Mod+Shift+P"),
     Command::new("move", id::MOVE).icon("drive_file_move").title("aznotes-move-page").args(Args::Required("<notebook>")),
+    Command::new("share", id::SHARE).icon("group_add").title("azshare-title"),
     Command::new("history", id::HISTORY).icon("history").title("aznotes-version-history").keys("Mod+Shift+H"),
     Command::new("trash", id::TRASH).icon("delete").title("aznotes-move-to-trash"),
     Command::new("restore", id::RESTORE).icon("restore_from_trash").title("aznotes-restore"),
@@ -105,6 +107,7 @@ pub(crate) fn needs_page(action: usize) -> bool {
         action,
         id::PIN
             | id::HISTORY
+            | id::SHARE
             | id::TRASH
             | id::MOVE
             | id::EXPORT_PDF
@@ -191,6 +194,7 @@ pub(crate) fn action_of(command: usize, words: &str, library: &Library, shown: &
         id::NEW_NOTEBOOK => Action::NewNotebook,
         id::PIN => Action::Pin,
         id::HISTORY => Action::History,
+        id::SHARE => Action::Share,
         id::TRASH => Action::Trash,
         id::RESTORE => Action::Restore,
         id::DELETE_FOREVER => Action::DeleteForever,

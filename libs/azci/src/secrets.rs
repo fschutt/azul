@@ -25,7 +25,7 @@ use azlin_secrets::{
 use crate::{
     keychain::{self, Dialogs},
     refusal::Refusal,
-    rights::Applied,
+    rights::Standing,
     shell::quote,
 };
 
@@ -256,8 +256,8 @@ pub struct Source<'a> {
     pub root: &'a Path,
     pub has_keyring: bool,
     pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
-    /// The rule that the owner of the network made for a machine (`rights.rs`).
-    pub rule: &'a dyn Fn(&str) -> Result<Option<Applied>, Refusal>,
+    /// What the owner of the network made of a machine (`rights.rs`).
+    pub rule: &'a dyn Fn(&str) -> Result<Standing, Refusal>,
 }
 
 /// What a run holds for its jobs on one machine.
@@ -270,9 +270,9 @@ pub struct Got {
 
 impl Source<'_> {
     /// Whether AzWorkspace hands out the secrets of a job on `runner`: always when this build has no keyring, and for every other
-    /// machine when this computer has an AzWorkspace, because its list says which machine may see which secret.
+    /// machine when this computer has a workspace.
     fn is_azworkspace(&self, runner: &str) -> bool {
-        !self.has_keyring || (runner != HERE && crate::keeper::has_a_list(self.root))
+        !self.has_keyring || (runner != HERE && crate::keeper::has_a_workspace(self.root))
     }
 
     /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
@@ -280,27 +280,20 @@ impl Source<'_> {
     /// gets none.
     fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
         let rule = (self.rule)(runner)?;
-        if let Some(rule) = &rule {
-            rule.may_see_all(wanted.names.iter().map(String::as_str))?;
-        }
+        wanted.names.iter().try_for_each(|name| rule.may_see(name))?;
         let mut values = if self.is_azworkspace(runner) {
             crate::keeper::ask(self.root, wanted, runner)?
         } else {
             for_job_in(self.root, (self.keyring)(), wanted, runner)?
         };
         // what the tools read is named by nobody: the job goes without the ones that are kept from it
-        if let Some(rule) = &rule {
-            values.retain(|name, _| rule.may_see(name).is_ok());
-        }
+        values.retain(|name, _| rule.may_see(name).is_ok());
         Ok(values)
     }
 
     /// The secrets that the machine may have, and the names of the others. Those are not read.
     fn read_open(&self, wanted: &Wanted, runner: &str) -> Result<Got, String> {
-        let denied: BTreeMap<String, Refusal> = match (self.rule)(runner)? {
-            Some(rule) => rule.denied(wanted.names.iter().map(String::as_str)).into_iter().collect(),
-            None => BTreeMap::new(),
-        };
+        let denied: BTreeMap<String, Refusal> = (self.rule)(runner)?.denied(wanted.names.iter().map(String::as_str)).into_iter().collect();
         let open = Wanted { names: wanted.names.iter().filter(|name| !denied.contains_key(*name)).cloned().collect(), ..wanted.clone() };
         let values = if open.names.is_empty() && (open.store.is_none() || open.read_by_tools.is_empty()) { Values::new() } else { self.read(&open, runner)? };
         Ok(Got { values, denied })
@@ -361,8 +354,7 @@ impl Source<'_> {
             for ((have, more), machine) in all.iter_mut().zip(got).zip(std::iter::once(HERE).chain(machines.iter().map(String::as_str))) {
                 let rule = (self.rule)(machine);
                 put_from(have, more, &list, &|name| match &rule {
-                    Ok(Some(rule)) => rule.may_see(name),
-                    Ok(None) => Ok(()),
+                    Ok(rule) => rule.may_see(name),
                     Err(why) => Err(why.clone()),
                 });
             }
@@ -729,6 +721,37 @@ pub fn take_found(folder: &Path) -> BTreeSet<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// How the copy of an output ended. What was not read can hold the line of a host panic, and what was not written is missing in the log: a step
+/// whose copy is not whole has no result.
+#[must_use]
+#[derive(Debug)]
+pub enum Copied {
+    Whole,
+    /// Reading stopped before the end.
+    Unread(std::io::Error),
+    /// All of it was read, and not all of it is in the log.
+    Unwritten(std::io::Error),
+    /// The thread that copied it ended without a word.
+    Ended,
+}
+
+impl Copied {
+    /// What the thread of a copy came to.
+    pub fn of(thread: thread::JoinHandle<Copied>) -> Copied {
+        thread.join().unwrap_or(Copied::Ended)
+    }
+
+    /// What is missing, `None` for a whole copy.
+    pub fn trouble(&self) -> Option<String> {
+        match self {
+            Copied::Whole => None,
+            Copied::Unread(why) => Some(format!("the output of the step was not read to its end ({why}), so the step has no result")),
+            Copied::Unwritten(why) => Some(format!("the output of the step is not whole in the log ({why}), so the step has no result")),
+            Copied::Ended => Some("the output of the step was not read to its end, so the step has no result".to_string()),
+        }
+    }
+}
+
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
 /// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
 /// With `watch`, every line is looked at for the host panic of the engine before it is masked, also past the cap.
@@ -738,8 +761,9 @@ pub fn relay(
     blanks: Arc<Blanks>,
     cap: Option<(u64, &'static str)>,
     watch: Option<crate::host_panic::Watch>,
-) -> thread::JoinHandle<()> {
+) -> thread::JoinHandle<Copied> {
     thread::spawn(move || {
+        let mut end = Copied::Whole;
         let (mut hidden, mut version) = (blanks.texts(), 0);
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
@@ -751,7 +775,13 @@ pub fn relay(
         // whether `line` begins at the start of a line of the stream
         let mut fresh = true;
         loop {
-            let got = (&mut from).take(1 << 20).read_until(b'\n', &mut line).unwrap_or(0);
+            let got = match (&mut from).take(1 << 20).read_until(b'\n', &mut line) {
+                Ok(got) => got,
+                Err(why) => {
+                    end = Copied::Unread(why);
+                    0
+                }
+            };
             let whole = got == 0 || line.ends_with(b"\n");
             if let (Some(watch), true) = (&watch, fresh) {
                 watch.look(&line);
@@ -774,19 +804,23 @@ pub fn relay(
                 blanks.search(&line);
                 let (masked, done) = mask_front(&line, &hidden, upto);
                 line.drain(..done);
-                match cap {
+                let put = match cap {
                     Some((most, trace_cut)) if written + masked.len() as u64 > most => {
                         cut = true;
-                        let _ = log.write_all(trace_cut.as_bytes());
+                        log.write_all(trace_cut.as_bytes())
                     }
-                    _ => {
+                    Some(_) | None => {
                         written += masked.len() as u64;
-                        let _ = log.write_all(&masked);
+                        log.write_all(&masked)
                     }
+                };
+                // the rest is read all the same: the program must not wait, and the line of a host panic may still come
+                if let (Err(why), Copied::Whole) = (put, &end) {
+                    end = Copied::Unwritten(why);
                 }
             }
             if got == 0 {
-                break;
+                return end;
             }
         }
     })

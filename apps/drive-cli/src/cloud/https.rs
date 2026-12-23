@@ -347,12 +347,12 @@ fn send_with(agents: &Agents, method: &http::Method, call: &HttpCall) -> Result<
         let request = builder
             .body(&call.body[..])
             .map_err(|e| Failed::plain(e.to_string()))?;
-        run(agent, request, &budget)
+        run(&agent, request, &budget)
     } else {
         let request = builder
             .body(())
             .map_err(|e| Failed::plain(e.to_string()))?;
-        run(agent, request, &budget)
+        run(&agent, request, &budget)
     };
     let response = outcome.map_err(|e| failed(agents, &call.url, &e))?;
     let status = response.status().as_u16();

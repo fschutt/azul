@@ -2,7 +2,12 @@ use super::*;
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
 use azul_chat_core::limits::MAX_LIVE_ROOMS;
 use azul_room_core::crypto::{random_id, Invite};
-use azul_room_core::{chatroom::Handed, crypto, strong};
+use azul_room_core::{
+    chatroom::Handed,
+    crypto,
+    find::{LET_DIAL_MS, REDIAL_MS},
+    strong,
+};
 
 const SERVER: &str = "https://meet.example";
 const NOW: u64 = 1_800_000_000_000;
@@ -57,33 +62,6 @@ fn an_answer_that_lists_thousands_of_devices_is_cut() {
     let entries: Vec<String> = (0..MAX_LISTED * 2).map(|i| format!(r#"{{"node_id":"n{i}","ticket":"t{i}"}}"#)).collect();
     let body = format!(r#"{{"peers":[{}]}}"#, entries.join(","));
     assert_eq!(parse_peers(&body).len(), MAX_LISTED);
-}
-
-#[test]
-fn the_lower_node_id_dials_and_a_device_without_an_id_dials_nobody() {
-    assert!(dials("aaa", "bbb"));
-    assert!(!dials("bbb", "aaa"));
-    assert!(!dials("aaa", "aaa"));
-    assert!(!dials("", "aaa"));
-}
-
-#[test]
-fn a_device_is_dialed_when_new_moved_or_silent_and_not_while_connected() {
-    let peers = [verified("n2", "d2"), verified("n2", "d2"), verified("n3", "d3"), verified("n0", "d0")];
-    let nobody = BTreeMap::new();
-    let mut dialed = BTreeMap::new();
-    let names = |plan: Vec<Verified>| plan.into_iter().map(|p| p.node_id).collect::<Vec<_>>();
-    let plan = plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW);
-    assert_eq!(names(plan), vec!["n2", "n3"], "once each, and not the lower one");
-    let tried = |ticket: &str, tries| Dialed { ticket: ticket.to_string(), at: NOW, tries };
-    dialed.insert(String::from("n2"), tried("ticket-n2", 0));
-    dialed.insert(String::from("n3"), tried("old-ticket", 5));
-    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + 1)), vec!["n3"], "a new ticket is dialed at once");
-    dialed.insert(String::from("n3"), tried("ticket-n3", 2));
-    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + REDIAL_MS)), vec!["n2"], "one that did not answer is dialed again");
-    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + 4 * REDIAL_MS)), vec!["n2", "n3"], "after a longer wait each time");
-    let connected: BTreeSet<String> = ["n2", "n3"].iter().map(|s| s.to_string()).collect();
-    assert!(plan_dials("n1", &peers, &connected, &dialed, &nobody, NOW + 4 * REDIAL_MS).is_empty());
 }
 
 #[test]

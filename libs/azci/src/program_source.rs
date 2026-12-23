@@ -83,7 +83,7 @@ pub fn release_of(hex: Option<&str>) -> Result<VerifyKeys, String> {
 /// One file of a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
-    /// `linux` or `macos`.
+    /// `linux`, `macos` or `windows`.
     pub os: &'static str,
     /// `x86_64` or `aarch64`.
     pub arch: &'static str,
@@ -110,15 +110,26 @@ impl Newest {
     pub fn file(&self, os: &str, arch: &str) -> Option<&Listed> {
         self.files.iter().filter(|f| f.os == os && f.arch == arch).min_by(|a, b| a.level.cmp(&b.level))
     }
+
+    /// The files for this machine, the best first: the ones of the processor levels in `runs` (the best first) and then the one for every
+    /// processor. A machine that tells no level it runs gets the lowest one, and the run of the file shows whether it fits.
+    #[cfg(feature = "mesh")]
+    pub fn files_for(&self, os: &str, arch: &str, runs: &[&str]) -> Vec<&Listed> {
+        let of = |level: &str| self.files.iter().find(|f| f.os == os && f.arch == arch && f.level == level);
+        let best: Vec<&Listed> = runs.iter().copied().filter(|level| !level.is_empty()).chain([""]).filter_map(of).collect();
+        if best.is_empty() { self.file(os, arch).into_iter().collect() } else { best }
+    }
 }
 
-/// The system and the processor of a platform of the manifest that azci can be sent to.
+/// The system and the processor of a platform of the manifest.
 fn platform(word: &str) -> Option<(&'static str, &'static str)> {
     match word {
         "x86_64-linux" => Some(("linux", "x86_64")),
         "aarch64-linux" => Some(("linux", "aarch64")),
         "x86_64-macos" => Some(("macos", "x86_64")),
         "aarch64-macos" => Some(("macos", "aarch64")),
+        "x86_64-windows" => Some(("windows", "x86_64")),
+        "aarch64-windows" => Some(("windows", "aarch64")),
         _ => None,
     }
 }
@@ -174,6 +185,11 @@ pub fn parse(manifest: &[u8], now_s: u64) -> Result<Newest, String> {
 /// The folder of the last manifest and of the programs that were fetched.
 fn release_dir(store_root: &Path) -> PathBuf {
     store_root.join("binaries").join("release")
+}
+
+/// Where a file of a release is kept.
+pub(crate) fn place_of(store_root: &Path, file: &Listed) -> PathBuf {
+    release_dir(store_root).join(&file.name)
 }
 
 /// The manifest in `folder` when the release key signed it.
@@ -304,6 +320,13 @@ fn fetched(source: &Source, os: &str, arch: &str) -> Result<PathBuf, String> {
         }
     };
     let file = newest.file(os, arch).ok_or_else(|| format!("azci {} has no program for {os} {arch}", newest.version))?;
+    fetch(source, &newest, file)
+}
+
+/// The path of `file`, one of the release `newest`: the one that was kept, or fetched now and checked.
+pub(crate) fn fetch(source: &Source, newest: &Newest, file: &Listed) -> Result<PathBuf, String> {
+    let folder = release_dir(source.store_root);
+    let place = place_of(source.store_root, file);
     if !is_kept(&folder, file) {
         let bytes = read(source, &format!("azci/{}", file.name), file.bytes, PROGRAM_S)?;
         // under a name of its own until its digest is the one of the manifest
@@ -312,12 +335,11 @@ fn fetched(source: &Source, os: &str, arch: &str) -> Result<PathBuf, String> {
         let sha256 = runtime::sha256(&part);
         if bytes.len() as u64 != file.bytes || sha256.as_deref() != Ok(file.sha256.as_str()) {
             let _ = fs::remove_file(&part);
-            return Err(format!("{} is not the file that the release {} names: nothing was sent", file.name, newest.version));
+            return Err(format!("{} is not the file that the release {} names: it is not used", file.name, newest.version));
         }
-        let place = folder.join(&file.name);
         fs::rename(&part, &place).map_err(|e| fsio::io_error(&place, &e))?;
     }
-    Ok(folder.join(&file.name))
+    Ok(place)
 }
 
 fn is_kept(folder: &Path, file: &Listed) -> bool {

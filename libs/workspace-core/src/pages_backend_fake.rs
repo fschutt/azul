@@ -239,6 +239,7 @@ fn proxy_site(proxy: &str, health: Health, site: Option<&SiteState>, now: u64) -
         memory_index_bytes: site.memory_index_bytes,
         memory_body_bytes: site.memory_body_bytes,
         app_cache_bytes: site.app_cache_bytes,
+        troubles: Vec::new(),
     }
 }
 
@@ -382,7 +383,7 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
-    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`.
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`, and `source` is one with the sources beside it.
     fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
         let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()), pages: if folder.contains("new") { SitePages::NotMade } else { SitePages::Made } };
         let has = |word: &str| folder.contains(word);
@@ -398,7 +399,7 @@ impl PagesBackend for FakePages {
         } else if has("other") {
             FolderLook::NoneKnown
         } else {
-            FolderLook::HasSiteFile
+            FolderLook::HasSiteFile { workflow: has("source").then_some(Framework::Astro) }
         })
     }
 

@@ -2662,10 +2662,10 @@ impl RichTextEditorState {
     /// The typing style (formats and font) for an edit of `block` from
     /// `old` to `new`, moved past the inserted text; `None` (and dropped)
     /// for any other edit.
-    fn typing_for(&mut self, block: usize, old: &str, new: &str) -> Option<(RichFormats, RichFont)> {
+    fn typing_for(&mut self, block: usize, old: &str, new: &str, caret: Option<usize>) -> Option<(RichFormats, RichFont)> {
         let typing = self.typing.as_ref().cloned()?;
         self.typing = OptionRichTypingStyle::None;
-        let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff(old, new);
+        let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff_at(old, new, caret);
         let removed = old.len() - prefix - suffix;
         let inserted = new.len() - prefix - suffix;
         if typing.block != block || removed != 0 || inserted == 0 || prefix != typing.at {
@@ -2769,25 +2769,25 @@ impl RichTextEditorState {
             if old == new {
                 continue;
             }
+            // (Of several people's carets only this person's is known here.)
+            let at = caret.filter(|(at, _)| *at == block).map(|(_, byte)| byte);
+            let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff_at(&old, new, at);
             // The font the engine drew the new text in: the run it was
             // typed into continues (the run on the left).
-            let drawn_font = self
-                .doc
-                .font_at(block, crate::widgets::rich_text::doc::text_diff(&old, new).0);
-            let typing = self.typing_for(block, &old, new);
+            let drawn_font = self.doc.font_at(block, prefix);
+            let typing = self.typing_for(block, &old, new, at);
             let (typing_formats, typing_font) = match &typing {
                 Some((formats, font)) => (Some(*formats), Some(font.clone())),
                 None => (None, None),
             };
             if self
                 .doc
-                .sync_block_text_with(block, new, typing_formats, typing_font)
+                .sync_block_text_with(block, new, typing_formats, typing_font, at)
             {
                 changed = true;
                 // The new text's bold / italic / underline / strike are the
                 // engine's (its typing style at a caret, a formatted paste):
                 // the edit report carries them, no mirror guesses them.
-                let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff(&old, new);
                 // The engine reports its spans in the part it shows.
                 let spans: Vec<(usize, usize, RichFormats)> = reported_spans(edit.runs.as_ref())
                     .into_iter()

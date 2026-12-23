@@ -136,7 +136,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
             text.push_str(&format!("\n[[header]]\nmatch = {}\nset = {{ X-Robots-Tag = \"noindex\" }}\n", toml_string(pattern)));
         }
         for pattern in platform.login {
-            text.push_str(&format!("\n[[limit]]\nmatch = {}\nmethod = \"POST\"\nper_address = \"10/min\"\nper_site = \"120/min\"\n", toml_string(pattern)));
+            text.push_str(&format!("\n[[limit]]\nmatch = {}\nmethod = \"POST\"\nper_address = \"60/min\"\nper_site = \"600/min\"\n", toml_string(pattern)));
         }
     }
     for (pattern, seconds) in &spec.rules.cache {
@@ -276,7 +276,7 @@ return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
         texts(preview_only),
         scripts.iter().map(|script| php_string(script)).collect::<Vec<_>>().join(", "),
         lines(access.iter().map(|row| format!("[{}, {}, '{}']", php_string(&row.dir), or_null(row.files.as_deref()), word(row.effect))).collect()),
-        lines(rules.forbid.iter().map(|(dir, regex, except)| format!("[{}, {}, {except}]", php_string(dir), php_string(regex))).collect()),
+        lines(rules.forbid.iter().map(|rule| format!("[{}, {}, {}, {}]", php_string(&rule.dir), php_string(&rule.regex), rule.except, rule.whole)).collect()),
         lines(rules.pages.iter().map(|(path, script)| format!("{} => {}", php_string(path), php_string(script))).collect()),
         lines(fronts.iter().map(|front| format!("[{}, {}, {}]", php_string(&front.dir), php_string(&front.script), or_null(front.param.as_deref()))).collect()),
     )

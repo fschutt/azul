@@ -159,8 +159,9 @@ static RUNTIME: [Key; 3] = [
     key("sha256", "sha256- and 64 hexadecimal digits.", Shape::Text("sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0")).needed(),
 ];
 
-static RUN_LIMITS: [Key; 8] = [
-    key("memory_mb", "The memory of the whole engine process. Default: 512.", Shape::Int(16, 65_536, 1024)),
+static RUN_LIMITS: [Key; 9] = [
+    key("memory_mb", "The memory of each process of the app, the engine included. Default: 512.", Shape::Int(16, 65_536, 1024)),
+    key("site_memory_mb", "The memory of all processes of the app together. Without it the share of the server for all apps counts.", Shape::Int(16, 1_048_576, 4096)),
     key("request_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
     key("body_mb", "The largest upload. Default: 64.", Shape::Int(1, 4096, 64)),
     key("concurrency", "Requests at the same time. Default: 1.", Shape::Int(1, 256, 1)),
@@ -189,13 +190,14 @@ static JOB: [Key; 5] = [
     key("timeout_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
 ];
 
-static RUN: [Key; 14] = [
+static RUN: [Key; 15] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
     key("port", "auto, or the port the app listens on. Default: auto.", Shape::OneOf(&[Shape::Word(&["auto"]), Shape::Int(1, 65_535, 8080)])),
     key("workdir", "The folder the app starts in. It lies in a mount.", Shape::Text("/app")),
-    key("network", "loopback: the app reaches no other host.", Shape::Word(&["loopback"])),
+    key("network", "loopback: the app has no network of its own.", Shape::Word(&["loopback"])),
+    key("reach", "The hosts the app may reach, through the proxy: https://HOST. Default: none.", Shape::Texts("https://api.stripe.com")),
     key("overlap", "true: the old and the new version run at the same time during a switch. Default: false.", Shape::Flag(false)),
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
     key("ask_ahead", "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.", Shape::Flag(false)),
@@ -251,8 +253,8 @@ static CACHE: [Key; 6] = [
 static LIMIT: [Key; 5] = [
     key("match", "The paths of the rule.", Shape::Text("/wp-login.php")).needed(),
     key("method", "Only requests with this method.", Shape::Word(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])),
-    key("per_address", "How often one address may ask.", Shape::Rate("5/min")),
-    key("per_site", "How often all visitors together may ask.", Shape::Rate("60/min")),
+    key("per_address", "How often one address may ask, an IPv6 address by its /64. Each server counts for itself.", Shape::Rate("5/min")),
+    key("per_site", "How often all visitors together may ask. Each server counts for itself.", Shape::Rate("60/min")),
     key("scope", "site: every request counts. app: only requests that reach the app. Default: site.", Shape::Word(&["site", "app"])),
 ];
 

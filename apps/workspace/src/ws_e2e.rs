@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 360] = [
+pub(crate) static SCENES: &[&str] = &[
     "overview",
     "servers",
     "server-detail",
@@ -73,6 +73,13 @@ pub(crate) static SCENES: [&str; 360] = [
     "names-certificate",
     "names-certificate-asked",
     "names-certificate-done",
+    "zone-closed",
+    "zone-token",
+    "zone-checked",
+    "zone-records",
+    "sheet-zone-add",
+    "sheet-zone-edit",
+    "sheet-zone-delete",
     "advanced-table",
     "advanced-zone",
     "mail-people",
@@ -173,6 +180,11 @@ pub(crate) static SCENES: [&str; 360] = [
     "runners-limited",
     "runner-detail",
     "runs",
+    "ci-jobs",
+    "ci-jobs-file",
+    "ci-jobs-none",
+    "ci-jobs-last",
+    "ci-jobs-here",
     "secrets",
     "agents",
     "compute",
@@ -381,6 +393,8 @@ pub(crate) static SCENES: [&str; 360] = [
     "site-versions",
     "site-versions-back",
     "site-health",
+    "site-health-advanced",
+    "site-health-test-mail",
     "databases-advanced",
     "first-start",
     "fleet-empty",
@@ -441,6 +455,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::SiteKeys(crate::ws_site_keys::KeySheet::Shown) => "site-key-shown",
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
+        Sheet::Zone(sheet) => crate::ws_zone::name(sheet),
         Sheet::Requests(_) => "page-request",
         Sheet::Recovery => "recovery",
         Sheet::ForgetAccount => "forget-account",
@@ -505,6 +520,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.buy = crate::ws_buy::BuyUi::default();
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
     ws.runs_ui = crate::ws_runs::RunsUi::default();
+    ws.ci_ui = crate::ws_ci::CiUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
@@ -827,7 +843,7 @@ fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
 }
 
 /// Discovers every domain of the workspace.
-fn discover_all(ws: &mut Ws) {
+pub(crate) fn discover_all(ws: &mut Ws) {
     let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
     for name in names {
         discover(ws, &name);
@@ -1080,7 +1096,7 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
         press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
@@ -1440,6 +1456,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_e2e_buy::is_scene(other) => crate::ws_e2e_buy::scene(ws, other)?,
         other if crate::ws_e2e_site::is_scene(other) => crate::ws_e2e_site::scene(ws, other)?,
+        other if crate::ws_e2e_zone::is_scene(other) => crate::ws_e2e_zone::scene(ws, other)?,
         other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
@@ -1555,7 +1572,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     });
-    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
@@ -1569,6 +1586,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_buy::add_state(&mut state, ws);
     crate::ws_secrets::add_state(&mut state, ws);
     crate::ws_runs::add_state(&mut state, ws);
+    crate::ws_ci::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

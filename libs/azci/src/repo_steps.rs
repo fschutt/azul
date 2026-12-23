@@ -13,7 +13,11 @@ use std::{
     time::Duration,
 };
 
-use crate::{job_run, system::{self, Ended}};
+use crate::{
+    git::{self, Repository, Source},
+    job_run,
+    system::{self, Ended},
+};
 
 /// The most time of one git command.
 const LIMIT: Duration = Duration::from_secs(900);
@@ -69,7 +73,8 @@ pub fn asked(with: &BTreeMap<String, String>, root: &Path) -> Result<Asked, Stri
     if !job_run::plain_relative(path) {
         return Err(format!("the path {path:?} of the checkout is not a folder below the job's"));
     }
-    let of_root = |args: &[&str]| git(at(root).args(args)).ok();
+    let repository_here = Repository::at(root).ok();
+    let of_root = |args: &[&str]| repository_here.as_ref()?.line(args).ok();
     let origin = of_root(&["remote", "get-url", "origin"]).and_then(|url| crate::github::repository(&url));
     let own = repository.is_empty() || expression(repository) == Some("github.repository") || origin.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(repository));
     // the commit that the run is about is the one of this checkout
@@ -104,33 +109,11 @@ fn expression(value: &str) -> Option<&str> {
     value.strip_prefix("${{")?.strip_suffix("}}").map(str::trim).filter(|text| !text.contains("${{"))
 }
 
-/// Takes the settings and the logins of the person from a git that works for a job.
-pub(crate) fn without_settings(command: &mut Command) {
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        // no ~/.netrc, and no program that is asked for a login: a workflow of somebody else may name a private repository
-        .env("HOME", "/dev/null")
-        .env_remove("GIT_ASKPASS")
-        .env_remove("SSH_ASKPASS")
-        .env_remove("GIT_CONFIG_COUNT")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env("LC_ALL", "C")
-        // azci may be started by a hook of a repository, which names that repository to every git below it
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-}
-
-/// Runs git without the settings and the logins of the person, and gives what it printed.
-fn git(command: &mut Command) -> Result<String, String> {
+/// Runs a git of `git.rs` for as long as a git may take, and gives what it printed.
+fn run(command: &mut Command) -> Result<String, String> {
     let (log, out) = output_file()?;
     let failed = |e: std::io::Error| format!("git: {e}");
     let errors = out.try_clone().map_err(failed)?;
-    without_settings(command);
     command.stdin(Stdio::null()).stdout(out).stderr(errors);
     let ended = system::run_limited_how(command, LIMIT, Duration::from_secs(5)).map_err(failed);
     let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().to_string();
@@ -156,10 +139,9 @@ fn output_file() -> Result<(PathBuf, std::fs::File), String> {
     Err(last)
 }
 
+/// git in the repository that azci has made for a job in `folder`, before the job has begun.
 fn at(folder: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(folder).args(["-c", "core.hooksPath=/dev/null", "-c", "credential.helper="]);
-    command
+    git::own(&folder.join(".git"), Some(folder))
 }
 
 /// Takes away what stands at `folder/.git`: a step of the job may have made it, and git on this machine runs the programs that its settings name.
@@ -174,23 +156,18 @@ pub(crate) fn without_repository(folder: &Path) -> Result<(), String> {
 }
 
 /// An empty repository in `folder`, and the commit `reference` of `from` in it as `FETCH_HEAD`.
-fn fetched(folder: &Path, from: &str, reference: &str, whole: bool) -> Result<String, String> {
+fn fetched(folder: &Path, from: &Source, reference: &str, whole: bool) -> Result<String, String> {
     without_repository(folder)?;
-    git(at(folder).args(["init", "-q", "--template="]))?;
+    git::init(folder, git::Made::ForFiles, git::Format::Sha1)?;
     // the guest shows one mode for every file, and the times of a file are not the ones of the checkout
     // the threads with which git looks at the files of a large repository end in the guest with a trap
     for (name, value) in [("core.preloadIndex", "false"), ("core.fileMode", "false"), ("core.checkStat", "minimal"), ("core.trustctime", "false"), ("gc.auto", "0")] {
-        git(at(folder).args(["config", name, value]))?;
+        run(at(folder).args(["config", name, value]))?;
     }
-    let mut fetch = at(folder);
-    fetch.args(["fetch", "-q"]);
-    fetch.args(if whole { vec!["--tags"] } else { vec!["--no-tags", "--depth=1"] });
-    git(fetch.arg(from).arg(reference))?;
-    git(at(folder).args(["rev-parse", "FETCH_HEAD^{commit}"]))
-}
-
-fn address(root: &Path) -> String {
-    format!("file://{}", root.display())
+    let mut fetch = git::own_from(&folder.join(".git"), Some(folder), from);
+    fetch.args(git::FETCH).args(if whole { &["--tags"][..] } else { &["--no-tags", "--depth=1"] });
+    run(fetch.args(["--", &from.address(), reference]))?;
+    run(at(folder).args(["rev-parse", "FETCH_HEAD^{commit}"]))
 }
 
 /// Makes `work`, which has the files of the checkout `root`, a git repository of the commit of `root`. After an error there is none: in a
@@ -205,33 +182,35 @@ pub fn give(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
 pub(crate) static OWN_FILES: &str = "/.azci-job/\n/.azci-github-*\n";
 
 fn made(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
-    let commit = fetched(work, &address(root), "HEAD", whole)?;
-    let full = git(at(root).args(["symbolic-ref", "-q", "HEAD"])).unwrap_or_default();
+    let repository = Repository::at(root)?;
+    let full = repository.line(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    let origin = repository.address("origin").ok().and_then(|url| crate::github::repository(&url));
+    let commit = fetched(work, &Source::Here(Box::new(repository)), "HEAD", whole)?;
     let branch = full.strip_prefix("refs/heads/");
     match branch {
         Some(_) => {
-            git(at(work).args(["update-ref", &full, &commit]))?;
-            git(at(work).args(["symbolic-ref", "HEAD", &full]))?;
+            run(at(work).args(["update-ref", &full, &commit]))?;
+            run(at(work).args(["symbolic-ref", "HEAD", &full]))?;
         }
         None => {
-            git(at(work).args(["update-ref", "--no-deref", "HEAD", &commit]))?;
+            run(at(work).args(["update-ref", "--no-deref", "HEAD", &commit]))?;
         }
     }
-    if let Some(name) = git(at(root).args(["remote", "get-url", "origin"])).ok().and_then(|url| crate::github::repository(&url)) {
+    if let Some(name) = origin {
         // the address without a login that may stand in it
-        git(at(work).args(["remote", "add", "origin", &format!("https://github.com/{name}")]))?;
+        run(at(work).args(["remote", "add", "origin", &format!("https://github.com/{name}")]))?;
         // a plain `git push` goes to the branch of the run
         if let Some(branch) = branch {
-            git(at(work).args(["config", &format!("branch.{branch}.remote"), "origin"]))?;
-            git(at(work).args(["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]))?;
+            run(at(work).args(["config", &format!("branch.{branch}.remote"), "origin"]))?;
+            run(at(work).args(["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]))?;
         }
     }
     let info = work.join(".git/info");
     std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("exclude"), OWN_FILES)).map_err(|e| format!("{}: {e}", info.display()))?;
     // the index has the files of the commit; a change of the checkout that is not committed shows as one
-    git(at(work).args(["reset", "-q", "--mixed", &commit]))?;
+    run(at(work).args(["reset", "-q", "--mixed", &commit]))?;
     // a submodule that is not fetched is an empty folder on GitHub; without the folder git says that it was deleted
-    for line in git(at(work).args(["ls-files", "-s"]))?.lines().filter(|line| line.starts_with("160000 ")) {
+    for line in run(at(work).args(["ls-files", "-s"]))?.lines().filter(|line| line.starts_with("160000 ")) {
         let Some((_, path)) = line.split_once('\t') else { continue };
         if job_run::plain_relative(path) && job_run::link_on_the_way(work, path).is_none() {
             let _ = std::fs::create_dir_all(work.join(path));
@@ -248,13 +227,13 @@ pub fn fetch(other: &Other, work: &Path) -> Result<String, String> {
     }
     let folder = work.join(&other.path);
     std::fs::create_dir_all(&folder).map_err(|e| named(e.to_string()))?;
-    let from = match &other.local {
-        Some(root) => address(root),
-        None => format!("https://github.com/{}", other.repository),
-    };
     let files = || {
+        let from = match &other.local {
+            Some(root) => Source::here(root)?,
+            None => Source::Public(format!("https://github.com/{}", other.repository)),
+        };
         let commit = fetched(&folder, &from, &other.reference, other.whole)?;
-        git(at(&folder).args(["checkout", "-q", "--force", "--detach", &commit]))?;
+        run(at(&folder).args(["checkout", "-q", "--force", "--detach", &commit]))?;
         Ok(commit)
     };
     files().map_err(|why| {

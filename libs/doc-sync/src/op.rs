@@ -327,6 +327,30 @@ impl Change {
         (!out.ops.is_empty()).then_some(out)
     }
 
+    /// The change without the steps from the id `to` on; `None` when nothing is left.
+    #[must_use]
+    pub fn until(&self, to: u64) -> Option<Change> {
+        let mut out = Change { ops: Vec::new(), ..self.clone() };
+        let mut n = self.start;
+        for op in &self.ops {
+            let left = to.saturating_sub(n);
+            n += op.ids();
+            if op.ids() <= left {
+                out.ops.push(op.clone());
+                continue;
+            }
+            if let (Op::Insert { place, at, what, attrs, block }, 1..) = (op, left) {
+                let what = match what {
+                    What::Text(t) => What::Text(t.chars().take(usize::try_from(left).unwrap_or(usize::MAX)).collect()),
+                    What::Items(_) => What::Items(left),
+                };
+                out.ops.push(Op::Insert { place: place.clone(), at: *at, what, attrs: attrs.clone(), block: *block });
+            }
+            break;
+        }
+        (!out.ops.is_empty()).then_some(out)
+    }
+
     /// Its bytes, for a peer or a journal.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {

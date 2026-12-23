@@ -133,7 +133,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The copy program is not on the server"
+        "text": "Backup program missing on server"
       },
       {
         "op": "assert_response",
@@ -237,7 +237,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Delete mail from the server once it is in storage"
+        "text": "Delete mail from server after backup"
       },
       {
         "op": "assert_response",

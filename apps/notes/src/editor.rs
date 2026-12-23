@@ -54,8 +54,10 @@ fn with_images(mut editor: RichTextEditor, s: &AppState, note: &Note, doc: &Rich
 /// flora's reading size under `flora` (`TextSize::px_for`).
 #[must_use]
 pub fn editor_dom(s: &AppState, app: &RefAny, note: &Note, flora: bool) -> Dom {
+    let is_view_only = s.shared.built(&note.id);
     let editor = RichTextEditor::create(s.editor.clone())
         .with_id(ids::NOTE_BODY)
+        .with_read_only(is_view_only)
         .with_accessibility_name(azul_appkit::l10n::label("aznotes-note-text"))
         .with_font_size(s.settings.text_size.px_for(flora))
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
@@ -139,6 +141,8 @@ extern "C" fn on_editor_change(mut data: RefAny, mut info: CallbackInfo, state: 
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    // Others may have changed the page since the window was built.
+    let (state, both) = s.shared.adopt(s.open.as_deref().unwrap_or_default(), &s.editor, state, &info);
     let changed = s.open_note().is_some_and(|note| note.doc != state.doc);
     let update = flow::after_change(&s.editor, &state);
     s.editor = state;
@@ -146,7 +150,7 @@ extern "C" fn on_editor_change(mut data: RefAny, mut info: CallbackInfo, state: 
         adopt_doc(s);
         spelling::typed(&s.spelling, &mut info, 0, &s.editor);
     }
-    update
+    if both == Update::RefreshDom { both } else { update }
 }
 
 /// Ctrl/Cmd + click on a link in the text: open it.

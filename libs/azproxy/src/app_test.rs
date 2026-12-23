@@ -93,6 +93,9 @@ fn fake_runner(socket: &Path) -> Fake {
                 thread::sleep(Duration::from_millis(300));
                 let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
                 let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/uploads/there-") {
+                // A file of a folder of the app, which the runner gives itself.
+                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "image/png".to_string()), (azrun::forward::FILE_HEADER, "folder".to_string())], b"png");
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
                 let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
@@ -389,6 +392,33 @@ fn a_refused_announcement_is_named_in_the_state_tried_again_soon_and_heals() {
     assert_eq!(crate::sitelist::collect(&proxy_of(&dir), 150, Some(HOST)).unwrap()[0].problem, None);
 }
 
+/// The backup of the database of a site failed for days and nobody saw it: only the log of the runner had the line. It is a problem of the
+/// site now, and stays one through a deploy, until the backup ran again and ended well.
+#[test]
+fn a_job_that_fails_is_a_problem_of_the_site_until_it_ended_well() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let mut last = String::new();
+    let mut look = |now: u64, jobs: &str| {
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"{jobs}}}]}}}}}}"#));
+        sync(&store, &shared, now, &mut last, &mut |_| {});
+        crate::sitelist::collect(&proxy_of(&dir), now, Some(HOST)).unwrap().remove(0)
+    };
+    let backup = |word: &str, note: &str| format!(r#","jobs":[{{"name":"backup","last":"{word}","note":"{note}","seconds":60}}]"#);
+    let info = look(1_000, &backup("failed", "exit code 1"));
+    assert_eq!(info.problem.as_deref(), Some("the job backup: failed: exit code 1"));
+    assert_eq!(info.services.troubled_jobs().map(|job| job.since).collect::<Vec<_>>(), [940]);
+    let mut text = Vec::new();
+    crate::commands::status(&proxy_of(&dir), &crate::config::Config::default(), &Limits::default(), 1_000, Some(HOST), &mut text).unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("job           backup, since 1 min ago: failed: exit code 1"), "{}", String::from_utf8_lossy(&text));
+    assert!(look(2_000, &backup("not-yet", "")).problem.is_some(), "a new start is no good news");
+    assert!(look(2_100, "").problem.is_some(), "a runner that says nothing about the jobs takes nothing back");
+    assert!(look(2_200, &backup("a-word-of-later", "")).problem.is_some_and(|text| text.contains("a-word-of-later")));
+    assert_eq!(look(3_000, &backup("done", "exit code 0")).problem, None);
+}
+
 /// A full disk: the line about the state is written once, not at every look.
 #[test]
 fn a_state_that_cannot_be_written_is_said_once() {
@@ -425,6 +455,51 @@ fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
     fake.says(200, &failed(FAILED_AGAIN_SECONDS));
     assert!(sync(&store, &shared, 500, &mut last, &mut |_| {}));
     assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
+}
+
+/// The app of version 6 does not start, and the runner goes on with version 5: its visitors still get their mails.
+#[test]
+fn the_version_that_goes_on_answering_keeps_its_way_to_the_mail() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 6)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":5,"versions":[{{"version":5,"state":"ready"}},{{"version":6,"state":"failed","seconds_in_state":10}}]}}}}}}"#));
+    let mut doors = crate::outside::Service::default();
+    doors.look(&store, &shared, None, 100, &mut |line| panic!("{line}"));
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    let sign_in = |version: u64| {
+        let way = crate::outside::link(&store, HOST, version, &[]).unwrap().mail;
+        let stream = std::os::unix::net::UnixStream::connect(&way.socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
+        reader.get_mut().write_all(format!("AUTH PLAIN {login}\r\n").as_bytes()).unwrap();
+        line.clear();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        line.get(..3).unwrap_or("").to_string()
+    };
+    assert_eq!([5, 6, 4].map(sign_in), ["235", "235", "535"]);
+}
+
+/// The key of the doors could not be written at the first start (a full disk): the app has no mail until it starts again with it.
+#[test]
+fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let state = |outside: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"{outside}}}]}}}}}}"#);
+    let now = crate::outside::link(&store, HOST, 1, &[]).unwrap().id();
+    // A runner of an earlier version does not say; it would never have them.
+    for (outside, again) in [(String::new(), false), (format!(r#","outside":"{now}""#), false), (r#","outside":null"#.to_string(), true), (r#","outside":"another""#.to_string(), true)] {
+        let before = fake.seen().len();
+        fake.says(200, &state(&outside));
+        sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+        assert_eq!(fake.seen()[before..].iter().any(|line| line.contains("stop")), again, "{outside}: {:?}", fake.seen());
+    }
 }
 
 /// A preview of a deploy key had the number of the version that the owner put live after it: its program never answers for the site.
@@ -656,7 +731,7 @@ fn only_a_request_that_the_app_had_for_its_whole_time_is_over_time() {
     let dir = TempDir::new("app-over-time");
     let site = version(&dir, 1);
     let most = Duration::from_secs(site.meta.as_ref().unwrap().run.as_ref().unwrap().limits.request_seconds);
-    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, body_read: true, version: None, whole };
+    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, content: bridge::Content::Made, body_read: true, version: None, whole };
     let soon = Duration::from_secs(1);
     assert!(is_over_time(&relayed(504, true, true), soon, &site), "the word of the runner");
     assert!(is_over_time(&relayed(200, false, false), most, &site), "it began to answer and never ended");
@@ -675,6 +750,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     assert!(site.meta.as_ref().unwrap().app_cache.is_some());
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
+    let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
@@ -686,6 +762,8 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+    // A page of the site links to it, and so it is a page of its own.
+    shared.kept.learn_links(&root, &[(crate::kept::pick::By::Link, "/page/a?x=1".to_string())]);
 
     let first = get("/page/a?x=1", "User-Agent: me\r\nX-Original-URL: /other\r\n");
     assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && first.contains("\r\nAge: 0\r\n") && first.contains("\r\nETag: \""), "{first}");
@@ -1050,7 +1128,7 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
 
 #[test]
 fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
-    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read, whole: true, version: None });
+    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, content: bridge::Content::Made, body_read, whole: true, version: None });
     assert_eq!(of(200, true, false), Fault::None);
     assert_eq!(of(404, true, false), Fault::None);
     assert_eq!(of(500, true, false), Fault::Version, "the app itself");
@@ -1361,6 +1439,19 @@ fn the_status_names_a_kernel_that_keeps_no_walls() {
 }
 
 #[test]
+fn a_memory_cap_that_is_not_in_force_is_always_said() {
+    for standing in Standing::ALL {
+        let told = MemoryCap::read(&serde_json::json!({ "memory_cap": standing.word() }));
+        assert_eq!(told, MemoryCap::Said(standing));
+        let (line, good) = (told.line().unwrap(), matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
+        assert_eq!((line.to_lowercase().starts_with("not in force"), told.problem().is_some()), (!good, !good && standing != Standing::ByHand), "{line}");
+    }
+    let silent = MemoryCap::read(&serde_json::json!({ "walls": "files" }));
+    assert_eq!(silent, MemoryCap::NotSaid);
+    assert!(silent.line().is_some_and(|line| line.starts_with("not known")) && silent.problem().is_some_and(|why| why.starts_with("memory cap of the apps: not known")));
+}
+
+#[test]
 fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
     assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
@@ -1369,4 +1460,141 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
     }
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
     assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+}
+
+#[test]
+fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
+    let state = |memory: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": [{}, {}] }, {}] }, "b.test": { "versions": [{ "workers": [{}] }] } } });
+    assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
+    assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
+    let dir = TempDir::new("no-runner");
+    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
+}
+
+#[test]
+fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
+    let state = serde_json::json!({ "sites": {
+        "shop.example.org": { "live": 3, "versions": [
+            { "version": 2, "pid": null, "held_mib": 0, "site_memory_mb": 512, "ends_for_memory": 0 },
+            { "version": 3, "pid": 11, "held_mib": 900, "site_memory_mb": 2048, "workers": [{ "pid": 12 }, { "pid": 13 }, { "pid": null }], "ends_for_memory": 0 },
+            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null, "ends_for_memory": 2 }] },
+        "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15, "ends_for_memory": 0 }] },
+        "older.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] },
+        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0, "ends_for_memory": 5 }] } } });
+    let of = |host: &str| memory_of_site(Some(&state), host);
+    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4, ends_for_memory: 2 }));
+    assert_eq!([of("old.example.org"), of("older.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NotKnown, AppMemory::NoProcess { ends_for_memory: 5 }, AppMemory::NotAtRunner]);
+    assert_eq!([memory_of_site(None, "shop.example.org"), memory_of_site(Some(&serde_json::json!({})), "shop.example.org")], [AppMemory::NoAnswer, AppMemory::NotKnown]);
+    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1, ends_for_memory: 0 });
+    for memory in [of("shop.example.org"), open, AppMemory::NoProcess { ends_for_memory: 0 }, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
+        assert_eq!(AppMemory::from_json(&memory.to_json()), memory);
+    }
+    for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
+        assert_eq!(AppMemory::from_json(&strange), AppMemory::NotKnown, "{strange}");
+    }
+}
+
+/// A request of a visitor, as the limits see it.
+fn plain(method: &str, path: &str) -> String {
+    let length = if method == "POST" { "Content-Length: 0\r\n" } else { "" };
+    format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nAccept-Language: de-DE\r\n{length}Connection: close\r\n\r\n")
+}
+
+/// The login of the WordPress template: until 2026-12-23 nothing read the limit, and a password could be tried without an end.
+#[test]
+fn the_sixth_login_in_a_minute_is_a_429_and_the_app_never_hears_of_it() {
+    let dir = TempDir::new("app-limit");
+    let text = format!("{}\n[[limit]]\nmatch = \"/wp-login.php\"\nmethod = \"POST\"\nper_address = \"5/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for number in 1..=5 {
+            assert!(ask(&plain("POST", "/wp-login.php")).ends_with("app says hi"), "try {number}");
+        }
+        let asked = fake.seen().len();
+        for path in ["/wp-login.php", "/wp-login.php?x=1", "//wp-login.php", "/%77p-login.php", "/wp-login.php/x", "/a/../wp-login.php"] {
+            let answer = ask(&plain("POST", path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("no-store") && answer.contains("Zu viele Anfragen"), "{path}: {answer}");
+            // The minute began with the server, a moment ago.
+            let wait: u64 = answer.split("\r\nRetry-After: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+            assert!((30..=72).contains(&wait), "{wait}");
+        }
+        assert_eq!(fake.seen().len(), asked, "{:?}", fake.seen());
+        assert!(ask(&plain("GET", "/wp-login.php")).starts_with("HTTP/1.1 200"), "the page with the form is no try");
+        assert!(ask(&plain("POST", "/wp-comments-post.php")).ends_with("app says hi"));
+    });
+}
+
+/// A page from memory costs the app nothing: it is not counted, and one who is over the limit still gets it.
+#[test]
+fn a_limit_of_the_app_leaves_the_kept_pages_alone() {
+    let dir = TempDir::new("app-limit-kept");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for _ in 0..6 {
+            assert!(ask(&plain("GET", "/page/a")).ends_with("page 1"), "made once, and that is one request");
+        }
+        assert!(ask(&plain("GET", "/page/b")).ends_with("page 2"));
+        for (method, path) in [("GET", "/page/c"), ("POST", "/page/a"), ("GET", "/other")] {
+            let answer = ask(&plain(method, path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: "), "{method} {path}: {answer}");
+        }
+        assert!(ask(&plain("GET", "/page/a")).ends_with("page 1") && ask(&plain("GET", "/static/a.css")).ends_with("body{}"));
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+    });
+}
+
+/// A limit without a scope counts what comes from memory too: such a path does not take the fast way.
+#[test]
+fn a_limit_at_the_door_counts_files_and_kept_pages() {
+    let dir = TempDir::new("app-limit-door");
+    let text = format!(
+        "{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/static/*\"\nper_address = \"3/min\"\n\n[[limit]]\nmatch = \"/page/*\"\nper_address = \"4/min\"\n",
+        wasix_text()
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for (path, most) in [("/static/a.css", 3), ("/page/a", 4)] {
+            let states: Vec<bool> = (0..most + 2).map(|_| ask(&plain("GET", path)).starts_with("HTTP/1.1 200")).collect();
+            assert_eq!(states, (0..most + 2).map(|number| number < most).collect::<Vec<_>>(), "{path}");
+            assert!(ask(&plain("HEAD", path)).starts_with("HTTP/1.1 429"), "{path}");
+        }
+        assert!(ask(&plain("GET", "/other")).starts_with("HTTP/1.1 200"));
+    });
+}
+
+/// Without its database the app makes a page of the answers that are kept: that is a request to the app like any other.
+#[test]
+fn a_limit_of_the_app_holds_while_its_database_is_away() {
+    let dir = TempDir::new("app-limit-outage");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"1/min\"\n", wasix_text());
+    let shared = Shared::new(Some(version_of(&dir, 1, &text)));
+    assert!(shared.kept.set_down(true).is_some());
+    with_server(&dir, shared, |ask, fake| {
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"));
+        assert!(ask(&plain("GET", "/page/html/2")).starts_with("HTTP/1.1 503"));
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"), "what is there costs the app nothing");
+        assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+    });
+}
+
+/// The runner gives a picture that somebody uploaded without asking the app: a gallery has more of them than an app has requests in a minute.
+/// Where there is no such file the app answers, and it may say 200 there: that is a request like any other.
+#[test]
+fn a_file_of_a_folder_is_no_request_to_the_app() {
+    let dir = TempDir::new("app-limit-folder");
+    let folder = "[[routes.static]]\nprefix = \"/uploads/\"\nfrom = \"mount:uploads\"\n\n[run]\n";
+    let text = format!(
+        "{}\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 64\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n",
+        wasix_text().replacen("[run]\n", folder, 1)
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for number in 0..6 {
+            let answer = ask(&plain("GET", &format!("/uploads/there-{number}.png")));
+            assert!(answer.starts_with("HTTP/1.1 200") && !answer.contains("X-Azrun"), "{number}: {answer}");
+        }
+        for path in ["/uploads/?rest_route=/wp/v2/posts&search=1", "/uploads/2.png"] {
+            assert!(ask(&plain("GET", path)).ends_with("app says hi"), "{path}");
+        }
+        for path in ["/uploads/?rest_route=/wp/v2/posts&search=3", "/uploads/4.png", "/other"] {
+            assert!(ask(&plain("GET", path)).starts_with("HTTP/1.1 429"), "{path}");
+        }
+    });
 }

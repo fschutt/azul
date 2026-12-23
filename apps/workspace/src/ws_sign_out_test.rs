@@ -1,4 +1,4 @@
-use azworkspace_core::{admin_model::sample, limits::Limits};
+use azworkspace_core::{admin_model::sample, limits::Limits, networks_sample::sample_with_networks};
 
 use super::*;
 use crate::ws::Services;
@@ -57,7 +57,7 @@ fn what_a_sign_out_ends_is_in_the_activity_and_told_with_the_next_sign_in() {
 /// at again after the next sign-in.
 #[test]
 fn a_sign_out_tells_of_the_updates_that_were_to_follow() {
-    let mut ws = window();
+    let mut ws = Ws::with(std::path::PathBuf::from("/nonexistent"), sample_with_networks(), Limits::default(), Services::sample(), None);
     ws.buy.loaded = true;
     ws.lock();
     assert_eq!((ws.left_off.as_slice(), ws.buy.loaded), ([].as_slice(), false));

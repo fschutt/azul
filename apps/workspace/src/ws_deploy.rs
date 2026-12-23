@@ -257,7 +257,7 @@ impl DeployUi {
     pub(crate) fn sites(&self) -> &[FolderSite] {
         match self.look() {
             Some(FolderLook::Sites(sites)) => sites,
-            Some(FolderLook::HasSiteFile | FolderLook::Php(_) | FolderLook::NoneKnown) | None => &[],
+            Some(FolderLook::HasSiteFile { .. } | FolderLook::Php(_) | FolderLook::NoneKnown) | None => &[],
         }
     }
 
@@ -273,15 +273,19 @@ impl DeployUi {
     /// The framework that counts: the one the person chose, else the one of the site that was found.
     pub(crate) fn framework(&self) -> Option<Framework> {
         match (self.look()?, self.made) {
-            (FolderLook::HasSiteFile | FolderLook::Php(_), _) => None,
+            (FolderLook::HasSiteFile { .. } | FolderLook::Php(_), _) => None,
             (FolderLook::Sites(_) | FolderLook::NoneKnown, Made::By(framework)) => Some(framework),
             (FolderLook::Sites(sites), Made::Site(_) | Made::Unsaid) => self.chosen_site().and_then(|at| sites.get(at)).map(|site| site.framework),
             (FolderLook::NoneKnown, Made::Site(_) | Made::Unsaid) => None,
         }
     }
 
-    /// Whether the project in the folder can get a workflow: its pages are not made, and azci has the program that makes them.
+    /// Whether the project in the folder can get a workflow: its pages are not made, and azci has the program that makes them. For a project with an
+    /// `azproxy.json` azproxy has said it.
     pub(crate) fn can_have_a_workflow(&self) -> bool {
+        if let Some(FolderLook::HasSiteFile { workflow }) = self.look() {
+            return workflow.is_some();
+        }
         let made = self.chosen_site().and_then(|at| self.sites().get(at)).is_some_and(|site| site.pages == SitePages::Made);
         !made && self.framework().is_some_and(|framework| framework.template().is_some() && matches!(runs(framework), Runs::With(_)))
     }
@@ -423,6 +427,8 @@ pub(crate) struct Answer {
     pub(crate) result: Result<Delivery, Words>,
     /// What azproxy said about a failure, for the activity list.
     pub(crate) why: Option<String>,
+    /// What azproxy said beside a call that failed.
+    pub(crate) notes: Vec<String>,
     /// The rollout the machines took (for the history of the page).
     pub(crate) rolled: Option<RolloutPlan>,
     /// The mode the machines took (`true`: new versions wait).
@@ -443,7 +449,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, rolled: None, mode: None, pinned: None, memory: None, folder: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -453,11 +459,13 @@ struct Collected {
     failure: Option<Words>,
     /// What azproxy said about the first failure.
     why: Option<String>,
+    /// What it said beside the calls when one of them failed.
+    notes: Vec<String>,
 }
 
 impl Collected {
     fn new() -> Collected {
-        Collected { deliveries: Vec::new(), failure: None, why: None }
+        Collected { deliveries: Vec::new(), failure: None, why: None, notes: Vec::new() }
     }
 
     /// Keeps the answer of a call; after a refusal the rest of the calls are not made.
@@ -479,6 +487,7 @@ impl Collected {
         if self.failure.is_none() {
             self.failure = Some(error.words());
             self.why = error.log_text().map(|text| text.chars().take(300).collect());
+            self.notes = self.deliveries.iter().flat_map(|delivery| &delivery.notes).chain(error.notes()).cloned().collect();
         }
     }
 
@@ -635,6 +644,7 @@ pub(crate) fn run(job: Job) -> Answer {
         }
     };
     answer.why.clone_from(&got.why);
+    answer.notes.clone_from(&got.notes);
     answer.result = got.finish();
     let mut first_error: Option<Words> = None;
     for name in &job.looks {
@@ -812,7 +822,7 @@ fn source_of(st: &DeployUi, path: &str) -> DeploySource {
 /// Why the folder of the form cannot be deployed as it stands there.
 fn folder_not_ready(st: &DeployUi) -> Option<Words> {
     match (st.look()?, st.framework()) {
-        (FolderLook::HasSiteFile, _) => None,
+        (FolderLook::HasSiteFile { .. }, _) => None,
         (FolderLook::Php(name), _) => Some(Words::new("azworkspace-pages-deploy-php").arg("name", name)),
         (FolderLook::Sites(_) | FolderLook::NoneKnown, None) => Some(Words::new("azworkspace-pages-deploy-framework-empty")),
         (FolderLook::Sites(_) | FolderLook::NoneKnown, Some(framework)) if framework.template().is_none() => Some(Words::new("azworkspace-pages-deploy-framework-none").arg("name", framework.name())),
@@ -849,7 +859,10 @@ fn plan_workflow(st: &DeployUi, model: &Workspace, page: &str) -> Planned {
     if let Some(words) = folder_not_ready(st) {
         return Err(words);
     }
-    let framework = st.framework().ok_or_else(|| Words::new("azworkspace-pages-deploy-framework-empty"))?;
+    let framework = match st.look() {
+        Some(FolderLook::HasSiteFile { .. }) => None,
+        Some(FolderLook::Php(_) | FolderLook::Sites(_) | FolderLook::NoneKnown) | None => Some(st.framework().ok_or_else(|| Words::new("azworkspace-pages-deploy-framework-empty"))?),
+    };
     let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
     let plan = WorkflowPlan { folder: path.to_string(), host: found.address.clone(), framework, output: OutputFolder::typed(&st.drafts.output) };
     Ok((Call::Workflow { page: page.to_string(), plan }, Vec::new()))
@@ -1188,15 +1201,14 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
     }
     // the workflow is a file of this computer: what is known of the machines is as old as before
     if answer.what == What::Workflow {
-        if answer.result.is_ok() {
-            // the folder has its azproxy.json now
-            st.folder = FolderState::Unseen;
-        }
+        // the folder has its azproxy.json now, also when only the workflow could not be written
+        st.folder = FolderState::Unseen;
     } else {
         st.looked_at = answer.at;
     }
     match &answer.result {
         Err(words) => {
+            cmds.extend(answer.notes.iter().map(|note| Cmd::Log(answer.at, Words::new("azworkspace-log-azproxy").arg("text", note))));
             if let Some(why) = &answer.why {
                 cmds.push(Cmd::Log(answer.at, Words::new("azworkspace-log-why").arg("why", why)));
             }

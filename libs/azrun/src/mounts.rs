@@ -159,14 +159,14 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
         fs::write(&file, value).map_err(|error| format!("{}: {error}", file.display()))?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).map_err(|error| format!("{}: {error}", file.display()))?;
     }
-    if let Some(relay) = &plan.relay {
-        let mut own = vec![(crate::engine::DB_PASSWORD_ENV, relay.password.clone())];
-        own.extend(crate::phpwire::prepend_for(plan).map(|text| (crate::phpwire::PREPEND_FILE, text)));
-        for (name, value) in own {
-            let file = dir.join(name);
-            let _ = fs::remove_file(&file);
-            fs::write(&file, value).and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o400))).map_err(|error| format!("{}: {error}", file.display()))?;
-        }
+    // The names of the runner stand before the ones of the version.
+    let mut own: Vec<(&str, String)> = plan.relay.iter().map(|relay| (crate::engine::DB_PASSWORD_ENV, relay.password.clone())).collect();
+    own.extend(plan.outside.iter().flat_map(crate::outside::Outside::files));
+    own.extend(crate::phpwire::prepend_for(plan).map(|text| (crate::phpwire::PREPEND_FILE, text)));
+    for (name, value) in own {
+        let file = dir.join(name);
+        let _ = fs::remove_file(&file);
+        fs::write(&file, value).and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o400))).map_err(|error| format!("{}: {error}", file.display()))?;
     }
     // The folder is read by the guest, which runs as the service user: the files are mode 0400 (the guest reads them as the user that owns them) and the folder is not
     // reachable by anybody else.

@@ -68,7 +68,7 @@ Exit codes of the script:
 
 The scripts cover Linux, macOS and Windows on x86-64 and arm64. `install.sh` needs bash: `curl ... | bash`.
 
-Add azci to other machines with `azci install --ssh USER@HOST --key FILE`, see [Machines](/ci/docs/machines). `azci update` shows the version of each machine and `azci update --apply` takes the newest release; `azci update --rollback` puts the previous file back.
+Add azci to other machines with `azci install --ssh USER@HOST --key FILE`, see [Machines](/ci/docs/machines). `azci update` shows the version of each machine and `azci update --apply` takes the newest release; `azci update --rollback` puts the previous file back. On one computer the release comes from the source of this script, with the same checks.
 
 ## Works with
 

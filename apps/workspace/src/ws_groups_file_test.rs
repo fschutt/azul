@@ -226,7 +226,7 @@ fn the_card_is_on_the_groups_tab_with_its_buttons_and_the_key_note() {
     let mut m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     m.ws = window("card");
     let page = crate::ws_groups_ui::page(&m, &app());
-    for id in ["workspace-groups-file", "workspace-groups-file-lead", "workspace-groups-file-folder", "workspace-groups-file-write", "workspace-groups-file-read"] {
+    for id in ["workspace-groups-file", "workspace-groups-file-title", "workspace-groups-file-folder", "workspace-groups-file-write", "workspace-groups-file-read"] {
         assert!(has_id(&page, id), "{id}");
     }
     assert!(!has_id(&page, "workspace-groups-file-no-folder") && !has_id(&page, "workspace-groups-file-not-allowed"));

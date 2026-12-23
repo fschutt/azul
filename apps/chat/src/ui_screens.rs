@@ -9,6 +9,7 @@ use azul::{
     widgets::{OnTextInputReturn, Switch, TextInputState, TextInputValid},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{label, t, t_args, Arg},
     look::NARROW,
     pieces::{block, clickable_as, text},
@@ -325,18 +326,19 @@ pub(crate) fn storage_page(s: &ChatApp, app: &RefAny) -> Dom {
     let place = if s.sample { t("azchat-storage-sample") } else { s.data_root.join("chat").display().to_string() };
     let drive = if s.backup.signed_in { t("azchat-drive-signed-in") } else { t("azchat-drive-not-signed-in") };
     let mut parts = vec![
-        block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-device"))),
-        kit::note(&t("azchat-storage-device-note")),
+        with_help(
+            block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-device"))),
+            "azchat-storage-device-note",
+        ),
         block("font-size: 0.75rem; overflow-wrap: anywhere; color: system:secondary-text; margin-bottom: 12px;", text(place)),
-        block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-drive"))),
+        with_help(
+            block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-drive"))),
+            "azchat-storage-no-drive-note",
+        ),
         kit::note(&drive),
     ];
-    if !s.backup.signed_in {
-        parts.push(kit::note(&t("azchat-storage-no-drive-note")));
-    } else if s.backup.has_key {
-        parts.extend(backup_with_key(s, app));
-    } else {
-        parts.extend(backup_without_key(s, app));
+    if s.backup.signed_in {
+        parts.extend(if s.backup.has_key { backup_with_key(s, app) } else { backup_without_key(s, app) });
     }
     parts.extend(crate::ui_composer::notice_words(s));
     let head = div(

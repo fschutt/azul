@@ -351,7 +351,8 @@ fn rules(ws: &Ws, app: &RefAny, group_id: &str, edit: bool) -> Vec<Dom> {
     let Some(group) = ws.workspace.groups.get(group_id) else {
         return vec![muted(&t("azworkspace-groups-none-open"))];
     };
-    let mut rows = vec![heading(&t_args("azworkspace-groups-rules-in", &[("group", Arg::from(group_name(group)))]))];
+    let title = t_args("azworkspace-groups-rules-in", &[("group", Arg::from(group_name(group)))]);
+    let mut rows = vec![if edit { ws_look::heading_help(&title, &t("azworkspace-groups-rules-edit-info")) } else { heading(&title) }];
     rows.extend(said(ws));
     if !edit {
         rows.push(rules_table(ws, group));
@@ -364,7 +365,6 @@ fn rules(ws: &Ws, app: &RefAny, group_id: &str, edit: bool) -> Vec<Dom> {
         rows.push(controls(vec![edit_it, back]));
         return rows;
     }
-    rows.push(muted(&t("azworkspace-groups-rules-edit-lead")));
     let above = inherited(ws, group);
     let looser = ws.workspace.loosening_fields(group_id, &ws.groups_ui.rules);
     for (i, field) in POLICY_FIELDS.iter().enumerate() {

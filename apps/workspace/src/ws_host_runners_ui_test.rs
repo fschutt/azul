@@ -228,7 +228,7 @@ fn with_no_runner_the_compute_page_points_to_the_runners_tab() {
 #[test]
 fn a_switch_has_the_id_it_was_given_whether_it_may_be_pressed_or_not() {
     for enabled in [true, false] {
-        let dom = ws_runners_ui::switch(&app(), "workspace-test-switch", "Builds the programs", true, ws_runners_ui::act(RunnersAct::Understood(true)), enabled);
+        let dom = ws_runners_ui::switch(&app(), "workspace-test-switch", "Builds", true, ws_runners_ui::act(RunnersAct::Understood(true)), enabled);
         assert!(has_id(&dom, "workspace-test-switch"));
     }
 }

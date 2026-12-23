@@ -300,11 +300,8 @@ fn compute(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     let note = card(
         "workspace-compute-note",
         vec![
-            heading(&t("azworkspace-compute-title")),
-            plain(&t("azworkspace-compute-what-1")),
-            plain(&t("azworkspace-compute-what-2")),
-            plain(&t("azworkspace-compute-what-3")),
-            muted(&t("azworkspace-compute-note")),
+            ws_look::heading_help(&t("azworkspace-compute-title"), &t("azworkspace-compute-info")),
+            plain(&t("azworkspace-compute-note")),
         ],
     );
     let mut children = vec![pieces::column(&format!("background: {YELLOW}; border-radius: 8px;"), vec![note])];

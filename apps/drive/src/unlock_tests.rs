@@ -233,3 +233,30 @@ fn a_drive_whose_keys_were_gone_is_looked_at_anew() {
     assert_eq!(unlocks.user_round(), Some(ids(&["d_a", "d_b"])));
     assert!(!unlocks.are_keys_gone("d_b") && unlocks.is_reading("d_b"));
 }
+
+/// A drive stops when the card of its storage operator goes, and goes on by itself when the card is back - unless the
+/// person locked it.
+#[test]
+fn a_drive_goes_on_when_the_card_of_its_operator_is_back() {
+    let mut unlocks = Unlocks::default();
+    unlocks.card_is_gone("d_a");
+    assert!(unlocks.waits_for_user("d_a"));
+    unlocks.want("d_a");
+    assert_eq!(unlocks.next_round(), None, "it waits");
+    unlocks.card_is_back("d_a");
+    unlocks.want("d_a");
+    assert_eq!(unlocks.next_round(), Some(ids(&["d_a"])));
+    unlocks.round_ended();
+
+    // Unlock pressed on a drive that has no card: it still goes on when the card is there.
+    unlocks.needs_user("d_c");
+    unlocks.card_is_gone("d_c");
+    assert!(unlocks.waits_for_card("d_c"));
+    unlocks.card_is_back("d_c");
+    assert!(!unlocks.waits_for_user("d_c"));
+
+    unlocks.card_is_gone("d_b");
+    unlocks.lock("d_b");
+    unlocks.card_is_back("d_b");
+    assert!(unlocks.waits_for_user("d_b"), "the person locked it");
+}

@@ -230,7 +230,7 @@ fn the_wordpress_example_of_the_design_is_read_in_full() {
     assert_eq!(run.port, run::Port::Auto);
     assert_eq!(run.secrets, ["WP_SECRET"], "C3: one secret");
     assert!(!run.overlap, "C5");
-    assert_eq!(run.limits.memory_mb, 512);
+    assert_eq!((run.limits.memory_mb, run.limits.site_memory_mb), (512, None));
     assert_eq!(run.limits.start_seconds, 120);
     assert_eq!(run.mounts.len(), 5);
     assert!(matches!(&run.mounts[1].source, run::MountSource::Persist { name, exclusive: true, preview: run::PreviewMode::Copy, .. } if name == "db"));
@@ -430,6 +430,7 @@ fn a_run_table_has_its_ranges_and_its_shapes() {
     for (from, to, part) in [
         ("memory_mb = 512", "memory_mb = 8", "memory_mb = 8 is outside its range: memory_mb is from 16 to 65536"),
         ("memory_mb = 512", "memory_mb = 70000", "from 16 to 65536"),
+        ("memory_mb = 512", "memory_mb = 512, site_memory_mb = 500", "is less than memory_mb = 512"),
         ("request_seconds = 60,", "request_seconds = 3601,", "from 1 to 3600"),
         ("body_mb = 64,", "body_mb = 5000,", "from 1 to 4096"),
         ("concurrency = 1,", "concurrency = 0,", "from 1 to 256"),
@@ -470,6 +471,31 @@ fn a_run_table_has_its_ranges_and_its_shapes() {
 fn the_database_is_asked_ahead_when_the_site_does_not_say_no() {
     let of = |more: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"{more}"))).unwrap().run.unwrap().ask_ahead;
     assert_eq!((of(""), of("\nask_ahead = true"), of("\nask_ahead = false")), (true, true, false));
+}
+
+#[test]
+fn an_app_reaches_named_hosts_by_https_and_nothing_else() {
+    let with = |reach: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"\nreach = [{reach}]")));
+    assert!(read(WORDPRESS_EXAMPLE).unwrap().run.unwrap().reach.is_empty());
+    assert_eq!(with("\"https://api.stripe.com\", \"https://hooks.example.org:443\"").unwrap().run.unwrap().reach, ["api.stripe.com", "hooks.example.org"]);
+    for (reach, part) in [
+        ("\"https://api.stripe.com\", \"https://api.stripe.com:443\"", "twice"),
+        ("\"tcp://db.example.org:3307\"", "HTTPS at port 443"),
+        ("\"https://api.example.org:8443\"", "HTTPS at port 443"),
+        ("\"https://93.184.216.34\"", "is an address"),
+        ("\"https://169.254.169.254\"", "metadata"),
+        ("\"https://127.1\"", "is a host and a port"),
+        ("\"https://printer.local\"", "private network"),
+        ("\"https://API.example.org\"", "is a host and a port"),
+        ("\"https://*\"", "is a host and a port"),
+        ("\"https://*.example.org\"", "is a host and a port"),
+        ("\"https://api.example.org/v1\"", "without a path"),
+        ("\"http://api.example.org\"", "starts with https://"),
+    ] {
+        let error = with(reach).unwrap_err();
+        assert!(error.detail.contains(part), "{reach}: {error}");
+        assert_eq!(error.code, "sdt-toml-value", "{reach}");
+    }
 }
 
 #[test]

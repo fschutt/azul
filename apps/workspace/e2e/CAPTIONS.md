@@ -123,6 +123,18 @@ A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, fl
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
 
+## workspace_desktop_zone
+
+"Advanced" of a domain at Cloudflare, on a desktop window (1280 x 800, flora): closed, one button; open, the field for the token, which is checked right by right before it can be saved; then the saved token with the DNS records of the domain, and the sheets that add, edit and delete exactly one of them.
+
+1. Advanced of a domain is closed: one button
+2. Advanced is open: the field for the Cloudflare token, Check token, Save (waiting for the check)
+3. The token was checked: one row for each right, and a line that this token can do more than needed
+4. The token is saved, the field is gone, and the DNS records of the domain are listed
+5. Add DNS record: the kind, the name, the address or one of the own servers
+6. Edit DNS record: the record as it is, and the fields that change it
+7. Delete DNS record: which one, and that it cannot be undone
+
 ## workspace_desktop_certificate
 
 The certificate of the mail server on a desktop window (1280 x 800, flora): on the names page of a domain whose lines are all there, a card says that mail programs trust the server only with a certificate and offers Get the certificate. Then the wait while the server asks (a real certificate takes a minute or two, with Look again), and then the look that finds it: the certificate is valid.
@@ -252,6 +264,25 @@ The Runs tab of the Runners section on a desktop window (1280 x 800, flora): the
 1. Runs: five runs, the newest is open with the job that failed, its steps and the log
 2. A run that goes, with Stop
 3. The run was stopped
+
+## workspace_desktop_ci_jobs
+
+The CI jobs tab of the Runners section on a desktop window (1280 x 800, flora): a repository with its workflows, the jobs of the open one with the place where each runs, the steps of a job, one file, a folder without workflows, and what was opened last.
+
+1. CI jobs: a repository with three workflows, one cannot be read; the open one has a job in every kind of place
+2. The steps of a job
+3. The same in dark
+4. One workflow file
+5. A folder without workflows
+6. What was opened last
+7. The repository that the program was started in
+
+## workspace_phone_ci_jobs
+
+The CI jobs tab on a phone (412 x 915, flora): the workflows of a repository, then the jobs of the one that was picked, with a way back.
+
+1. CI jobs on a phone: the workflows
+2. The open workflow with a way back
 
 ## workspace_desktop_secrets
 
@@ -465,6 +496,18 @@ A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412
 1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show the lines
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
+
+## workspace_phone_zone
+
+"Advanced" of a domain at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora): closed, one button; open, the field for the token, which is checked right by right before it can be saved; then the saved token with the DNS records of the domain, and the sheets that add, edit and delete exactly one of them.
+
+1. Advanced of a domain is closed: one button
+2. Advanced is open: the field for the Cloudflare token, Check token, Save (waiting for the check)
+3. The token was checked: one row for each right, and a line that this token can do more than needed
+4. The token is saved, the field is gone, and the DNS records of the domain are listed
+5. Add DNS record: the kind, the name, the address or one of the own servers
+6. Edit DNS record: the record as it is, and the fields that change it
+7. Delete DNS record: which one, and that it cannot be undone
 
 ## workspace_phone_certificate
 

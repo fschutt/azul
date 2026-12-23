@@ -31,7 +31,9 @@ use super::{
 };
 use crate::{
     answers::{Answers, OwnersWord},
+    config::NetworkPages,
     kept::{Rests, RESTS_IN_TURN_SECONDS, RESTS_SECONDS},
+    peers::told::Hears,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -327,17 +329,22 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     Ok(Made { relay, target, about, visitors: note, offers })
 }
 
-/// The password of the app of the site, made once and kept, so that an app that runs goes on when the proxy starts again.
+/// The password of the app of the site at the door of its database.
 fn app_password(root: &Path, host: &str) -> Result<Zeroizing<String>, String> {
+    made_secret(root, host, APP_SECRET)
+}
+
+/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
+pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
     let secrets = root.join("secrets");
-    if secrets.join(host).join(APP_SECRET).is_file() {
-        let bytes = Zeroizing::new(store::secret_read(&secrets, host, APP_SECRET).map_err(|failure| failure.message)?);
+    if secrets.join(host).join(name).is_file() {
+        let bytes = Zeroizing::new(store::secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
         if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
             return Ok(Zeroizing::new(text.to_string()));
         }
     }
     let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
-    write_secret(root, host, APP_SECRET, fresh.as_bytes()).map_err(|failure| failure.message)?;
+    write_secret(root, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
     Ok(fresh)
 }
 
@@ -406,6 +413,10 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
+        if let Some(answers) = shared.relay().and_then(|relay| relay.answers()) {
+            let name = || shared.app_name().unwrap_or_else(|| shared.kept.host().to_string());
+            answers.set_hears(shared.hub().map_or(Hears::All, |hub| hub.hears_everyone(&name())));
+        }
         shared.kept.set_rests(rests(shared, now));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
@@ -585,6 +596,15 @@ impl Service {
 fn rests(shared: &Shared, now: u64) -> Rests {
     let Some(relay) = shared.relay().filter(|relay| relay.app().is_some()) else { return Rests::No };
     let Some(answers) = relay.answers() else { return Rests::No };
+    let hears = match shared.hub() {
+        // While a server is silent, nobody here knows what it writes.
+        Some(hub) if hub.network_pages() == NetworkPages::Shared => hub.hears(&shared.app_name().unwrap_or_else(|| shared.kept.host().to_string())),
+        // Whatever it missed is told by the count of the writes when the other one answers again.
+        Some(_) | None => Hears::All,
+    };
+    if hears == Hears::NotAll {
+        return Rests::No;
+    }
     let others_write = !answers.is_only_ours();
     // The seconds are cut on both sides: one more, and the write was before it for sure.
     Rests::Known { after: now.saturating_sub(answers.quiet_for().as_secs()).saturating_add(1), seconds: if answers.is_visited() && others_write { RESTS_IN_TURN_SECONDS } else { RESTS_SECONDS } }

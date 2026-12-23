@@ -6,7 +6,6 @@
 //! ssh connects to it. A machine without an sshd here does not answer, because nobody could add it.
 
 use std::{
-    fs,
     net::{Ipv4Addr, SocketAddr, TcpStream},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -29,14 +28,25 @@ const ROUND_S: u64 = 600;
 const AGAIN_S: u64 = 60;
 
 /// Is the LAN on? `AZCI_LAN=off` (or `0`, `false`) says no, `on` says yes; else `[lan] off = true` in `ci.toml` of the AzCI folder.
+/// A file that cannot be read may say so, and then it is off.
 pub fn enabled(store: &Store, variable: Option<&str>) -> bool {
     match variable {
         Some("off" | "0" | "false") => return false,
         Some("on" | "1" | "true") => return true,
         _ => {}
     }
-    let Ok(text) = fs::read_to_string(store.root.join("ci.toml")) else { return true };
-    let Ok(table) = text.parse::<toml::Table>() else { return true };
+    let table = match crate::mesh::settings::text_in(&store.root).map(|text| text.map(|text| text.parse::<toml::Table>())) {
+        Ok(None) => return true,
+        Ok(Some(Ok(table))) => table,
+        Ok(Some(Err(why))) => {
+            eprintln!("AzCI: ci.toml: {why}: the LAN stays off until this file can be read");
+            return false;
+        }
+        Err(why) => {
+            eprintln!("AzCI: {why}: the LAN stays off until this file can be read");
+            return false;
+        }
+    };
     let off = table.get("lan").and_then(toml::Value::as_table).and_then(|t| t.get("off")).and_then(toml::Value::as_bool);
     off != Some(true)
 }
@@ -44,7 +54,7 @@ pub fn enabled(store: &Store, variable: Option<&str>) -> bool {
 /// The port of the sshd of this machine: `[lan] ssh_port` in `ci.toml`, else 22.
 fn ssh_port(store: &Store) -> u16 {
     let told = || {
-        let table = fs::read_to_string(store.root.join("ci.toml")).ok()?.parse::<toml::Table>().ok()?;
+        let table = crate::mesh::settings::text_in(&store.root).ok()??.parse::<toml::Table>().ok()?;
         let port = table.get("lan")?.as_table()?.get("ssh_port")?.as_integer()?;
         u16::try_from(port).ok().filter(|port| *port != 0)
     };

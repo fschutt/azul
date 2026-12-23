@@ -372,7 +372,8 @@ pub struct RealGh;
 fn gh(args: &[String]) -> Result<std::process::Output, String> {
     // `gh run download` writes the artifacts into a folder of the user: gh makes them with the umask of the user
     let mut command = Command::new("gh");
-    command.args(args).stdin(Stdio::null());
+    // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
+    command.args(args).current_dir(std::env::temp_dir()).stdin(Stdio::null());
     crate::private::like_the_user(&mut command);
     command
         .output()
@@ -432,6 +433,7 @@ impl Gh for RealGh {
     }
 
     fn download(&self, repo: &str, run: u64, dir: &Path) -> Result<(), String> {
+        let dir = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let args = vec!["run".to_string(), "download".to_string(), run.to_string(), "--repo".to_string(), repo.to_string(), "--dir".to_string(), dir.display().to_string()];
         let output = gh(&args)?;
         if output.status.success() {

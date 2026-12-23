@@ -27,7 +27,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    ci_ask::{self, Answer, Ask},
+    ci_ask::{self, Answer, Ask, Ended, Halt},
     ci_run::{self, JobLine},
     clock::now_ms,
     disk_guard,
@@ -146,22 +146,9 @@ fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
 /// Makes the checkout a git folder whose index names every file: a job copies the files that git knows. The settings of the user of this
 /// machine are left out, and no content goes into the git folder.
 fn make_checkout(src: &Path) -> Result<(), String> {
-    let git = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(src)
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .map_err(|e| format!("git: {e}"))?;
-        out.status.success().then_some(()).ok_or_else(|| format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-    };
-    git(&["init", "-q"])?;
-    git(&["add", "-f", "-N", "."])?;
+    crate::git::init(src, crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
+    // git: files without a repository among them, which are looked for before
+    crate::git::out(crate::git::own(&src.join(".git"), Some(src)).args(["add", "-f", "-N", "."]))?;
     // on no branch: the name of the branch that `git init` picks would pass for the ref of a run whose ref is not known
     fs::write(src.join(".git/HEAD"), format!("{}\n", "0".repeat(40))).map_err(|e| format!("the checkout of the job: {e}"))
 }
@@ -175,9 +162,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     if let Some(base) = crate::tool_use::BASE.iter().find(|base| !spec.tools.iter().any(|used| crate::tool_use::base_of(used).is_some_and(|of| of.tool == base.tool))) {
         return Err(format!("the job came without the {} that this machine runs jobs from (another version of azci: azci update)", base.tool));
     }
-    if Command::new("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
-        return Err("this machine has no git, which a workflow job needs".to_string());
-    }
+    crate::git::version().map_err(|why| format!("a workflow job needs git: {why}"))?;
     // who sends it and which secrets it names, before a file is taken
     let origin = rights::Origin::Member(sender);
     let applied = rights::here()?;
@@ -228,14 +213,6 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     Ok(job)
 }
 
-/// How the watch over `azci job` ended.
-struct Ended {
-    exit: Option<i32>,
-    /// Why this process stopped it.
-    stopped: String,
-    cancelled: bool,
-}
-
 /// Stops `azci job`, the guest it has going and every process of its group.
 fn stop_inner(store: &Store, job: &Job, pid: u32) {
     if let Some(code) = fs::read_to_string(mark(job, "inner")).ok().and_then(|t| Code::parse(t.trim())) {
@@ -265,12 +242,12 @@ pub fn supervise_with(store: &Store, job: &Job, program: &Path, secrets: &[u8], 
     let command = job.spec().command;
     let out = job.work().join("out");
     let report = mark(job, "report");
-    let ended = run_inner(store, job, program, secrets, lease, &command, &report).unwrap_or_else(|why| Ended { exit: None, stopped: why, cancelled: false });
-    if !ended.stopped.is_empty() {
-        eprintln!("AzCI: {}", ended.stopped);
+    let ended = run_inner(store, job, program, secrets, lease, &command, &report).unwrap_or_else(|why| Ended::Halted(Halt::NoAnswer(why)));
+    match &ended {
+        Ended::Code(_) => {}
+        Ended::Halted(halt) => eprintln!("AzCI: {}", halt.why()),
     }
-    let answer = answer_of(job, &command, &ended, &report, &out);
-    let passed = answer.exit == Some(0);
+    let answer = answer_of(job, &command, ended, &report, &out);
     let written = fs::create_dir_all(&out)
         .map_err(|e| e.to_string())
         .and_then(|()| write_whole(&out.join(ci_ask::RESULT), answer.to_text()))
@@ -282,11 +259,12 @@ pub fn supervise_with(store: &Store, job: &Job, program: &Path, secrets: &[u8], 
     // the checkout has done its work: what a person looks at after a failure is the workspace of `azci job`
     let _ = fs::remove_dir_all(job.work().join("src"));
     let _ = fs::remove_dir_all(job.work().join("given"));
-    (state.status, state.exit) = match (&written, ended.cancelled, passed) {
-        (Ok(()), true, _) => (Status::Cancelled, None),
-        (Ok(()), false, true) => (Status::Passed, Some(0)),
-        // an answer that could not be written is no answer
-        _ => (Status::Failed, answer.exit.filter(|exit| *exit != 0).or(Some(1))),
+    // an answer that could not be written is no answer
+    state.status = if written.is_ok() { answer.status() } else { Status::Failed };
+    state.exit = match state.status {
+        Status::Passed | Status::Partly => answer.exit(),
+        Status::Cancelled => None,
+        Status::Failed | Status::Lost | Status::Preparing | Status::Running => answer.exit().filter(|exit| *exit != 0).or(Some(1)),
     };
     state.ended_ms = now_ms();
     job.write_state(&state).map_err(|e| e.to_string())?;
@@ -299,7 +277,8 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
     let art = job.work().join("out").join(ci_ask::ART);
     fs::create_dir_all(&art).map_err(|e| format!("{}: {e}", art.display()))?;
     let given: Vec<(String, PathBuf)> = ask.needs.iter().enumerate().map(|(number, need)| (need.id.clone(), job.work().join("given").join(number.to_string()))).filter(|(_, dir)| dir.is_dir()).collect();
-    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, bust: &ask.bust, secrets: !secrets.is_empty(), native_at: None };
+    let ran: Vec<String> = ask.needs.iter().map(|need| need.id.clone()).collect();
+    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, ran: &ran, bust: &ask.bust, secrets: !secrets.is_empty(), native_at: None };
     let log = crate::private::append(&job.log_path()).map_err(|e| format!("the log: {e}"))?;
     let printed = crate::private::create(report).map_err(|e| format!("the report: {e}"))?;
     let mut inner = Command::new(program);
@@ -333,38 +312,37 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
     let (began, mut disk) = (Instant::now(), disk_guard::Watch::start(store));
     loop {
         if let Some(status) = child.try_wait().map_err(|e| format!("waiting for azci job: {e}"))? {
-            let stopped = if status.code().is_none() { format!("azci job was ended by {}", crate::system::signal_of(&status).map_or("a signal".to_string(), |s| format!("signal {}", crate::system::signal_text(s)))) } else { String::new() };
-            return Ok(Ended { exit: status.code(), stopped, cancelled: false });
+            let signal = || crate::system::signal_of(&status).map_or("a signal".to_string(), |s| format!("signal {}", crate::system::signal_text(s)));
+            return Ok(status.code().map_or_else(|| Ended::Halted(Halt::Signal(format!("azci job was ended by {}", signal()))), Ended::Code));
         }
         let silent = now_ms().saturating_sub(last_heard(job));
         let stop = if job.cancel_requested() {
-            Some(("the job was cancelled".to_string(), true))
+            Some(Halt::Cancelled("the job was cancelled".to_string()))
         } else if silent > lease.as_millis() as u64 {
-            Some((format!("the machine that sent the job has not asked for it for {} s: the job was stopped", silent / 1000), true))
+            Some(Halt::Cancelled(format!("the machine that sent the job has not asked for it for {} s: the job was stopped", silent / 1000)))
         } else if began.elapsed().as_secs() > MOST_SECONDS {
-            Some((format!("the job ran over {} hours and was stopped", MOST_SECONDS.div_ceil(3600)), false))
+            Some(Halt::Time(format!("the job ran over {} hours and was stopped", MOST_SECONDS.div_ceil(3600))))
         } else if job.log_bytes() > MOST_LOG_BYTES {
-            Some((format!("the log is over {} MiB: the job was stopped", MOST_LOG_BYTES >> 20), false))
+            Some(Halt::Full(format!("the log is over {} MiB: the job was stopped", MOST_LOG_BYTES >> 20)))
         } else {
-            disk.full().map(|why| (why, false))
+            disk.full().map(Halt::Full)
         };
-        if let Some((why, cancelled)) = stop {
+        if let Some(halt) = stop {
             stop_inner(store, job, pid);
             let _ = child.wait();
-            return Ok(Ended { exit: None, stopped: why, cancelled });
+            return Ok(Ended::Halted(halt));
         }
         thread::sleep(LOOK);
     }
 }
 
-/// The answer of a job that ended. Whatever cannot be read or kept makes it an answer without exit 0.
-fn answer_of(job: &Job, command: &str, ended: &Ended, report: &Path, out: &Path) -> Answer {
+/// The answer of a job that ended. Whatever cannot be read or kept makes it an answer that is no pass.
+fn answer_of(job: &Job, command: &str, ended: Ended, report: &Path, out: &Path) -> Answer {
     let art = out.join(ci_ask::ART);
     let printed = crate::fsio::read_text_capped_as(report, "the report", ci_ask::MOST_RESULT_BYTES / 2);
     let mut answer = Answer {
         ask: ci_ask::digest_of(command),
-        exit: ended.exit,
-        stopped: ended.stopped.clone(),
+        end: ended,
         report: printed.as_deref().map(ci_ask::report_in).unwrap_or_default(),
         artifacts: ci_ask::artifacts_in(&art),
         ..Answer::default()
@@ -375,14 +353,7 @@ fn answer_of(job: &Job, command: &str, ended: &Ended, report: &Path, out: &Path)
         Ok(rows) => answer.files = rows,
         Err(why) => {
             answer.artifacts.clear();
-            answer.stopped = format!("the artifacts of the job cannot be sent: {why}");
-            answer.exit = None;
-        }
-    }
-    if answer.exit == Some(0) {
-        if let Err(why) = ci_ask::report_passes(&answer.report) {
-            answer.stopped = format!("azci job ended with 0, but {why}");
-            answer.exit = None;
+            answer.end = Ended::Halted(Halt::NoAnswer(format!("the artifacts of the job cannot be sent: {why}")));
         }
     }
     answer.log_bytes = job.log_bytes();

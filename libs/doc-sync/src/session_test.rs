@@ -421,3 +421,111 @@ fn letting_go_is_quick_when_many_devices_are_behind() {
     s.cut(150_000);
     assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
 }
+
+#[test]
+fn a_letter_that_was_lost_comes_with_the_next_one() {
+    let mut w = World::new(31, 2);
+    write(&mut w, 0, 0, "a");
+    tick(&mut w.sites[0]);
+    w.shared.borrow_mut().inbox[1].clear();
+    write(&mut w, 0, 1, "b");
+    tick(&mut w.sites[0]);
+    // Only the one message with steps, and none that says what is missing.
+    w.shared.borrow_mut().inbox[1].retain(|(_, m)| matches!(Message::decode(m), Ok(Message::Change(_))));
+    tick(&mut w.sites[1]);
+    assert_eq!(text(w.replica(1)), "ab");
+}
+
+#[test]
+fn a_question_that_comes_while_somebody_types_is_answered() {
+    let mut w = World::new(32, 2);
+    write(&mut w, 0, 0, "abc");
+    tick(&mut w.sites[0]);
+    w.shared.borrow_mut().inbox[1].clear();
+    let actor = w.replica(0).me();
+    w.shared.borrow_mut().now += 60_000;
+    w.shared.borrow_mut().inbox[0].push_back((person(1), Message::Ask { actor, from: 0 }.encode()));
+    // The next letter is typed and not in the journal yet when the question is read.
+    write(&mut w, 0, 3, "d");
+    tick(&mut w.sites[0]);
+    tick(&mut w.sites[1]);
+    assert_eq!(text(w.replica(1)), "abcd");
+}
+
+#[test]
+fn nobody_waits_for_the_log_to_show_what_others_type() {
+    let mut w = World::new(33, 3);
+    write(&mut w, 0, 0, "one");
+    rounds(&mut w, &[], 3, 5_000);
+    // The third does not reach the log any more; the first two do, and go on typing behind each other's words.
+    w.shared.borrow_mut().log_up[2] = false;
+    let floor = w.replica(2).line();
+    for (n, site) in [0usize, 1, 0, 1].into_iter().enumerate() {
+        w.sites[site].session.replica.set_floor(Some(floor));
+        write(&mut w, site, 3 + n as u64, "x");
+        rounds(&mut w, &[], 3, 5_000);
+        assert_eq!(text(w.replica(2)).len(), 4 + n, "{}", text(w.replica(2)));
+    }
+    assert!(w.replica(0).line() > floor);
+}
+
+#[test]
+fn what_a_later_line_brings_is_not_done_again() {
+    let mut w = World::new(34, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    // The second has a changed program: it shows the first an X, and says something else to the log.
+    write(&mut w, 1, 5, "X");
+    tick(&mut w.sites[1]);
+    let mut theirs = w.sites[1].session.replica.steps_from(0);
+    theirs[0].ops = vec![Op::Set { owner: Owner::Root, field: "title".into(), value: crate::Value::text("no X"), light: false }];
+    // The first types an "a", and its line is on the way: the answer to it was lost. Then it goes on behind the X.
+    write(&mut w, 0, 0, "a");
+    let mine = w.sites[0].session.replica.line_to_add().expect("a line");
+    tick(&mut w.sites[0]);
+    write(&mut w, 0, 7, "b");
+    assert_eq!(text(w.replica(0)), "ahelloXb");
+    let rights = w.shared.borrow().members.latest();
+    sign(&w, 1, rights, &Line::Changes(theirs));
+    sign(&w, 0, rights, &Line::decode(&mine).expect("a line"));
+    rounds(&mut w, &[1], 4, 5_000);
+    for site in [0, 2] {
+        assert_eq!(text(w.replica(site)), "ahellob", "site {site}");
+    }
+}
+
+#[test]
+fn steps_that_others_build_on_go_into_the_log_soon() {
+    let mut w = World::new(35, 3);
+    w.set_pace(Pace { line_every: 6_000, ..Pace::default() });
+    write(&mut w, 0, 0, "a");
+    rounds(&mut w, &[], 1, 100);
+    write(&mut w, 1, 1, "b");
+    rounds(&mut w, &[], 1, 100);
+    write(&mut w, 2, 2, "c");
+    // Each waits for the one before: two seconds each, and not six.
+    rounds(&mut w, &[], 5, 1_000);
+    let last = |w: &World| (0..3).map(|n| w.sites[n].session.replica.is_saved()).collect::<Vec<_>>();
+    assert_eq!(last(&w)[..2], [true, true], "the two that somebody built on");
+    assert_eq!(text(w.replica(2)), "abc");
+}
+
+#[test]
+fn what_somebody_sent_who_is_put_out_goes_at_once() {
+    let mut w = World::new(36, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    write(&mut w, 2, 5, " X");
+    tick(&mut w.sites[2]);
+    tick(&mut w.sites[0]);
+    write(&mut w, 0, 0, "a ");
+    assert_eq!(text(w.replica(0)), "a hello X");
+    set_role(&w, 2, Role::None);
+    w.sites[0].session.put_out(person(2));
+    w.shared.borrow_mut().log_up[0] = false;
+    tick(&mut w.sites[0]);
+    assert_eq!(text(w.replica(0)), "a hello X", "an own line could be on its way");
+    w.shared.borrow_mut().log_up[0] = true;
+    tick(&mut w.sites[0]);
+    assert_eq!(text(w.replica(0)), "a hello");
+}

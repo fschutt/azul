@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -177,6 +177,8 @@ impl Server {
         let at = dir.path();
         write(&at.join("bin/azproxy"), &fake(at, "azproxy", "0.2.0"));
         write(&at.join("bin/azrun"), &fake(at, "azrun", "0.1.0"));
+        write(&at.join("bin/wasmer"), &fake(at, "wasmer", "7.0.0"));
+        fs::create_dir_all(at.join("tools")).unwrap();
         fs::write(at.join("unit"), "unit of 0.2.0\n").unwrap();
         fs::write(at.join("runit"), "unit of 0.1.0\n").unwrap();
         fs::write(at.join("conf"), "azproxy-config 1\nbind 127.0.0.1\nport 8080\n").unwrap();
@@ -185,10 +187,10 @@ impl Server {
         fs::create_dir_all(at.join("tls")).unwrap();
         fs::create_dir_all(at.join("starts")).unwrap();
         fs::create_dir_all(at.join("deaf")).unwrap();
-        // a service whose program says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
+        // a service whose program (of the runner: or its engine) says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
         write(
             &at.join("path/systemctl"),
-            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
+            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)$({d}/bin/wasmer version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
         );
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
@@ -276,8 +278,10 @@ impl Server {
         let text = script(task, &self.at("stage").display().to_string(), sent, serial, only, &Instance::default()).unwrap();
         let line = crate::remote::privilege_line("azproxy");
         assert!(text.contains(&line));
-        let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1);
-        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock")] {
+        let of_the_runner = runner_as("azrun");
+        assert!(text.contains(&of_the_runner));
+        let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1).replacen(&of_the_runner, "RAS=''\n", 1);
+        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools")] {
             let lines: Vec<String> = text.lines().map(|line| if line.starts_with(&format!("{name}=")) { format!("{name}={}", self.at(file).display()) } else { line.to_string() }).collect();
             text = lines.join("\n") + "\n";
         }
@@ -493,13 +497,13 @@ fn a_proxy_that_somebody_stopped_stays_stopped() {
 /// Finding 11: a full disk left half of a program behind, and a rollback that started a pair that never ran.
 #[test]
 fn a_full_disk_changes_nothing_and_leaves_nothing_behind() {
-    for full in ["azproxy.new", "azrun.new", "unit.new", "runit.new"] {
+    for full in ["azproxy.new", "azrun.new", "unit.new", "runit.new", "wasmer.new"] {
         let server = Server::new();
         server.answers("azproxy 0.3.0", "200");
         // the disk is full at this file: what is written of it is cut off
         write(&server.at("path/install"), &format!("#!/bin/sh\nfor A in \"$@\"; do LAST=$A; done\ncase \"$LAST\" in */{full}) echo cut > \"$LAST\"; exit 1 ;; esac\nexec /usr/bin/install \"$@\"\n"));
         let before = server.files();
-        let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")];
+        let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0"), server.send(Part::Engine, "7.6.0")];
         assert_eq!(server.run(Task::Upgrade, &sent).unwrap_err().code, "disk", "{full}");
         assert_eq!(server.files(), before, "{full}");
         assert_eq!(server.run(Task::Back, &[]).unwrap_err().code, "nothing-kept", "{full}");
@@ -713,7 +717,12 @@ fn the_second_look_sees_a_service_that_started_again_and_knows_what_a_site_answe
     for gone in ["0", "421"] {
         assert_eq!(wrong_in(&said(&good.replace("a.test 200", &format!("a.test {gone}"))), &instance, &sites), Some(Why::Site("a.test".to_string())));
     }
-    assert_eq!(wrong_in(&said(&good.replace("a.test 200", "a.test 503")), &instance, &sites), None, "an error is an answer");
+    // an error where there was a page is no page: the look is made again, and a site that shows only errors takes the server back
+    assert_eq!(wrong_in(&said(&good.replace("a.test 200", "a.test 503")), &instance, &sites), Some(Why::Site("a.test".to_string())));
+    for (after, now) in [(503, "500"), (421, "503"), (200, "404"), (0, "502")] {
+        let was = [SiteCheck { site: "a.test".to_string(), before: 200, after }];
+        assert_eq!(wrong_in(&said(&good.replace("a.test 200", &format!("a.test {now}"))), &instance, &was), None, "{after} {now}");
+    }
 }
 
 /// Finding 3 of the second review: an app that was only starting made a good update "fail" after twelve seconds.
@@ -775,4 +784,64 @@ fn a_runner_that_somebody_stopped_stays_stopped_and_stops_no_update() {
     assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0"), server.send(Part::Runner, "0.4.0")]).unwrap(), Outcome::Done(_)));
     assert_eq!(server.version("bin/azrun"), "azrun 0.4.0");
     assert!(!fs::read_to_string(server.at("systemctl.log")).unwrap().contains("restart azrun.service"));
+}
+
+/// On the servers of 23 December the update brought a new azrun and left the engine of 17 December under it: what the release promised of its
+/// engine was not true there, and no button could bring it.
+#[test]
+fn the_app_runner_comes_with_its_engine_and_its_php_and_goes_back_with_its_engine() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0"), server.send(Part::Engine, "7.6.0"), server.send(Part::Php, "8.4")];
+    let php = server.at("tools").join(&sent[3].sha256);
+    assert_eq!(server.run(Task::Upgrade, &sent).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!((server.version("bin/wasmer").as_str(), server.version("bin/wasmer.prev").as_str()), ("wasmer 7.6.0", "wasmer 7.0.0"));
+    assert_eq!(hex(&Suite::V1.digest(&[&fs::read(&php).unwrap()])), sent[3].sha256);
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0"), server.send(Part::Php, "8.4")]).unwrap(), Outcome::Unchanged);
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azrun").as_str(), server.version("bin/wasmer").as_str()), ("azproxy 0.2.0", "azrun 0.1.0", "wasmer 7.0.0"));
+    assert!(php.exists() && !server.at("bin/wasmer.prev").exists(), "a package stays, and what was taken back is not kept");
+}
+
+/// The engine alone is a change of the runner: it starts again, and an engine that does not hold brings the old one back.
+#[test]
+fn a_new_engine_alone_starts_the_runner_again_and_a_bad_one_goes_back() {
+    let restarts = |server: &Server| fs::read_to_string(server.at("systemctl.log")).unwrap_or_default().matches("restart azrun.service").count();
+    let server = Server::new();
+    server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0")]).unwrap();
+    assert_eq!((server.version("bin/wasmer").as_str(), restarts(&server)), ("wasmer 7.6.0", 1));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert_eq!((server.version("bin/wasmer").as_str(), restarts(&server)), ("wasmer 7.0.0", 2));
+    let done = server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0-DOWN")]).unwrap();
+    assert!(matches!(&done, Outcome::RolledBack { why: Why::Service(name), .. } if name == "azrun.service"), "{done:?}");
+    assert_eq!(server.version("bin/wasmer"), "wasmer 7.0.0");
+}
+
+/// The engine needs the C library of the system: one that this server cannot start is found before anything is replaced. So is a package that
+/// arrived damaged.
+#[test]
+fn an_engine_that_does_not_start_there_and_a_damaged_package_change_nothing() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    let before = server.files();
+    let broken = "#!/no/such/loader\n";
+    write(&server.at("stage/wasmer"), broken);
+    let engine = Sent { part: Part::Engine, sha256: hex(&Suite::V1.digest(&[broken.as_bytes()])) };
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), engine]).unwrap_err().code, "binary-does-not-run");
+    assert_eq!(server.files(), before);
+    let mut php = server.send(Part::Php, "8.4");
+    php.sha256 = "0".repeat(64);
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), php]).unwrap_err().code, "checksum");
+    assert_eq!((server.files(), fs::read_dir(server.at("tools")).unwrap().count()), (before, 0));
+}
+
+/// A folder of the packages that cannot be written: nothing was replaced, and no half of a package lies there.
+#[test]
+fn a_package_that_cannot_be_written_changes_nothing() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    fs::remove_dir_all(server.at("tools")).unwrap();
+    let before = server.files();
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Php, "8.4")]).unwrap_err().code, "disk");
+    assert_eq!(server.files(), before);
 }

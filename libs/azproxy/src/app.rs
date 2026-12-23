@@ -21,13 +21,14 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
+    cap::Standing,
     forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
@@ -37,12 +38,14 @@ use azrun::{
 
 use crate::{
     answers::Answers,
-    config::{Config, DEFAULT_ROOT},
+    app_jobs::{self, JobState},
+    config::{Config, NetworkPages, DEFAULT_ROOT},
     http,
     kept::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
+        near::{Asked, Network, Wanted},
         render::{Answer, App, By},
         run::Around,
         serve::Found,
@@ -51,11 +54,14 @@ use crate::{
     outage::{self, Sent},
     peers::{
         ahead::Whose,
+        changes::{Holds, Of},
         hub::Hub,
+        numbers::Seen,
         pass::{self, Ran},
         seat::Place,
         secrets::Missing,
     },
+    rates::{self, At, Call, May},
     relay::{
         backend::BackendKind,
         service::AppWay,
@@ -237,6 +243,10 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
             return Err(format!("the secret {name:?} is no name of a file"));
         }
+        // The password for the relay is the app's own; the key of the doors and the login of the mail server are not.
+        if crate::relay::command::is_own(name) && name != crate::relay::command::APP_SECRET {
+            return Err(format!("the secret {name} is one of the proxy itself: give the app another name"));
+        }
         // The password of the database is for the relay alone. An app that asks for it by the usual name, or by the one the relay reads,
         // gets the password for the relay; one whose database is not reached through it gets none.
         let of_the_relay = held.names.contains(name);
@@ -310,8 +320,39 @@ struct Known {
     own_folders: Option<bool>,
     /// The database it was started with ([`RelayLink::id`]).
     relay: Option<String>,
+    outside: Ways,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
+    /// How its jobs stand; `None` from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
+}
+
+/// The other ways out that the runner started a version with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ways {
+    /// A runner of an earlier version, which passes none on.
+    NotSaid,
+    Without,
+    /// [`azrun::outside::Outside::id`].
+    With(String),
+}
+
+impl Ways {
+    fn read(entry: &serde_json::Value) -> Ways {
+        match entry.get("outside") {
+            None => Ways::NotSaid,
+            Some(id) => id.as_str().map_or(Ways::Without, |id| Ways::With(id.to_string())),
+        }
+    }
+
+    /// Whether an app in this state starts again for the ways out that there are now. One that is starting without any goes on first.
+    fn is_old(&self, state: &str, now: &azrun::outside::Outside) -> bool {
+        match self {
+            Ways::NotSaid => false,
+            Ways::Without => state == "ready",
+            Ways::With(had) => *had != now.id(),
+        }
+    }
 }
 
 /// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
@@ -321,64 +362,238 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
-/// What this server knows of the walls that its kernel keeps around the apps.
+/// A word that the runner says about itself, and that counts for all of its apps.
+pub trait OfRunner: Copy {
+    /// Its name in the state of the runner.
+    const KEY: &'static str;
+    /// What it is about, in the list of problems.
+    const ABOUT: &'static str;
+    fn of_word(word: &str) -> Option<Self>;
+    fn sentence(self) -> &'static str;
+    /// Whether the owner has to do something about it.
+    fn is_a_problem(self) -> bool;
+}
+
+/// What the kernel keeps the apps to.
+impl OfRunner for Kept {
+    const KEY: &'static str = "walls";
+    const ABOUT: &'static str = "walls of the apps";
+
+    fn of_word(word: &str) -> Option<Kept> {
+        Kept::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Kept::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Kept::Files | Kept::FilesAndPorts => false,
+            Kept::NotAsked | Kept::EngineOnly => true,
+        }
+    }
+}
+
+/// Whether an app that takes too much memory ends alone.
+impl OfRunner for Standing {
+    const KEY: &'static str = "memory_cap";
+    const ABOUT: &'static str = "memory cap of the apps";
+
+    fn of_word(word: &str) -> Option<Standing> {
+        Standing::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Standing::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Standing::InForce | Standing::ByHand => false,
+            // Nothing is broken, and the memory of the apps stands beside it in the status.
+            Standing::LittleRoom | Standing::NotMeasured => false,
+            Standing::SomeWithout | Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
+        }
+    }
+}
+
+/// What this server knows of such a word.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Walls {
+pub enum Told<T> {
     /// There is no runner on this server.
     NoRunner,
     /// Nobody asked the runner yet.
     NotLooked,
     /// The runner gave no answer; why.
     NoAnswer(String),
-    /// The runner answered and named no walls.
+    /// The runner answered and did not name it.
     NotSaid,
     /// The runner said a word that this version does not know.
     NotKnown(String),
-    Said(Kept),
+    Said(T),
 }
 
-impl Walls {
+/// The walls that the kernel keeps around the apps.
+pub type Walls = Told<Kept>;
+/// The hard cap on the memory of each app.
+pub type MemoryCap = Told<Standing>;
+
+impl<T: OfRunner> Told<T> {
     /// What the state of a runner says.
-    pub fn read(state: &serde_json::Value) -> Walls {
-        match state["walls"].as_str() {
-            None => Walls::NotSaid,
-            Some(word) => Kept::of_word(word).map_or_else(|| Walls::NotKnown(word.to_string()), Walls::Said),
+    pub fn read(state: &serde_json::Value) -> Told<T> {
+        match state[T::KEY].as_str() {
+            None => Told::NotSaid,
+            Some(word) => T::of_word(word).map_or_else(|| Told::NotKnown(word.to_string()), Told::Said),
         }
     }
 
     /// Asks the runner of the proxy at `root`.
-    pub fn ask(root: &Path) -> Walls {
+    pub fn ask(root: &Path) -> Told<T> {
         let socket = socket_for(root);
         match socket.try_exists() {
-            Ok(false) => Walls::NoRunner,
-            Err(error) => Walls::NoAnswer(error.to_string()),
-            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Walls::NoAnswer, |state| Walls::read(&state)),
+            Ok(false) => Told::NoRunner,
+            Err(error) => Told::NoAnswer(error.to_string()),
+            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
         }
     }
 
-    /// The words behind `app walls` in the status; `None` on a server that runs no apps.
+    /// The words behind its name in the status; `None` on a server that runs no apps.
     #[must_use]
     pub fn line(&self) -> Option<String> {
         match self {
-            Walls::NoRunner => None,
-            Walls::NotLooked => Some("not known yet".to_string()),
-            Walls::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
-            Walls::NotSaid => Some("not known: the runner does not say".to_string()),
-            Walls::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
-            Walls::Said(kept) => Some(kept.sentence().to_string()),
+            Told::NoRunner => None,
+            Told::NotLooked => Some("not known yet".to_string()),
+            Told::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
+            Told::NotSaid => Some("not known: the runner does not say".to_string()),
+            Told::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
+            Told::Said(said) => Some(said.sentence().to_string()),
         }
     }
 
-    /// What the owner has to know: the apps have fewer walls than they could, or nobody can say. A runner that gives no answer is told
+    /// What the owner has to know: the apps are kept to less than they could be, or nobody can say. A runner that gives no answer is told
     /// of where its apps are.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         match self {
-            Walls::NoRunner | Walls::NotLooked | Walls::NoAnswer(_) | Walls::Said(Kept::Files | Kept::FilesAndPorts) => None,
-            Walls::NotSaid | Walls::NotKnown(_) | Walls::Said(Kept::NotAsked | Kept::EngineOnly) => self.line().map(|line| format!("walls of the apps: {line}")),
+            Told::NoRunner | Told::NotLooked | Told::NoAnswer(_) => None,
+            Told::Said(said) if !said.is_a_problem() => None,
+            Told::NotSaid | Told::NotKnown(_) | Told::Said(_) => self.line().map(|line| format!("{}: {line}", T::ABOUT)),
         }
     }
+}
+
+/// What the apps of this server hold of the memory they may take together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum RunnerMemory {
+    Holds { held_mib: u64, most_mib: u64, more_processes: usize },
+    /// The runner has no limit: a person started it, not the service.
+    NoLimit,
+    NoAnswer,
+    /// This server runs no apps.
+    NoRunner,
+}
+
+pub fn memory_of_runner(root: &Path) -> RunnerMemory {
+    if !socket_for(root).exists() {
+        return RunnerMemory::NoRunner;
+    }
+    state_of_runner(root).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
+}
+
+/// What all processes of the app of one site hold together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub held_mib: u64,
+    /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
+    pub limit_mib: Option<u64>,
+    pub processes: u64,
+    /// How often the system ended a process of the versions that are there because of the memory.
+    pub ends_for_memory: u64,
+}
+
+/// The memory of the app of a site, as the runner tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum AppMemory {
+    Holds(Held),
+    /// No process of the app is there: it sleeps, it starts, or it failed.
+    NoProcess { ends_for_memory: u64 },
+    /// The runner has no such site.
+    NotAtRunner,
+    /// The runner did not answer, or not within two seconds.
+    NoAnswer,
+    /// The answer cannot be read: another program, or another version of it.
+    NotKnown,
+}
+
+impl AppMemory {
+    #[must_use]
+    pub fn to_json(self) -> serde_json::Value {
+        match self {
+            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_for_memory }) => {
+                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_for_memory": ends_for_memory })
+            }
+            AppMemory::NoProcess { ends_for_memory } => serde_json::json!({ "is": "no-process", "ends_for_memory": ends_for_memory }),
+            AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
+            AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
+            AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
+        }
+    }
+
+    /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
+    pub fn from_json(value: &serde_json::Value) -> AppMemory {
+        let ends_for_memory = value["ends_for_memory"].as_u64();
+        match value["is"].as_str() {
+            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_for_memory) {
+                (Some(held_mib), Some(processes), Some(ends_for_memory)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_for_memory }),
+                (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
+            },
+            Some("no-process") => ends_for_memory.map_or(AppMemory::NotKnown, |ends_for_memory| AppMemory::NoProcess { ends_for_memory }),
+            Some("not-at-runner") => AppMemory::NotAtRunner,
+            Some("no-answer") => AppMemory::NoAnswer,
+            Some(_) | None => AppMemory::NotKnown,
+        }
+    }
+}
+
+/// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
+#[must_use]
+pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
+    Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
+}
+
+/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.
+pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemory {
+    let Some(state) = state else { return AppMemory::NoAnswer };
+    let Some(sites) = state["sites"].as_object() else { return AppMemory::NotKnown };
+    let Some(site) = sites.get(host) else { return AppMemory::NotAtRunner };
+    let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
+    let mut sum = Held::default();
+    for version in versions {
+        let Some(ends) = version["ends_for_memory"].as_u64() else { return AppMemory::NotKnown };
+        sum.ends_for_memory += ends;
+        let first = u64::from(version["pid"].is_u64());
+        let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
+        if first + more > 0 {
+            let Some(held) = version["held_mib"].as_u64() else { return AppMemory::NotKnown };
+            sum.held_mib += held;
+            sum.processes += first + more;
+        }
+    }
+    if sum.processes == 0 {
+        return AppMemory::NoProcess { ends_for_memory: sum.ends_for_memory };
+    }
+    sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
+    AppMemory::Holds(sum)
+}
+
+fn runner_memory(state: &serde_json::Value) -> RunnerMemory {
+    let (Some(held_mib), Some(most_mib)) = (state["memory"]["held"].as_u64(), state["memory"]["most"].as_u64()) else { return RunnerMemory::NoLimit };
+    let more_processes = state["sites"].as_object().into_iter().flat_map(|sites| sites.values()).filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
+    RunnerMemory::Holds { held_mib, most_mib, more_processes }
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
@@ -411,7 +626,9 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
+            outside: Ways::read(entry),
             dir: entry["dir"].as_str().map(PathBuf::from),
+            jobs: entry["jobs"].as_array().cloned(),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -457,11 +674,13 @@ struct Done {
     failed: Option<(u64, String)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
+    /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new() }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new(), jobs: None }
     }
 }
 
@@ -490,6 +709,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let relay = relay_for(store, shared)?;
     let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
+    shared.answering.store(live.unwrap_or(0), Ordering::Relaxed);
     // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
     if shared.is_paused() {
         link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
@@ -511,14 +731,22 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
             continue;
         }
-        let other = have.is_some_and(|known| known.relay != wanted_relay);
+        // An app whose door has no key (the disk is full) runs without it.
+        let outside = crate::outside::link(store, &host, version, crate::outside::hosts_of(site));
+        let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
+        let other_database = have.is_some_and(|known| known.relay != wanted_relay);
+        let other = other_database || other_ways;
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
-            // What is in memory was made from the other database.
-            shared.kept.purge();
-            done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
+            if other_database {
+                // What is in memory was made from the other database.
+                shared.everything_changed(|| {
+                    shared.kept.purge();
+                });
+            }
+            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail and its hosts is" }));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -553,11 +781,14 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                         // The jobs before a switch may have changed the database: the pages that were made before them are of the time before.
                         let jobs = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).is_some_and(|run| run.jobs.iter().any(|job| job.when == azlin_sdt::sitemeta_run::When::BeforeSwitch));
                         if jobs {
-                            shared.kept.all_old(&site.root);
+                            shared.everything_changed(|| {
+                                shared.kept.all_old(&site.root);
+                            });
                         }
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
                     done.live_ready = Some(version);
+                    done.jobs = have.and_then(|known| known.jobs.clone());
                 }
                 continue;
             }
@@ -566,7 +797,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
+        if let Err(why) = &outside {
+            done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
+        }
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);
@@ -603,6 +837,7 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     }
     let running = known(&Link::new(socket.clone()), &host)?.versions;
     stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
+    shared.answering.store(0, Ordering::Relaxed);
     Ok(done)
 }
 
@@ -660,6 +895,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             _ => Ok(()),
         },
     };
+    let written = written.and(note_jobs(store, &result, list.is_empty(), live, now));
     let starting = match result {
         Ok(done) => {
             // A state that still cannot be written was said; everything else is over.
@@ -691,6 +927,20 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         log(&note);
     }
     starting
+}
+
+/// Writes how the jobs of the live version stand to `state/jobs.txt`. A look that brought no word of them (the runner is silent, the version
+/// starts) leaves the file as it is: a failed job stays named. A site that runs no app here has no file.
+fn note_jobs(store: &Store, result: &Result<Done, String>, nothing_here: bool, live: u64, now: u64) -> Result<(), String> {
+    let file = store.jobs_state_file();
+    let rows = match result {
+        Ok(_) if nothing_here && live == 0 => return Ok(()),
+        Ok(_) if nothing_here => Vec::new(),
+        // A damaged file is written anew, from what the runner says.
+        Ok(Done { jobs: Some(rows), .. }) => app_jobs::after_look(app_jobs::load(&file).as_deref().unwrap_or(&[]), rows.iter().filter_map(|row| JobState::of_runner(row, now)).collect()),
+        Ok(Done { jobs: None, .. }) | Err(_) => return Ok(()),
+    };
+    app_jobs::note_in(&rows, &file).map_err(|failure| failure.message)
 }
 
 /// How long the proxy waits for one answer of the app of `site`.
@@ -785,15 +1035,21 @@ pub(crate) fn is_away(shared: &Shared) -> bool {
 }
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
-/// cannot be made.
-fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, now: u64) -> http::Response {
+/// cannot be made. `may` counts a page that the app has to make of the answers that are kept.
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, may: &dyn Fn() -> May, now: u64) -> http::Response {
     let kept = &claim.shared.kept;
     let language = claim.request.header("Accept-Language");
     let head_only = claim.request.method == "HEAD";
     let copy = Ask::read(head).filter(|_| !private).and_then(|ask| {
         let ask = Ask { cookie: "", ..ask };
         let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
+        if kept.copy_of(&id, &ask).is_none() {
+            match may() {
+                May::Pass(_) => {}
+                May::Wait(_) => return None,
+            }
+        }
         match kept::serve::first(kept, &own, &id, &ask, wait_of(site), kept.times(now)) {
             Found::Copy { copy, .. } if !copy.parts.no_plain => Some(copy),
             _ => None,
@@ -805,14 +1061,60 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
-struct OwnApp {
+pub(crate) struct OwnApp {
     shared: Arc<Shared>,
     socket: PathBuf,
     /// The other servers of the network, when there are any.
     hub: Option<Arc<Hub>>,
+    pages: Pages,
+}
+
+/// Where the pages of the app may come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pages {
+    /// From another server too, when it has one.
+    Anywhere,
+    /// Another server asks: it gets a page that is made here, and the question goes no further.
+    HereOnly,
+}
+
+impl OwnApp {
+    fn new(shared: &Arc<Shared>, socket: PathBuf, hub: Option<Arc<Hub>>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket, hub, pages: Pages::Anywhere }
+    }
+
+    /// For the question of another server.
+    pub(crate) fn alone(hub: &Arc<Hub>, shared: &Arc<Shared>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket: hub.runner().to_path_buf(), hub: Some(Arc::clone(hub)), pages: Pages::HereOnly }
+    }
+
+    /// The name that the changes of the site have.
+    fn name(&self) -> String {
+        self.shared.app_name().unwrap_or_else(|| self.shared.kept.host().to_string())
+    }
+}
+
+impl Network for OwnApp {
+    fn ask(&self, wanted: &Wanted<'_>) -> Asked {
+        match (&self.hub, self.shared.get()) {
+            (Some(hub), Some(site)) if site.root == wanted.id.root => hub.ask_for_page(&self.shared.kept.host(), &self.name(), &site, wanted),
+            _ => Asked::Nobody,
+        }
+    }
+
+    fn judge(&self, text: &str, seen: &Seen) -> Holds {
+        self.hub.as_ref().map_or(Holds::Unsure, |hub| hub.of_changes(|changes| changes.judge(seen, &self.name(), Of::Page(text))))
+    }
 }
 
 impl App for OwnApp {
+    fn network(&self) -> Option<&dyn Network> {
+        match (self.pages, self.hub.as_ref()?.network_pages()) {
+            (Pages::Anywhere, NetworkPages::Shared) => Some(self),
+            (Pages::HereOnly, _) | (Pages::Anywhere, NetworkPages::Own) => None,
+        }
+    }
+
     fn is_page(&self, site: &Arc<Site>, text: &str) -> bool {
         has_app(site) && http::parse(format!("GET {text} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|probe| for_the_app(site, &probe, true, || false))
     }
@@ -864,7 +1166,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()), hub: shared.hub().cloned() }))
+        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.proxy_root()), shared.hub().cloned())))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {
@@ -1109,23 +1411,31 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
     let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return true };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
-    let refuse = |mut response: http::Response, wire: &mut Wire| {
+    let refuse = |mut response: http::Response, way: Way, wire: &mut Wire| {
         if secure && crate::certs::vouched(site.dir()) {
             http::add_hsts(&mut response);
         }
-        claim.shared.traffic.count(site.version, response.status, started.elapsed(), Way::Cache, Fault::None, address);
+        claim.shared.traffic.count(site.version, response.status, started.elapsed(), way, Fault::None, address);
         numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
         // What the visitor still sends is not read: the connection ends.
         let _ = http::write_response(wire, &response, None);
         true
     };
+    let too_often = |wait: u64| rates::refuse(&claim.shared, wait, claim.request.header("Accept-Language"), claim.request.method == "HEAD", now);
+    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &Call { method: &claim.request.method, path: &claim.probe.path, address });
+    match ask_limits(At::Door) {
+        May::Pass(_) => {}
+        May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),
+    }
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);
         let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
-        return refuse(in_outage(claim, &site, head, private, secure, &sent, now), wire);
+        return refuse(in_outage(claim, &site, head, private, secure, &sent, &|| ask_limits(At::App), now), Way::Cache, wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
+    // Counted before the app is asked, so that many requests at once do not slip through.
+    let may = ask_limits(At::App);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
     // neither: he asks the app himself, and nothing of it is kept.
     let kept = &claim.shared.kept;
@@ -1134,10 +1444,18 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let asked = page.is_some();
     let mut next = Next::Ask;
     if let Some((ask, id)) = page {
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
         let before = missed(&claim.shared);
-        match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
+        let found = match &may {
+            May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)),
+            // What is there he gets all the same: it costs the app nothing.
+            May::Wait(_) => kept.copy_of(&id, &ask).map_or(Found::Ask, |copy| Found::Copy { copy, made: false }),
+        };
+        match found {
             Found::Copy { copy, made } => {
+                if let (May::Pass(counted), false) = (&may, made) {
+                    claim.shared.rates().give_back(counted);
+                }
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
                 let took = started.elapsed();
                 let mut out = Vec::new();
@@ -1162,11 +1480,15 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 return true;
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
-            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
+            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), Way::Cache, wire),
             Found::OverTime => next = Next::SayOverTime,
             Found::Bytes(_) | Found::Ask => {}
         }
     }
+    let counted = match may {
+        May::Pass(counted) => counted,
+        May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),
+    };
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
@@ -1211,6 +1533,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, fault);
     numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
+    // The runner gives a picture that somebody uploaded without asking the app. Only the runner knows that: where there is no such file, the app
+    // answers at that address, and that counts.
+    match (relayed.content, relayed.refused) {
+        (bridge::Content::Folder, false) => claim.shared.rates().give_back(&counted),
+        (bridge::Content::Folder, true) | (bridge::Content::Made, _) => {}
+    }
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
     }

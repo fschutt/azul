@@ -193,6 +193,8 @@ pub struct AppState {
     pub closed_origins: std::collections::HashMap<String, Option<DocxOrigin>>,
     /// The same for where and when they became a version of their own (`DocumentModel::own`).
     pub closed_marks: std::collections::HashMap<String, String>,
+    /// Which text of several people the file of a document was written from (`crate::storage::with_text_mark`).
+    pub text_marks: std::collections::HashMap<String, azlin_together_ui::TextMark>,
     /// The marks of the texts that are on their way to the files of documents.
     pub sent: std::collections::HashMap<String, Mark>,
     /// What the file of each document had when it was read or written the last time. A document that is not here has no file yet.
@@ -242,6 +244,8 @@ pub struct AppState {
     pub next_opening: u64,
     /// The jobs that write Word files (`crate::exporting`), until their results arrive.
     pub exporting: Vec<JobId>,
+    /// The documents that are open with others, and the Share sheet (`crate::together`).
+    pub shared: azlin_together_ui::program::WithOthers,
     /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
     pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
 }
@@ -308,6 +312,7 @@ impl AppState {
             queued_saves: Vec::new(),
             closed_origins: std::collections::HashMap::new(),
             closed_marks: std::collections::HashMap::new(),
+            text_marks: std::collections::HashMap::new(),
             sent: std::collections::HashMap::new(),
             on_disk: std::collections::HashMap::new(),
             keeping: 0,
@@ -333,6 +338,7 @@ impl AppState {
             opening: Vec::new(),
             next_opening: 0,
             exporting: Vec::new(),
+            shared: azlin_together_ui::program::WithOthers::default(),
             password_ask: None,
         }
     }
@@ -607,10 +613,10 @@ pub enum Command {
     Switch(usize),
     /// Closes open document `index` (saved first when it has changes).
     Close(usize),
-    /// Switches collaboration for the shown document: on when it is off, off when it is on (the command `/collaboration`; UI only).
+    /// Opens or closes the Share sheet of the shown document (the command `/collaboration`).
     ToggleCollab,
-    /// Switches collaboration on or off for open document `index` (UI only).
-    Collab(usize, bool),
+    /// Opens the Share sheet of open document `index`.
+    Collab(usize),
     /// Opens the document at this index of the backstage's list.
     OpenDocument(usize),
     /// Asks for a Markdown or Word file to import as a new document.

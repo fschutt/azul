@@ -55,6 +55,7 @@ mod atoms;
 mod compiled;
 mod context_pack;
 mod encoding;
+mod end;
 mod engine;
 pub mod engine_embedded;
 mod event;
@@ -69,6 +70,9 @@ mod forge;
 mod forge_bed;
 mod forge_source;
 mod forge_status;
+/// The one file that starts git, and the reader of its settings.
+mod git;
+mod git_config;
 mod github;
 mod ghwatch;
 mod hook;
@@ -237,10 +241,14 @@ mod trace_cmd;
 mod tools;
 mod tools_list;
 pub mod update;
+#[cfg(feature = "mesh")]
+mod update_host;
 pub mod update_record;
+mod upload_paths;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
+pub mod workflows_view;
 mod yaml_read;
 
 use std::{
@@ -472,6 +480,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 say(&format!("runs on: {}{}", record.node, record.job.map_or(String::new(), |code| format!(" (job {code} there)"))));
                 if !record.note.is_empty() {
                     say(&format!("note: {}", record.note));
+                }
+                if let Some(late) = record.late {
+                    say(&late.line(&record.node));
                 }
                 if let Some(how) = remote::box_says(&store, &job) {
                     say(&format!("the box says: {how}"));
@@ -1037,8 +1048,11 @@ fn exit_code(state: &State) -> u8 {
             .and_then(|c| u8::try_from(c).ok())
             .filter(|c| *c != 0)
             .unwrap_or(1),
-        Status::Cancelled => 130,
-        _ => 1,
+        Status::Partly => end::LEFT_OUT_EXIT,
+        Status::Cancelled => end::CANCELLED_EXIT,
+        Status::Lost => 1,
+        // it has not ended: whoever asks for its exit code has none to go by
+        Status::Preparing | Status::Running => 1,
     }
 }
 

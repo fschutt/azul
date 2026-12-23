@@ -1172,7 +1172,7 @@ fn an_announced_restore_reaches_the_pass_and_the_files_after_the_copy_go_up_agai
 
 /// SYNC25A keeps a file the drive deleted before this pairing knew it, lists it
 /// (`deleted-elsewhere-kept`) and sends it only when the user says so - but AzDrive had no
-/// way to say so. "Send them again" takes the listed keys out of the kept set; the next pass
+/// way to say so. "Send again" takes the listed keys out of the kept set; the next pass
 /// sends them.
 #[test]
 fn send_them_again_releases_the_kept_files_for_the_next_pass() {
@@ -1241,7 +1241,7 @@ fn x_delta_sync7_8_the_button_is_offered_from_the_problem_list_and_the_base_is_n
     assert!(!crate::sync_view::kept_listed(state.path()));
 }
 
-/// X-DELTA-SYNC8-5: the click on "Send them again" reads the base, and a base that cannot be read is no list of nothing: the
+/// X-DELTA-SYNC8-5: the click on "Send again" reads the base, and a base that cannot be read is no list of nothing: the
 /// answer is the sentence of what is wrong - the click used to find no keys, send nothing and say nothing. The base here is a
 /// FOLDER named like the base file: any read of it fails (for every user, root too). A base that reads gives its keys.
 /// RED on the old `kept_keys`: `unwrap_or_default()` - no error to tell.

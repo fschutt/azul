@@ -70,6 +70,18 @@ pub struct Rollout {
     pub issued: u64,
 }
 
+impl Rollout {
+    /// The versions that visitors get without a preview link: during a share these are two.
+    #[must_use]
+    pub fn shown(&self) -> Vec<[u8; 32]> {
+        match self.percent {
+            0 => self.old.into_iter().collect(),
+            100 => vec![self.new],
+            _ => std::iter::once(self.new).chain(self.old).collect(),
+        }
+    }
+}
+
 /// A browser that holds the token may see one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {

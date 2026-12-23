@@ -17,6 +17,7 @@ use azlin_sdt::{text::hex, BridgeKey, Suite};
 use azul_crypto::rng::OsRng;
 
 use crate::{
+    app::RunnerMemory,
     certs::{CertStatus, State as CertState},
     config::Config,
     limits::Limits,
@@ -194,6 +195,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     if let Some(report) = crate::traffic::Report::load(store) {
         let day = report.total();
         say(out, &format!("visitors      {} requests in 24 hours, {} failed, half of them in {} ms, 95 of 100 in {} ms", day.requests, day.errors, day.speed_us(50).div_ceil(1_000), day.speed_us(95).div_ceil(1_000)))?;
+        say(out, &format!("limits        {} requests refused in the last hour", report.limited_in_an_hour(now)))?;
     }
     if let Some(back) = crate::plan::Plan::load(store).ok().and_then(|plan| crate::autoback::Back::load(store, &plan)) {
         say(out, &format!("taken back    {}, {}", back.sentence(), ago(now, back.at)))?;
@@ -255,13 +257,19 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     if let Some(line) = crate::app_database::status_line(store) {
         say(out, &format!("database      {line}"))?;
     }
-    let services = crate::service_state::Services::load(store);
+    let services = crate::service_state::Services::load(store, now);
     for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {
         if let Some(state) = state {
             let version = if state.version > 0 { format!(", version {}", state.version) } else { String::new() };
             let note = if state.note.is_empty() { String::new() } else { format!(": {}", state.note) };
             say(out, &format!("{name}         {}{version}, since {}{note}", state.word.text(), ago(now, state.since)))?;
         }
+    }
+    for job in &services.jobs {
+        say(out, &format!("job           {}, since {}: {}", job.name, ago(now, job.since), job.sentence()))?;
+    }
+    for sentence in &services.site {
+        say(out, &format!("problem       {sentence}"))?;
     }
     say(out, &format!("versions      {} on disk", store.versions().len()))
 }
@@ -283,6 +291,7 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     } else {
         say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)")?;
     }
+    say(out, &format!("network pages {}: {} (network-pages in the config file)", config.network_pages.word(), config.network_pages.sentence()))?;
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
     let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();
@@ -312,6 +321,22 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
     if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
+    }
+    if let Some(cap) = crate::app::MemoryCap::ask(proxy.proxy_root()).line() {
+        say(out, &format!("memory cap    {cap}"))?;
+    }
+    match crate::app::memory_of_runner(proxy.proxy_root()) {
+        RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
+            let more = match more_processes {
+                0 => String::new(),
+                1 => ", 1 more process at work for the requests of now".to_string(),
+                many => format!(", {many} more processes at work for the requests of now"),
+            };
+            say(out, &format!("app memory    {held_mib} of {most_mib} MiB{more} (another share: azproxy install --runner --runner-memory PERCENT)"))?;
+        }
+        RunnerMemory::NoLimit => say(out, "app memory    no limit for all apps together: the app runner was not started by its service")?,
+        RunnerMemory::NoAnswer => say(out, "app memory    not known: the app runner does not answer")?,
+        RunnerMemory::NoRunner => {}
     }
     if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
         let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| if limits.per_address_is_off() { format!("; the address with the most is {address} with {held} (no cap for one address: setting per-address)") } else { format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address) });

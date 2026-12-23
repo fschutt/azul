@@ -3,6 +3,8 @@
 "use strict";
 
 const LIST_MAX = 16 * 1024 * 1024;
+/** How many addresses the server of a link is asked for at once. */
+const AT_ONCE = 500;
 const NEEDS = 1;
 const BYTES = 2;
 const NO_KEY = -2;
@@ -17,6 +19,9 @@ class Bad extends Error {
   }
 }
 
+/** The storage takes the signed address no more. */
+class Over extends Bad {}
+
 const program = fetch(new URL("link_page.wasm", self.location.href))
   .then((reply) => {
     if (!reply.ok) throw new Bad("offline");
@@ -30,6 +35,10 @@ let module = begin();
 let asked = { fragment: "", password: "" };
 let link = 0;
 let address = "";
+/** Whether `address` is a server that says where the list and the files are. */
+let served = false;
+/** What it said: for each file its address, and until when (of `performance.now()`) it is used. */
+const signed = new Map();
 let sealed = null;
 let list = 0;
 let urls = [];
@@ -76,28 +85,79 @@ function allowed(url) {
   return parsed.href;
 }
 
-/** Fetches a part of a sealed object that has `object` bytes, or a whole list. A server that is busy, or no connection, is asked
- * three times. No answer is read further than it can be long. */
-async function get(url, from, length, object) {
-  const headers = length === undefined ? {} : { Range: `bytes=${from}-${from + length - 1}` };
+/** Asks `url`, and answers what `take` makes of a good answer. A server that is busy, or no connection, is asked three times. */
+async function request(url, more, take) {
   for (let turn = 0; ; turn += 1) {
     let reply;
     try {
-      reply = await fetch(allowed(url), { headers, mode: "cors", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
-      if (reply.ok) {
-        const whole = reply.status !== 206;
-        const bytes = await read(reply, length === undefined ? LIST_MAX : whole ? object : length);
-        if (!bytes) throw new Bad(length === undefined ? "gone" : "damaged");
-        return { whole, bytes };
-      }
+      reply = await fetch(allowed(url), { ...more, mode: "cors", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+      if (reply.ok) return await take(reply);
     } catch (error) {
       if (error instanceof Bad) throw error;
       reply = null;
     }
     const again = !reply || reply.status === 429 || reply.status >= 500;
+    if (reply?.status === 403) throw new Over("gone");
     if (!again) throw new Bad("gone");
     if (turn === 2) throw new Bad(reply || self.navigator.onLine === false ? "offline" : "gone");
     await pause(400 * 4 ** turn);
+  }
+}
+
+/** Fetches a part of a sealed object that has `object` bytes, or a whole list. No answer is read further than it can be long. */
+function get(url, from, length, object) {
+  const headers = length === undefined ? {} : { Range: `bytes=${from}-${from + length - 1}` };
+  return request(url, { headers }, async (reply) => {
+    const whole = reply.status !== 206;
+    const bytes = await read(reply, length === undefined ? LIST_MAX : whole ? object : length);
+    if (!bytes) throw new Bad(length === undefined ? "gone" : "damaged");
+    return { whole, bytes };
+  });
+}
+
+/** Asks the server of the link: where the list is, or where `objects` are. Sent as plain text, which a browser sends to another
+ * host without asking it first. */
+function tell(url, objects) {
+  return request(url, objects ? { method: "POST", body: JSON.stringify({ objects }) } : {}, async (reply) => {
+    const bytes = await read(reply, LIST_MAX);
+    try {
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      throw new Bad("gone");
+    }
+  });
+}
+
+/** The address of a file. Where the list has a pass in its place, the server of the link gives one for it, and at once for the
+ * files around it: whoever saves a folder needs those behind it next, and whoever looks at them goes either way. */
+async function addressOf(file) {
+  const passOf = (at) => /^pass:([\w-]+):(.+)$/s.exec(urls[at] ?? "");
+  if (!served || !passOf(file)) return urls[file];
+  const good = (at) => (signed.get(at)?.until ?? 0) > performance.now();
+  if (good(file)) return signed.get(file).url;
+  const files = [];
+  // So few before it that the file itself is always one of them.
+  const first = Math.max(0, Math.min(file - AT_ONCE / 4, urls.length - AT_ONCE));
+  for (let at = first; at < urls.length && files.length < AT_ONCE; at += 1) if (passOf(at) && !good(at)) files.push(at);
+  const begun = performance.now();
+  const { addresses, secs } = await tell(`${address}/objects`, files.map((at) => [passOf(at)[2], passOf(at)[1]]));
+  if (!Array.isArray(addresses) || addresses.length !== files.length) throw new Bad("gone");
+  // Some seconds less than they work: a request that begins with one must not end behind it.
+  files.forEach((at, n) => signed.set(at, { url: addresses[n], until: begun + Math.max(Number(secs) * 1000 - 30_000, 0) }));
+  return signed.get(file).url;
+}
+
+/** A part of the sealed object of a file. An address can be over before its time here: the clock of a page stands still while the
+ * computer sleeps. Then the server is asked once more. */
+async function partOf(file, from, length, object) {
+  const url = await addressOf(file);
+  try {
+    return await get(url, from, length, object);
+  } catch (error) {
+    if (!(error instanceof Over) || url === urls[file]) throw error;
+    // Another part that failed in the same moment may have asked already.
+    if (signed.get(file)?.url === url) signed.clear();
+    return get(await addressOf(file), from, length, object);
   }
 }
 
@@ -147,13 +207,14 @@ const calls = {
     asked = { fragment, password: "" };
     link = numbers[0];
     address = text(az, numbers[1], numbers[2]);
+    served = numbers[3] === 1;
     return { password: said === 1 };
   },
 
   /** Fetches the list and opens it. Answers the names and sizes of the files. */
   async open({ password }) {
     const az = await module;
-    sealed ??= (await get(address)).bytes;
+    sealed ??= (await get(served ? (await tell(address)).list : address)).bytes;
     const typed = new TextEncoder().encode(password || "");
     const { said, numbers } = lend(az, sealed, (listAt, listLength) =>
       lend(az, typed, (at, length) => ask(az, (out) => az.az_open(link, at, typed.length ? length : 0, listAt, listLength, out))),
@@ -173,7 +234,7 @@ const calls = {
     const { said, numbers } = ask(az, (out) => az.az_read(list, file, out));
     if (said !== 0) throw new Bad("damaged");
     count += 1;
-    readings.set(count, { at: numbers[0], url: urls[file], sum: 0 });
+    readings.set(count, { at: numbers[0], file, sum: 0 });
     return { reading: count };
   },
 
@@ -186,7 +247,7 @@ const calls = {
       const { said, numbers } = ask(az, (out) => az.az_step(one.at, out));
       if (said === NEEDS) {
         const [from, length, object] = numbers;
-        const { whole, bytes } = await get(one.url, from, length, object);
+        const { whole, bytes } = await partOf(one.file, from, length, object);
         // It was closed while the bytes were on their way.
         if (!readings.has(reading)) throw new Bad("stopped");
         if (!bytes.length) throw new Bad("damaged");

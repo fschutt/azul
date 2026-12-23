@@ -19,6 +19,7 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
 };
+use azlin_together_ui::program::Found;
 use azul_appkit::{
     arrive::{file_label, Opened, Refusal},
     l10n::{t, t_args, t_phrase, Arg},
@@ -146,6 +147,7 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
         return TimerCallbackReturn::continue_unchanged();
     };
     let state = &mut *guard;
+    azlin_together_ui::program::follow(state, &mut info.callback_info, &app);
     let pause = StdDuration::from_millis(state.settings.autosave_ms);
     let retry = state.retry_at.is_some_and(|at| Instant::now() >= at);
     let due = retry || state.last_edit.is_some_and(|t| t.elapsed() >= pause);
@@ -294,6 +296,9 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
     };
     if !note.dirty {
         return false;
+    }
+    if let Some(mark) = state.shared.saving(id, &note.doc) {
+        note.meta.set_text_mark(mark);
     }
     let text = note.to_file();
     if text == note.saved && note.moved_from.is_none() {
@@ -661,7 +666,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     keep_version(info, app, state, &key, modified, text);
                 }
                 match state.library.get(&note.id) {
-                    Some(mine) if mine.dirty => {
+                    Some(mine) if mine.dirty && state.shared.of(&note.id).is_none() => {
                         state.notice = azul_appkit::l10n::t_args(
                             "aznotes-changed-on-disk",
                             &[("title", azul_appkit::l10n::Arg::from(mine.shown_title()))],
@@ -669,11 +674,42 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     }
                     Some(mine) if mine.saved == note.saved && mine.key() == note.key() => {}
                     _ => {
-                        if open {
-                            state.editor = editor::state_for(&note.doc);
-                            azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
+                        // Others write in it, too: what the file has goes in beside what they did.
+                        let mut note = note;
+                        let mark = note.meta.text_mark();
+                        let mine = state.library.get(&note.id).map(|mine| (mine.key(), mine.file_modified, mine.saved.clone(), mine.doc.clone()));
+                        let found = if open {
+                            state.shared.take_file(&note.id, &mut state.editor, *info, &note.doc, mark)
+                        } else {
+                            state.shared.with_file(&note.id, &note.doc, mark, mine.as_ref().map(|mine| &mine.3))
+                        };
+                        let is_new = matches!(found, Found::New(_));
+                        match found {
+                            Found::Alone => {
+                                if open {
+                                    state.editor = editor::state_for(&note.doc);
+                                    azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
+                                }
+                            }
+                            Found::Known(doc) | Found::New(doc) => {
+                                // (The file is written again only when it lacks something: two devices would never come to an end.)
+                                if doc.to_markdown() != note.doc.to_markdown() {
+                                    note.dirty = true;
+                                    state.last_edit = state.last_edit.or_else(|| Some(Instant::now()));
+                                }
+                                note.doc = doc;
+                                note.adopt_text();
+                            }
                         }
+                        // What it was before two files became one can be had back.
+                        if let Some((key, modified, text, _)) = mine.filter(|_| is_new) {
+                            keep_version(info, app, state, &key, modified, text);
+                        }
+                        let id = note.id.clone();
                         state.library.upsert(note);
+                        if is_new {
+                            state.shared.replaced(&id);
+                        }
                         any = true;
                     }
                 }

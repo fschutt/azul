@@ -21,8 +21,10 @@ use crate::{
     action_fetch::Kept,
     action_files as files, ci_secrets, guest_ca,
     job::Spec,
-    job_run::{end_text, reason_of_failure, Exec, Place, StepReport, StepState},
+    end::StepEnd,
+    job_run::{reason_of_failure, Exec, Place, StepReport},
     runner::{self, Base},
+    said::Heard,
     secrets, step_place,
 };
 
@@ -126,7 +128,7 @@ fn secrets_of(call: &Call) -> BTreeSet<String> {
 pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepReport, limit_s: u64) {
     let work = exec.work();
     let refused = |report: &mut StepReport, why: String| {
-        report.state = StepState::NotRun;
+        report.end = StepEnd::CouldNotRun;
         report.reason = why;
     };
     if exec.place() == Place::Native {
@@ -166,25 +168,29 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
     let _ = files::take(&work, &file);
     let missing = files::take(&work, files::MISSING).unwrap_or_default();
     let missing = missing.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| crate::textfmt::cut(line, 80));
-    let missing = missing.or_else(|| ran.as_ref().ok().and_then(|ran| ran.said.missing.clone()));
-    // what an action makes of a program that is not in the guest is no result, whatever its step lets pass
-    report.void = missing.is_some();
+    let (missing, unread) = match ran.as_ref().map(|ran| &ran.said) {
+        Ok(Heard::Whole(said)) => (missing.or_else(|| said.missing.clone()), None),
+        Ok(Heard::Unread(why)) => (missing, Some(why.clone())),
+        Err(_) => (missing, None),
+    };
     match ran {
-        Ok(ran) => {
+        Ok(mut ran) => {
             report.ms = ran.ms;
-            report.tail = ran.tail;
-            if report.tail.iter().any(|line| line.contains(NO_NODE)) {
-                report.void = true;
-            }
+            report.tail = std::mem::take(&mut ran.tail);
+            // what an action makes of a program that is not in the guest is no result, whatever its step lets pass
+            let says_nothing = missing.is_some() || report.tail.iter().any(|line| line.contains(NO_NODE));
             if let (Some(0), Some(program)) = (ran.exit, &missing) {
-                report.state = StepState::Failed;
+                report.end = StepEnd::NoResult;
                 report.reason = format!("the program {program} is not in the guest, and the action ended with exit 0 without it: that is no result");
-            } else if ran.exit == Some(0) {
-                report.state = StepState::Passed;
+            } else if let (Some(0), Some(why)) = (ran.exit, unread) {
+                report.end = StepEnd::NoResult;
+                report.reason = format!("exit 0, but {why}: whether it says that something failed is not known, and that is no result");
+            } else if ran.exit == Some(0) && !says_nothing {
+                report.end = StepEnd::Passed;
                 report.reason = call.title.clone();
             } else {
-                report.state = StepState::Failed;
-                report.reason = format!("{}: {}", end_text(ran.exit, ran.stopped.as_deref()), what_it_said(&report.tail));
+                report.end = ran.end_of_failure(says_nothing);
+                report.reason = format!("{}: {}", ran.end_text(), what_it_said(&report.tail));
                 if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
                     report.reason.push_str(&format!("; the program {program} is not in the guest"));
                 }
@@ -194,7 +200,7 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
             }
         }
         Err(why) => {
-            report.state = StepState::Failed;
+            report.end = StepEnd::CouldNotRun;
             report.reason = format!("the action could not be started: {why}");
         }
     }

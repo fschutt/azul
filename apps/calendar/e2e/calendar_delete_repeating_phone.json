@@ -122,7 +122,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Delete the series"
+        "text": "Delete series"
       },
       {
         "op": "assert_response",

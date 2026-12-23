@@ -201,7 +201,8 @@ impl UreqTransport {
             roots,
             blocked: Blocked::of_this_person(),
         };
-        let agents = Agents::trusting(&trust, ClientTls::strict(), |tls| {
+        let of_the_agent = fallback.clone();
+        let agents = Agents::trusting(&trust, ClientTls::strict(), move |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)
@@ -214,7 +215,7 @@ impl UreqTransport {
                 azlin_tls::agents::connector(TLS_MEMORY_HOSTS),
                 FallbackResolver {
                     inner: DefaultResolver::default(),
-                    fallback: fallback.clone(),
+                    fallback: of_the_agent.clone(),
                 },
             )
         });

@@ -13,15 +13,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
 
 use crate::{
     ci_ref::RunRef,
-    ci_run::{slug, Done, Entry, Final},
+    ci_run::{slug, Done, Entry},
     dircache::{self, Hit},
+    end::Basis,
     fsio::field,
+    git::{Repository, NOT_IN_SUBMODULES},
     job::Code,
 };
 
@@ -82,25 +83,17 @@ impl Tree {
     /// The commit `sha`, whatever the folder and the index hold: for jobs that run in a checkout of it and can read every file. The id that git has
     /// for its whole tree stands for the content, the names and the modes, and the other workflow files are in it.
     pub fn of_commit(root: &Path, sha: &str) -> Result<Tree, String> {
-        let out = crate::own_lane::git(root, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?;
-        let id = String::from_utf8_lossy(&out).trim().to_string();
+        let id = crate::git::line_in(root, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?;
         Ok(Tree { whole: Some(id), ..Tree::of(BTreeMap::new()) })
     }
 
     pub fn read(root: &Path) -> Result<Tree, String> {
-        let git = |args: &[&str]| -> Result<Vec<u8>, String> {
-            let out = crate::own_lane::git_that_looks(root).args(args).output().map_err(|e| format!("git: {e}"))?;
-            if out.status.success() {
-                Ok(out.stdout)
-            } else {
-                Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-            }
-        };
+        let repository = Repository::as_the_person_sees_it(root)?;
         let names = |bytes: Vec<u8>| -> BTreeSet<String> {
             bytes.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
         };
         let mut files: BTreeMap<String, String> = BTreeMap::new();
-        for record in git(&["ls-files", "-s", "-z"])?.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        for record in repository.out(&["ls-files", "-s", "-z"])?.split(|b| *b == 0).filter(|r| !r.is_empty()) {
             let text = String::from_utf8_lossy(record);
             let Some((head, path)) = text.split_once('\t') else { continue };
             let mut words = head.split(' ');
@@ -108,8 +101,8 @@ impl Tree {
                 files.insert(path.to_string(), format!("b:{blob}"));
             }
         }
-        let mut changed = names(git(&["diff", "--name-only", "-z"])?);
-        changed.extend(names(git(&["ls-files", "--others", "--exclude-standard", "-z"])?));
+        let mut changed = names(repository.out(&["diff", "--name-only", "-z", NOT_IN_SUBMODULES])?);
+        changed.extend(names(repository.out(&["ls-files", "--others", "--exclude-standard", "-z"])?));
         for path in changed {
             files.insert(path.clone(), content_id(&root.join(&path)));
         }
@@ -276,6 +269,8 @@ pub struct Recalled {
     /// The folder of what the job uploaded, when it uploaded anything.
     pub art: Option<PathBuf>,
     pub seconds: u64,
+    /// What its pass rested on.
+    pub basis: Basis,
 }
 
 /// What the run asks of its memory.
@@ -389,10 +384,22 @@ impl Memory for Files {
         if art.as_ref().is_some_and(|a| !a.is_dir()) {
             return None;
         }
-        Some(Recalled { run, job: field(&text, "job").and_then(Code::parse), art, seconds: field(&text, "seconds").and_then(|s| s.parse().ok()).unwrap_or(0) })
+        // and its log, which this run gives in its place: the folder of an old run is cleaned up some day
+        if !crate::ci_outputs::log_file(&self.dir.with_file_name(run.to_string()), &entry.id).is_file() {
+            return None;
+        }
+        let is = |name: &str| field(&text, name)?.parse::<bool>().ok();
+        // a job that asked GitHub or a host is not remembered
+        let basis = Basis { assumed: is("assumed")?, approximated: is("approximated")?, asked: false };
+        Some(Recalled { run, job: field(&text, "job").and_then(Code::parse), art, seconds: field(&text, "seconds").and_then(|s| s.parse().ok()).unwrap_or(0), basis })
     }
 
     fn adopt(&self, entry: &Entry, recalled: &Recalled) -> Result<(), String> {
+        // the log at once: the old run can be cleaned up while this one goes on
+        crate::ci_outputs::take_old_log(&self.run_dir, &recalled.run.to_string(), &entry.id)?;
+        if !crate::ci_outputs::log_file(&self.run_dir, &entry.id).is_file() {
+            return Err(format!("the log of {} in run {} is gone", entry.id, recalled.run));
+        }
         let Some(from) = &recalled.art else { return Ok(()) };
         let to = self.run_dir.join("art").join(slug(&entry.id));
         if let Some(parent) = to.parent() {
@@ -409,7 +416,7 @@ impl Memory for Files {
     }
 
     fn remember(&self, node: &str, entry: &Entry, done: &Done) {
-        if done.end != Final::Passed {
+        if !done.end.may_be_remembered() {
             return;
         }
         let Some(print) = entry.print.as_deref() else { return };
@@ -421,10 +428,12 @@ impl Memory for Files {
         let _ = fs::create_dir_all(self.of_node(node));
         let art = done.art.as_ref().map_or(String::new(), |a| a.display().to_string());
         let text = format!(
-            "run={run}\njob={}\nid={}\nseconds={}\nart={art}\n",
+            "run={run}\njob={}\nid={}\nseconds={}\nassumed={}\napproximated={}\nart={art}\n",
             done.job.map_or(String::new(), |j| j.to_string()),
             entry.id.replace('\n', " "),
             done.seconds,
+            done.basis.assumed,
+            done.basis.approximated,
         );
         let _ = fs::write(self.print_file(node, print), text);
         let _ = fs::write(self.last_file(node, entry), format!("run={run}\n"));

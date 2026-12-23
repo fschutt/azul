@@ -1,5 +1,7 @@
 use super::*;
 use crate::{
+    ci_ask::Halt,
+    end::{tests::report, Cause, HadBegun, StepEnd},
     refusal::Refusal,
     scratch::{Held, Scratch},
 };
@@ -16,15 +18,15 @@ fn store_in(name: &str) -> Held<Store> {
 fn arrived(store: &Store) -> AwayRun {
     let job = store.create(&Spec { command: "@azci-ci x".to_string(), ..Spec::default() }).unwrap();
     Parts { src: store.root.join("src"), index: store.root.join("index"), given: Vec::new() }.write(&job).unwrap();
-    remote::write(&job, &Record { node: "box".to_string(), job: Some("there".to_string()), out: None, note: String::new() }).unwrap();
+    remote::write(&job, &Record { node: "box".to_string(), job: Some("there".to_string()), ..Record::default() }).unwrap();
     let work = job.work();
     fs::create_dir_all(work.join("art/out")).unwrap();
     fs::write(work.join("art/out/app"), "bytes").unwrap();
     fs::write(job.log_path(), "12345").unwrap();
     let answer = Answer {
         ask: "q".to_string(),
-        exit: Some(0),
-        report: json!({"result": "passed", "steps": []}),
+        end: Ended::Code(0),
+        report: report(&[("Build", StepEnd::Passed, "exit 0")]),
         artifacts: vec!["out".to_string()],
         files: ci_ask::rows_of(&work.join("art"), 9).unwrap(),
         log_bytes: 5,
@@ -72,8 +74,8 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
     let store = store_in("failed");
     let mut run = arrived(&store);
     answer_with(&run, |a| {
-        a.exit = Some(1);
-        a.report = json!({"result": "failed", "steps": [{"n": 2, "label": "cargo test", "state": "failed", "reason": "exit 101"}]});
+        a.end = Ended::Code(1);
+        a.report = report(&[("Build", StepEnd::Passed, "exit 0"), ("cargo test", StepEnd::Failed, "exit 101")]);
     });
     end(&run.job, Status::Failed, Some(1));
     assert_eq!(run.poll().unwrap().end, Final::Failed("step 2 cargo test: exit 101".to_string()));
@@ -81,12 +83,30 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
     // a job that the machine stopped says why, and it is not run again
     let mut run = arrived(&store);
     answer_with(&run, |a| {
-        a.exit = None;
-        a.stopped = "the disk is full".to_string();
+        a.end = Ended::Halted(Halt::Full("the disk is full".to_string()));
     });
     end(&run.job, Status::Failed, Some(1));
     assert_eq!(run.poll().unwrap().end, Final::Failed("the disk is full".to_string()));
     assert_eq!(run.fault(), None);
+    let mut run = arrived(&store);
+    answer_with(&run, |a| a.end = Ended::Halted(Halt::Time("the job ran over 6 hours".to_string())));
+    end(&run.job, Status::Failed, Some(1));
+    assert_eq!(run.poll().unwrap().end, Final::TimedOut("the job ran over 6 hours".to_string()));
+}
+
+#[test]
+fn a_job_that_ran_in_part_over_there_is_not_green_here_and_says_what_was_left_out() {
+    let store = store_in("partly");
+    let mut run = arrived(&store);
+    answer_with(&run, |a| {
+        a.end = Ended::Code(3);
+        a.report = report(&[("Build", StepEnd::Passed, "exit 0"), ("Publish", StepEnd::LeftOut(Cause::Publishes), "")]);
+    });
+    end(&run.job, Status::Partly, Some(3));
+    let done = run.poll().unwrap();
+    assert_eq!((done.end.word(), done.end.reason().as_str()), ("partly", "left out: step 2 Publish: curl sends"));
+    assert_eq!(run.fault(), None, "the machine did what it was asked");
+    assert!(done.art.is_some(), "the files of the other steps are there");
 }
 
 /// The ways in which a result gets lost between the two machines. None of them is a pass, and each one says that the node lost the job.
@@ -94,17 +114,20 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
 fn a_lost_or_broken_result_is_never_a_pass() {
     let store = store_in("lost");
     type Spoil = fn(&AwayRun);
-    let ways: [(&str, Spoil); 9] = [
+    let ways: [(&str, Spoil); 11] = [
+        // a report that does not say 0 makes the answer a failure, and the machine said that the job passed
+        ("the answer says 0 and has no report", |r| answer_with(r, |a| a.report = Value::Null)),
+        ("the answer says 0 and its report failed", |r| answer_with(r, |a| a.report = report(&[("Test", StepEnd::Failed, "exit 1")]))),
         ("the answer is missing", |r| fs::remove_file(r.job.work().join(ci_ask::RESULT)).unwrap()),
-        ("the answer is cut", |r| fs::write(r.job.work().join(ci_ask::RESULT), "{\"v\":1,\"ask\":\"q\"").unwrap()),
+        ("the answer is cut", |r| fs::write(r.job.work().join(ci_ask::RESULT), "{\"v\":2,\"ask\":\"q\"").unwrap()),
         ("the answer of the first try", |r| answer_with(r, |a| a.ask = "first".to_string())),
         ("a file is missing", |r| fs::remove_file(r.job.work().join("art/out/app")).unwrap()),
         ("a file is another", |r| fs::write(r.job.work().join("art/out/app"), "other").unwrap()),
         ("the machine says failed, the answer 0", |r| end(&r.job, Status::Failed, Some(1))),
         ("the machine stopped reporting", |r| end(&r.job, Status::Lost, None)),
         ("the machine stopped the job", |r| end(&r.job, Status::Cancelled, None)),
-        ("no answer for minutes", |r| {
-            note_fault(&r.job, &Fault::Lost("no answer for 180 s".to_string()));
+        ("the machine has no record of it", |r| {
+            note_fault(&r.job, &Fault::Lost("no record of the job".to_string()));
             end(&r.job, Status::Lost, None);
         }),
     ];
@@ -119,13 +142,35 @@ fn a_lost_or_broken_result_is_never_a_pass() {
     }
 }
 
+/// The machine is named with its last contact, also when somebody else reads the folder later, and a word that nobody knows never lets the job start again.
+#[test]
+fn a_machine_that_stopped_answering_is_an_end_of_its_own() {
+    let store = store_in("silent");
+    let mut run = arrived(&store);
+    let silent = Fault::StoppedAnswering(Silent { machine: "the box".to_string(), last_ms: Some(1_766_520_000_000), began: HadBegun::Yes, why: "no route".to_string() });
+    note_fault(&run.job, &silent);
+    end(&run.job, Status::Lost, None);
+    let done = run.poll().unwrap();
+    assert_ne!(done.end, Final::Passed);
+    assert_eq!(done.job, Some(run.job.code), "the person finds the job by its code");
+    assert_eq!(run.fault(), Some(silent.clone()));
+    assert!(silent.text().starts_with("the box stopped answering, its last contact was at 2025-12-23T20:00:00Z (no route). The job had begun there"), "{}", silent.text());
+    for word in ["stopped-answering", "stopped-answering soon box", "something-new box"] {
+        fs::write(run.job.dir.join("fault"), word).unwrap();
+        let Some(Fault::StoppedAnswering(silent)) = fault_of(&run.job) else { panic!("{word}") };
+        assert_eq!((silent.machine.as_str(), silent.last_ms, silent.began), ("box", None, HadBegun::NotKnown), "{word}");
+    }
+}
+
 #[test]
 fn an_answer_that_says_0_with_a_report_that_does_not_is_failed() {
     let store = store_in("badreport");
-    for report in [Value::Null, json!({"result": "failed", "steps": []})] {
+    // the machine says failed too: it judged the same answer
+    for report in [Value::Null, report(&[("Test", StepEnd::Failed, "exit 1")])] {
         let mut run = arrived(&store);
         answer_with(&run, |a| a.report = report.clone());
-        assert!(matches!(run.poll().unwrap().end, Final::Failed(why) if why.contains("ended with 0, but")), "{report}");
+        end(&run.job, Status::Failed, Some(1));
+        assert!(matches!(run.poll().unwrap().end, Final::Failed(why) if why.contains("ended with exit 0, ")), "{report}");
         assert_eq!(run.job.state().status, Status::Failed, "azci wait CODE says the same");
     }
 }

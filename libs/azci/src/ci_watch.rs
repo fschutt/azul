@@ -33,9 +33,10 @@ use crate::{
     ci_files,
     ci_hook_in::{self, Bell},
     ci_ref::{self, RunRef},
-    ci_run,
+    ci_run::{self, WentAway},
     forge_source::{number_of, Door, Gh, Host, Kind, Place, Pull, Rest, Trouble},
     forge_status::{self, Around, Book, Open, Story},
+    git::Repository,
     job::{Code, Store},
     service::{self, Manager, Unit},
     textfmt::id8,
@@ -59,6 +60,9 @@ pub const MOST_ACCOUNTS: usize = 50;
 const MOST_ASK_PAUSE: u64 = 64;
 /// How long one call of `git` or `gh` may take, and how long it has to end after the first signal.
 const CALL_LIMIT: Duration = Duration::from_secs(30);
+/// The name of the program in a message.
+// git: the word in a message and no program
+static GIT: &str = "git";
 const CALL_GRACE: Duration = Duration::from_secs(5);
 /// How long a run that another watcher process started counts as going while its pid file is absent.
 const START_GRACE_S: u64 = 60;
@@ -254,6 +258,8 @@ pub fn ref_name_is_fine(name: &str) -> bool {
 pub struct Files {
     /// Those that it starts, each with the name of the workflow.
     pub started: Vec<(String, String)>,
+    /// Those of which nobody knows here whether they are started, in the same way: the run leaves them out and says so.
+    pub open: Vec<(String, String)>,
     /// For each one that a filter keeps out, the line that says why.
     pub kept_out: Vec<String>,
 }
@@ -299,10 +305,20 @@ pub trait Runs {
     fn going(&self, run: Code) -> bool;
     /// Stops the run and the jobs it started.
     fn stop(&self, run: Code);
-    /// Whether the run ended without a summary, and nobody stopped it.
-    fn died(&self, _run: Code) -> bool {
-        false
+    /// How the run ended, once it does not go any more.
+    fn ending(&self, _run: Code) -> Ending {
+        Ending::Told
     }
+}
+
+/// How a run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Ending {
+    /// It has a summary, or somebody stopped it.
+    Told,
+    /// Its process ended before it wrote a summary.
+    Died(WentAway),
 }
 
 pub struct Watch<'a> {
@@ -514,13 +530,18 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     let mut before = before;
     for (reference, active) in ended {
         state.active.remove(&reference);
-        if !watch.runs.died(active.run) {
-            continue;
-        }
-        // a run that says nothing about its commit is no result: the commit runs once more, and after that a person has to look
-        let again = state.again.get(&reference) != Some(&active.sha) && current.contains_key(&reference);
+        let away = match watch.runs.ending(active.run) {
+            Ending::Told => continue,
+            Ending::Died(away) => away,
+        };
+        // a run that says nothing about its commit is no result: the commit runs once more, and after that a person has to look. A job that may
+        // have begun on another machine never begins a second time by itself, and so its run does not: a person starts it
+        let again = match &away {
+            WentAway::NoJob => state.again.get(&reference) != Some(&active.sha) && current.contains_key(&reference),
+            WentAway::Job { .. } | WentAway::NotKnown(_) => false,
+        };
         let next = if again { "it runs once more" } else { "it is not run again" };
-        lines.push(format!("{reference}: run {} of {} ended without a result: {next}", active.run, id8(&active.sha)));
+        lines.push(format!("{reference}: run {} of {} ended without a result{}: {next}", active.run, id8(&active.sha), away.text()));
         if again {
             state.again.insert(reference.clone(), active.sha.clone());
             before.remove(&reference);
@@ -666,6 +687,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
             Err(why) => {
                 lines.push(format!("{reference}: {why}: not run"));
+                if let Some(telling) = state.telling {
+                    let line = [(String::new(), "workflows".to_string())];
+                    state.book.note(Open::new(sha, reference, Story::Unread(why), &line, &name, telling.comment, crate::clock::now_s()));
+                }
                 seen.insert(reference.clone(), sha.clone());
                 continue;
             }
@@ -674,8 +699,9 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         let mut files = watch.git.workflows(&fetched, &name, &at).ok().flatten();
         if let Some(files) = &mut files {
             files.started.retain(|(file, _)| ci_run::named_by(watch.files, Path::new(file)));
+            files.open.retain(|(file, _)| ci_run::named_by(watch.files, Path::new(file)));
         }
-        if let Some(files) = files.as_ref().filter(|files| files.started.is_empty()) {
+        if let Some(files) = files.as_ref().filter(|files| files.started.is_empty() && files.open.is_empty()) {
             let why = if files.kept_out.is_empty() { String::new() } else { format!(": {}", files.kept_out.join("; ")) };
             lines.push(format!("{reference}: no workflow of {} is for it{why}", id8(&fetched)));
             seen.insert(reference.clone(), sha.clone());
@@ -687,7 +713,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
                 lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
                 if let Some(telling) = state.telling {
                     // without the names the run has one line, and no job of it is found under that name: it is told as an error
-                    let files = files.map_or_else(|| vec![("workflow files".to_string(), "workflow files".to_string())], |files| files.started);
+                    let files = files.map_or_else(|| vec![("workflow files".to_string(), "workflow files".to_string())], |files| files.started.into_iter().chain(files.open).collect());
                     state.book.note(Open::new(sha, reference, Story::Run(run), &files, &name, telling.comment, crate::clock::now_s()));
                 }
                 state.active.insert(reference.clone(), Active { sha: fetched, run });
@@ -816,11 +842,12 @@ impl RealGit {
     }
 
     fn git(&self, args: &[&str]) -> Result<String, String> {
-        self.call(Command::new("git").arg("-C").arg(&self.repo).args(args), "git")
+        self.call(Repository::at(&self.repo)?.command().args(args), GIT)
     }
 
     fn gh(&self, args: &[&str]) -> Result<String, String> {
-        self.call(Command::new("gh").args(args), "gh")
+        // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
+        self.call(Command::new("gh").args(args).current_dir(&self.scratch), "gh")
     }
 }
 
@@ -848,26 +875,31 @@ pub fn limited_text(command: &mut Command, scratch: &Path, number: u64, limit: D
 
 impl Git for RealGit {
     fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String> {
-        if pull_requests {
-            let pattern = self.rest.as_ref().map_or(Kind::GitHub, |host| host.place.kind).pull_refs();
-            self.git(&["ls-remote", "--", remote, pattern])
-        } else {
-            self.git(&["ls-remote", "--", remote, "refs/heads/*", "refs/tags/*"])
-        }
+        let repository = Repository::at(&self.repo)?;
+        let reached = repository.reach(remote)?;
+        let pulls = [self.rest.as_ref().map_or(Kind::GitHub, |host| host.place.kind).pull_refs()];
+        let patterns: &[&str] = if pull_requests { &pulls } else { &["refs/heads/*", "refs/tags/*"] };
+        self.call(reached.command().args(["ls-remote", "--", &reached.address()]).args(patterns), GIT).map_err(|why| why + &reached.note())
     }
 
     fn fetch(&self, remote: &str, reference: &str) -> Result<String, String> {
         // a ref of the watcher alone: the fetch or pull of the user in this checkout leaves what it names as it is
-        let own = private_ref(reference);
-        self.git(&["fetch", "--quiet", "--", remote, &format!("+{reference}:{own}")])?;
-        self.git(&["rev-parse", "--verify", &format!("{own}^{{commit}}")])
+        let repository = Repository::at(&self.repo)?;
+        let reached = repository.reach(remote)?;
+        self.call(reached.keeping().args(crate::git::FETCH).args(["--no-tags", "--", &reached.address(), reference]), GIT).map_err(|why| why + &reached.note())?;
+        // the object itself: of a tag with a message that is not the commit
+        let fetched = |what: &str| self.call(repository.command().args(["rev-parse", "--verify", what]), GIT);
+        let commit = fetched("FETCH_HEAD^{commit}")?;
+        repository.set_ref(&private_ref(reference), &fetched("FETCH_HEAD")?)?;
+        Ok(commit)
     }
 
     fn forget(&self, reference: &str) -> Result<(), String> {
         // the form with folders (`refs/azci/watch/heads/main`) goes as well, so a repository that holds it is cleaned up as its refs go
         let folders = format!("refs/azci/watch/{}", reference.strip_prefix("refs/").unwrap_or(reference));
+        let repository = Repository::at(&self.repo)?;
         for own in [private_ref(reference), folders] {
-            self.git(&["update-ref", "-d", &own])?;
+            repository.drop_ref(&own)?;
         }
         Ok(())
     }
@@ -954,7 +986,7 @@ impl Git for RealGit {
                 let short = file.file_name()?.to_str()?.to_string();
                 Some((short.clone(), ci_files::name_of(file).unwrap_or(short)))
             };
-            Files { started: selection.files.iter().filter_map(named).collect(), kept_out: selection.kept_out.into_iter().map(|(_, line)| line).collect() }
+            Files { started: selection.files.iter().filter_map(named).collect(), open: selection.open.iter().filter_map(|(file, _)| named(file)).collect(), kept_out: selection.kept_out.into_iter().map(|(_, line)| line).collect() }
         });
         let _ = fs::remove_dir_all(&folder);
         found.map(Some)
@@ -1060,9 +1092,6 @@ pub struct RealRuns {
     event: RefCell<Option<Value>>,
 }
 
-/// The mark in the folder of a run whose process ended before it wrote a summary.
-const DIED: &str = "died";
-
 impl RealRuns {
     pub fn new(exe: PathBuf, repo: PathBuf, store: Store, extra: Vec<String>) -> RealRuns {
         RealRuns { exe, repo, store, extra, children: RefCell::new(BTreeMap::new()), event: RefCell::new(None) }
@@ -1090,16 +1119,19 @@ impl RealRuns {
     }
 
     /// Takes the children that ended out of the list. A run that ended while its run.json is missing died on the way (a workflow file
-    /// that the event skips, a killed process): its folder gets the mark `cancelled`, so that `azci status` and the count of runs
-    /// that go drop it.
+    /// that the event skips, a killed process): its folder gets the marks `died` and `cancelled`, so that `azci status` says that it was lost, the
+    /// count of runs that go drops it, and none of its jobs starts any more.
     fn reap(&self) {
         let mut children = self.children.borrow_mut();
         let ended: Vec<Code> = children.iter_mut().filter_map(|(run, child)| child.try_wait().ok().flatten().map(|_| *run)).collect();
         for run in ended {
             children.remove(&run);
             if ci_run::is_going(&self.store, run) {
-                let _ = crate::private::write(&self.folder(run).join(DIED), "");
-                let _ = crate::private::write(&self.folder(run).join("cancelled"), "");
+                for mark in [ci_run::DIED, "cancelled"] {
+                    if let Err(why) = crate::private::write(&self.folder(run).join(mark), "") {
+                        eprintln!("AzCI: run {run} ended without a summary, and its folder cannot say so: {why}");
+                    }
+                }
             }
         }
     }
@@ -1199,9 +1231,10 @@ impl Runs for RealRuns {
         let _ = ci_run::cancel_run(&self.store, run);
     }
 
-    fn died(&self, run: Code) -> bool {
+    fn ending(&self, run: Code) -> Ending {
         let folder = self.folder(run);
-        folder.is_dir() && !folder.join("run.json").exists() && (folder.join(DIED).exists() || !folder.join("cancelled").exists())
+        let died = folder.is_dir() && !folder.join("run.json").exists() && (folder.join(ci_run::DIED).exists() || !folder.join("cancelled").exists());
+        if died { Ending::Died(ci_run::went_away(&folder)) } else { Ending::Told }
     }
 }
 
@@ -1490,7 +1523,7 @@ struct Server {
 impl Server {
     fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<(Server, String), String> {
         let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
-        let settings = fs::read_to_string(store.root.join("ci.toml")).unwrap_or_default();
+        let settings = crate::mesh::settings::text_in(&store.root)?.unwrap_or_default();
         let place = Place::of(&address, &settings)?;
         let token = own_secret(STATUS_TOKEN, Some(&place.path));
         let line = match &token {

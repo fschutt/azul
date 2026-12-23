@@ -18,6 +18,7 @@ use azproxy::{
         recognise::{Output, Project, Recognised},
         workflow::{self, NoWorkflow},
     },
+    service_state::{ServiceState, Services, Word},
 };
 use azlin_sdt::workflow::Cannot;
 use azworkspace_core::{
@@ -26,7 +27,7 @@ use azworkspace_core::{
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, WorkflowFile, WorkflowPlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -130,6 +131,8 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                     Cause::MemoryFull => refused = Some("azworkspace-pages-backend-memory-full"),
                     // a server of an older azproxy does not know the record
                     Cause::Unsupported => refused = Some("azworkspace-requests-old-server"),
+                    Cause::AccessUnsure => refused = Some("azworkspace-pages-backend-access-unsure"),
+                    Cause::AccessMissing => refused = Some("azworkspace-pages-backend-access-missing"),
                     // Every other cause has its sentence, and no words of its own in this window.
                     Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::TooOld | Cause::Busy | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
@@ -231,7 +234,21 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     row.memory_index_bytes = info.memory_index_bytes;
     row.memory_body_bytes = info.memory_body_bytes;
     row.app_cache_bytes = info.app_cache_bytes;
+    row.troubles = troubles_of(&info.services);
     row
+}
+
+/// What does not work at a site on one server, as that server says it.
+fn troubles_of(services: &Services) -> Vec<PageTrouble> {
+    let failed = |state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| state.note.clone());
+    let mut troubles = Vec::new();
+    troubles.extend(failed(&services.app).map(|note| PageTrouble::App { note }));
+    troubles.extend(failed(&services.relay).map(|note| PageTrouble::Database { note }));
+    troubles.extend(failed(&services.access).map(|note| PageTrouble::SignIn { note }));
+    troubles.extend(failed(&services.functions).map(|note| PageTrouble::Functions { note }));
+    troubles.extend(services.troubled_jobs().map(|job| PageTrouble::Job { name: job.name.clone(), note: job.sentence() }));
+    troubles.extend(services.site.iter().map(|note| PageTrouble::Site { note: note.clone() }));
+    troubles
 }
 
 /// The link of `version` that `azproxy preview` printed (`version 3: https://...`), wiped when it is dropped.
@@ -402,7 +419,7 @@ impl PagesBackend for AzproxyPages {
             return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
         }
         match project::look(Path::new(folder)) {
-            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile),
+            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile { workflow: workflow::offered(Path::new(folder), &azproxy::limits::Limits::default().sdt) }),
             Ok(Look::Php(name)) => Ok(FolderLook::Php(name)),
             Ok(Look::Web(Recognised::Known(found))) => Ok(FolderLook::Sites(vec![site(&found)])),
             Ok(Look::Web(Recognised::Several(found))) => Ok(FolderLook::Sites(found.iter().map(site).collect())),
@@ -420,15 +437,15 @@ impl PagesBackend for AzproxyPages {
             OutputFolder::Named(output) => Some(output.clone()),
             OutputFolder::NotSaid => None,
         };
-        let wanted = Wanted { verb: "workflow write", host: Some(&plan.host), framework: Some(plan.framework), output };
+        let wanted = Wanted { verb: "workflow write", host: Some(&plan.host), framework: plan.framework, output };
         let mut said = Vec::new();
-        match workflow::write(folder, &wanted, &azproxy::limits::Limits::default().sdt, &mut azlin_sdt::rng::OsRng, &mut said) {
-            Ok(written) => Ok(WorkflowFile {
-                path: written.path.display().to_string(),
-                notes: notes_of(&String::from_utf8_lossy(&said)),
-            }),
-            Err(NoWorkflow::Cannot(why)) => Err(no_workflow(&why)),
-            Err(NoWorkflow::Refused(failure)) => Err(PagesError::Failed(failure.message)),
+        let written = workflow::write(folder, &wanted, &azproxy::limits::Limits::default().sdt, &mut azlin_sdt::rng::OsRng, &mut said);
+        // the azproxy.json can be written and the workflow not: what it does not take over is said once, now
+        let notes = notes_of(&String::from_utf8_lossy(&said));
+        match written {
+            Ok(written) => Ok(WorkflowFile { path: written.path.display().to_string(), notes }),
+            Err(NoWorkflow::Cannot(why)) => Err(no_workflow(&why).with_notes(notes)),
+            Err(NoWorkflow::Refused(failure)) => Err(PagesError::Failed(failure.message).with_notes(notes)),
         }
     }
 
@@ -440,7 +457,12 @@ impl PagesBackend for AzproxyPages {
             DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
-        self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, ran)| Delivery { notes: ran.notes, ..delivery })
+        let members = self.members(&plan.site.network)?;
+        let ran = self.azproxy.run(keychain, &plan.args(source), None);
+        match delivery_of(&ran, &members) {
+            Ok(delivery) => Ok(Delivery { notes: ran.notes, ..delivery }),
+            Err(why) => Err(why.with_notes(ran.notes)),
+        }
     }
 
     fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {

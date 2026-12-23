@@ -430,10 +430,10 @@ impl Space {
                 .iter()
                 // The entries that only finish a key change or a removal are no news.
                 .filter(|done| {
-                    use ChainOp::{Arrived, LinkEnd, Logs, Seen, Sealed, Taken};
+                    use ChainOp::{Arrived, LinkEnd, Logs, Never, Seen, Sealed, Taken};
                     match &done.what {
                         LinkEnd { link, .. } => ends.insert((link.clone(), done.by)),
-                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | Logs { .. }),
+                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | Logs { .. } | Never { .. }),
                     }
                 })
                 .map(|done| {
@@ -444,11 +444,13 @@ impl Space {
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
                         ChainOp::Accept { number, .. } => format!("let a log go on that has lost lines, up to the line {number}"),
+                        ChainOp::Link { right, .. } => format!("made a link to a document ({right})"),
                         ChainOp::Sealed { .. }
                         | ChainOp::Seen
                         | ChainOp::Arrived { .. }
                         | ChainOp::Taken { .. }
-                        | ChainOp::Logs { .. } => String::new(),
+                        | ChainOp::Logs { .. }
+                        | ChainOp::Never { .. } => String::new(),
                     };
                     last = done.at.min(now).max(last);
                     Ok((last, done.at, (self.svc.name_of(people, &done.by)?, hex(done.by.as_bytes())), text))

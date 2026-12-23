@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the command /collaboration in the band's bar switches collaboration on for the open document (UI only: a notice says the sync kit is not part of this version yet) and its row in the drawer shows the people glyph; the same command again switches it off and the glyph is gone. No row carries an invitation to share before. Three pictures.",
+  "description": "AzWriter on a Pixel 8: the command /collaboration in the band's bar opens the Share sheet of the open document (a window of its own, so it is counted, not seen), Escape closes it, and a document whose sheet was only looked at is shared with nobody: its row in the drawer has no people glyph. Two pictures.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -135,72 +135,22 @@
     "timeout_ms": 3000
    },
    {
-    "op": "assert_exists",
-    "selector": ".__azul-native-statusbar"
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
    },
    {
     "op": "take_screenshot"
    },
    {
-    "op": "click",
-    "selector": ".__azul-native-sidebar-toggle"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_node_count",
-    "selector": ".__azul-native-sidebar-collab",
-    "expected": 1
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": ".__azul-native-sidebar-toggle"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "click",
-    "selector": "#__azbar_input"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
     "op": "key_down",
-    "key": "A",
-    "modifiers": {
-     "ctrl": true
-    }
+    "key": "Escape"
    },
    {
     "op": "key_up",
-    "key": "A"
+    "key": "Escape"
    },
    {
     "op": "wait_frame"
@@ -213,36 +163,11 @@
     "timeout_ms": 3000
    },
    {
-    "op": "text_input",
-    "text": "/collaboration"
+    "op": "list_popups"
    },
    {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "Return"
-   },
-   {
-    "op": "key_up",
-    "key": "Return"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
+    "op": "assert_response",
+    "contains": "\"popup_count\":0"
    },
    {
     "op": "click",

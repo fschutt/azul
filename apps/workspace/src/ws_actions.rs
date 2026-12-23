@@ -154,6 +154,8 @@ pub(crate) enum Act {
     Secrets(crate::ws_secrets::SecretsAct),
     /// A button of the Runs tab of the Runners section.
     Runs(crate::ws_runs::RunsAct),
+    /// A button of the CI jobs tab.
+    Ci(crate::ws_ci::CiAct),
     /// The SSH keys: the steps of a company, the audit, the removal of an old key.
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
@@ -192,6 +194,8 @@ pub(crate) enum Act {
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
+    /// "Advanced" of a domain at Cloudflare: the token, the records of the zone.
+    Zone(crate::ws_zone::ZoneAct),
     /// A button of the requests of the people who send a page.
     Requests(crate::ws_requests::RequestsAct),
     // ---- the first setup ----
@@ -275,6 +279,10 @@ pub(crate) enum Effect {
     PickFolder,
     /// The file dialog of the system, for a `.sdt` file.
     PickSdt,
+    /// The folder dialog of the system, for a repository with workflows.
+    PickRepository,
+    /// The file dialog of the system, for a workflow file.
+    PickWorkflow,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
     Browse(PathKind),
     /// The save dialog of the system for `text`, with `name` as the name of the file.
@@ -863,6 +871,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
         Act::Runs(act) => crate::ws_runs::reduce(ws, act, &mut out),
+        Act::Ci(act) => crate::ws_ci::reduce(ws, act, &mut out),
         Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
@@ -879,6 +888,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
+        Act::Zone(act) => crate::ws_host_zone::reduce(ws, act, &mut out),
         Act::Requests(act) => crate::ws_host_requests::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
@@ -1070,6 +1080,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
         }
+        // a button that is drawn before the field changed may still be pressed
+        Act::CfWrite { domain, .. } if !ws_cloudflare::may_write(ws, &domain) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws, &domain) {
@@ -1239,6 +1251,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
                 ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+                // the page may have been opened without a pick from the list: then `open` sees no other domain
+                ws_cloudflare::leave_zone(ws);
                 ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }
@@ -1271,20 +1285,28 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
         ws.onboard.picked = None;
     }
+    crate::ws_ci::look_at_list(ws, &mut out);
     out
+}
+
+/// The most bytes of a text that is typed or pasted into `field`.
+pub(crate) fn field_cap(ws: &Ws, field: &Field) -> usize {
+    match field {
+        Field::KeyText => ws.limits.key_bytes,
+        // one byte more than the reader takes, so that it says that the file was cut
+        Field::MoveFile => azworkspace_core::zone_file::MAX_ZONE_FILE_BYTES + 1,
+        // one more than the cap, so that the form says that the text is too long and nothing is cut: a cut value is a wrong value
+        Field::Secrets(field) => crate::ws_secrets::draft_cap(ws, *field),
+        // as above: the sheet of a record says that a text is too long; with the quotes and the backslashes of a text that is pasted as it stands in a zone file
+        Field::Zone(_) => 2 * azworkspace_core::cf_records::MAX_TXT_BYTES + 64,
+        _ => 2048,
+    }
 }
 
 /// Keeps what a field holds.
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     if let Some(mut m) = app.downcast_mut::<Manager>() {
-        let max = match field {
-            Field::KeyText => m.ws.limits.key_bytes,
-            // one byte more than the reader takes, so that it says that the file was cut
-            Field::MoveFile => azworkspace_core::zone_file::MAX_ZONE_FILE_BYTES + 1,
-            // one more than the cap, so that the form says that the text is too long and nothing is cut: a cut value is a wrong value
-            Field::Secrets(field) => crate::ws_secrets::draft_cap(&m.ws, *field),
-            _ => 2048,
-        };
+        let max = field_cap(&m.ws, field);
         let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
         m.ws.keep_draft(field, &capped);
         m.ws.field = field.clone();
@@ -1326,6 +1348,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
             Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
             _ => None,
         },
+        Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
@@ -1342,7 +1365,10 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
+        Field::Zone(field) => Some(Act::Zone(crate::ws_zone::ZoneAct::Enter(*field))),
         Field::Adv(_) => None,
+        Field::Out(crate::ws_outside::OutField::To) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Test))),
+        Field::Out(_) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Save))),
         Field::SiteKeys(_) => Some(Act::Site(crate::ws_site::SiteAct::Keys(crate::ws_site_keys::KeysAct::Make))),
         Field::Requests(crate::ws_requests::RequestField::Reason) => Some(Act::Requests(crate::ws_requests::RequestsAct::Refuse)),
         Field::Requests(_) => Some(Act::Requests(crate::ws_requests::RequestsAct::Take)),
@@ -1436,7 +1462,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         return Update::RefreshDom;
     }
     // a dialog of the system can still lie over the login screen: what it answers is nobody's action
-    if ws.login.shown() && !matches!(act, Act::Login(_)) {
+    if ws.login.shown() && !matches!(act, Act::Login(_) | Act::Browse(Field::RecoveryPath, _)) {
         return Update::DoNothing;
     }
     let place = (guard.ws.section, guard.ws.tab);
@@ -1459,6 +1485,15 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-file-open");
                 let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
                 let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
+            }
+            Effect::PickRepository => {
+                let title = azul_appkit::l10n::label("azworkspace-ci-open-repository-button");
+                let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_ci::on_picked);
+            }
+            Effect::PickWorkflow => {
+                let title = azul_appkit::l10n::label("azworkspace-ci-open-file-button");
+                let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.yml"), azul::str::String::from("*.yaml")].into(), document_descriptor: azul::str::String::from(".yml, .yaml") };
+                let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_ci::on_picked);
             }
             Effect::Browse(pick) => {
                 let title = azul_appkit::l10n::label("azworkspace-browse");

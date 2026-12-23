@@ -4,6 +4,7 @@ use azul_storage::testing::TempDir;
 
 use super::{
     super::{
+        ask::Door,
         bed::{app_version, ask, html, id, kept, rules, told},
         render::{Answer, By},
         rules::Again,

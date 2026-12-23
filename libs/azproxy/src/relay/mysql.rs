@@ -261,11 +261,14 @@ pub(crate) fn build_tls_config(tls: &TlsMode, host: &str, why: &str) -> Result<A
     };
     let blocked = Blocked::read_of_this_person().map_err(RelayError::Tls)?;
     let policy = ClientTls::strict().blocking(blocked).allowing(host, why, "azproxy relay", azlin_tls::unix_now()).map_err(|_| RelayError::BadConfig("the host of the database is no name for a TLS rule".to_string()))?;
-    let config = ClientConfig::builder_with_provider(policy.provider_for(host))
+    let mut config = ClientConfig::builder_with_provider(policy.provider_for(host))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| RelayError::Tls(format!("TLS provider rejected protocol versions: {e}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
+    // the configuration lives as long as the pool, and a session that is taken up again asks about no key: not about one that the
+    // person blocked in the meantime either
+    config.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(config))
 }
 
@@ -795,8 +798,8 @@ pub(super) struct Login {
 /// The login of the connections of [`MySqlBackend`].
 static OWN_LOGIN: Login = Login { flags: CLIENT_FOUND_ROWS, charset: CHARSET_UTF8MB4, deprecate_eof: true };
 
-/// Where the database is and how a connection to it is made. One for all connections of a site: the authorities are read once, and TLS
-/// sessions are resumed.
+/// Where the database is and how a connection to it is made. One for all connections of a site: the authorities are read once, and no
+/// TLS session is resumed.
 pub struct Dialer {
     host: String,
     port: u16,

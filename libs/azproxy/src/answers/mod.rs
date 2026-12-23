@@ -26,9 +26,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sqlgate::{
-    resultcache::Tables,
-    tokens::{placed, Token},
+use crate::{
+    peers::told::Hears,
+    sqlgate::{
+        resultcache::Tables,
+        tokens::{placed, Token},
+    },
 };
 
 /// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
@@ -39,6 +42,8 @@ const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
 const LONGEST_OURS: Duration = Duration::from_secs(86_400);
 /// How long after an answer that changed by itself the word of another server may come, that it was an app that wrote.
 const WORD_TIME: Duration = Duration::from_secs(5);
+/// As [`WORD_TIME`], where a change disproves the word of the owner: in this time a server that does not answer any more is known as one.
+const SILENCE_TIME: Duration = Duration::from_secs(20);
 /// The most bytes of one answer, and of all of a site.
 pub const MOST_ANSWER: usize = 1024 * 1024;
 const MOST_SITE: u64 = 64 * 1024 * 1024;
@@ -245,8 +250,20 @@ struct Inner {
     /// Answers that changed by themselves: the tick of the one before, and when it was seen.
     doubts: Vec<(Key, u64, Instant)>,
     word: OwnersWord,
+    hears: Hears,
     /// When an answer was compared last because of [`OwnersWord::OnlyOurs`].
     proved: Option<Instant>,
+}
+
+impl Inner {
+    /// The word of the owner as it counts now. While a server of the network is silent, nobody here hears what its app writes, so its writes are looked
+    /// for like the ones of somebody else.
+    fn word_now(&self) -> OwnersWord {
+        match (self.word, self.hears) {
+            (OwnersWord::OnlyOurs, Hears::NotAll) => OwnersWord::Nothing,
+            (word, Hears::All | Hears::NotAll) => word,
+        }
+    }
 }
 
 /// What the answers of a site did.
@@ -386,7 +403,21 @@ impl Answers {
 
     #[must_use]
     pub fn is_only_ours(&self) -> bool {
-        self.lock().word == OwnersWord::OnlyOurs
+        self.lock().word_now() == OwnersWord::OnlyOurs
+    }
+
+    /// Whether this server hears what the others write. What a silent server wrote is not always told later (it may have been taken off the list), so
+    /// where the word of the owner counts again, every answer from before is old.
+    pub fn set_hears(&self, hears: Hears) {
+        let (before, word) = {
+            let inner = self.lock();
+            (inner.hears, inner.word)
+        };
+        // While the database is away the answers are all that the visitors have, and its return makes them old.
+        if (before, hears, word) == (Hears::NotAll, Hears::All, OwnersWord::OnlyOurs) && !self.is_down() {
+            self.heard(&Tables::Unknown);
+        }
+        self.lock().hears = hears;
     }
 
     pub fn set_word(&self, word: OwnersWord) {
@@ -437,7 +468,11 @@ impl Answers {
     /// Whether an answer changed by itself and no server has said since that an app wrote: somebody writes past every proxy.
     #[must_use]
     pub fn is_foreign(&self) -> bool {
-        self.is_foreign_after(WORD_TIME)
+        let word = self.lock().word;
+        self.is_foreign_after(match word {
+            OwnersWord::OnlyOurs => SILENCE_TIME,
+            OwnersWord::Nothing | OwnersWord::Disproved => WORD_TIME,
+        })
     }
 
     fn is_foreign_after(&self, wait: Duration) -> bool {
@@ -451,7 +486,8 @@ impl Answers {
                 }
             }
         }
-        if found && inner.word == OwnersWord::OnlyOurs {
+        // What a silent server wrote does not disprove the owner.
+        if found && inner.word_now() == OwnersWord::OnlyOurs {
             inner.word = OwnersWord::Disproved;
         }
         found
@@ -463,7 +499,7 @@ impl Answers {
         let mut inner = self.lock();
         let mut until: Option<Instant> = None;
         loop {
-            let (now, word) = (Instant::now(), inner.word);
+            let (now, word) = (Instant::now(), inner.word_now());
             let Some(entry) = inner.entries.get_mut(key) else { return Found::Missing };
             if until.is_none() {
                 (entry.asked, entry.rounds) = (entry.asked.saturating_add(1), 0);
@@ -788,7 +824,7 @@ impl Answers {
         let now = Instant::now();
         let tick = self.written.now();
         let is_visited = self.is_visited();
-        let word = inner.word;
+        let word = inner.word_now();
         let in_turn = match word {
             OwnersWord::OnlyOurs => false,
             OwnersWord::Nothing | OwnersWord::Disproved => self.watched().is_in_turn(),

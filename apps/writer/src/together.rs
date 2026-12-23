@@ -1,0 +1,79 @@
+//! The documents of AzWriter that are open with others (azlin-together-ui does the work).
+
+use azul::{
+    callbacks::{CallbackInfo, RefAny},
+    widgets::{RichTextDoc, RichTextEditorState},
+};
+use azlin_together_ui::{
+    program::{Program, Show, WithOthers},
+    TextMark,
+};
+
+use crate::{
+    app::{AppState, Screen},
+    commands, storage,
+};
+
+impl Program for AppState {
+    const NAME: &'static str = "AzWriter";
+
+    fn with_others(&self) -> &WithOthers {
+        &self.shared
+    }
+
+    fn with_others_mut(&mut self) -> &mut WithOthers {
+        &mut self.shared
+    }
+
+    fn shown(&self) -> Option<String> {
+        // (The first page of a file that is still opening is none.)
+        self.doc().filter(|d| self.screen == Screen::Editor && !d.is_read_only()).map(|d| d.id.clone())
+    }
+
+    fn text(&self, id: &str) -> Option<RichTextDoc> {
+        self.doc_by_id(id).map(|d| d.doc().clone())
+    }
+
+    fn text_mark(&self, id: &str) -> Option<TextMark> {
+        self.text_marks.get(id).copied()
+    }
+
+    fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {
+        self.open.iter_mut().find(|d| d.id == id).map(|d| f(&mut d.editor))
+    }
+
+    fn changed(&mut self, id: &str) {
+        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id) {
+            doc.touch();
+        }
+    }
+
+    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> Show {
+        match self.index_of(id) {
+            Some(at) => {
+                self.active = at;
+                self.screen = Screen::Editor;
+                Show::Here
+            }
+            // (What this device had of it is in its file. When there is none, `on_files_done` shows an empty one.)
+            None => {
+                commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
+                Show::Coming
+            }
+        }
+    }
+
+    fn say(&mut self, words: String) {
+        self.notice = words;
+    }
+
+    fn sync(&mut self, info: &mut CallbackInfo) {
+        commands::sync_doc(self, info);
+    }
+
+    fn mark(&mut self, id: &str, is_with_others: bool) {
+        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id) {
+            doc.collab = is_with_others;
+        }
+    }
+}

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use azworkspace_core::{
     networks_sample::sample_world,
-    pages_backend::PagesBackend,
+    pages_backend::{PagesBackend, PagesError},
     pages_backend_fake::{FakePages, Health},
 };
 
@@ -402,12 +402,30 @@ fn a_project_that_is_not_built_can_get_its_workflow_and_no_machine_is_asked() {
     assert_eq!(said(&cmds), Some("azworkspace-pages-done-workflow"));
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Log(_, words) if words.key == "azworkspace-log-azproxy")), "a rule that is not used is said");
     assert_eq!((st.looked_at, folder_due(&st, Some(&sheet))), (looked_at, Some(DeployAct::LookFolder)));
+    // a project with an azproxy.json, whose framework azproxy finds by itself
+    looked(&mut st, &mut model, &stage, "/work/source");
+    assert!(st.can_have_a_workflow());
+    let (_, job) = job_of(update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Workflow)).expect("a job");
+    assert!(matches!(&job.call, Call::Workflow { plan, .. } if plan.framework.is_none() && plan.output == OutputFolder::NotSaid), "{:?}", job.call);
     // azci has no Hugo, and finished pages need no build
     for framework in [Framework::Hugo, Framework::StaticHtml] {
         looked(&mut st, &mut model, &stage, "/work/other");
         update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::By(framework)));
         assert!(!st.can_have_a_workflow(), "{framework:?}");
     }
+}
+
+#[test]
+fn what_azproxy_said_before_a_deploy_failed_is_in_the_activity_list() {
+    let mut got = Collected::new();
+    assert!(got.take(Ok(Delivery { notes: vec!["of the first".to_string()], ..Delivery::default() })));
+    assert!(!got.take(Err(PagesError::Unreachable.with_notes(vec!["/shop is not used".to_string()]))));
+    assert_eq!(got.notes, ["of the first", "/shop is not used"]);
+    let (mut model, stage, _machines) = world();
+    let answer = Answer { notes: got.notes.clone(), result: got.finish(), ..Answer::new(What::Deploy, None, 7) };
+    let cmds = apply(&mut DeployUi::default(), &mut model, &stage.facts(), answer);
+    assert_eq!(cmds.iter().filter(|cmd| matches!(cmd, Cmd::Log(_, words) if words.key == "azworkspace-log-azproxy")).count(), 2);
+    assert_eq!(said(&cmds), Some("azworkspace-pages-backend-unreachable"));
 }
 
 #[test]

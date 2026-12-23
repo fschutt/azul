@@ -99,6 +99,16 @@ pub fn of(home: &Home, site: &str) -> Result<Option<Known>, Failure> {
     })
 }
 
+/// Whether a server that takes `site` from another one has to wait for the settings that say who may see it: this computer knows that there are some,
+/// or does not know that there are none.
+#[must_use]
+pub fn asks_for_sign_in(home: &Home, site: &str) -> bool {
+    match of(home, site) {
+        Ok(Some(Known::Closed(_) | Known::Waits(_))) | Err(_) => true,
+        Ok(Some(Known::Out) | None) => false,
+    }
+}
+
 /// Writes what is known of `site`.
 ///
 /// # Errors

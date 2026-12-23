@@ -56,6 +56,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Fleet(sheet) => Some(crate::ws_host_fleet::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),
+        Sheet::Zone(sheet) => Some(crate::ws_host_zone::sheet(ws, app, sheet)),
         Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
         Sheet::Recovery => Some(crate::ws_recovery::sheet(ws, app)),
         Sheet::ForgetAccount => Some(crate::ws_accounts::sheet(ws, app)),
@@ -118,7 +119,6 @@ fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     } else if ws.running > 0 {
         children.push(muted(&t("azworkspace-busy-names")));
     }
-    children.push(muted(&t("azworkspace-adv-silent-note")));
     children.push(controls(vec![
         primary(app, "azworkspace-adv-check-again", "workspace-sheet-check", Act::CheckLines(domain.to_string())),
         button(app, "azworkspace-adv-back-to-lines", "workspace-sheet-close", Act::CloseSheet),

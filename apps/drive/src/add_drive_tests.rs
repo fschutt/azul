@@ -1116,6 +1116,47 @@ fn x_delta_azdrive_money_6_a_renewal_waits_while_the_price_lock_could_not_be_loo
     assert_eq!(unread.order_waits_for(), None);
 }
 
+/// An open order at a storage operator that does not answer any more stops no order at Azlin, and one at Azlin none at the
+/// operator: each dialog asks first about the order of its own seller.
+#[test]
+fn an_open_order_stops_only_orders_at_its_own_seller() {
+    use azul_pay::State as PayState;
+
+    let row = |id: &str| crate::operators::Row {
+        id: String::from(id),
+        name: String::from("Example Storage"),
+        address: String::from("https://token.example.com"),
+        fingerprint: String::new(),
+        contact: String::new(),
+        test: false,
+    };
+    let order = |id: &str, place: &str| {
+        let claim = azcloud_kit::ClaimKey::generate().expect("a claim key");
+        azcloud_kit::PendingCheckout::new(id, &claim, "100GB", place, "Photos")
+    };
+    let theirs = order("ck_theirs", &crate::way::place_of("aa"));
+    let azlins = order("ck_azlins", "https://token.azlin.io");
+    let asks_about = |dialog: &AddDialog| match &dialog.pay {
+        PayState::InFlight { checkout_id } => Some(checkout_id.clone()),
+        _ => None,
+    };
+
+    let mut dialog = AddDialog::new(1);
+    dialog.take_open_order(&[theirs.clone()]);
+    assert_eq!((asks_about(&dialog), dialog.kept.is_none()), (None, true));
+    dialog.take_open_order(&[theirs.clone(), azlins.clone()]);
+    assert_eq!(asks_about(&dialog).as_deref(), Some("ck_azlins"));
+    dialog.voucher_code = String::from("AZ-1234-5678");
+    dialog.set_operator(Some(row("aa")));
+    dialog.take_open_order(&[theirs, azlins.clone()]);
+    assert_eq!(asks_about(&dialog).as_deref(), Some("ck_theirs"));
+    assert_eq!(dialog.buy_name, "Example Storage");
+    assert!(dialog.voucher_code.is_empty(), "a voucher of Azlin's is not sent to another seller");
+    dialog.set_operator(Some(row("bb")));
+    dialog.take_open_order(&[azlins]);
+    assert_eq!(asks_about(&dialog), None);
+}
+
 /// AZ-P4 (the v1 page's wiring): the order button ends a checkout the dialog has in flight before
 /// it orders again - it may be paid already or any moment. A dialog with nothing in flight orders
 /// at once, one whose checkout is being ended waits for the end and does not end it twice. Before,
@@ -1404,8 +1445,8 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     let moved = said(1, Takes::MovesTier);
     assert_eq!(
         moved,
-        "Purchased the new tier for “Photos”. Changes take effect automatically within a few hours (immediately for upgrades; \
-         at the end of the billing period for downgrades)."
+        "The new plan for “Photos” is paid. An upgrade takes effect within a few hours, a downgrade at the end of the paid \
+         period."
     );
     assert!(!moved.contains("month"), "{moved}");
     for text in [said(1, Takes::AtTheNextLook), soon, moved] {
@@ -1425,7 +1466,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     assert!(!said(1, Takes::AtTheNextLook).contains("eine Woche vor dem Ende des bezahlten"));
     let german_move = said(1, Takes::MovesTier);
     assert!(
-        german_move.contains("neue Stufe") && !german_move.contains("Monat"),
+        german_move.contains("neue Tarif") && !german_move.contains("Monat"),
         "{german_move}"
     );
     let _language = azul_appkit::l10n::set_locale("en-US");

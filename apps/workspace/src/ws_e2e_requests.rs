@@ -1,4 +1,4 @@
-//! The scenes of the requests: the page before requests are taken, the list, and the sheet "What this page asks for" for a first page with
+//! The scenes of the requests: the page before requests are taken, the list, and the sheet "Requested rights" for a first page with
 //! an app, for a later version, for a refusal and for a page that did not hold. The facts are made up and lie in memory: no drive is
 //! read, no key is asked for, and the people and hosts are of `example.org`.
 
@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The scenes of this file.
-pub(crate) const SCENES: [&str; 6] = ["requests-off", "requests", "sheet-request-first", "sheet-request-update", "sheet-request-refuse", "sheet-request-failed"];
+pub(crate) static SCENES: &[&str] = &["requests-off", "requests", "sheet-request-first", "sheet-request-update", "sheet-request-refuse", "sheet-request-failed"];
 
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;

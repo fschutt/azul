@@ -175,11 +175,11 @@ impl Built<'_> {
     /// Every file of the name, wherever it lies.
     fn beside(self) -> Beside {
         let names = match self {
-            Built::Commit { root, sha } => crate::own_lane::look(root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", sha]),
-            Built::Folder(root) => crate::own_lane::look(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]),
+            Built::Commit { root, sha } => crate::git::out_in(root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", sha]),
+            Built::Folder(root) => crate::git::out_in(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]),
         };
         match names {
-            Err(why) => Beside::NotLooked { why },
+            Err(why) => Beside::NotLooked { why: why.into() },
             Ok(names) => {
                 let mut files: Vec<String> = names.split(|byte| *byte == 0).filter(|name| name.rsplit(|byte| *byte == b'/').next() == Some(NAME.as_bytes())).map(|name| String::from_utf8_lossy(name).into_owned()).collect();
                 files.sort();

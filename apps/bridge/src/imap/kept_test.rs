@@ -110,3 +110,71 @@ fn a_message_is_taken_only_after_the_sign_in() {
     client.send(b"x2 APPEND Drafts {1000000}\r\n");
     assert!(client.response().starts_with("+ "));
 }
+
+/// A bucket that removes nothing while it is told so.
+struct Stuck {
+    below: Arc<MemoryDrive>,
+    stuck: std::sync::atomic::AtomicBool,
+}
+
+impl Drive for Stuck {
+    fn list(&self, request: &azul_storage::ListRequest) -> Result<azul_storage::ListPage, azul_storage::DriveError> {
+        self.below.list(request)
+    }
+
+    fn get(&self, key: &str) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.below.get(key)
+    }
+
+    fn get_range(&self, key: &str, range: azul_storage::ByteRange) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.below.get_range(key, range)
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), azul_storage::DriveError> {
+        self.below.put(key, bytes)
+    }
+
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &azul_storage::Precondition) -> Result<Option<String>, azul_storage::DriveError> {
+        self.below.put_if(key, bytes, condition)
+    }
+
+    fn conditional_writes(&self) -> bool {
+        true
+    }
+
+    fn delete(&self, key: &str) -> Result<(), azul_storage::DriveError> {
+        if self.stuck.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(azul_storage::DriveError::Transport("no route".to_string()));
+        }
+        self.below.delete(key)
+    }
+
+    fn head(&self, key: &str) -> Result<azul_storage::ObjectInfo, azul_storage::DriveError> {
+        self.below.head(key)
+    }
+}
+
+/// CLOSE said "completed" when the storage had not removed the mail: the program forgot it, and it was still there, marked as deleted.
+#[test]
+fn a_close_that_could_not_remove_the_mails_says_so_and_can_be_said_again() {
+    let drive = seeded();
+    let stuck = Arc::new(Stuck { below: drive.clone(), stuck: std::sync::atomic::AtomicBool::new(false) });
+    let imap = Arc::new(Imap::new(
+        Arc::new(DriveMailStore::new(stuck.clone())),
+        Arc::new(UidMaps::in_memory().with_clock(|| 1_700_000_000)),
+        Credentials::new(USER, PASSWORD),
+        Arc::new(FailureGate::new(100, Duration::from_secs(60), Duration::ZERO)),
+        Limits::default(),
+        Arc::new(SentRegistry::new()),
+    ));
+    let mut client = Client::signed_in(imap);
+    client.ok("a0", "SELECT INBOX");
+    client.ok("a1", "STORE 1:2 +FLAGS (\\Deleted)");
+    stuck.stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said = client.run("a2", "CLOSE");
+    assert!(said.last().unwrap().starts_with("a2 NO "), "{said:?}");
+    assert_eq!(count(&drive, "Inbox"), 2);
+    stuck.stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+    client.ok("a3", "CLOSE");
+    assert_eq!(count(&drive, "Inbox"), 0, "{:?}", drive.keys());
+}

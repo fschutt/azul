@@ -6,7 +6,8 @@
 //!
 //! The code makes a sealing key of the strongest suite (P-384 with ML-KEM-1024). Its public half is in the file, so a key that is made later is
 //! sealed without the code. The account signs that public half: a program that reads the file checks it with the account that is signed in, and puts no
-//! key under one that somebody else wrote there. Each copy has a mark that only somebody with the key of the account makes ([`CopyKey`]), so nobody who
+//! key under one that somebody else wrote there. The code marks the account and that half as well ([`RecoveryFile::by_code`]): whoever finds the file
+//! knows the public half and could seal an account of his own to it, and the code opens none that it did not mark. Each copy has a mark that only somebody with the key of the account makes ([`CopyKey`]), so nobody who
 //! can write into the folder puts a key of his own among them.
 
 use std::{fs, path::Path};
@@ -43,6 +44,7 @@ const MOST_KEYS: usize = 4_000;
 /// The signature of the account over the public half of the code's key: it signs nothing else.
 const SIGN_DOMAIN: &str = "azlin-workspace-recovery-v1";
 const CODE_KEY: Context = Context("azlin-workspace 2026-12-22 recovery code: sealing key v1");
+const CODE_MARK: Context = Context("azlin-workspace 2026-12-23 recovery code: the account it is of v1");
 const MARK_KEY: Context = Context("azlin-workspace 2026-12-22 recovery code: marks of the copies v1");
 
 /// See the head of the module.
@@ -53,7 +55,10 @@ pub struct RecoveryFile {
     pub account: String,
     /// The public half of the code's key, in base64.
     pub key: String,
-    /// The signature of the account over the two.
+    /// The mark of the code over the account, the key and the day: 64 hexadecimal digits. A file without one opens with no code.
+    #[serde(default)]
+    pub by_code: String,
+    /// The signature of the account over all of them.
     pub signature: String,
     /// When the code was made, in seconds since 1970.
     pub made: u64,
@@ -92,6 +97,11 @@ impl CopyKey {
         let mut key = Zeroizing::new([0u8; 32]);
         kdf(&MARK_KEY, &[account.expose().as_bytes()], key.as_mut_slice()).map_err(|e| failed(e.code()))?;
         Ok(CopyKey(key))
+    }
+
+    /// For the mark of a whole copy ([`crate::recovery_copy`]).
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     fn mark(&self, account: &str, service: &str, name: &str, sealed: &str) -> String {
@@ -152,8 +162,16 @@ fn keys_of(code: &str) -> Outcome<(KemPublic, KemSecret)> {
     kem_keygen_from_seed(SUITE_STRONG_1024, &seed).map_err(|e| failed(e.code()))
 }
 
-fn message(account: &str, key: &str, made: u64) -> Vec<u8> {
-    format!("{SIGN_DOMAIN}\n{account}\n{key}\n{made}").into_bytes()
+fn message(account: &str, key: &str, made: u64, by_code: &str) -> Vec<u8> {
+    format!("{SIGN_DOMAIN}\n{account}\n{key}\n{made}\n{by_code}").into_bytes()
+}
+
+/// What only somebody with the code writes: whose it is, and since when.
+fn mark_of_code(code: &str, account: &str, key: &str, made: u64) -> Outcome<String> {
+    let code = code_from_text(code).map_err(|_| Words::new("azworkspace-recovery-no-code"))?;
+    let mut marks = Zeroizing::new([0u8; 32]);
+    kdf(&CODE_MARK, &[code.expose().as_slice()], marks.as_mut_slice()).map_err(|e| failed(e.code()))?;
+    Ok(blake3_keyed(&marks, format!("{account}\n{key}\n{made}").as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// What a sealed key is bound to: nobody puts it under another name or into the file of another account.
@@ -170,8 +188,9 @@ impl RecoveryFile {
     pub fn new(code: &str, account: &str, keys: &SigningKeys, rng: &mut dyn Rng, now: u64) -> Outcome<RecoveryFile> {
         let (public, _) = keys_of(code)?;
         let key = STANDARD.encode(&public.bytes);
-        let signature = sig::sign(&Policy::default(), keys, SIGN_DOMAIN, &message(account, &key, now), rng).map_err(|e| failed(e.code()))?;
-        Ok(RecoveryFile { header: Header::plain(Kind::File, VERSION), account: account.to_string(), key, signature: STANDARD.encode(signature.to_bytes()), made: now, kept: Vec::new() })
+        let by_code = mark_of_code(code, account, &key, now)?;
+        let signature = sig::sign(&Policy::default(), keys, SIGN_DOMAIN, &message(account, &key, now, &by_code), rng).map_err(|e| failed(e.code()))?;
+        Ok(RecoveryFile { header: Header::plain(Kind::File, VERSION), account: account.to_string(), key, by_code, signature: STANDARD.encode(signature.to_bytes()), made: now, kept: Vec::new() })
     }
 
     /// Whether the account with the public key `account` made this file.
@@ -179,7 +198,7 @@ impl RecoveryFile {
     pub fn is_of(&self, account: &PublicKeyFile) -> bool {
         let Ok(public) = account.keys() else { return false };
         let set = STANDARD.decode(&self.signature).ok().and_then(|bytes| SigSet::from_bytes(&bytes, &azul_crypto::limits::Limits::default()).ok());
-        let holds = |set: SigSet| sig::verify(&Policy::default(), &public, SIGN_DOMAIN, &message(&self.account, &self.key, self.made), &set).is_verified();
+        let holds = |set: SigSet| sig::verify(&Policy::default(), &public, SIGN_DOMAIN, &message(&self.account, &self.key, self.made, &self.by_code), &set).is_verified();
         self.account == account.key_id && public.bundle_id().to_hex() == account.key_id && set.is_some_and(holds)
     }
 
@@ -222,12 +241,16 @@ impl RecoveryFile {
     ///
     /// # Errors
     ///
-    /// `azworkspace-recovery-no-code` for a text that is no code, `azworkspace-recovery-other-code` for the code of another file, and
-    /// `azworkspace-recovery-failed` when the key of the account does not come back.
+    /// `azworkspace-recovery-no-code` for a text that is no code, `azworkspace-recovery-other-code` for the code of another file,
+    /// `azworkspace-recovery-foreign` for a file that somebody made without the code, and `azworkspace-recovery-failed` when the key of the account
+    /// does not come back.
     pub fn open(&self, code: &str, account: (&str, &str)) -> Outcome<Opened> {
         let (public, secret) = keys_of(code)?;
         if STANDARD.encode(&public.bytes) != self.key {
             return Err(Words::new("azworkspace-recovery-other-code"));
+        }
+        if mark_of_code(code, &self.account, &self.key, self.made)? != self.by_code {
+            return Err(Words::new("azworkspace-recovery-foreign"));
         }
         let open = |kept: &Kept| -> Outcome<Found> {
             let sealed = STANDARD.decode(&kept.sealed).map_err(|_| failed("sealed"))?;
@@ -251,6 +274,25 @@ impl RecoveryFile {
         }
         Ok(opened)
     }
+}
+
+/// The public half of the key of the code, in base64, as [`RecoveryFile::key`] has it.
+///
+/// # Errors
+///
+/// `azworkspace-recovery-no-code`.
+pub(crate) fn key_of(code: &str) -> Outcome<String> {
+    keys_of(code).map(|(public, _)| STANDARD.encode(&public.bytes))
+}
+
+/// Opens what was sealed for the code, bound to `context`.
+///
+/// # Errors
+///
+/// `azworkspace-recovery-no-code` and `azworkspace-recovery-failed`.
+pub(crate) fn unseal(code: &str, context: &[u8], sealed: &[u8]) -> Outcome<Zeroizing<Vec<u8>>> {
+    let (_, secret) = keys_of(code)?;
+    seal::open(&Policy::default(), &secret, context, sealed).map_err(|e| failed(e.code()))
 }
 
 /// The file in `dir`; `None` when no code was made.

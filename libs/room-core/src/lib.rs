@@ -17,6 +17,7 @@
 //! - [`chat`]: what a message text may hold.
 //! - [`identity`]: where a device's seed lives (a file for tests; the keyring is each app's).
 //! - [`roomlist`]: the rooms a device is in.
+//! - [`find`]: finding the others and who dials whom, for a room, a conversation and a document.
 //! - [`routing`]: which connections a record goes to.
 //! - [`watch`]: the one request for all rooms, held by the service until something changes.
 //! - [`rooms`]: AzMeet's room links, peers and relays (`azul-meet/src/rooms.rs`, compiled in by
@@ -35,6 +36,7 @@ pub mod crypto;
 pub mod delivery;
 pub mod duty;
 pub mod entry;
+pub mod find;
 pub mod identity;
 pub mod invite;
 pub mod limits;

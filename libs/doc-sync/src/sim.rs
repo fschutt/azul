@@ -252,6 +252,9 @@ pub(crate) struct World {
 }
 
 pub(crate) fn tick(site: &mut Site) -> crate::Report {
+    // Whatever somebody says how far the others have read, the document is the same.
+    let line = site.session.replica.line();
+    site.session.floor = (site.wire.rng.one_in(2)).then(|| line - site.wire.rng.below(4).min(line));
     let (mut log, mut peers, mut store, mut device) =
         (site.wire.clone(), site.wire.clone(), site.wire.clone(), site.wire.clone());
     let members = site.wire.shared.borrow().members.clone();

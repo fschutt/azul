@@ -128,6 +128,7 @@ fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
     let (head, _, _) = visit(&runner, &request("GET", "/files/a.png", &[]), b"");
     let tag = header_of(&head, "ETag").unwrap_or_default().to_string();
     assert!(tag.starts_with("W/\"") && tag.ends_with('"'), "{head}");
+    assert_eq!(header_of(&head, FILE_HEADER), Some("folder"), "the proxy knows by it that the app was not asked");
     let (head, body, _) = visit(&runner, &request("GET", "/files/a.png", &[("If-None-Match", &tag)]), b"");
     assert_eq!(status_of(&head), 304, "{head}");
     assert!(body.is_empty() && header_of(&head, "Content-Length").is_none() && header_of(&head, "ETag") == Some(tag.as_str()), "{head}");
@@ -366,6 +367,29 @@ fn the_next_visitor_after_a_request_that_hangs_gets_the_new_process() {
     });
     let view = runner.lookup("blog.test", None).unwrap().view();
     assert!(view["restarts"].as_u64() == Some(1) && view["pid"] != old, "{view}");
+    runner.shutdown();
+}
+
+#[test]
+fn who_comes_when_the_process_has_ended_and_nobody_has_looked_yet_gets_the_next_one() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let port = instance.port().unwrap();
+    crate::sys::signal_group(u32::try_from(instance.view()["pid"].as_u64().unwrap()).unwrap(), true);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::scope(|scope| {
+        let visitors: Vec<_> = (0..5).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b""))).collect();
+        for visitor in visitors {
+            let (head, _, _) = visitor.join().unwrap();
+            assert_eq!(status_of(&head), 200, "{head}");
+        }
+    });
+    assert_eq!(instance.view()["restarts"].as_u64(), Some(1));
+    instance.stop();
+    assert!(instance.port().is_none() && instance.wait_ready(Duration::from_secs(30)).is_err(), "nobody is sent to a process that is told to stop");
     runner.shutdown();
 }
 

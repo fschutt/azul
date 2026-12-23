@@ -38,7 +38,6 @@ use azul_storage::{
     verbs::retention,
     Drive,
 };
-use azul_storage_azul::azul_transport::AzulTransport;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -47,7 +46,8 @@ use crate::{
     l10n::{cloud_error_text, token_error_text},
     paper, periods, spawn,
     ui_dialogs::{button, buttons, enter_presses, label, on_cancel_popup, text_line, typed_button},
-    with_state, DriveState, Popup, USER_AGENT,
+    way::Way,
+    with_state, DriveState, Popup,
 };
 
 /// How long a key works, as the dialog offers it: the words and the days.
@@ -324,10 +324,11 @@ pub(crate) enum HostOutcome {
 /// Runs `call` against the token server at `url`.
 fn with_server<T>(
     url: &str,
+    keyring: &SharedKeyring,
     call: impl FnOnce(&TokenServer<'_>) -> azcloud_kit::CloudResult<T>,
 ) -> Result<T, Text> {
-    let transport = AzulTransport::azlin(USER_AGENT);
-    let server = TokenServer::new(url, &transport).map_err(|e| token_error_text(&e))?;
+    let way = Way::to(url, keyring).map_err(|e| token_error_text(&e))?;
+    let server = way.server().map_err(|e| token_error_text(&e))?;
     call(&server).map_err(|e| cloud_error_text(&e))
 }
 
@@ -393,7 +394,7 @@ fn add(
             token_url,
             keyring,
             days,
-        } => with_server(&token_url, |server| {
+        } => with_server(&token_url, &keyring, |server| {
             let key = keyring.create_backup_key(server, &azlin_id, prefix, days)?;
             let done =
                 files_of(&key).and_then(|files| write_files(into, name, &files).map_err(Text::key));
@@ -424,7 +425,7 @@ pub(crate) fn run(job: HostJob) -> HostOutcome {
             keyring,
             raw,
         } => HostOutcome::Listed {
-            result: with_server(&token_url, |server| keyring.drive_keys(server, &azlin_id)).map(
+            result: with_server(&token_url, &keyring, |server| keyring.drive_keys(server, &azlin_id)).map(
                 |keys| {
                     let mut hosts = hosts_of(&keys);
                     for host in &mut hosts {
@@ -455,7 +456,7 @@ pub(crate) fn run(job: HostJob) -> HostOutcome {
             key_id,
             name,
         } => HostOutcome::Removed {
-            result: with_server(&token_url, |server| {
+            result: with_server(&token_url, &keyring, |server| {
                 keyring.remove_key(server, &azlin_id, &key_id)
             }),
             drive_id,

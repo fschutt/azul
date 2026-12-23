@@ -125,7 +125,10 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         (None, _) => {
             let names = access_servers(parsed, &home)?;
             if let Some(change) = &change {
-                return access_change(&home, env, &names, site, change, trust, out, err);
+                let status = access_change(&home, env, &names, site, change, trust, out, err)?;
+                #[cfg(feature = "install")]
+                crate::cli::site_changed(env, &home, parsed.value("network"), site, &|text| text.closed = super::known::asks_for_sign_in(&home, site), err);
+                return Ok(status);
             }
             access_read(&home, env, &names, site, trust)?
         }

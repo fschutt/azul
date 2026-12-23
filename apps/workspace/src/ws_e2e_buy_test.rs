@@ -21,7 +21,7 @@ fn shown(name: &str) -> (Ws, serde_json::Value) {
 
 #[test]
 fn every_scene_of_get_a_domain_is_in_the_list_of_all_scenes_once_and_can_be_shown() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(is_scene(name), "{name}");
         assert_eq!(crate::ws_e2e::SCENES.iter().filter(|known| **known == name).count(), 1, "{name} is in the list of all scenes once");
         let mut ws = window();

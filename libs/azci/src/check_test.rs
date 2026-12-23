@@ -1192,6 +1192,20 @@ fn the_tools_of_a_job_are_the_ones_its_programs_and_actions_need_with_the_first_
 }
 
 #[test]
+fn a_job_that_calls_xargs_gets_the_tool_that_has_it() {
+    let list = |names: &[&str]| {
+        let tools: Vec<_> = names.iter().map(|name| serde_json::json!({"name": name, "version": "1", "get": "build"})).collect();
+        Catalogue::from_manifest(&serde_json::json!({ "tools": tools }).to_string(), "tools.json").unwrap()
+    };
+    let catalogue = list(&["coreutils", "find"]);
+    for (run, wanted) in [("ls | xargs echo", true), ("ls | xargs -n 1 sh -c 'test -f \"$0\"'", true), ("ls | xargs rm", true), ("ls | sort", false)] {
+        let text = format!("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n          {run}\n");
+        let workflow = workflow::read(&text, "t.yml", &Options::default()).unwrap();
+        assert_eq!(tools_of_cell(&check(&workflow, &catalogue, None), &catalogue, "j").contains_key("find"), wanted, "{run}");
+    }
+}
+
+#[test]
 fn a_job_that_calls_gh_gets_git_too() {
     let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - run: gh pr create --fill\n";
     let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
@@ -1349,4 +1363,27 @@ fn a_run_that_deploys_its_pages_itself_opens_no_action_for_it() {
     let workflow = workflow::read(text, "t.yml", &workflow::Options::default()).unwrap();
     let judged = |reach: Reach| check_all(&workflow, &Catalogue::default(), None, Some(&Closed), reach).jobs["site"];
     assert_eq!((judged(Reach::none().with_pages(true)), judged(Reach::none())), (Verdict::Ok, Verdict::Unsure));
+}
+
+#[test]
+fn a_script_has_one_name_however_its_path_is_written() {
+    for path in ["x/s.sh", "./x/s.sh", "x//s.sh", "x/./s.sh"] {
+        assert_eq!(one_spelling(path), "x/s.sh");
+    }
+    assert_eq!(one_spelling("../x/s.sh"), "../x/s.sh");
+    assert_eq!(one_spelling("/x//s.sh"), "/x//s.sh");
+}
+
+#[test]
+fn a_kept_command_is_counted_with_all_its_words() {
+    let command = shell::commands(&format!("{}sort a", "A= ".repeat(1_000)), Shell::Bash).remove(0);
+    assert!(size_of_command(&command) > 1_000 * size_of::<String>());
+}
+
+#[test]
+fn a_check_that_left_something_out_says_so() {
+    assert!(!of("      - run: sort a\n").is_cut);
+    let root = scripts("cut", &[("s.sh", &"sort a\n".repeat(210))]);
+    let jobs: String = (0..1_000).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
+    assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
 }

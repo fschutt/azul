@@ -1,4 +1,4 @@
-//! The rules of the money path, from the buttons of "Get a server" to the ledger of a simulator.
+//! The rules of the money path, from the buttons of "Order server" to the ledger of a simulator.
 //! Every test runs against the simulators of the testbeds; no test reaches a real provider.
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use crate::{
     ws_vm_fakes::Lose,
 };
 
-/// A window on "Get a server" with a folder of its own (the scenes and these tests share the
+/// A window on "Order server" with a folder of its own (the scenes and these tests share the
 /// process, so each test has its own name).
 fn window(name: &str) -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);

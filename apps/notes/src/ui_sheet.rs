@@ -27,6 +27,7 @@ pub(crate) fn command(action: SheetAction, trashed: bool) -> Action {
     match action {
         SheetAction::TogglePin => Action::Pin,
         SheetAction::Move => Action::MovePage,
+        SheetAction::Share => Action::Share,
         SheetAction::History => Action::History,
         SheetAction::ExportPdf => Action::ExportPdf,
         SheetAction::ExportMarkdown => Action::ExportMarkdown,

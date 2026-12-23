@@ -315,6 +315,11 @@ fn the_page_of_a_single_page_app_answers_no_link_to_a_file() {
     let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
     let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).collect();
     assert_eq!(broken, ["dist/index.html line 2: /assets/gone.js is not in the folder"], "{:?}", made.warnings);
+    // The same with the folder as the target: its index is a page as well.
+    let text = fs::read_to_string(dir.path().join("azproxy.json")).unwrap();
+    put(dir.path(), "azproxy.json", &text.replace("\"to\": \"/index.html\"", "\"to\": \"/\""));
+    let made = run(dir.path(), &out_dir.path().join("y.sdt")).unwrap();
+    assert_eq!(made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).count(), 1, "{:?}", made.warnings);
 }
 
 #[test]
@@ -869,9 +874,9 @@ fn a_folder_with_only_an_sdt_toml_gets_an_azproxy_json_once_and_the_same_bytes_a
     assert_eq!((again.made.clone(), again.build_id), (None, first.build_id));
     assert!(again.warnings.iter().any(|warning| warning.contains("sdt.toml is not read: azproxy.json beside it is the file of the site")), "{:?}", again.warnings);
     assert_eq!(first.files, 1, "index.html, and neither of the two site files");
-    // A change in the old file changes nothing any more.
+    // What is written into the old file later is refused, not lost.
     put(old.path(), "sdt.toml", "broken");
-    assert_eq!(go(old.path(), "third.sdt").build_id, first.build_id);
+    fails(run(old.path(), &out_dir.path().join("third.sdt")), "sdt-two-files", "sdt.toml was changed after azproxy.json");
 }
 
 #[test]

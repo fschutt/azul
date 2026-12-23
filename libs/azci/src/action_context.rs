@@ -10,6 +10,7 @@ use serde_json::Value as Json;
 
 use crate::{
     ci_secrets,
+    end::{self, Cause},
     expr::{self, secret_mark, Context, RunStatus, Value},
     fsio,
     github::Facts,
@@ -28,6 +29,7 @@ const LARGEST_REPORT: u64 = 64 << 20;
 pub enum Outcome {
     Success,
     Failure,
+    Cancelled,
     Skipped,
 }
 
@@ -36,6 +38,7 @@ impl Outcome {
         match self {
             Outcome::Success => "success",
             Outcome::Failure => "failure",
+            Outcome::Cancelled => "cancelled",
             Outcome::Skipped => "skipped",
         }
     }
@@ -47,9 +50,12 @@ pub struct Past {
     pub outputs: Vec<(String, String)>,
     /// The outputs are all of them: a name that is not there is empty. `false` for a step that azci did in its own way.
     pub complete: bool,
-    pub outcome: Outcome,
+    /// `None`: nobody knows it here, because azci left the step out or could not run it.
+    pub outcome: Option<Outcome>,
     /// After `continue-on-error`.
-    pub conclusion: Outcome,
+    pub conclusion: Option<Outcome>,
+    /// azci left the step out, or a step of the action that it uses: what hangs on it is left out too.
+    pub left: Option<Cause>,
 }
 
 /// The parts of the runner in the guest. `root` is the folder of the job as its steps see it.
@@ -124,8 +130,10 @@ pub fn put_needs(context: &mut Context, needs: &[(String, Option<Json>)]) {
         if known.len() < reports.len() || known.is_empty() {
             continue;
         }
-        let passed = known.iter().all(|report| report["result"].as_str().is_some_and(|word| !["failed", "did not run completely"].contains(&word)));
-        context.set(&format!("{prefix}.result"), Value::Text(if passed { "success" } else { "failure" }.to_string()));
+        let results: Vec<Option<Outcome>> = known.iter().map(|report| end::of_report(report).ok().and_then(|verdict| verdict.result())).collect();
+        // one cell that failed decides it, and one that nobody knows leaves it open
+        let result = [Some(Outcome::Failure), None, Some(Outcome::Cancelled)].into_iter().find(|one| results.contains(one)).unwrap_or(Some(Outcome::Success));
+        context.set(&format!("{prefix}.result"), result.map_or_else(Value::unknown, |result| Value::Text(result.word().to_string())));
         let Some(outputs) = known.iter().map(|report| report["outputs"].as_object()).collect::<Option<Vec<_>>>() else { continue };
         let names: std::collections::BTreeSet<&String> = outputs.iter().flat_map(|map| map.keys()).collect();
         for name in names {
@@ -135,6 +143,10 @@ pub fn put_needs(context: &mut Context, needs: &[(String, Option<Json>)]) {
             context.set(&format!("{prefix}.outputs.{name}"), if agreed { Value::Text(ci_secrets::foreign(first)) } else { Value::unknown() });
         }
         context.set_null_under(&format!("{prefix}.outputs"));
+        // an output that hangs on what azci left out is not empty: nobody knows it
+        for name in known.iter().filter_map(|report| report["outputs_open"].as_array()).flatten().filter_map(Json::as_str) {
+            context.set(&format!("{prefix}.outputs.{name}"), Value::unknown());
+        }
     }
 }
 
@@ -144,7 +156,7 @@ pub fn report_beside(artifacts: &std::path::Path) -> Option<Json> {
     let name = artifacts.file_name()?.to_str()?;
     let art = artifacts.parent().filter(|folder| folder.file_name().is_some_and(|name| name == "art"))?;
     let text = fsio::read_text_capped(&art.parent()?.join(format!("{name}.json")), LARGEST_REPORT).ok()?;
-    serde_json::from_str(&text).ok().filter(Json::is_object)
+    Some(crate::ci_ask::report_in(&text)).filter(Json::is_object)
 }
 
 /// Puts the steps of one place (a job, a composite action) with their outputs. `ids` are all the ids of that place.
@@ -158,8 +170,9 @@ pub fn put_steps(context: &mut Context, ids: &[String], past: &BTreeMap<String, 
         if !step.complete {
             context.set_unknown_under(&format!("steps.{id}.outputs"));
         }
-        context.set(&format!("steps.{id}.outcome"), Value::Text(step.outcome.word().to_string()));
-        context.set(&format!("steps.{id}.conclusion"), Value::Text(step.conclusion.word().to_string()));
+        for (name, known) in [("outcome", step.outcome), ("conclusion", step.conclusion)] {
+            context.set(&format!("steps.{id}.{name}"), known.map_or_else(Value::unknown, |outcome| Value::Text(outcome.word().to_string())));
+        }
     }
 }
 

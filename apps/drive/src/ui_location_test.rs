@@ -15,7 +15,7 @@ fn a_folders_trail_runs_from_this_pc_through_the_drive_to_the_open_folder() {
     let _words = english();
     let place = Place::folder("home", "Documents/Reports/");
     let trail = trail_of(&place, "Home");
-    assert_eq!(names(&trail), ["This PC", "Home", "Documents", "Reports"]);
+    assert_eq!(names(&trail), [browse::this_pc().as_str(), "Home", "Documents", "Reports"]);
     assert_eq!(trail[0].1, Place::ThisPc);
     assert_eq!(trail[1].1, Place::folder("home", ""));
     assert_eq!(trail[2].1, Place::folder("home", "Documents/"));
@@ -27,8 +27,8 @@ fn a_folders_trail_runs_from_this_pc_through_the_drive_to_the_open_folder() {
 fn a_drives_root_has_this_pc_over_it_and_the_overviews_have_none() {
     let _words = english();
     let root = trail_of(&Place::folder("home", ""), "Home");
-    assert_eq!(names(&root), ["This PC", "Home"]);
-    assert_eq!(names(&trail_of(&Place::ThisPc, "This PC")), ["This PC"]);
+    assert_eq!(names(&root), [browse::this_pc().as_str(), "Home"]);
+    assert_eq!(names(&trail_of(&Place::ThisPc, "This PC")), [browse::this_pc()]);
     assert_eq!(names(&trail_of(&Place::QuickAccess, "Quick access")), ["Quick access"]);
 }
 

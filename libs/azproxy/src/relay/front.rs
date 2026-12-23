@@ -18,10 +18,7 @@ use std::{
     collections::VecDeque,
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
-    os::unix::{
-        fs::{chown, MetadataExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -46,6 +43,7 @@ use crate::{
         rows::LONGEST_TEXT,
         Answers,
     },
+    door,
     kept::marks::{self, Before},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
@@ -603,7 +601,7 @@ pub struct Front {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// The device and the number of the socket that this front made: another one in its place is not removed.
-    made: (u64, u64),
+    made: door::Mark,
 }
 
 impl Front {
@@ -613,25 +611,7 @@ impl Front {
     ///
     /// A sentence when the folder or the socket cannot be made, or another program answers there.
     pub fn open(socket: &Path, group: Option<u32>, password: Zeroizing<String>, target: Result<Arc<Target>, String>) -> Result<Front, String> {
-        let say = |path: &Path, error: &io::Error| format!("{}: {error}", path.display());
-        let folder = socket.parent().ok_or("the socket has no folder")?;
-        fs::create_dir_all(folder).map_err(|error| say(folder, &error))?;
-        let share = |path: &Path, mode: u32| -> Result<(), String> {
-            if let Some(group) = group {
-                chown(path, None, Some(group)).map_err(|error| format!("{}: the group of the app runner cannot be set: {error}", path.display()))?;
-            }
-            fs::set_permissions(path, fs::Permissions::from_mode(if group.is_some() { mode } else { mode & 0o700 })).map_err(|error| say(path, &error))
-        };
-        share(folder, 0o710)?;
-        if fs::symlink_metadata(socket).is_ok() {
-            if UnixStream::connect(socket).is_ok() {
-                return Err(format!("{} is in use by another program", socket.display()));
-            }
-            fs::remove_file(socket).map_err(|error| say(socket, &error))?;
-        }
-        let listener = UnixListener::bind(socket).map_err(|error| say(socket, &error))?;
-        share(socket, 0o660)?;
-        let meta = fs::symlink_metadata(socket).map_err(|error| say(socket, &error))?;
+        let (listener, made) = door::listen(socket, group)?;
         let shared = Arc::new(Shared { password, target: RwLock::new(target), open: AtomicUsize::new(0), waiting: Mutex::default(), held: AtomicUsize::new(0), connections: AtomicU64::new(0), commands: AtomicU64::new(0), refused: AtomicU64::new(0), failed: AtomicU64::new(0) });
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::Builder::new()
@@ -641,7 +621,7 @@ impl Front {
                 move || accept(&listener, &shared, &stop)
             })
             .map_err(|error| format!("no thread for the relay: {error}"))?;
-        Ok(Front { socket: socket.to_path_buf(), shared, stop, thread: Some(thread), made: (meta.dev(), meta.ino()) })
+        Ok(Front { socket: socket.to_path_buf(), shared, stop, thread: Some(thread), made })
     }
 
     /// The password for the app, as it was when the door was opened: an app that runs knows this one.
@@ -677,7 +657,7 @@ impl Front {
     /// Whether the socket is still the one that this front made (a person, or a clean-up of the folder, may have taken it).
     #[must_use]
     pub fn in_place(&self) -> bool {
-        fs::symlink_metadata(&self.socket).is_ok_and(|meta| (meta.dev(), meta.ino()) == self.made)
+        door::is_there(&self.socket, self.made)
     }
 }
 

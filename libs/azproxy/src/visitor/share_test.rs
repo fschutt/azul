@@ -53,7 +53,7 @@ fn a_peer_cannot_make_settings_and_an_older_file_changes_nothing() {
     bed.give(1, &bed.signed(&Change::Rotate));
     assert!(take(&proxy, HOST, &old, NOW).unwrap().is_empty());
     let text = access::held_text(&bed.nodes[0].store).unwrap().unwrap();
-    let forged = json!({"v": 1, "access": text.replace("\"serial\":1", "\"serial\":7"), "visitors": "azproxy-visitors 1\n", "proof": "x"}).to_string();
+    let forged = json!({"v": 1, "access": text.replace("\"serial\":", "\"serial\":7"), "visitors": "azproxy-visitors 1\n", "proof": "x"}).to_string();
     assert_eq!(take(&proxy, HOST, forged.as_bytes(), NOW).unwrap_err().code, "access-signature");
     // The good file of one site, handed over as the one of another.
     proxy.ensure_site("other.example.org").unwrap();

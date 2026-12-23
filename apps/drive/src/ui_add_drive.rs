@@ -47,7 +47,10 @@ use azul::{
         OnTextInputReturn, TextInputState, TextInputValid, Tile,
     },
 };
-use azul_appkit::l10n::{self, t, t_args, Arg};
+use azul_appkit::{
+    help::help_mark,
+    l10n::{self, t, t_args, Arg},
+};
 use azul_pay::{
     bridge::{clean_name, CardBrand},
     machine::{Chip, Page},
@@ -59,7 +62,7 @@ use azul_storage::{
 };
 
 use crate::{
-    add_drive::{source_groups, AddDialog, AddPage, BuyStep, OfferState, Periods, TiersState},
+    add_drive::{source_groups, v1_page_allowed, AddDialog, AddPage, BuyStep, OfferState, Periods, TiersState},
     countries,
     add_flow::{self, AddEvent},
     ids, look, pay_words,
@@ -101,7 +104,7 @@ enum TextTarget {
     CardName,
     /// A form's field.
     Field(&'static str),
-    /// "I have a voucher"'s code.
+    /// "Redeem voucher"'s code.
     VoucherCode,
     /// "Pick up a paid drive with a claim code"'s code.
     ClaimCode,
@@ -204,6 +207,11 @@ fn button(
     b.dom().with_id(id).with_css("margin-left: 6px; margin-top: 4px;")
 }
 
+/// Back, and beside it the (?) that says the words of `help`.
+fn back_with_help(app: &RefAny, help: &str) -> Dom {
+    back(app).with_child(help_mark(&t(help)))
+}
+
 /// "< Back" at the top of a page.
 fn back(app: &RefAny) -> Dom {
     Dom::create_div()
@@ -301,8 +309,18 @@ pub(crate) fn dialog(
     app: &RefAny,
 ) -> (String, Dom) {
     let (title, page) = match d.page {
-        AddPage::Choose => (t("azdrive-add-title"), choose(app)),
-        AddPage::Buy => (t("azdrive-add-buy-title"), buy(d, development, app)),
+        AddPage::Choose => (t("azdrive-add-title"), choose(d, app)),
+        AddPage::Buy => {
+            let development = match &d.operator {
+                Some(operator) => v1_page_allowed(&operator.address),
+                None => development,
+            };
+            (t("azdrive-add-buy-title"), buy(d, development, app))
+        }
+        AddPage::Operators => {
+            let page = column(vec![back(app), crate::ui_operators::page(&d.operators, d.busy(), app)]);
+            (t("azdrive-operators-title"), page)
+        }
         AddPage::Country => (t("azdrive-add-country-title"), country(d, app)),
         AddPage::Sources => (t("azdrive-add-sources-title"), sources(app)),
         AddPage::Voucher => (t("azdrive-options-redeem-voucher"), voucher(d, app)),
@@ -334,10 +352,10 @@ pub(crate) fn dialog(
     (title, content)
 }
 
-/// The two choices.
-fn choose(app: &RefAny) -> Dom {
+/// The two choices, and why one of them did not open.
+fn choose(d: &AddDialog, app: &RefAny) -> Dom {
     let css = "width: 100%; margin-bottom: 10px; padding: 10px;";
-    column(vec![
+    let mut children = vec![
         tile(
             app,
             "shopping_cart",
@@ -358,26 +376,37 @@ fn choose(app: &RefAny) -> Dom {
             css,
         )
         .with_id(ids::ADD_CHOICE_CONNECT),
-        buttons(vec![
-            button(
-                app,
-                "azdrive-add-claim-button",
-                ButtonType::Default,
-                AddEvent::ClaimCodePage,
-                ids::ADD_CHOICE_CLAIM,
-                None,
-            ),
-            button(
-                app,
-                "kit-button-cancel",
-                ButtonType::Default,
-                AddEvent::Cancel,
-                ids::ADD_CANCEL,
-                None,
-            ),
-        ]),
-    ])
-    .with_id(ids::ADD_CHOOSE)
+    ];
+    if !d.error.is_empty() {
+        children.push(error_line(&d.error));
+    }
+    children.push(buttons(vec![
+        button(
+            app,
+            "azdrive-add-claim-button",
+            ButtonType::Default,
+            AddEvent::ClaimCodePage,
+            ids::ADD_CHOICE_CLAIM,
+            None,
+        ),
+        button(
+            app,
+            "azdrive-operators-title",
+            ButtonType::Default,
+            AddEvent::OperatorsPage,
+            ids::ADD_CHOICE_OPERATORS,
+            None,
+        ),
+        button(
+            app,
+            "kit-button-cancel",
+            ButtonType::Default,
+            AddEvent::Cancel,
+            ids::ADD_CANCEL,
+            None,
+        ),
+    ]));
+    column(children).with_id(ids::ADD_CHOOSE)
 }
 
 /// "Pick up a paid drive with a claim code": the code from the buyer's copy of a cash order,
@@ -392,8 +421,7 @@ fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
             .with_id(ids::ADD_NAME),
     ];
     if !d.join {
-        children.splice(0..0, [back(app), note("azdrive-add-drive-paid-cash-by")]);
-        children.push(note("azdrive-add-claim-own-key"));
+        children.insert(0, back_with_help(app, "azdrive-add-drive-paid-cash-info"));
     }
     if !d.notice.is_empty() {
         children.push(line(&d.notice).with_id(ids::ADD_STATUS));
@@ -419,16 +447,31 @@ fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
     column(children)
 }
 
+/// Who sells, and where to ask about the order; nothing for Azlin.
+fn seller(d: &AddDialog) -> Option<Dom> {
+    let operator = d.operator.as_ref()?;
+    let name = crate::ui_operators::name_of(&operator.name, operator.test);
+    let seller = if operator.contact.is_empty() {
+        name
+    } else {
+        let contact = Arg::from(operator.contact.as_str());
+        t_args("azdrive-operators-seller", &[("name", Arg::from(name)), ("contact", contact)])
+    };
+    Some(
+        Dom::create_span_with_text(AzString::from(seller))
+            .with_css("font-size: 15px; font-weight: bold;")
+            .with_id(ids::ADD_SELLER),
+    )
+}
+
 /// Buy storage: the tiers and their prices, monthly or yearly, the name, Create test drive
 /// (a development token server), Buy.
 fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
-    let mut children = vec![
-        back(app),
+    let mut children = vec![back_with_help(app, "azdrive-add-every-file-info")];
+    children.push(seller(d).unwrap_or_else(|| {
         Dom::create_span_with_text(l10n::label("azdrive-add-azlin-storage"))
-            .with_css("font-size: 15px; font-weight: bold;"),
-        note("azdrive-add-storage-azdrive-azmail-every"),
-        note("azdrive-add-every-file-compressed-encrypted"),
-    ];
+            .with_css("font-size: 15px; font-weight: bold;")
+    }));
     // The declared country: the tiers' currency and the methods follow it.
     if !d.country.is_empty() {
         let said = t_args(
@@ -504,7 +547,7 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                     )
                     .with_children(DomVec::from(cells)),
             );
-            // A tier closed for now: "Tell me when it is back", kept on this computer.
+            // A tier closed for now: "Notify me", kept on this computer.
             for (index, closed) in d.closed.iter().enumerate() {
                 children.push(
                     Dom::create_div()
@@ -585,10 +628,13 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                     children.push(note(consent));
                 }
             }
-            children.push(
-                note(&t_args("azdrive-add-refund", &[("page", Arg::from(t("azdrive-refund-page")))]))
-                    .with_id(ids::ADD_REFUND),
-            );
+            // The page is Azlin's word on its own sales.
+            if d.operator.is_none() {
+                children.push(
+                    note(&t_args("azdrive-add-refund", &[("page", Arg::from(t("azdrive-refund-page")))]))
+                        .with_id(ids::ADD_REFUND),
+                );
+            }
             children.push(label("azdrive-add-name"));
             children.push(
                 text_field(app, &d.buy_name, "Azlin Storage", false, TextTarget::BuyName)
@@ -720,8 +766,7 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
 /// matching countries (the pick highlighted - first the guess from the locale), Continue.
 fn country(d: &AddDialog, app: &RefAny) -> Dom {
     let mut children = vec![
-        back(app),
-        note("azdrive-add-country-why"),
+        back_with_help(app, "azdrive-add-country-info"),
         text_field(
             app,
             &d.country_query,
@@ -795,11 +840,12 @@ fn country(d: &AddDialog, app: &RefAny) -> Dom {
     column(children).with_id(ids::ADD_COUNTRY_PAGE)
 }
 
-/// "I have a voucher": its code, then the new drive it buys - the voucher's months (or its
+/// "Redeem voucher": its code, then the new drive it buys - the voucher's months (or its
 /// value) of the tier it names, else of the tier chosen; named as Buy storage's name says.
 fn voucher(d: &AddDialog, app: &RefAny) -> Dom {
-    let mut children = vec![
-        back(app),
+    let mut children = vec![back(app)];
+    children.extend(seller(d));
+    children.extend([
         note("azdrive-add-voucher-buys-new-drive"),
         label("azdrive-voucher-code"),
         text_field(
@@ -810,7 +856,7 @@ fn voucher(d: &AddDialog, app: &RefAny) -> Dom {
             TextTarget::VoucherCode,
         )
         .with_id(ids::ADD_VOUCHER_CODE),
-    ];
+    ]);
     if !d.notice.is_empty() {
         children.push(line(&d.notice).with_id(ids::ADD_STATUS));
     }
@@ -1217,8 +1263,7 @@ fn sources(app: &RefAny) -> Dom {
         );
     }
     let mut children = vec![
-        back(app),
-        note("azdrive-add-choose-what-connect-passwords"),
+        back_with_help(app, "azdrive-add-connection-info"),
         Dom::create_div()
             .with_css(
                 "display: flex; flex-direction: column; max-height: 380px; overflow-y: auto; \
@@ -1343,7 +1388,7 @@ fn sign_in_row(
     let missing = sign_in::plan(provider.scheme, settings).err();
     let (text, failed) = match (&d.sign_in, &missing) {
         (SignInStep::Idle, Some(why)) => (l10n::t_label(why), true),
-        (SignInStep::Idle, None) => (t("azdrive-add-sign-in-how"), false),
+        (SignInStep::Idle, None) => (String::new(), false),
         (SignInStep::Waiting, _) => (t("azdrive-add-sign-in-waiting"), false),
         (SignInStep::Exchanging, _) => (t("azdrive-add-signing-in"), false),
         (SignInStep::SignedIn, _) => (
@@ -1367,19 +1412,20 @@ fn sign_in_row(
     if failed {
         status = status.with_css("color: system:danger; opacity: 1;");
     }
-    column(vec![
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: row; margin-top: 8px;")
-            .with_child(button(
-                app,
-                &label,
-                ButtonType::Primary,
-                AddEvent::SignIn,
-                ids::ADD_SIGN_IN,
-                why_not,
-            )),
-        status,
-    ])
+    let mut rows = vec![Dom::create_div()
+        .with_css("display: flex; flex-direction: row; margin-top: 8px;")
+        .with_child(button(
+            app,
+            &label,
+            ButtonType::Primary,
+            AddEvent::SignIn,
+            ids::ADD_SIGN_IN,
+            why_not,
+        ))];
+    if !text.is_empty() {
+        rows.push(status);
+    }
+    column(rows)
 }
 
 /// A source's form: its name, its fields, the test's sentence, Test connection / Add drive.

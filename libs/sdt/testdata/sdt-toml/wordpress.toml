@@ -74,7 +74,7 @@ ttl = "30d"
 match = "/wp-login.php"
 method = "POST"
 per_address = "5/min"
-per_site = "60/min"
+per_site = "600/min"
 
 [[limit]]
 match = "/wp-comments-post.php"
@@ -84,12 +84,12 @@ per_address = "6/min"
 [[limit]]
 match = "/wp-json/*"
 method = "POST"
-per_address = "30/min"
+per_address = "120/min"
 
 [[limit]]
 match = "/*"
 scope = "app"
-per_address = "60/min"
+per_address = "600/min"
 
 [optimize]
 variants = ["br", "gzip"]

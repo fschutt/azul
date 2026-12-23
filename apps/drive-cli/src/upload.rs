@@ -133,7 +133,7 @@ pub trait Handle {
 pub trait Opener {
     /// # Errors
     ///
-    /// A code (`link-bad:config`).
+    /// A code (`link-bad:config`, `trust-unreadable`).
     fn open(
         &self,
         link: &DriveLink,
@@ -209,6 +209,13 @@ impl Opener for S3Opener {
         resume_dir: &Path,
     ) -> Result<Box<dyn Handle>, String> {
         fs::create_dir_all(resume_dir).map_err(|_| "state-unusable".to_string())?;
+        // the storage would seem to be down: every connection to it is refused here
+        if link.endpoint.starts_with("https://") {
+            if let Some(why) = self.transport.unreadable() {
+                eprintln!("[azdrive] {why}");
+                return Err("trust-unreadable".to_string());
+            }
+        }
         let config = S3Config {
             endpoint: link.endpoint.clone(),
             region: link.region.clone(),

@@ -559,7 +559,11 @@ fn remove_machine_ssh_missing_and_invalid() {
 #[cfg(feature = "mesh")]
 #[test]
 fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
-    use crate::mesh::net::{devices, keys, util::Home};
+    use crate::mesh::net::{
+        keys,
+        members::{self, Member, Role},
+        util::Home,
+    };
 
     let dir = scratch("remove-mesh");
     let store_root = dir.join("store");
@@ -570,9 +574,9 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
     let founder = keys::Identity::generate().unwrap();
     let worker = keys::Identity::generate().unwrap();
     let owner = keys::create_owner(&home).unwrap();
-    let mut list = devices::List::new(&owner, &founder, "pc").named("office");
-    list.add(devices::Device::of(&worker, "worker", devices::ROLE_MEMBER)).unwrap();
-    devices::commit(&home, &owner, &list).unwrap();
+    let (network, _) = members::found(&home, &owner, &founder, "pc", "office").unwrap();
+    let _ = network.add(&owner, &Member::of(&worker, "worker", Role::Member)).unwrap();
+    let now = |home: &Home| members::load(home).unwrap().unwrap().1;
 
     // Ambiguous when name exists in both SSH and mesh.
     fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
@@ -581,11 +585,11 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
     // A kind says which one: the other one stays.
     assert_eq!(remove_machine(&store_root, &home, "worker", Some(MachineKind::Ssh)), Ok(RemoveOutcome::Ssh { name: "worker".to_string() }));
     assert!(!store_root.join("nodes/worker").exists());
-    assert_eq!(devices::load(&home).unwrap().unwrap().list.devices.len(), 2);
+    assert_eq!(now(&home).members.len(), 2);
     assert!(matches!(remove_machine(&store_root, &home, "worker", Some(MachineKind::Ssh)), Err(RemoveError::NotFound(_))));
 
     // The id names the member too, whatever another machine is called.
-    let id = devices::load(&home).unwrap().unwrap().list.devices.iter().find(|d| d.name == "pc").unwrap().id.clone();
+    let id = now(&home).named("pc").unwrap().id_text();
     assert!(matches!(remove_machine(&store_root, &home, &id, Some(MachineKind::Mesh)), Err(RemoveError::Refused(_))));
 
     // Founder cannot be removed.
@@ -594,16 +598,15 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
     // Missing owner key refuses cleanly.
     let no_owner_dir = dir.join("no-owner");
     let no_owner = Home::at(no_owner_dir);
-    devices::commit(&no_owner, &owner, &list).unwrap();
+    let _ = members::accept_first(&no_owner, "office", &owner.verify, &network.text().unwrap()).unwrap();
     assert!(matches!(remove_machine(&store_root, &no_owner, "worker", None), Err(RemoveError::Refused(_))));
     assert!(!no_owner.key_file().exists(), "refusal must not create node.key");
 
     // Mesh-only removal removes member and commits higher epoch without creating node.key.
     let outcome = remove_machine(&store_root, &home, "worker", None).unwrap();
-    assert_eq!(outcome, RemoveOutcome::Mesh { name: "worker".to_string(), epoch: 3, handed_to: Vec::new() });
-    let after = devices::load(&home).unwrap().unwrap();
-    assert_eq!(after.list.devices.len(), 1);
-    assert_eq!(after.list.epoch, 3);
+    assert_eq!(outcome, RemoveOutcome::Mesh { name: "worker".to_string(), epoch: 3, not_yet_at: Vec::new() });
+    let after = now(&home);
+    assert_eq!((after.members.len(), after.serial), (1, 3));
     assert!(!home.key_file().exists(), "no node.key created when only founder remains");
 }
 

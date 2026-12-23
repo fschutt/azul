@@ -13,7 +13,7 @@ fn state(ws: &Ws) -> serde_json::Value {
 
 #[test]
 fn every_scene_of_the_runners_is_in_the_list_of_all_scenes_and_can_be_shown() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let mut ws = window();
         assert_eq!(crate::ws_e2e::scene(&mut ws, name), Ok(()), "{name}");
@@ -25,7 +25,7 @@ fn every_scene_of_the_runners_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scenes_open_the_tab_their_names_say() {
-    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents"), ("compute", 4, "compute")] {
+    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents"), ("compute", 4, "compute"), ("ci-jobs", 7, "ci-jobs")] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.tab, tab, "{name}");

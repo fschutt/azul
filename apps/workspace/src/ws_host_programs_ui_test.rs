@@ -179,7 +179,7 @@ fn with_one_network_the_first_server_joins_it_without_a_question_and_with_two_th
     press(&mut two, act(ProgramsAct::Install { server: id, program: Program::Azproxy }));
     let (_, dom) = sheet(&two, &app());
     assert!(has_id(&dom, "workspace-program-networks"));
-    assert!(said_on(&dom).contains("Choose the network"));
+    assert!(said_on(&dom).contains("Choose network"));
 }
 
 #[test]

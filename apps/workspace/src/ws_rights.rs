@@ -12,9 +12,9 @@
 use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words};
 
 use crate::{
-    ws::Ws, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
+    ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
-    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
+    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
@@ -51,16 +51,17 @@ const fn people() -> Need {
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
         // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
-        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) => Need::Nothing,
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) | Act::Browse(Field::RecoveryPath, _) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
-        Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::CfCheck(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
+        Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
         Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) => Need::Person,
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both
-        Act::AddDomain | Act::ConnectAt(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
+        // the check may read the token of the company that this computer keeps
+        Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
         Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) | Act::PickServerRole(_) => servers(ANY),
         Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
@@ -84,8 +85,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Move(_) => servers(ANY),
         Act::Buy(act) => buy(act),
         Act::Secrets(act) => secrets(act),
-        // the runs of this computer: whoever sits at it started them, as `azci cancel` asks for no role
-        Act::Runs(_) | Act::Times(_) => Need::Person,
+        // the runs and the files of this computer: whoever sits at it started them, as `azci cancel` asks for no role
+        Act::Runs(_) | Act::Ci(_) | Act::Times(_) => Need::Person,
         // the keys of this computer, for the one who has them
         Act::Recovery(_) => Need::Person,
         Act::Team(act) => team(act),
@@ -100,9 +101,9 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Networks(NetworksAct::Sheet(_) | NetworksAct::Create(_) | NetworksAct::Member { .. } | NetworksAct::PageNetwork { .. } | NetworksAct::Enter) => servers(NETWORKS),
         Act::Databases(DatabasesAct::Back) => Need::Person,
         Act::Databases(_) => servers(DATABASES),
-        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look)) => Need::Person,
+        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look) | SiteAct::Out(OutAct::Toggle | OutAct::Look)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
-        Act::Site(SiteAct::Refresh) => servers(PAGES),
+        Act::Site(SiteAct::Refresh | SiteAct::Out(OutAct::Save | OutAct::Off | OutAct::Test)) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
         Act::Site(SiteAct::Keys(_)) => servers(PAGES),
         Act::Deploy(DeployAct::Look | DeployAct::LookFolder | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
@@ -115,6 +116,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Fleet(_) => servers(NETWORKS),
         Act::PageConnect(ConnectAct::Look { .. } | ConnectAct::Poll | ConnectAct::CopyRows | ConnectAct::CopyDcLink | ConnectAct::OpenUpdates) => Need::Person,
         Act::PageConnect(_) => servers(PAGES),
+        // the token and the DNS of the company
+        Act::Zone(_) => servers(ANY),
         Act::Requests(RequestsAct::Close | RequestsAct::LookAgain) => Need::Person,
         Act::Requests(_) => servers(PAGES),
     }
@@ -257,7 +260,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
-        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest) => false,
+        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
         // the keys of the space are in the keyring
         Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
         act => !matches!(need(ws, act), Need::Right(..)),

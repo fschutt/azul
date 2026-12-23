@@ -6,6 +6,8 @@
 //! them; the log is read to its end before a line is added; a snapshot is stored before the line that names
 //! it. Whatever is missing after a crash is done again, and what is there twice counts once.
 
+use std::collections::BTreeSet;
+
 use azul_crypto::{
     hash::{hash_role, Digest, HashRole},
     AlgId,
@@ -47,6 +49,10 @@ impl Default for Pace {
 const HERE_EVERY: u64 = 4_000;
 /// The own steps are sent again to those who miss some at most so often.
 const ANSWER_EVERY: u64 = 1_000;
+/// After so long without an answer the log counts as gone.
+const LOG_GONE_AFTER: u64 = 10_000;
+/// Own steps that somebody else's need wait no longer than this for more, or a third of what others wait.
+const NEEDED_AFTER: u64 = 2_000;
 /// Snapshots that stay in the store.
 const SNAPSHOTS: usize = 3;
 /// Peers' messages taken in one tick.
@@ -58,7 +64,9 @@ pub struct LinkError(pub String);
 
 /// The document's log in its space.
 pub trait Log {
-    /// The lines from the number `from` on, at most `most`, in order, each signature checked.
+    /// The lines from the number `from` on, at most `most`, in order, each signature checked. While it is not
+    /// known whether a line that was added is there, this is an error: steps that are in the log and are not known
+    /// to be would be done a second time.
     ///
     /// # Errors
     ///
@@ -70,6 +78,12 @@ pub trait Log {
     ///
     /// It was not added, or it is not known whether it was.
     fn add(&mut self, line: &[u8]) -> Result<(), LinkError>;
+    /// Whether so many lines are missing from `from` on that a snapshot is quicker, where the log knows that
+    /// without reading them. (A session also goes on from one when a page is full.)
+    fn is_far(&mut self, from: u64) -> bool {
+        let _ = from;
+        false
+    }
 }
 
 /// The sealed connections to the others who have the document open. Messages may be lost, doubled or late.
@@ -175,15 +189,32 @@ pub struct Session {
     waiting_since: Option<u64>,
     /// Since when the log can be read.
     log_since: Option<u64>,
+    /// Since when it cannot.
+    log_gone: Option<u64>,
     /// When somebody was last sent the own steps again.
     answered: u64,
+    /// Somebody misses the own steps from this id on.
+    asked: Option<u64>,
+    /// Somebody else's steps need own ones that are not in the log.
+    needed: bool,
+    /// Whose steps go when the log is read next.
+    leaving: BTreeSet<Person>,
+    /// Snapshots that were looked at and are none that counts.
+    vain: BTreeSet<(u64, Digest)>,
+    /// The snapshots that lines named, as far as they were read: the last ones.
+    named: Vec<(u64, Digest)>,
     /// The snapshot this copy goes back to was rejected.
     start_over: bool,
+    /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
+    anew: Option<(State, Option<Digest>)>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
     /// Own steps go into the log at the next tick, whatever their age (the document is closed).
     pub hurry: bool,
+    /// The last line that all who are connected have read, if somebody says it: then nobody waits for the log to
+    /// show what others type. `None`: the own last line.
+    pub floor: Option<u64>,
 }
 
 fn snapshot_name(covers: u64, digest: &Digest) -> String {
@@ -225,12 +256,58 @@ impl Session {
             marked: 0,
             waiting_since: None,
             log_since: None,
+            log_gone: None,
             answered: 0,
+            asked: None,
+            needed: false,
+            leaving: BTreeSet::new(),
+            vain: BTreeSet::new(),
+            named: Vec::new(),
             start_over: false,
+            anew: None,
             barred: None,
             rejects: Vec::new(),
             hurry: false,
+            floor: None,
         })
+    }
+
+    /// Somebody may not write any more: what they sent and the log does not have goes from the screen with the next
+    /// tick that reaches the log, and not when it has not come for long enough.
+    pub fn put_out(&mut self, person: Person) {
+        self.roster.forget(person);
+        self.leaving.insert(person);
+    }
+
+    /// The members' list is another one than the lines were read with: the log is read again from its beginning.
+    pub fn read_anew(&mut self) {
+        (self.start_over, self.anew) = (true, None);
+        self.vain.clear();
+        self.barred = None;
+    }
+
+    /// Whether the log is still to be read again.
+    #[must_use]
+    pub fn is_to_read_anew(&self) -> bool {
+        self.start_over
+    }
+
+    /// Saves what the device's own copy does not have yet.
+    ///
+    /// # Errors
+    ///
+    /// The journal takes it not.
+    pub fn keep(&mut self, journal: &mut dyn Journal) -> Result<(), LinkError> {
+        if self.replica.wants_state_saved() {
+            journal.save_state(&self.replica.saved_state())?;
+            self.replica.state_saved();
+        }
+        let steps = self.replica.saved_steps();
+        if steps != self.saved_steps {
+            journal.save_steps(&steps)?;
+            self.saved_steps = steps;
+        }
+        Ok(())
     }
 
     /// Reads, saves and sends what there is.
@@ -245,7 +322,8 @@ impl Session {
         };
         self.replica.set_role(role);
 
-        let mut read = self.read_log(links, &mut changed);
+        // (Not the end of the log first when it is to be read again: a log that comes in pieces is asked for one place at a time.)
+        let mut read = if self.start_over { Ok(()) } else { self.read_log(links, &mut changed) };
         if self.start_over && read.is_ok() {
             read = self.read_again(links);
             changed = true;
@@ -254,14 +332,26 @@ impl Session {
             changed |= self.replica.caught_up();
         }
         changed |= self.hear(links, now);
+        self.replica.set_floor(self.floor);
         // Steps of peers that do not come in the log go, once the log was reachable for long enough.
-        self.log_since = if read.is_ok() { Some(self.log_since.unwrap_or(now)) } else { None };
-        if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
-            if now.saturating_sub(came.max(log)) > self.pace.patience {
-                changed |= self.replica.forget_live();
+        // (While an own line is on its way the log cannot be read for a moment. That is no log that is gone.)
+        if read.is_ok() {
+            (self.log_since, self.log_gone) = (Some(self.log_since.unwrap_or(now)), None);
+        } else if now.saturating_sub(*self.log_gone.get_or_insert(now)) > LOG_GONE_AFTER {
+            self.log_since = None;
+        }
+        // (Only when it could be read now. While an own line is on its way what it has would be done again.)
+        if read.is_ok() {
+            for person in std::mem::take(&mut self.leaving) {
+                changed |= self.replica.forget_live_of(Some(person));
+            }
+            if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
+                if now.saturating_sub(came.max(log)) > self.pace.patience {
+                    changed |= self.replica.forget_live();
+                }
             }
         }
-        let standing = match self.save(links) {
+        let standing = match self.keep(&mut *links.journal) {
             Err(why) => Standing::NotSaved(why.0),
             Ok(()) => {
                 self.tell(links, now, role);
@@ -279,6 +369,9 @@ impl Session {
             return Ok(());
         }
         let most = self.pace.page;
+        if links.log.is_far(self.replica.line() + 1) {
+            *changed |= self.from_snapshot(links)?;
+        }
         let mut page = links.log.read(self.replica.line() + 1, most)?;
         if page.len() == most {
             // Far behind: a snapshot is quicker than all those lines.
@@ -289,6 +382,7 @@ impl Session {
         }
         loop {
             let full = page.len() == most;
+            self.replica.set_ahead(&page);
             for entry in page {
                 let heard = match self.replica.fold(&entry, links.rights) {
                     Ok(heard) => heard,
@@ -298,6 +392,11 @@ impl Session {
                 *changed |= heard.changed;
                 if heard.mark {
                     self.marked = entry.number;
+                    if let Ok(Line::Mark { covers, digest, .. }) = Line::decode(&entry.body) {
+                        self.named.push((covers, digest));
+                        let old = self.named.len().saturating_sub(SNAPSHOTS);
+                        self.named.drain(..old);
+                    }
                 }
                 if heard.not_allowed {
                     self.barred = Some(entry.rights);
@@ -317,6 +416,11 @@ impl Session {
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
         let after = self.replica.line() + self.pace.page as u64 / 2;
+        // (One that was looked at in vain is not looked at again: the lines are read then.)
+        let is_new = |n: &(u64, Digest)| n.0 > after && !self.vain.contains(n);
+        if !links.store.list()?.iter().filter_map(|n| read_name(n)).any(|n| is_new(&n)) {
+            return Ok(false);
+        }
         Ok(match self.snapshot_after(links, after)? {
             Some((state, digest)) => self.replica.adopt(state, digest),
             None => false,
@@ -326,17 +430,30 @@ impl Session {
     /// The snapshot this copy goes back to is not what the log says: the lines are read again, from another
     /// one or from the first. The own steps are done again on what comes out.
     fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
-        let (mut state, origin) = match self.snapshot_after(links, 0)? {
-            Some((state, digest)) => (state, Some(digest)),
-            None => (State::new(), None),
+        let (mut state, origin) = match self.anew.take() {
+            Some(begun) => begun,
+            None => match self.snapshot_after(links, 0)? {
+                Some((state, digest)) => (state, Some(digest)),
+                None => (State::new(), None),
+            },
         };
         loop {
-            let page = links.log.read(state.line + 1, self.pace.page)?;
+            let page = match links.log.read(state.line + 1, self.pace.page) {
+                Ok(page) => page,
+                Err(why) => {
+                    self.anew = Some((state, origin));
+                    return Err(why);
+                }
+            };
             for entry in &page {
                 match state.fold(entry, links.rights) {
                     Ok(_) => {}
                     Err(Stop::Order) => return Err(LinkError("the log left a line out".to_string())),
-                    Err(_) => return Ok(()),
+                    // It goes on from here when the list of members or the program is a newer one.
+                    Err(Stop::Newer(_) | Stop::Members(_)) => {
+                        self.anew = Some((state, origin));
+                        return Ok(());
+                    }
                 }
             }
             if page.len() < self.pace.page {
@@ -353,19 +470,18 @@ impl Session {
     /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
     /// names it: then everybody who read the log has compared it with their own state. Who signed that line
     /// may write, then and now, and nobody who may write has rejected it.
-    fn snapshot_after(&self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
+    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
-        names.retain(|(covers, _)| *covers > after);
+        names.retain(|n| n.0 > after && !self.vain.contains(n));
         names.sort_unstable();
         while let Some((covers, digest)) = names.pop() {
-            let Some(bytes) = links.store.get(&snapshot_name(covers, &digest))? else { continue };
-            if hash_role(HashRole::Content, &bytes) != digest {
+            let bytes = links.store.get(&snapshot_name(covers, &digest))?;
+            let bytes = bytes.filter(|bytes| hash_role(HashRole::Content, bytes) == digest);
+            let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers);
+            let Some(state) = state else {
+                self.vain.insert((covers, digest));
                 continue;
-            }
-            let Ok(state) = State::decode(&bytes) else { continue };
-            if state.line != covers {
-                continue;
-            }
+            };
             let (mut named, mut rejected, mut from) = (false, false, covers + 1);
             loop {
                 let page = links.log.read(from, self.pace.page)?;
@@ -390,17 +506,19 @@ impl Session {
             if named && !rejected {
                 return Ok(Some((state, digest)));
             }
+            self.vain.insert((covers, digest));
         }
         Ok(None)
     }
 
     fn hear(&mut self, links: &mut Links<'_>, now: u64) -> bool {
-        let (mut changed, mut asked) = (false, None::<u64>);
+        let mut changed = false;
         for _ in 0..MESSAGES {
             let Some((from, bytes)) = links.peers.next() else { break };
             let role = links.rights.role(from, links.rights.latest()).unwrap_or(Role::None);
             match Message::decode(&bytes) {
                 Ok(Message::Change(change)) if change.actor.person == from && role >= Role::Comment => {
+                    self.needed |= self.replica.needs_mine(&change);
                     changed |= self.replica.hear(change, role);
                 }
                 Ok(Message::Here { actor, count, next, spot }) if actor.person == from && role >= Role::View => {
@@ -414,36 +532,25 @@ impl Session {
                     }
                 }
                 Ok(Message::Ask { actor, from }) if actor == self.replica.me() && role >= Role::View => {
-                    asked = Some(asked.map_or(from, |a| a.min(from)));
+                    self.asked = Some(self.asked.map_or(from, |a| a.min(from)));
                 }
                 _ => {}
-            }
-        }
-        // One answer for all who ask, now and then, and only with what is in the journal: they build on it.
-        let due = now.saturating_sub(self.answered) >= ANSWER_EVERY;
-        if let Some(from) = asked.filter(|_| due && self.saved_steps == self.replica.saved_steps()) {
-            self.answered = now;
-            for change in self.replica.steps_from(from) {
-                links.peers.send(&Message::Change(change).encode());
             }
         }
         changed
     }
 
-    fn save(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
-        if self.replica.wants_state_saved() {
-            links.journal.save_state(&self.replica.saved_state())?;
-            self.replica.state_saved();
-        }
-        let steps = self.replica.saved_steps();
-        if steps != self.saved_steps {
-            links.journal.save_steps(&steps)?;
-            self.saved_steps = steps;
-        }
-        Ok(())
-    }
-
     fn tell(&mut self, links: &mut Links<'_>, now: u64, role: Role) {
+        // One answer for all who asked, now and then. (Here and not where the question comes in: an answer
+        // has only steps that are in the journal, because the others build on them.)
+        if now.saturating_sub(self.answered) >= ANSWER_EVERY {
+            if let Some(from) = self.asked.take() {
+                self.answered = now;
+                for change in self.replica.steps_from(from) {
+                    links.peers.send(&Message::Change(change).encode());
+                }
+            }
+        }
         if role >= Role::Comment {
             for change in self.replica.tell() {
                 links.peers.send(&Message::Change(change).encode());
@@ -476,14 +583,18 @@ impl Session {
         self.barred = None;
         if self.replica.is_saved() {
             self.waiting_since = None;
-            self.hurry = false;
+            (self.hurry, self.needed) = (false, false);
             return match self.snapshot(links, now, role) {
                 Ok(()) => Standing::Saved,
                 Err(why) => Standing::Offline(why.0),
             };
         }
         let since = *self.waiting_since.get_or_insert(now);
-        if self.hurry || now.saturating_sub(since) >= self.pace.line_every || self.replica.waiting_bytes() > 16_000 {
+        // Whoever goes on behind these steps cannot add theirs before these are in the log.
+        let every = self.pace.line_every;
+        let wait = if self.needed { every.min(NEEDED_AFTER.max(every / 3)) } else { every };
+        if self.hurry || now.saturating_sub(since) >= wait || self.replica.waiting_bytes() > 16_000 {
+            self.needed = false;
             if let Some(line) = self.replica.line_to_add() {
                 self.waiting_since = Some(now);
                 if let Err(why) = links.log.add(&line) {
@@ -511,11 +622,12 @@ impl Session {
         links.store.put(&snapshot_name(covers, &digest), &bytes)?;
         links.log.add(&Line::Mark { covers, digest, floor }.encode())?;
         self.marked = covers;
-        let mut names: Vec<String> = links.store.list()?.into_iter().filter(|n| read_name(n).is_some()).collect();
-        names.sort_unstable();
-        let extra = names.len().saturating_sub(SNAPSHOTS);
-        for name in names.iter().take(extra) {
-            links.store.remove(name)?;
+        // What goes is older than the last ones that lines named: a file somebody put beside them takes nobody's place.
+        let oldest = self.named.first().filter(|_| self.named.len() >= SNAPSHOTS).map(|n| n.0);
+        for name in links.store.list()? {
+            if read_name(&name).is_some_and(|n| oldest.is_some_and(|oldest| n.0 < oldest)) {
+                links.store.remove(&name)?;
+            }
         }
         Ok(())
     }

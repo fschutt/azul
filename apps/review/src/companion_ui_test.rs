@@ -163,7 +163,7 @@ fn a_phone_that_asks_is_a_bar_with_its_name_the_six_digits_and_the_keys_that_say
     let bar = pairing_bar(&s, &any()).expect("a bar");
     assert!(has_id(&bar, &ids::COMPANION_ASK) && has_id(&bar, &ids::COMPANION_ACCEPT) && has_id(&bar, &ids::COMPANION_DECLINE));
     let said = texts(&bar);
-    assert!(said.iter().any(|t| t == "A phone asks to be paired: Test phone"), "{said:?}");
+    assert!(said.iter().any(|t| t == "Phone wants to pair: Test phone"), "{said:?}");
     assert!(said.contains(&format_code(code)), "the six digits as people read them: {said:?}");
     // answered: the bar is gone
     s.companion.borrow_mut().decline(400);

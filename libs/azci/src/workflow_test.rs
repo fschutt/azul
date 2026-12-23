@@ -953,3 +953,81 @@ fn a_job_for_ones_own_machines_runs_here() {
     // `cancelled()` is known while the run goes on: a job with it is no skipped one
     assert_eq!(of("here"), Tri::Unknown);
 }
+
+#[test]
+fn values_that_grow_when_they_are_filled_in_are_refused() {
+    let ten = |name: &str| format!("${{{{ env.{name} }}}}").repeat(200);
+    let text = format!(
+        "env:\n  A: {}\njobs:\n  a:\n    runs-on: x\n    env:\n      B: {}\n    strategy: {{matrix: {{n: [1, 2, 3, 4, 5]}}}}\n    steps:\n{}",
+        "x".repeat(2_000),
+        ten("A"),
+        format!("      - run: {}\n", "${{ env.B }}".repeat(9)).repeat(20)
+    );
+    assert!(text.len() < 20_000);
+    assert!(read(&text, "t.yml", &Options::default()).unwrap_err().contains("too large"));
+}
+
+#[test]
+fn a_matrix_with_one_large_value_is_refused() {
+    let cells: Vec<String> = (0..200).map(|cell| cell.to_string()).collect();
+    let text = |value: &str| format!("jobs:\n  a:\n    runs-on: x\n    strategy: {{matrix: {{cell: [{}], text: [{value}]}}}}\n    steps: []\n  b:\n    needs: a\n    runs-on: x\n    steps: []\n", cells.join(", "));
+    assert_eq!(read_text(&text("one")).jobs.len(), 201);
+    assert!(read(&text(&"x".repeat(LARGEST_MATRIX)), "t.yml", &Options::default()).unwrap_err().contains("matrix"));
+}
+
+#[test]
+fn names_that_many_jobs_wait_for_are_counted_also_those_of_a_called_file() {
+    let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
+    let matrix = format!("strategy: {{matrix: {{cell: [{}]}}}}", cells.join(", "));
+    let plain = format!("    {matrix}\n    runs-on: x\n    steps: []\n");
+    let (short, long) = (["one", "two", "three"].map(String::from), ["a", "b", "c"].map(|key| key.repeat(LONGEST_ID - 20)));
+    let jobs = |keys: &[String]| keys.iter().map(|key| format!("  {key}:\n{plain}")).collect::<String>();
+    let all = |keys: &[String]| format!("jobs:\n{}  after:\n    needs: [{}]\n{plain}", jobs(keys), keys.join(", "));
+    assert_eq!(read_text(&all(&short)).jobs.len(), 1_024);
+    assert!(read(&all(&long), "t.yml", &Options::default()).unwrap_err().contains("too often"));
+
+    let root = written("called-names", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n{}", jobs(&long)))]);
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
+    let text = format!("jobs:\n  call:\n    uses: ./.github/workflows/inner.yml\n  after:\n    needs: call\n{plain}");
+    let mut workflow = read(&text, "t.yml", &options).unwrap();
+    workflow.include_called(&options);
+    assert_eq!(workflow.jobs.len(), 257, "the caller stays one job");
+    assert!(workflow.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", workflow.diagnostics);
+}
+
+#[test]
+fn what_a_caller_hands_to_every_called_job_is_counted() {
+    let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
+    let jobs: String = (0..10).map(|job| format!("  job{job}:\n    runs-on: x\n    strategy: {{matrix: {{cell: [{}]}}}}\n    steps: []\n", cells.join(", "))).collect();
+    let root = written("handed", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n{jobs}"))]);
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
+    let given = |inputs: usize, name: &str| {
+        let with: String = (0..inputs).map(|input| format!("      in{input}: ${{{{ matrix.long }}}}\n")).collect();
+        let text = format!("jobs:\n  call:\n    name: {name}\n    strategy: {{matrix: {{long: [{}]}}}}\n    uses: ./.github/workflows/inner.yml\n    with:\n{with}", "x".repeat(10_000));
+        let mut workflow = read(&text, "t.yml", &options).unwrap();
+        workflow.include_called(&options);
+        workflow
+    };
+    assert_eq!(given(1, "short").jobs.len(), 2_560);
+    for refused in [given(200, "short"), given(1, &"${{ matrix.long }}".repeat(20))] {
+        assert_eq!(refused.jobs.len(), 1, "the caller stays one job");
+        assert!(refused.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", refused.diagnostics);
+    }
+}
+
+#[test]
+fn a_matrix_of_many_long_lines_is_an_ordinary_one() {
+    let row = |cell: usize| format!("          - {{{}}}\n", (0..12).map(|field| format!("field{field}: value {cell} of {field}")).collect::<Vec<_>>().join(", "));
+    let job = |key: &str| format!("  {key}:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n{}    steps:\n      - run: make\n", (0..256).map(row).collect::<String>());
+    assert_eq!(read_text(&format!("jobs:\n{}{}{}", job("a"), job("b"), job("c"))).jobs.len(), 768);
+}
+
+#[test]
+fn a_name_that_the_reader_of_yaml_takes_only_after_a_question_mark_is_too_long() {
+    let of = |length: usize| format!("jobs:\n  ? {}\n  :\n    runs-on: x\n    steps: []\n", "k".repeat(length));
+    assert_eq!(read_text(&of(LONGEST_NAME)).jobs[0].id.chars().count(), LONGEST_ID);
+    assert!(read(&of(LONGEST_NAME + 1), "t.yml", &Options::default()).unwrap_err().contains("longer than"));
+    // the id of a cell has the values of the matrix in it, and stays one of its own
+    let workflow = read_text(&format!("jobs:\n  a:\n    runs-on: x\n    strategy: {{matrix: {{text: [{0}1, {0}2]}}}}\n    steps: []\n", "x".repeat(5_000)));
+    assert!(workflow.jobs.iter().all(|job| job.id.chars().count() <= LONGEST_ID + 3) && workflow.jobs[0].id != workflow.jobs[1].id);
+}

@@ -296,6 +296,12 @@ struct Header {
     signer: [u8; 32],
 }
 
+/// What the owner wrote about the version in `dir`, without a look at its files; `None` for one that does not load.
+#[must_use]
+pub fn meta_of(dir: &Path) -> Option<SiteMeta> {
+    read_header(dir).ok().map(|header| header.meta)
+}
+
 /// Reads `sdt.toml` and the marker of the version in `dir`.
 ///
 /// # Errors
@@ -318,6 +324,15 @@ fn read_header(dir: &Path) -> Result<Header, Failure> {
     let site_id = unhex::<16>(&generated.site_id).ok_or_else(|| bad("the site id is no id".to_string()))?;
     let signer = unhex::<32>(&generated.publisher).ok_or_else(|| bad("the publisher is no key".to_string()))?;
     Ok(Header { meta, generated, suite, build_id, site_id, signer })
+}
+
+/// The signed settings of the version in `dir`, read without its files.
+///
+/// # Errors
+///
+/// A config failure (78) for a folder that holds no whole version, and (74) for a file that cannot be read.
+pub(crate) fn meta_in(dir: &Path) -> Result<SiteMeta, Failure> {
+    read_header(dir).map(|header| header.meta)
 }
 
 /// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
@@ -648,6 +663,12 @@ impl Site {
     #[must_use]
     pub fn always(&self) -> &[(String, String)] {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
+    }
+
+    /// The rules of the version, for its limits; `None` for one that came without an `azproxy.json`.
+    #[must_use]
+    pub fn rules(&self) -> Option<&Arc<Rules>> {
+        self.rules.as_ref()
     }
 
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.

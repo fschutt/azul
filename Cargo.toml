@@ -54,6 +54,8 @@ members = [
     "libs/groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azlin-crypto
     "libs/keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)
     "libs/doc-sync", # azlin-doc-sync: working together on a document, a workbook or a deck without azul types (text, lists and grids that merge, comments, cursors, undo of one's own steps, rights by the order of a log, snapshots); no I/O
+    "libs/together", # azlin-together: several people in one document at once (carets, pointers and typing at once, the lasting steps of azlin-doc-sync through the signed log of the document, who may by the one signed list of its space), over any peer connections; no azul types
+    "libs/together-ui", # azlin-together-ui: azlin-together for the programs with a window (azul's endpoint, the rich text to and from the merge, the carets, the words); links libazul
     "libs/drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
     "libs/drop-wasm", # azlin-drop-wasm: the sealing half of azlin-drop as a wasm32 module for the Email Worker (suite 5); the caller supplies the random bytes, the module imports nothing
     "libs/deliver", # azlin-deliver: the deliver side of azdrive (JMAP reader, sealer, journal, the delete rule); a library, plain Rust, no libazul

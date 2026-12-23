@@ -171,6 +171,11 @@ const ASSETS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "scripts/android/AzulPasskey.java",
+        include_str!("../../../scripts/android/AzulPasskey.java"),
+        false,
+    ),
+    (
         "scripts/android/AzulNotifications.java",
         include_str!("../../../scripts/android/AzulNotifications.java"),
         false,

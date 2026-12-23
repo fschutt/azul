@@ -1,0 +1,33 @@
+[package]
+name = "azlin-together-ui"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Several people in one document, for the programs with a window: azul's
+    endpoint under azlin-together, the rich text the editors share to and from
+    the merge, the carets of the others, and what the window says about it, in
+    English and German.
+"""
+publish = false
+
+[dependencies]
+# No link mode here: the app chooses it.
+azul = { path = "../../dll", package = "azul-dll", default-features = false }
+azlin-appkit = { path = "../appkit", features = ["azul"] }
+azlin-together = { path = "../together" }
+azlin-space-kit = { path = "../space-kit" }
+azlin-room-core = { path = "../room-core" }
+azlin-storage = { path = "../storage" }
+# The system's keyring behind its gate, for the keys of this device in such a document.
+azlin-storage-azul = { path = "../storage-azul" }
+# A place (endpoint id and relay) as the ticket azul's endpoint dials.
+iroh-tickets = "1.0"
+iroh-base = "1"
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
+
+[lib]
+name = "azlin_together_ui"

@@ -12,8 +12,9 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzWriter's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzWriter's resources per language.
-const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];
+/// AzWriter's resources per language, and the Share sheet's.
+const RESOURCES: [(&str, &str); 4] =
+    [("en", EN), ("de", DE), ("en", azlin_together_ui::share::EN), ("de", azlin_together_ui::share::DE)];
 
 /// Every resource the engine gets, per language: appkit's, then AzWriter's.
 #[cfg(test)]

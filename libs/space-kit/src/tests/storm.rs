@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     chain::{chain_test, ChainOp},
+    documents::{Document, Right},
     log::log_test::{forge_as_of, key},
     people::{people_test, PeopleOp, Rank},
     util::{hex, now},
@@ -58,6 +59,9 @@ fn storm(seed: u64) {
     for pc in &pcs {
         pc.connect().unwrap().space("books", false).unwrap().log("web").unwrap().append("first").unwrap();
     }
+    // A document, and a link to it for whoever gets one.
+    space.document("letter").and_then(|mut doc| doc.make_link(Right::Edit, 0)).unwrap();
+    let mut stopped = Vec::new();
     let bens = ben.space("books", false).unwrap();
     bens.log("web").unwrap().append("of ben").unwrap();
     let then = space.moment().unwrap();
@@ -122,7 +126,7 @@ fn storm(seed: u64) {
             who => {
                 let pc = &pcs[(who as usize) % 3];
                 let Ok(service) = pc.connect() else { continue };
-                match dice.roll(5) {
+                match dice.roll(7) {
                     0 => drop(service.invite_device()),
                     1 => drop(service.invite_member(&format!("guest {step}"))),
                     2 | 3 => {
@@ -130,6 +134,16 @@ fn storm(seed: u64) {
                         if service.space("books", false).and_then(|space| space.log("web")?.append(&line)).is_ok() && pc.name != "carl" {
                             // What Carl wrote and is lost he says again only while he may write here.
                             written.push(line);
+                        }
+                    }
+                    4 => drop(service.space("books", false).and_then(|space| space.document("letter")?.make_link(Right::Edit, 0))),
+                    5 => {
+                        let first = |doc: &Document| doc.links().first().map(|link| link.id.clone());
+                        let stop = |mut doc: Document| first(&doc).map(|link| doc.stop_link(&link).map(|()| link)).transpose();
+                        if let Ok(Some(link)) = service.space("books", false).and_then(|space| stop(space.document("letter")?)) {
+                            if pc.name != "carl" {
+                                stopped.push(link);
+                            }
                         }
                     }
                     _ => {
@@ -187,7 +201,12 @@ fn storm(seed: u64) {
             for line in &written {
                 assert!(lines.iter().any(|(_, _, text)| text == line), "seed {seed}, {}: {line} is lost, {lines:?} after {done:?}", pc.name);
             }
-            (names, space.members().unwrap(), space.with_chain(|chain, _| Ok(chain.head)).unwrap(), lines)
+            let doc = space.document("letter").unwrap_or_else(|e| panic!("seed {seed}, {}: {e} after {done:?}", pc.name));
+            let links: Vec<_> = doc.links().into_iter().map(|link| link.id).collect();
+            for link in &stopped {
+                assert!(!links.contains(link), "seed {seed}, {}: the link {link} stands again after {done:?}", pc.name);
+            }
+            (names, links, space.members().unwrap(), space.with_chain(|chain, _| Ok(chain.head)).unwrap(), lines)
         })
         .collect();
     assert!(seen.windows(2).all(|two| two[0] == two[1]), "seed {seed}: {seen:?} after {done:?}");

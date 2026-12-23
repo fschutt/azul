@@ -32,6 +32,25 @@ fn a_program_is_known_by_what_runs_and_not_by_its_version() {
     assert_eq!(said(&text("nonsense")).standing(Part::Proxy, &new), Standing::Unknown);
 }
 
+/// The runner is as old as its oldest part: the window offered no update for a server whose engine alone was an old one.
+#[test]
+fn the_app_runner_stands_with_its_engine_and_its_php() {
+    let (a, b, c, d, old) = ("a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64));
+    let text = format!("azlin-install-manifest 2\nprogram azproxy\nversion 0.3.0\nserial 7\nissued {NOW}\nnext azproxy --help\nfile server-x86_64-linux p {a} 9\nfile runner-x86_64-linux r {b} 9\nfile runner-aarch64-linux r2 {b} 9\nfile engine-x86_64-linux e {c} 9\nfile package-php h {d} 9\n");
+    let new = parse_release(&text, NOW).unwrap();
+    let server = |arch: &str, engine: &str, tool: &str| said(&format!("ARCH={arch}\nAZPROXY_SHA={a}\nAZPROXY_VERSION=azproxy 0.3.0\nAZRUN_SHA={b}\nAZRUN_VERSION=azrun 0.3.0\nENGINE_SHA={engine}\nTOOL={tool}\nTOOL=../x\n"));
+    for (engine, tool, expected) in [(&c, &d, (Standing::Current, Standing::Current, false)), (&old, &d, (Standing::Outdated, Standing::Current, true)), (&c, &old, (Standing::Current, Standing::Outdated, true))] {
+        let seen = server("x86_64", engine, tool);
+        assert_eq!((seen.standing(Part::Engine, &new), seen.standing(Part::Php, &new), seen.outdated(&new)), expected);
+        assert_eq!(seen.runner_standing(&new) == Standing::Outdated, expected.2);
+    }
+    // the release has no engine for this processor: the one of the server stays
+    let arm = server("aarch64", &old, &d);
+    assert_eq!((arm.standing(Part::Engine, &new), arm.runner_standing(&new)), (Standing::Unknown, Standing::Current));
+    let without = said(&format!("ARCH=x86_64\nAZPROXY_SHA={a}\nAZPROXY_VERSION=azproxy 0.3.0\n"));
+    assert_eq!((without.standing(Part::Engine, &new), without.standing(Part::Php, &new), without.outdated(&new)), (Standing::Absent, Standing::Absent, false));
+}
+
 #[test]
 fn the_answer_of_a_server_is_read_with_its_lists_sites_and_kept_program() {
     let seen = said("ARCH=aarch64\nAZPROXY_ACTIVE=failed\nAZPROXY_SHA=x\nAZPROXY_VERSION=azproxy 0.2.0\nAZPROXY_KEPT=azproxy 0.1.0\nAZCI_VERSION=0.1.0+gabc\nSITE=wp.example.org\nSITE=../etc\nLIST=mesh 4\nLIST=bad/name 9\nLIST=wp x\n");

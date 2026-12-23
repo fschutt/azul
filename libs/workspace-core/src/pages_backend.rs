@@ -27,7 +27,7 @@ use crate::{
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, WorkflowFile, WorkflowPlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -44,15 +44,33 @@ pub enum PagesError {
     NotBuilt(&'static str),
     /// Anything else; the text is for the log.
     Failed(String),
+    /// One of the others, and what azproxy said before it, a line each: it says some things once only.
+    Beside { why: Box<PagesError>, notes: Vec<String> },
 }
 
 impl PagesError {
+    /// The error with what azproxy said beside it.
+    #[must_use]
+    pub fn with_notes(self, notes: Vec<String>) -> PagesError {
+        if notes.is_empty() { self } else { PagesError::Beside { why: Box::new(self), notes } }
+    }
+
+    /// What azproxy said beside it.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        match self {
+            PagesError::Beside { notes, .. } => notes,
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) | PagesError::Failed(_) => &[],
+        }
+    }
+
     /// What the program said, for the activity list.
     #[must_use]
     pub fn log_text(&self) -> Option<&str> {
         match self {
             PagesError::Failed(text) => Some(text),
-            _ => None,
+            PagesError::Beside { why, .. } => why.log_text(),
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) => None,
         }
     }
 
@@ -64,6 +82,7 @@ impl PagesError {
             PagesError::Refused(words) => words.clone(),
             PagesError::NotBuilt(what) => Words::new("azworkspace-pages-backend-not-built").arg("what", what),
             PagesError::Failed(_) => Words::new("azworkspace-pages-backend-failed"),
+            PagesError::Beside { why, .. } => why.words(),
         }
     }
 }
@@ -72,6 +91,7 @@ impl fmt::Display for PagesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PagesError::Failed(text) => write!(f, "pages backend failed: {text}"),
+            PagesError::Beside { why, .. } => fmt::Display::fmt(why, f),
             other => write!(f, "{}", other.words()),
         }
     }
@@ -195,6 +215,8 @@ pub struct ProxySite {
     pub memory_body_bytes: u64,
     /// Resident dynamic app cache bytes reported by the machine.
     pub app_cache_bytes: u64,
+    /// What does not work at the site on this machine.
+    pub troubles: Vec<PageTrouble>,
 }
 
 /// One site of a network, as every machine of the network holds it.
@@ -398,6 +420,7 @@ impl ProxySite {
             memory_index_bytes: self.memory_index_bytes,
             memory_body_bytes: self.memory_body_bytes,
             app_cache_bytes: self.app_cache_bytes,
+            troubles: self.troubles.clone(),
         }
     }
 }

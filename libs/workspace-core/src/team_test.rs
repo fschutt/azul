@@ -561,6 +561,17 @@ fn groups_keep_within_the_limits_of_the_window() {
     assert!(counts(&after, ANNA, &many[1..]).is_ok() && counts(&after, ANNA, &many).is_err());
 }
 
+/// Somebody who joins gives up only a workspace in which there is nothing.
+#[test]
+fn a_name_alone_is_nothing() {
+    assert!(has_nothing(&Workspace::default()));
+    assert!(has_nothing(&Workspace { name: "Example".to_string(), ..Workspace::default() }));
+    assert!(!has_nothing(&workspace()));
+    let mut own = Workspace::default();
+    own.runners.secrets.push(SecretRef { id: "sec-1".to_string(), name: "DEPLOY".to_string() });
+    assert!(own.is_empty() && !has_nothing(&own));
+}
+
 /// The right of Carla in the group ends on a day. She sets her clock back.
 #[test]
 fn a_right_that_ended_does_not_come_back_with_an_old_clock() {

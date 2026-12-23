@@ -653,6 +653,11 @@ impl People {
         })
     }
 
+    /// Where the next entry will be; `None`: there is more to look at than that.
+    pub(crate) fn next_key(&self) -> Option<String> {
+        (self.fork.is_none() && self.behind.is_none()).then(|| key_of(self.next))
+    }
+
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
         self.follow_other_windows(drive)?;

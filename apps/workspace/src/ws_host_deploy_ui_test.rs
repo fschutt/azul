@@ -8,7 +8,7 @@ use azworkspace_core::{
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_backend_fake::{FakePages, Health},
     pages::PageRow,
-    pages_net::{FolderLook, FolderSite, OutputFolder, ProxyReport, SitePages},
+    pages_net::{FolderLook, FolderSite, OutputFolder, PageTrouble, ProxyReport, SitePages},
 };
 
 use super::*;
@@ -219,6 +219,24 @@ fn what_a_server_reported_is_one_line() {
     assert!(report_line(&bare).contains('-'), "no live version: a dash");
 }
 
+#[test]
+fn what_does_not_work_on_a_server_stands_under_its_line_and_is_a_chip_of_the_row() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, _machines) = window();
+    let id = page_id(&ws, "Company site");
+    let page = ws.workspace.pages.list.iter_mut().find(|p| p.id == id).unwrap();
+    for report in &mut page.reports {
+        report.reachable = true;
+        report.troubles = vec![PageTrouble::Job { name: "backup".to_string(), note: "failed: exit code 1".to_string() }];
+    }
+    assert!(!page.reports.is_empty());
+    let dom = part_of(&ws, "Company site");
+    assert_ids(&dom, &["workspace-page-trouble-0-0"], &["workspace-page-trouble-0-1"]);
+    let said = said_on(&dom);
+    assert!(said.contains("backup") && said.contains("exit code 1"), "{said}");
+    assert!(said_on(&pieces::column("", ws_deploy_ui::chips(&row_of(&ws, "Company site")))).contains("problem"));
+}
+
 // ---- the sheets ----
 
 #[test]
@@ -296,9 +314,12 @@ fn the_form_shows_the_framework_of_the_folder_its_output_folder_and_every_other_
     ws.deploy_ui.folder = seen(FolderLook::Php("WordPress".to_string()));
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &["workspace-deploy-php"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
-    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile);
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: None });
     let (_, dom) = shown(&ws, &form);
-    assert_ids(&dom, &[], &["workspace-deploy-php", "workspace-deploy-framework-hugo", "workspace-deploy-output"]);
+    assert_ids(&dom, &[], &["workspace-deploy-php", "workspace-deploy-framework-hugo", "workspace-deploy-output", "workspace-deploy-workflow"]);
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: Some(Framework::Astro) });
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-workflow"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
 }
 
 #[test]

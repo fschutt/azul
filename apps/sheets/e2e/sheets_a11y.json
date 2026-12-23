@@ -107,7 +107,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Cancel the edit\""
+    "contains": "\"name\":\"Cancel edit\""
    },
    {
     "op": "key_down",

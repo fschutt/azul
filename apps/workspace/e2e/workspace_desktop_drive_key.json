@@ -73,7 +73,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Add to the server"
+        "text": "Add to server"
       },
       {
         "op": "assert_response",
@@ -221,7 +221,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The copy stops. The mail stays on the server and in the storage."
+        "text": "The mail backup stops. The mail stays on the server and in the storage."
       },
       {
         "op": "assert_response",
@@ -265,7 +265,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Bring it back"
+        "text": "Restore"
       },
       {
         "op": "assert_response",

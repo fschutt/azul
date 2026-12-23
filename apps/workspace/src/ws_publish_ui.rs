@@ -11,7 +11,7 @@ use azworkspace_core::runner_publish::PublishState;
 use crate::{
     ws::Ws,
     ws_groups_ui::gbutton,
-    ws_look::{button, card, controls, heading, idle_button, muted, plain},
+    ws_look::{button, card, controls, heading_help, idle_button, muted, plain},
     ws_publish::{act, state, PublishAct},
 };
 
@@ -19,7 +19,7 @@ use crate::{
 pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     let may = ws.may_change_runners();
     let folder = ws.publish_folder();
-    let mut rows = vec![heading(&t("azworkspace-publish-title")), plain(&t("azworkspace-publish-lead")).with_id("workspace-publish-lead")];
+    let mut rows = vec![heading_help(&t("azworkspace-publish-title"), &t("azworkspace-publish-info")).with_id("workspace-publish-title")];
     match &folder {
         Some(folder) => rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-publish-folder")),
         None => rows.push(muted(&t("azworkspace-publish-no-folder")).with_id("workspace-publish-no-folder")),

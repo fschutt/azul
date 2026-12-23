@@ -241,10 +241,17 @@ fn what_cannot_be_read_is_named_and_the_exit_code_says_so() {
     assert!(status["key"].is_string() && status["last_success"].is_null(), "{status}");
 
     let to = text(&w.path("back"));
-    let out = w.run(&["restore", "dir", "www", "--to", &to], b"");
-    assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(out.stderr.contains("2 thing(s) could not be read when the backup was made"), "{}", out.stderr);
+    for more in [&["--dry-run"][..], &[]] {
+        let mut args = vec!["restore", "dir", "www", "--to", to.as_str()];
+        args.extend_from_slice(more);
+        let out = w.run(&args, b"");
+        assert_eq!(out.code, exit::INCOMPLETE, "{more:?}: {}", out.stderr);
+        assert!(out.stderr.contains("2 thing(s) could not be read when the backup was made") && out.stderr.contains("conf/secret.ini"), "{more:?}: {}", out.stderr);
+    }
     assert!(w.path("back/index.html").is_file() && !w.path("back/conf/secret.ini").exists());
+    let again = text(&w.path("again"));
+    let out = w.run(&["restore", "dir", "www", "--to", &again, "--json"], b"");
+    assert_eq!((out.code, out.json()["ok"].as_bool(), out.json()["missing"].as_array().map(Vec::len)), (exit::INCOMPLETE, Some(false), Some(2)), "{}", out.stderr);
 }
 
 #[test]

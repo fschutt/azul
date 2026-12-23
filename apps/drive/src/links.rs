@@ -11,6 +11,10 @@
 //! What a job came to belongs to the dialog that asked for it, by its number: a link that is made after its dialog was
 //! closed is under "My links", and neither in another dialog nor in the clipboard.
 //!
+//! No address of the storage is signed for longer than seven days. A link that lasts longer names the token server, which
+//! signs addresses of a quarter of an hour whenever the link is opened, for as long as the link's key is there
+//! ([`Signs::Server`]).
+//!
 //! Before a link is handed out this computer looks at it as a browser would: the page answers, its policy lets it ask
 //! the storage, and the storage lets the page read. Else there is no link, and the dialog says why.
 //!
@@ -22,7 +26,7 @@ use std::{
 };
 
 use azcloud_kit::{
-    page_links::{self, open_key, MyLink, Since, Wish, PASSWORD_MIN},
+    page_links::{self, open_key, LinkTicket, MyLink, Signs, Since, Wish, MAX_PRESIGNED_SECS, PASSWORD_MIN},
     HostKey, SharedKeyring, TokenServer,
 };
 use azul::{
@@ -53,13 +57,20 @@ use crate::{
     l10n::{cloud_error_text, drive_error_text, token_error_text},
     periods, spawn,
     ui_dialogs::{button, buttons, enter_presses, label, line, on_cancel_popup, text_line, typed_button},
+    way::Way,
     with_state, DriveState, Popup, USER_AGENT,
 };
 
-/// How long a link works, as the dialog offers it: the words and the seconds. Longer than seven days no address is
-/// signed for.
-const ENDS: [(&str, u64); 3] =
-    [("azdrive-weblink-week", 7 * 86_400), ("azdrive-weblink-day", 86_400), ("azdrive-weblink-hour", 3_600)];
+/// How long a link works, as the dialog offers it: the words and the seconds. A year is what a key lasts.
+const ENDS: [(&str, u64); 5] = [
+    ("azdrive-weblink-hour", 3_600),
+    ("azdrive-weblink-day", 86_400),
+    ("azdrive-weblink-week", 7 * 86_400),
+    ("azdrive-weblink-month", 30 * 86_400),
+    ("azdrive-weblink-year", 365 * 86_400),
+];
+/// The one of a new form: seven days.
+const PRESET: usize = 2;
 /// How long the storage may take until it knows a new key.
 const KEY_WAIT: Duration = Duration::from_secs(40);
 const KEY_PAUSE: Duration = Duration::from_secs(2);
@@ -69,7 +80,6 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 // ==== The dialog ====
 
 /// The form for a new link.
-#[derive(Default)]
 pub(crate) struct Form {
     paths: Vec<String>,
     /// What the title calls them: the name of the one item.
@@ -79,6 +89,12 @@ pub(crate) struct Form {
     password: Zeroizing<String>,
     /// The link, once it is made.
     made: Option<MyLink>,
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form { paths: Vec::new(), name: None, ends: PRESET, password: Zeroizing::default(), made: None }
+    }
 }
 
 pub(crate) enum View {
@@ -225,6 +241,8 @@ pub(crate) trait World {
     fn key(&self, days: u32) -> Result<HostKey, Text>;
     /// Ends a key. One that is gone is ended.
     fn end_key(&self, id: &str) -> Result<(), Text>;
+    /// The ticket of the link with the sealed list `list` whose key is `key`, until `ends`.
+    fn ticket(&self, key: &HostKey, list: &str, ends: u64) -> Result<LinkTicket, Text>;
     /// What signs addresses with a key.
     fn signer(&self, key: &HostKey) -> Result<Box<dyn Presigner>, Text>;
     /// What carries a request to `url` as a browser would send it: to the page, to the storage.
@@ -245,19 +263,25 @@ pub(crate) fn class_of(url: &str) -> TrustClass {
 
 struct Azlin<'a> {
     at: &'a At,
+    /// To the token server and the bucket of the drive: Azlin's, or those of its storage operator.
+    way: Way,
+    /// To the page of the links, when it is Azlin's.
     azlin: AzulTransport,
     foreign: AzulTransport,
 }
 
 impl<'a> Azlin<'a> {
-    fn new(at: &'a At) -> Azlin<'a> {
-        Azlin { at, azlin: AzulTransport::azlin(USER_AGENT), foreign: AzulTransport::foreign(USER_AGENT) }
+    fn new(at: &'a At) -> Result<Azlin<'a>, Text> {
+        let way = Way::to(&at.token_url, &at.keyring).map_err(|e| token_error_text(&e))?;
+        Ok(Azlin { at, way, azlin: AzulTransport::azlin(USER_AGENT), foreign: AzulTransport::foreign(USER_AGENT) })
     }
 
     fn with_server<T>(&self, call: impl FnOnce(&TokenServer<'_>) -> azcloud_kit::CloudResult<T>) -> Result<T, Text> {
-        let server = TokenServer::new(&self.at.token_url, &self.azlin).map_err(|e| token_error_text(&e))?;
+        let server = self.way.server().map_err(|e| token_error_text(&e))?;
         call(&server).map_err(|e| match e.token_code() {
             Some("too_many_keys") => Text::key("azdrive-weblink-err-many"),
+            // A server from before such links has no route for them.
+            Some("not_found") => Text::key("azdrive-weblink-err-long"),
             _ => cloud_error_text(&e),
         })
     }
@@ -275,10 +299,15 @@ impl World for Azlin<'_> {
         })
     }
 
+    fn ticket(&self, key: &HostKey, list: &str, ends: u64) -> Result<LinkTicket, Text> {
+        let link = (key.access_key_id.as_str(), list, ends);
+        self.with_server(|server| self.at.keyring.create_link_ticket(server, &self.at.azlin_id, link))
+    }
+
     fn signer(&self, key: &HostKey) -> Result<Box<dyn Presigner>, Text> {
         let credentials = Credentials::new(&key.access_key_id, &key.secret_access_key);
         // It signs and sends nothing.
-        let drive = S3Drive::new(self.at.config.clone(), credentials, Box::new(AzulTransport::azlin(USER_AGENT)));
+        let drive = S3Drive::new(self.at.config.clone(), credentials, Box::new(self.way.transport().clone()));
         Ok(Box::new(drive.map_err(|e| drive_error_text(&e))?))
     }
 
@@ -310,12 +339,12 @@ pub(crate) fn run(job: LinkJob) -> LinkOutcome {
     match job {
         LinkJob::Make { at, page, paths, secs, password } => {
             let result = world(&at)
-                .and_then(|drive| make(&Azlin::new(&at), &drive, &page, &paths, secs, password.as_deref().map(String::as_str)));
+                .and_then(|drive| make(&Azlin::new(&at)?, &drive, &page, &paths, secs, password.as_deref().map(String::as_str)));
             LinkOutcome::Made { dialog: at.dialog, drive_id: at.drive_id.clone(), result }
         }
         LinkJob::List { at } => {
             let result = world(&at).and_then(|drive| {
-                sweep(&Azlin::new(&at), &drive);
+                sweep(&Azlin::new(&at)?, &drive);
                 page_links::mine(&drive).map_err(|e| drive_error_text(&e))
             });
             LinkOutcome::Listed { dialog: at.dialog, drive_id: at.drive_id.clone(), result, failed: None }
@@ -323,7 +352,7 @@ pub(crate) fn run(job: LinkJob) -> LinkOutcome {
         LinkJob::Stop { at, id } => {
             let (result, failed) = match world(&at) {
                 Ok(drive) => {
-                    let failed = stop(&Azlin::new(&at), &drive, id.as_deref()).err();
+                    let failed = Azlin::new(&at).and_then(|azlin| stop(&azlin, &drive, id.as_deref())).err();
                     (page_links::mine(&drive).map_err(|e| drive_error_text(&e)), failed)
                 }
                 Err(why) => (Err(why), None),
@@ -351,13 +380,16 @@ pub(crate) fn make<D: Drive>(
     }
     // Each link has one of the few keys of the drive: those that no link needs any more make room.
     sweep(world, drive);
-    let days = u32::try_from(secs.div_ceil(86_400)).unwrap_or(u32::MAX).max(1);
+    // A server signs for no link that outlasts its key, by its own clock: a day more.
+    let more = u64::from(secs > MAX_PRESIGNED_SECS);
+    let days = u32::try_from(secs.div_ceil(86_400) + more).unwrap_or(u32::MAX).max(1);
     // Before the key is made, whose days begin then: it does not end before the link.
     let ends = actions::now_secs() + secs;
     let key = world.key(days)?;
     let id = &key.access_key_id;
     // Written down before anything else: whatever happens to this app now, the key does not stay for nothing.
-    let note = page_links::promise(drive, id).map_err(|e| drive_error_text(&e));
+    let key_ends = actions::now_secs() + u64::from(days) * 86_400;
+    let note = page_links::promise(drive, id, key_ends).map_err(|e| drive_error_text(&e));
     let wish = Wish { paths: &paths, ends, password, signer: Some(id) };
     let made = note.as_ref().map_err(Clone::clone).and_then(|_| make_with(world, drive, &page, &wish, &key));
     // Nobody has the secret of a key without a link. When it cannot be taken back now, the note says so later.
@@ -385,10 +417,26 @@ fn make_with<D: Drive>(
     key: &HostKey,
 ) -> Result<MyLink, Text> {
     let signer = world.signer(key)?;
-    let made = page_links::make(drive, signer.as_ref(), page.address, wish).map_err(|e| drive_error_text(&e))?;
-    let read = open_key(&made.url, wish.password)
-        .map_err(|e| drive_error_text(&e))
-        .and_then(|(list, _)| reads(world, &list, page));
+    // What the server says is what the person hears, and not that the library got no ticket.
+    let refused = std::cell::RefCell::new(None);
+    let ticket = |list: &str| {
+        world.ticket(key, list, wish.ends).map_err(|why| {
+            *refused.borrow_mut() = Some(why);
+            DriveError::Cancelled
+        })
+    };
+    let long = wish.ends > actions::now_secs() + MAX_PRESIGNED_SECS;
+    let signs = if long { Signs::Server(&ticket) } else { Signs::Storage(signer.as_ref()) };
+    let made = page_links::make(drive, signs, page.address, wish);
+    let made = made.map_err(|e| refused.take().unwrap_or_else(|| drive_error_text(&e)))?;
+    let read = open_key(&made.url, wish.password).map_err(|e| drive_error_text(&e)).and_then(|(list, _)| {
+        if !made.served {
+            return reads(world, &list, page);
+        }
+        lets(page, &list)?;
+        let list = page_links::list_of_server(world.outside(&list), &list, &page.origin).map_err(|e| drive_error_text(&e))?;
+        reads(world, &list, page)
+    });
     if let Err(why) = read {
         // What failed is what the person hears. A list that stays is one nobody has the link of.
         let _ = page_links::stop(drive.inner(), &made.id);
@@ -417,11 +465,18 @@ fn page_answers(outside: &dyn Transport, page: &str) -> Result<Vec<String>, ()> 
     Ok(both.into_iter().flatten().map(ToString::to_string).collect())
 }
 
+/// Whether the page lets itself ask the host of `url`.
+fn lets(page: &Page<'_>, url: &str) -> Result<(), Text> {
+    if page.policies.iter().all(|policy| cors::policy_lets(Some(policy), url)) {
+        Ok(())
+    } else {
+        Err(Phrase::new("azdrive-weblink-err-policy").arg("page", page.address).into())
+    }
+}
+
 /// Whether the page may read what lies at `list`. The storage knows a new key after a moment.
 fn reads(world: &dyn World, list: &str, page: &Page<'_>) -> Result<(), Text> {
-    if !page.policies.iter().all(|policy| cors::policy_lets(Some(policy), list)) {
-        return Err(Phrase::new("azdrive-weblink-err-policy").arg("page", page.address).into());
-    }
+    lets(page, list)?;
     let mut so_far = Duration::ZERO;
     loop {
         match cors::page_may_read(world.outside(list), list, &page.origin) {
@@ -726,6 +781,7 @@ pub(crate) fn of_scene(
         made: 0,
         ends: one.ends,
         password: one.password,
+        served: false,
         signer: None,
         closing: one.since == "closing",
         since: match one.since.as_str() {

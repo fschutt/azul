@@ -263,7 +263,7 @@ fn the_question_before_a_new_value_names_the_secret_and_has_one_button_that_does
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Rotate(key("NPM_TOKEN")));
     assert_ids(&dom, &["workspace-kept-rotate-go", "workspace-sheet-cancel"], &["workspace-kept-value-field"]);
     let said = said_on(&dom);
-    assert!(said.contains("Make a new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
+    assert!(said.contains("Create new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
 }
 
 #[test]

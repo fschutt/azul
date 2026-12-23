@@ -443,8 +443,10 @@ fn find(cx: &Ctx<'_, '_>, drive: &dyn Drive, word: &str, at: Option<u64>) -> Res
 /// What is at the target: `false` for nothing, `true` for a folder that `--force` may rename.
 fn look_at(target: &Path, force: bool) -> Result<bool, Failure> {
     let cannot = |code: &str, text: String| Failure::new(exit::CANNOT_CREATE, code, format!("restore dir: {text}"));
-    let Ok(meta) = fs::symlink_metadata(target) else {
-        return Ok(false);
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(Failure::io(&target.display().to_string(), &error)),
     };
     if !meta.is_dir() {
         return Err(cannot("not-a-folder", format!("{} is there and is no folder. Give another path with --to", shown_path(target))));
@@ -463,6 +465,27 @@ fn look_at(target: &Path, force: bool) -> Result<bool, Failure> {
         return Err(cannot("mount-point", format!("{} is a disk of its own and cannot be renamed. Restore to a folder in it with --to", shown_path(target))));
     }
     Ok(true)
+}
+
+/// Puts the old folder back after the new one could not take its place. When that fails, too, the failure says where the old one is now.
+fn back(old: &Path, target: &Path, failure: Failure) -> Failure {
+    match fs::rename(old, target) {
+        Ok(()) => failure,
+        Err(error) => Failure { message: format!("{}. The folder that was there could not be put back ({error}): it is {} now, and there is no {}", failure.message, shown_path(old), shown_path(target)), ..failure },
+    }
+}
+
+/// How a restore ends that did what it could: 3 for a backup that was made without some of the files, as the backup itself ended.
+fn whole(cx: &Ctx<'_, '_>, left_out: &[String]) -> Result<(), Failure> {
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    if cx.settings.json {
+        return Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, ""));
+    }
+    let more = if left_out.len() > 20 { format!(" and {} more", left_out.len() - 20) } else { String::new() };
+    let names = left_out.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+    Err(Failure::new(exit::INCOMPLETE, "incomplete", format!("restore dir: {} thing(s) could not be read when the backup was made, so they are missing: {names}{more}", left_out.len())))
 }
 
 fn beside(target: &Path, tag: &str) -> Result<PathBuf, Failure> {
@@ -516,17 +539,19 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let left_out: Vec<String> = opened.list.entries.iter().filter(|e| !e.error.is_empty()).map(|e| e.path.shown()).collect();
     if cx.parsed.has("dry-run") {
         if cx.settings.json {
-            return cx.print_json(&json!({
-                "ok": true, "command": WHAT, "dry_run": true, "backup": session::shown(cx.settings, &key), "target": target.display().to_string(),
+            cx.print_json(&json!({
+                "ok": left_out.is_empty(), "command": WHAT, "dry_run": true, "backup": session::shown(cx.settings, &key), "target": target.display().to_string(),
                 "exists": there, "files": files, "bytes": bytes, "made": opened.created, "missing": left_out,
-            }));
+            }))?;
+            return whole(cx, &left_out);
         }
-        return cx.print(&format!(
+        cx.print(&format!(
             "azdrive restore dir: dry run, nothing is changed.\nbackup     {}\ninto       {}\nholds      {files} files, {}\n",
             session::shown(cx.settings, &key),
             shown_path(&target),
             timefmt::size(bytes)
-        ));
+        ))?;
+        return whole(cx, &left_out);
     }
 
     let now = cx.parts.clock.now();
@@ -559,18 +584,18 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         None
     };
     if let Err(failure) = work.rename(&target, WHAT) {
-        if let Some(old) = &old {
-            let _ = fs::rename(old, &target);
-        }
-        return Err(failure);
+        return Err(match &old {
+            Some(old) => back(old, &target, failure),
+            None => failure,
+        });
     }
     if let Some(parent) = target.parent() {
         let _ = perm::sync_dir(parent);
     }
     let old = old.map(|p| p.display().to_string());
     if cx.settings.json {
-        return cx.print_json(&json!({
-            "ok": true,
+        cx.print_json(&json!({
+            "ok": left_out.is_empty(),
             "command": WHAT,
             "backup": session::shown(cx.settings, &key),
             "made": opened.created,
@@ -583,7 +608,8 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "without_setuid": lacks.setuid,
             "unknown_accounts": strangers,
             "not_set": lacks.others,
-        }));
+        }))?;
+        return whole(cx, &left_out);
     }
     cx.note(&format!(
         "restore dir: {} into {} ({files} files, {}, from the backup of {} UTC on {})",
@@ -600,20 +626,12 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let names = strangers.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
         let _ = writeln!(cx.io.stderr, "azdrive: warning: this computer has no user or group {names}. Their files keep the number of the other computer");
     }
-    say_lacks(cx, &lacks, &left_out);
-    Ok(())
+    say_lacks(cx, &lacks);
+    whole(cx, &left_out)
 }
 
-fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks, left_out: &[String]) {
+fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
     let first = |names: &[String]| names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
-    if !left_out.is_empty() {
-        let _ = writeln!(
-            cx.io.stderr,
-            "azdrive: warning: {} thing(s) could not be read when the backup was made, so they are missing: {}",
-            left_out.len(),
-            first(left_out)
-        );
-    }
     if lacks.owners > 0 {
         let _ = writeln!(
             cx.io.stderr,

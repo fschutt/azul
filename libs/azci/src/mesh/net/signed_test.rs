@@ -1,67 +1,81 @@
 use super::*;
-use crate::mesh::net::{devices::ROLE_MEMBER, scratch};
+use crate::mesh::net::{members::Role, scratch};
 
 fn tree() -> String {
     format!("sha384:{}", "0".repeat(96))
 }
 const NOW: u64 = 1_800_000_000;
 
-fn setup() -> (Identity, Identity, Device) {
+fn setup() -> (Identity, Identity, Member) {
     let (submitter, boxed) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let device = Device::of(&submitter, "mac", ROLE_MEMBER);
-    (submitter, boxed, device)
+    let member = Member::of(&submitter, "mac", Role::Member);
+    (submitter, boxed, member)
+}
+
+/// The box reads the job of `from`, who gives the keys that the list has him by.
+fn read(envelope: &Value, member: &Member, from: &Identity, boxed: &Identity, now: u64) -> Result<Body, String> {
+    open(envelope, member, &from.keys_hex(), &boxed.id_text(), now)
+}
+
+fn read_control(envelope: &Value, member: &Member, from: &Identity, boxed: &Identity, now: u64) -> Result<Control, String> {
+    open_control(envelope, member, &from.keys_hex(), &boxed.id_text(), now)
 }
 
 #[test]
 fn a_job_signed_for_this_box_opens() {
-    let (submitter, boxed, device) = setup();
-    let body = new_body(&submitter, &boxed.id_hex(), &tree(), "command=echo hi\n", NOW).unwrap();
+    let (submitter, boxed, member) = setup();
+    let body = new_body(&submitter, &boxed.id_text(), &tree(), "command=echo hi\n", NOW).unwrap();
     let envelope = sign(&submitter, &body).unwrap();
-    let opened = open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + 5).unwrap();
+    let opened = read(&envelope, &member, &submitter, &boxed, NOW + 5).unwrap();
     assert_eq!(opened, body);
     assert_eq!(opened.expires - opened.issued, JOB_VALID_S);
 }
 
 #[test]
-fn a_job_from_an_unknown_device_or_for_another_box_is_refused() {
-    let (submitter, boxed, device) = setup();
-    let body = new_body(&submitter, &boxed.id_hex(), &tree(), "x", NOW).unwrap();
+fn a_job_from_another_machine_or_for_another_box_is_refused() {
+    let (submitter, boxed, member) = setup();
+    let body = new_body(&submitter, &boxed.id_text(), &tree(), "x", NOW).unwrap();
     let envelope = sign(&submitter, &body).unwrap();
-    // the connection belongs to another id than the signer
-    let stranger = Identity::generate().unwrap();
-    assert!(open(&envelope, &device, &boxed.id_hex(), &stranger.id_hex(), NOW).unwrap_err().contains("another device"));
-    // signed with a key the list does not have for this device
-    let forged = sign(&stranger, &Body { signer: submitter.id_hex(), ..body.clone() }).unwrap();
-    assert!(open(&forged, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).is_err());
+    // the connection belongs to another member than the one that signed
+    let other = Identity::generate().unwrap();
+    let other_member = Member::of(&other, "pc", Role::Member);
+    let relayed = sign(&other, &body).unwrap();
+    assert!(read(&relayed, &other_member, &other, &boxed, NOW).unwrap_err().contains("another machine"));
+    // signed with other keys than the ones of this member, and named as his
+    assert!(read(&relayed, &member, &submitter, &boxed, NOW).is_err());
+    assert!(read(&relayed, &member, &other, &boxed, NOW).unwrap_err().contains("not the public keys"));
+    // a role that this azci does not know sends nothing
+    assert!(read(&envelope, &Member { role: Role::NotKnown, ..member.clone() }, &submitter, &boxed, NOW).unwrap_err().contains("may not send jobs"));
+    assert!(read(&envelope, &Member { role: Role::Agent, ..member.clone() }, &submitter, &boxed, NOW).is_ok());
     // for another box
     let other_box = Identity::generate().unwrap();
-    assert!(open(&envelope, &device, &other_box.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("another box"));
+    assert!(read(&envelope, &member, &submitter, &other_box, NOW).unwrap_err().contains("another box"));
 }
 
 #[test]
 fn a_job_that_expired_or_comes_from_the_future_is_refused_with_the_numbers() {
-    let (submitter, boxed, device) = setup();
-    let body = new_body(&submitter, &boxed.id_hex(), &tree(), "x", NOW).unwrap();
+    let (submitter, boxed, member) = setup();
+    let body = new_body(&submitter, &boxed.id_text(), &tree(), "x", NOW).unwrap();
     let envelope = sign(&submitter, &body).unwrap();
-    let late = open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + JOB_VALID_S + 100).unwrap_err();
+    let late = read(&envelope, &member, &submitter, &boxed, NOW + JOB_VALID_S + 100).unwrap_err();
     assert!(late.contains("expired 100 seconds ago"), "{late}");
-    let early = open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW - SKEW_S - 30).unwrap_err();
+    let early = read(&envelope, &member, &submitter, &boxed, NOW - SKEW_S - 30).unwrap_err();
     assert!(early.contains("in the future"), "{early}");
     // valid for too long
     let long = Body { expires: NOW + JOB_MAX_VALID_S + 1, ..body.clone() };
     let envelope = sign(&submitter, &long).unwrap();
-    assert!(open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("at most"));
+    assert!(read(&envelope, &member, &submitter, &boxed, NOW).unwrap_err().contains("at most"));
 }
 
 #[test]
 fn a_bad_tree_or_nonce_is_refused() {
-    let (submitter, boxed, device) = setup();
-    let body = new_body(&submitter, &boxed.id_hex(), "sha384:12", "x", NOW).unwrap();
+    let (submitter, boxed, member) = setup();
+    let body = new_body(&submitter, &boxed.id_text(), "sha384:12", "x", NOW).unwrap();
     let envelope = sign(&submitter, &body).unwrap();
-    assert!(open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("sha384"));
-    let body = Body { nonce: "zz".to_string(), ..new_body(&submitter, &boxed.id_hex(), &tree(), "x", NOW).unwrap() };
+    assert!(read(&envelope, &member, &submitter, &boxed, NOW).unwrap_err().contains("sha384"));
+    let body = Body { nonce: "zz".to_string(), ..new_body(&submitter, &boxed.id_text(), &tree(), "x", NOW).unwrap() };
     let envelope = sign(&submitter, &body).unwrap();
-    assert!(open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("nonce"));
+    assert!(read(&envelope, &member, &submitter, &boxed, NOW).unwrap_err().contains("nonce"));
 }
 
 #[test]
@@ -81,43 +95,44 @@ fn a_nonce_is_taken_once_and_remembered_across_a_restart() {
 
 #[test]
 fn a_job_that_goes_on_without_its_submitter_says_so_in_the_signed_body() {
-    let (submitter, boxed, device) = setup();
-    let plain = new_body(&submitter, &boxed.id_hex(), &tree(), "x", NOW).unwrap();
+    let (submitter, boxed, member) = setup();
+    let plain = new_body(&submitter, &boxed.id_text(), &tree(), "x", NOW).unwrap();
     assert!(!String::from_utf8(plain.to_bytes()).unwrap().contains("detach"), "a job that ends with its connection signs the bytes it always did");
     let body = Body { detach: true, ..plain };
     let envelope = sign(&submitter, &body).unwrap();
-    let opened = open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).unwrap();
+    let opened = read(&envelope, &member, &submitter, &boxed, NOW).unwrap();
     assert!(opened.detach);
     assert_eq!(opened, body);
 }
 
 #[test]
 fn a_message_about_a_job_opens_only_for_its_box_its_signer_and_its_time() {
-    let (submitter, boxed, device) = setup();
-    let control = new_control(&submitter, &boxed.id_hex(), "attach", "abc-defg-hij", 1234, NOW).unwrap();
+    let (submitter, boxed, member) = setup();
+    let control = new_control(&submitter, &boxed.id_text(), "attach", "abc-defg-hij", 1234, NOW).unwrap();
     let envelope = sign_control(&submitter, &control).unwrap();
-    let opened = open_control(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + 5).unwrap();
+    let opened = read_control(&envelope, &member, &submitter, &boxed, NOW + 5).unwrap();
     assert_eq!((opened.op.as_str(), opened.job.as_str(), opened.offset), ("attach", "abc-defg-hij", 1234));
     assert_eq!(opened, control);
     // the signature of a job is no signature of a message: the domains differ
     let as_job = sign(&submitter, &Body { signer: control.signer.clone(), target: control.target.clone(), tree: tree(), spec: "x".to_string(), nonce: control.nonce.clone(), issued: NOW, expires: NOW + 300, detach: false, sealed: None }).unwrap();
     let swapped = json!({"v": 1, "body": hex(&control.to_bytes()), "sig": as_job["sig"]});
-    assert!(open_control(&swapped, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).is_err());
+    assert!(read_control(&swapped, &member, &submitter, &boxed, NOW).is_err());
     // another connection, another box, a message that ran out
-    let stranger = Identity::generate().unwrap();
-    assert!(open_control(&envelope, &device, &boxed.id_hex(), &stranger.id_hex(), NOW).unwrap_err().contains("the message is signed by another device"));
+    let other = Identity::generate().unwrap();
+    let relayed = sign_control(&other, &control).unwrap();
+    assert!(read_control(&relayed, &Member::of(&other, "pc", Role::Member), &other, &boxed, NOW).unwrap_err().contains("the message is signed by another machine"));
     let other_box = Identity::generate().unwrap();
-    assert!(open_control(&envelope, &device, &other_box.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("the message is signed for another box"));
-    let late = open_control(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + JOB_VALID_S + 100).unwrap_err();
+    assert!(read_control(&envelope, &member, &submitter, &other_box, NOW).unwrap_err().contains("the message is signed for another box"));
+    let late = read_control(&envelope, &member, &submitter, &boxed, NOW + JOB_VALID_S + 100).unwrap_err();
     assert!(late.contains("the message expired 100 seconds ago"), "{late}");
 }
 
 #[test]
 fn a_message_names_an_operation_and_a_code_that_a_box_knows() {
-    let (submitter, boxed, device) = setup();
+    let (submitter, boxed, member) = setup();
     let ask = |op: &str, job: &str| {
-        let control = new_control(&submitter, &boxed.id_hex(), op, job, 0, NOW).unwrap();
-        open_control(&sign_control(&submitter, &control).unwrap(), &device, &boxed.id_hex(), &submitter.id_hex(), NOW)
+        let control = new_control(&submitter, &boxed.id_text(), op, job, 0, NOW).unwrap();
+        read_control(&sign_control(&submitter, &control).unwrap(), &member, &submitter, &boxed, NOW)
     };
     for op in OPS {
         assert!(ask(op, "abc-defg-hij").is_ok(), "{op}");

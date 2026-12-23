@@ -3,7 +3,7 @@
 //!
 //! The app answers by path: `/health`, `/ok`, `/echo` (the request as text), `/slow?ms=N`, `/big?n=N`, `/nolen?n=N` (a body that
 //! ends with the connection), `/die` (the process exits), `/hang` (no answer), `/headers` (the headers an app sets that the runner
-//! removes or keeps), `/env?name=NAME`, `/pid`. The file `unhealthy` in the folder named by `AZRUN_FAKE_APP_FLAGS` makes `/health`
+//! removes or keeps), `/env?name=NAME`, `/pid`, `/` (a page without an end where the file `front-without-end` is). The file `unhealthy` in the folder named by `AZRUN_FAKE_APP_FLAGS` makes `/health`
 //! answer 500, the file `full` there makes it say that the cache of compiled files is full.
 
 use std::{
@@ -142,6 +142,12 @@ fn serve_one(mut stream: TcpStream) {
                 respond(&mut stream, "200 OK", &[], b"ok", true);
             }
         }
+        // The first page of an app that comes to no end.
+        "/" if Path::new(&std::env::var("AZRUN_FAKE_APP_FLAGS").unwrap_or_default()).join("front-without-end").exists() => {
+            while stream.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
         "/ok" => respond(&mut stream, "200 OK", &[("Content-Type", "text/plain")], b"ok", true),
         "/echo" => {
             let mut text = format!("{method} {target}\n");
@@ -193,9 +199,17 @@ pub fn rig(limits: Limits) -> Rig {
     let first = probe.local_addr().unwrap().port().min(65_000);
     drop(probe);
     let limits = Limits { port_first: first, port_last: first + 29, ..limits };
-    let site = Arc::new(SiteShared { logs: Logs::open(None, &limits), gate: Gate::new(1) });
-    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), limits });
+    let site = Arc::new(SiteShared::new(Logs::open(None, &limits), Gate::new(1)));
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), limits, crews: Default::default(), caps: Default::default() });
     Rig { scratch, ctx, site }
+}
+
+/// Gives the apps of a rig memory caps in a folder that no kernel looks at, and returns the folder.
+pub fn with_caps(rig: &mut Rig) -> PathBuf {
+    let home = rig.scratch.path().join("caps");
+    std::fs::create_dir(&home).unwrap();
+    Arc::get_mut(&mut rig.ctx).unwrap().caps = Arc::new(crate::cap::Caps::at(home.clone(), 4096));
+    home
 }
 
 pub fn plan(rig: &Rig, version: u64, limits_toml: &str, env_extra: &str) -> Plan {
@@ -207,7 +221,7 @@ pub fn plan_full(rig: &Rig, version: u64, mode: Mode, limits_toml: &str, run_ext
     let dir = version_dir(rig, version, limits_toml, run_extra, env_extra);
     let text = std::fs::read_to_string(dir.join("sdt.toml")).unwrap();
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None }, &meta).unwrap()
+    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None }, &meta).unwrap()
 }
 
 /// A live plan whose `sdt.toml` has `extra` after its tables (a route, for example).
@@ -217,7 +231,7 @@ pub fn plan_with_toml(rig: &Rig, version: u64, limits_toml: &str, extra: &str) -
     let text = author_toml_full("blog.test", limits_toml, "", "", extra);
     std::fs::write(dir.join("sdt.toml"), &text).unwrap();
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None }, &meta).unwrap()
+    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None }, &meta).unwrap()
 }
 
 /// Writes the folder of a version (`sdt.toml` in the author's form and an empty `tree/`) and returns it.

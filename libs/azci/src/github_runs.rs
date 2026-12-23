@@ -16,7 +16,7 @@ use crate::{
     door_http::Answer,
     github_api::{broken, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
     job::Code,
-    runs_view::{self, JobRow, RunRow, Standing},
+    runs_view::{self, JobRow, RunRow},
 };
 
 /// How many runs are looked at.
@@ -39,18 +39,6 @@ struct Artifact {
     name: String,
     job: String,
     folder: PathBuf,
-}
-
-fn state_of(standing: Standing) -> (&'static str, Option<&'static str>) {
-    match standing {
-        Standing::Waiting => ("queued", None),
-        Standing::Running => ("in_progress", None),
-        Standing::Passed | Standing::Unchanged => ("completed", Some("success")),
-        Standing::Cancelled => ("completed", Some("cancelled")),
-        Standing::Skipped => ("completed", Some("skipped")),
-        // a job that could not run here is not a green one
-        Standing::Failed | Standing::Blocked | Standing::Lost => ("completed", Some("failure")),
-    }
 }
 
 /// The size of the files below a folder.
@@ -88,18 +76,9 @@ impl Local {
         found
     }
 
-    /// A run is green when it ended with 0: one whose jobs were left to GitHub, or whose files did not arrive, is none.
-    fn state_of_run(&self, run: &Run) -> (&'static str, Option<&'static str>) {
-        match (state_of(run.row.standing), runs_view::exit_of_run(&run.dir)) {
-            (("completed", Some("success")), Some(0)) => ("completed", Some("success")),
-            (("completed", Some("success")), _) => ("completed", Some("failure")),
-            (other, _) => other,
-        }
-    }
-
     fn run_json(&self, run: &Run) -> Value {
         let id = run.code.value();
-        let (status, conclusion) = self.state_of_run(run);
+        let (status, conclusion) = run.row.standing.answer();
         let at = crate::clock::iso_time(run.row.started_ms);
         let ended = crate::clock::iso_time(run.row.started_ms + run.row.seconds * 1000);
         let path = files_of(run).first().cloned().unwrap_or_default();
@@ -114,10 +93,10 @@ impl Local {
     }
 
     fn job_json(&self, run: &Run, job: &JobRow) -> Value {
-        let (status, conclusion) = state_of(job.standing);
+        let (status, conclusion) = job.standing.answer();
         let id = job_number(run, job);
         let steps: Vec<Value> = job.code.iter().flat_map(|code| runs_view::steps(&self.store, code)).map(|step| {
-            let (status, conclusion) = state_of(step.standing);
+            let (status, conclusion) = step.standing.answer();
             json!({"number": step.number, "name": step.label, "status": status, "conclusion": conclusion})
         }).collect();
         let at = crate::clock::iso_time(run.row.started_ms);

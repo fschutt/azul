@@ -13,9 +13,8 @@ use std::{collections::BTreeSet, net::SocketAddr, path::Path, process::ExitCode}
 use azci::{
     job::Store,
     mesh::net::{
-        client,
-        devices::{self, Device},
-        keys,
+        client, keys,
+        members::{self, Member, Role},
         rights_net::{self, Follows, Overview},
         util::Home,
     },
@@ -56,18 +55,18 @@ fn found(dir: &Path) -> Result<(), String> {
     }
     let (_, pc, founder) = &homes[0];
     let owner = keys::create_owner(pc)?;
-    let mut list = devices::found_named(pc, &owner, founder, "pc", "bed")?.list;
+    let (network, mut view) = members::found(pc, &owner, founder, "pc", "bed")?;
     for (name, _, identity) in &homes[1..] {
-        list.add(Device::of(identity, name, devices::ROLE_MEMBER))?;
+        (_, view) = network.add(&owner, &Member::of(identity, name, Role::Member))?;
     }
-    let signed = devices::commit(pc, &owner, &list)?;
+    let list = network.text().ok_or("the new network has no list")?;
     for (name, home, _) in &homes {
         if *name != "pc" {
-            devices::offer(home, &signed.envelope)?;
+            drop(members::accept_first(home, &view.name, &view.owner, &list)?);
         }
         for (port, (other, _, identity)) in (base..).zip(&homes) {
             if other != name {
-                client::remember(home, &identity.id_hex(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
+                client::remember(home, &identity.id_text(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
             }
         }
     }
@@ -85,6 +84,8 @@ fn overview() -> Result<(Store, Home, Overview), String> {
 fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
     let (store, home, seen) = overview()?;
     let id = |name: &str| seen.rows.iter().find(|row| row.name == name).map(|row| row.id.clone()).ok_or_else(|| format!("no machine {name} in the network"));
+    let to = id(machine)?;
+    let was = seen.rows.iter().find(|row| row.id == to).map(|row| row.rule.clone()).unwrap_or_default();
     let mut rule = Rule::default();
     for change in changes {
         let (key, value) = change.split_once('=').ok_or_else(|| format!("{change:?} is no NAME=VALUE"))?;
@@ -104,7 +105,7 @@ fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
             _ => return Err(format!("no setting {key:?}")),
         }
     }
-    print(&rights_net::save(&store, &home, &id(machine)?, rule)?);
+    print(&rights_net::save(&store, &home, &to, &was, rule)?);
     Ok(())
 }
 

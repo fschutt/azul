@@ -20,6 +20,7 @@ use crate::{
     ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
     ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
     ws_numbers::{NumbersAct, NumbersUi},
+    ws_outside::{OutAct, OutAnswer, OutCall, OutUi},
     ws_sign_out::Kind,
     ws_site_backend::SiteBackend,
     ws_site_keys::{self, After, KeySheet, KeysAct, KeysAnswer, KeysCall, KeysUi, Step},
@@ -67,6 +68,8 @@ pub(crate) enum SiteAct {
     /// Something about the deploy keys, or a version that one of them uploaded.
     Keys(KeysAct),
     Adv(AdvAct),
+    /// Something about what its app reaches outside: its mail server.
+    Out(OutAct),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -81,6 +84,7 @@ pub(crate) struct SiteUi {
     pub(crate) changes: ChangesUi,
     pub(crate) keys: KeysUi,
     pub(crate) adv: AdvUi,
+    pub(crate) out: OutUi,
     /// The sites whose database is being changed: one change at a time.
     pub(crate) running: BTreeSet<String>,
     /// How the last change of the database of each site ended. It stays until the next one, also when another site is open by then.
@@ -125,12 +129,17 @@ pub(crate) enum Call {
     Changes(Scope),
     Keys(KeysCall),
     Adv(AdvCall),
+    Out(OutCall),
 }
 
 impl Job {
     /// Whether a closed window would stop it in the middle.
     pub(crate) fn is_change(&self) -> bool {
-        matches!(&self.call, Call::Keys(call) if call.is_change())
+        match &self.call {
+            Call::Keys(call) => call.is_change(),
+            Call::Out(call) => call.is_change(),
+            Call::Day | Call::Refresh | Call::Numbers(_) | Call::Changes(_) | Call::Adv(_) => false,
+        }
     }
 
     /// What it does, as far as a sign-out goes.
@@ -152,6 +161,7 @@ pub(crate) enum Answer {
     Changes { scope: Scope, result: Result<Seen, Words> },
     Keys { host: String, answer: Box<KeysAnswer> },
     Adv { host: String, answer: Box<AdvAnswer> },
+    Out { host: String, answer: Box<OutAnswer> },
 }
 
 /// The day on the servers of all networks. A network that does not answer is a server that does not; the reason counts when none does.
@@ -255,6 +265,8 @@ pub(crate) fn run(job: Job) -> Answer {
         // A change goes to a page with one network only (`update`), and a look asks the first one.
         Call::Keys(call) => Answer::Keys { answer: Box::new(ws_site_keys::run(&*job.backend, job.stores.as_deref(), job.site.networks.first().map_or("", String::as_str), &host, call)), host },
         Call::Adv(call) => Answer::Adv { answer: Box::new(crate::ws_advdb::run(&*job.backend, job.site.networks.first().map_or("", String::as_str), &host, call)), host },
+        // The servers of all networks: the app runs on each of them.
+        Call::Out(call) => Answer::Out { answer: Box::new(crate::ws_outside::run(&*job.backend, &job.site.networks, &host, call)), host },
     }
 }
 
@@ -298,9 +310,13 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
     match act {
         SiteAct::Pick(host) => {
             st.turn_to(&host);
+            st.out.turn_to(&host);
             st.host = Some(host);
             if st.adv.open {
                 return update(st, model, f, SiteAct::Adv(AdvAct::Look));
+            }
+            if st.out.open {
+                cmds.extend(update(st, model, f, SiteAct::Out(OutAct::Look)));
             }
             // On the pages of the longer times the timer asks for what they show.
             if f.shown && due(st, model, f) {
@@ -390,6 +406,23 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
                 Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
         }
+        SiteAct::Out(act) => {
+            let Some(site) = st.shown(model) else { return cmds };
+            // As above: what is on the screen may belong to a page that is gone.
+            let act = if st.out.turn_to(&site.host) && act != OutAct::Toggle { OutAct::Look } else { act };
+            match crate::ws_outside::update(&mut st.out, act, f.may_manage_servers(model)) {
+                Ok(None) => cmds.push(Cmd::Notice(None)),
+                Ok(Some(call)) => {
+                    if !matches!(call, OutCall::Look) {
+                        st.out.running.insert(site.host.clone());
+                        st.out.told.remove(&site.host);
+                    }
+                    cmds.push(Cmd::Notice(None));
+                    cmds.push(Cmd::Out(Out::Job { busy: call.busy(), job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Out(call) } }));
+                }
+                Err(words) => cmds.push(Cmd::Notice(Some(words))),
+            }
+        }
     }
     cmds
 }
@@ -437,6 +470,10 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
             }
             vec![Cmd::Notice(crate::ws_advdb::apply(&mut st.adv, *answer))]
         }
+        Answer::Out { host, answer } => match crate::ws_outside::apply(&mut st.out, &host, *answer) {
+            Some(words) => vec![Cmd::Notice(Some(words))],
+            None => Vec::new(),
+        },
     }
 }
 
