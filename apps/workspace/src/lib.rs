@@ -194,8 +194,6 @@ mod ws_port25;
 mod ws_programs;
 mod ws_question;
 mod ws_programs_ui;
-mod ws_publish;
-mod ws_publish_ui;
 mod ws_recovery;
 mod ws_requests;
 mod ws_rights;

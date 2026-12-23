@@ -1865,46 +1865,22 @@ azworkspace-groups-handover-to = { $group }: { $person } takes over.
 ## The runners (the settings of the company's runner machines)
 azworkspace-limit-runners = A workspace holds at most { $max } runners.
 azworkspace-runners-not-allowed = Only admins and owners of the workspace may change the runners.
-azworkspace-runners-not-a-runner = This server is not a runner.
 azworkspace-runners-looks-like-value = This looks like a secret, not a name. Type a name such as “PAGES_DEPLOY_KEY”.
 azworkspace-runners-secret-name-empty = Enter a secret name.
 azworkspace-runners-secret-exists = A secret named { $name } is already in the list.
 azworkspace-runners-limit-secrets = At most { $max } secrets allowed.
-azworkspace-runners-limit-secrets-runner = A runner may see at most { $max } secrets.
 azworkspace-runners-unknown-secret = This secret is not in the list.
-azworkspace-runners-secret-removed = { $count ->
-    [one] The secret was taken away from one runner.
-   *[other] The secret was taken away from { $count } runners.
-}
-azworkspace-runners-agent-name-empty = Enter an agent name.
-azworkspace-runners-agent-exists = An agent named { $name } is already in the list.
-azworkspace-runners-limit-agents = At most { $max } agents allowed.
-azworkspace-runners-unknown-agent = This agent is not in the list.
-azworkspace-runners-agent-unconfirmed = Confirm the agent first. It may send runs to a runner only after an admin has looked at it.
-azworkspace-runners-compute-confirm = Say first that you understand what this does.
-azworkspace-runners-compute-check-failed = The last check of this runner found a problem. Fix it before you turn this on.
 azworkspace-runners-heal = { $count ->
     [one] One entry of the runner settings did not fit any more and was dropped.
    *[other] { $count } entries of the runner settings did not fit any more and were dropped.
 }
 azworkspace-runners-state-ok = In order
 azworkspace-runners-state-unknown = Not checked yet
-azworkspace-runners-duty-build = Builds
-azworkspace-runners-duty-test = Tests
 azworkspace-runners-sign-failed = The settings could not be signed. Reason: { $why }.
 azworkspace-runners-settings-bad = Could not read this settings file.
 azworkspace-runners-settings-too-big = The settings file is larger than { $max } bytes.
 azworkspace-runners-settings-too-new = This settings file has layout { $version }. This app reads up to layout { $newest }.
 azworkspace-runners-settings-unverified = The signature of the settings could not be checked. Reason: { $why }.
-azworkspace-runners-settings-changed = The settings changed after they were signed. Sign them again.
-azworkspace-runners-job-unknown-runner = This runner is not in the signed settings.
-azworkspace-runners-job-no-build = This runner may not build.
-azworkspace-runners-job-no-test = This runner may not run tests.
-azworkspace-runners-job-compute-off = This runner does not take part in confidential compute.
-azworkspace-runners-job-compute-secret = Confidential compute jobs cannot access secrets.
-azworkspace-runners-job-offload = This runner does not accept offloaded team jobs.
-azworkspace-runners-job-agent = The agent { $name } may not send runs to this runner.
-azworkspace-runners-job-secret = This runner may not see the secret { $name }.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runners
@@ -1912,39 +1888,57 @@ azworkspace-view-runners = Runners
 azworkspace-view-runs = Runs
 azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
-azworkspace-view-compute = Compute
 azworkspace-view-times = Time
 azworkspace-view-ci-jobs = CI jobs
 azworkspace-server-role = Purpose
+azworkspace-advanced-open = Advanced
+azworkspace-advanced-close = Close Advanced
+azworkspace-advanced-changed = { $count } changed
+azworkspace-runner-may = Runs it takes
+azworkspace-runner-builds = Builds
+azworkspace-runner-tests = Tests
+azworkspace-runner-heavy = Heavy runs of other machines
+azworkspace-runner-heavy-by-size = On with 4 processors and 8 GB or more
+azworkspace-runner-compute = Confidential compute
+azworkspace-runner-compute-idle = Only while idle
+azworkspace-runner-compute-no-hardware = The processor has no active AMD SEV-SNP or Intel TDX.
+azworkspace-runner-secrets = Secrets its runs get
+azworkspace-runner-secrets-every = All that azci.json names and the machine approved
+azworkspace-runner-senders = Who may send runs
+azworkspace-runner-senders-every = Every machine of the network
+azworkspace-runner-defaults = Back to defaults
+azworkspace-runner-is-default = These are the defaults.
+azworkspace-runner-nothing-new = Nothing changed
+azworkspace-runner-follows-defaults = Follows the defaults
+azworkspace-runner-follows = Follows version { $version }
+azworkspace-runner-follows-since = Follows version { $version } since { $day }, { $clock }
+azworkspace-runner-older = Version { $version } has not arrived yet.
+azworkspace-runner-not-reached = Not reached
+azworkspace-runner-stopped = Takes no runs: { $why }
+azworkspace-runner-stop-no-network = it is in no network
+azworkspace-runner-stop-gone = its settings are missing
+azworkspace-runner-stop-older = its settings are older than the ones it had
+azworkspace-runner-stop-signature = its settings are not signed by the owner of the network
+azworkspace-runner-stop-other-network = its settings are for another network
+azworkspace-runner-stop-update = its azci is too old for these settings
+azworkspace-runner-stop-damaged = its settings are damaged
+azworkspace-runner-stop-system = its disk or keychain gave an error
+azworkspace-runner-stop-unknown = it gives a reason that this app does not know
+azworkspace-runner-is-agent = Agent: only sends runs
+azworkspace-runner-agent-on = { $name } is an agent now.
+azworkspace-runner-agent-off = { $name } is no agent any more.
+azworkspace-runner-saved = The settings of { $name } are saved.
+azworkspace-runner-overtaken = The settings of { $name } were changed elsewhere meanwhile. The page shows the new ones.
+azworkspace-runner-gone = This machine is no longer in the network.
+azworkspace-runner-no-network = This computer is in no network of runners.
+azworkspace-runner-no-owner-key = Only the computer that created the network can change this.
+azworkspace-runner-rules-failed = The settings of the runners could not be read or saved. Reason: { $why }.
 azworkspace-runners-add = Add runner
 azworkspace-runners-empty = No runner yet
-azworkspace-runners-tag-build = Builds
-azworkspace-runners-tag-test = Tests
-azworkspace-runners-tag-compute = Compute on
-azworkspace-runners-count-secrets = { $count ->
-    [one] 1 secret
-   *[other] { $count } secrets
-}
-azworkspace-runners-count-agents = { $count ->
-    [one] 1 agent
-   *[other] { $count } agents
-}
-azworkspace-runners-none-open = No runner is open.
 azworkspace-runners-sheet-runner = Runner
-azworkspace-runners-detail-may = Permissions
-azworkspace-runners-offload = Take heavy runs from team computers
-azworkspace-runners-secrets-title = Secrets
-azworkspace-runners-secrets-none = No secrets yet
-azworkspace-runners-agents-title = Agents that may send runs
-azworkspace-runners-agents-none = No agents yet
-azworkspace-runners-agent-waiting = Not confirmed yet
-azworkspace-runners-compute-line-off = Confidential compute is off for this runner.
-azworkspace-runners-compute-line-idle = Confidential compute enabled when runner is idle.
-azworkspace-runners-compute-line-always = Confidential compute is on for this runner, also while it works.
 azworkspace-secrets-add = Add secret
 azworkspace-secrets-empty = No secrets yet
 azworkspace-secrets-seen-by = Seen by: { $runners }
-azworkspace-secrets-seen-by-none = No runner sees it.
 azworkspace-secrets-rename = Rename
 azworkspace-secrets-remove = Remove
 azworkspace-secrets-sheet-new = New secret name
@@ -1956,38 +1950,8 @@ azworkspace-secrets-name-note = Type the name, not the value.
 azworkspace-secrets-add-go = Add secret
 azworkspace-secrets-rename-go = Rename
 azworkspace-secrets-remove-title = Remove { $name }?
-azworkspace-secrets-remove-lead = Removes the name from the list and from every runner.
+azworkspace-secrets-remove-lead = Removes the name from the list.
 azworkspace-secrets-remove-go = Remove secret
-azworkspace-agents-add = Add agent
-azworkspace-agents-empty = No agents yet
-azworkspace-agents-confirmed = Confirmed
-azworkspace-agents-waiting = Awaiting confirmation
-azworkspace-agents-sends-to = Sends runs to: { $runners }
-azworkspace-agents-sends-to-none = Sends runs to no runner.
-azworkspace-agents-confirm = Confirm
-azworkspace-agents-remove = Remove
-azworkspace-agents-sheet-new = New agent
-azworkspace-agents-sheet-remove = Remove agent
-azworkspace-agents-name = Name
-azworkspace-agents-name-placeholder = Docs agent
-azworkspace-agents-add-go = Add agent
-azworkspace-agents-remove-title = Remove { $name }?
-azworkspace-agents-remove-lead = Removes the agent from the list and from every runner.
-azworkspace-agents-remove-go = Remove agent
-azworkspace-compute-title = Confidential compute
-azworkspace-compute-info = Runners that take part can get encrypted jobs from other teams while they are idle. You cannot read these jobs, and they cannot read your files or secrets. They use the processor and memory of the runner.
-azworkspace-compute-note = Not active yet: no runner takes encrypted jobs.
-azworkspace-compute-empty = No runner yet. Add one on the Runners tab.
-azworkspace-compute-off = Off
-azworkspace-compute-on = On
-azworkspace-compute-on-since = On since { $date }
-azworkspace-compute-idle-only = Only while idle
-azworkspace-compute-turn-on = Turn on
-azworkspace-compute-turn-off = Turn off
-azworkspace-compute-sheet-title = Turn on confidential compute
-azworkspace-compute-sheet-lead = { $runner } may then be given sealed jobs from other teams.
-azworkspace-compute-understand = I understand what this means.
-azworkspace-compute-go = Turn on
 azworkspace-groups-unnamed = Unnamed group
 
 # Follow-up lane: Epik as a registrar (WS-27)
@@ -3103,23 +3067,11 @@ azworkspace-groups-delete-warning = A deleted group cannot be brought back.
 azworkspace-groups-delete-go = Delete group
 azworkspace-groups-deleted = { $name } was deleted
 
-# ---- publishing the settings of the runners (ws_publish.rs, ws_publish_ui.rs, runner_publish) ----
-azworkspace-publish-title = Runner settings
-azworkspace-publish-info = Runners read their rights from one signed file in the drive folder.
+# ---- the folder of the signed files ----
 azworkspace-publish-folder = Folder: { $folder }
 azworkspace-publish-no-folder = Your drive has no folder yet. Set one under Mail > Sync.
 azworkspace-publish-give-folder = Select folder
-azworkspace-publish-go = Publish settings
-azworkspace-publish-again = Publish again
-azworkspace-publish-state-never = No pages published yet.
-azworkspace-publish-state-current = Published as version { $rev }. The runners read this version.
-azworkspace-publish-state-changed = Changed since version { $rev }. Publish again so that the runners see it.
 azworkspace-publish-needs-folder = Select your drive folder first.
-azworkspace-publish-done = { $count ->
-    [one] Published version { $rev } for one runner.
-   *[other] Published version { $rev } for { $count } runners.
-}
-azworkspace-busy-publish = Publishing settings
 azworkspace-runners-publish-failed = The settings could not be written to { $folder }. Reason: { $why }.
 azworkspace-runners-publish-folder-missing = The folder { $folder } is not there.
 
@@ -3415,7 +3367,7 @@ azworkspace-kept-gone = This value is no longer shown.
 azworkspace-kept-saved = { $name } is saved as version { $version }.
 azworkspace-kept-rotated = { $name } has a new random value. It is version { $version }.
 azworkspace-kept-edited = { $name } is saved as version { $version }.
-azworkspace-kept-deleted = { $name } is deleted with { $versions } versions. It left the lists of { $runners } runners.
+azworkspace-kept-deleted = { $name } is deleted with { $versions } versions.
 azworkspace-store-sheet-connect = Connect store
 azworkspace-store-name = Store name
 azworkspace-store-name-ph = team-turso
@@ -3467,7 +3419,6 @@ azworkspace-kept-rotate-go = Replace value
 azworkspace-kept-sheet-delete = Delete secret
 azworkspace-kept-delete-title = Delete { $name } from { $store }?
 azworkspace-kept-delete-lead = Deletes the secret and all its versions. This can't be undone.
-azworkspace-kept-delete-runners = These runners may see it now: { $runners }. The name leaves their lists.
 azworkspace-kept-delete-other-scope = A secret of the same name in another scope stays, so the runners keep seeing the name.
 azworkspace-kept-delete-go = Delete secret
 
@@ -3919,8 +3870,6 @@ azworkspace-team-too-big = { $what } is too big to be shared.
 azworkspace-team-line-unreadable = A change of somebody else could not be read.
 azworkspace-team-line-newer = A change was made with a newer version of this app ({ $version }).
 azworkspace-team-nobody = This computer is not in the shared workspace.
-azworkspace-team-too-old = The signed list of the workspace is older than a day and cannot be read now ({ $why }).
-azworkspace-team-not-yours = You manage no server in this workspace, so no other server gets your secrets.
 azworkspace-team-member-twice = This member is another person already.
 azworkspace-team-other-key = Somebody confirmed another key for { $name }. Check it before you use it.
 azworkspace-team-overtaken = { $name }: somebody else changed this at the same time. Their change was kept.
@@ -4714,8 +4663,6 @@ azworkspace-times-slower-was = { $before } before, { $now } now, on { $machine }
 azworkspace-times-machines = Machines
 
 # Databases: Advanced
-azworkspace-advdb-open = Advanced
-azworkspace-advdb-close = Close Advanced
 azworkspace-advdb-nothing = This site has no database yet.
 azworkspace-advdb-unknown = No answer from the servers yet.
 azworkspace-advdb-running = A change of this database is running.
@@ -4837,7 +4784,7 @@ azworkspace-outside-hosts-old-version = Old version
 azworkspace-outside-hosts-sign-in = No login
 azworkspace-outside-hosts-not-tls = Not HTTPS
 azworkspace-outside-hosts-other-name = HTTPS for another host
-azworkspace-ask-outside-title = Remove the mail server?
+azworkspace-ask-outside-title = Remove mail server?
 azworkspace-ask-outside = { $site } sends no mails any more.
 
 # ---- questions before something that cannot be taken back, and what was missing (21 December) ----

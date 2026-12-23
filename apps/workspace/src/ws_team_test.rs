@@ -13,7 +13,6 @@ use azworkspace_core::{
 use super::*;
 use crate::{
     ws::Services,
-    ws_team_work::Stop,
     ws_actions::{reduce as press_one, Act},
     ws_e2e::press,
     ws_login::LoginAct,
@@ -471,11 +470,6 @@ fn an_owner_who_was_put_out_does_not_lose_her_workspace() {
     act(&mut anna, TeamAct::Look);
     assert_eq!((&anna.team.door, anna.team.problem.clone()), (&Door::ClosedToOwner, None));
     assert_eq!((anna.is_stranger(), anna.actor_role()), (false, Some(Role::Owner)));
-    // no secret goes anywhere by a list that cannot be read
-    at_anna.save(&anna);
-    let file = team_file::load(at_anna.dir.path()).unwrap().unwrap();
-    let job = Job { call: Call::Read, place: file.place.clone(), file: Some(file), send: Vec::new(), service: None, keyring: at_anna.keys.clone(), dir: at_anna.dir.path().to_path_buf(), drives: None, now: 1 };
-    assert_eq!(crate::ws_team_work::run(job).result.map(|_| ()).unwrap_err(), Stop::Shut(Door::ClosedToOwner));
     // He would take the only key with him: he stays, and she is told.
     anna.workspace.remove_person("ben@example.org").unwrap();
     act(&mut anna, TeamAct::Look);

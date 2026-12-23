@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_agents",
-    "description": "The Agents tab of the Runners section on a desktop window (1280 x 800, flora): the agents that may send runs to the runners, who each one sends to, whether it is confirmed, Confirm for the one that waits, and Remove. A new agent waits until somebody confirms it.",
+    "description": "The Agents tab of the Runners section on a desktop window (1280 x 800, flora): the machines of the network, each with the switch that makes it an agent. An agent sends runs and takes none.",
     "only_on": [
       "linux",
       "windows",
@@ -53,15 +53,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-frame"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-page-agents"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-agent-add"
       },
       {
         "op": "assert_exists",
@@ -69,19 +61,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agent-row-2"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-agent-confirm-2"
+        "selector": "#workspace-agent-row-1"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-agent-confirm-0"
+        "selector": "#workspace-agent-row-2"
       },
       {
         "op": "find_node_by_text",
-        "text": "Docs agent"
+        "text": "release-agent"
       },
       {
         "op": "assert_response",
@@ -89,23 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Release agent"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Nightly agent"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Awaiting confirmation"
+        "text": "Agent: only sends runs"
       },
       {
         "op": "assert_response",
@@ -120,16 +92,8 @@
         "equals": "agents"
       },
       {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.agents",
-        "equals": 3
-      },
-      {
         "op": "print",
-        "text": "SHOT Agents: three agents, the Nightly agent waits for somebody to confirm it"
+        "text": "SHOT Agents: two machines, one of them an agent"
       },
       {
         "op": "take_screenshot"
