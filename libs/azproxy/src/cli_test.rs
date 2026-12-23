@@ -269,7 +269,11 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     assert_eq!(code, 0, "{err}");
     assert!(builds::read(&home, "pages.test").unwrap().iter().any(|build| build.version == 9));
 
-    // Who wants to know gets a line for each file, and only then.
+    // Who wants to know gets a line for each file, and only then. The template says that no name holds a hash.
+    let settings = site.join("azproxy.json");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("\"hashed_names\": \"off\""), "{text}");
+    std::fs::write(&settings, text.replace("\"hashed_names\": \"off\"", "\"hashed_names\": \"detect\"")).unwrap();
     std::fs::write(site.join("app-0a1b2c3d4e5f.js"), "let a = 1;\n".repeat(400)).unwrap();
     let (code, out, err) = go(&env, &format!("package {} {} --allow .env --files", site.display(), file.display()));
     let script = out.lines().find(|line| line.contains("  /app-0a1b2c3d4e5f.js  ")).unwrap_or_else(|| panic!("{code} {out} {err}"));
@@ -437,7 +441,7 @@ fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_
     let env = env(&dir);
     let (code, out, err) = go(&env, "template list");
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out.lines().count(), 13, "{out}");
+    assert_eq!(out.lines().count(), azlin_sdt::templates::TEMPLATES.len() + 1, "a line for each, and what to type next: {out}");
     assert!(out.lines().any(|line| line.starts_with("static ") && line.contains(" static ")), "{out}");
     assert!(out.lines().any(|line| line.starts_with("wordpress  php ") && line.ends_with("(azproxy install --runner)")), "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: azproxy template init NAME"));
