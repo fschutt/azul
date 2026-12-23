@@ -26,6 +26,10 @@ impl MailCopies for Told {
             None => SampleCopies.open(ask),
         }
     }
+
+    fn tell(&self, job: &TellJob) -> Outcome<bool> {
+        SampleCopies.tell(job)
+    }
 }
 
 fn window(refuse: Option<&'static str>) -> (Ws, Arc<Told>, String) {

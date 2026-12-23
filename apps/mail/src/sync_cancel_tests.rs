@@ -90,3 +90,14 @@ fn the_footer_has_the_sync_only_while_it_has_something_to_say() {
     assert!(sync_speaks(&SyncState::Failed(String::from("no")), false), "a failure says so");
     assert!(sync_speaks(&SyncState::Idle, true), "the passwords were not fetched yet");
 }
+
+/// The sample account has no password: "Passwords not fetched yet" stood in every picture of the site.
+#[test]
+fn the_sample_account_waits_for_no_password() {
+    use crate::testutil::{MailFolder, TempDir};
+    let dir = TempDir::new("azmail-sample-hint");
+    let sample = crate::sample::sample_account();
+    let own = crate::account::Account { id: "ben@example.com".into(), email: "ben@example.com".into(), ..sample.clone() };
+    assert!(!crate::keys_waiting(&crate::test_app(dir.folder(), vec![sample.clone()])));
+    assert!(crate::keys_waiting(&crate::test_app(dir.folder(), vec![sample, own])), "a person's own account beside it does");
+}

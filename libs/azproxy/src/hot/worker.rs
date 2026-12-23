@@ -249,6 +249,8 @@ impl Worker {
             self.answered(conn, false)?;
         }
         let (mut budget, mut reads) = (MOST_IN_A_ROW, MOST_READS_IN_A_ROW);
+        // The last read took everything that was there: the set says when more has come, and to ask the socket costs as much as an answer.
+        let mut is_drained = false;
         loop {
             match &mut conn.state {
                 State::Sending(sending) => {
@@ -299,9 +301,13 @@ impl Worker {
                             continue;
                         }
                     }
+                    if is_drained {
+                        return Ok(Turn::Waits(For::Reading));
+                    }
                     let mut buffer = std::mem::take(&mut self.buffer);
                     let read = read_now(&mut conn.line.wire, &mut buffer);
                     reads -= 1;
+                    is_drained = took_all(&mut conn.line.wire, &read, buffer.len());
                     let result = match read {
                         Ok(Came::Bytes(0)) => Ok(Some(Turn::Gone)),
                         Ok(Came::Bytes(count)) => {
@@ -326,7 +332,7 @@ impl Worker {
 
     /// Goes on with a connection of HTTP/2. `None` when it is over and everything is sent.
     fn go_on_two(&mut self, (line, empty): (&mut Line, &mut u32), two: &mut Two, name: (u64, u64), hsts: bool) -> io::Result<Option<Turn>> {
-        let mut sent_now = 0;
+        let (mut sent_now, mut is_drained) = (0, false);
         for _ in 0..MOST_IN_A_ROW {
             // What can be said is said, as far as the client and the socket have room.
             let mut blocked = false;
@@ -363,8 +369,12 @@ impl Worker {
             if !two.talk.wants_input() {
                 return Ok(Some(Turn::Waits(For::Writing)));
             }
+            if is_drained {
+                return Ok(Some(Turn::Waits(if blocked { For::Both } else { For::Reading })));
+            }
             let mut buffer = std::mem::take(&mut self.buffer);
             let read = read_now(&mut line.wire, &mut buffer);
+            is_drained = took_all(&mut line.wire, &read, buffer.len());
             let asked = match read {
                 Ok(Came::Bytes(count @ 1..)) => {
                     // The frames that carry nothing are counted by the connection itself.
@@ -591,6 +601,16 @@ fn read_now(wire: &mut Wire, buffer: &mut [u8]) -> io::Result<Came> {
             read
         }
     }
+}
+
+/// Whether a read left nothing behind, neither in the socket as far as one can know nor in the TLS layer. What comes later wakes the thread.
+fn took_all(wire: &mut Wire, read: &io::Result<Came>, room: usize) -> bool {
+    let is_short = matches!(read, Ok(Came::Bytes(count)) if *count > 0 && *count < room);
+    is_short
+        && match wire {
+            Wire::Tls(stream) => !stream.has_ended(),
+            _ => true,
+        }
 }
 
 enum Sent {

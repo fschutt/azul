@@ -18,6 +18,8 @@ use crate::Request;
 
 /// 2026-10-06, a day's start: the day of the orders.
 const T: i64 = 1_791_244_800;
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
 const MONTH: i64 = 30 * DAY;
 /// 7.20 for 720 hours: a cent an hour.
 const PRICE: i64 = 720;
@@ -261,13 +263,13 @@ fn stored(from: i64, now: i64) -> Fill {
     let mut t = from.min(T) - DAY;
     while t < now {
         let holds = u64::from(t >= from) * 1_000;
-        let l = look(&[("b".to_string(), holds)].into(), &seen, t);
+        let l = look(&[("b".to_string(), holds)].into(), &seen, UnixSecs::new(t));
         looks.extend(l.complete.then_some(l.at));
         rows.extend(l.rows.iter().map(|(_, n)| (l.at, *n)));
         seen = l.seen;
         t += HOUR;
     }
-    Fill::new(looks, rows).looked(t - HOUR)
+    Fill::new(looks, rows).looked(UnixSecs::new(t - HOUR))
 }
 
 /// Buy, use it for ten days, give it back, and again: each round costs its ten days. The free first month of the drive
@@ -328,20 +330,20 @@ fn a_begun_hour_is_paid_and_an_empty_drive_costs_nothing() {
     let place = Place {
         tier: "100GB".into(),
         status: "active".into(),
-        until: pool::pool_period_until(T / DAY) + MONTH,
-        made: T,
-        seen: T,
-        given_until: 0,
+        until: Now::new(pool::pool_period_until(T / DAY) + MONTH),
+        made: Now::new(T),
+        seen: Now::new(T),
+        given_until: Now::default(),
         free_until: None,
-        began: 0,
+        began: Now::default(),
         ended: false,
     };
-    let s = settle(&order, Some(&place), &stored(T, T + 1), T + 1);
+    let s = settle(&order, Some(&place), &stored(T, T + 1), Now::new(T + 1));
     assert_eq!((s.used_hours, s.value_cents, s.due_cents), (1, 1, 99));
     // a second payment of the same order is no price: it goes back whole
     order.paid = 200;
     assert_eq!(
-        settle(&order, Some(&place), &stored(T, T + 1), T + 1).due_cents,
+        settle(&order, Some(&place), &stored(T, T + 1), Now::new(T + 1)).due_cents,
         199
     );
 }

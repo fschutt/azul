@@ -2495,16 +2495,21 @@ pub(crate) fn message_body(s: &MailApp, open: &crate::OpenMessage, view: &messag
     }
 }
 
+/// How a mail in HTML scrolls sideways ([`document`]). Down it does not: the box is as tall as the mail, and the bar at
+/// its foot, which stands over the empty foot of the paper, would ask for a second one beside it.
+const SIDEWAYS: &str = "overflow-x: auto; overflow-y: hidden; -azul-scrollbar-visibility: always;";
+
 /// One document on its paper: its sanitized HTML, else its text.
 pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {
     match html {
             // A mail wider than the pane (its paper grows with it, `html.rs`) scrolls sideways
-            // here. The zoom scales what the mail leaves to the paper (an `em` of the pane's
+            // here, and its bar stays: with a bar that shows only while something scrolls, a
+            // newsletter of 600 px looked cut off. The zoom scales what the mail leaves to the paper (an `em` of the pane's
             // font); its own px sizes are its author's - azul has no CSS `zoom` yet.
             // TODO(LAYOUT7, wave 7): once CSS `zoom` lands, this box says `zoom: <s.zoom>%`
             // instead of the `em` (the mail's px sizes scale too, as in Outlook).
             Some(sanitized) => {
-                let mut css = String::from("overflow-x: auto;");
+                let mut css = String::from(SIDEWAYS);
                 if (s.zoom - 100.0).abs() > f32::EPSILON {
                     css.push_str(&format!(" font-size: {:.2}em;", s.zoom / 100.0));
                 }

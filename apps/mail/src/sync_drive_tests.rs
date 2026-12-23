@@ -134,6 +134,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         app_folders: Vec::new(),
         app_ids: crate::migrate::AppIds::default(),
         read_apps: false,
+        apps_for_team: Vec::new(),
     };
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }

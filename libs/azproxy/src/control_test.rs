@@ -103,6 +103,21 @@ fn two_sites_have_two_counters_so_one_bundle_can_hold_a_record_for_each() {
 }
 
 #[test]
+fn a_site_that_is_taken_away_leaves_no_token_of_its_zone_and_no_renewal_behind() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    std::fs::write(crate::acme_dns::file(&site), "a token").unwrap();
+    std::fs::write(site.acme_file(), "settings").unwrap();
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[removal(&bench, 1, "a.example.org")]), NOW).unwrap().applied, 1);
+    let kept = std::fs::read_dir(bench.store.sites_dir().join(".removed")).unwrap().next().unwrap().unwrap().path();
+    for name in [crate::acme_dns::file(&site), site.acme_file()] {
+        let name = name.file_name().unwrap().to_owned();
+        assert!(kept.is_dir() && !kept.join(&name).exists(), "{name:?}");
+    }
+}
+
+#[test]
 fn a_record_that_fails_a_check_changes_nothing_takes_no_counter_and_does_not_stop_the_others() {
     let bench = trusting();
     make_site(&bench, "a.example.org");

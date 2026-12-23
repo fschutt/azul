@@ -319,17 +319,16 @@ fn the_drives_file_comes_first_then_the_pasted_id_and_a_bad_file_is_passed_over_
 }
 
 #[test]
-fn an_id_is_kept_for_the_drive_only_when_asked_and_reads_back() {
-    let dir = TempDir::new("migrate-keep-app");
+fn an_id_for_the_team_is_a_file_that_reads_back() {
+    let dir = TempDir::new("migrate-app-file");
     let drive = dir.0.as_path();
     assert_eq!(read_app(drive, Provider::Google), Ok(None), "reading writes nothing");
     assert!(!drive.join(".azlin").exists(), "and makes no folder");
-    keep_app(drive, Provider::Google, "my-google-id").unwrap();
-    assert!(drive.join(".azlin/mail/settings/google.json").is_file());
+    let file = app_file(Provider::Google, " my-google-id ").unwrap();
+    mirror_app(drive, Provider::Google, Some(&file)).unwrap();
     let kept = read_app(drive, Provider::Google).unwrap().unwrap();
     assert_eq!((kept.provider.as_str(), kept.client_id.as_str()), ("google", "my-google-id"));
-    assert!(keep_app(drive, Provider::Google, "a b").is_err(), "an ID that is none is not kept");
-    assert!(!drive.join(".azlin/mail/settings/google.json.tmp").exists(), "no half-written file is left");
+    assert!(app_file(Provider::Google, "a b").is_err() && app_file(Provider::Google, "").is_err(), "an ID that is none");
     // A folder where the file belongs is no settings file.
     std::fs::create_dir_all(drive.join(Provider::Microsoft.file())).unwrap();
     assert!(read_app(drive, Provider::Microsoft).is_err());
@@ -378,4 +377,31 @@ fn a_sign_in_without_its_app_id_gets_the_one_of_its_provider() {
     // A look-alike host gets no ID of ours.
     assert_eq!(provider_of("https://oauth2.googleapis.com.evil.example/token"), None);
     assert_eq!(provider_of("https://login.microsoftonline.com/common/oauth2/v2.0/token"), Some(Provider::Microsoft));
+}
+
+/// An ID for the whole team waits until a Send / Receive says what became of it. A colleague's other ID stays until the button
+/// is pressed again, and an ID typed meanwhile is not lost with the answer for the one before.
+#[test]
+fn an_id_for_the_team_waits_for_its_answer_and_replaces_only_when_told() {
+    let mut waiting = Vec::new();
+    give(&mut waiting, "a1", Provider::Google, "one");
+    give(&mut waiting, "a1", Provider::Microsoft, "ms");
+    give(&mut waiting, "a2", Provider::Google, "one");
+    assert!(waiting.len() == 3 && waiting.iter().all(ForTeam::goes), "each account and provider for itself");
+    let asked = waiting[0].clone();
+    answered(&mut waiting, &asked, &Shared::Other(String::from("theirs")));
+    assert!(!waiting[0].goes(), "it does not go by itself");
+    give(&mut waiting, "a1", Provider::Google, "one");
+    assert!(waiting[0].goes() && waiting[0].replace);
+    give(&mut waiting, "a1", Provider::Google, "two");
+    answered(&mut waiting, &asked, &Shared::There);
+    let ids: Vec<&str> = waiting.iter().map(|app| app.id.as_str()).collect();
+    assert_eq!(ids, ["ms", "one", "two"], "the answer was for the ID before");
+    let last = waiting[2].clone();
+    assert!(!last.replace, "another ID asks anew");
+    answered(&mut waiting, &last, &Shared::Failed(String::from("no")));
+    assert_eq!(waiting.len(), 2);
+    let file = app_file(Provider::Google, "one").unwrap();
+    assert_eq!(app_id_in(&file, Provider::Google).as_deref(), Some("one"));
+    assert_eq!(app_id_in(&file, Provider::Microsoft), None);
 }

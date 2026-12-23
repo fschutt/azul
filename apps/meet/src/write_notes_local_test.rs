@@ -9,7 +9,7 @@ use azul_localai::{
     summary::Source,
 };
 
-use crate::write_notes::{write_notes_checked, write_notes_here, Failure};
+use crate::write_notes::{write_notes_checked, write_notes_here, Failure, KeptWriter};
 
 const TRANSCRIPT: &str = concat!(
     r#"{"t0_us":1000000,"t1_us":4000000,"speaker":"Dana","text":"We will ship the new release on Friday after the final review."}"#,
@@ -42,7 +42,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 fn with_no_writer_installed_the_key_sentences_are_written_and_nothing_is_said_of_a_model() {
     let _words = crate::l10n::in_english();
     let models = temp("none");
-    let (out, problem) = write_notes_here(&models, Some(16_000), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
+    let (out, problem) = write_notes_here((std::path::Path::new(&models), Some(16_000), &KeptWriter::default()), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
     assert_eq!(out.source, Source::Extractive);
     assert_eq!(problem, None);
     assert!(out.markdown.contains("Key sentences extracted without AI generation"), "{}", out.markdown);
@@ -54,7 +54,7 @@ fn a_writer_that_cannot_be_loaded_gives_the_key_sentences_and_its_sentence() {
     let _words = crate::l10n::in_english();
     let models = temp("hollow");
     hollow(&models, &QWEN3_0_6B);
-    let (out, problem) = write_notes_here(&models, Some(16_000), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
+    let (out, problem) = write_notes_here((std::path::Path::new(&models), Some(16_000), &KeptWriter::default()), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
     assert_eq!(out.source, Source::Extractive, "the model failed, so the key sentences wrote the notes");
     assert!(out.markdown.contains("Key sentences extracted without AI generation"), "{}", out.markdown);
     let why = problem.expect("the room's view says why");
@@ -66,7 +66,7 @@ fn a_writer_that_cannot_be_loaded_gives_the_key_sentences_and_its_sentence() {
 fn a_stop_ends_the_run_before_any_model_is_loaded() {
     let models = temp("stop");
     hollow(&models, &QWEN3_0_6B);
-    assert_eq!(write_notes_here(&models, None, "Launch", TRANSCRIPT, None, &|| true).err(), Some(Failure::Stopped));
+    assert_eq!(write_notes_here((std::path::Path::new(&models), None, &KeptWriter::default()), "Launch", TRANSCRIPT, None, &|| true).err(), Some(Failure::Stopped));
     drop(fs::remove_dir_all(models));
 }
 
@@ -127,7 +127,7 @@ fn the_writer_model_writes_the_notes_of_a_small_meeting() {
     let _words = crate::l10n::in_english();
     let started = std::time::Instant::now();
     let free = azul_appkit::ai_page::free_ram_mb();
-    let (out, problem) = write_notes_here(&proof_models(), free, "Release night", MEETING, None, &|| false).expect("notes");
+    let (out, problem) = write_notes_here((std::path::Path::new(&proof_models()), free, &KeptWriter::default()), "Release night", MEETING, None, &|| false).expect("notes");
     println!("AZLIN_PROOF_NOTES free memory {free:?} MB, took {} ms, problem {problem:?}", started.elapsed().as_millis());
     println!("AZLIN_PROOF_NOTES source {:?}\n{}", out.source, out.markdown);
     assert_eq!(problem, None);
@@ -146,7 +146,7 @@ fn the_writer_model_writes_the_notes_of_a_small_meeting() {
 fn the_smaller_writer_writes_the_notes_when_the_free_memory_is_short() {
     let _words = crate::l10n::in_english();
     let started = std::time::Instant::now();
-    let (out, problem) = write_notes_here(&proof_models(), Some(2_000), "Release night", MEETING, None, &|| false).expect("notes");
+    let (out, problem) = write_notes_here((std::path::Path::new(&proof_models()), Some(2_000), &KeptWriter::default()), "Release night", MEETING, None, &|| false).expect("notes");
     println!("AZLIN_PROOF_NOTES small writer took {} ms, problem {problem:?}", started.elapsed().as_millis());
     println!("AZLIN_PROOF_NOTES source {:?}\n{}", out.source, out.markdown);
     assert_eq!(problem, None);

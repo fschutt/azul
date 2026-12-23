@@ -67,9 +67,8 @@ fn login_item(on: bool, state: &Path) -> String {
         return String::from("no home or config folder");
     };
     if on {
-        let made = std::env::current_exe()
-            .map_err(|e| e.to_string())
-            .and_then(|binary| autostart::enable(system, &home, &config, &binary, state).map_err(|e| e.to_string()));
+        let made = autostart::Program::this(&[], false)
+            .and_then(|program| autostart::enable(system, &home, &config, &program, state).map_err(|e| e.to_string()));
         match made {
             Ok(path) => format!("AZUL_BRIDGE_AUTOSTART on {}", path.display()),
             Err(e) => format!("the login item could not be made: {e}"),

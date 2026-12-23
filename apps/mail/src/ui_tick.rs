@@ -200,7 +200,14 @@ pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny) {
 /// The app's life: a phone lets the app look for mail now and then while it is not on the screen
 /// (`azul_appkit::background`).
 extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    if info.get_lifecycle_event().into_option() != Some(LifecycleEvent::CheckNow) {
+    let event = info.get_lifecycle_event().into_option();
+    with_app(&mut data, |s, _| match event {
+        Some(LifecycleEvent::Paused) => s.kept_kev.away(true),
+        Some(LifecycleEvent::Resumed) => s.kept_kev.away(false),
+        Some(LifecycleEvent::LowMemory) => s.kept_kev.let_go(),
+        _ => {}
+    });
+    if event != Some(LifecycleEvent::CheckNow) {
         return Update::DoNothing;
     }
     with_app(&mut data, |s, app| {
@@ -217,7 +224,12 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 extern "C" fn on_tick(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let mut callback_info = info.callback_info;
-    let changed = with_app(&mut data, |s, app| tick(s, &mut callback_info, app)).unwrap_or(false);
+    let changed = with_app(&mut data, |s, app| {
+        // the model that sorted mail goes when nothing asked it for the time of the settings
+        s.kept_kev.let_go_if_idle(azul_localai::keep::now_ms(), azul_appkit::ai_page::settings_of_ref(&s.kit).idle_minutes);
+        tick(s, &mut callback_info, app)
+    })
+    .unwrap_or(false);
     if changed {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {

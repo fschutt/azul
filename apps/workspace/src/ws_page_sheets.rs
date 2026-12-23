@@ -17,11 +17,11 @@ use crate::{
     screen::Facts,
     ws_actions::Act,
     ws_connect::ConnectUi,
-    ws_deploy::DeployUi,
+    ws_deploy::{DeployAct, DeployUi},
     ws_group_sheets::said_words,
     ws_groups::date_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN},
-    ws_look::{self, button, controls, field, heading, muted, plain, primary},
+    ws_look::{self, button, controls, danger, field, heading, muted, plain, primary},
     ws_pages::{page_behind, page_name, PageField, PageSheet, PagesAct, PagesUi},
     ws_pages_ui::{act, key, page_card, remove_button},
     ws_runners_ui::switch,
@@ -191,10 +191,21 @@ fn versions(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &s
 
 fn remove(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let name = page_name(model, id);
-    let mut rows = vec![heading(&t_args("azworkspace-pages-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-pages-remove-lead"))];
+    let heading = heading(&t_args("azworkspace-pages-remove-title", &[("name", Arg::from(name.as_str()))]));
+    let off_the_list = act(PagesAct::RemovePage(id.to_string()));
+    // a page that servers have is taken off them first; the list alone is for a server that will never answer again
+    let mut rows = match model.page(id).filter(|_| crate::ws_deploy::why_not(model, f, id).is_none()).filter(|page| !page.address.is_empty()) {
+        Some(page) => {
+            let lead = t_args("azworkspace-pages-remove-lead-served", &[("host", Arg::from(page.address.as_str()))]);
+            let list = button(app, "azworkspace-pages-remove-list", "workspace-page-remove-list", off_the_list);
+            let go = danger(app, "azworkspace-pages-remove-offline", "workspace-page-remove-go", Act::Deploy(DeployAct::Remove(id.to_string())));
+            vec![heading, plain(&lead), muted(&t("azworkspace-pages-remove-list-note")), foot(app, None, controls(vec![list, go]))]
+        }
+        None => vec![heading, plain(&t("azworkspace-pages-remove-lead")), foot(app, None, remove_button(app, "workspace-page-remove-go", off_the_list))],
+    };
+    let foot = rows.pop();
     rows.extend(said_words(f.notice));
-    let go = remove_button(app, "workspace-page-remove-go", act(PagesAct::RemovePage(id.to_string())));
-    rows.push(foot(app, None, go));
+    rows.extend(foot);
     rows
 }
 

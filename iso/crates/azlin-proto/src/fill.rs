@@ -12,6 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hrana::Stmt;
+use crate::units::{ByteSize, NodeClock, Secs, UnixSecs};
+
+/// A time on the clock of the leader that looked.
+type Stamp = UnixSecs<NodeClock>;
 
 /// The seconds of an hour, and the hours of a day.
 const HOUR: i64 = 3_600;
@@ -30,8 +34,8 @@ pub struct Seen {
 /// What one look writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
-    /// The start of its hour, unix seconds.
-    pub at: i64,
+    /// The start of its hour.
+    pub at: Stamp,
     /// It names every bucket that holds something.
     pub complete: bool,
     /// A bucket and its bytes; 0: it holds nothing any more.
@@ -40,10 +44,19 @@ pub struct Look {
     pub seen: Seen,
 }
 
+/// The hour `t` is in, counted from 1970.
+fn hour_of(t: Stamp) -> i64 {
+    t.get().div_euclid(HOUR)
+}
+
+fn start_of(hour: i64) -> Stamp {
+    Stamp::new(hour * HOUR)
+}
+
 /// The look at `buckets` (each with its bytes) at `now`, after `seen`.
 #[must_use]
-pub fn look(buckets: &BTreeMap<String, u64>, seen: &Seen, now: i64) -> Look {
-    let hour = now.div_euclid(HOUR);
+pub fn look(buckets: &BTreeMap<String, u64>, seen: &Seen, now: Stamp) -> Look {
+    let hour = hour_of(now);
     let day = hour.div_euclid(DAY_HOURS);
     let holding: BTreeSet<String> = buckets
         .iter()
@@ -61,7 +74,7 @@ pub fn look(buckets: &BTreeMap<String, u64>, seen: &Seen, now: i64) -> Look {
             .collect()
     };
     Look {
-        at: hour * HOUR,
+        at: start_of(hour),
         complete,
         rows,
         seen: Seen {
@@ -73,7 +86,7 @@ pub fn look(buckets: &BTreeMap<String, u64>, seen: &Seen, now: i64) -> Look {
 
 /// The row of `bucket` in `block` at the hour `at`; `sealed`: its bytes, sealed, or nothing for [`COMPLETE`].
 #[must_use]
-pub fn insert(block: i64, bucket: &str, at: i64, sealed: &str) -> Stmt {
+pub fn insert(block: i64, bucket: &str, at: Stamp, sealed: &str) -> Stmt {
     Stmt::new(
         format!(
             "insert or replace into bucket_fill(block_id, bucket, at, sealed, received_at) values(?1,?2,?3,?4,{})",
@@ -106,8 +119,8 @@ pub struct Hours {
 impl Hours {
     /// The hours that count as used: an hour nobody looked at is one of them.
     #[must_use]
-    pub const fn used(self) -> i64 {
-        self.held as i64 + self.unknown as i64
+    pub const fn used(self) -> Secs {
+        Secs::hours(self.held as u64 + self.unknown as u64)
     }
 }
 
@@ -115,35 +128,35 @@ impl Fill {
     /// From the times of the complete looks and the bucket's own rows (a time and its bytes).
     #[must_use]
     pub fn new(
-        looks: impl IntoIterator<Item = i64>,
-        rows: impl IntoIterator<Item = (i64, u64)>,
+        looks: impl IntoIterator<Item = Stamp>,
+        rows: impl IntoIterator<Item = (Stamp, u64)>,
     ) -> Fill {
         Fill {
-            looks: looks.into_iter().map(|t| t.div_euclid(HOUR)).collect(),
+            looks: looks.into_iter().map(hour_of).collect(),
             bytes: rows
                 .into_iter()
-                .map(|(t, bytes)| (t.div_euclid(HOUR), bytes))
+                .map(|(t, bytes)| (hour_of(t), bytes))
                 .collect(),
             newest: None,
         }
     }
 
-    /// The same, and a leader of its block was there at `at` (unix seconds): the looks that found nothing new leave no row.
+    /// The same, and a leader of its block was there at `at`: the looks that found nothing new leave no row.
     #[must_use]
-    pub fn looked(mut self, at: i64) -> Fill {
-        self.newest = self.newest.max(Some(at.div_euclid(HOUR)));
+    pub fn looked(mut self, at: Stamp) -> Fill {
+        self.newest = self.newest.max(Some(hour_of(at)));
         self
     }
 
-    /// The hours from `from` to `to` (unix seconds), the begun ones included. The hour in which the bucket was found
+    /// The hours from `from` to `to`, the begun ones included. The hour in which the bucket was found
     /// empty again counts as one that held something.
     #[must_use]
-    pub fn hours(&self, from: i64, to: i64) -> Hours {
+    pub fn hours(&self, from: Stamp, to: Stamp) -> Hours {
         let mut out = Hours::default();
         if to <= from {
             return out;
         }
-        let (first, last) = (from.div_euclid(HOUR), (to - 1).div_euclid(HOUR));
+        let (first, last) = (hour_of(from), hour_of(to.minus(Secs::new(1))));
         // the day before is read too: what was there at midnight is there until somebody looks
         let start = (first.div_euclid(DAY_HOURS) - 1) * DAY_HOURS;
         let mut holds = None;
@@ -175,46 +188,49 @@ impl Fill {
         out
     }
 
-    /// The days with a row and the most bytes of each, unix seconds of the day's start.
+    /// The days with a row and the most bytes of each, by the day's start.
     #[must_use]
-    pub fn days(&self) -> Vec<(i64, u64)> {
+    pub fn days(&self) -> Vec<(Stamp, ByteSize)> {
         let mut days: BTreeMap<i64, u64> = BTreeMap::new();
         for (hour, bytes) in &self.bytes {
             let most = days
-                .entry(hour.div_euclid(DAY_HOURS) * DAY_HOURS * HOUR)
+                .entry(hour.div_euclid(DAY_HOURS) * DAY_HOURS)
                 .or_default();
             *most = (*most).max(*bytes);
         }
-        days.into_iter().filter(|(_, bytes)| *bytes > 0).collect()
+        days.into_iter()
+            .filter(|(_, bytes)| *bytes > 0)
+            .map(|(hour, bytes)| (start_of(hour), ByteSize::new(bytes)))
+            .collect()
     }
 
-    /// The first hour with something in it, unix seconds.
+    /// The first hour with something in it.
     #[must_use]
-    pub fn first(&self) -> Option<i64> {
+    pub fn first(&self) -> Option<Stamp> {
         let first = self.bytes.iter().find(|(_, bytes)| **bytes > 0)?;
-        Some(first.0 * HOUR)
+        Some(start_of(*first.0))
     }
 
-    /// The hour in which it was found empty and stayed so, unix seconds; none while it holds something.
+    /// The hour in which it was found empty and stayed so; none while it holds something.
     #[must_use]
-    pub fn end(&self) -> Option<i64> {
+    pub fn end(&self) -> Option<Stamp> {
         let (last, bytes) = self.bytes.iter().next_back()?;
         if *bytes == 0 {
-            return Some(last * HOUR);
+            return Some(start_of(*last));
         }
         // a complete look after its last row did not name it
-        self.looks.range(last + 1..).next().map(|h| h * HOUR)
+        self.looks.range(last + 1..).next().map(|h| start_of(*h))
     }
 
-    /// The newest hour anybody looked, unix seconds.
+    /// The newest hour anybody looked.
     #[must_use]
-    pub fn newest(&self) -> Option<i64> {
+    pub fn newest(&self) -> Option<Stamp> {
         self.looks
             .last()
             .copied()
             .max(self.bytes.keys().next_back().copied())
             .max(self.newest)
-            .map(|h| h * HOUR)
+            .map(start_of)
     }
 }
 

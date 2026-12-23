@@ -1280,3 +1280,40 @@ fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
     fs::create_dir(dir.path().join("mounts/blog.example.org")).unwrap();
     assert!(has_folders(dir.path()), "it may have files, whether it runs or not");
 }
+
+#[test]
+fn each_start_of_a_runner_has_a_mark_of_its_own() {
+    let dir = TempDir::new("runner-mark");
+    let socket = socket_for(dir.path());
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    assert_eq!(runner_mark(dir.path()), None);
+    let first = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mark = runner_mark(dir.path());
+    assert!(mark.is_some() && runner_mark(dir.path()) == mark);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::remove_file(&socket).unwrap();
+    let _second = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(runner_mark(dir.path()).is_some() && runner_mark(dir.path()) != mark);
+    drop(first);
+}
+
+#[test]
+fn the_status_names_a_kernel_that_keeps_no_walls() {
+    let read = |word: &str| Walls::read(&serde_json::json!({ "walls": word }));
+    for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("files", Kept::Files)] {
+        assert_eq!((read(word), read(word).problem()), (Walls::Said(kept), None));
+    }
+    assert!(read("engine only").problem().is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("not asked").problem().is_some_and(|why| why.contains("without an engine")));
+}
+
+#[test]
+fn walls_that_nobody_can_tell_are_never_good_ones() {
+    assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
+    assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
+    for walls in [Walls::NotSaid, Walls::NotKnown("all".to_string())] {
+        assert!(walls.problem().is_some_and(|why| why.contains("not known")), "{walls:?}");
+    }
+    assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
+    assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+}

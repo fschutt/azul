@@ -9,7 +9,11 @@ use std::sync::Arc;
 
 use azul::prelude::*;
 use azul_appkit::l10n::t;
-use azmail_core::{azlin::AzlinSession, mail_drive, mail_restore};
+use azmail_core::{
+    azlin::AzlinSession,
+    mail_drive::{self, SettingsPut},
+    mail_restore,
+};
 use azul_storage::{
     config::keyring_key,
     keyring::{KeyringError, KeyringStore, Protection},
@@ -32,6 +36,7 @@ use crate::{
     ws_groups_ui::gbutton,
     ws_jobs::{Next, WsJob},
     ws_look::{self, button, controls, plain, primary},
+    ws_team_mail::TellJob,
 };
 
 /// The bytes of one batch: one script of a third more on the way.
@@ -53,6 +58,13 @@ pub(crate) trait MailCopies: Send + Sync {
     ///
     /// This computer has no sign-in or no key of the drive, or the storage did not answer.
     fn open(&self, ask: &CopyAsk) -> Outcome<Box<dyn Copies>>;
+
+    /// Puts a settings file for AzMail into the drive (`crate::ws_team_mail`): `false` when it is there already.
+    ///
+    /// # Errors
+    ///
+    /// As [`MailCopies::open`]; the drive names mailboxes this workspace does not know ([`crate::ws_team_mail::others`]).
+    fn tell(&self, job: &TellJob) -> Outcome<bool>;
 }
 
 // ---- the drive ----
@@ -60,6 +72,8 @@ pub(crate) trait MailCopies: Send + Sync {
 /// The copies in the drive, opened with what AzDrive keeps in the keyring of this computer.
 pub(crate) struct DriveCopies {
     pub(crate) keyring: Arc<dyn KeyringStore>,
+    /// The same, which never shows a question.
+    pub(crate) quiet: Arc<dyn KeyringStore>,
 }
 
 /// The keyring of this computer as AzDrive left it: read, and never written. Opening a drive can finish a key
@@ -145,6 +159,22 @@ impl MailCopies for DriveCopies {
         let messages = mail_restore::list(drive.as_ref(), &ask.address).map_err(|e| drive_words(&e))?;
         Ok(Box::new(FromDrive { total: messages.len() as u64, left: messages.into(), drive }))
     }
+
+    fn tell(&self, job: &TellJob) -> Outcome<bool> {
+        let keyring = ReadOnly(if job.ask_person { self.keyring.clone() } else { self.quiet.clone() });
+        let session = session_of(&keyring, &job.ask)?;
+        let transport = Box::new(AzulTransport::azlin("AzWorkspace"));
+        let missing = std::cell::Cell::new(0);
+        let keep = |there: &[u8]| {
+            missing.set(job.takes_away(there));
+            missing.get() > 0
+        };
+        match mail_drive::write_settings_file(&session, None, transport, &job.file.path, &job.file.bytes, &keep) {
+            Ok(SettingsPut::Kept) => Err(crate::ws_team_mail::others(missing.get())),
+            Ok(put) => Ok(put == SettingsPut::Written),
+            Err(e) => Err(drive_words(&e)),
+        }
+    }
 }
 
 /// The messages of one mailbox, read as they are asked for.
@@ -183,6 +213,10 @@ impl Copies for Few {
 impl MailCopies for SampleCopies {
     fn open(&self, _ask: &CopyAsk) -> Outcome<Box<dyn Copies>> {
         Ok(Box::new(Few(vec![Batch { frames: b"sample".to_vec(), messages: 3 }])))
+    }
+
+    fn tell(&self, _job: &TellJob) -> Outcome<bool> {
+        Ok(false)
     }
 }
 
@@ -238,6 +272,22 @@ pub(crate) fn apply(ws: &mut Ws, answer: BackAnswer) -> Next {
     }
 }
 
+/// Where the drive of the team is; `address`: whose copies are asked for.
+pub(crate) fn ask_of(ws: &Ws, address: String) -> Outcome<CopyAsk> {
+    let storage = &ws.workspace.onboarding.storage;
+    let ask = CopyAsk {
+        drive: storage.drive.trim().to_string(),
+        endpoint: endpoint_of(&storage.server)?,
+        region: ws.workspace.drive.region.clone(),
+        bucket: ws.workspace.drive.bucket.clone(),
+        address,
+    };
+    if ask.bucket.is_empty() {
+        return Err(Words::new("azworkspace-drive-needs-key"));
+    }
+    Ok(ask)
+}
+
 /// "Bring back", after the question.
 pub(crate) fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     if refused(ws) {
@@ -246,17 +296,7 @@ pub(crate) fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     let made = (|| {
         let address = ws.drive_ui.back.clone().ok_or_else(|| Words::new("azworkspace-sync-nothing"))?;
         let (server, target) = crate::ws_sync::server_target(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
-        let storage = &ws.workspace.onboarding.storage;
-        let ask = CopyAsk {
-            drive: storage.drive.trim().to_string(),
-            endpoint: endpoint_of(&storage.server)?,
-            region: ws.workspace.drive.region.clone(),
-            bucket: ws.workspace.drive.bucket.clone(),
-            address,
-        };
-        if ask.bucket.is_empty() {
-            return Err(Words::new("azworkspace-drive-needs-key"));
-        }
+        let ask = ask_of(ws, address)?;
         Ok(BackJob { target, ask, services: ws.services_for(&server) })
     })();
     match made {

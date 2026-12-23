@@ -323,6 +323,8 @@ pub struct SyncReport {
     pub server: Option<crate::server_settings::ServerSettings>,
     /// An Azlin account's: the drive answered what OAuth app IDs it has.
     pub apps_read: bool,
+    /// An Azlin account's: the app IDs for everybody of the drive, and what became of them.
+    pub apps_shared: Vec<(crate::migrate::ForTeam, crate::migrate::Shared)>,
     /// Why the drive's file about its mail server could not be used (the text). The next Send / Receive reads it again.
     pub server_problem: Option<String>,
 }

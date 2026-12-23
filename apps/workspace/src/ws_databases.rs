@@ -11,9 +11,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use azworkspace_core::{
     admin_model::Workspace,
-    databases::{read_secret_name, valid_site_host, DbAccess},
+    databases::{read_secret_name, valid_site_host, Database, DbAccess},
     databases_backend::{
-        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DbHealth, StatementRow, DEFAULT_AUDIT_LIMIT,
+        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbHealth, StatementRow, DEFAULT_AUDIT_LIMIT,
     },
     pages::PagesCtx,
     stalwart_plan::Secret,
@@ -190,8 +190,11 @@ pub(crate) struct Job {
 
 #[derive(Clone)]
 enum Call {
-    Bind { plan: BindPlan },
-    SetSecret { host: String, name: String, value: Secret },
+    /// `secret` is sent first, when one was typed: the binding names it.
+    Bind { id: String, plan: BindPlan, secret: Option<Secret> },
+    /// The password of database `id` on every site that uses it, and each binding once more with `binds`: a site that missed a new name of the
+    /// password before gets it with the next try.
+    SetSecret { id: String, hosts: Vec<String>, name: String, value: Secret, binds: Vec<BindPlan> },
     Check { host: String, alias: String },
     Statements { host: String },
     ApproveStatement { host: String, id: String },
@@ -223,6 +226,10 @@ pub(crate) struct Answer {
     pub(crate) alias: Option<String>,
     pub(crate) result: Result<(), Words>,
     pub(crate) missed: Vec<String>,
+    /// The database and the binding that at least one server took.
+    pub(crate) bound: Option<(String, BindPlan)>,
+    /// The database and the name of its password that at least one site has now.
+    pub(crate) named: Option<(String, String)>,
     pub(crate) health: Option<DbHealth>,
     pub(crate) statements: Option<Vec<StatementRow>>,
     pub(crate) audit: Option<AuditSummary>,
@@ -238,6 +245,8 @@ impl Answer {
             alias,
             result: Ok(()),
             missed: Vec::new(),
+            bound: None,
+            named: None,
             health: None,
             statements: None,
             audit: None,
@@ -251,20 +260,46 @@ impl Answer {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     match job.call {
-        Call::Bind { plan } => {
+        Call::Bind { id, plan, secret } => {
             let mut answer = Answer::new(What::Bind, plan.host.clone(), Some(plan.alias.clone()));
-            match backend.bind(&plan) {
-                Ok(delivery) => answer.missed = delivery.missed,
+            let sent = match (&secret, &plan.secret_name) {
+                (Some(value), Some(name)) => backend.set_secret(&plan.host, name, value),
+                _ => Ok(()),
+            };
+            drop(secret);
+            match sent.and_then(|()| backend.bind(&plan)) {
+                Ok(delivery) => {
+                    answer.missed = delivery.missed;
+                    answer.bound = Some((id, plan));
+                }
                 Err(err) => answer.result = Err(err.words()),
             }
             answer
         }
-        Call::SetSecret { host, name, value } => {
-            let mut answer = Answer::new(What::SetSecret, host.clone(), None);
-            if let Err(err) = backend.set_secret(&host, &name, &value) {
-                answer.result = Err(err.words());
+        Call::SetSecret { id, hosts, name, value, binds } => {
+            // each site is asked: one that does not answer keeps the new password from no other
+            let (mut done, mut missed, mut first) = (Vec::new(), Vec::new(), None);
+            for host in hosts {
+                // the secret first: the binding names it
+                let sent = backend.set_secret(&host, &name, &value);
+                let bound = sent.and_then(|()| binds.iter().find(|plan| plan.host == host).map_or(Ok(()), |plan| match backend.bind(plan) {
+                    Ok(delivery) if !delivery.missed.is_empty() => Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", delivery.missed.join(", ")))),
+                    other => other.map(|_| ()),
+                }));
+                match bound {
+                    Ok(()) => done.push(host),
+                    Err(err) => {
+                        first.get_or_insert_with(|| err.words());
+                        missed.push(host);
+                    }
+                }
             }
             drop(value);
+            let mut answer = Answer::new(What::SetSecret, done.join(", "), None);
+            match first.filter(|_| done.is_empty()) {
+                Some(words) => answer.result = Err(words),
+                None => (answer.named, answer.missed) = (Some((id, name)), missed),
+            }
             answer
         }
         Call::Check { host, alias } => {
@@ -409,64 +444,81 @@ fn add(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut Ve
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-name-empty"))));
         return;
     }
-    if has_secret_value && !bind_host.is_empty() && !valid_site_host(&bind_host) {
+    if !bind_host.is_empty() && !valid_site_host(&bind_host) {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-bind-host-invalid"))));
         return;
     }
+    // the form that adds a database takes no other one away from a page
+    if let Some(other) = model.databases.list.iter().find(|db| db.bindings.iter().any(|binding| binding.host.eq_ignore_ascii_case(&bind_host))) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-page-has-one").arg("host", &bind_host).arg("name", &other.name))));
+        return;
+    }
+    let access = st.access;
     match model.add_database_with_secret(&ctx(f), &st.drafts.name, &st.drafts.address, secret_name.as_deref()) {
-        Ok(_) => {
+        Ok(added) => {
             let secret = st.take_secret();
             st.drafts.clear();
             cmds.push(Cmd::Save);
             cmds.push(Cmd::Close);
-            match (secret, secret_name) {
-                (Some(value), Some(name)) if !bind_host.is_empty() => {
-                    cmds.push(Cmd::Notice(None));
-                    dispatch(f, "azworkspace-busy-databases", Call::SetSecret { host: bind_host, name, value }, cmds);
+            match secret {
+                secret if !bind_host.is_empty() => {
+                    bind_to(model, f, &added.id, &bind_host, "main", access, secret, cmds);
                 }
-                (Some(value), _) => {
+                Some(value) => {
                     drop(value);
                     cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-needs-bind"))));
                 }
-                _ => cmds.push(Cmd::Notice(None)),
+                None => cmds.push(Cmd::Notice(None)),
             }
         }
         Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }
 }
 
-fn bind(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
-    let host = st.drafts.bind_host.trim().to_ascii_lowercase();
-    let alias = st.drafts.bind_alias.trim().to_string();
-    let access = st.access;
-    match model.bind_site(&ctx(f), id, &host, &alias, access) {
-        Ok(binding) => {
-            let Some(db) = model.database(id) else { return };
-            let plan = BindPlan {
-                host: binding.host,
-                alias: binding.alias,
-                engine: db.engine,
-                url: db.address.clone(),
-                access: binding.access,
-                secret_name: db.secret_name.clone(),
-            };
-            st.drafts.clear();
+/// What the servers of a site are told about database `db`.
+fn plan_of(db: &Database, host: String, alias: String, access: DbAccess) -> BindPlan {
+    BindPlan { host, alias, engine: db.engine, url: db.address.clone(), access, secret_name: db.secret_name.clone() }
+}
+
+/// Starts to bind a site to database `id`. The list has the binding when a server took it ([`apply`]). Answers whether it began.
+#[allow(clippy::too_many_arguments)] // what the form holds, one by one
+fn bind_to(model: &Workspace, f: &Facts<'_>, id: &str, host: &str, alias: &str, access: DbAccess, secret: Option<Secret>, cmds: &mut Vec<Cmd>) -> bool {
+    // on a copy: the words for a name, an alias or a number of sites that is refused
+    let mut trial = model.clone();
+    let planned = trial.bind_site(&ctx(f), id, host, alias, access);
+    match (planned, model.database(id)) {
+        (Ok(binding), Some(db)) => {
+            let plan = plan_of(db, binding.host, binding.alias, binding.access);
             cmds.push(Cmd::Notice(None));
-            cmds.push(Cmd::Save);
-            cmds.push(Cmd::Close);
-            dispatch(f, "azworkspace-busy-databases", Call::Bind { plan }, cmds);
+            dispatch(f, "azworkspace-busy-databases", Call::Bind { id: id.to_string(), plan, secret }, cmds);
+            true
         }
-        Err(words) => cmds.push(Cmd::Notice(Some(words))),
+        (Err(words), _) => {
+            cmds.push(Cmd::Notice(Some(words)));
+            false
+        }
+        (Ok(_), None) => false,
     }
 }
 
-fn rotate_secret(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
+fn bind(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
+    let host = st.drafts.bind_host.trim().to_ascii_lowercase();
+    let alias = st.drafts.bind_alias.trim().to_string();
+    if bind_to(model, f, id, &host, &alias, st.access, None, cmds) {
+        st.drafts.clear();
+        cmds.push(Cmd::Close);
+    }
+}
+
+fn rotate_secret(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
     if let Err(words) = model.may_change_databases(&ctx(f)) {
         cmds.push(Cmd::Notice(Some(words)));
         return;
     }
-    let host = st.drafts.bind_host.trim().to_ascii_lowercase();
-    if !valid_site_host(&host) {
+    let Some(db) = model.database(id) else { return };
+    // the password changed at the provider: every site that uses the database needs the new one. The typed site is for one that none uses yet
+    let hosts: Vec<String> = if db.bindings.is_empty() { vec![st.drafts.bind_host.trim().to_ascii_lowercase()] } else { db.bindings.iter().map(|b| b.host.clone()).collect() };
+    if !hosts.iter().all(|host| valid_site_host(host)) {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-bind-host-invalid"))));
         return;
     }
@@ -485,31 +537,26 @@ fn rotate_secret(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, id:
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-value-empty"))));
         return;
     }
-    if let Err(words) = model.set_database_secret_name(&ctx(f), id, Some(&secret_name)) {
-        cmds.push(Cmd::Notice(Some(words)));
-        return;
-    }
+    let named = Database { secret_name: Some(secret_name.clone()), ..db.clone() };
+    let binds: Vec<BindPlan> = db.bindings.iter().map(|b| plan_of(&named, b.host.clone(), b.alias.clone(), b.access)).collect();
     let Some(value) = st.take_secret() else {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-value-empty"))));
         return;
     };
     st.drafts.clear();
     cmds.push(Cmd::Notice(None));
-    cmds.push(Cmd::Save);
     cmds.push(Cmd::Close);
-    dispatch(f, "azworkspace-busy-databases", Call::SetSecret { host, name: secret_name, value }, cmds);
+    dispatch(f, "azworkspace-busy-databases", Call::SetSecret { id: id.to_string(), hosts, name: secret_name, value, binds }, cmds);
 }
 
 fn enter(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&DatabaseSheet>, cmds: &mut Vec<Cmd>) {
     match sheet {
         Some(DatabaseSheet::Add) => add(st, model, f, cmds),
         Some(DatabaseSheet::Bind { id }) => {
-            let id = id.clone();
-            bind(st, model, f, &id, cmds);
+            bind(st, model, f, id, cmds);
         }
         Some(DatabaseSheet::RotateSecret { id }) => {
-            let id = id.clone();
-            rotate_secret(st, model, f, &id, cmds);
+            rotate_secret(st, model, f, id, cmds);
         }
         _ => {}
     }
@@ -540,16 +587,14 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
         },
         DatabasesAct::Bind => {
             if let Some(DatabaseSheet::Bind { id }) = sheet {
-                let id = id.clone();
-                bind(st, model, f, &id, &mut cmds);
+                bind(st, model, f, id, &mut cmds);
             }
         }
         DatabasesAct::Access(access) => st.access = access,
         DatabasesAct::PickHost(host) => st.drafts.bind_host = host,
         DatabasesAct::RotateSecret => {
             if let Some(DatabaseSheet::RotateSecret { id }) = sheet {
-                let id = id.clone();
-                rotate_secret(st, model, f, &id, &mut cmds);
+                rotate_secret(st, model, f, id, &mut cmds);
             }
         }
         DatabasesAct::Check { id: _, host, alias } => {
@@ -586,8 +631,31 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
 }
 
 /// Applies the result of a completed relay backend job into UI state.
-pub(crate) fn apply(st: &mut DatabasesUi, _model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
+pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    if matches!(answer.what, What::AuditRead | What::AuditVerify) {
+        // A look reads the log of one server and a check the logs of all: a good check is over with the next look, a broken log stays red
+        // until a check finds it whole, also when a check gets no answer.
+        if st.audit_verify.get(&answer.host).is_some_and(|verify| verify.ok) {
+            st.audit_verify.remove(&answer.host);
+        }
+        if answer.result.is_err() {
+            st.audit.remove(&answer.host);
+        }
+    }
+    if let Some((id, plan)) = &answer.bound {
+        match model.bind_site(&ctx(f), id, &plan.host, &plan.alias, plan.access) {
+            Ok(_) => cmds.push(Cmd::Save),
+            // it went out of the list while the servers were told: that is not "done"
+            Err(_) => return vec![Cmd::Notice(Some(Words::new("azworkspace-databases-gone-meanwhile").arg("host", &answer.host)))],
+        }
+    }
+    if let Some((id, name)) = &answer.named {
+        match model.set_database_secret_name(&ctx(f), id, Some(name)) {
+            Ok(_) => cmds.push(Cmd::Save),
+            Err(_) => return vec![Cmd::Notice(Some(Words::new("azworkspace-databases-gone-meanwhile").arg("host", &answer.host)))],
+        }
+    }
     if let Err(words) = answer.result {
         cmds.push(Cmd::Notice(Some(words)));
         return cmds;
@@ -605,7 +673,8 @@ pub(crate) fn apply(st: &mut DatabasesUi, _model: &mut Workspace, f: &Facts<'_>,
             }
         }
         What::SetSecret => {
-            cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-done-secret").arg("host", &answer.host))));
+            let done = if answer.missed.is_empty() { Words::new("azworkspace-databases-done-secret") } else { Words::new("azworkspace-databases-secret-partial").arg("missed", answer.missed.join(", ")) };
+            cmds.push(Cmd::Notice(Some(done.arg("host", &answer.host))));
         }
         What::Check => {
             if let Some(health) = answer.health {

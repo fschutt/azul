@@ -132,6 +132,35 @@ fn an_account_the_file_does_not_concern_is_left_alone() {
     assert_eq!(adopt(&azlin_account("anna@example.org"), &send, &server), Adopted::Unchanged, "mode server");
 }
 
+/// A relay with its key, a server of one's own: the drive's file does not take them away.
+#[test]
+fn a_way_to_send_the_person_chose_stays() {
+    let file = ServerSettings::parse(FILE.as_bytes()).expect("a file");
+    let account = azlin_account("anna@example.org");
+    let own = SendRoute::Smtp { host: String::from("smtp.example.net"), port: 587 };
+    for (route, azlin_submission) in [(own.clone(), false), (own, true), (SendRoute::Submission, false)] {
+        let send = SendSettings { route, azlin_submission, ..SendSettings::default() };
+        assert_eq!(adopt(&account, &send, &file), Adopted::Unchanged, "{:?}", send.route);
+    }
+}
+
+/// The mailbox password goes to no server outside the account's own domain because a file says so.
+#[test]
+fn a_server_outside_the_accounts_domain_is_refused() {
+    let account = azlin_account("anna@example.org");
+    let with = |host: &str| {
+        let mut file = ServerSettings::parse(FILE.as_bytes()).expect("a file");
+        file.submission.host = host.to_string();
+        adopt(&account, &SendSettings::default(), &file)
+    };
+    for host in ["mail.example.net", "badexample.org", "example.org.evil.net", "org"] {
+        assert_eq!(with(host), Adopted::ServerElsewhere(host.to_string()));
+    }
+    for host in ["example.org", "Mail.Example.org", "a.b.example.org"] {
+        assert!(matches!(with(host), Adopted::Changed(_)), "{host}");
+    }
+}
+
 #[test]
 fn a_login_that_is_not_the_address_is_said_and_changes_nothing() {
     let text = FILE.replace("\"login\": \"anna@example.org\"", "\"login\": \"anna\"");
@@ -153,34 +182,16 @@ fn the_switch_is_saved_only_when_it_is_on() {
     assert!(back.azlin_submission);
 }
 
-/// The bytes the Workspace app's `mail_settings_file` writes for `example.org` with one mailbox (pretty JSON, 2-space
-/// indent, the struct's field order, `imap` always there, `name` left out when none). A field that drifts in the
-/// writer fails the same test in the testbeds crate.
-const WORKSPACE_BYTES: &str = r#"{
-  "format": 1,
-  "kind": "server",
-  "mode": "drive",
-  "domain": "example.org",
-  "mail_host": "mail.example.org",
-  "mailboxes": [
-    {
-      "address": "anna@example.org",
-      "login": "anna@example.org"
-    }
-  ],
-  "submission": {
-    "host": "mail.example.org",
-    "port": 465,
-    "security": "tls"
-  },
-  "imap": {
-    "host": "mail.example.org",
-    "port": 993,
-    "security": "tls"
-  },
-  "secret": "keyring"
-}
-"#;
+/// The bytes the Workspace app's `mail_settings_file` writes for `example.org` with one mailbox (JSON without spaces, the
+/// struct's field order, `imap` always there, `login` and `name` left out when they say nothing). A field that drifts in
+/// the writer fails its own test there (`the_file_is_where_azmail_looks_and_has_exactly_these_bytes`).
+const WORKSPACE_BYTES: &str = concat!(
+    r#"{"format":1,"kind":"server","mode":"drive","domain":"example.org","mail_host":"mail.example.org","#,
+    r#""mailboxes":[{"address":"anna@example.org"}],"#,
+    r#""submission":{"host":"mail.example.org","port":465,"security":"tls"},"#,
+    r#""imap":{"host":"mail.example.org","port":993,"security":"tls"},"secret":"keyring"}"#,
+    "\n"
+);
 
 #[test]
 fn the_bytes_the_workspace_writes_are_read() {

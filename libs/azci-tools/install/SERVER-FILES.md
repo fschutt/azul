@@ -11,6 +11,8 @@ The manifest of azproxy can list two files that AzWorkspace puts on a server wit
 | Made from | <https://github.com/wasmerio/wasmer>, tag v7.6.0, commit `5684dea91d0d2d70d13ba667b77dcb2ff5ea123c` | <https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc>, published by `php` on wasmer.io on 2025-06-16 |
 | Made by | the row `wasmer` of `../tools.json` at commit 956776c0f3 of this repository, GitHub run 49397929632, SHA-384 `b0ebb7529ddacb2aa77bd8dde18ac3f62b16d9515bffaecf6243a6284f93400e4a455906211a3038463629066b3dd5f0` | the row `wasix-php` of `../tools.json`: `../php/build.sh`, which gives SQLite the function that was missing (`../php/patch_fchmod.py`) |
 | What is changed | `../wasmer-bugs/`: spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread, readdir-cache, features-remembered, exit-wakes-waiters, exec-cache, host-fs-direct-io | 4 bytes of data in the module `php` |
-| Licence | MIT. V8 is linked in (BSD-3-Clause) | PHP-3.01; the package names none. Linked in, as the program says: OpenSSL 3.2.0, curl 8.4.0, ICU 75.1, libxml2 2.13.5, libpq 16.3, ImageMagick 7.1.1-41, FreeType 2.13.2, libpng 1.6.44, libzip 1.11.1, libsodium 1.0.21, oniguruma 6.9.9, zlib 1.3.1, and libmbfl (LGPL-2.1, a part of PHP) |
+| Licence | MIT, with V8 (BSD-3-Clause) and Rust crates | PHP-3.01, with libmbfl and libbcmath (LGPL-2.1, parts of PHP) and about 25 libraries |
+
+The full texts are in the file `licences` of the same manifest (`https://tools.azlin.io/install/azproxy/azproxy-licences`), which `../../azproxy/build-servers.sh` makes: `licences/parts.tsv` names the parts that are no Rust crates, `licences/engine-commit` the commit of the engine, and cargo names the crates.
 
 There is no `engine-aarch64-linux` yet.

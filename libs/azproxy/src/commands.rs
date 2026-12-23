@@ -307,6 +307,9 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
+    if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
+        say(out, &format!("app walls     {walls}"))?;
+    }
     if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
         let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| if limits.per_address_is_off() { format!("; the address with the most is {address} with {held} (no cap for one address: setting per-address)") } else { format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address) });
         say(out, &format!("connections   {} open now (at most {} for each listener, setting connections){busiest}", count.open, limits.connections))?;

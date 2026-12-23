@@ -24,6 +24,7 @@ const TARGETS = {
   "engine-x86_64-linux": "engine-x86_64-unknown-linux-gnu",
   "engine-aarch64-linux": "engine-aarch64-unknown-linux-gnu",
   "package-php": "package-php",
+  "licences": "licences",
   "source": "source",
 };
 // The platform of a file name and its processor level, if it has one: x86_64-linux-x86-64-v3 is (x86_64-linux, x86-64-v3).

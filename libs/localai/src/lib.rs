@@ -11,6 +11,7 @@
 //! * [`kev`]: the layout of a yes/no question for the Kev classifier and how its answer is read.
 //! * [`ask`]: the traits a runtime implements ([`ask::Classifier`], [`ask::Generator`]) and [`ask::Resident`], a model that is
 //!   unloaded after a while.
+//! * [`keep`]: the one place of an app for such a model, between a thread that works and a timer that looks at the clock.
 //! * [`sorter`]: the mail sorter's rules, the deterministic stage, the cascade and the cache of verdicts.
 //! * [`summary`]: a meeting transcript in, notes and a summary out.
 //! * `loader` (feature `loader`): opens the runtime, a cdylib, at run time and wraps it as a classifier and a generator.
@@ -26,6 +27,7 @@ pub mod ask;
 pub mod catalog;
 pub mod digest;
 pub mod fetch;
+pub mod keep;
 pub mod kev;
 pub mod limits;
 #[cfg(feature = "loader")]

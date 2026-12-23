@@ -83,7 +83,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The shop's page: Connect next to Rename, Pause and Remove"
+        "text": "SHOT The shop's page: Connect next to Rename and Remove"
       },
       {
         "op": "take_screenshot"

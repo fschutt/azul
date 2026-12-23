@@ -69,7 +69,6 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
         "workspace-page-dns-copy",
         "workspace-page-roll-back",
         "workspace-page-versions",
-        "workspace-page-pause",
         "workspace-page-rename",
         "workspace-page-remove",
     ] {
@@ -114,7 +113,7 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
     let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
     assert!(has_id(&card, "workspace-page-not-allowed"));
     assert!(has_id(&card, "workspace-page-vm-0"), "the switch is there, dim");
-    assert!(has_id(&card, "workspace-page-pause"));
+    assert!(has_id(&card, "workspace-page-rename"));
 }
 
 #[test]

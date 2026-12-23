@@ -137,6 +137,17 @@ impl<T> Resident<T> {
         Ok(self.value.as_mut().expect("loaded above"))
     }
 
+    /// Takes the model out, for work that owns it meanwhile; [`Resident::put`] brings it back.
+    pub fn take(&mut self) -> Option<T> {
+        self.value.take()
+    }
+
+    /// Keeps `value`, last used at `now_ms`.
+    pub fn put(&mut self, now_ms: u64, value: T) {
+        self.value = Some(value);
+        self.last_used_ms = now_ms;
+    }
+
     /// Unloads the model when it was last used `idle_ms` ago or more. Returns whether it did.
     pub fn unload_if_idle(&mut self, now_ms: u64, idle_ms: u64) -> bool {
         if self.value.is_some() && now_ms.saturating_sub(self.last_used_ms) >= idle_ms {

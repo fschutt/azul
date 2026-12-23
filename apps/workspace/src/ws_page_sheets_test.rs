@@ -140,5 +140,6 @@ fn the_question_before_a_page_goes_names_it_and_has_a_red_button() {
     let (model, stage) = world();
     let (_, dom) = show(&PagesUi::default(), &model, &stage, &PageSheet::Remove { id: id_of(&model, "Press kit") });
     assert!(has_id(&dom, "workspace-page-remove-go"));
+    assert!(!has_id(&dom, "workspace-page-remove-list"), "no server of a network has it, so there is only the list");
     assert!(has_id(&dom, "workspace-sheet-cancel"));
 }

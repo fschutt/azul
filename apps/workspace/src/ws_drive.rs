@@ -183,6 +183,8 @@ pub(crate) enum DriveAct {
     AskBack(String),
     /// Puts them back (after the question).
     BringBack,
+    /// Tell the AzMail of the team where the mailboxes are, once more.
+    Tell,
 }
 
 /// A button of the card as an action of the window.
@@ -229,7 +231,10 @@ fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
     let form = &ws.drafts.drive;
     let drop = if form.key.trim().is_empty() { ws.workspace.drive.drop.clone() } else { Some(drive_setup::parse_drop_key(&form.key, &ws.workspace.onboarding.storage.drive, &ws.limits)?) };
     let region = if form.region.trim().is_empty() { "auto" } else { form.region.trim() };
-    Ok(DriveSetup { bucket: form.bucket.trim().to_string(), region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone() })
+    let bucket = form.bucket.trim().to_string();
+    // another bucket has not been told the mailboxes
+    let mail_told = if bucket == ws.workspace.drive.bucket { ws.workspace.drive.mail_told.clone() } else { String::new() };
+    Ok(DriveSetup { bucket, region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone(), mail_told })
 }
 
 // ---- what a button does ----
@@ -342,6 +347,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: DriveAct, out: &mut Vec<Effect>) {
             ws.drive_ui.back = Some(address);
         }
         DriveAct::BringBack => crate::ws_mail_back::start(ws, out),
+        DriveAct::Tell => crate::ws_team_mail::again(ws, out),
         DriveAct::Run => {
             if refused(ws) {
                 return;
@@ -385,6 +391,8 @@ pub(crate) enum Job {
     Key(Box<crate::ws_drive_key::KeyJob>),
     /// The copies of a mailbox, back into it.
     Back(Box<crate::ws_mail_back::BackJob>),
+    /// The mail server and the mailboxes, into the drive for the AzMail of the team.
+    Tell(Box<crate::ws_team_mail::TellJob>),
 }
 
 /// What a piece of work found.
@@ -396,6 +404,8 @@ pub(crate) enum Answer {
     Key(crate::ws_drive_key::KeyAnswer),
     /// How far a mailbox is, or what came of it.
     Back(crate::ws_mail_back::BackAnswer),
+    /// What came of the settings for AzMail.
+    Told(crate::ws_team_mail::Told),
 }
 
 /// Whether `answer` is sent while the job still runs.
@@ -420,6 +430,7 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
     let job = match job {
         Job::Steps(job) => job,
         Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, limits)),
+        Job::Tell(job) => return Answer::Told(crate::ws_team_mail::run(*job)),
         Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, limits, &mut |answer| emit(WsResult::Drive(Box::new(Answer::Back(answer)))))),
     };
     let Steps { server, target, domain, mut install, link, drop: drop_file, rules, binaries, records, services } = *job;
@@ -446,6 +457,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::Stepped { server, install, result } => (server, install, result),
         Answer::Key(answer) => return crate::ws_drive_key::apply(ws, answer),
         Answer::Back(answer) => return crate::ws_mail_back::apply(ws, answer),
+        Answer::Told(told) => return crate::ws_team_mail::apply(ws, told),
     };
     let mut next = Next { save: true, ..Next::default() };
     if let Some(entry) = ws.workspace.server_mut(&server) {

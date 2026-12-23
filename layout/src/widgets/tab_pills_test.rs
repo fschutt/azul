@@ -307,7 +307,7 @@ fn the_row_ends_in_a_fade_and_the_first_and_last_pill_stand_outside_of_it() {
     // A pill that slides out of the row fades out at the row's two ends; beside a camera the leather cover hides it ...
     for preset in [DisplayPreset::Pixel8, DisplayPreset::DoubleHole] {
         let band = band_of(preset, 360.0, 720.0);
-        assert_eq!(super::lane_fades(Some(&band), 48.0, 0.0).len(), 2, "{preset:?}: a fade at each end of the row");
+        assert_eq!(super::lane_fades_sized(super::LANE_FADE_PX, Some(&band), 48.0, 0.0, 0.0, true).len(), 2, "{preset:?}: a fade at each end of the row");
         // ... and at rest the first and the last pill stand beyond the fade, so it dims nothing.
         let scroll = super::StripScrollData::for_band(Some(&band), Vec::new());
         let first_lane_left = band.lane_spans().first().map_or(0.0, |lane| lane.0);
@@ -319,7 +319,7 @@ fn the_row_ends_in_a_fade_and_the_first_and_last_pill_stand_outside_of_it() {
         );
     }
     // The whole row without a band: one lane, two fades.
-    assert_eq!(super::lane_fades(None, 48.0, 0.0).len(), 2);
+    assert_eq!(super::lane_fades_sized(super::LANE_FADE_PX, None, 48.0, 0.0, 0.0, true).len(), 2);
 }
 
 /// R-097: a row of pills longer than the band cuts its last pill at the row's end, and that cut pill is the hint that the row scrolls.
@@ -334,8 +334,8 @@ fn a_row_that_scrolls_fades_wide_at_its_end_and_its_last_pill_stands_past_the_fa
     let scroll = super::StripScrollData::for_band(Some(&band), Vec::new());
     let last_lane_right = band.lane_spans().last().map_or(0.0, |lane| lane.1);
     assert!(scroll.trail + super::end_fade_extra(true) >= band.width - last_lane_right + super::SCROLL_FADE_PX);
-    let header = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, true);
-    let plain = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, false);
+    let header = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, super::LANE_FADE_PX, true);
+    let plain = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, super::LANE_FADE_PX, false);
     assert_eq!(header.children.as_ref().len(), plain.children.as_ref().len(), "the same fades, the end one wider");
 }
 

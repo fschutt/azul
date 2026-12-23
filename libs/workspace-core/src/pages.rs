@@ -97,7 +97,8 @@ pub struct Page {
     pub follow_newest: bool,
     /// The number the next version gets.
     pub next_version: u32,
-    /// Not served while it is paused.
+    /// Always `false`: an older AzWorkspace opens no list without this field.
+    #[serde(default, deserialize_with = "never")]
     pub paused: bool,
     /// The day the page was added.
     pub added_on: u32,
@@ -128,6 +129,11 @@ pub struct Page {
     /// The `.sdt` file on this computer that the page comes from, when it was opened from one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::page_file::PageSource>,
+}
+
+/// Takes whatever stands there for `false`.
+fn never<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    bool::deserialize(from).map(|_| false)
 }
 
 fn is_false(value: &bool) -> bool {
@@ -192,7 +198,6 @@ pub struct PageRow {
     pub vms: Vec<(Id, String)>,
     /// The live version.
     pub live: Option<String>,
-    pub paused: bool,
     /// The share link (a Link page).
     pub link: Option<ShareLink>,
     /// The worst thing found: red when the page does not answer.
@@ -285,9 +290,6 @@ impl Workspace {
     /// The state of one page: its level and the words. The first thing that is not right says.
     #[must_use]
     pub fn page_state(&self, page: &Page, today: u32) -> (Level, Words) {
-        if page.paused {
-            return (Level::Warn, Words::new("azworkspace-pages-state-paused"));
-        }
         if let Some(check) = page.checks.iter().find(|c| c.level == Level::Fail) {
             return (Level::Fail, check.words.clone());
         }
@@ -357,7 +359,6 @@ impl Workspace {
                     address: page.address.clone(),
                     vms: page.vms.iter().map(|id| (id.clone(), self.server(id).map_or_else(|| id.clone(), |s| s.name.clone()))).collect(),
                     live: page.live.clone(),
-                    paused: page.paused,
                     link: page.link.clone(),
                     level,
                     state,
@@ -594,7 +595,11 @@ impl Workspace {
         if self.pages.list.iter().any(|p| p.id != id && p.address == address) {
             return Err(Words::new("azworkspace-pages-address-exists").arg("name", &address));
         }
-        self.the_page(id)?.address = address;
+        let old = std::mem::replace(&mut self.the_page(id)?.address, address);
+        // the new address is another site for the servers, and it has no database until it is bound
+        if !self.pages.list.iter().any(|p| p.address == old) {
+            self.databases.list.iter_mut().for_each(|db| db.bindings.retain(|binding| old.is_empty() || !binding.host.eq_ignore_ascii_case(&old)));
+        }
         self.pages.rev += 1;
         Ok(())
     }
@@ -664,21 +669,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Pauses a page, or lets it be served again.
-    ///
-    /// # Errors
-    ///
-    /// The actor may not; the page is not there.
-    pub fn set_page_paused(&mut self, c: &PagesCtx<'_>, id: &str, paused: bool) -> Outcome<()> {
-        self.may_change_pages(c)?;
-        let page = self.the_page(id)?;
-        if page.paused != paused {
-            page.paused = paused;
-            self.pages.rev += 1;
-        }
-        Ok(())
-    }
-
     /// Sets whether a Proxy page is kept pinned in memory on its proxies.
     ///
     /// # Errors
@@ -706,16 +696,19 @@ impl Workspace {
         Ok(())
     }
 
-    /// Takes a page out of the list. The file stays where it is.
+    /// Takes a page out of the list. The file stays where it is, and so does the site on its servers ([`Workspace::plan_page_sites`] says what
+    /// to take away there first).
     ///
     /// # Errors
     ///
     /// The actor may not; the page is not there.
     pub fn remove_page(&mut self, c: &PagesCtx<'_>, id: &str) -> Outcome<()> {
         self.may_change_pages(c)?;
-        self.the_page(id)?;
+        let address = self.the_page(id)?.address.clone();
         self.pages.list.retain(|p| p.id != id);
         self.pages.rev += 1;
+        // a page that is gone uses no database
+        self.databases.list.iter_mut().for_each(|db| db.bindings.retain(|binding| address.is_empty() || !binding.host.eq_ignore_ascii_case(&address)));
         Ok(())
     }
 

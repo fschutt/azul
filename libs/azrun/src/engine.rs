@@ -18,6 +18,7 @@ use crate::{
     host_panic::{new_tag, TAG_ENV},
     mounts::MountPath,
     plan::{expand, Plan},
+    walls::{self, Walls},
 };
 
 /// Which engine starts an app.
@@ -40,6 +41,8 @@ pub struct Line {
     /// The tag of a host panic of the engine ([`crate::host_panic`]), also in `env` as [`TAG_ENV`] and never a word of `argv`.
     /// `None` for a process that is not the engine.
     pub panic_tag: Option<String>,
+    /// What the process may touch of the machine; `None` for a program without a sandbox.
+    pub walls: Option<Walls>,
 }
 
 /// The variables that tell an app where its database is: the address with the port, the name of the database, the user. The password is
@@ -106,7 +109,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let mut env = base_env(run_dir);
             env.extend(plain);
             env.extend(hidden);
-            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None })
+            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
         Engine::Wasmer { program, tools, compiler, cache } => {
             let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--net".to_string()];
@@ -152,7 +155,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let tag = new_tag()?;
             env.retain(|(name, _)| name != TAG_ENV);
             env.push((TAG_ENV.to_string(), tag.clone()));
-            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag) })
+            let walls = walls::of(program, tools, cache, plan, mounts, run_dir, port);
+            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
         }
     }
 }

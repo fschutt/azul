@@ -63,7 +63,7 @@ impl Start for Direct {
         if set.tree.is_dir() {
             command.current_dir(&set.tree);
         }
-        sys::own_group(&mut command);
+        sys::own_group(&mut command, None);
         let (answer, wait) = channel();
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner).send((command, answer)).map_err(|_| "no thread starts programs any more")?;
         let child = wait.recv().map_err(|_| "no thread starts programs any more")?.map_err(|error| format!("{program}: {error}"))?;

@@ -75,7 +75,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Sync(SyncAct::Delete(..) | SyncAct::Delay(..) | SyncAct::Backlog(..) | SyncAct::Hold(..) | SyncAct::Export | SyncAct::AddStorage) => servers(ANY),
         Act::Mail(act) => mail(act),
         Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
-        Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack) => servers(DRIVE),
+        Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell) => servers(DRIVE),
         Act::Publish(_) => servers(RUNNERS),
         Act::Vm(act) => vm(act),
         Act::Upgrade(UpAct::Ask(_) | UpAct::Go) => servers(ANY),
@@ -183,7 +183,7 @@ fn pages(act: &PagesAct) -> Need {
     match act {
         PagesAct::OpenPage(_) | PagesAct::Back(_) | PagesAct::OpenVm(_) | PagesAct::CopyLines(_) | PagesAct::DraftMode(_) | PagesAct::DraftVm(_) | PagesAct::DraftNetwork(_) | PagesAct::Sheet(_) => Need::Person,
         PagesAct::AddVm | PagesAct::SavePage | PagesAct::Enter | PagesAct::Mode { .. } | PagesAct::Vm { .. } | PagesAct::SaveName | PagesAct::SaveAddress | PagesAct::SaveLink | PagesAct::ClearLink(_) => servers(PAGES),
-        PagesAct::Pause { .. } | PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
+        PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
     }
 }
 

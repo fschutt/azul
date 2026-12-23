@@ -29,6 +29,7 @@ for (const arch of ["x86_64", "aarch64"]) {
   assert.equal(rowTarget("azproxy", `azproxy-engine-${arch}-linux`), `engine-${arch}-unknown-linux-gnu`);
 }
 assert.equal(rowTarget("azproxy", "azproxy-package-php"), "package-php");
+assert.equal(rowTarget("azproxy", "azproxy-licences"), "licences");
 for (const none of ["azproxy-server-x86_64-macos", "azproxy-server-x86_64-linux.exe", "azproxy-server", "azproxy-server-x86_64-linux-x86-64-v3", "azproxy-engine-x86_64-linux-x86-64-v3", "azproxy-package-php.exe", "azproxy-package", "server-x86_64-linux", "azproxy-constructor"]) assert.equal(rowTarget("azproxy", none), null, none);
 
 await checkEdge(worker);

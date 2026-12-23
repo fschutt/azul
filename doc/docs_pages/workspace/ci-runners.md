@@ -20,7 +20,7 @@ A runner sees only what you allow. A secret goes to a runner for one job, and on
 ## Use it
 Each runner shows its state, what it does, and how many secrets and agents it has: "Builds", "Tests", "2 secrets", "1 agent". Machines show "Idle", "Runs 2 jobs" or "Does not answer", and "Up to date" or "Update to 0.4.1 available" with an Update button. A machine added over SSH says "Not asked yet" until you press Check now. Remove takes one out. Remove leaves the machine as it is.
 
-Sub-page Compute: Confidential compute lets a participating runner accept encrypted external jobs while idle. Such a job is sealed: its content is hidden from you, and your files and secrets are hidden from it. Press Turn on, tick "I understand what this means" and press Turn on again. The runner can work only while idle. The app records the choice.
+Sub-page Compute: Confidential compute lets a participating runner accept encrypted external jobs while idle. Such a job is sealed: its content is hidden from you, and your files and secrets are hidden from it. Press Turn on, tick "I understand what this means" and press Turn on again. The runner can work only while idle. The app records the choice; no runner takes a sealed job yet.
 
 Rename or Remove a secret name on the sub-page Secrets. Removing takes the name away from every runner; the secret itself stays in its store. On the sub-page Stores, New secret keeps a value, Edit replaces it, New value makes a random one, and Delete removes it. [Secrets](/ci/docs/secrets) explains how a job gets one.
 

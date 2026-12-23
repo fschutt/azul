@@ -2,13 +2,13 @@
 //!
 //! AzMail reads `.azlin/mail/settings/` of the drive. Its OAuth app IDs are there. This module adds
 //! the file `server.json`: where the mail server of the team is, which mailboxes it has, and how
-//! to send. The function is pure: it returns the path and the bytes, and the caller puts them
-//! into the drive (the drive layer encrypts every object with the team key). The caller must PUT
-//! the bytes into the bucket with the drive's credentials: the app that holds the drive's
-//! credentials writes the file, and this module never reaches the bucket. The reader is in the
-//! same type, so the reader and the writer cannot drift.
+//! to send. The function is pure: it returns the path and the bytes, and the app that holds the
+//! drive's credentials puts them into the bucket. The reader is in the same type, so the reader and
+//! the writer cannot drift.
 //!
-//! No secret is in the file. The password of a mailbox is shown once to the person who makes the
+//! The file is plain JSON in the bucket: the drive layer does not encrypt `.azlin/mail/settings/`,
+//! so whoever runs the storage can read it. It holds the addresses of the mailboxes and nothing
+//! else about the people. No secret is in it. The password of a mailbox is shown once to the person who makes the
 //! mailbox. AzMail asks the person for it once and keeps it in the keyring.
 
 use serde::{Deserialize, Serialize};
@@ -67,10 +67,11 @@ pub struct MailEndpoint {
     pub security: Security,
 }
 
-/// A mailbox and the name it signs in with.
+/// A mailbox and the name it signs in with (empty, and left out of the file: the address).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxLogin {
     pub address: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub login: String,
     /// The name people see, if there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,7 +130,7 @@ impl MailServerSettings {
     /// A mailbox that signs in with its address.
     #[must_use]
     pub fn login(address: &str, name: Option<&str>) -> MailboxLogin {
-        MailboxLogin { address: address.to_string(), login: address.to_string(), name: name.map(str::to_string) }
+        MailboxLogin { address: address.to_string(), login: String::new(), name: name.map(str::to_string) }
     }
 
     /// Whether the settings can be written and read: the format, the names, the ports, and
@@ -176,7 +177,7 @@ impl MailServerSettings {
             if !safe(&mailbox.address) || !mailbox.address.ends_with(&suffix) {
                 return bad("mailboxes.address");
             }
-            if !safe(&mailbox.login) {
+            if !mailbox.login.is_empty() && !safe(&mailbox.login) {
                 return bad("mailboxes.login");
             }
             if let Some(name) = &mailbox.name {
@@ -204,14 +205,14 @@ impl MailServerSettings {
     }
 }
 
-/// The file for the drive: the path and the bytes (pretty JSON, one newline at the end).
+/// The file for the drive: the path and the bytes (JSON without spaces, one newline at the end: a big team fits).
 ///
 /// # Errors
 ///
 /// `azworkspace-mail-settings-bad` with the field, or `size` when the file would be over the cap.
 pub fn mail_settings_file(settings: &MailServerSettings, limits: &Limits) -> Outcome<SettingsFile> {
     settings.check(limits)?;
-    let mut text = serde_json::to_string_pretty(settings).map_err(|_| Words::new("azworkspace-mail-settings-bad").arg("field", "json"))?;
+    let mut text = serde_json::to_string(settings).map_err(|_| Words::new("azworkspace-mail-settings-bad").arg("field", "json"))?;
     text.push('\n');
     if text.len() > MAIL_SETTINGS_MAX_BYTES {
         return Err(Words::new("azworkspace-mail-settings-bad").arg("field", "size"));

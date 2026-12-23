@@ -1161,7 +1161,7 @@ azdrive-keyring-saved = „{ $name }“ ist gespeichert; seine Schlüssel liegen
 azdrive-keyring-not-saved = Die Schlüssel von „{ $name }“ konnten nicht gespeichert werden:
 azdrive-keyring-kept-until-close = Diese bleiben erhalten, bis AzDrive geschlossen wird.
 azdrive-keyring-bridge-unreadable = Das Kennwort der Brücke konnte nicht gelesen werden:
-azdrive-keyring-bridge-new = „azul-bridge password“ erstellt ein neues.
+azdrive-keyring-bridge-new = Drücken Sie „Neues Kennwort“.
 azdrive-unlock = Entsperren
 azdrive-unlock-drives = Laufwerke entsperren
 azdrive-unlock-bar-one = „{ $name }“ ist gesperrt: Seine Schlüssel liegen im Schlüsselbund dieses Computers und werden beim Entsperren gelesen.
@@ -1247,9 +1247,25 @@ azdrive-lockdown-cancelled = Die Sperrung mit dem Wiederherstellungscode wurde a
 ## Use with other programs
 
 azdrive-bridge-copy = Kopieren
-azdrive-bridge-not-set-up = Die Azlin-Brücke zeigt das Azlin-Laufwerk dem Finder, dem Explorer und den Dateimanagern (und seine E-Mails und Kalender anderen Programmen) auf diesem Computer. Die Brücke ist hier nicht eingerichtet: azul-bridge init --address <Adresse> ausführen, dann azul-bridge serve (azul-bridge autostart enable startet sie bei jeder Anmeldung).
+azdrive-bridge-not-set-up = Die Azlin-Brücke zeigt ein Azlin-Laufwerk im Finder, im Explorer und in den Dateimanagern.
+azdrive-bridge-drive = Laufwerk
+azdrive-bridge-address = Ihre E-Mail-Adresse (der Benutzername in den anderen Programmen)
+azdrive-bridge-set-up = Einrichten
+azdrive-bridge-setting-up = Wird eingerichtet…
+azdrive-bridge-needs-drive = Öffnen Sie zuerst ein verschlüsseltes Azlin-Laufwerk.
+azdrive-bridge-needs-address = Geben Sie Ihre E-Mail-Adresse ein.
+azdrive-bridge-device = Azlin-Brücke
+azdrive-bridge-start = Starten
+azdrive-bridge-computer = Das richten Sie in AzDrive auf einem Computer ein.
+azdrive-bridge-what-more = Andere Programme auf diesem Computer erhalten über sie Ihre E-Mails und Kalender.
+azdrive-bridge-change = Ändern
+azdrive-bridge-off = Ausschalten
+azdrive-bridge-new-password = Neues Kennwort
+azdrive-bridge-working = Einen Moment…
+azdrive-bridge-failed = Das hat nicht geklappt:
+azdrive-bridge-no-sending = Um aus anderen Programmen E-Mails zu senden, richten Sie diese Adresse zuerst in AzMail ein. Drücken Sie danach hier „Ändern“ und „Einrichten“.
 azdrive-bridge-running = Die Azlin-Brücke läuft auf diesem Computer: Mit diesen Einstellungen und dem Kennwort der Brücke verbinden (Finder: Gehe zu > Mit Server verbinden; Explorer: Netzlaufwerk verbinden).
-azdrive-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nicht: Mit azul-bridge serve starten (azul-bridge autostart enable startet sie bei jeder Anmeldung). Dann mit diesen Einstellungen und dem Kennwort der Brücke verbinden.
+azdrive-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nicht.
 azdrive-bridge-files = Dateien (Finder, Explorer, die Dateimanager)
 azdrive-bridge-mail = E-Mail (Apple Mail, Thunderbird, Outlook)
 azdrive-bridge-calendars = Kalender und Kontakte
@@ -1257,7 +1273,7 @@ azdrive-bridge-copy-all = Alle Einstellungen kopieren
 azdrive-bridge-every-setting = alle Einstellungen
 azdrive-bridge-copy-password = Kennwort kopieren
 azdrive-bridge-copied = Kopiert: { $what }.
-azdrive-bridge-no-password = Die Geheimnisdatei der Brücke hat kein Kennwort: azul-bridge password erstellt ein neues.
+azdrive-bridge-no-password = Die Brücke hat kein Kennwort. Drücken Sie „Neues Kennwort“.
 azdrive-bridge-password-copied = Das Kennwort der Brücke wurde kopiert: Dort einfügen, wo das andere Programm nach dem Kennwort fragt. Es verschwindet in einer Minute wieder aus der Zwischenablage.
 
 ## Panes

@@ -2433,7 +2433,7 @@ async fn fill_stmts(
             return None;
         }
     };
-    let look = fill::look(&held, seen, t);
+    let look = fill::look(&held, seen, UnixSecs::new(t));
     let mut stmts = Vec::new();
     for (bucket, bytes) in &look.rows {
         let block = report_block(&control.snap, own.id, bucket);

@@ -7,7 +7,7 @@
 #      azproxy command line without it can check no release and update nothing, so there is no release without it;
 #   2. runs build-servers.sh of this folder on HOST (ssh; a build host, never a server with live sites: the
 #      build fills some gigabytes) for the commit SHA, which must be pushed;
-#   3. brings the four programs to OUT_DIR and compares each with the SHA-256 that the build wrote;
+#   3. brings the four programs and the notice with their licences to OUT_DIR and compares each with the SHA-256 that the build wrote;
 #   4. writes OUT_DIR/azproxy/manifest with the serial SERIAL, not signed, with OUT_DIR/azproxy/<the programs>;
 #   5. stops, and prints the command that signs it and the ones that check and publish it.
 #
@@ -53,7 +53,7 @@ while read -r _ name sha size; do
   [ "$(shasum -a 256 "$OUT/build/$name" | cut -d' ' -f1)" = "$sha" ] && [ "$(wc -c < "$OUT/build/$name" | tr -d ' ')" = "$size" ] || die "$name arrived damaged"
   entries+=("${name#azproxy-}=$OUT/build/$name")
 done < <(grep '^file ' "$OUT/build/built.txt")
-[ "${#entries[@]}" = 4 ] || die "the build has ${#entries[@]} programs, not 4"
+[ "${#entries[@]}" = 5 ] || die "the build has ${#entries[@]} files, not the four programs and their licences"
 for extra in "${@:5}"; do entries+=("$extra"); done
 version="$(sed -n 's/^version //p' "$OUT/build/built.txt")"
 level="$(sed -n 's/^client-level //p' "$OUT/build/built.txt")"

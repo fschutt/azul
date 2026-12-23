@@ -144,6 +144,8 @@ for entry in "$@"; do
     runner-x86_64-linux | runner-aarch64-linux) suffix="" ;;
     # what the runner needs on a server that had none: the engine (wasmer) and the package with PHP, which is one for every CPU
     engine-x86_64-linux | engine-aarch64-linux | package-php) suffix="" ;;
+    # the notice with the licences of all these files (licences/make.py)
+    licences) suffix="" ;;
     x86_64-windows | aarch64-windows) suffix=".exe" ;;
     *) die "unknown platform '$platform'" ;;
   esac

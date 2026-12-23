@@ -116,7 +116,7 @@ impl Provider {
 /// Where the settings of an account's drive are, below the drive's folder: `<drive>/.azlin/mail/settings/`.
 /// AzWorkspace, the program that manages the drives, puts an OAuth app's ID into the drive folders it manages;
 /// AzMail reads it from there and writes there only when the person pastes an ID and chooses to keep it for the
-/// drive ([`keep_app`]).
+/// drive ([`app_file`]).
 pub const SETTINGS_DIR: &str = ".azlin/mail/settings";
 
 /// An OAuth app of ours at a provider (Microsoft Entra, Google), as its settings file says.
@@ -204,27 +204,81 @@ pub fn read_app(drive: &std::path::Path, provider: Provider) -> Result<Option<Ap
     AppSettings::parse(&String::from_utf8_lossy(&text), provider).map(Some)
 }
 
-/// Keeps an ID the person pasted for the drive: written to the drive's settings file (whole or not at all), and only
-/// when the person said so.
+/// The settings file that gives `provider`'s app to everybody of the drive, from an ID the person typed.
 ///
 /// # Errors
 ///
-/// The ID is none, or the file cannot be written.
-pub fn keep_app(drive: &std::path::Path, provider: Provider, client_id: &str) -> Result<(), String> {
+/// The ID is none.
+pub fn app_file(provider: Provider, client_id: &str) -> Result<Vec<u8>, String> {
     let app = AppSettings::parse(
         &serde_json::json!({ "provider": provider.word(), "client_id": client_id }).to_string(),
         provider,
     )?;
     let mut text = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())?;
     text.push('\n');
-    let path = drive.join(provider.file());
-    let file = provider.file();
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| format!("{file}: {e}"))?;
+    Ok(text.into_bytes())
+}
+
+/// An app ID a person gives to everybody of a drive. It waits here until a Send / Receive has put it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForTeam {
+    /// The Azlin account whose drive gets it.
+    pub account: String,
+    pub provider: Provider,
+    pub id: String,
+    /// The ID the drive has already, when it is another one: it goes only when the person says so.
+    pub there: Option<String>,
+    pub replace: bool,
+}
+
+impl ForTeam {
+    /// Whether the next Send / Receive writes it.
+    #[must_use]
+    pub fn goes(&self) -> bool {
+        self.there.is_none() || self.replace
     }
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, text.as_bytes()).map_err(|e| format!("{file}: {e}"))?;
-    std::fs::rename(&temporary, &path).map_err(|e| format!("{file}: {e}"))
+}
+
+/// What became of a [`ForTeam`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shared {
+    /// It is in the drive.
+    There,
+    /// The drive has this other one, which stays.
+    Other(String),
+    /// Why it could not be written.
+    Failed(String),
+}
+
+/// Asks for `id` to go into the drive of `account`: the second press, after the drive had another one, replaces that.
+pub fn give(waiting: &mut Vec<ForTeam>, account: &str, provider: Provider, id: &str) {
+    let of = |app: &ForTeam| app.account == account && app.provider == provider;
+    match waiting.iter_mut().find(|app| of(app) && app.id == id) {
+        Some(app) => app.replace = app.there.is_some(),
+        None => {
+            waiting.retain(|app| !of(app));
+            let app = ForTeam { account: account.to_string(), provider, id: id.to_string(), there: None, replace: false };
+            waiting.push(app);
+        }
+    }
+}
+
+/// Takes the answer of a Send / Receive for the ID it was given; one that was typed since still waits.
+pub fn answered(waiting: &mut Vec<ForTeam>, asked: &ForTeam, shared: &Shared) {
+    let same = |app: &ForTeam| app.account == asked.account && app.provider == asked.provider && app.id == asked.id;
+    if let Shared::Other(there) = shared {
+        if let Some(app) = waiting.iter_mut().find(|app| same(app)) {
+            (app.there, app.replace) = (Some(there.clone()), false);
+        }
+    } else {
+        waiting.retain(|app| !same(app));
+    }
+}
+
+/// The ID in a settings file of `provider`; `None` for a file that cannot be used.
+#[must_use]
+pub fn app_id_in(file: &[u8], provider: Provider) -> Option<String> {
+    AppSettings::parse(std::str::from_utf8(file).ok()?, provider).ok().map(|app| app.client_id)
 }
 
 /// Keeps a copy of what an Azlin account's drive says of `provider`'s app (`file`: the settings file's bytes, `None`:

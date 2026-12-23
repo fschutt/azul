@@ -2,7 +2,7 @@ use super::*;
 use crate::{limits::Limits, testkit::Scratch};
 
 fn sh(script: &str) -> Line {
-    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string()), ("MY_SECRET".to_string(), "hunter2-hunter2".to_string())], cwd: None, panic_tag: None }
+    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string()), ("MY_SECRET".to_string(), "hunter2-hunter2".to_string())], cwd: None, panic_tag: None, walls: None }
 }
 
 fn logs() -> Arc<Logs> {
@@ -116,9 +116,9 @@ fn the_host_panic_of_the_engine_is_seen_in_its_error_output_and_the_guest_panic_
 
 #[test]
 fn a_program_that_does_not_exist_is_an_error_not_a_panic() {
-    let line = Line { argv: vec!["/nonexistent/program".to_string()], env: vec![], cwd: None, panic_tag: None };
+    let line = Line { argv: vec!["/nonexistent/program".to_string()], env: vec![], cwd: None, panic_tag: None, walls: None };
     assert!(spawn(&line, &logs(), &[], 4096).is_err());
-    assert!(spawn(&Line { argv: vec![], env: vec![], cwd: None, panic_tag: None }, &logs(), &[], 4096).is_err());
+    assert!(spawn(&Line { argv: vec![], env: vec![], cwd: None, panic_tag: None, walls: None }, &logs(), &[], 4096).is_err());
 }
 
 #[test]

@@ -23,7 +23,7 @@ fn the_list_shows_one_page_of_each_state() {
         (Level::Fail, "azworkspace-pages-state-vm-down"),
         (Level::Ok, "azworkspace-pages-state-link-ok"),
         (Level::Warn, "azworkspace-pages-state-no-link"),
-        (Level::Warn, "azworkspace-pages-state-paused"),
+        (Level::Ok, "azworkspace-pages-state-link-ok"),
     ];
     assert_eq!(states, expected.iter().map(|(l, k)| (*l, (*k).to_string())).collect::<Vec<_>>());
 }
@@ -48,10 +48,10 @@ fn the_vm_rows_show_one_that_does_not_report() {
 }
 
 #[test]
-fn two_link_pages_have_a_link_and_one_of_them_is_paused() {
+fn two_link_pages_have_a_link() {
     let ws = sample_with_pages();
-    let links: Vec<(&str, bool)> = ws.pages.list.iter().filter(|p| p.link.is_some()).map(|p| (p.name.as_str(), p.paused)).collect();
-    assert_eq!(links, vec![("Product launch", false), ("Old campaign", true)]);
+    let links: Vec<&str> = ws.pages.list.iter().filter(|p| p.link.is_some()).map(|p| p.name.as_str()).collect();
+    assert_eq!(links, ["Product launch", "Old campaign"]);
     assert!(ws.pages.list.iter().filter_map(|p| p.link.as_ref()).all(|l| l.tail == "1111" && l.store == "view.example.org"));
 }
 

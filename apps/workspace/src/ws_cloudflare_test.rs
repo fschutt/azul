@@ -116,6 +116,26 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
 }
 
 #[test]
+fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
+    use azworkspace_core::dns_records::{Role, State};
+    let mut ws = window();
+    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    assert!(ws.workspace.set_spf_include(CASE_CONNECT, Some("mailgun.org")));
+    let entry = ws.workspace.domain_mut(CASE_CONNECT).expect("the domain");
+    entry.records.iter_mut().find(|r| r.role == Role::Spf).expect("a line").state = State::Wrong("v=spf1 include:_spf.google.com ~all".to_string());
+    let out = reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: true });
+    let written = out.iter().find_map(|effect| match effect {
+        crate::ws_actions::Effect::Job(job) => match job.as_ref() {
+            crate::ws_jobs::WsJob::CfWrite { records, .. } => records.iter().find(|r| r.role == Role::Spf).map(|r| r.value.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(written.as_deref(), Some("v=spf1 include:_spf.google.com include:mailgun.org ~all"));
+}
+
+#[test]
 fn after_the_writing_the_lines_are_read_back_from_dns_and_turn_green() {
     let mut ws = window();
     ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();

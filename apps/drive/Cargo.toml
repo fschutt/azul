@@ -68,6 +68,11 @@ serde_json = "1"
 # The secret of a new key for a backup server is wiped when its window closes (already in the tree through azlin-storage).
 zeroize = "1"
 
+# The bridge for other programs on this computer (Finder, Explorer, Apple Mail, Outlook): `AzDrive bridge` serves, and
+# Options > Drives sets it up. No phone has it.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+azlin-bridge = { path = "../bridge", features = ["os-keyring"] }
+
 # The Android activity loads the app's library and the library starts the app on load (as AzCode's does); on iOS and the
 # desktop the binary's `main` does.
 [target.'cfg(target_os = "android")'.dependencies]
