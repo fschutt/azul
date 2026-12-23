@@ -224,14 +224,14 @@ fn changes(backend: &dyn SiteBackend, (networks, host): &Scope) -> Result<Seen, 
 
 /// Makes every page again on the servers of all networks, and says how that ended.
 fn refresh(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Words {
-    let mut all = Vec::new();
+    let (mut all, mut why) = (Vec::new(), None);
     for network in networks {
         match backend.refresh(network, host) {
             Ok(said) => all.extend(said),
-            Err(words) => return words,
+            Err(words) => why = why.or(Some(words)),
         }
     }
-    crate::ws_advdb::missed(&all).unwrap_or_else(|| Words::new("azworkspace-site-refreshed").arg("site", host))
+    why.or_else(|| crate::ws_advdb::missed(&all)).unwrap_or_else(|| Words::new("azworkspace-site-refreshed").arg("site", host))
 }
 
 /// Runs a call. Blocking: on a worker.
@@ -298,7 +298,7 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             }
         }
         SiteAct::Look => ask(st, model, f, &mut cmds),
-        SiteAct::Refresh if !f.may_manage_servers(model) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-not-allowed")))),
+        SiteAct::Refresh if !f.may_manage_servers(model) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed")))),
         SiteAct::Refresh => {
             if let Some(site) = st.shown(model) {
                 cmds.push(Cmd::Notice(None));
