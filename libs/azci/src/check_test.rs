@@ -430,7 +430,7 @@ fn the_json_says_which_job_each_blocker_is_in() {
 }
 
 #[test]
-fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ruby_gets_a_blocker() {
+fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_major_ruby_gets_a_blocker() {
     let step = |inputs: &str| format!("      - uses: ruby/setup-ruby@v1\n        with:\n{inputs}");
     let steps = [
         String::from("      - uses: ruby/setup-ruby@v1\n"),
@@ -454,11 +454,12 @@ fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ru
     }
     for (index, asked) in [(4, "3.3"), (5, "jruby"), (6, "truffleruby"), (7, "head")] {
         assert_eq!(found[index].0, Verdict::Missing, "{found:?}");
-        assert!(found[index].1.contains(&format!("ruby-version {asked} is asked; the tool ruby is MRI 4.0.0")), "{found:?}");
+        assert!(found[index].1.contains(&format!("ruby-version {asked} is asked, and azci has Ruby 4.0.0")), "{found:?}");
     }
     assert_eq!(found[8].0, Verdict::Missing, "{found:?}");
     assert!(found[8].1.contains("bundler-cache: true runs bundle install, which azci leaves to a step of the job"), "{found:?}");
-    assert_eq!(found[9].0, Verdict::Unsure, "{found:?}");
+    // what is not known refuses nothing
+    assert_eq!(found[9].0, Verdict::Patched, "{found:?}");
     assert!(found[9].1.contains("known when the job runs"), "{found:?}");
 }
 

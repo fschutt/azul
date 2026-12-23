@@ -6,6 +6,8 @@
 //! `pages.deploy` of azci.json names a site and the secret with its deploy key instead. `azproxy deploy` signs with it on this machine, after the
 //! jobs: none of them gets the key.
 //!
+//! The `azproxy.json` of the project goes with the pages (`ci_handover.rs`).
+//!
 //! The deploy comes after the last job of the run, once, and only when every job that it waits for passed and its `if:` is known to be
 //! true. A deploy that was asked for and did not happen makes the run red.
 
@@ -20,16 +22,19 @@ use serde_json::Value;
 
 use crate::{
     azci_json::How,
+    ci_handover::{self, Files, Uploaded},
     ci_run::{art_of, Done, Entry, Final},
     end::{Cause, Left},
     expr::Tri,
-    workflow::{Job, What},
+    workflow::{Job, What, Workflow},
 };
 
 /// The name of the artifact when the workflow names none.
 const ARTIFACT: &str = "github-pages";
 /// The most of what azproxy said that a line of the summary holds.
 const MOST_SAID: usize = 400;
+/// The most sentences of azproxy beside a deploy that went well.
+const MOST_NOTES: usize = 10;
 /// azproxy ends with this code when no server of the site answers: it is asked once more after a while.
 const NO_SERVER: i32 = 75;
 const LATER: Duration = Duration::from_secs(30);
@@ -121,16 +126,18 @@ impl Site {
             }
             // one that ends before it has read the key says why
             drop(sent);
-            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &errors).map(|said| with_notes(said, &errors));
         }
     }
 }
 
-/// What a job that deploys pages takes: the name of the artifact, and whether the `if:` of the job is known to be true. The one of the step is
-/// looked at when the job runs.
+/// What a job that deploys pages takes: the name of the artifact, the folder it is made of, and whether the `if:` of the job is known to be true. The
+/// one of the step is looked at when the job runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deploy {
     pub artifact: String,
+    pub uploaded: Uploaded,
     pub wanted: bool,
 }
 
@@ -138,12 +145,13 @@ pub struct Deploy {
 pub static DEPLOYS: &str = "actions/deploy-pages";
 
 /// The deploy of a job, when it has a step `actions/deploy-pages`.
-pub fn deploy_of(job: &Job) -> Option<Deploy> {
+pub fn deploy_of(workflow: &Workflow, job: &Job) -> Option<Deploy> {
     job.steps.iter().find_map(|step| match &step.what {
-        What::Uses { action, with, .. } if action == DEPLOYS => Some(Deploy {
-            artifact: with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string()),
-            wanted: job.condition == Tri::True,
-        }),
+        What::Uses { action, with, .. } if action == DEPLOYS => {
+            let artifact = with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string());
+            let uploaded = ci_handover::uploaded(workflow, &artifact);
+            Some(Deploy { artifact, uploaded, wanted: job.condition == Tri::True })
+        }
         _ => None,
     })
 }
@@ -173,17 +181,29 @@ fn program() -> String {
     std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "azproxy".to_string())
 }
 
+/// What azproxy says beside a deploy that went well (`azproxy: ...` on its error output): the rules that it could not take over, the notes of a server.
+fn with_notes(said: String, errors: &str) -> String {
+    let mut notes = errors.lines().filter_map(|line| line.strip_prefix("azproxy: ")).map(|note| crate::textfmt::one_line(note, MOST_SAID)).filter(|note| !note.is_empty());
+    let mut out: Vec<String> = std::iter::once(said).filter(|said| !said.is_empty()).collect();
+    out.extend(notes.by_ref().take(MOST_NOTES));
+    let more = notes.count();
+    if more > 0 {
+        out.push(format!("and {more} more notes"));
+    }
+    out.join("; ")
+}
+
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     let program = program();
     let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     let said = |bytes: &[u8]| crate::textfmt::one_line(&String::from_utf8_lossy(bytes), MOST_SAID);
-    if out.status.success() { Ok(said(&out.stdout)) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
+    if out.status.success() { Ok(with_notes(said(&out.stdout), &String::from_utf8_lossy(&out.stderr))) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
 }
 
-/// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `put` brings a folder
-/// to the servers.
-pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
+/// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `files`: the
+/// `azproxy.json` of the pages; `put` brings a folder to the servers.
+pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
     let deploys = |left: &Left| left.cause == Cause::DeploysPages;
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
@@ -202,7 +222,17 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], put: &dyn Fn(&P
         } else {
             let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())).collect();
             match folders.as_slice() {
-                [folder] => put(folder).map_err(|why| format!("the pages were not deployed: {why}")),
+                [folder] => {
+                    let went = match files.get(&entries[at].id) {
+                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
+                            Some(note) => format!("{said}; {note}"),
+                            None => said,
+                        }),
+                        Some(Err(why)) => Err(why.text()),
+                        None => Err("nobody looked for the azproxy.json of these pages".to_string()),
+                    };
+                    went.map_err(|why| format!("the pages were not deployed: {why}"))
+                }
                 [] => Err(format!("the pages were not deployed: no job of the run made the artifact {}", deploy.artifact)),
                 _ => Err(format!("the pages were not deployed: {} jobs made an artifact {}", folders.len(), deploy.artifact)),
             }

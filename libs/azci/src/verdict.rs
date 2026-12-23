@@ -4,7 +4,7 @@
 //! least one blocker, and a blocker always names the step, the exact command or `uses:` action, why it blocks and what fixes it.
 //! The lane of a job is the worst lane of its blockers, so a blocked job cannot be left without a reason.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -107,6 +107,49 @@ pub struct JobVerdict {
     pub more: usize,
     /// The jobs it takes artifacts or outputs from.
     pub after: Vec<String>,
+    /// What holds for each cell of its matrix, by the id of the cell; empty for a job without one.
+    pub cells: BTreeMap<String, JobVerdict>,
+}
+
+impl JobVerdict {
+    fn of(job: &str, mut blockers: Vec<Blocker>, after: Vec<String>) -> JobVerdict {
+        let lane = blockers.iter().map(|b| b.lane).max().unwrap_or(Lane::Wasm);
+        let more = blockers.len().saturating_sub(MOST_BLOCKERS);
+        blockers.truncate(MOST_BLOCKERS);
+        JobVerdict { job: job.to_string(), lane, blockers, more, after, cells: BTreeMap::new() }
+    }
+
+    /// What holds for one cell of the matrix: another one may ask for a program that is not here.
+    pub fn of_cell(&self, cell: &str) -> &JobVerdict {
+        self.cells.get(cell).unwrap_or(self)
+    }
+}
+
+/// Which cells of a job a blocker is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum About {
+    /// The job as a whole.
+    Job,
+    Cells(BTreeSet<String>),
+}
+
+impl About {
+    fn has(&self, cell: &str) -> bool {
+        match self {
+            About::Job => true,
+            About::Cells(cells) => cells.contains(cell),
+        }
+    }
+
+    fn and(self, other: About) -> About {
+        match (self, other) {
+            (About::Cells(mut cells), About::Cells(more)) => {
+                cells.extend(more);
+                About::Cells(cells)
+            }
+            (About::Job, _) | (About::Cells(_), About::Job) => About::Job,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -320,7 +363,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
     let mut native_packages = BTreeSet::new();
     let mut jobs = Vec::new();
     for key in report.jobs.keys() {
-        let mut blockers: Vec<Blocker> = Vec::new();
+        let mut blockers: Vec<(Blocker, About)> = Vec::new();
         let apt_steps: BTreeSet<Option<usize>> = uses.iter().filter(|u| &u.job == key).map(|u| u.step).collect();
         for finding in report.findings.iter().filter(|f| &f.job == key && f.verdict >= Verdict::Unsure) {
             let is_apt = finding.kind == Need::Program && APT_PROGRAMS.contains(&finding.what.as_str());
@@ -332,9 +375,9 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                 blocker.why = "no apt in the WASM lane: the store gives the programs".to_string();
                 blocker.fix = "drop this step for the lane; use store tools for what the job needs".to_string();
             }
-            blockers.push(blocker);
+            blockers.push((blocker, About::Cells(BTreeSet::from([finding.cell.clone()]))));
         }
-        blockers.extend(apt_blockers(workflow, key, &uses, table, catalogue, &looked, &mut native_packages));
+        blockers.extend(apt_blockers(workflow, key, &uses, table, catalogue, &looked, &mut native_packages).into_iter().map(|blocker| (blocker, About::Job)));
         let readiness = report.readiness.get(key);
         for demand in report.demands.iter().filter(|d| &d.job == key) {
             // an apt step reaches the network, and its own blockers say what to do about it
@@ -396,17 +439,30 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                 }
             };
             if let Some((lane, cause, why, fix)) = blocker {
-                blockers.push(Blocker { lane, cause, step: demand.step, what, why, fix });
+                blockers.push((Blocker { lane, cause, step: demand.step, what, why, fix }, About::Job));
             }
         }
-        let mut seen = BTreeSet::new();
-        blockers.retain(|b| seen.insert((b.step, b.what.clone(), b.why.clone())));
-        blockers.sort_by(|a, b| a.step.cmp(&b.step).then(b.lane.cmp(&a.lane)));
-        let lane = blockers.iter().map(|b| b.lane).max().unwrap_or(Lane::Wasm);
-        let more = blockers.len().saturating_sub(MOST_BLOCKERS);
-        blockers.truncate(MOST_BLOCKERS);
-        let after = readiness.map(|r| r.after.iter().cloned().collect()).unwrap_or_default();
-        jobs.push(JobVerdict { job: key.clone(), lane, blockers, more, after });
+        // the same reason in several cells is one reason
+        let mut places: BTreeMap<(Option<usize>, String, String), usize> = BTreeMap::new();
+        let mut each: Vec<(Blocker, About)> = Vec::new();
+        for (blocker, about) in blockers {
+            match places.entry((blocker.step, blocker.what.clone(), blocker.why.clone())) {
+                Entry::Occupied(at) => {
+                    let known = &mut each[*at.get()].1;
+                    *known = std::mem::replace(known, About::Job).and(about);
+                }
+                Entry::Vacant(free) => {
+                    free.insert(each.len());
+                    each.push((blocker, about));
+                }
+            }
+        }
+        each.sort_by(|(a, _), (b, _)| a.step.cmp(&b.step).then(b.lane.cmp(&a.lane)));
+        let after: Vec<String> = readiness.map(|r| r.after.iter().cloned().collect()).unwrap_or_default();
+        let ids: Vec<&String> = workflow.jobs.iter().filter(|job| &job.key == key).map(|job| &job.id).collect();
+        let of_cell = |id: &String| JobVerdict::of(key, each.iter().filter(|(_, about)| about.has(id)).map(|(blocker, _)| blocker.clone()).collect(), after.clone());
+        let cells = if ids.len() > 1 { ids.into_iter().map(|id| (id.clone(), of_cell(id))).collect() } else { BTreeMap::new() };
+        jobs.push(JobVerdict { cells, ..JobVerdict::of(key, each.into_iter().map(|(blocker, _)| blocker).collect(), after) });
     }
     Verdicts { jobs, skipped: report.skipped.clone(), native_packages }
 }
