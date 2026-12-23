@@ -225,6 +225,7 @@ azworkspace-dns-answer-malformed = Die Antwort des Namensservers ließ sich nich
 
 ## Probleme des Verwaltungskerns: die Verbindung zu Ihrem Namensanbieter
 azworkspace-dc-no-zone = { $name } ist nur eine Domain-Endung. Die vollständige Domain angeben, zum Beispiel example.org.
+azworkspace-dc-no-servers = Für { $name } wurden keine Namensserver gefunden. Bitte die Schreibweise prüfen oder die Domain zuerst kaufen.
 azworkspace-dc-endpoint-invalid = Der Anbieter nannte eine Adresse, die sich nicht verwenden lässt.
 azworkspace-dc-url-not-https = Die Seite des Anbieters ist keine https-Adresse. Die Seite wurde nicht geöffnet.
 azworkspace-dc-settings-unreadable = Die Antwort des Anbieters ließ sich nicht lesen.
