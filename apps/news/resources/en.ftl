@@ -43,8 +43,8 @@ aznews-news-activity = NEWS ACTIVITY
 aznews-fetching-feeds = Fetching feeds…
 aznews-feeds-done = { $done } of { $total } feeds
 aznews-activity-summary = { $unread } unread · { $followed } of { $count } feeds followed
-aznews-add-a-feed = Add a feed
-aznews-hide-activity = Hide the activity
+aznews-add-a-feed = Add feed
+aznews-hide-activity = Hide activity
 aznews-show-activity = Show the activity
 aznews-actions = Actions
 aznews-manage-sources = Manage Sources…
@@ -190,7 +190,7 @@ aznews-imported =
 ## A feed's page and the sources page
 
 aznews-name = Name
-aznews-feed-title-placeholder = The feed's own title
+aznews-feed-title-placeholder = Title from feed
 aznews-address = Address
 aznews-website = Website
 aznews-format = Format

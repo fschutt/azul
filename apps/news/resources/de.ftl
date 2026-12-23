@@ -190,7 +190,7 @@ aznews-imported =
 ## A feed's page and the sources page
 
 aznews-name = Name
-aznews-feed-title-placeholder = Der eigene Titel des Feeds
+aznews-feed-title-placeholder = Titel aus dem Feed
 aznews-address = Adresse
 aznews-website = Website
 aznews-format = Format
