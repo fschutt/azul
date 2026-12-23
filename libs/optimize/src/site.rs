@@ -1,5 +1,5 @@
-//! The pictures of a site in the forms that are smaller ([`azlin_optimize::picture`]), and its styles, scripts and SVG pictures without comments
-//! and spaces ([`azlin_optimize::text`]), made once when the site is packed.
+//! The pictures of a site in the forms that are smaller ([`crate::picture`]), and its styles, scripts and SVG pictures without comments
+//! and spaces ([`crate::text`]), made once when the site is packed.
 //!
 //! The forms are kept on this computer by the content of the picture (`smaller/` in the folder of azproxy), so the next deploy makes only those
 //! of new pictures. A picture that has no smaller form is kept as that, too.
@@ -18,11 +18,6 @@ use std::{
     time::SystemTime,
 };
 
-use azlin_optimize::{
-    picture::{self, Form, Forms, Left, NotTried, Wish},
-    place::{self, Place},
-    text::{self, Text},
-};
 use azlin_sdt::{
     error::{Result as SdtResult, SdtError},
     fate::{Failure, Fate, Step, Why},
@@ -35,6 +30,12 @@ use azlin_sdt::{
     text::hex,
 };
 use azul_crypto::compat::sha256;
+
+use crate::{
+    picture::{self, Form, Forms, Left, NotTried, Wish},
+    place::{self, Place},
+    text::{self, Text},
+};
 
 /// The largest picture that is looked at.
 const PICTURE_BYTES: u64 = 40 * 1024 * 1024;
@@ -533,5 +534,5 @@ impl Smaller {
 }
 
 #[cfg(test)]
-#[path = "smaller_test.rs"]
+#[path = "site_test.rs"]
 mod tests;
