@@ -201,14 +201,14 @@ impl<'a> Ask<'a> {
         seen_host.then_some(ask)
     }
 
-    /// Whether every cookie of the request is one that `allowed` names (a name, a prefix `name*` or a suffix `*name`): any other one may
+    /// Whether every cookie of the request is a harmless one ([`super::rules::is_harmless`]; `allowed`: what the site says): any other one may
     /// be a login. The ones of the sign-in of the proxy are between the visitor and the proxy: no app gets them, so no page differs by them, and
     /// what needs a sign-in is never in memory.
     #[must_use]
     pub fn only_cookies(&self, allowed: &[String]) -> bool {
         self.cookie.split(';').all(|part| {
             let name = part.split_once('=').map_or(part, |(name, _)| name).trim();
-            name.is_empty() || name.starts_with(crate::visitor::COOKIE_PREFIX) || allowed.iter().any(|allowed| azlin_sdt::sitemeta_run::glob_matches(allowed, name))
+            name.is_empty() || name.starts_with(crate::visitor::COOKIE_PREFIX) || super::rules::is_harmless(name, allowed)
         })
     }
 

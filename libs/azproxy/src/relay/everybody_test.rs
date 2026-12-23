@@ -125,6 +125,36 @@ fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
     assert_eq!(bed.asked(), Vec::<String>::new());
 }
 
+/// A visitor with a cart: what the page asks of the products is the same as for everybody, and what it asks for him alone is kept for nobody.
+#[test]
+fn a_visitor_gets_the_kept_answers_and_leaves_none() {
+    const CART: &str = "SELECT session_value FROM wp_woocommerce_sessions WHERE session_key = 't_1'";
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    bed.says(CART, "two things");
+    let visitor = format!("{APP_USER}.{}", super::super::front::VISITOR);
+    for _ in 0..3 {
+        bed.page(&visitor);
+    }
+    assert_eq!(bed.answers.counts().entries, 0, "asked three times, and nobody else asked");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    let entries = bed.answers.counts().entries;
+    bed.asked();
+    assert_eq!(bed.page(&visitor), first);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+    let mut app = bed.app(&visitor);
+    for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (CART, 5), (CART, 5), (CART, 5)] {
+        app.query(text, count);
+    }
+    assert_eq!(bed.asked().iter().filter(|line| line.contains(CART)).count(), 3);
+    assert_eq!(bed.answers.counts().entries, entries);
+    // What he writes is seen by his next question.
+    bed.says(OPTIONS, "Our shop");
+    app.query("UPDATE wp_options SET option_value = 'Our shop' WHERE option_name = 'blogname'", 1);
+    assert!(String::from_utf8_lossy(&app.query(OPTIONS, 5).concat()).contains("Our shop"));
+}
+
 /// A person who is signed in gets what the database says at that moment, and leaves nothing for others.
 #[test]
 fn a_person_gets_no_kept_answer_and_leaves_none() {

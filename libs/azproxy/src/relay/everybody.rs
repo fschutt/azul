@@ -8,6 +8,8 @@
 //! is needed. A transaction has its connection for itself until it ends. Anything else that a connection may keep for itself ends this: the rest of the
 //! page goes through as every other request does ([`super::front::commands`]).
 //!
+//! A visitor with a cart or a language ([`crate::peers::ahead`]) gets the kept answers too, and no answer to his request is kept: his questions may name him.
+//!
 //! A person who is signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
@@ -202,6 +204,13 @@ enum Before {
     Counts(Key, u64),
 }
 
+/// Who the page is for that the app makes with a connection.
+pub(super) enum Reader {
+    Everybody,
+    Visitor,
+    Person(Arc<Visit>),
+}
+
 /// Where the answer to a question of the app comes from.
 #[must_use]
 enum Source {
@@ -248,11 +257,15 @@ fn asks(text: &str) -> bool {
     }
 }
 
-/// Serves a connection until the app leaves: for a page of everybody, or for the request `visit` of a person.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), visit: Option<&Arc<Visit>>) -> io::Result<()> {
+/// Serves a connection until the app leaves.
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
+    let visit = match reader {
+        Reader::Everybody | Reader::Visitor => None,
+        Reader::Person(visit) => Some(visit),
+    };
     let mut line = Line::new(login, if visit.is_some() { REST_FOR_PERSONS } else { REST_AS_IT_IS });
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
@@ -506,8 +519,14 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     before = Before::There;
                     continue;
                 }
-                answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
-                if counts { Before::Counts(key, tick) } else { Before::There }
+                match reader {
+                    Reader::Visitor => Before::There,
+                    // What a person asks here is about the server and the settings alone.
+                    Reader::Everybody | Reader::Person(_) => {
+                        answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
+                        if counts { Before::Counts(key, tick) } else { Before::There }
+                    }
+                }
             }
             (Does::FoundRows, Some(copy)) => {
                 if let Before::Counts(key, tick) = before {

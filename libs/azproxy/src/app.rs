@@ -36,7 +36,7 @@ use azrun::{
 };
 
 use crate::{
-    answers::{ahead::Running, Answers},
+    answers::Answers,
     config::{Config, DEFAULT_ROOT},
     http,
     kept::{
@@ -50,6 +50,7 @@ use crate::{
     numbers,
     outage::{self, Sent},
     peers::{
+        ahead::Whose,
         hub::Hub,
         pass::{self, Ran},
         seat::Place,
@@ -905,9 +906,9 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, r
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, signed_in, visit: passed }, reader, writer),
         None => {
             let _running = hub.map(|hub| hub.begin(passed.site));
-            let ahead = hub.and_then(|hub| hub.ask_ahead(passed.site, request));
+            let whose = hub.map(|hub| hub.whose(passed.site, request));
             // A page that is made ahead of the visitors (`peer` is nobody) comes again by itself.
-            let passed = Passed { ahead: ahead.as_ref().map(Running::id), patient: passed.peer != NOBODY, ..*passed };
+            let passed = Passed { ahead: whose.as_ref().and_then(Whose::name), patient: passed.peer != NOBODY, ..*passed };
             Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, &passed), same: true }
         }
     }

@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
+    everybody::Reader,
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
@@ -49,6 +50,9 @@ pub static APP_USER: &str = "azl";
 /// The name for a page that is made for everybody: nothing of any visitor is in the request, so it may get kept answers ([`super::everybody`]).
 /// The runner writes it for a request that says so ([`azrun::bridge::RENDERER`]).
 pub static EVERYBODY: &str = "azl.e";
+/// The name, behind `azl.`, of every request of a visitor who is nobody the app knows ([`crate::peers::ahead`]). It has the form of the other names, which
+/// are drawn by lot ([`azrun::phpwire`]).
+pub const VISITOR: &str = "00000000000000000000";
 /// The most connections of the app that are open at once, whether they have a database connection yet or not.
 const MAX_CLIENTS: usize = 128;
 /// The longest command of the app.
@@ -939,7 +943,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     seq = seq.wrapping_add(1);
     let known = ct_eq(&native_scramble(shared.password.as_bytes(), &salt), &hello.auth);
-    // `azl.ID`: a request that something is asked ahead for.
+    // `azl.NAME`: a request that something is asked ahead for, or one of a visitor.
     let named = hello.user.strip_prefix(APP_USER).and_then(|rest| rest.strip_prefix('.')).filter(|_| hello.user != EVERYBODY);
     if !known || (hello.user != APP_USER && hello.user != EVERYBODY && named.is_none()) || shared.password.is_empty() {
         shared.refused.fetch_add(1, Ordering::Relaxed);
@@ -955,11 +959,16 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
-    let visit = named.and_then(|id| target.answers.as_ref()?.ahead.find(id));
-    if (hello.user == EVERYBODY || visit.is_some()) && target.answers.is_some() {
+    let reader = match (&target.answers, named) {
+        (Some(_), _) if hello.user == EVERYBODY => Some(Reader::Everybody),
+        (Some(_), Some(VISITOR)) => Some(Reader::Visitor),
+        (Some(answers), Some(id)) => answers.ahead.find(id).map(Reader::Person),
+        (Some(_) | None, None) | (None, Some(_)) => None,
+    };
+    if let Some(reader) = reader {
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), visit.as_ref());
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader);
     }
     let mut used = match target.take(login) {
         Ok(used) => used,

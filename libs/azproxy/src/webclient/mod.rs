@@ -24,7 +24,6 @@ pub mod switch;
 
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use azlin_sdt::sitemeta_run::glob_matches;
 use azul_crypto::compat::sha256;
 
 use crate::{
@@ -179,12 +178,12 @@ impl Desk {
     }
 }
 
-/// Whether the visitor sends a cookie that may belong to a session at the server: every cookie but the ones of the proxy, and the ones that
-/// `app_cache.allow_cookies` calls harmless. Such a visitor gets the pages of a PHP site from the server: PHP in the browser knows neither the session
+/// Whether the visitor sends a cookie that may belong to a session at the server: every cookie but the ones of the proxy, and the harmless
+/// ones ([`crate::kept::rules::is_harmless`]). Such a visitor gets the pages of a PHP site from the server: PHP in the browser knows neither the session
 /// nor, as a rule, the cookie. (A packed app has no pages of the server, so it does not ask.)
 fn has_session(site: &Site, cookies: Option<&str>) -> bool {
     let Some(meta) = site.meta.as_deref().filter(|meta| meta.web.php.is_some()) else { return false };
-    let harmless = |name: &str| [rollout::BUCKET_COOKIE, rollout::PREVIEW_COOKIE].contains(&name) || meta.app_cache.as_ref().is_some_and(|rule| rule.allow_cookies.iter().any(|allowed| glob_matches(allowed, name)));
+    let harmless = |name: &str| [rollout::BUCKET_COOKIE, rollout::PREVIEW_COOKIE].contains(&name) || crate::kept::rules::is_harmless(name, meta.app_cache.as_ref().map_or(&[][..], |rule| rule.allow_cookies.as_slice()));
     cookies.unwrap_or("").split(';').map(|part| part.split_once('=').map_or(part, |(name, _)| name).trim()).any(|name| !name.is_empty() && !harmless(name))
 }
 
