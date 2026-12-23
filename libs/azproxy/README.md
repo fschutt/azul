@@ -17,7 +17,7 @@ azproxy template init static docs
 azproxy package docs docs.sdt
 azproxy deploy docs.sdt --proxy NAME
 ```
-`template init` writes the folder of a template (static, spa, astro, svelte, next, remix, gatsby, angular, az-app, php,
+`template init` writes the folder of a template (`template list` names them: static, spa, one for each framework, az-app, php,
 wordpress, laravel): an `azproxy.json` and the sample files of the kind. A file that is in the folder
 already stays as it is, and the answer names it. The templates are tables inside `libs/sdt`, so AzDrive writes the same folders.
 
@@ -49,6 +49,17 @@ the file the way the proxy does, sends it, and says who sees it. A folder is pac
 (`builds/HOST.sdt`). The share of visitors that get the new version is `--percent N` (100 by default, or the `percent` of the
 `deploy` of `azproxy.json`); `"first": "staged"` there keeps every version on the servers until one of them has been live for everybody (`deploy --percent 100`).
 `deploy` also takes a public link (`azproxy deploy 'https://...#pk=...' --proxy NAME`): the proxy follows it as `follow` does (A public link, below).
+
+A project without an `azproxy.json` gets one: `azproxy deploy FOLDER --site HOST` (and `package FOLDER FILE.sdt --site HOST`, and a job with a
+deploy key) reads from its files which of the 27 frameworks makes its pages (`libs/sdt/src/framework.rs`, `src/package/recognise.rs`), takes the
+folder of the finished pages, and fills in the template of the framework. The rules of `_redirects` and `_headers` go into the file; each line
+that has no equal is named with the reason (`src/package/hostfiles.rs`). `--framework NAME` and `--output DIR` say it when the files do not.
+Nothing of the project is run: build it first.
+
+azci builds it as well: `azproxy workflow write FOLDER --site HOST` writes `.github/workflows/pages.yml` (the packages by the lock file, the
+version of Node, Python or Ruby that the project states, the command of the framework, the folder of the finished pages) and the
+`azproxy.json` of a project that has none. Commit both. azci takes the `azproxy.json` of the commit it built and gives it to `azproxy deploy`
+with the pages. The text of the workflow is one function, `libs/sdt/src/workflow.rs`.
 
 `package --valid-days N` (from 1 to 366) writes an end into the signed `sdt.toml` (`[build] until`). A proxy refuses the file after that end,
 keeps the floor of the versions it has seen, and `azproxy status` shows a live version whose end has passed as expired. Only a proxy of this

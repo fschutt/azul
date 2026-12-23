@@ -316,6 +316,43 @@ fn package_of_a_folder_without_a_site_file_detects_the_site() {
 }
 
 #[test]
+fn a_project_without_a_site_file_is_packaged_and_deployed_with_the_file_that_its_framework_gets() {
+    let dir = TempDir::new("azproxy-cli-project");
+    let env = env(&dir);
+    let (root, _) = local_proxy(&dir, &env);
+    let blog = dir.path().join("blog");
+    std::fs::create_dir_all(blog.join("public")).unwrap();
+    std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
+    let shown = blog.display().to_string();
+    // Not built, no host, a flag of a PHP site: nothing is written.
+    let to = format!("--root {}", root.display());
+    let (code, _, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
+    assert!(code == 2 && err.contains("Build the site first (hugo build --gc --minify)"), "{err}");
+    std::fs::write(blog.join("public/index.html"), "<p>").unwrap();
+    std::fs::write(blog.join("public/_redirects"), "/a /b 301\n").unwrap();
+    let file = dir.path().join("blog.sdt");
+    for (line, code, word) in [
+        (format!("deploy {shown} {to}"), 64, "--site HOST"),
+        (format!("package {shown}"), 64, "FILE.sdt"),
+        (format!("package {shown} {} --site blog.test --dry-run", file.display()), 64, "--dry-run goes with the folder of a PHP site"),
+        (format!("package {shown} {} --site blog.test --site b.test", file.display()), 64, "name one host"),
+        (format!("deploy --framework hugo {to}"), 64, "--framework goes with the folder of a project"),
+    ] {
+        let (is, _, err) = go(&env, &line);
+        assert!(is == code && err.contains(word), "{line}: {err}");
+    }
+    assert!(!blog.join("azproxy.json").exists());
+    let (code, out, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("azproxy.json is new: Hugo, the pages are in public"), "{err}");
+    // The next one reads the file, and so does package, which takes no --site then.
+    let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test", file.display()));
+    assert!(code == 64 && err.contains("in its azproxy.json"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {shown} {}", file.display()));
+    assert!(code == 0 && file.is_file() && !err.contains("is new"), "{err}");
+}
+
+#[test]
 fn package_of_a_folder_with_only_an_sdt_toml_writes_azproxy_json_once_and_says_so() {
     let dir = TempDir::new("azproxy-cli-old");
     let env = env(&dir);

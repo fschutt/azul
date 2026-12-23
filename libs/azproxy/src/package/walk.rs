@@ -19,10 +19,15 @@ pub struct WalkLimits {
     pub max_file_bytes: u64,
     /// The deepest folder.
     pub max_depth: usize,
+    /// Folders of these names are not entered, at any depth.
+    pub not_entered: &'static [&'static str],
 }
 
-pub const DEFAULT_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 40 };
-pub const HARD_WALK: WalkLimits = WalkLimits { max_files: 500_000, max_file_bytes: 256 * 1024 * 1024, max_depth: 128 };
+pub const DEFAULT_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 40, not_entered: &[] };
+pub const HARD_WALK: WalkLimits = WalkLimits { max_files: 500_000, max_file_bytes: 256 * 1024 * 1024, max_depth: 128, not_entered: &[] };
+/// The look at a folder that says what it is ([`super::project::look`]): the packages of a tool and what lies deep are no sign, and they are most
+/// of the files.
+pub const LOOK_WALK: WalkLimits = WalkLimits { max_files: 50_000, max_file_bytes: 16 * 1024 * 1024, max_depth: 4, not_entered: &["node_modules", "vendor", "bower_components", "__pycache__", "venv", ".venv", ".cache", "target"] };
 
 impl Default for WalkLimits {
     fn default() -> WalkLimits {
@@ -38,6 +43,7 @@ impl WalkLimits {
             max_files: self.max_files.clamp(1, HARD_WALK.max_files),
             max_file_bytes: self.max_file_bytes.clamp(1, HARD_WALK.max_file_bytes),
             max_depth: self.max_depth.clamp(1, HARD_WALK.max_depth),
+            not_entered: self.not_entered,
         }
     }
 }
@@ -99,6 +105,9 @@ pub fn walk(root: &Path, limits: WalkLimits) -> io::Result<Tree> {
                     }
                     continue;
                 }
+                if limits.not_entered.contains(&name.as_str()) {
+                    continue;
+                }
                 if depth + 1 > limits.max_depth {
                     tree.skipped.push((path, "deeper than the cap of folders"));
                     continue;
@@ -130,8 +139,13 @@ impl Tree {
     /// Whether a file is in the folder `dir` (no slash at the end), at any depth.
     #[must_use]
     pub fn has_dir(&self, dir: &str) -> bool {
-        let prefix = format!("{dir}/");
-        self.files.iter().any(|file| file.path.starts_with(&prefix))
+        self.starting(&format!("{dir}/")).next().is_some()
+    }
+
+    /// The files whose path starts with `prefix`.
+    pub fn starting<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Walked> + 'a {
+        let from = self.files.partition_point(|file| file.path.as_str() < prefix);
+        self.files[from..].iter().take_while(move |file| file.path.starts_with(prefix))
     }
 
     /// The files that end with `suffix` (`.php`), outside the folders that start with one of `outside` (`vendor/`).
