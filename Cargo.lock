@@ -957,6 +957,7 @@ dependencies = [
  "azlin-fonts-calmet",
  "azlin-lan",
  "azlin-lookalike",
+ "azlin-mesh",
  "azlin-mesh-requests",
  "azlin-metrics",
  "azlin-pay-sandbox",

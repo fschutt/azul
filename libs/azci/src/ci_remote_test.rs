@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     ci_ask::Halt,
-    end::{tests::report, Cause, StepEnd},
+    end::{tests::report, Cause, HadBegun, StepEnd},
     refusal::Refusal,
     scratch::{Held, Scratch},
 };
@@ -18,7 +18,7 @@ fn store_in(name: &str) -> Held<Store> {
 fn arrived(store: &Store) -> AwayRun {
     let job = store.create(&Spec { command: "@azci-ci x".to_string(), ..Spec::default() }).unwrap();
     Parts { src: store.root.join("src"), index: store.root.join("index"), given: Vec::new() }.write(&job).unwrap();
-    remote::write(&job, &Record { node: "box".to_string(), job: Some("there".to_string()), out: None, note: String::new() }).unwrap();
+    remote::write(&job, &Record { node: "box".to_string(), job: Some("there".to_string()), ..Record::default() }).unwrap();
     let work = job.work();
     fs::create_dir_all(work.join("art/out")).unwrap();
     fs::write(work.join("art/out/app"), "bytes").unwrap();
@@ -126,8 +126,8 @@ fn a_lost_or_broken_result_is_never_a_pass() {
         ("the machine says failed, the answer 0", |r| end(&r.job, Status::Failed, Some(1))),
         ("the machine stopped reporting", |r| end(&r.job, Status::Lost, None)),
         ("the machine stopped the job", |r| end(&r.job, Status::Cancelled, None)),
-        ("no answer for minutes", |r| {
-            note_fault(&r.job, &Fault::Lost("no answer for 180 s".to_string()));
+        ("the machine has no record of it", |r| {
+            note_fault(&r.job, &Fault::Lost("no record of the job".to_string()));
             end(&r.job, Status::Lost, None);
         }),
     ];
@@ -139,6 +139,26 @@ fn a_lost_or_broken_result_is_never_a_pass() {
         assert!(matches!(run.fault(), Some(Fault::Lost(why)) if why.contains(&run.job.code.text())), "{what}: {:?}", run.fault());
         assert!(run.job.cancel_requested(), "{what}: what may still run there is stopped");
         assert_ne!(run.job.state().status, Status::Passed, "{what}: azci wait CODE must not say passed");
+    }
+}
+
+/// The machine is named with its last contact, also when somebody else reads the folder later, and a word that nobody knows never lets the job start again.
+#[test]
+fn a_machine_that_stopped_answering_is_an_end_of_its_own() {
+    let store = store_in("silent");
+    let mut run = arrived(&store);
+    let silent = Fault::StoppedAnswering(Silent { machine: "the box".to_string(), last_ms: Some(1_766_520_000_000), began: HadBegun::Yes, why: "no route".to_string() });
+    note_fault(&run.job, &silent);
+    end(&run.job, Status::Lost, None);
+    let done = run.poll().unwrap();
+    assert_ne!(done.end, Final::Passed);
+    assert_eq!(done.job, Some(run.job.code), "the person finds the job by its code");
+    assert_eq!(run.fault(), Some(silent.clone()));
+    assert!(silent.text().starts_with("the box stopped answering, its last contact was at 2025-12-23T20:00:00Z (no route). The job had begun there"), "{}", silent.text());
+    for word in ["stopped-answering", "stopped-answering soon box", "something-new box"] {
+        fs::write(run.job.dir.join("fault"), word).unwrap();
+        let Some(Fault::StoppedAnswering(silent)) = fault_of(&run.job) else { panic!("{word}") };
+        assert_eq!((silent.machine.as_str(), silent.last_ms, silent.began), ("box", None, HadBegun::NotKnown), "{word}");
     }
 }
 

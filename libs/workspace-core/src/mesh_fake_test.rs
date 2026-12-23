@@ -81,7 +81,7 @@ fn updating_brings_a_machine_to_the_newest_version() {
 fn a_machine_can_be_taken_out_once() {
     let mesh = FakeMesh::sample(NOW);
     assert!(mesh.remove("box1", MachineKind::Member).is_err(), "box1 was added over SSH");
-    mesh.remove("box1", MachineKind::Ssh).expect("removed");
+    assert_eq!(mesh.remove("box1", MachineKind::Ssh), Ok(Removed::Everywhere));
     assert_eq!(mesh.machines().expect("machines").list.len(), 2);
     assert_eq!(mesh.remove("box1", MachineKind::Ssh), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "box1"))));
 }
