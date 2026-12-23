@@ -1,0 +1,72 @@
+From 3cdb7db0532c25445eb2fea5c9ea0a08bee1f74d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 10:01:26 +0100
+Subject: [PATCH 65/69] fork: also in a program with exceptions (engine-only)
+
+The runtime unwinds the stack of such a program itself, so it needs no
+asyncify.
+---
+ libc-top-half/musl/include/unistd.h    | 2 --
+ libc-top-half/musl/src/process/_Fork.c | 4 ----
+ libc-top-half/musl/src/process/fork.c  | 4 ----
+ 3 files changed, 10 deletions(-)
+
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index e1bf0ce..418031f 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -130,11 +130,9 @@ unsigned alarm(unsigned);
+ unsigned sleep(unsigned);
+ int pause(void);
+ 
+-#if defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__)
+ pid_t fork(void);
+ pid_t _fork_internal(int copy_mem);
+ pid_t _Fork(int copy_mem);
+-#endif
+ int execve(const char *, char *const [], char *const []);
+ int execv(const char *, char *const []);
+ int execle(const char *, const char *, ...);
+diff --git a/libc-top-half/musl/src/process/_Fork.c b/libc-top-half/musl/src/process/_Fork.c
+index 62dca0f..41fd4d1 100644
+--- a/libc-top-half/musl/src/process/_Fork.c
++++ b/libc-top-half/musl/src/process/_Fork.c
+@@ -11,8 +11,6 @@
+ #include "pthread_impl.h"
+ #include "aio_impl.h"
+ 
+-#if defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__)
+-
+ static void dummy(int x) { }
+ weak_alias(dummy, __aio_atfork);
+ 
+@@ -74,5 +72,3 @@ pid_t _Fork(int copy_mem)
+ 	__restore_sigs(&set);
+ 	return __syscall_ret(ret);
+ }
+-
+-#endif /* defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__) */
+\ No newline at end of file
+diff --git a/libc-top-half/musl/src/process/fork.c b/libc-top-half/musl/src/process/fork.c
+index df38cf7..21895b4 100644
+--- a/libc-top-half/musl/src/process/fork.c
++++ b/libc-top-half/musl/src/process/fork.c
+@@ -51,8 +51,6 @@ weak_alias(dummy_0, __tl_lock);
+ weak_alias(dummy_0, __tl_unlock);
+ #endif
+ 
+-#if defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__)
+-
+ pid_t fork(void)
+ {
+ 	return _fork_internal(1);
+@@ -102,5 +100,3 @@ pid_t _fork_internal(int copy_mem)
+ 	if (ret<0) errno = errno_save;
+ 	return ret;
+ }
+-
+-#endif /* defined(__wasilibc_unmodified_upstream) || !defined(__wasm_exception_handling__) */
+\ No newline at end of file
+-- 
+2.39.5 (Apple Git-154)
+
