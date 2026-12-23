@@ -18,7 +18,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
-    runner_publish::{keys_of_text, SIGNING_KEY_NAME},
+    signed_doc::{keys_of_text, SIGNING_KEY_NAME},
     secret_stores::{SecretStores, StoreError, Zeroizing},
     stalwart_plan::Secret,
     words::{Outcome, Words},

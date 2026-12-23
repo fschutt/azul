@@ -58,6 +58,14 @@ pub(crate) fn is_newer(ws: &Ws, file: &GroupsFile) -> bool {
     file.doc.groups.rev > ws.workspace.groups.rev
 }
 
+impl Ws {
+    /// The folder of the drive the groups file is written to, when one is given.
+    pub(crate) fn publish_folder(&self) -> Option<PathBuf> {
+        let folder = self.workspace.drive.folder.trim();
+        (!folder.is_empty()).then(|| PathBuf::from(folder))
+    }
+}
+
 /// `act` on the state.
 pub(crate) fn reduce(ws: &mut Ws, act: FileAct, out: &mut Vec<Effect>) {
     match act {
