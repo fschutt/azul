@@ -1018,6 +1018,8 @@ struct MeetState {
     transcribe_answers: transcribe::Answers,
     /// The room view's "Write notes": how the last run went (`write_notes.rs`).
     notes: write_notes::Notes,
+    /// The model that writes notes on this device, kept between two notes for the idle time of the settings.
+    kept_writer: write_notes::KeptWriter,
 }
 
 /// What the keyring was asked (`identity.rs`).
@@ -1057,6 +1059,11 @@ impl MeetState {
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
             azul_appkit::ai_page::AiPanel::create(&kit, root, keyrings.clone())
         };
+        let kept_writer = write_notes::KeptWriter::default();
+        azul_appkit::ai_page::AiPanel::on_delete(&ai, {
+            let kept = kept_writer.clone();
+            std::sync::Arc::new(move || kept.let_go())
+        });
         MeetState {
             ai,
             kit,
@@ -1179,6 +1186,7 @@ impl MeetState {
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
+            kept_writer,
         }
     }
 }
