@@ -3,16 +3,21 @@
 //! This module implements a two-pass stack-machine evaluator for `calc()` expressions.
 //! It resolves `CalcAstItem` slices (flat, parenthesised AST) into a single `f32` pixel value.
 //!
-//! **Resolution context**: Em/rem units are resolved using per-node font sizes that are
-//! captured lazily during style translation and stored alongside the AST pointer passed
-//! to taffy. Percentages use the `basis` value provided by taffy (container width/height).
+//! **Resolution context**: Em/rem and viewport units are resolved with the node's
+//! [`UnitSizes`], captured lazily during style translation and stored alongside the AST pointer
+//! passed to taffy. Percentages use the `basis` value provided by taffy (container width/height).
 
+use azul_core::{dom::NodeId, geom::LogicalSize, styled_dom::StyledDom};
 use azul_css::props::{
     basic::{
         pixel::{capped_length_px, PT_TO_PX},
-        PixelValue, SizeMetric,
+        PhysicalSize, PixelValue, SizeMetric,
     },
     layout::dimensions::{CalcAstItem, CalcAstItemVec},
+};
+
+use crate::solver3::getters::{
+    get_effective_zoom, get_element_font_size_in_viewport, scale_length_for_zoom,
 };
 
 /// CSS reference pixels per inch (96 px/in per CSS spec).
@@ -22,20 +27,79 @@ pub(super) const CM_PER_INCH: f32 = 2.54;
 /// Millimetres per inch.
 pub(super) const MM_PER_INCH: f32 = 25.4;
 
-/// Font-size context captured at style-translation time and stored alongside the calc AST.
+/// What the units of ONE node's lengths stand for: the two font sizes, the viewport and the zoom.
+///
+/// Every length of a node is resolved by these, never by a constant: a `2em` of an 11 px font is 22 px,
+/// and `50vw` is half of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnitSizes {
+    /// The node's computed `font-size` in px (`em`).
+    pub em: f32,
+    /// The root element's computed `font-size` in px (`rem`).
+    pub rem: f32,
+    /// The viewport (`vw`, `vh`, `vmin`, `vmax`).
+    pub viewport: LogicalSize,
+    /// The effective `zoom` of the node, and of the root (see [`scale_length_for_zoom`]).
+    pub zoom: f32,
+    pub root_zoom: f32,
+}
+
+impl UnitSizes {
+    /// Those of the node `dom_id` in `viewport`.
+    #[must_use]
+    pub fn of(styled_dom: &StyledDom, dom_id: NodeId, viewport: LogicalSize) -> Self {
+        let size = PhysicalSize::new(viewport.width, viewport.height);
+        let font_size = |id: NodeId| {
+            let state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
+            get_element_font_size_in_viewport(styled_dom, id, state, size)
+        };
+        let root = NodeId::new(0);
+        Self {
+            em: font_size(dom_id),
+            rem: font_size(root),
+            viewport,
+            zoom: get_effective_zoom(styled_dom, dom_id),
+            root_zoom: get_effective_zoom(styled_dom, root),
+        }
+    }
+
+    /// `pv` in px, under the node's `zoom`; `None` for a percentage, which is of something else.
+    #[must_use]
+    pub fn px(&self, pv: &PixelValue) -> Option<f32> {
+        resolve_pixel_value_no_percent_with_viewport(
+            pv,
+            self.em,
+            self.rem,
+            self.viewport.width,
+            self.viewport.height,
+        )
+        .map(|px| self.zoomed(pv.metric, px))
+    }
+
+    /// The length `px`, that was written in `metric`, under the node's `zoom`.
+    #[must_use]
+    pub fn zoomed(&self, metric: SizeMetric, px: f32) -> f32 {
+        if (self.zoom - 1.0).abs() <= f32::EPSILON {
+            px
+        } else {
+            scale_length_for_zoom(metric, px, self.zoom, self.root_zoom)
+        }
+    }
+}
+
+/// A `calc()` with the units of its node.
 ///
 /// Taffy's `resolve_calc_value` callback only receives `(*const (), f32)` — no node id.
-/// We therefore bundle the per-node font sizes into the heap-pinned data that the opaque
-/// pointer references, so the evaluator can resolve `em` / `rem` correctly.
+/// We therefore bundle the node's units into the heap-pinned data that the opaque
+/// pointer references, so the evaluator can resolve `em`, `rem` and `vw` correctly.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct CalcResolveContext {
     /// The calc AST items (flat stack-machine representation).
     pub items: CalcAstItemVec,
-    /// Element's computed `font-size` in px — used for `em` resolution.
-    pub em_size: f32,
-    /// Root element's computed `font-size` in px — used for `rem` resolution.
-    pub rem_size: f32,
+    /// What the units in it stand for. (Its `zoom` is not applied: a plain number, as the 2 of
+    /// `calc(2 * 10px)`, is a value in px here and must not be zoomed.)
+    pub units: UnitSizes,
 }
 // Tiny enum (Num(f32) = 4B vs Op(CalcOp) = 1B); the "large" variant is a bare
 // f32, so boxing it would add a pointer + heap allocation — strictly worse than
@@ -66,16 +130,15 @@ enum CalcOp {
 pub fn evaluate_calc(ctx: &CalcResolveContext, basis: f32) -> f32 {
     // The result is one length like any other: what a multiplication made of it is held within the limit.
     capped_length_px(
-        evaluate_calc_ast(ctx.items.as_slice(), basis, ctx.em_size, ctx.rem_size),
+        evaluate_calc_ast(ctx.items.as_slice(), basis, &ctx.units),
         basis,
     )
 }
 
 /// Stack-machine evaluator for a flat `CalcAstItem` slice.
 ///
-/// `basis`    — the "100 %" reference value (e.g. containing-block width).
-/// `em_size`  — element's computed font-size (for `em`).
-/// `rem_size` — root element's computed font-size (for `rem`).
+/// `basis` — the "100 %" reference value (e.g. containing-block width).
+/// `units` — what `em`, `rem` and the viewport units stand for.
 ///
 /// Two-pass approach with correct operator precedence:
 ///   Pass 1: evaluate `*` and `/`
@@ -83,15 +146,20 @@ pub fn evaluate_calc(ctx: &CalcResolveContext, basis: f32) -> f32 {
 /// Parenthesised sub-expressions are resolved recursively.
 #[inline(never)] // M12.7: keep out of calc_used_size — its loop/jump-table inlined into the huge fn
                  // forces a remill PC-dispatch loop that mis-delivers auto_w
-fn evaluate_calc_ast(items: &[CalcAstItem], basis: f32, em_size: f32, rem_size: f32) -> f32 {
+fn evaluate_calc_ast(items: &[CalcAstItem], basis: f32, units: &UnitSizes) -> f32 {
     // Convert into a working vec of resolved numbers and operators.
     let mut flat: Vec<CalcFlatItem> = Vec::with_capacity(items.len());
     let mut i = 0;
     while i < items.len() {
         match &items[i] {
             CalcAstItem::Value(pv) => {
-                flat.push(CalcFlatItem::Num(resolve_pixel_value(
-                    pv, basis, em_size, rem_size,
+                flat.push(CalcFlatItem::Num(resolve_pixel_value_with_viewport(
+                    pv,
+                    basis,
+                    units.em,
+                    units.rem,
+                    units.viewport.width,
+                    units.viewport.height,
                 )));
             }
             CalcAstItem::Add => flat.push(CalcFlatItem::Op(CalcOp::Add)),
@@ -114,7 +182,7 @@ fn evaluate_calc_ast(items: &[CalcAstItem], basis: f32, em_size: f32, rem_size: 
                     }
                 }
                 // items[start..j] is the inner sub-expression (excl. braces)
-                let sub_val = evaluate_calc_ast(&items[start..j], basis, em_size, rem_size);
+                let sub_val = evaluate_calc_ast(&items[start..j], basis, units);
                 flat.push(CalcFlatItem::Num(sub_val));
                 i = j; // skip past the closing brace
             }
@@ -175,7 +243,7 @@ fn evaluate_calc_ast(items: &[CalcAstItem], basis: f32, em_size: f32, rem_size: 
     result
 }
 
-/// Resolve a single `PixelValue` to `f32` pixels inside a `calc()` expression.
+/// Resolve a single `PixelValue` to `f32` pixels where no viewport is known.
 ///
 /// - `basis`    — the "100 %" reference (containing-block width or height)
 /// - `em_size`  — element's computed font-size (for `em` units)
@@ -337,14 +405,24 @@ mod autotest_generated {
     const REM: f32 = 10.0;
 
     fn eval(items: &[CalcAstItem], basis: f32) -> f32 {
-        evaluate_calc_ast(items, basis, EM, REM)
+        evaluate_calc_ast(items, basis, &units(EM, REM))
+    }
+
+    /// An unzoomed node with these font sizes, in a viewport of 1000 x 500 px.
+    fn units(em: f32, rem: f32) -> UnitSizes {
+        UnitSizes {
+            em,
+            rem,
+            viewport: LogicalSize::new(1000.0, 500.0),
+            zoom: 1.0,
+            root_zoom: 1.0,
+        }
     }
 
     fn ctx(items: Vec<CalcAstItem>, em_size: f32, rem_size: f32) -> CalcResolveContext {
         CalcResolveContext {
             items: CalcAstItemVec::from(items),
-            em_size,
-            rem_size,
+            units: units(em_size, rem_size),
         }
     }
 
@@ -899,7 +977,7 @@ mod autotest_generated {
             CalcAstItem::Add,
             val(SizeMetric::Rem, 1.0),
         ];
-        assert_eq!(evaluate_calc_ast(&items, 0.0, 10.0, 20.0), 40.0);
+        assert_eq!(evaluate_calc_ast(&items, 0.0, &units(10.0, 20.0)), 40.0);
     }
 
     // ==================================================================
@@ -1110,11 +1188,45 @@ mod autotest_generated {
     }
 
     #[test]
-    fn eval_viewport_units_inside_calc_use_the_no_viewport_fallback() {
-        // evaluate_calc_ast routes through `resolve_pixel_value`, which has no
-        // viewport context — so `50vw` inside calc() degrades to `50px`.
-        let items = [val(SizeMetric::Vw, 50.0), CalcAstItem::Add, px(0.0)];
-        assert_eq!(eval(&items, 1000.0), 50.0);
+    fn eval_viewport_units_inside_calc_are_of_the_viewport() {
+        // (It was the bare number once: `calc(50vw - 20px)` came out as 30 px.)
+        let of = |metric| eval(&[val(metric, 50.0), CalcAstItem::Sub, px(20.0)], 300.0);
+        assert_eq!(of(SizeMetric::Vw), 480.0);
+        assert_eq!(of(SizeMetric::Vh), 230.0);
+        assert_eq!(of(SizeMetric::Vmin), 230.0);
+        assert_eq!(of(SizeMetric::Vmax), 480.0);
+    }
+
+    // ==================================================================
+    // UnitSizes
+    // ==================================================================
+
+    #[test]
+    fn a_length_is_resolved_by_the_units_of_its_node() {
+        let node = units(11.0, 20.0);
+        let of = |metric, n| node.px(&PixelValue::from_metric(metric, n));
+        assert_eq!(of(SizeMetric::Px, 7.0), Some(7.0));
+        assert_eq!(of(SizeMetric::Em, 2.0), Some(22.0));
+        assert_eq!(of(SizeMetric::Rem, 2.0), Some(40.0));
+        assert_eq!(of(SizeMetric::Vw, 10.0), Some(100.0));
+        assert_eq!(of(SizeMetric::Vh, 10.0), Some(50.0));
+        assert_eq!(of(SizeMetric::Percent, 10.0), None, "of what it stands in");
+    }
+
+    #[test]
+    fn zoom_scales_what_nothing_else_has_scaled() {
+        // `em` and `rem` are the ZOOMED font sizes, so an em is not zoomed again, and a rem only
+        // by what the node is zoomed beyond the root.
+        let node = UnitSizes {
+            zoom: 3.0,
+            root_zoom: 2.0,
+            ..units(30.0, 20.0)
+        };
+        let of = |metric, n| node.px(&PixelValue::from_metric(metric, n));
+        assert_eq!(of(SizeMetric::Px, 7.0), Some(21.0));
+        assert_eq!(of(SizeMetric::Em, 1.0), Some(30.0));
+        assert_eq!(of(SizeMetric::Rem, 1.0), Some(30.0));
+        assert_eq!(of(SizeMetric::Vw, 10.0), Some(100.0));
     }
 
     // ==================================================================
@@ -1144,7 +1256,7 @@ mod autotest_generated {
         assert_eq!(evaluate_calc(&c, 500.0), 456.0);
         assert_eq!(
             evaluate_calc(&c, 500.0),
-            evaluate_calc_ast(&items, 500.0, 12.0, 20.0)
+            evaluate_calc_ast(&items, 500.0, &units(12.0, 20.0))
         );
     }
 

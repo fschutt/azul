@@ -1675,9 +1675,20 @@ fn css_property_uses_viewport_units(prop: &CssProperty) -> bool {
     fn inner<T: HasInnerPixelValue>(v: &CssPropertyValue<T>) -> bool {
         matches!(v, CssPropertyValue::Exact(x) if pv(&x.get_inner_pixel()))
     }
+    fn track(sizing: &GridTrackSizing) -> bool {
+        match sizing {
+            GridTrackSizing::Fixed(p) | GridTrackSizing::FitContent(p) => pv(p),
+            GridTrackSizing::MinMax(both) => track(&both.min) || track(&both.max),
+            GridTrackSizing::Fr(_)
+            | GridTrackSizing::MinContent
+            | GridTrackSizing::MaxContent
+            | GridTrackSizing::Auto => false,
+        }
+    }
     use azul_css::props::layout::{
         dimensions::{LayoutHeight, LayoutWidth},
         flex::LayoutFlexBasis,
+        grid::GridTrackSizing,
     };
     match prop {
         CssProperty::Width(v) => matches!(v, CssPropertyValue::Exact(w) if match w {
@@ -1693,6 +1704,13 @@ fn css_property_uses_viewport_units(prop: &CssProperty) -> bool {
         CssProperty::FlexBasis(v) => {
             matches!(v, CssPropertyValue::Exact(LayoutFlexBasis::Exact(p)) if pv(p))
         }
+        CssProperty::Gap(v) => inner(v),
+        CssProperty::RowGap(v) => inner(v),
+        CssProperty::ColumnGap(v) => inner(v),
+        CssProperty::GridTemplateColumns(CssPropertyValue::Exact(v))
+        | CssProperty::GridTemplateRows(CssPropertyValue::Exact(v)) => v.tracks.iter().any(track),
+        CssProperty::GridAutoColumns(CssPropertyValue::Exact(v))
+        | CssProperty::GridAutoRows(CssPropertyValue::Exact(v)) => v.tracks.iter().any(track),
         CssProperty::MinWidth(v) => inner(v),
         CssProperty::MaxWidth(v) => inner(v),
         CssProperty::MinHeight(v) => inner(v),
@@ -2935,6 +2953,9 @@ impl_has_inner_pixel!(
     azul_css::props::layout::position::LayoutRight,
     azul_css::props::layout::position::LayoutInsetBottom,
     azul_css::props::layout::position::LayoutLeft,
+    azul_css::props::layout::grid::LayoutGap,
+    azul_css::props::layout::spacing::LayoutColumnGap,
+    azul_css::props::layout::spacing::LayoutRowGap,
     azul_css::props::style::text::StyleLetterSpacing,
     azul_css::props::style::text::StyleWordSpacing,
     azul_css::props::style::text::StyleTextIndent,
