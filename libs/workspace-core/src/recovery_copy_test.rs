@@ -7,7 +7,7 @@ use crate::{
     admin_model,
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
-    runner_publish::keys_of_text,
+    signed_doc::keys_of_text,
 };
 
 const ACCOUNT: (&str, &str) = ("azlin", ACCOUNT_KEY_NAME);
