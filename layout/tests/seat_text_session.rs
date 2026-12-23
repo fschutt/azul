@@ -817,3 +817,33 @@ fn an_assistive_technology_sets_a_field_and_the_person_writes_on_in_theirs() {
     assert_eq!(place(&lw), before, "nothing is selected by it");
     assert!(lw.take_text_edit_notifications().is_empty());
 }
+
+/// One more and one less: the new number stands in place of the old one, with as many decimals, and who writes in
+/// another field goes on where they were. (It was written at the caret, beside the old number.)
+#[test]
+fn an_assistive_technology_counts_a_number_up_and_down_in_its_place() {
+    use azul_core::{dom::AccessibilityAction as A, task::Instant};
+    let mut lw = two_fields();
+    primary_edits(&mut lw, TEXT_A, 1);
+    let act = |lw: &mut LayoutWindow, action: A| {
+        let _ = lw.process_accessibility_action(DomId::ROOT_ID, NodeId::new(TEXT_B), action, Instant::now());
+    };
+    let numbers = [
+        ("7", "8", "6"),
+        ("2.30", "3.30", "1.30"),
+        ("1,5", "2,5", "0,5"),
+        ("-1", "0", "-2"),
+        // No number: it stays as it is.
+        ("12 px", "12 px", "12 px"),
+    ];
+    for (number, more, less) in numbers {
+        for (action, expected) in [(A::Increment, more), (A::Decrement, less)] {
+            act(&mut lw, A::SetValue(number.into()));
+            act(&mut lw, action);
+            assert_eq!(text_of(&lw, TEXT_B), expected, "from {number}");
+        }
+    }
+    let _ = lw.record_text_input("x");
+    let _ = lw.apply_text_changeset();
+    assert_eq!(text_of(&lw, TEXT_A), "axaa");
+}
