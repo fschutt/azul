@@ -297,6 +297,14 @@ pub fn word_of(build: &ApprovedBuild) -> String {
     format!("{} {} {}", hex(&build.publisher), hex(&build.root), if build.later { "later" } else { "single" })
 }
 
+/// Reads what [`word_of`] wrote; `None` for anything else.
+#[must_use]
+pub fn of_word(word: &str) -> Option<ApprovedBuild> {
+    let mut parts = word.split(' ');
+    let build = ApprovedBuild { publisher: unhex::<32>(parts.next()?)?, root: unhex::<32>(parts.next()?)?, later: parts.next()? == "later" };
+    (word_of(&build) == word).then_some(build)
+}
+
 fn remembered_file(home: &Home, host: &str) -> PathBuf {
     home.dir().join("approvals").join(format!("{host}.txt"))
 }

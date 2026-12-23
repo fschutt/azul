@@ -164,25 +164,54 @@ impl Release {
     }
 }
 
+/// A body signed with the control key: the body and the line `sig HEX`. The domain keeps a signature of one kind of text from being one of another.
+///
+/// # Errors
+///
+/// The words of the signature role when it refuses (the random source, the policy).
+pub(crate) fn sign_body(domain: &str, body: &str, keys: &SigningKeys, now: u64, rng: &mut dyn Rng) -> Result<String, String> {
+    let set = sig::sign(&Policy::strongest().at(now), keys, domain, body.as_bytes(), rng).map_err(|error| format!("the text could not be signed: {error:?}"))?;
+    Ok(format!("{body}sig {}\n", hex(&set.to_bytes())))
+}
+
+/// The body of a text that [`sign_body`] made, when its signature is one of `owner` for `domain`.
+///
+/// # Errors
+///
+/// A sentence for a text that is too long, has no signature, or one that does not verify.
+pub(crate) fn open_body<'a>(domain: &str, owner: &VerifyKeys, text: &'a str, now: u64) -> Result<&'a str, String> {
+    let (body, signature) = split_signed(text).map_err(|refusal| refusal.text)?;
+    let policy = Policy::strongest().at(now);
+    let bytes = unhex_vec(signature).ok_or("the signature is not hexadecimal text")?;
+    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| "the signature is not a signature set")?;
+    if set.suite != owner.suite || !sig::verify(&policy, owner, domain, body.as_bytes(), &set).is_verified() {
+        return Err("the signature does not verify against the owner key this server trusts".to_string());
+    }
+    Ok(body)
+}
+
+/// The body of a signed text, its signature not looked at.
+pub(crate) fn body_of(text: &str) -> Option<&str> {
+    split_signed(text).ok().map(|(body, _)| body)
+}
+
 /// The release signed: its body and the line `sig HEX`.
 ///
 /// # Errors
 ///
 /// `release-signature` when the signature role refuses (the random source, the policy).
 pub fn sign(release: &Release, keys: &SigningKeys, now: u64, rng: &mut dyn Rng) -> Result<String, Refusal> {
-    let body = release.body();
-    let set = sig::sign(&Policy::strongest().at(now), keys, DOMAIN, body.as_bytes(), rng).map_err(|error| Refusal::new("release-signature", format!("the release could not be signed: {error:?}")))?;
-    Ok(format!("{body}sig {}\n", hex(&set.to_bytes())))
+    sign_body(DOMAIN, &release.body(), keys, now, rng).map_err(|why| Refusal::new("release-signature", why))
 }
 
 /// The body and the hexadecimal signature of a signed release.
 fn split_signed(text: &str) -> Result<(&str, &str), Refusal> {
     if text.len() > MAX_RELEASE_BYTES {
-        return Err(Refusal::new("release-too-large", format!("a release is at most {MAX_RELEASE_BYTES} bytes")));
+        return Err(Refusal::new("release-too-large", format!("a signed text is at most {MAX_RELEASE_BYTES} bytes")));
     }
-    let trimmed = text.strip_suffix('\n').ok_or_else(|| malformed("a release ends with a line break"))?;
+    let trimmed = text.strip_suffix('\n').ok_or_else(|| malformed("a signed text ends with a line break"))?;
     let at = trimmed.rfind('\n').map_or(0, |at| at + 1);
-    let signature = trimmed[at..].strip_prefix("sig ").ok_or_else(|| malformed("the last line of a release is \"sig HEX\""))?;
+    let signature = trimmed[at..].strip_prefix("sig ").ok_or_else(|| malformed("the last line of a signed text is \"sig HEX\""))?;
     if signature.is_empty() || signature.len() > MAX_SIGNATURE_HEX {
         return Err(Refusal::new("release-too-large", format!("a signature is from 1 to {MAX_SIGNATURE_HEX} hexadecimal digits")));
     }
@@ -196,13 +225,8 @@ fn split_signed(text: &str) -> Result<(&str, &str), Refusal> {
 /// `release-signature` for a signature that does not verify, `release-future` for one dated more than a day ahead of `now`, and the
 /// refusals of [`Release::parse_body`].
 pub fn open(owner: &VerifyKeys, text: &str, now: u64) -> Result<Release, Refusal> {
-    let (body, signature) = split_signed(text)?;
-    let policy = Policy::strongest().at(now);
-    let bytes = unhex_vec(signature).ok_or_else(|| Refusal::new("release-signature", "the signature is not hexadecimal text"))?;
-    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| Refusal::new("release-signature", "the signature is not a signature set"))?;
-    if set.suite != owner.suite || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
-        return Err(Refusal::new("release-signature", "the signature does not verify against the owner key this server trusts"));
-    }
+    split_signed(text)?;
+    let body = open_body(DOMAIN, owner, text, now).map_err(|why| Refusal::new("release-signature", why))?;
     let release = Release::parse_body(body)?;
     if release.issued > now.saturating_add(MAX_SKEW_SECONDS) {
         return Err(Refusal::new("release-future", format!("the release is dated {} seconds ahead of the clock of this server (the most is {MAX_SKEW_SECONDS})", release.issued - now)));
@@ -527,6 +551,8 @@ pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
 
 #[cfg(feature = "install")]
 pub use owner::{after_last, note_order, tell};
+#[cfg(feature = "install")]
+pub(crate) use owner::tell_all;
 
 #[cfg(feature = "install")]
 mod owner {
@@ -608,33 +634,56 @@ mod owner {
         if let Some(parent) = path.parent() {
             perm::make_private_dir(parent)?;
         }
-        let mut again = true;
-        loop {
+        let first = release.issued;
+        let told = tell_all(ssh, home, servers, now, first, rng, &mut |issued, rng| {
+            release.issued = issued;
             let text = sign(&release, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
             perm::write_file(&path, release.body().as_bytes(), 0o600, true)?;
-            let (mut told, mut not, mut later) = (Vec::new(), Vec::new(), None);
-            let ahead = now.saturating_add(MAX_SKEW_SECONDS);
+            Ok(text)
+        })?;
+        for (name, why) in &told.not {
+            let _ = writeln!(err, "azproxy: {name} does not pass this release on to a server that was off ({why})");
+        }
+        Ok((release, told.names))
+    }
+
+    /// Who holds a text that [`tell_all`] gave out, and why the others do not.
+    pub(crate) struct Told {
+        pub names: Vec<String>,
+        pub not: Vec<(String, String)>,
+    }
+
+    /// Gives a signed text to `servers`, one after the other over ssh. `text` signs it for a time, `issued` at first. When a server holds
+    /// something later, it is signed once more with the time after that: this command is the last word of the owner, whatever the clocks say.
+    ///
+    /// # Errors
+    ///
+    /// What `text` said.
+    pub(crate) fn tell_all(ssh: &dyn SshTransport, home: &Home, servers: &[String], now: u64, issued: u64, rng: &mut dyn Rng, text: &mut dyn FnMut(u64, &mut dyn Rng) -> Result<String, Failure>) -> Result<Told, Failure> {
+        let ahead = now.saturating_add(MAX_SKEW_SECONDS);
+        let mut issued = issued;
+        let mut again = true;
+        loop {
+            let signed = text(issued, rng)?;
+            let (mut told, mut later) = (Told { names: Vec::new(), not: Vec::new() }, None);
             for name in servers {
                 // What the delivery says step by step is said already for the records of the same servers.
                 let mut said = Vec::new();
-                if let Err(failure) = crate::issue::deliver(ssh, home, name, &text, false, rng, &mut said, &mut Vec::new()) {
+                if let Err(failure) = crate::issue::deliver(ssh, home, name, &signed, false, rng, &mut said, &mut Vec::new()) {
                     let said = String::from_utf8_lossy(&said).into_owned();
                     later = later.max(said.lines().filter_map(dated).filter(|dated| *dated < ahead).max());
-                    not.push(format!("azproxy: {name} does not pass this release on to a server that was off ({})", said.lines().last().map_or(failure.message, str::to_string)));
+                    told.not.push((name.clone(), said.lines().last().map_or(failure.message, str::to_string)));
                 } else {
-                    told.push(name.clone());
+                    told.names.push(name.clone());
                 }
             }
-            if let (true, Some(later)) = (again, later) {
-                // Once: this command is the last word of the owner, whatever the clocks say.
-                again = false;
-                release.issued = later.saturating_add(1);
-                continue;
+            match later {
+                Some(later) if again => {
+                    again = false;
+                    issued = later.saturating_add(1);
+                }
+                _ => return Ok(told),
             }
-            for line in not {
-                let _ = writeln!(err, "{line}");
-            }
-            return Ok((release, told));
         }
     }
 }

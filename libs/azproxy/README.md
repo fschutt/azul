@@ -294,8 +294,15 @@ so and the same command finishes it.
 * `install --network` brings the sites of the network to the new server (`bring.rs`), one line for each: a site that follows
   a public link follows it there too; a site deployed as a file gets the build of this computer (`builds/HOST.sdt`) when that
   build is the version that is live on the other servers, in the same mode; a site whose certificate came from Let's Encrypt
-  gets its own order there. A site whose build here is not the live one is named and left out, so the new server never shows a
-  version the others do not. The `deploy` line is printed only for a network with no site.
+  gets its own order there. A site that this computer deployed to the network and whose live build it does not have comes to the new
+  server from the others (next point); any other one is named and left out, so the new server never shows a version the others do not.
+  The `deploy` line is printed only for a network with no site.
+* A server that was off during a deploy, or joins later, takes the sites of its network from the others (`netsite.rs`). `deploy --network`
+  signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
+  that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
+  version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
+  one server with `--proxy` stays there. The key of a certificate does not go from server to server: `azproxy cert HOST --network NAME`
+  gives it to all of them.
 * `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token
