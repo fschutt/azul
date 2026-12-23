@@ -75,10 +75,10 @@ A pipeline that you start in your project for a merge request from a fork gets t
 - The upload prints the link of a preview. Open it once in the browser that is to see the version. It works for 7 days; `--minutes N` makes it shorter. Whoever reads the log of the job has the link too.
 - `azproxy deploy-key list --site HOST --network NAME` shows the keys, when each was used last, from which address and for which commit, and the versions that wait for you.
 - `azproxy deploy-key approve 14 --site HOST --network NAME` lets version 14 live. When it asks for something new, the command names it and asks for `--yes`. A server makes the version live only when it finds the same wishes in it.
-- `azproxy deploy-key revoke GitHub --site HOST --network NAME` stops a key on every server. Its previews close. A version that is live stays live. `azproxy rollback` then goes back to the last version that no stopped key brought.
+- `azproxy deploy-key revoke GitHub --site HOST --network NAME` stops a key on every server. The answer names the servers that said so, and each one that did not: run the command again when that one answers. Its previews close. A version that is live stays live. `azproxy rollback` then goes back to the last version that no stopped key brought.
 - `azproxy deploy-key rotate GitHub --site HOST --network NAME` makes a new key with the same rights and the same end, and stops the old one. Put the new one into the secrets of the repository.
 - A person who leaves: AzWorkspace lists the keys that they made and asks whether to replace them. With the command, `azproxy deploy-key list --by ID` lists them.
-- A key that leaked: revoke it, look at the live version, and roll back when it is not yours. A server that was not reached is named: it goes on with the old list until it hears from another one.
+- A key that leaked: revoke it, look at the live version, and roll back when it is not yours. A server that was not reached is named: the key works there until the server hears from another one, or until you run the command again.
 
 ## Reference
 
@@ -98,8 +98,9 @@ azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site H
 - `--key-env` takes the name of the variable, never the key.
 - `--commit`: the commit for the list. Without it the job's own variable is used on GitHub, Forgejo, GitLab and azci.
 - `--at`: ask this server instead of every address of the site's name.
-- `--json`: one line with `did`, `version`, `link`, `until` and `servers`. When it fails, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree, `deploy-no-room` when the disk of the server is too full.
-- Exit status: 0 done, 2 refused, 64 wrong words, 75 no server answered.
+- `--json`: one line with `did`, `version`, `link`, `until`, `end`, `exit` and `servers`, which has a row for each address of the site with its `state`. When no version was put there, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree, `deploy-no-room` when the disk of the server is too full.
+- Exit status of a deploy with a key: 0 when every server of the site has the version, 1 when one refused it, 75 when one did not answer or its state is not known. The version is live on the servers that the line names. When it is on no server: 2 refused, 64 wrong words, 75 nobody answered.
+- Exit status of `deploy-key`: 0 when every server has the new list, 1 when one refused it, 75 when one did not answer.
 
 ## Limits
 
