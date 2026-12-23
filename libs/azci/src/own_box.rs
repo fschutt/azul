@@ -380,6 +380,27 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
     })
 }
 
+/// The rustup of a machine that has none: the installer of the Rust project is rustup itself when it has that name. Published on 3 November 2026.
+static RUSTUP: (&str, &str) = ("https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55");
+
+/// Fetches it once. It runs in boxes only.
+fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
+    let (url, sha256) = RUSTUP;
+    let file = folder.join("rustup-1.29.3");
+    if crate::runtime::sha256(&file).is_ok_and(|digest| digest == sha256) {
+        return Ok(file);
+    }
+    let part = folder.join(format!("rustup.{}", std::process::id()));
+    apt_index::download_with("curl", url, &part, 64 << 20, 300)?;
+    if !crate::runtime::sha256(&part).is_ok_and(|digest| digest == sha256) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("{url} is not the file that azci expects (SHA-256 {sha256})"));
+    }
+    open_to_read(std::slice::from_ref(&part))?;
+    fs::rename(&part, &file).map_err(|e| fsio::io_error(&file, &e))?;
+    Ok(file)
+}
+
 fn canonical(path: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|e| fsio::io_error(path, &e))
 }
@@ -618,17 +639,31 @@ impl Sealed {
         private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
         let checkout = checkout_of(outside.repo);
         let home = |name: &str, below: &str| std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(below)));
-        let rustup = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir());
-        let proxy = home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file());
+        let theirs = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir()).zip(home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file()));
+        let (rustup, proxy) = theirs.map_or((None, None), |(folder, file)| (Some(folder), Some(file)));
+        // a machine without Rust: the box gets a rustup, and what it fetches stays with the cargo folder of the repository
+        let brings = proxy.is_none();
+        let proxy = match proxy {
+            Some(file) => file,
+            None => bring_rustup(&folder)?,
+        };
         private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
         let own = canonical(&own)?;
-        own_programs(&own.join("programs"), proxy.as_deref())?;
+        own_programs(&own.join("programs"), Some(&proxy))?;
         // what cargo of this repository fetched, from job to job: jobs write there, azci never does. Its settings and programs go with the box
         let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
         let most_cache = crate::own_lane::most_cache_mb(outside.store).saturating_mul(2);
         in_bounds(outside.store, &name, &[(cargo.clone(), MOST_CARGO_MB), (outside.cache.clone(), most_cache)], say)?;
         for name in ["registry", "git"] {
             private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
+        }
+        if brings {
+            let toolchains = cargo.join("rustup");
+            private::make_folder(&toolchains).map_err(|e| fsio::io_error(&toolchains, &e))?;
+            let settings = toolchains.join("settings.toml");
+            if !settings.exists() {
+                fs::write(&settings, "version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n").map_err(|e| fsio::io_error(&settings, &e))?;
+            }
         }
         let mut mounts: Vec<(PathBuf, String, &str)> = vec![
             (outside.files.to_path_buf(), checkout.clone(), "rw"),
@@ -669,6 +704,9 @@ impl Sealed {
             }
         }
         mounts.extend(rustup.map(|folder| (folder, format!("{HOME}/.rustup"), "O")));
+        if brings {
+            mounts.push((cargo.join("rustup"), format!("{HOME}/.rustup"), if outside.keeps { "rw" } else { "O" }));
+        }
         mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
         mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let limits = outside.limits;
