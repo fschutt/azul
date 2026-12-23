@@ -9874,7 +9874,12 @@ fn render_border_sides(
                 bottom_left: less(border_radius.bottom_left, wb_l),
             };
             let mut hole = build_rounded_rect_path_xy(&inner, &inner_x, &inner_y, dpi_factor);
+            // The hole runs the other way round, so that it takes away what it covers. Filled even-odd instead,
+            // the two edges of a corner whose sides have no width - one and the same arc - added up on the pixels
+            // they cut: up to a whole one, a line of the left side's colour along the right corners.
+            let hole_from = ring.total_vertices();
             ring.concat_path(&mut hole, 0);
+            ring.invert_polygon(hole_from);
         }
         // The pattern `render_border_xy` strokes: a dash of three widths and a gap of one, a
         // dot of one width and a gap of one.
@@ -9892,8 +9897,9 @@ fn render_border_sides(
             widths: [wt, wr, wb, wl],
             colors,
             dashes: [pattern(0, wt), pattern(1, wr), pattern(2, wb), pattern(3, wl)],
+            radii: resolved_corner_radii(&rect, border_radius, dpi_factor).map(f64::from),
         };
-        agg_fill_spans_clipped(pixmap, &mut ring, FillingRule::EvenOdd, &mut spans, clip);
+        agg_fill_spans_clipped(pixmap, &mut ring, FillingRule::NonZero, &mut spans, clip);
     }
 }
 
@@ -9901,8 +9907,9 @@ fn render_border_sides(
 /// belongs to the side it is least deep in, the depth counted in that side's own width. In a
 /// square corner that is the mitre from the outer to the inner corner; in a rounded one the
 /// same line carried on through the arc. A side without a width owns nothing; a side without
-/// a style (its colour made transparent) owns its pixels and leaves them unpainted. Along a
-/// dashed or dotted side the alpha is the part of the pixel that lies in a dash.
+/// a style (its colour made transparent) owns its pixels and leaves them unpainted. A corner's
+/// arc belongs to the two sides that meet there, and to nobody when neither has a width. Along
+/// a dashed or dotted side the alpha is the part of the pixel that lies in a dash.
 struct BorderSideSpans {
     /// The border box, device px: x, y, width, height.
     outer: (f64, f64, f64, f64),
@@ -9911,6 +9918,28 @@ struct BorderSideSpans {
     colors: [ColorU; 4],
     /// Dash and gap, device px, per side; `(0, 0)` for a solid one.
     dashes: [(f64, f64); 4],
+    /// Device px, fitted into the box: top left, top right, bottom right, bottom left.
+    radii: [f64; 4],
+}
+
+impl BorderSideSpans {
+    /// The sides (top, right, bottom, left) that meet in the corner whose arc the pixel is at, by its `depth` in
+    /// each side; all four beside the arcs.
+    fn sides_at(&self, depth: [f64; 4]) -> [bool; 4] {
+        let [top, right, bottom, left] = depth;
+        let within = |a: f64, b: f64, radius: f64| a < radius && b < radius;
+        if within(top, left, self.radii[0]) {
+            [true, false, false, true]
+        } else if within(top, right, self.radii[1]) {
+            [true, true, false, false]
+        } else if within(bottom, right, self.radii[2]) {
+            [false, true, true, false]
+        } else if within(bottom, left, self.radii[3]) {
+            [false, false, true, true]
+        } else {
+            [true; 4]
+        }
+    }
 }
 
 /// How much of the pixel `[at - 0.5, at + 0.5]` along a side lies in a dash: dashes of `dash`
@@ -9938,9 +9967,10 @@ impl agg_rust::renderer_scanline::SpanGenerator for BorderSideSpans {
             let px = f64::from(x) + i as f64 + 0.5;
             // How deep the pixel is in each side: top, right, bottom, left.
             let depth = [py - oy, ox + ow - px, oy + oh - py, px - ox];
+            let sides = self.sides_at(depth);
             let mut owner: Option<(usize, f64)> = None;
             for (side, (depth_of_side, width)) in depth.iter().zip(self.widths.iter()).enumerate() {
-                if *width > 0.0 {
+                if *width > 0.0 && sides[side] {
                     let d = depth_of_side / width;
                     if owner.is_none_or(|(_, least)| d < least) {
                         owner = Some((side, d));
@@ -20701,6 +20731,39 @@ mod audit_a1_tests {
         assert_eq!(px(&pm, 11, 30), [0, 0, 255, 255], "the left side");
         assert_eq!(px(&pm, 40, 30), white, "inside the border");
         assert_eq!(px(&pm, 16, 16), white, "inside the inner arc (5.0 px from its centre, radius 6)");
+    }
+
+    /// A quote's border: the left side alone, 4 px blue, on a box (10, 10) 60 x 40 with a radius of 10. The left side is
+    /// painted, and so is the arc it runs out in. On the right there is no border at all: the outer and the inner edge
+    /// are one arc there, and the pixels it cuts were filled twice, in the colour of the left side.
+    /// Mutation: `FillingRule::EvenOdd`, or all four sides asked in a corner of 90 degrees with other radii.
+    #[test]
+    fn a_border_on_the_left_alone_leaves_the_right_corners_clean() {
+        use azul_css::props::style::border::BorderStyle;
+        let blue = ColorU { r: 0, g: 0, b: 255, a: 255 };
+        let white = [255, 255, 255, 255];
+        for dpi in [1.0_f32, 1.5, 2.0] {
+            let mut pm = AzulPixmap::new(180, 140).unwrap();
+            pm.fill(255, 255, 255, 255);
+            let radius = BorderRadius { top_left: 10.0, top_right: 10.0, bottom_left: 10.0, bottom_right: 10.0 };
+            render_border_sides(
+                &mut pm,
+                &rect(10.0, 10.0, 60.0, 40.0),
+                [blue; 4],
+                [0.0, 0.0, 0.0, 4.0],
+                [BorderStyle::None, BorderStyle::None, BorderStyle::None, BorderStyle::Solid],
+                &radius,
+                None,
+                dpi,
+            );
+            let device = |logical: f32| (logical * dpi) as u32;
+            assert_eq!(px(&pm, device(12.0), device(30.0)), [0, 0, 255, 255], "the left side at {dpi}");
+            for y in 0..140 {
+                for x in device(21.0)..180 {
+                    assert_eq!(px(&pm, x, y), white, "({x}, {y}) at {dpi}: right of the left side's arcs");
+                }
+            }
+        }
     }
 
     /// A1-47: a dashed or dotted side of a border whose sides differ is drawn in dashes. Box
