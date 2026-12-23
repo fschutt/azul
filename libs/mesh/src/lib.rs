@@ -6,6 +6,7 @@
 //! - [`standing`]: whether another server is up, from its answers and failures.
 //! - [`tell`]: the changes of each server by number, so that nobody misses one.
 //! - [`files`]: large files in pieces, each with its digest, from every server that has some.
+//! - [`answer`]: what came of a command that several servers got, one row for each.
 //!
 //! What is made of it:
 //! - [`kept`]: the list as a file, changed by one program at a time.
@@ -31,6 +32,7 @@ use azul_crypto::{
     SuiteId,
 };
 
+pub mod answer;
 pub mod files;
 pub mod kept;
 pub mod link;

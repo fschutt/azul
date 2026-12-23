@@ -324,5 +324,5 @@ impl Numbers {
 }
 
 #[cfg(test)]
-#[path = "numbers_test.rs"]
+#[path = "tell_test.rs"]
 mod tests;

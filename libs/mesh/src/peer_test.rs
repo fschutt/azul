@@ -14,7 +14,7 @@ use crate::{
 struct There {
     server: Server,
     asked: Arc<AtomicUsize>,
-    /// What to do at a question: 0 answer, 1 end the link without a word, 2 wait longer than anybody.
+    /// What to do at a question: 0 answer, 1 end the link without a word, 2 wait longer than anybody, 3 end it and take no other.
     mood: Arc<AtomicU32>,
     member: Arc<AtomicBool>,
 }
@@ -26,10 +26,10 @@ impl There {
         let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| is_in.load(Ordering::SeqCst))));
         let server = Server { name: "there".to_string(), id: *me.id(), addresses: vec![listener.local_addr().unwrap()], note: String::new() };
         let there = There { server, asked: Arc::default(), mood: Arc::default(), member };
-        let (asked, mood) = (Arc::clone(&there.asked), Arc::clone(&there.mood));
+        let (asked, mood, member) = (Arc::clone(&there.asked), Arc::clone(&there.mood), Arc::clone(&there.member));
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let (me, asked, mood) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood));
+                let (me, asked, mood, member) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood), Arc::clone(&member));
                 thread::spawn(move || {
                     let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) else { return };
                     link.serve(ANSWERER_WAITS, &mut |link, question| {
@@ -37,6 +37,10 @@ impl There {
                         match mood.load(Ordering::SeqCst) {
                             0 => link.reply(b"ok", &question, b"load 1", Instant::now() + HANDSHAKE_TIME),
                             1 => Err(io::ErrorKind::ConnectionAborted.into()),
+                            3 => {
+                                member.store(false, Ordering::SeqCst);
+                                Err(io::ErrorKind::ConnectionAborted.into())
+                            }
                             _ => {
                                 thread::sleep(Duration::from_secs(5));
                                 Err(io::ErrorKind::TimedOut.into())
@@ -112,6 +116,29 @@ fn a_question_that_may_have_been_heard_is_put_again_only_when_that_does_no_harm(
     there.mood.store(1, Ordering::SeqCst);
     assert!(peer.ask(&me, &Question { may_repeat: true, ..question(b"read") }).is_err());
     assert_eq!(there.asked(), 5, "once on the link that had waited, once on a new one");
+}
+
+#[test]
+fn a_question_that_went_out_once_is_never_called_unsent() {
+    let me = me();
+    let ask = |peer: &Arc<Peer>, health: bool| {
+        let question = Question { may_repeat: true, ..question(b"x") };
+        if health { peer.ask_health(&me, &question) } else { peer.ask(&me, &question) }
+    };
+    for health in [false, true] {
+        let there = There::new();
+        let peer = there.peer();
+        ask(&peer, health).unwrap();
+        there.mood.store(3, Ordering::SeqCst);
+        // The link that had waited breaks under the question, and the server takes no new one.
+        let failed = ask(&peer, health).unwrap_err();
+        assert_eq!(there.asked(), 2);
+        assert!(!failed.was_not_asked(), "{failed}");
+        assert!(matches!(Answer::<()>::from(failed), Answer::NoAnswer { sent: Sent::Maybe, .. }));
+        // Now it is not asked at all.
+        assert!(matches!(Answer::<()>::from(ask(&peer, health).unwrap_err()), Answer::NoAnswer { sent: Sent::No, .. }));
+        assert_eq!(there.asked(), 2);
+    }
 }
 
 #[test]
