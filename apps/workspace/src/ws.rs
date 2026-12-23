@@ -829,6 +829,10 @@ pub(crate) struct Ws {
     pub(crate) claims: crate::ws_claims::Claims,
     /// What a sign-out ended before it was done, until somebody signs in.
     pub(crate) left_off: Vec<crate::ws_sign_out::Left>,
+    /// The account that was signed in when the last job started.
+    pub(crate) acted: Option<String>,
+    /// The account whose work an answer is, while it is put in behind the login page ([`Ws::as_who_acted`]).
+    pub(crate) answers_for: Option<String>,
     /// One of them changes something: a window that closes now would stop it in the middle.
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
@@ -1004,6 +1008,7 @@ impl Ws {
         self.fleet_ui.no_more();
         self.vm.following = None;
         self.vm.loaded = false;
+        self.buy.loaded = false;
     }
 
     /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
@@ -1011,6 +1016,9 @@ impl Ws {
     pub(crate) fn lock(&mut self) {
         if self.connect_ui.is_going() {
             self.leave(crate::ws_sign_out::Left::Page);
+        }
+        if self.fleet_ui.has_more() {
+            self.leave(crate::ws_sign_out::Left::Update);
         }
         self.close_sheet();
         self.drafts = Drafts::default();
@@ -1163,6 +1171,8 @@ impl Ws {
             running: 0,
             claims: crate::ws_claims::Claims::default(),
             left_off: Vec::new(),
+            acted: None,
+            answers_for: None,
             holds: false,
             notice: None,
             updates_ready: 0,

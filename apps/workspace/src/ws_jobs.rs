@@ -1386,13 +1386,18 @@ fn heard(ws: &mut Ws, said: Said) -> Next {
         Word::Last(claim) => {
             drop(claim);
             if !is_stopped {
-                ws.one_less();
+                ws.last_word();
             }
         }
         Word::Step | Word::Quiet => {}
     }
     let next = if turn.is_none_or(|turn| turn == ws.turn) {
-        settle(ws, result)
+        // who signs in is not the one who worked before
+        if matches!(&result, WsResult::Login(_) | WsResult::Account(_)) {
+            settle(ws, result)
+        } else {
+            ws.as_who_acted(|ws| settle(ws, result))
+        }
     } else {
         if let WsResult::Login(answer) = &result {
             // what it wrote of the sign-in would open that account at the next start

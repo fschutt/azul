@@ -471,7 +471,7 @@ fn note_saved(ws: &mut Ws, saved: Outcome<()>) {
     }
 }
 
-/// The person closed the sheet, or went on to another domain, while the work ran: what did not go well is told all the same.
+/// What did not go well while the person was elsewhere (the sheet is closed, or shows another domain).
 fn note_apart(ws: &mut Ws, went: Outcome<()>) {
     if let Err(why) = went {
         ws.log(now(), why.clone());
@@ -484,8 +484,18 @@ fn job_of(ws: &Ws, build: impl FnOnce(Box<MoveSession>, Services, std::path::Pat
     Some(WsJob::Move(Box::new(build(Box::new(session), ws.services.clone(), ws.dir.clone()))))
 }
 
-/// The answers of the jobs, put into the state.
+/// The answers of the jobs, put into the state. What did not go well is told in the window when the sheet is closed.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let before = ws.mover.problem.clone();
+    let next = put_in(ws, answer);
+    let is_open = matches!(ws.sheet, crate::ws::Sheet::Move(_));
+    if let Some(why) = ws.mover.problem.clone().filter(|why| !is_open && before.as_ref() != Some(why)) {
+        note_apart(ws, Err(why));
+    }
+    next
+}
+
+fn put_in(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
         Answer::Opened { domain, key, session } => {

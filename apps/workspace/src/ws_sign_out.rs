@@ -25,7 +25,12 @@ pub(crate) enum Left {
     Settings,
     Order,
     Page,
+    Install,
     Update,
+    /// Who is in a network, or which servers there are.
+    Servers,
+    /// A server was ended, and azproxy did not hear of it.
+    Listed,
 }
 
 impl Left {
@@ -42,7 +47,10 @@ impl Left {
             Left::Settings => "azworkspace-left-settings",
             Left::Order => "azworkspace-left-order",
             Left::Page => "azworkspace-left-page",
+            Left::Install => "azworkspace-left-install",
             Left::Update => "azworkspace-left-update",
+            Left::Servers => "azworkspace-left-servers",
+            Left::Listed => "azworkspace-left-listed",
         })
     }
 }
@@ -106,7 +114,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::ImportKey { .. } | WsJob::MakeKey { .. } | WsJob::KeepShare { .. } => Dropped(Left::Keys),
         WsJob::Publish(_) => Dropped(Left::Settings),
         WsJob::PageConnect(_) => Dropped(Left::Page),
-        WsJob::Programs(_) => Dropped(Left::Update),
+        WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
         WsJob::Vm(job) => match &**job {
             // an order is in the journal: the look at it begins with the next sign-in
@@ -127,8 +135,8 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Requests(job) => next(job.kind(), Left::Page),
         WsJob::Databases(job) => next(job.kind(), Left::Page),
         WsJob::Site(job) => next(job.kind(), Left::Page),
-        WsJob::Mesh(job) => next(job.kind(), Left::Update),
-        WsJob::Fleet(job) => next(job.kind(), Left::Update),
+        WsJob::Mesh(job) => next(job.kind(), job.left()),
+        WsJob::Fleet(job) => next(job.kind(), job.left()),
     }
 }
 
@@ -139,7 +147,7 @@ pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
     for job in std::mem::take(&mut next.jobs) {
         match after_sign_out(&job) {
             AfterSignOut::Goes => goes.push(job),
-            AfterSignOut::Resumes => {}
+            AfterSignOut::Resumes => never_began(ws, &job),
             AfterSignOut::Dropped(left) => {
                 never_began(ws, &job);
                 ws.leave(left);
@@ -162,11 +170,79 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
                 ws.ssh_ui.upgrading.retain(|id| id != server);
             }
         }
-        _ => {}
+        // the sheet of the new mailbox says that the mail is on its way
+        WsJob::TestMail { .. } => ws.mail_test = None,
+        WsJob::Requests(_) => ws.requests_ui.busy = false,
+        WsJob::Team(_) => ws.team.busy = false,
+        // "Another install is running"
+        WsJob::Programs(_) => ws.programs_ui.run = None,
+        WsJob::Fleet(_)
+        | WsJob::Save { .. }
+        | WsJob::Discover { .. }
+        | WsJob::Identify { .. }
+        | WsJob::Available { .. }
+        | WsJob::Wait { .. }
+        | WsJob::CfCheck { .. }
+        | WsJob::CfWrite { .. }
+        | WsJob::Look { .. }
+        | WsJob::ApplyLink { .. }
+        | WsJob::ImportKey { .. }
+        | WsJob::MakeKey { .. }
+        | WsJob::ScanHostKey { .. }
+        | WsJob::PinHostKey { .. }
+        | WsJob::FirstContact { .. }
+        | WsJob::RotateHostKey { .. }
+        | WsJob::HostCheck { .. }
+        | WsJob::Install { .. }
+        | WsJob::LookInstall { .. }
+        | WsJob::ApplyStep { .. }
+        | WsJob::Health { .. }
+        | WsJob::ServerFix { .. }
+        | WsJob::MakeMailbox { .. }
+        | WsJob::Releases { .. }
+        | WsJob::Facts { .. }
+        | WsJob::Sync(_)
+        | WsJob::KeepShare { .. }
+        | WsJob::Mail(_)
+        | WsJob::Drive(_)
+        | WsJob::Publish(_)
+        | WsJob::GroupsFile(_)
+        | WsJob::Vm(_)
+        | WsJob::Upgrade(_)
+        | WsJob::Move(_)
+        | WsJob::Buy(_)
+        | WsJob::Secrets(_)
+        | WsJob::Runs(_)
+        | WsJob::Monitor(_)
+        | WsJob::Pages(_)
+        | WsJob::Mesh(_)
+        | WsJob::File(_)
+        | WsJob::Login(_)
+        | WsJob::PageConnect(_)
+        | WsJob::Databases(_)
+        | WsJob::Site(_)
+        | WsJob::Access(_)
+        | WsJob::Times(_)
+        | WsJob::Recovery(_)
+        | WsJob::Account(_) => {}
     }
 }
 
 impl Ws {
+    /// The account that is signed in, or the one whose work an answer is that comes in behind the login page.
+    pub(crate) fn who_works(&self) -> Option<&str> {
+        self.login.signed_in_id().or(self.answers_for.as_deref())
+    }
+
+    /// An answer is put in with `put_in`. When nobody is signed in any more, it counts as the work of the person who started it: he was
+    /// allowed to, the servers have it, and the buttons are behind the login page.
+    pub(crate) fn as_who_acted<T>(&mut self, put_in: impl FnOnce(&mut Ws) -> T) -> T {
+        self.answers_for = if self.login.signed_in_id().is_none() { self.acted.clone() } else { None };
+        let done = put_in(self);
+        self.answers_for = None;
+        done
+    }
+
     /// Work ends here before it is done: the activity has it, and the next sign-in tells it.
     pub(crate) fn leave(&mut self, left: Left) {
         self.log(azul_appkit::update::unix_now(), left.words());

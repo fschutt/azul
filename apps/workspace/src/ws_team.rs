@@ -121,9 +121,9 @@ impl Ws {
         !self.has_sign_in() || self.team.file.as_ref().is_some_and(|file| self.login.signed_in_id() == Some(file.account.as_str()))
     }
 
-    /// The person who is signed in, as the signed list says.
+    /// The person who is signed in, or whose work an answer is ([`Ws::who_works`]), as the signed list says.
     pub(crate) fn team_me(&self) -> Option<(String, Role)> {
-        self.team.file.as_ref().filter(|_| self.is_of_the_team())?.me()
+        self.team.file.as_ref().filter(|file| !self.has_sign_in() || self.who_works() == Some(file.account.as_str()))?.me()
     }
 }
 

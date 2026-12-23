@@ -342,7 +342,7 @@ fn now_secs() -> i64 {
     i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0)
 }
 
-fn env(ws: &Ws) -> Env {
+pub(crate) fn env(ws: &Ws) -> Env {
     Env {
         http: ws.services.http.clone(),
         buy: ws.services.buy.clone(),
