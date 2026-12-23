@@ -157,6 +157,32 @@ class Commands(unittest.TestCase):
 """
         self.assertEqual(own_ci.commands_of(text), [["-p", "a", "-p", "b", "--features", "x,y"], ["-p", "azul-dll"]])
 
+    def test_the_environment_of_a_step_comes_along_and_that_of_another_step_does_not(self):
+        text = """
+      - name: One
+        env:
+          OTHER: "1"
+        run: cargo test -p a
+      - name: Two
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/x
+          AZ_REQUIRE: "1"
+        run: |
+          set -o pipefail
+          NOT: this
+          cargo test -p b --lib 2>&1 | tee b.txt
+      - run: cargo test -p c
+        env: { X: 1 }
+"""
+        found = {}
+        own_ci.commands_of(text, None, found)
+        self.assertEqual(found, {"-p a": {"OTHER": "1"}, "-p b --lib": {"AZ_REQUIRE": "1"}, "-p c": {}})
+
+    def test_a_test_that_may_not_leave_itself_out_is_told_so_here_too(self):
+        needed = [unit for unit in own_ci.units() if "azlin-review-link" in unit.packages]
+        self.assertTrue(needed)
+        self.assertTrue(any(unit.environment.get("AZ_REQUIRE_IROH_ENGINE") == "1" for unit in needed))
+
     def test_the_real_files_give_commands_and_names(self):
         units = own_ci.units()
         self.assertGreater(len(units), 60)
