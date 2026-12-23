@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::{
     dns_records::Expected,
-    providers::{common_message, number_of, parts_of, safe_segment, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
+    providers::{common_message, id_in_set, number_of, parts_of, safe_segment, set_of_id, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -104,9 +104,9 @@ impl ProviderApi for Gandi<'_> {
                 let (Some(name), Some(kind)) = (set.get("rrset_name").and_then(Value::as_str), set.get("rrset_type").and_then(Value::as_str)) else { continue };
                 let kind = kind.to_ascii_uppercase();
                 let ttl = set.get("rrset_ttl").and_then(number_of).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
-                for text in set.get("rrset_values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                for (index, text) in set.get("rrset_values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).enumerate() {
                     let (content, priority) = zone_plain(&kind, text);
-                    out.push(ProviderRecord { id: format!("{name}/{kind}"), kind: kind.clone(), name: whole_name(name, zone), content, ttl, priority });
+                    out.push(ProviderRecord { id: id_in_set(name, &kind, index), kind: kind.clone(), name: whole_name(name, zone), content, ttl, priority });
                 }
             }
             if sets.len() < PAGE_SIZE {
@@ -135,7 +135,7 @@ impl ProviderApi for Gandi<'_> {
     }
 
     fn remove(&self, zone: &str, record: &ProviderRecord) -> Outcome<()> {
-        let name = record.id.rsplit_once('/').map_or(record.name.as_str(), |(name, _)| name);
+        let name = set_of_id(record);
         let Some((ttl, values)) = self.set(zone, name, &record.kind)? else { return Ok(()) };
         let keep: Vec<String> = values.into_iter().filter(|v| zone_plain(&record.kind, v) != (record.content.clone(), record.priority)).collect();
         if keep.is_empty() {

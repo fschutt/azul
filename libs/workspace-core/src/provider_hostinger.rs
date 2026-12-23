@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use crate::{
     dns_records::Expected,
-    providers::{common_message, number_of, parts_of, safe_segment, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
+    providers::{common_message, id_in_set, number_of, parts_of, safe_segment, set_of_id, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -122,9 +122,9 @@ impl ProviderApi for Hostinger<'_> {
     fn records(&self, zone: &str) -> Outcome<Vec<ProviderRecord>> {
         let mut out = Vec::new();
         for set in self.sets(zone)? {
-            for value in &set.values {
+            for (index, value) in set.values.iter().enumerate() {
                 let (content, priority) = zone_plain(&set.kind, value);
-                out.push(ProviderRecord { id: format!("{}/{}", set.name, set.kind), kind: set.kind.clone(), name: whole_name(&set.name, zone), content, ttl: set.ttl, priority });
+                out.push(ProviderRecord { id: id_in_set(&set.name, &set.kind, index), kind: set.kind.clone(), name: whole_name(&set.name, zone), content, ttl: set.ttl, priority });
             }
         }
         Ok(out)
@@ -144,7 +144,7 @@ impl ProviderApi for Hostinger<'_> {
     }
 
     fn remove(&self, zone: &str, record: &ProviderRecord) -> Outcome<()> {
-        let name = record.id.rsplit_once('/').map_or(record.name.as_str(), |(name, _)| name);
+        let name = set_of_id(record);
         let sets = self.sets(zone)?;
         let Some(set) = sets.iter().find(|s| s.name == name && s.kind == record.kind) else { return Ok(()) };
         let keep: Vec<String> = set.values.iter().filter(|v| zone_plain(&record.kind, v) != (record.content.clone(), record.priority)).cloned().collect();
