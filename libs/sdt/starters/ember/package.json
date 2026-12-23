@@ -9,5 +9,19 @@
   },
   "exports": {
     "./*": "./app/*"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.17",
+    "@babel/plugin-transform-runtime": "7.29.18",
+    "@babel/runtime": "7.29.17",
+    "@embroider/core": "4.6.11",
+    "@embroider/macros": "1.21.4",
+    "@embroider/vite": "1.8.3",
+    "@rollup/plugin-babel": "7.2.0",
+    "babel-plugin-ember-template-compilation": "4.0.2",
+    "decorator-transforms": "2.4.0",
+    "ember-source": "7.4.2",
+    "ember-strict-application-resolver": "0.2.0",
+    "vite": "8.4.2"
   }
 }
