@@ -181,7 +181,7 @@ fn trust_of((adopt, replace): (bool, bool)) -> owner::Trust {
 #[cfg(feature = "install")]
 fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (bool, bool)) -> Result<AccessRead, Failure> {
     let read = owner::read(&CliSsh::of(env), home, names, site, trust_of(trust), env.now)?;
-    let servers = read
+    let mut servers: Vec<serde_json::Value> = read
         .servers
         .rows()
         .iter()
@@ -191,7 +191,12 @@ fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (boo
             Answer::Refused(reason) | Answer::Failed(reason) | Answer::NoAnswer { reason, .. } | Answer::NotKnown(reason) | Answer::NotAsked(reason) => serde_json::json!({"proxy": name, "state": answer.word(), "why": reason.why.word(), "error": reason.text}),
         })
         .collect();
-    Ok((read.held, servers, read.servers.end()))
+    servers.extend(read.unknown.iter().map(|id| {
+        use azlin_mesh::answer::Cause as _;
+        serde_json::json!({"proxy": id.get(..12).unwrap_or(id), "state": "not-known", "why": outcome::Cause::Stranger.word(), "error": "the settings name this server and this computer does not know it"})
+    }));
+    let end = if read.unknown.is_empty() { read.servers.end() } else { read.servers.end().and(End::NotKnown) };
+    Ok((read.held, servers, end))
 }
 
 #[cfg(not(feature = "install"))]
@@ -207,7 +212,13 @@ fn access_change(home: &Home, env: &Env, names: &[String], site: &str, change: &
     outcome::say_troubles(&report.answers, err);
     say(out, &format!("access of {site}: mode {}, serial {}: {}\n", report.access.settings.mode.word(), report.access.serial, outcome::summary(&report.answers, "servers took it")))?;
     if !report.left.is_empty() {
-        let _ = writeln!(err, "azproxy: {} server{} had the settings before and knows the keys still: run azproxy access sign-out, and change the client secret of the identity provider and the password of the mail server", report.left.len(), if report.left.len() == 1 { "" } else { "s" });
+        // A sign-out makes the keys new, so what is left to change is not in the file.
+        let first = match change {
+            owner::Change::SignOutAll => "",
+            owner::Change::Settings(_) | owner::Change::Rotate => "run azproxy access sign-out, and ",
+        };
+        // drop: a reader that went away ends no command that is under way
+        let _ = writeln!(err, "azproxy: {} server{} had the settings before and gets no new ones: {first}change the client secret of the identity provider and the password of the mail server", report.left.len(), if report.left.len() == 1 { "" } else { "s" });
     }
     Ok(report.answers.end().code())
 }
