@@ -242,7 +242,7 @@ impl Hub {
         let Some(site) = self.sites().and_then(|sites| sites.get(app)) else { return Whose::Each };
         let Some(answers) = self.answers_of(app).into_iter().next().filter(|answers| !answers.is_down()) else { return Whose::Each };
         let live = site.get();
-        let meta = live.as_ref().and_then(|live| live.meta.as_ref());
+        let meta = live.as_ref().and_then(|live| live.meta.as_deref());
         let said = Said::of(meta);
         let Some(jar) = Jar::of(request, &said) else { return if is_of_a_visitor(request, &said) { Whose::Visitor } else { Whose::Each } };
         if meta.and_then(|meta| meta.run.as_ref()).is_some_and(|run| !run.ask_ahead) {

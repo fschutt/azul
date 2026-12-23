@@ -19,7 +19,7 @@ fn site(person: &[&str], visitor: &[&str]) -> Said {
 /// What the template of WordPress says.
 fn wordpress() -> Said {
     let template = azlin_sdt::templates::find("wordpress").unwrap();
-    let (_, text) = azlin_sdt::templates::render(template, "blog").into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+    let (_, text) = azlin_sdt::templates::render(template, "blog", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
     Said::of(Some(&azlin_sdt::sitefile::parse(&text, "0.3.2").unwrap().meta))
 }
 
