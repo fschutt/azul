@@ -253,6 +253,28 @@ fn a_version_that_is_held_back_is_never_shown_after_a_start() {
     assert!(alone.get().is_none(), "version {:?}", alone.get().map(|site| site.version));
 }
 
+/// A site that is loaded late: its browsers hear the owner's word as soon as it is there, and not a moment later. For that moment the switch would be on and
+/// the number of the clean start 0, and the next answer would have every browser start clean once more.
+#[test]
+fn the_word_to_the_browsers_is_there_before_the_site_is() {
+    use crate::webclient::switch::{self, Order, Switch, Told};
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let store = proxy_with_key(&dir, &keys).ensure_site("pages.test").unwrap();
+    let limits = Limits::default();
+    let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"<h1>one</h1>".as_slice())]);
+    let file = dir.path().join("1.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
+    switch::take(&store, Order::Set(Switch::Off), 1_800_000_000).unwrap();
+    let told = switch::take(&store, Order::Clean, 1_800_000_001).unwrap();
+    assert_eq!(told, Told { switch: Switch::Off, clean: 1_800_000_001 });
+    let (late, mut heard) = (Shared::new(None), Vec::new());
+    load_first(&store, &limits, &late, None, &mut |line| heard.push((line.to_string(), late.get().is_some(), late.desk.told())));
+    assert!(late.get().is_some() && heard.iter().any(|(line, there, _)| line.starts_with("live at the start") && !there), "{heard:?}");
+    assert!(heard.iter().all(|(_, _, word)| *word == told), "{heard:?}");
+}
+
 /// A preview is loaded in the thread of its site: it is open when the ports are, and a site that takes long keeps nobody waiting. systemd gets
 /// a word after each step, so a slow start is not taken for a program that hangs.
 #[test]

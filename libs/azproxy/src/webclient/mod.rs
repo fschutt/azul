@@ -239,8 +239,8 @@ fn script(kept: &Kept, request: &Request, cache: &str, now: u64) -> Response {
     response
 }
 
-/// The answer while no version of the site is loaded, after a start of the proxy for example. Not "off": a browser that hears that throws away what it kept
-/// and loads its open pages again.
+/// The answer while no version of the site is loaded for this visitor, after a start of the proxy for example. Not "off": a browser that hears that throws away
+/// what it kept and loads its open pages again.
 fn not_yet(request: &Request, now: u64) -> Response {
     let mut response = http::plain(503, "this site is not loaded yet", now);
     response.headers.push(("Retry-After", http::RETRY_SECONDS.to_string()));
@@ -318,9 +318,11 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
     }
     let desk = &shared.desk;
     let Told { switch, clean } = desk.told();
+    // The owner may look at a preview of a site that has no live version yet.
+    let too_early = || switch != Switch::Off && shared.get().is_none() && version_for(shared, request, visit, now).0.is_none();
     let on = switch != Switch::Off && shared.held().iter().any(|site| site.client().is_some());
     let response = match path {
-        WORKER_PATH | VERSION_PATH if switch != Switch::Off && shared.get().is_none() => not_yet(request, now),
+        WORKER_PATH | VERSION_PATH if too_early() => not_yet(request, now),
         WORKER_PATH => {
             let (site, cookies) = version_for(shared, request, visit, now);
             let mut response = match site.as_ref().filter(|_| on).and_then(|site| site.client()) {

@@ -147,6 +147,25 @@ fn a_site_that_is_not_loaded_yet_does_not_tell_the_browsers_to_forget_it() {
     assert_eq!((text(&ask(&shared, WORKER_PATH)).as_str(), text(&ask(&shared, VERSION_PATH)).as_str()), (OFF, "{\"kill\":{\"do\":\"off\"}}"));
 }
 
+/// The owner looks at the first version of a site before anybody else can: its pages run in his browser as they will for everybody.
+#[test]
+fn a_preview_of_a_site_that_has_nothing_live_yet_has_its_worker() {
+    let dir = TempDir::new("azproxy-webclient-first");
+    let shared = Shared::new(None);
+    let preview = Arc::new(load(dir.path(), APP, 1, &app_files("a")));
+    let digest = preview.client().unwrap().digest.clone();
+    let token = "ab".repeat(32);
+    let grant = rollout::Preview { token: crate::plan::token_hash("site.example.org", &token), until: NOW + 60, site: preview, of_key: false };
+    shared.set_picture(Picture { host: "site.example.org".to_string(), staged: true, previews: vec![grant], ..Picture::default() });
+    let owner = Extras { cookie: Some(format!("{}={token}", rollout::PREVIEW_COOKIE)), ..Extras::default() };
+    assert_eq!(site_line(&shared, &owner).0, digest[..32]);
+    let said = ask_with(&shared, &request(VERSION_PATH), &owner).unwrap();
+    assert_eq!((said.status, text(&said)), (200, format!("{{\"v\":\"{}\"}}", &digest[..32])));
+    for path in [WORKER_PATH, VERSION_PATH] {
+        assert_eq!(ask(&shared, path).status, 503, "{path}: nobody else hears that there is one");
+    }
+}
+
 /// The scope of the worker is the whole site, which a browser allows for a script in a folder only with this header. Without it a browser refuses the script and
 /// goes on with the one it has, and nobody notices.
 #[test]
