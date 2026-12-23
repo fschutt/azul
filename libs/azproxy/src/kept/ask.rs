@@ -92,6 +92,8 @@ pub struct Ask<'a> {
     pub host: &'a str,
     pub port: u16,
     pub if_none_match: &'a str,
+    /// Which kinds of pictures the browser names.
+    pub accept: &'a str,
     pub accept_encoding: &'a str,
     pub accept_language: &'a str,
     pub user_agent: &'a str,
@@ -167,6 +169,7 @@ impl<'a> Ask<'a> {
                 }
                 5 => !name.eq_ignore_ascii_case("range"),
                 6 if name.eq_ignore_ascii_case("cookie") => once(&mut ask.cookie),
+                6 if name.eq_ignore_ascii_case("accept") => once(&mut ask.accept),
                 6 => !name.eq_ignore_ascii_case("expect"),
                 7 if name.eq_ignore_ascii_case("referer") => {
                     ask.referrer = value;
