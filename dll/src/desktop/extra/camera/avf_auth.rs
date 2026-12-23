@@ -119,7 +119,7 @@ pub fn ensure_av_access(media: &AVMediaType) -> bool {
                 Ok(false) => {
                     crate::plog_warn!(
                         "[avf_auth] {} access denied by user — capture backend will report \
-                         failure (widget keeps its test pattern)",
+                         failure (the tile stays dark)",
                         label
                     );
                     false
