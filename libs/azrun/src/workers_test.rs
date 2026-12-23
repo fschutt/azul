@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    instance::{Reached, State},
+    instance::{Reached, State, Wish},
     limits::Limits,
     mounts,
     testkit::{plan, rig, test_limits, Rig},
@@ -197,7 +197,7 @@ fn while_the_first_process_is_exchanged_a_worker_answers() {
     let first = request(&instance).unwrap();
     drop(request(&instance).unwrap());
     let first_port = first.1.port();
-    instance.restart("asked by the test");
+    instance.restart(Wish::Ordered);
     drop(first);
     soon("the exchange", || instance.port() != Some(first_port));
     assert_eq!(instance.stands(), crate::stands::Stands::Started, "nobody waits for a start while a worker is there");
@@ -350,7 +350,7 @@ fn a_version_that_drains_sends_nobody_to_a_process_that_does_not_answer_yet() {
     let instance = start_version(&rig, 1, true, "memory_mb = 1024", "AZRUN_FAKE_APP_START_DELAY_MS = \"1500\"\n");
     let in_flight = instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text));
     let before = instance.view()["pid"].clone();
-    instance.restart("asked by the test");
+    instance.restart(Wish::Ordered);
     soon("the new process", || instance.view()["pid"].is_number() && instance.view()["pid"] != before);
     instance.drain(30);
     assert_eq!((instance.state(), instance.port()), (State::Draining, None));

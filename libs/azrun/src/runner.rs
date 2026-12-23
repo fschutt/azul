@@ -32,7 +32,7 @@ use crate::{
         set::FunctionSet,
     },
     gate::Gate,
-    instance::{Context, Instance, Refusal, SiteShared, State},
+    instance::{Context, Instance, Refusal, SiteShared, State, Wish},
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
@@ -501,7 +501,7 @@ impl Runner {
         let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
         let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
         site.shared.logs.line("runner", &format!("v{version} restarts by a call"));
-        instance.restart("restart asked by a call");
+        instance.restart(Wish::Ordered);
         Ok(instance.view())
     }
 
