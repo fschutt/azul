@@ -2408,12 +2408,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's own certificate: its key, its request, the chain the token server orders
     tokio::spawn(tls_node::run(node.clone()));
 
+    // read once, and before the bootstrap marks the disks: a new node that restarts before a leader has sent it the voters counts as one that
+    // lost its log
+    let earlier = raft::earlier_group(&dirs, node.node_id);
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only when every member answers without a log, else the running block's leader adds
     // it
-    // read once, and before that loop marks the disks: a new node that restarts before a leader has sent it the voters counts as one that
-    // lost its log
-    let earlier = raft::earlier_group(&dirs, node.node_id);
     tokio::spawn(bootstrap_loop(node.clone(), dirs.clone()));
 
     // background work
