@@ -93,6 +93,9 @@ fn fake_runner(socket: &Path) -> Fake {
                 thread::sleep(Duration::from_millis(300));
                 let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
                 let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/uploads/there-") {
+                // A file of a folder of the app, which the runner gives itself.
+                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "image/png".to_string()), (azrun::forward::FILE_HEADER, "folder".to_string())], b"png");
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
                 let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
@@ -683,7 +686,7 @@ fn only_a_request_that_the_app_had_for_its_whole_time_is_over_time() {
     let dir = TempDir::new("app-over-time");
     let site = version(&dir, 1);
     let most = Duration::from_secs(site.meta.as_ref().unwrap().run.as_ref().unwrap().limits.request_seconds);
-    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, body_read: true, version: None, whole };
+    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, content: bridge::Content::Made, body_read: true, version: None, whole };
     let soon = Duration::from_secs(1);
     assert!(is_over_time(&relayed(504, true, true), soon, &site), "the word of the runner");
     assert!(is_over_time(&relayed(200, false, false), most, &site), "it began to answer and never ended");
@@ -1080,7 +1083,7 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
 
 #[test]
 fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
-    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read, whole: true, version: None });
+    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, content: bridge::Content::Made, body_read, whole: true, version: None });
     assert_eq!(of(200, true, false), Fault::None);
     assert_eq!(of(404, true, false), Fault::None);
     assert_eq!(of(500, true, false), Fault::Version, "the app itself");
@@ -1444,4 +1447,109 @@ fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
     for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
         assert_eq!(AppMemory::from_json(&strange), AppMemory::NotKnown, "{strange}");
     }
+}
+
+/// A request of a visitor, as the limits see it.
+fn plain(method: &str, path: &str) -> String {
+    let length = if method == "POST" { "Content-Length: 0\r\n" } else { "" };
+    format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nAccept-Language: de-DE\r\n{length}Connection: close\r\n\r\n")
+}
+
+/// The login of the WordPress template: until 2026-12-23 nothing read the limit, and a password could be tried without an end.
+#[test]
+fn the_sixth_login_in_a_minute_is_a_429_and_the_app_never_hears_of_it() {
+    let dir = TempDir::new("app-limit");
+    let text = format!("{}\n[[limit]]\nmatch = \"/wp-login.php\"\nmethod = \"POST\"\nper_address = \"5/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for number in 1..=5 {
+            assert!(ask(&plain("POST", "/wp-login.php")).ends_with("app says hi"), "try {number}");
+        }
+        let asked = fake.seen().len();
+        for path in ["/wp-login.php", "/wp-login.php?x=1", "//wp-login.php", "/%77p-login.php", "/wp-login.php/x", "/a/../wp-login.php"] {
+            let answer = ask(&plain("POST", path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("no-store") && answer.contains("Zu viele Anfragen"), "{path}: {answer}");
+            // The minute began with the server, a moment ago.
+            let wait: u64 = answer.split("\r\nRetry-After: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+            assert!((30..=72).contains(&wait), "{wait}");
+        }
+        assert_eq!(fake.seen().len(), asked, "{:?}", fake.seen());
+        assert!(ask(&plain("GET", "/wp-login.php")).starts_with("HTTP/1.1 200"), "the page with the form is no try");
+        assert!(ask(&plain("POST", "/wp-comments-post.php")).ends_with("app says hi"));
+    });
+}
+
+/// A page from memory costs the app nothing: it is not counted, and one who is over the limit still gets it.
+#[test]
+fn a_limit_of_the_app_leaves_the_kept_pages_alone() {
+    let dir = TempDir::new("app-limit-kept");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for _ in 0..6 {
+            assert!(ask(&plain("GET", "/page/a")).ends_with("page 1"), "made once, and that is one request");
+        }
+        assert!(ask(&plain("GET", "/page/b")).ends_with("page 2"));
+        for (method, path) in [("GET", "/page/c"), ("POST", "/page/a"), ("GET", "/other")] {
+            let answer = ask(&plain(method, path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: "), "{method} {path}: {answer}");
+        }
+        assert!(ask(&plain("GET", "/page/a")).ends_with("page 1") && ask(&plain("GET", "/static/a.css")).ends_with("body{}"));
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+    });
+}
+
+/// A limit without a scope counts what comes from memory too: such a path does not take the fast way.
+#[test]
+fn a_limit_at_the_door_counts_files_and_kept_pages() {
+    let dir = TempDir::new("app-limit-door");
+    let text = format!(
+        "{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/static/*\"\nper_address = \"3/min\"\n\n[[limit]]\nmatch = \"/page/*\"\nper_address = \"4/min\"\n",
+        wasix_text()
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for (path, most) in [("/static/a.css", 3), ("/page/a", 4)] {
+            let states: Vec<bool> = (0..most + 2).map(|_| ask(&plain("GET", path)).starts_with("HTTP/1.1 200")).collect();
+            assert_eq!(states, (0..most + 2).map(|number| number < most).collect::<Vec<_>>(), "{path}");
+            assert!(ask(&plain("HEAD", path)).starts_with("HTTP/1.1 429"), "{path}");
+        }
+        assert!(ask(&plain("GET", "/other")).starts_with("HTTP/1.1 200"));
+    });
+}
+
+/// Without its database the app makes a page of the answers that are kept: that is a request to the app like any other.
+#[test]
+fn a_limit_of_the_app_holds_while_its_database_is_away() {
+    let dir = TempDir::new("app-limit-outage");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"1/min\"\n", wasix_text());
+    let shared = Shared::new(Some(version_of(&dir, 1, &text)));
+    assert!(shared.kept.set_down(true).is_some());
+    with_server(&dir, shared, |ask, fake| {
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"));
+        assert!(ask(&plain("GET", "/page/html/2")).starts_with("HTTP/1.1 503"));
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"), "what is there costs the app nothing");
+        assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+    });
+}
+
+/// The runner gives a picture that somebody uploaded without asking the app: a gallery has more of them than an app has requests in a minute.
+/// Where there is no such file the app answers, and it may say 200 there: that is a request like any other.
+#[test]
+fn a_file_of_a_folder_is_no_request_to_the_app() {
+    let dir = TempDir::new("app-limit-folder");
+    let folder = "[[routes.static]]\nprefix = \"/uploads/\"\nfrom = \"mount:uploads\"\n\n[run]\n";
+    let text = format!(
+        "{}\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 64\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n",
+        wasix_text().replacen("[run]\n", folder, 1)
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for number in 0..6 {
+            let answer = ask(&plain("GET", &format!("/uploads/there-{number}.png")));
+            assert!(answer.starts_with("HTTP/1.1 200") && !answer.contains("X-Azrun"), "{number}: {answer}");
+        }
+        for path in ["/uploads/?rest_route=/wp/v2/posts&search=1", "/uploads/2.png"] {
+            assert!(ask(&plain("GET", path)).ends_with("app says hi"), "{path}");
+        }
+        for path in ["/uploads/?rest_route=/wp/v2/posts&search=3", "/uploads/4.png", "/other"] {
+            assert!(ask(&plain("GET", path)).starts_with("HTTP/1.1 429"), "{path}");
+        }
+    });
 }

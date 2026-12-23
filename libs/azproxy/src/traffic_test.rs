@@ -115,9 +115,26 @@ fn the_file_reads_back_and_a_restart_goes_on() {
     again.sample(NOON + 3_005, 5);
     again.save(&store, NOON + 3_005).unwrap();
     assert_eq!(Report::load(&store).unwrap().total().requests, 31);
-    for wrong in ["", "azproxy-traffic 1\nchecked x\n", "azproxy-traffic 1\nchecked 1\nstep 1 2 3\n", "azproxy-traffic 1\nchecked 1\nstep 5 0 0 0 0 0 0 0 0 0 0 0 99:1\n"] {
+    for wrong in ["", "azproxy-traffic 2\nchecked x\n", "azproxy-traffic 2\nchecked 1\nstep 1 2 3\n", "azproxy-traffic 2\nchecked 1\nstep 5 0 0 0 0 0 0 0 0 0 0 0 0 99:1\n"] {
         assert!(Report::parse(wrong).is_err(), "{wrong:?}");
     }
+}
+
+#[test]
+fn what_a_limit_refused_is_named_for_the_last_hour() {
+    let dir = TempDir::new("azproxy-traffic-limited");
+    let store = Store::new(dir.path()).ensure_site("a.test").unwrap();
+    let traffic = SiteTraffic::default();
+    for (at, refused) in [(0, 5), (3_000, 3), (6_000, 2)] {
+        (0..refused).for_each(|_| traffic.limited());
+        seen(&traffic, 1, 429, ms(1), Way::File);
+        traffic.sample(NOON + at, 5);
+    }
+    traffic.save(&store, NOON + 6_000).unwrap();
+    let report = Report::load(&store).unwrap();
+    assert_eq!((report.total().limited, report.limited_in_an_hour(NOON + 6_000)), (10, 5), "the first five were refused 100 minutes ago");
+    assert_eq!(report.limited_in_an_hour(NOON + 20_000), 0);
+    assert_eq!(report.to_json(false)["limited_in_an_hour"].as_u64(), Some(5));
 }
 
 #[test]
@@ -140,7 +157,7 @@ fn a_full_day_of_a_busy_site_is_read_back() {
         let mut book = held(&traffic.book);
         for at in 0..MOST_STEPS as u64 {
             let big = u64::from(u32::MAX) * 1_000 + at;
-            let sums = Sums { requests: big, errors: big, cache_hits: big, cache_asks: big, app_us: big, app_count: big, database_us: big, database_count: big, bands: [big; 32] };
+            let sums = Sums { requests: big, errors: big, cache_hits: big, cache_asks: big, app_us: big, app_count: big, database_us: big, database_count: big, limited: big, bands: [big; 32] };
             book.steps.push_back(Step { start: NOON + at * STEP_SECONDS, sums, memory_bytes: big, peak: big, peak_at: NOON });
         }
     }

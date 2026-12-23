@@ -55,7 +55,7 @@ fn through(method: &str, answer: &str, loses: bool) -> (String, u16) {
     for part in ["HTTP/1.1 100 Continue\r\n\r\n", answer, "the rest"] {
         outlet.write_all(part.as_bytes()).unwrap();
     }
-    let relayed = outlet.end(Relayed { status: 200, bytes: 8, refused: false, body_read: true, version: Some(3), whole: true });
+    let relayed = outlet.end(Relayed { status: 200, bytes: 8, refused: false, content: azrun::bridge::Content::Made, body_read: true, version: Some(3), whole: true });
     (String::from_utf8(out).unwrap().split_off(25), relayed.status)
 }
 
