@@ -34,7 +34,7 @@ use std::{
 
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},
-    events::ProcessEventResult,
+    events::{FocusMovedBy, ProcessEventResult},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
     gl::OptionGlContextPtr,
     hit_test::ScrollPosition,
@@ -1769,9 +1769,9 @@ impl Runner {
                     SystemChange::SetFocus {
                         new_focus,
                         old_focus,
-                        visible,
+                        moved_by,
                     } => {
-                        result = result.max(self.set_focus(*new_focus, *old_focus, *visible));
+                        result = result.max(self.set_focus(*new_focus, *old_focus, *moved_by));
                     }
                     _ => {}
                 }
@@ -1877,7 +1877,7 @@ impl Runner {
                 if old_focus.and_then(|f| f.node.into_crate_internal())
                     != new_focus_target.node.into_crate_internal()
                 {
-                    result = result.max(self.set_focus(Some(new_focus_target), old_focus, false));
+                    result = result.max(self.set_focus(Some(new_focus_target), old_focus, FocusMovedBy::PressOrApp));
                     mouse_click_focus_changed = true;
                 }
             } else if old_focus.is_some() {
@@ -1890,7 +1890,7 @@ impl Runner {
                         .any(|h| !h.scrollbar_hit_test_nodes.is_empty())
                 });
                 if !on_scrollbar {
-                    result = result.max(self.set_focus(None, old_focus, false));
+                    result = result.max(self.set_focus(None, old_focus, FocusMovedBy::PressOrApp));
                     mouse_click_focus_changed = true;
                 }
             }
@@ -2026,21 +2026,15 @@ impl Runner {
         &mut self,
         new_focus: Option<DomNodeId>,
         old_focus: Option<DomNodeId>,
-        visible: bool,
+        moved_by: FocusMovedBy,
     ) -> ProcessEventResult {
-        use azul_layout::managers::scroll_into_view::ScrollIntoViewOptions;
-
         let now = self.now();
         let window_state = self.window_state.clone();
         let lw = &mut self.layout_window;
         // BEFORE the restyle below, which is what rebuilds the display list the
         // focus ring is emitted into - see the dll's `SystemChange::SetFocus`.
-        lw.focus_manager
-            .set_focused_node_with_visibility(new_focus, visible);
-        if let Some(focus_node) = new_focus {
-            lw.scroll_node_into_view(focus_node, ScrollIntoViewOptions::nearest(), now);
-        }
-        arm_caret_for_focus(lw, new_focus, &window_state);
+        let action = lw.move_focus(new_focus, moved_by, &window_state, now);
+        drive_the_caret_timer(lw, action);
 
         let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
         // DOM + node, as in the dll: the same index in another DOM is a
@@ -4771,7 +4765,7 @@ impl Runner {
         if Some(new_focus) == focused {
             return (ProcessEventResult::DoNothing, false);
         }
-        (self.set_focus(Some(new_focus), focused, true), true)
+        (self.set_focus(Some(new_focus), focused, FocusMovedBy::Keys), true)
     }
 
     /// One seat's slice of [`Self::run_keyboard_default_action`]. The
@@ -4863,7 +4857,7 @@ impl Runner {
                 // it, and a modality set in only one of the two would make the
                 // harness disagree with the device about whether focus is
                 // indicated.
-                (self.set_focus(new_focus, focused, true), true)
+                (self.set_focus(new_focus, focused, FocusMovedBy::Keys), true)
             }
             DefaultAction::ClearFocus => {
                 if focused.is_none() {
@@ -4875,7 +4869,7 @@ impl Runner {
                 if self.layout_window.escape_in_a_text() {
                     return (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false);
                 }
-                (self.set_focus(None, focused, false), true)
+                (self.set_focus(None, focused, FocusMovedBy::PressOrApp), true)
             }
             DefaultAction::InsertLineBreakAtCursor { target } => {
                 // Same as the DLL shells: plain-text Enter records a literal
@@ -5243,10 +5237,16 @@ fn arm_caret_for_focus(
     new_focus: Option<DomNodeId>,
     window_state: &FullWindowState,
 ) {
+    let action = layout_window.handle_focus_change_for_cursor_blink(new_focus, window_state);
+    drive_the_caret_timer(layout_window, action);
+}
+
+/// The timer of the caret's blink starts, starts again with another interval or ends, as `action` says.
+fn drive_the_caret_timer(layout_window: &mut LayoutWindow, action: azul_layout::CursorBlinkTimerAction) {
     use azul_core::task::CURSOR_BLINK_TIMER_ID;
     use azul_layout::CursorBlinkTimerAction;
 
-    match layout_window.handle_focus_change_for_cursor_blink(new_focus, window_state) {
+    match action {
         CursorBlinkTimerAction::Start(timer) => {
             layout_window.add_timer(CURSOR_BLINK_TIMER_ID, timer);
         }
@@ -7557,8 +7557,8 @@ mod tests {
         );
         let styled_dom = StyledDom::create(&mut dom, css);
 
-        // Tab seats the caret at the END of a filled field, so each typed
-        // letter is appended.
+        // Tab selects the value of a field of one line, which the typed letter
+        // replaces; in the area with several lines it is appended.
         let test: super::E2eTest = serde_json::from_value(serde_json::json!({
             "name": "form_reset_puts_typed_fields_back",
             "setup": { "window_width": 400, "window_height": 400, "dpi": 96 },
@@ -7576,8 +7576,8 @@ mod tests {
                 { "op": "wait_frame" },
                 { "op": "key_down", "key": "c", "text": "c" }, { "op": "key_up", "key": "c" },
                 { "op": "wait_frame" },
-                { "op": "assert_text", "selector": "#user", "expected": "anna" },
-                { "op": "assert_text", "selector": "#free", "expected": "freeb" },
+                { "op": "assert_text", "selector": "#user", "expected": "a" },
+                { "op": "assert_text", "selector": "#free", "expected": "b" },
                 { "op": "assert_text", "selector": "#notes", "expected": "hic" },
                 { "op": "click", "selector": ".__azul-native-button" },
                 { "op": "wait_frame" },
