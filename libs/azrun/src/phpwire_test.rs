@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use azlin_sdt::{
     limits::Limits as SdtLimits,
     sitemeta::{self, Mode as SdtMode, Options},
-    sitemeta_run::Program,
+    sitemeta_run::{Job, Program, Setup, When},
     templates,
 };
 
@@ -76,6 +76,12 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
     assert_eq!(read("auto_prepend_file = \"/a/b.php\" ; why\nopen_basedir=/app\nopen_basedir = /data\n"), Settings { prepend: Some("/a/b.php".to_string()), basedir: Some("/data".to_string()), ..Settings::default() });
     assert_eq!(read("; auto_prepend_file = /x\nauto_prepend_file =\n"), Settings::default());
     assert_eq!(read("auto_prepend_file = none"), Settings::default());
+    assert_eq!(read("session.save_path = \"5;/data/x\" ; deep\n").session_path.as_deref(), Some("5;/data/x"));
+    // PHP joins the texts of such a line, and one that does not end goes on in the next line: neither is taken for the whole list.
+    for more in ["disable_functions = \"exec\",\"system\"\n", "disable_functions = \"exec,\nsystem\"\n", "disable_functions = exec,\"system\"\n"] {
+        assert_eq!(read(more).mail(), Mail::Unread, "{more}");
+    }
+    assert!(!read("open_basedir = \"/app\":\"/data\"\n").lets_ours_run() && read("open_basedir = \"/app:/data\"\n").lets_ours_run());
 }
 
 /// The settings of a server come from the runner, whatever version of azproxy made the package, and a value of the version stays.
@@ -252,9 +258,34 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     }
     plan.run.env.push(("PHPRC".to_string(), "/app/conf".to_string()));
     assert!(!words(&plan, &["php", "x.php"]).contains("azl-prepend.php") && words(&plan, &["php", "-n", "x.php"]).contains("azl-prepend.php"));
-    assert!(words(&plan, &["php", "-n", "-c", "/app/azrun.ini", "x.php"]).contains("of the file.php"), "PHP reads the file that is named, with -n too");
     plan.run.env.push(("PHP_INI_SCAN_DIR".to_string(), "/app/conf".to_string()));
     assert!(!words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("azl-prepend.php"), "the files of that folder win over it");
+    for alone in [["php", "-n", "-c", "/app/azrun.ini", "x.php"], ["php", "-c", "/app/azrun.ini", "-n", "x.php"]] {
+        assert!(words(&plan, &alone).contains("of the file.php"), "PHP reads the file that is named and no other: {alone:?}");
+    }
+    plan.run.env.iter_mut().for_each(|(_, value)| value.clear());
+    assert!(words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("of the file.php") && words(&plan, &["php", "x.php"]).contains("azl-prepend.php"), "a name without a value is nothing");
+}
+
+/// Each command that has no `mail()` is named in the log, and code in the command itself (`php -r`) reads no first file.
+#[test]
+fn the_log_names_each_command_that_goes_without() {
+    let scratch = Scratch::new("php-without");
+    let mut plan = with_mail(scratch.path(), "");
+    let command = |words: &[&str]| words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>();
+    let job = |name: &str, words: &[&str]| Job { name: name.to_string(), command: command(words), when: When::AfterStart, timeout_seconds: 60 };
+    plan.run.jobs = vec![job("mails", &["php", "-r", "mail('a@example.net', 's', 't');"]), job("good", &["php", "job.php"]), job("tool", &["tool", "-r", "x"])];
+    plan.run.setup = Some(Setup { command: command(&["php", "-c", "/etc/php.ini", "setup.php"]), timeout_seconds: 60, values: Vec::new(), secrets: Vec::new() });
+    let said = left_out(&plan);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("the setup: the settings of PHP cannot be read here") && said[1].starts_with("the job mails: the code stands in the command itself"), "{said:?}");
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.jobs[0].command.clone());
+    assert!(!words.contains("azl-prepend.php"), "{words}");
+    // It reaches its hosts all the same: the authorities are words of the command.
+    let door = plan.outside.as_ref().unwrap().mail.clone();
+    plan.outside.as_mut().unwrap().hosts = Some(crate::outside::Hosts { door, names: vec!["api.example.net".to_string()] });
+    let named = tuned(command(&["php", "-r", "x();"]), &plan, &scratch.path().join("run"), false);
+    assert_eq!(named.join(" "), format!("php -d curl.cainfo={GUEST_SECRETS}/{AUTHORITIES_FILE} -d openssl.cafile={GUEST_SECRETS}/{AUTHORITIES_FILE} -r x();"));
 }
 
 #[test]
@@ -262,11 +293,12 @@ fn the_words_of_a_command_are_read_as_php_reads_them() {
     let read = |words: &[&str]| super::options(&words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
     let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
     let all = read(&["php", "-qn", "-c", "a.ini", "-t", "-d", "-da=1", "-d=b=2", "-d", "c", "script.php", "-d", "e=5"]).unwrap();
-    assert_eq!(all, super::Options { file: File::At("a.ini".to_string()), settings: vec![pair("a", "1"), pair("b", "2"), pair("c", "1")], end: 10 }, "-d is the folder of -t here, and what follows the script is for the script");
-    assert_eq!(read(&["php", "--php-ini=/app/x.ini", "--", "-d", "a=1"]).unwrap(), super::Options { file: File::At("/app/x.ini".to_string()), settings: Vec::new(), end: 2 });
+    assert_eq!(all, super::Options { file: File::OnlyAt("a.ini".to_string()), settings: vec![pair("a", "1"), pair("b", "2"), pair("c", "1")], code: Code::InAFile, end: 10 }, "-d is the folder of -t here, and what follows the script is for the script");
+    assert_eq!(read(&["php", "--php-ini=/app/x.ini", "--", "-d", "a=1"]).unwrap(), super::Options { file: File::At("/app/x.ini".to_string()), end: 2, ..super::Options::default() });
     assert_eq!(read(&["php"]).unwrap(), super::Options { end: 1, ..super::Options::default() });
     assert_eq!(read(&["php", "-n"]).unwrap().file, File::Ignored);
-    for unknown in [&["php", "-x"][..], &["php", "-r", "echo 1;"], &["php", "-d"], &["php", "--server"], &["php", "--rf", "mail"]] {
+    assert_eq!(read(&["php", "-r", "echo 1;", "x"]).unwrap(), super::Options { code: Code::InTheCommand, end: 3, ..super::Options::default() });
+    for unknown in [&["php", "-x"][..], &["php", "-r"], &["php", "-d"], &["php", "--server"], &["php", "--rf", "mail"]] {
         assert_eq!(read(unknown), None, "{unknown:?}");
     }
 }
@@ -336,6 +368,10 @@ fn only_an_app_that_says_so_and_is_on_the_database_of_the_relay_may_have_workers
     assert!(!may("open_basedir = /app:/data\n"));
     assert!(may("open_basedir = /app:/data\nsession.save_path = /data/db/sessions\n"));
     assert!(may("session.save_path = \"5;/data/db/sessions\" ; deep\n"));
+    let mut empty = plan_in(&scratch.path().join("sessions"), Processes::Several, "");
+    assert!(may_have_workers(&empty));
+    empty.run.command.splice(1..1, ["-d", "session.save_path="].map(str::to_string));
+    assert!(!may_have_workers(&empty), "an empty word of the command is the last one: each process has its own sessions");
     assert!(!may("session.save_path = /tmp\n") && !may("session.save_path = /data/dbs\n"), "a folder that each process has for itself");
     let files = "session.save_handler = files\n";
     assert!(!may(&format!("open_basedir = /app:/data\n{files}")), "files, and nobody says where");

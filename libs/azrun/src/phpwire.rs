@@ -114,13 +114,18 @@ pub fn left_out(plan: &Plan) -> Vec<String> {
         return Vec::new();
     }
     let server = left_out_of(&plan.run.command, plan).map(str::to_string);
+    let setup = plan.run.setup.iter().filter_map(|setup| left_out_of(&setup.command, plan).map(|what| format!("the setup: {what}")));
     let jobs = plan.run.jobs.iter().filter_map(|job| left_out_of(&job.command, plan).map(|what| format!("the job {}: {what}", job.name)));
-    server.into_iter().chain(jobs).collect()
+    server.into_iter().chain(setup).chain(jobs).collect()
 }
 
 fn left_out_of(command: &[String], plan: &Plan) -> Option<&'static str> {
     command.first().filter(|word| *word == "php")?;
-    let Some((found, _)) = settings(command, plan).filter(|(found, _)| found.lets_ours_run()) else {
+    let found = settings(command, plan).map(|(found, _)| found);
+    if found.as_ref().is_some_and(|found| found.code == Code::InTheCommand) {
+        return plan.outside.as_ref().map(|_| "the code stands in the command itself (php -r), and PHP reads no first file for it: mail() and the proxy of file_get_contents() are not set up. Code in a file has both");
+    }
+    let Some(found) = found.filter(Settings::lets_ours_run) else {
         return Some("the settings of PHP cannot be read here (a settings file outside of the version, PHPRC, an option that is not known) or take get_cfg_var out: mail(), the proxy of file_get_contents() and the questions that are asked ahead are not set up");
     };
     if plan.outside.is_none() {
@@ -197,6 +202,16 @@ struct Settings {
     session_path: Option<String>,
     /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
+    code: Code,
+}
+
+/// Where the code is that a command runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Code {
+    #[default]
+    InAFile,
+    /// `php -r CODE` and its relatives: PHP reads no first file for it.
+    InTheCommand,
 }
 
 /// What becomes of `mail()` in a version.
@@ -213,7 +228,10 @@ enum Mail {
 impl Settings {
     /// A later value takes the place of an earlier one, as in PHP.
     fn take(&mut self, name: &str, value: &str) {
-        let value = Some(value.trim().trim_matches('"').to_string()).filter(|value| !value.is_empty());
+        let value = value.trim();
+        // A quote that is left in it says that this is not the whole value, or not one text.
+        let value = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(value);
+        let value = Some(value.to_string()).filter(|value| !value.is_empty());
         match name.trim() {
             "auto_prepend_file" => self.prepend = value.filter(|value| value != "none"),
             "open_basedir" => self.basedir = value,
@@ -256,9 +274,13 @@ impl Settings {
         }
     }
 
-    /// Whether PHP can read the file of the runner and this one the first file of the version: a path in a setting is text between quotes.
+    /// Whether PHP can read the file of the runner and this one the first file of the version: a path in a setting is text between quotes. A list
+    /// of folders that is made of several such texts is not taken apart here.
     fn lets_ours_run(&self) -> bool {
-        self.prepend.as_ref().is_none_or(|path| !path.contains(['"', '\\', '$'])) && self.taken_out().is_none_or(|names| !names.iter().any(|name| name == "get_cfg_var"))
+        self.code == Code::InAFile
+            && self.prepend.as_ref().is_none_or(|path| !path.contains(['"', '\\', '$']))
+            && self.basedir.as_ref().is_none_or(|dirs| !dirs.contains('"'))
+            && self.taken_out().is_none_or(|names| !names.iter().any(|name| name == "get_cfg_var"))
     }
 }
 
@@ -267,14 +289,14 @@ impl Settings {
 fn settings(words: &[String], plan: &Plan) -> Option<(Settings, usize)> {
     let options = options(words)?;
     let mut found = Settings::default();
-    // With these two PHP reads more files, and what stands in them wins over the file that a command names.
-    let has = |name: &str| plan.run.env.iter().any(|(have, _)| have == name);
+    // With these two PHP reads more files, and what stands in them wins over the file that a command names. Without a value they are nothing.
+    let has = |name: &str| plan.run.env.iter().any(|(have, value)| have == name && !value.is_empty());
     match options.file {
         File::Ignored => {}
         File::Usual if has("PHPRC") || has("PHP_INI_SCAN_DIR") => return None,
         File::Usual => {}
         File::At(_) if has("PHP_INI_SCAN_DIR") => return None,
-        File::At(guest) => {
+        File::At(guest) | File::OnlyAt(guest) => {
             // The path is one of the guest: the folder of the version is mounted somewhere in it.
             let guest = Path::new(&plan.run.workdir).join(guest);
             let inside = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| guest.strip_prefix(&mount.guest).ok())?;
@@ -295,6 +317,7 @@ fn settings(words: &[String], plan: &Plan) -> Option<(Settings, usize)> {
             found.session_path = Some(String::new());
         }
     }
+    found.code = options.code;
     Some((found, options.end))
 }
 
@@ -305,6 +328,8 @@ enum File {
     #[default]
     Usual,
     At(String),
+    /// With `-n` too: PHP reads this one and looks nowhere else.
+    OnlyAt(String),
     /// `-n` and no name: PHP reads none.
     Ignored,
 }
@@ -315,21 +340,32 @@ struct Options {
     file: File,
     /// Each `-d NAME=VALUE`, in their order.
     settings: Vec<(String, String)>,
+    code: Code,
     /// The place after the last option: the script, or the end.
     end: usize,
 }
 
-/// The options of PHP that take a value, and the ones that stand alone, each with its long name. The others are for no command of a site, or they
-/// have the code itself in the command (`-r`): PHP reads no first file for that.
-static WITH_VALUE: [(char, &str); 6] = [('c', "php-ini"), ('d', "define"), ('f', "file"), ('S', "server"), ('t', "docroot"), ('z', "zend-extension")];
+/// The options of PHP that take a value, and the ones that stand alone, each with its long name. A command with another one is not read.
+static WITH_VALUE: [(char, &str); 11] = [
+    ('B', "process-begin"), ('c', "php-ini"), ('d', "define"), ('E', "process-end"), ('F', "process-file"), ('f', "file"), ('R', "process-code"), ('r', "run"), ('S', "server"), ('t', "docroot"),
+    ('z', "zend-extension"),
+];
 static ALONE: [(char, &str); 7] = [('a', "interactive"), ('C', "no-chdir"), ('e', "profile-info"), ('H', "hide-args"), ('l', "syntax-check"), ('n', "no-php-ini"), ('q', "no-header")];
 
 impl Options {
-    /// The file that a command names is read with `-n` too.
-    fn without_file(&mut self, is_said: bool) {
-        if is_said && self.file == File::Usual {
-            self.file = File::Ignored;
-        }
+    /// `-n`: the file that a command names is read all the same, whichever of the two stands first.
+    fn no_other_file(&mut self) {
+        self.file = match std::mem::take(&mut self.file) {
+            File::Usual | File::Ignored => File::Ignored,
+            File::At(path) | File::OnlyAt(path) => File::OnlyAt(path),
+        };
+    }
+
+    fn file_is(&mut self, path: String) {
+        self.file = match self.file {
+            File::Usual | File::At(_) => File::At(path),
+            File::Ignored | File::OnlyAt(_) => File::OnlyAt(path),
+        };
     }
 }
 
@@ -342,7 +378,9 @@ fn options(words: &[String]) -> Option<Options> {
         let (letter, beside) = if let Some(long) = word.strip_prefix("--") {
             let (name, value) = long.split_once('=').unwrap_or((long, ""));
             if let Some((letter, _)) = ALONE.iter().find(|(_, known)| *known == name) {
-                found.without_file(*letter == 'n');
+                if *letter == 'n' {
+                    found.no_other_file();
+                }
                 continue;
             }
             (WITH_VALUE.iter().find(|(_, known)| *known == name)?.0, value)
@@ -353,7 +391,9 @@ fn options(words: &[String]) -> Option<Options> {
             if !alone.chars().all(|letter| ALONE.iter().any(|(known, _)| *known == letter)) {
                 return None;
             }
-            found.without_file(alone.contains('n'));
+            if alone.contains('n') {
+                found.no_other_file();
+            }
             let Some(at) = at else { continue };
             // Each of these letters is one byte.
             let beside = &letters[at + 1..];
@@ -366,7 +406,8 @@ fn options(words: &[String]) -> Option<Options> {
             beside
         };
         match letter {
-            'c' => found.file = File::At(value.to_string()),
+            'c' => found.file_is(value.to_string()),
+            'r' | 'R' | 'B' | 'E' | 'F' => found.code = Code::InTheCommand,
             'd' => {
                 let (name, value) = value.split_once('=').unwrap_or((value, "1"));
                 found.settings.push((name.to_string(), value.to_string()));
@@ -389,12 +430,19 @@ fn read_settings(text: &str) -> Settings {
     let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
     for line in text.lines().take_while(|line| !special(line)) {
         let Some((name, value)) = line.split_once('=').filter(|(name, _)| !name.contains(';')) else { continue };
-        // A `;` between quotes begins no remark.
-        let value = value.trim_start();
-        let end = value.strip_prefix('"').and_then(|rest| rest.find('"')).map_or_else(|| value.find(';'), |at| Some(at + 2));
-        found.take(name, &value[..end.unwrap_or(value.len())]);
+        found.take(name, without_remark(value.trim()));
     }
     found
+}
+
+/// The value without the remark behind it. A `;` between quotes begins none. What is made of more than one text between quotes stays as it is, with
+/// its quotes, so nobody takes a part of it for the whole.
+fn without_remark(value: &str) -> &str {
+    let Some(rest) = value.strip_prefix('"') else { return value.split(';').next().unwrap_or_default() };
+    match rest.split_once('"') {
+        Some((text, behind)) if !text.ends_with('\\') && (behind.trim().is_empty() || behind.trim_start().starts_with(';')) => text,
+        Some(_) | None => value,
+    }
 }
 
 /// The words of a command of this version, with the settings that make PHP read the file. A command that is not PHP, and an app that has no
