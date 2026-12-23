@@ -264,9 +264,12 @@ fn said(answers: &[(May, u64, u8)]) -> Vec<(At, Answer)> {
 #[test]
 fn two_addresses_of_one_server_are_one_row_and_one_upload() {
     let at = |last: u8| At { address: SocketAddr::from(([203, 0, 113, last], 443)), plain: false };
+    let six = |last: u16| At { address: SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, last], 443)), plain: false };
     let answer = |server: u8, next: u64| Answer { server: format!("{server:032x}"), may: May::Live, next, site_id: [1; 16] };
-    let one = by_server(vec![(at(1), answer(1, 7)), (at(2), answer(1, 7)), (at(3), answer(2, 7))]);
+    let one = by_server(vec![(at(1), answer(1, 7)), (six(1), answer(1, 7)), (at(3), answer(2, 7)), (six(3), answer(2, 7))]);
     assert_eq!(one.iter().map(|(at, _)| at.clone()).collect::<Vec<_>>(), [at(1), at(3)]);
+    // One that was taken over repeats every word of the other one: that one gets its upload all the same.
+    assert_eq!(by_server(vec![(at(1), answer(1, 7)), (at(2), answer(1, 7)), (six(2), answer(1, 7))]).len(), 2);
     // One that was taken over says that it is the other one, and something else: it does not take its vote.
     let two = by_server(vec![(at(1), answer(1, 90_000)), (at(2), answer(1, 7))]);
     assert_eq!(two.len(), 2);
@@ -275,7 +278,7 @@ fn two_addresses_of_one_server_are_one_row_and_one_upload() {
 
 /// The ticket is not sent to the server a second time, and the job is green.
 #[test]
-fn a_job_is_green_when_the_one_server_has_two_addresses() {
+fn a_server_that_is_named_twice_gets_one_upload() {
     let bed = Bed::new();
     let secret = bed.key("GitHub", May::Live).to_text().to_string();
     let docs = folder(&bed, "<h1>two ways</h1>");

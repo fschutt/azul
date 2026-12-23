@@ -296,16 +296,19 @@ pub fn summary<T>(answers: &Answers<T>, done: &str) -> String {
     format!("{} of {} {done}{rest}", answers.split().done.len(), answers.rows().len())
 }
 
-/// `WHAT on a, b`, and the servers where it is not so by name, with `else_there`: what that means there. For a sentence that somebody trusts, such
-/// as that a key is stopped.
+/// `WHAT on a, b`, and the servers where it is not so or where nobody knows it by name, with `else_there`: what it means where it is not so. For a
+/// sentence that somebody trusts, such as that a key is stopped.
 #[must_use]
 pub fn sentence<T>(answers: &Answers<T>, what: &str, else_there: &str) -> String {
-    let split = answers.split();
-    let done: Vec<&str> = split.done.iter().map(|(server, _)| *server).collect();
-    match (done.is_empty(), split.others.is_empty()) {
-        (false, true) => format!("{what} on {}", done.join(", ")),
-        (false, false) => format!("{what} on {}, and NOT on {}: {else_there}", done.join(", "), split.others.join(", ")),
-        (true, _) => format!("no server said that {what}. Not sure of {}: {else_there}", split.others.join(", ")),
+    let done: Vec<&str> = answers.split().done.iter().map(|(server, _)| *server).collect();
+    let (open, not): (Vec<_>, Vec<_>) = answers.rows().iter().filter(|(_, answer)| answer.end() != End::Done).partition(|(_, answer)| may_have(answer) && answer.end() == End::NotKnown);
+    let names = |rows: &[&(String, Answer<T>)]| rows.iter().map(|(server, _)| server.as_str()).collect::<Vec<_>>().join(", ");
+    let on = if done.is_empty() { format!("no server said that {what}") } else { format!("{what} on {}", done.join(", ")) };
+    match (not.is_empty(), open.is_empty()) {
+        (true, true) => on,
+        (false, true) => format!("{on}, and NOT on {}: {else_there}", names(&not)),
+        (true, false) => format!("{on}, and it is not known of {}. Where it is not so: {else_there}", names(&open)),
+        (false, false) => format!("{on}, and NOT on {}, and it is not known of {}. Where it is not so: {else_there}", names(&not), names(&open)),
     }
 }
 

@@ -299,6 +299,10 @@ pub(crate) fn map_error(ran: &Ran) -> DatabasesError {
 /// Which servers took a binding. When none did, why: not known before not reached.
 pub(crate) fn delivery_of(answers: Answers) -> Result<DbDelivery, DatabasesError> {
     let mut delivery = DbDelivery::default();
+    // First, as in [`all_of`]: the ones that are done do not make up for a password that may be left.
+    if let Some(stays) = may_have_password(&answers) {
+        return Err(stays);
+    }
     let nobody = all_of(answers.clone());
     for (server, answer) in answers {
         match error_of(&server, &answer) {
