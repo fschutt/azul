@@ -18,7 +18,7 @@ fn named(version: u64) -> VersionRef {
 
 /// A server that gives `gives` and holds the versions `kept` beside it.
 fn row(gives: Option<Gives>, live: u64, kept: &[u64]) -> SiteInfo {
-    SiteInfo { host: HOST.to_string(), mode: "staged".to_string(), live: Some(named(live)), staged: kept.iter().filter(|one| **one > live).map(|one| named(*one)).collect(), older: kept.iter().filter(|one| **one < live).map(|one| named(*one)).collect(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 1, changed: 1, follows: None, certificate: None, problem: None, publisher: None, approval: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Monitor { gives, ..Monitor::default() } }
+    SiteInfo { host: HOST.to_string(), mode: "staged".to_string(), live: Some(named(live)), staged: kept.iter().filter(|one| **one > live).map(|one| named(*one)).collect(), older: kept.iter().filter(|one| **one < live).map(|one| named(*one)).collect(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 1, changed: 1, follows: None, certificate: None, problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Monitor { gives, ..Monitor::default() } }
 }
 
 fn live(version: u64) -> Gives {
