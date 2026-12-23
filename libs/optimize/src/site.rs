@@ -15,6 +15,7 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -51,6 +52,8 @@ const HELD_BYTES: u64 = 512 * 1024 * 1024;
 const KEPT_BYTES: u64 = 1024 * 1024 * 1024;
 /// What the pictures of one package may take. A site with thousands of photos gets its forms over several packages, and is live after the first.
 const MAKE_TIME: Duration = Duration::from_secs(5 * 60);
+/// How often it is said how far the pictures are, in seconds.
+const TELL_SECS: u64 = 10;
 /// The folder of the kept forms.
 static KEPT_DIR: &str = "smaller";
 
@@ -59,6 +62,33 @@ static KEPT_DIR: &str = "smaller";
 pub struct Smaller {
     kept: Option<PathBuf>,
     time: Duration,
+    tell: Option<Tell>,
+}
+
+/// Gets how many pictures are done, and of how many.
+pub type Tell = fn(done: usize, all: usize);
+
+/// How far the pictures of a package are.
+struct Progress {
+    tell: Option<Tell>,
+    begun: Instant,
+    all: usize,
+    done: AtomicUsize,
+    /// When it was said last, in seconds after the beginning.
+    said: AtomicU64,
+}
+
+impl Progress {
+    fn one_more(&self) {
+        let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        let (now, said) = (self.begun.elapsed().as_secs(), self.said.load(Ordering::Relaxed));
+        // Of several threads at the same moment one says it.
+        if now >= said + TELL_SECS && self.said.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed) == Ok(said) {
+            if let Some(tell) = self.tell {
+                tell(done, self.all);
+            }
+        }
+    }
 }
 
 fn ends(path: &str, ends: &[&str]) -> bool {
@@ -260,13 +290,19 @@ impl Smaller {
     /// `home` is the folder of azproxy on this computer; `None` keeps nothing between two runs.
     #[must_use]
     pub fn new(home: Option<&Path>) -> Smaller {
-        Smaller { kept: home.map(|home| home.join(KEPT_DIR)), time: MAKE_TIME }
+        Smaller { kept: home.map(|home| home.join(KEPT_DIR)), time: MAKE_TIME, tell: None }
     }
 
     /// The same with another time for the pictures of a package.
     #[must_use]
     pub fn within(self, time: Duration) -> Smaller {
         Smaller { time, ..self }
+    }
+
+    /// The same, and `tell` hears every ten seconds how far the pictures are.
+    #[must_use]
+    pub fn telling(self, tell: Tell) -> Smaller {
+        Smaller { tell: Some(tell), ..self }
     }
 
     /// The forms of one picture: the kept ones, or new ones as long as `begun` is not longer ago than a package may take.
@@ -505,11 +541,13 @@ impl Smaller {
                 pictures.push(file);
             }
         }
-        let (processors, begun) = (processors(), Instant::now());
+        let processors = processors();
+        let progress = Progress { tell: self.tell, begun: Instant::now(), all: pictures.len(), done: AtomicUsize::new(0), said: AtomicU64::new(0) };
         let make = |file: &&Walked, threads: usize| -> SdtResult<Photo> {
             let bytes = read_plain_file(&file.disk, Some(file.len), PICTURE_BYTES)?;
             let place = place::take_out(&bytes);
-            let looked = if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) { Err(Why::Closed) } else { Ok(self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, begun)) };
+            let looked = if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) { Err(Why::Closed) } else { Ok(self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, progress.begun)) };
+            progress.one_more();
             Ok(Photo { place, looked })
         };
         let (large, small): (Vec<&Walked>, Vec<&Walked>) = pictures.into_iter().partition(|file| file.len > LARGE_BYTES);
