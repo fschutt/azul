@@ -3493,6 +3493,32 @@
    ]
   },
   {
+   "id": "cargo-release-with-lto",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo run --offline --release",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[workspace]\nmembers = [\"sum\", \"app\"]\nresolver = \"2\"\n\n[profile.release]\nlto = true\n",
+    "sum/Cargo.toml": "[package]\nname = \"sum\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "sum/src/lib.rs": "pub fn sum(numbers: &[u64]) -> u64 {\n    numbers.iter().sum()\n}\n",
+    "app/Cargo.toml": "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nsum = { path = \"../sum\" }\n",
+    "app/src/main.rs": "fn main() {\n    println!(\"the sum is {}\", sum::sum(&[1, 2, 39]));\n}\n"
+   },
+   "says": "the sum is 42",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
    "id": "cargo-test-passes",
    "judged": [
     "cargo"
