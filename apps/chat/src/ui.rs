@@ -42,9 +42,10 @@ use azul_chat_core::{
     record::Record,
     sample::{self, Sample},
     space::{read_chat_link, Index, Space, SpaceKind, SpaceState, Team},
-    store::Store,
+    store::{Store, StoreError},
 };
 use azul_directory::{Directory, EmptyDirectory};
+use azul_pim::write_queue::{CloseHold, MainClose};
 use azul_room_core::{
     crypto::Identity,
     entry::Entry,
@@ -53,6 +54,7 @@ use azul_room_core::{
 };
 
 use crate::{
+    backup_run::{self, LastCopy},
     actions::{self, Action},
     clock::Clock,
     ids,
@@ -187,10 +189,14 @@ pub(crate) struct BackupState {
     pub signed_in: bool,
     /// The person turned the backup on (it is on by default while a drive is signed in).
     pub on: bool,
-    /// Segments waiting to be copied.
+    /// The segments written since the last copy ([`ChatApp::keep`]).
     pub waiting: usize,
-    /// When the last copy finished, ms; 0 for never.
-    pub last_ms: u64,
+    /// The conversations of which something could not be written on this device yet: it is in no copy.
+    pub unkept: usize,
+    /// How the last copy ended.
+    pub last: LastCopy,
+    /// Raised with the drive's folder and with the key ([`BackupState::forget_copy`]): what a thread of before says is about another copy.
+    pub turn: u64,
     /// The history key is here (kept in the keyring, or made from the identity file).
     pub has_key: bool,
     /// A copy or a restore runs.
@@ -258,6 +264,11 @@ pub struct ChatApp {
     pub(crate) fields_changed: bool,
     /// The records of this device that have not left it, by conversation (their ids are kept in the store).
     pub(crate) unsent: BTreeMap<String, Vec<Record>>,
+    /// Records that could not be written on this device, by conversation (none: the list of the conversations could not): they are tried
+    /// again every minute and with the next one.
+    pub(crate) unkept: BTreeMap<String, Unkept>,
+    /// A close while something is unkept: it is asked about once.
+    pub(crate) close: CloseHold,
     /// Where the line of the new messages stands in the open conversation: how far it was read when it was opened.
     pub(crate) line: Marker,
     pub query: String,
@@ -275,6 +286,8 @@ pub struct ChatApp {
     /// The folder of the team drive on this computer, where AzDrive keeps it in sync (`AZCHAT_DRIVE_DIR`): a file inside it is
     /// shared by its link, not copied into the message.
     pub drive_dir: Option<PathBuf>,
+    /// What is typed in the field of that folder, until it is left: no copy goes into half a path.
+    pub(crate) drive_typed: Option<String>,
     pub(crate) backup: BackupState,
     pub notifications: bool,
     /// The screen `--screen` asked for, applied once the conversations are loaded.
@@ -329,6 +342,27 @@ pub struct ChatApp {
     pub(crate) scroll: Option<ScrollTo>,
     /// The field that takes the keys after the next rebuild.
     pub(crate) focus: Option<AzString>,
+}
+
+/// Records of a conversation that are not on the disk (none: only the list of the conversations is not), and the words for why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unkept {
+    pub(crate) records: Vec<Record>,
+    pub(crate) why: String,
+}
+
+/// Whether records are on this device's disk.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// They are, and so is the list of the conversations.
+    Whole,
+    /// They are, and the list of the conversations could not be written; why.
+    NoList(String),
+    /// They are not; why.
+    Not(String),
+    /// This run keeps nothing (the sample, a device without a key).
+    NoStore,
 }
 
 /// The time now, milliseconds since 1970.
@@ -449,6 +483,8 @@ impl ChatApp {
             drafts: HashMap::new(),
             fields_changed: false,
             unsent: BTreeMap::new(),
+            unkept: BTreeMap::new(),
+            close: CloseHold::default(),
             line: Marker::default(),
             query: String::new(),
             search_open: false,
@@ -460,6 +496,7 @@ impl ChatApp {
             notice: String::new(),
             link_copied: false,
             drive_dir,
+            drive_typed: None,
             backup: BackupState { on: backup_on, ..BackupState::default() },
             notifications,
             start_screen: args.screen.clone().unwrap_or_default(),
@@ -787,7 +824,8 @@ impl ChatApp {
         if let Some(sp) = self.index.find_mut(&room).filter(|_| said) {
             sp.active = sp.active.max(record.entry.ts);
         }
-        self.keep(&room, std::slice::from_ref(&record));
+        // what it could not write waits in `unkept`, and the window says why
+        let _kept = self.keep(&room, std::slice::from_ref(&record));
         if said && record.entry.to.is_none() && self.current.as_deref() == Some(room.as_str()) {
             self.win = ListWindow::at_end();
             self.at_end = true;
@@ -834,21 +872,57 @@ impl ChatApp {
         }
     }
 
-    /// Keeps records in the store (the sample keeps nothing). A store that cannot write says so in the status line.
-    /// Whether they are on the disk.
-    pub(crate) fn keep(&mut self, room: &str, records: &[Record]) -> bool {
-        let Some(store) = self.store.as_mut() else { return false };
-        let kept = store.append(room, records);
-        let written = kept.is_ok();
-        match kept {
-            Ok(_) => {
-                if let Err(e) = store.write_index(&self.index) {
-                    self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
-                }
-            }
-            Err(e) => self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
+    /// Keeps records in the store (the sample keeps nothing), and what could not be written before with them. A store that cannot write
+    /// says so in the window for as long as it is so (`ui_composer::said`).
+    pub(crate) fn keep(&mut self, room: &str, records: &[Record]) -> Kept {
+        let mut all = self.unkept.remove(room).map(|left| left.records).unwrap_or_default();
+        all.extend_from_slice(records);
+        let kept = self.write_down(room, &all);
+        let left = match &kept {
+            Kept::Whole | Kept::NoStore => None,
+            Kept::NoList(why) => Some(Unkept { records: Vec::new(), why: why.clone() }),
+            Kept::Not(why) => Some(Unkept { records: all, why: why.clone() }),
+        };
+        if let Some(left) = left {
+            self.unkept.insert(room.to_string(), left);
         }
-        written
+        self.unkept_changed();
+        kept
+    }
+
+    /// [`ChatApp::unkept`] has another length.
+    pub(crate) fn unkept_changed(&mut self) {
+        self.backup.unkept = self.unkept.len();
+        if self.unkept.is_empty() {
+            self.close.told = false;
+        }
+    }
+
+    /// Writes `records` and the list of the conversations.
+    pub(crate) fn write_down(&mut self, room: &str, records: &[Record]) -> Kept {
+        let Some(store) = self.store.as_mut() else { return Kept::NoStore };
+        let failed = |e: StoreError| t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
+        match store.append(room, records) {
+            Ok(segments) => self.backup.waiting += segments,
+            Err(e) => return Kept::Not(failed(e)),
+        }
+        store.write_index(&self.index).map_or_else(|e| Kept::NoList(failed(e)), |()| Kept::Whole)
+    }
+
+    /// What could not be written is tried again.
+    pub(crate) fn keep_again(&mut self) {
+        for room in self.unkept.keys().cloned().collect::<Vec<String>>() {
+            // what still does not land stays in `unkept`
+            let _still = self.keep(&room, &[]);
+        }
+    }
+
+    /// The window is asked to close: what could not be written is tried once more, then the person is told, and the next close goes
+    /// without it.
+    pub(crate) fn close_step(&mut self) -> MainClose {
+        self.keep_again();
+        // the store writes here, not on a thread: nothing is on its way
+        self.close.request(false, self.unkept.len())
     }
 
     /// The people the picker lists: the company directory's, and everybody who is in a conversation with this device.
@@ -1143,7 +1217,21 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyUp), app.clone(), on_key_up)
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_in_front)
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
         .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
+}
+
+extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<ChatApp>() else {
+        return Update::DoNothing;
+    };
+    match s.close_step() {
+        MainClose::Close => Update::DoNothing,
+        MainClose::Wait | MainClose::Tell => {
+            info.prevent_window_close();
+            Update::RefreshDom
+        }
+    }
 }
 
 /// The window comes to the front: what arrived in the open conversation meanwhile is read now (its line stays).
@@ -1516,12 +1604,16 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
             .dom()
             .with_id(id)
     };
-    let backup_note = if !s.backup.signed_in {
-        t("azchat-backup-not-signed-in")
-    } else if s.backup.waiting > 0 {
-        t_args("azchat-backup-waiting", &[("count", Arg::from(s.backup.waiting))])
-    } else {
-        t("azchat-backup-up-to-date")
+    let backup_note = match s.backup.standing() {
+        backup_run::Standing::NoDrive => t("azchat-backup-not-signed-in"),
+        backup_run::Standing::Whole => t("azchat-backup-up-to-date"),
+        backup_run::Standing::Off
+        | backup_run::Standing::NoKey
+        | backup_run::Standing::NotLooked
+        | backup_run::Standing::Failed(_)
+        | backup_run::Standing::Unkept
+        | backup_run::Standing::Behind(_)
+        | backup_run::Standing::Unread(_) => crate::ui_screens::storage_words(&s.backup),
     };
     let mut rows = vec![
         kit::row(
@@ -1538,7 +1630,7 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
         kit::row(
             "azchat-set-drive-dir",
             TextInput::create()
-                .with_text(s.drive_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default().as_str())
+                .with_text(s.drive_typed.clone().or_else(|| s.drive_dir.as_ref().map(|d| d.display().to_string())).unwrap_or_default().as_str())
                 .with_placeholder(label("azchat-drive-dir-placeholder"))
                 .with_on_text_input(app.clone(), on_drive_dir_text as TextInputOnTextInputCallbackType)
                 .with_on_focus_lost(app.clone(), on_drive_dir_blur as TextInputOnFocusLostCallbackType)
@@ -1631,7 +1723,7 @@ extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: Text
 
 extern "C" fn on_drive_dir_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
-        s.drive_dir = Some(state.get_text().as_str().trim().to_string()).filter(|d| !d.is_empty()).map(PathBuf::from);
+        s.drive_typed = Some(state.get_text().as_str().to_string());
     }
     typed()
 }
@@ -1640,10 +1732,12 @@ extern "C" fn on_drive_dir_text(mut data: RefAny, _info: CallbackInfo, state: Te
 extern "C" fn on_drive_dir_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
     with_app(&mut data, &mut info, |s, info, _| {
         let text = state.get_text().as_str().trim().to_string();
+        s.drive_typed = None;
         s.drive_dir = Some(text.clone()).filter(|d| !d.is_empty()).map(PathBuf::from);
         kit::set_value(&s.kit, info, "drive_dir", &text);
         s.history = None;
         s.backup.has_key = false;
+        s.backup.forget_copy();
         crate::identity::start_backup(s, info);
     })
 }

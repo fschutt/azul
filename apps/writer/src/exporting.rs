@@ -25,6 +25,7 @@ use azul_appkit::{
     job_ui,
     l10n::{t, t_text},
     phrase::Phrase,
+    share::CopyAnswer,
 };
 
 use crate::{
@@ -265,16 +266,18 @@ pub fn stopped(st: &mut AppState, job: JobId, stop: Stop) -> bool {
     true
 }
 
-/// The person answered the "Save a copy" dialog (a cancel says nothing).
+/// The person answered the "Save a copy" dialog: with the copy goes what it does not have, a cancel says nothing.
 extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
+    let answer = azul_appkit::share::copy_answer(result);
     let Some(mut st) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
     let lost = std::mem::take(&mut st.exported_lost);
-    st.notice = [azul_appkit::share::copy_sentence(&answer), lost].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let said = answer.sentence().unwrap_or_default();
+    st.notice = match answer {
+        CopyAnswer::Saved(_) if !lost.is_empty() => format!("{said} {lost}"),
+        CopyAnswer::Saved(_) | CopyAnswer::Cancelled | CopyAnswer::Failed(_) => said,
+    };
     Update::RefreshDom
 }
 

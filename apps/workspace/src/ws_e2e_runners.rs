@@ -105,7 +105,7 @@ fn times(ws: &mut Ws, act: TimesAct) {
             }
         }
     }
-    ws.running = 0;
+    let _none = ws.recount(&[]);
 }
 
 /// The place of the CI jobs tab.

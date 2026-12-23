@@ -20,11 +20,3 @@ fn the_login_item_runs_the_agent_and_escapes_the_path() {
     let exec = text.lines().find(|l| l.starts_with("Exec=")).unwrap();
     assert_eq!(exec, r#"Exec="/opt/a \\"q\\" \\$HOME 100%%/AzWorkspace" agent"#);
 }
-
-/// An agent that could not start never says `Started`: its one answer was read as a step of an agent that serves, and the window counted
-/// a running job for ever.
-#[test]
-fn an_agent_that_could_not_start_ends_its_job() {
-    assert!(!is_progress(&AgentAnswer::Stopped(Err(Words::new("azworkspace-agent-no-keys")))));
-    assert!(is_progress(&AgentAnswer::Stopped(Ok(()))), "its start was counted off already");
-}

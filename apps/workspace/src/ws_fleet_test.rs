@@ -34,7 +34,7 @@ fn press(stage: &Stage, st: &mut FleetUi, model: &mut Workspace, act: FleetAct) 
                 let mut said = Vec::new();
                 let answer = run(job, &mut |answer| said.push(answer));
                 for answer in said {
-                    assert!(is_progress(&answer));
+                    assert!(matches!(answer, Answer::Step { .. }));
                     assert!(apply(st, model, &stage.facts(), answer).is_empty());
                 }
                 next.extend(apply(st, model, &stage.facts(), answer));

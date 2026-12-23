@@ -127,6 +127,36 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// The endings of files that [`content_type`] has no type for.
+static MORE_FILES: [&str; 53] = [
+    "map", "eot", "bmp", "tif", "tiff", "heic", "jxl", "apng", "m4a", "m4v", "m4s", "aac", "flac", "opus", "ogv", "mov", "mpd", "m3u8", "ts", "vtt",
+    "srt", "cjs", "data", "bin", "dat", "yaml", "yml", "geojson", "pmtiles", "rss", "atom", "glb", "gltf", "ktx2", "hdr", "stl", "docx", "xlsx",
+    "pptx", "epub", "gz", "br", "zst", "tar", "tgz", "7z", "exe", "dmg", "msi", "apk", "deb", "rpm", "iso",
+];
+
+/// Whether a file of this media type is a page.
+#[must_use]
+pub fn is_page(media: &str) -> bool {
+    ["text/html", "application/xhtml+xml"].iter().any(|page| media.get(..page.len()).is_some_and(|start| start.eq_ignore_ascii_case(page)))
+}
+
+/// Whether the last part of an address is the name of a file that is no page (`/assets/app.js`, `/logo.png`), whether or not such a file is there.
+/// `types` are the `[types]` of the site. An ending that nobody knows says nothing: `/user/jane.doe` may be a page of an app.
+#[must_use]
+pub fn names_file(address: &str, types: &[(String, String)]) -> bool {
+    let name = address.rsplit('/').next().unwrap_or(address);
+    let Some((stem, extension)) = name.rsplit_once('.') else { return false };
+    if stem.is_empty() {
+        return false;
+    }
+    let extension = extension.to_ascii_lowercase();
+    if let Some((_, media)) = types.iter().find(|(known, _)| *known == extension) {
+        return !is_page(media);
+    }
+    let media = content_type(name);
+    MORE_FILES.contains(&extension.as_str()) || !(is_page(media) || media == "application/octet-stream")
+}
+
 #[cfg(test)]
 #[path = "path_test.rs"]
 mod tests;

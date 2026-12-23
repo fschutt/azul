@@ -33,7 +33,10 @@ use azul::{
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
-use azul_appkit::l10n::{t, t_args, t_label, Arg, Phrase, Text};
+use azul_appkit::{
+    l10n::{t, t_args, t_label, Arg, Phrase, Text},
+    share::{save_as, CopyAnswer},
+};
 use azul_storage::{keyring::Asking, crypto::{
         contacts::{
             contact_key_file, open_share, read_contact_key_file, read_share, request_from_text,
@@ -631,7 +634,7 @@ extern "C" fn on_key_picked(mut data: RefAny, mut info: CallbackInfo, result: Re
 
 /// "Save the key file...": the system's save dialog. The key is public, so the dialog writes the
 /// file as it does any file.
-extern "C" fn on_save_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn on_save_key(mut data: RefAny, _info: CallbackInfo) -> Update {
     let made = {
         let Some(s) = data.downcast_ref::<DriveState>() else {
             return Update::DoNothing;
@@ -644,13 +647,19 @@ extern "C" fn on_save_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let (name, file) = made;
     let len = file.len();
-    let note: Text = if FileDialog::save_bytes(name.as_str(), "application/octet-stream", file) {
-        println!("AZDRIVE_CONTACT_KEY_SAVED {len}");
-        Phrase::new("azdrive-contacts-key-saved").arg("name", name.as_str()).into()
-    } else {
-        Text::key("azdrive-contacts-key-not-saved")
-    };
-    with_state(&mut data, &mut info, |_info, _app, s| s.info(note))
+    save_as(&data, name.as_str(), "application/octet-stream", file, move |app, info, answer| {
+        let failed = answer.sentence().unwrap_or_default();
+        let note: Text = match answer {
+            CopyAnswer::Saved(name) => {
+                println!("AZDRIVE_CONTACT_KEY_SAVED {len}");
+                Phrase::new("azdrive-contacts-key-saved").arg("name", name.as_str()).into()
+            }
+            CopyAnswer::Cancelled => return Update::DoNothing,
+            CopyAnswer::Failed(_) => Text::plain(failed),
+        };
+        with_state(app, info, |_info, _app, s| s.info(note))
+    });
+    Update::DoNothing
 }
 
 /// The dialog's title and content.

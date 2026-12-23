@@ -148,6 +148,8 @@ pub enum Found {
     Bytes(Arc<[u8]>),
     /// The visitor asks the app himself.
     Ask,
+    /// The app was asked and did not answer in time: it is not asked once more for this visitor.
+    OverTime,
 }
 
 /// The address and the door of a page, when the request is one for a page that is kept for everybody.
@@ -199,7 +201,8 @@ pub fn first(kept: &Kept, app: &dyn App, id: &Id, ask: &Ask<'_>, wait: Duration,
             // For this visitor it may be of another class: the loop looks.
             Some(End::Kept(_)) => {}
             Some(End::Public(answer) | End::Failed { answer, .. }) if !answer.is_empty() => return Found::Bytes(answer),
-            _ => return Found::Ask,
+            Some(End::OverTime) => return Found::OverTime,
+            Some(End::Public(_) | End::Failed { .. } | End::Private(_)) | None => return Found::Ask,
         }
     }
     Found::Ask

@@ -13,7 +13,7 @@ use azul::{
 use azul_appkit::l10n::t;
 use azworkspace_core::words::Words;
 
-use crate::{model, ws_access::LastSave, ws_jobs::WsJob, Manager};
+use crate::{model, ws_access::LastSave, ws_jobs::WsJob, ws_sign_out::Kind, Manager};
 
 /// The kinds of work that only look at something in one of their calls, by the key of the words of that call. The words are asked only for
 /// jobs that hold other calls too ([`holds`]).
@@ -74,6 +74,11 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         // A key that is made has to come to its place.
         WsJob::Site(job) => job.is_change(),
         WsJob::Access(job) => job.takes(),
+        // the timer looks at names and orders without words
+        WsJob::Buy(job) => match job.kind() {
+            Kind::Changes | Kind::Writes => true,
+            Kind::Looks => false,
+        },
         _ => !words.is_some_and(|words| LOOKS.contains(&words)),
     }
 }

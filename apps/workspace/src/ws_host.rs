@@ -9,7 +9,7 @@
 //! carried out by the `ws_host_*` file of that screen.
 
 use crate::{
-    screen::Cmd,
+    screen::{Cmd, Seat},
     ws::{Field, Sheet, Ws},
     ws_actions::Effect,
     ws_jobs::Next,
@@ -18,6 +18,7 @@ use crate::{
 /// What is read from the window before the borrows of a call are taken (these need the window as a whole).
 pub(crate) struct Pre {
     pub(crate) actor: String,
+    pub(crate) seat: Seat,
     pub(crate) today: u32,
     pub(crate) now: u64,
     pub(crate) calm: bool,
@@ -27,6 +28,7 @@ impl Pre {
     pub(crate) fn of(ws: &Ws) -> Pre {
         Pre {
             actor: ws.actor(),
+            seat: if ws.login.shown() { Seat::Left } else { Seat::Taken },
             today: ws.today(),
             now: azul_appkit::update::unix_now(),
             calm: ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown() && !ws.is_stranger() && !ws.servers_wait_for_keys(),
@@ -42,6 +44,7 @@ macro_rules! facts {
             backends: &$ws.services.backends,
             limits: &$ws.limits,
             actor: &$pre.actor,
+            seat: $pre.seat,
             now: $pre.now,
             today: $pre.today,
             phone: $ws.phone,
@@ -92,14 +95,6 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::AskPerson(_) => {}
         }
     }
-    next
-}
-
-/// [`next_of`] for a screen whose next steps start with `work`: that counted them as running, and the window counts what follows an answer
-/// when it takes it.
-pub(crate) fn next_counted(ws: &mut Ws, out: Vec<Effect>) -> Next {
-    let next = next_of(out);
-    ws.running = ws.running.saturating_sub(next.jobs.len());
     next
 }
 

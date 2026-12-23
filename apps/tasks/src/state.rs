@@ -155,15 +155,62 @@ pub struct FileWork {
     pub last_error: String,
 }
 
+/// What the last look at the files of the folder gave.
+#[must_use]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Reading {
+    #[default]
+    NotYet,
+    Read,
+    /// They were never read; why.
+    Refused(String),
+    /// They were read before, and the folder is away now (a disk, a share); why. The window keeps what it has.
+    Away(String),
+}
+
+impl Reading {
+    /// The first look is over.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        match self {
+            Reading::NotYet => false,
+            Reading::Read | Reading::Refused(_) | Reading::Away(_) => true,
+        }
+    }
+
+    /// The files were read at least once.
+    #[must_use]
+    pub fn was_read(&self) -> bool {
+        match self {
+            Reading::NotYet | Reading::Refused(_) => false,
+            Reading::Read | Reading::Away(_) => true,
+        }
+    }
+
+    /// What it is after a look that failed.
+    pub fn failed(&self, why: String) -> Reading {
+        if self.was_read() { Reading::Away(why) } else { Reading::Refused(why) }
+    }
+
+    /// The sentence over the list; empty while there is nothing to say.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let say = |key: &str, why: &str| azul_appkit::l10n::t_args(key, &[("why", azul_appkit::l10n::Arg::from(why))]);
+        match self {
+            Reading::NotYet | Reading::Read => String::new(),
+            Reading::Refused(why) => say("aztasks-load-failed", why),
+            Reading::Away(why) => say("aztasks-folder-away", why),
+        }
+    }
+}
+
 /// Everything AzTasks knows.
 pub struct Tasks {
     // ---- data
     pub lists: Vec<TaskList>,
     pub tasks: Vec<Task>,
     pub settings: Settings,
-    /// The files have been read.
-    pub loaded: bool,
-    pub load_error: String,
+    pub reading: Reading,
     pub skipped: Vec<store::Skipped>,
     // ---- storage
     pub drive: Arc<dyn Drive>,
@@ -177,8 +224,6 @@ pub struct Tasks {
     pub task_files: TaskFiles,
     /// When the folder is looked at and failed writes are tried again.
     pub lookout: Lookout,
-    /// The files were read at least once.
-    pub read_once: bool,
     /// The attachment folders of deleted tasks, deleted once the tasks' files are.
     pub doomed_files: Vec<String>,
     /// The window's close, held while the queue's writes land (`jobs.rs` closes the window
@@ -330,15 +375,13 @@ impl Tasks {
             lists: Vec::new(),
             tasks: Vec::new(),
             settings: Settings::default(),
-            loaded: false,
-            load_error: String::new(),
+            reading: Reading::NotYet,
             skipped: Vec::new(),
             drive,
             root,
             queue: WriteQueue::new(),
             task_files: TaskFiles::new(),
             lookout: Lookout::new(),
-            read_once: false,
             doomed_files: Vec::new(),
             close_hold: store::CloseHold::default(),
             files: FileWork::default(),
@@ -1597,10 +1640,9 @@ impl Tasks {
     /// `first_list` ("Tasks" in the window's language), or the sample when `--sample` asked for it.
     pub fn take_scan(&mut self, scan: TaskScan, now: NaiveDateTime, first_list: &str) -> News {
         self.skipped.clone_from(&scan.skipped);
-        self.load_error.clear();
         self.keep_typed_notes();
         let news = self.with_book(|files, book| files.take_scan(book, scan, now));
-        let first = !std::mem::replace(&mut self.read_once, true);
+        let first = !std::mem::replace(&mut self.reading, Reading::Read).was_read();
         if first {
             self.start_with(now, first_list);
             self.tell_conflicts(&news);
@@ -1612,7 +1654,6 @@ impl Tasks {
 
     /// The window's first look at its files.
     fn start_with(&mut self, now: NaiveDateTime, first_list: &str) {
-        self.loaded = true;
         if self.lists.is_empty() && self.tasks.is_empty() {
             if self.sample_requested {
                 self.add_sample(now);

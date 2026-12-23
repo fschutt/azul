@@ -158,10 +158,18 @@ fn typing(s: &ChatApp) -> Dom {
     div("c-typing", vec![icon("more_horiz"), text(said)]).with_id(ids::TYPING)
 }
 
-/// What the window has to say about the last thing that was done.
+/// What the window has to say: about the last thing that was done, and that something is not on the disk for as long as it is so.
+pub(crate) fn said(s: &ChatApp) -> String {
+    let unkept = s.unkept.values().next().map(|left| left.why.clone());
+    let close = s.close.told.then(|| t("azchat-close-without"));
+    let lines = [Some(s.notice.clone()), unkept, close];
+    lines.into_iter().flatten().filter(|line| !line.is_empty()).collect::<Vec<String>>().join(" ")
+}
+
 fn notice_bar(s: &ChatApp) -> Option<Dom> {
+    let said = said(s);
     // (a dialog says it itself)
-    (!s.notice.is_empty() && !s.dialog_open()).then(|| div("c-notice", vec![text(s.notice.as_str())]).with_id(ids::STATUS))
+    (!said.is_empty() && !s.dialog_open()).then(|| div("c-notice", vec![text(said)]).with_id(ids::STATUS))
 }
 
 /// [`notice_bar`] for a page.

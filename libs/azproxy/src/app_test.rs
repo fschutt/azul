@@ -87,6 +87,12 @@ fn fake_runner(socket: &Path) -> Fake {
                 let body = "z".repeat(900 * 1024);
                 let length = if request.target.ends_with("open") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
                 let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/x\r\n{length}\r\n{body}").as_bytes());
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/over") {
+                // The app had the request until its time was over, and its process starts anew.
+                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                thread::sleep(Duration::from_millis(300));
+                let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
+                let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
                 let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
@@ -613,6 +619,50 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
     assert!(ask("POST", "/page/html/1", "Content-Length: 0\r\n").contains("page 3"));
     stop.stop();
     handle.join().unwrap();
+}
+
+/// A page that holds the app up until its time is over does that once, however many wait for it: asked again for each of them, it would keep the site
+/// away for as long each time.
+#[test]
+fn a_page_that_ran_over_its_time_is_not_asked_for_again() {
+    let dir = TempDir::new("app-over");
+    let site = version_of(&dir, 1, &format!("{}\n[app_cache]\nttl = \"60s\"\n", wasix_text()));
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), Arc::new(|| 1_000)).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = || talk(addr, &format!("GET /over HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+    thread::scope(|scope| {
+        let all: Vec<_> = (0..4).map(|_| scope.spawn(ask)).collect();
+        for one in all {
+            let answer = one.join().unwrap();
+            assert!(answer.starts_with("HTTP/1.1 504") && answer.contains("Retry-After: 30"), "{answer}");
+        }
+    });
+    // On a slow machine one of the four may come when the first ones have their answer.
+    assert!(matches!(fake.seen().len(), 1 | 2), "{:?}", fake.seen());
+    let before = fake.seen().len();
+    assert!(ask().starts_with("HTTP/1.1 504"));
+    assert_eq!(fake.seen().len(), before + 1, "once for one visitor: {:?}", fake.seen());
+    stop.stop();
+    handle.join().unwrap();
+}
+
+#[test]
+fn only_a_request_that_the_app_had_for_its_whole_time_is_over_time() {
+    let dir = TempDir::new("app-over-time");
+    let site = version(&dir, 1);
+    let most = Duration::from_secs(site.meta.as_ref().unwrap().run.as_ref().unwrap().limits.request_seconds);
+    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, body_read: true, version: None, whole };
+    let soon = Duration::from_secs(1);
+    assert!(is_over_time(&relayed(504, true, true), soon, &site), "the word of the runner");
+    assert!(is_over_time(&relayed(200, false, false), most, &site), "it began to answer and never ended");
+    for (relayed, took) in [(relayed(503, true, true), most), (relayed(502, true, true), most), (relayed(504, false, true), soon), (relayed(200, false, false), soon), (relayed(200, false, true), most)] {
+        assert!(!is_over_time(&relayed, took, &site), "{relayed:?}");
+    }
 }
 
 /// A page of the app is kept for the visitors who are not logged in: it is asked for once by the server itself, given with its `Age`, and

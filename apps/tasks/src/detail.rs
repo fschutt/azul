@@ -1072,7 +1072,7 @@ extern "C" fn on_attachment_open(mut data: RefAny, mut info: CallbackInfo) -> Up
         let dir = match azul_storage::scratch::Scratch::new("tasks-open").checked_dir() {
             Ok(dir) => dir.join(&t.id),
             Err(e) => {
-                eprintln!("[aztasks] the attachment cannot be opened: {e}");
+                s.files.last_error = t_args("aztasks-open-failed", &[("why", Arg::from(e.to_string()))]);
                 return;
             }
         };

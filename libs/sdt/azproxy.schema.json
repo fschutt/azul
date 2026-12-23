@@ -607,7 +607,11 @@
         "type": "object",
         "properties": {
           "from": { "description": "The path that is asked for.", "type": "string", "examples": ["/*"] },
-          "to": { "description": "The path that answers.", "type": "string", "examples": ["/index.html"] },
+          "to": {
+            "description": "The path that answers. The name of a file that is not there (/app.js) gets a 404 and never a page, unless only_if_missing is false.",
+            "type": "string",
+            "examples": ["/index.html"]
+          },
           "only_if_missing": {
             "description": "false: also when there is a file at the path. Default: true.",
             "type": "boolean"
