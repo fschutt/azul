@@ -125,6 +125,71 @@ fn a_site_without_a_404_page_says_none() {
     assert_eq!(site.find("/missing"), Found::Missing(None));
 }
 
+/// A site of the template `name` whose folder holds `files`, each with its own name as its text.
+fn of_template(dir: &TempDir, name: &str, files: &[&str]) -> Site {
+    let written = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "docs");
+    let (_, text) = written.iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+    let signed = azlin_sdt::sitefile::parse(text, azlin_sdt::pack::AZPROXY_VERSION).unwrap().signed;
+    let keys = keyset();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|file| (*file, file.as_bytes())).collect();
+    let (bytes, _) = container_with(&keys, &signed, SITE, 1, &files);
+    let dest = dir.path().join(name);
+    crate::fixtures::decode(&open(bytes, &keys), &dest).unwrap();
+    Site::load(&dest).unwrap()
+}
+
+fn answer(site: &Site, path: &str) -> String {
+    match site.route(path, None) {
+        Route::File { file, status } => format!("{status} {}", file.path),
+        Route::Redirect { to, status } => format!("{status} to {to}"),
+        Route::MissingFile(page) => format!("no file, {}", page.map_or("-", |page| page.path.as_str())),
+        Route::Missing => "404 -".to_string(),
+        Route::Denied(_) => "403".to_string(),
+    }
+}
+
+#[test]
+fn the_templates_of_next_and_svelte_answer_a_page_without_its_ending_and_the_404_page_for_the_rest() {
+    for name in ["next", "svelte"] {
+        let dir = TempDir::new("azproxy-site");
+        let site = of_template(&dir, name, &["index.html", "404.html", "about.html", "docs.html", "docs/start.html"]);
+        assert_eq!(answer(&site, "/"), "200 index.html", "{name}");
+        assert_eq!(answer(&site, "/about"), "200 about.html", "{name}");
+        assert_eq!(answer(&site, "/docs"), "200 docs.html", "{name}: the page wins over the folder of the same name, which has no index");
+        assert_eq!(answer(&site, "/docs/start"), "200 docs/start.html", "{name}");
+        assert_eq!(answer(&site, "/gone"), "404 404.html", "{name}");
+        assert_eq!(answer(&site, "/app.js"), "no file, 404.html", "{name}");
+    }
+}
+
+#[test]
+fn the_templates_of_single_page_apps_answer_their_page_for_pages_and_never_for_files() {
+    let builds: [(&str, &[&str], &str, &str); 6] = [
+        ("spa", &["index.html"], "200 index.html", "200 index.html"),
+        ("remix", &["index.html"], "200 index.html", "200 index.html"),
+        ("remix", &["index.html", "__spa-fallback.html"], "200 index.html", "200 __spa-fallback.html"),
+        ("angular", &["index.html"], "200 index.html", "200 index.html"),
+        ("angular", &["index.html", "index.csr.html"], "200 index.html", "200 index.csr.html"),
+        ("angular", &["index.csr.html"], "200 index.csr.html", "200 index.csr.html"),
+    ];
+    for (name, files, front, inner) in builds {
+        let dir = TempDir::new("azproxy-site");
+        let site = of_template(&dir, name, files);
+        assert_eq!(answer(&site, "/"), front, "{name} {files:?}");
+        for page in ["/users/7", "/users/jane.doe", "/assets/42"] {
+            assert_eq!(answer(&site, page), inner, "{name} {files:?} {page}");
+        }
+        // With a hash in the name or without one.
+        for file in ["/assets/gone-Xy12Zq89.js", "/assets/gone.js", "/main.css", "/robots.txt", "/logo.png"] {
+            assert_eq!(answer(&site, file), "no file, -", "{name} {files:?} {file}");
+        }
+        // The rule for the files of the folder says a year, and it is no rule for a page that answers in their place.
+        let page = site.resolve("/").unwrap();
+        assert_eq!(site.dress(page, "/assets/42").cache_control, REVALIDATE, "{name} {files:?}");
+        assert_eq!(site.dress(page, "/assets/gone.js").cache_control, REVALIDATE, "{name} {files:?}");
+    }
+}
+
 #[test]
 fn a_decode_replaces_a_half_made_folder() {
     let dir = TempDir::new("azproxy-site");
