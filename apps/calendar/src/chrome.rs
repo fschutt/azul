@@ -918,24 +918,36 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
 /// Undo: the last deleted event (or the series before its occurrence was skipped) comes back.
 pub(crate) extern "C" fn on_undo(mut data: RefAny, _info: CallbackInfo) -> Update {
     with_state(&mut data, |s| {
-        if let Some(undo) = s.undo.take() {
-            let now = |previous: &event::Event| s.events.iter().find(|e| e.id == previous.id).cloned();
-            // An event that is there is as another device or the user made it since: only the skipped day
-            // comes back.
-            let back = match undo {
-                crate::Undo::Deleted(previous) => now(&previous).unwrap_or(previous),
-                crate::Undo::Skipped(previous, day) => {
-                    let mut back = now(&previous).unwrap_or(previous);
-                    back.except.retain(|d| *d != day);
-                    back
-                }
-            };
-            let title = back.title.clone();
-            let _ = s.store_event(back);
-            s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
-        }
+        undo(s);
         Update::RefreshDom
     })
+}
+
+/// Takes the last deletion back. One that cannot be taken back says why, and stays offered.
+pub(crate) fn undo(s: &mut CalState) {
+    let Some(undo) = s.undo.clone() else { return };
+    let now = |previous: &event::Event| s.events.iter().find(|e| e.id == previous.id).cloned();
+    // An event that is there is as another device or the user made it since: only the skipped day
+    // comes back.
+    let back = match undo {
+        crate::Undo::Deleted(previous) => now(&previous).unwrap_or(previous),
+        crate::Undo::Skipped(previous, day) => {
+            let mut back = now(&previous).unwrap_or(previous);
+            back.except.retain(|d| *d != day);
+            back
+        }
+    };
+    let title = back.title.clone();
+    match s.store_event(back) {
+        Ok(_) => {
+            s.undo = None;
+            s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
+        }
+        Err(why) => {
+            s.notice = azul_appkit::l10n::Text::plain(why);
+            s.undo_says = s.notice.clone();
+        }
+    }
 }
 
 extern "C" fn on_flat(_data: RefAny, mut info: CallbackInfo) -> Update {

@@ -52,12 +52,29 @@ fn type_notes(s: &mut Tasks, text: &str) {
     s.drafts.notes = text.into();
 }
 
+/// "Could not be read again" went to the terminal only: the window showed the tasks of an hour ago as if they were today's.
+#[test]
+fn a_folder_that_is_away_is_said_until_it_is_back() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::create();
+    let mut s = Tasks::new(Arc::new(LocalDrive::new(&dir.0)), dir.0.clone(), View::Smart(Smart::All));
+    assert_eq!((s.reading.is_over(), s.reading.words().as_str()), (false, ""));
+    s.reading = s.reading.failed("no disk".into());
+    assert_eq!((&s.reading, s.reading.words().as_str()), (&Reading::Refused("no disk".into()), "The tasks could not be read: no disk"));
+    look(&mut s);
+    assert_eq!(s.reading, Reading::Read);
+    s.reading = s.reading.failed("no disk".into());
+    assert_eq!((&s.reading, s.reading.words().as_str()), (&Reading::Away("no disk".into()), "The tasks folder is not there: no disk"));
+    look(&mut s);
+    assert_eq!((&s.reading, s.lists.len()), (&Reading::Read, 1), "it is no first look again");
+}
+
 #[test]
 fn the_first_look_at_an_empty_folder_makes_one_list_and_a_second_window_none() {
     let _words = crate::l10n::in_english();
     let dir = TempDir::create();
     let x = window(&dir);
-    assert_eq!((x.lists.len(), x.lists[0].name.as_str(), x.loaded), (1, "Tasks", true));
+    assert_eq!((x.lists.len(), x.lists[0].name.as_str(), &x.reading), (1, "Tasks", &Reading::Read));
     let mut y = window(&dir);
     assert_eq!(y.lists, x.lists);
     assert_eq!(look(&mut y), News::default());

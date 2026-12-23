@@ -349,7 +349,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
         .as_ref()
         .map(|i| i.device().to_string())
         .unwrap_or_default();
-    let text = chat.text().unwrap_or_default();
+    let text = chat.text().unwrap_or_default(); // drop: a file that does not read was said above
     let earlier = store::parse_chat(&text, &me);
     if !earlier.is_empty() {
         println!("AZMEET_CHAT_RESTORED {}", earlier.len());
@@ -363,7 +363,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
         let people = record
             .text()
             .map(|text| store::record_people(&text))
-            .unwrap_or_default();
+            .unwrap_or_default(); // drop: a file that does not read was said above
         if let Some(current) = s.record.as_mut() {
             for name in people {
                 if current.met(&name) {
