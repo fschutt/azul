@@ -519,6 +519,30 @@
             "required": ["name", "command"],
             "additionalProperties": false
           }
+        },
+        "setup": {
+          "description": "The step that sets a new site up before its first visitor. The app starts only when it says that the site is set up.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "The program and its words. It reads one JSON object on standard input: do (check, setup or password), values and secrets. It ends with 0 when the site is set up and with 3 when it is empty.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["php"] }
+            },
+            "timeout_seconds": { "description": "Default: 300.", "type": "integer", "minimum": 10, "maximum": 1800 },
+            "values": {
+              "description": "The names of the values it takes.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["title"] }
+            },
+            "secrets": {
+              "description": "The names of the secrets it takes. They come once with azproxy deploy --setup and are kept nowhere.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["password"] }
+            }
+          },
+          "required": ["command"],
+          "additionalProperties": false
         }
       },
       "required": ["command"],

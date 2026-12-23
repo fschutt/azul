@@ -64,6 +64,11 @@ impl SdtError {
         SdtError { kind: Kind::Rejected, code, rule: 0, detail: detail.into() }
     }
 
+    /// A zip file that somebody else made and that is not taken ([`crate::unzip`]). `detail` names the entry.
+    pub fn unzip(detail: impl Into<String>) -> SdtError {
+        SdtError { kind: Kind::Input, code: "unzip", rule: 0, detail: detail.into() }
+    }
+
     /// An input over one of the caps of the zip form. `head` says what is over and how far (`files/big.bin unpacks to more than 128 MiB`);
     /// `setting` is the limit that raises it and `raise` the value to give it (`200m`), `None` when the cap is at its hard limit. `hint`
     /// is a second way out, in words (`store the file as it is`), or empty.
