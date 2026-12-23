@@ -9,7 +9,7 @@ use azworkspace_core::{admin_model::Workspace, connect::CertKind, connect_fake::
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{reduce, Act, Effect},
-    ws_connect::{ConnectAct, ConnectField, ConnectSheet},
+    ws_connect::{ConnectAct, ConnectField},
     ws_e2e::reset,
     ws_fleet::FleetAct,
     ws_openfile::FileAct,
@@ -163,14 +163,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
                 press(ws, Act::ConfirmHostKey);
             }
         }
-        // "Connect" pressed on old servers, on new ones with the certificate a person made, and after Replace
+        // "Connect" opened on old servers, pressed on new ones with the certificate a person made, and after Replace
         "connect-first" | "connect-by-hand" | "connect-done" => {
             scene(ws, if name == "connect-first" { "connect-old" } else { "connect-new" });
             let page = ws.pages_ui.page.clone().unwrap_or_default();
-            press(ws, Act::PageConnect(ConnectAct::Open { page: page.clone() }));
-            press(ws, Act::PageConnect(ConnectAct::Find));
-            press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() })));
-            press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Target { page })));
+            press(ws, Act::PageConnect(ConnectAct::Open { page }));
+            if name == "connect-first" {
+                return;
+            }
             ws.keep_draft(&Field::PageConnect(ConnectField::Source), FILE);
             press(ws, Act::PageConnect(ConnectAct::Start));
             if name == "connect-done" {

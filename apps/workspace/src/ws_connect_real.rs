@@ -333,7 +333,7 @@ impl ConnectBackend for AzproxyConnect {
     }
 
     fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words> {
-        let failed = |why: String| Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", why);
+        let failed = |why: String| Words::new("azworkspace-connect-serves-unknown").arg("servers", serve.name()).arg("host", host).arg("why", why);
         let mut args = vec!["site".to_string(), "list".to_string()];
         args.extend(serve.flag());
         args.push("--json".to_string());
