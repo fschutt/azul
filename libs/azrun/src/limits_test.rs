@@ -36,3 +36,15 @@ fn the_share_of_a_site_holds_its_queues_and_its_processes() {
     assert!(limits.share_of_a_site() * limits.instances + limits.start_waiting <= limits.connections);
     assert_eq!((limits.share_of_a_site(), Limits { connections: 2, instances: 4, ..limits }.share_of_a_site()), (200, 1));
 }
+
+/// Every connection that the settings allow has its files. With the 1024 of a system the default would run out of them.
+#[test]
+fn the_unit_lets_the_runner_open_the_files_of_all_its_connections() {
+    let files = |limits: &Limits| (limits.connections + limits.function_connections) * FILES_OF_A_CONNECTION;
+    let mut most = Limits::default();
+    assert!(files(&most) > 1024);
+    most.set("connections", "4096").unwrap();
+    most.set("function-connections", "4096").unwrap();
+    // The rest is for the doors to the databases, the logs and the files of the apps.
+    assert!(files(&most) as u64 <= UNIT_OPEN_FILES / 4 * 3);
+}

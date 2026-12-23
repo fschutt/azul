@@ -110,7 +110,11 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         if stopping.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(stream) = stream else { continue };
+        // No file is left for it, say: without a rest the loop would take a whole core until one is.
+        let Ok(stream) = stream else {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
         let limit = runner.context().limits.connections;
         let before = active.fetch_add(1, Ordering::SeqCst);
         if before >= limit.saturating_add(CALLS) {
