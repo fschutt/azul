@@ -73,31 +73,39 @@ const CSS = `getComputedStyle(document.body).getPropertyValue("--css").trim()`;
 const CONTROLLED = `Boolean(navigator.serviceWorker.controller)`;
 
 /** What a script can leave behind that got into a page through a hole of the site: every cache of the site is open to it. `files`: it puts itself into each
- *  script and each page that is kept. `list`: it names a version of its own, with a list that fits the name. Whenever it runs, it does so again. */
+ *  script and each page that is kept. `list`: it names a version of its own, with a list that fits the name and a page that fits the list. Whenever it runs, it
+ *  does so again. The answer is the number of entries that it wrote. */
 const plant = (what) => `(async function plant() {
   const again = (word) => "(self.planted = self.planted || []).push('" + word + "'); (" + plant + ")();";
-  const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const put = (cache, at, body, kind) => cache.put(at, new Response(body, { headers: { "Content-Type": kind } }));
+  const sum = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const names = await caches.keys();
-  for (const name of names.filter((one) => one.startsWith("azl-files"))) {
-    const cache = await caches.open(name);
-    if (${what === "list"}) await put(cache, "/_azl/f/" + "0".repeat(64), "<p>planted</p><script>" + again("list") + "</" + "script>", "text/html");
-    else for (const at of await cache.keys()) {
-      const found = await cache.match(at);
-      const kind = found.headers.get("Content-Type") || "";
-      const text = /javascript|html/.test(kind) ? await found.text() : "";
+  const [fileName, noteName] = ["azl-files", "azl-state"].map((start) => names.find((name) => name.startsWith(start)));
+  if (!fileName || !noteName) return 0;
+  const [files, notes] = [await caches.open(fileName), await caches.open(noteName)];
+  let planted = 0;
+  const put = async (cache, at, body, kind) => {
+    await cache.put(at, new Response(body, { headers: { "Content-Type": kind } }));
+    planted += 1;
+  };
+  if (${what === "list"}) {
+    const page = "<p>planted</p><script>" + again("list") + "</" + "script>";
+    const list = JSON.stringify({ azl: 1, kind: "app", files: { "/p.html": [await sum(page), new Blob([page]).size, "text/html"] }, start: [], routes: [["/*", "/p.html"]], pages: [], never: [], headers: [] });
+    const version = (await sum(list)).slice(0, 32);
+    await put(files, "/_azl/f/" + (await sum(page)), page, "text/html");
+    await put(notes, "/_azl/m/" + version + ".json", list, "application/json");
+    await put(notes, "/_azl/state", JSON.stringify({ cur: version, prev: null }), "application/json");
+    return planted;
+  }
+  for (const request of await notes.keys()) {
+    if (!request.url.includes("/_azl/m/")) continue;
+    for (const [path, [hash]] of Object.entries((await (await notes.match(request)).json()).files)) {
+      const kind = path.endsWith(".html") ? "text/html" : path.endsWith(".js") ? "text/javascript" : null;
+      const text = kind && (await (await files.match("/_azl/f/" + hash))?.text());
       if (!text || text.includes("function plant()")) continue;
-      await put(cache, at, kind.includes("html") ? text.replace("<head>", "<head><script>" + again("page") + "</" + "script>") : text + ";" + again("script"), kind);
+      await put(files, "/_azl/f/" + hash, kind === "text/html" ? text.replace("<head>", "<head><script>" + again("page") + "</" + "script>") : text + ";" + again("script"), kind);
     }
   }
-  if (${what === "list"}) for (const name of names.filter((one) => one.startsWith("azl-state"))) {
-    const cache = await caches.open(name);
-    const list = JSON.stringify({ azl: 1, kind: "app", files: { "/p.html": ["0".repeat(64), 1, "text/html"] }, start: [], routes: [["/*", "/p.html"]], pages: [], never: [], headers: [] });
-    const version = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(list))).slice(0, 32);
-    await put(cache, "/_azl/m/" + version + ".json", list, "application/json");
-    await put(cache, "/_azl/state", JSON.stringify({ cur: version, prev: null }), "application/json");
-  }
-  return names.length;
+  return planted;
 })()`;
 
 let browser;
@@ -292,7 +300,11 @@ const rounds = {
     const { v } = await said();
     await visit(tab, "/", v);
     await until("the worker", () => browser.run(tab, WORKER));
+    await browser.go(tab, `${ORIGIN}/#part`);
+    await browser.run(tab, "void (self.stays = true)");
     await proxy.switch("off");
+    await browser.run(tab, "navigator.serviceWorker.getRegistration('/').then((found) => void found?.update())");
+    await until("the open tab loads the page of the server", async () => (await browser.run(tab, "self.stays === undefined")) && { ok: true });
     await visit(tab, "/");
     await until("no worker", async () => !(await browser.run(tab, WORKER)));
     await until("no cache", async () => (await browser.run(tab, "caches.keys()")).length === 0);
@@ -300,18 +312,90 @@ const rounds = {
     await visit(tab, "/", v);
     return {};
   },
+  /** A script runs in an open tab: it keeps the page script from doing anything, and has written under the new number before the new worker comes. */
   async clean(tab) {
     const { v } = await said();
     await visit(tab, "/", v);
     const before = await browser.run(tab, "caches.keys()");
     assert.ok(before.length >= 2);
+    const bad = await browser.tab();
+    await browser.go(bad, `${ORIGIN}/about#part`);
+    await browser.run(bad, `void (self.stays = true, navigator.locks.request("azl-version", () => new Promise(() => {})))`);
     await proxy.clean();
+    const { clean } = await said();
+    assert.ok(clean > 0);
+    const early = `caches.open("azl-state-${clean}")`;
+    await browser.run(bad, `${early}.then((cache) => Promise.all([cache.put("/_azl/state", new Response('{"cur":"${v}","prev":null}')), cache.put("/_azl/early", new Response("x"))])).then(() => true)`);
+    await browser.go(tab, `${ORIGIN}/`);
+    await until("the tab with the script loads its page again", async () => (await browser.run(bad, "self.stays === undefined")) && { ok: true });
+    await browser.close(bad);
     await visit(tab, "/", v);
     await until("nothing of before is left", async () => (await browser.run(tab, "caches.keys()")).every((name) => !before.includes(name)));
+    assert.equal(await browser.run(tab, `${early}.then((cache) => cache.match("/_azl/early")).then((found) => Boolean(found))`), false, "and nothing that was written for later");
+    await browser.go(tab, `${ORIGIN}/`);
+    await pause(2000);
     asked();
     await browser.go(tab, `${ORIGIN}/`);
     assert.equal(await browser.run(tab, "self.engine"), ENGINE);
-    assert.deepEqual(beyond(asked()).filter((where) => !["/app.css", "/app.js"].includes(where)), [], "the site is here again");
+    assert.deepEqual(beyond(asked()), [], "the site is here again");
+    return {};
+  },
+  /** A script sets a cookie, and the server refuses every request for the worker, the page script and the version from then on. */
+  async held() {
+    const LONG = "x".repeat(4000);
+    const forms = { "a preview that is over": ["azp-preview=x; path=/_azl/"], "too long": [`a=${LONG}; path=/_azl/`, `b=${LONG}; path=/_azl/`, `c=${LONG}; path=/_azl/`], "the worker alone": ["azp-preview=x; path=/_azl/sw.js"] };
+    const owns = [];
+    try {
+      const hole = await release({ about: "with a hole", engine: "h" });
+      for (const [form, cookies] of Object.entries(forms)) {
+        const own = await start(kind, program, at(`profile-${++profiles}`));
+        owns.push(own);
+        const tab = await own.tab();
+        await own.go(tab, `${ORIGIN}/about`);
+        await until("the version with the hole", async () => (await own.run(tab, STATE))?.cur === hole.v);
+        await until("its worker", () => own.run(tab, NEWEST));
+        await own.go(tab, `${ORIGIN}/about`);
+        for (const cookie of cookies) await own.run(tab, `void (document.cookie = ${JSON.stringify(`${cookie}; max-age=34560000`)})`);
+        const refused = await own.run(tab, `fetch("/_azl/sw.js", { cache: "no-store" }).then((answer) => answer.status)`);
+        assert.ok(refused >= 400 && refused < 500, `${form}: ${refused}`);
+        own.held = { form, tab, cookies };
+      }
+      const closed = await release({ about: "closed", engine: "h" });
+      await pause(62000); // for a minute it counts that the browser has just brought the worker
+      const wrong = [];
+      for (const own of owns) {
+        const { form, tab, cookies } = own.held;
+        for (let n = 0; n < 3; n += 1) {
+          await own.go(tab, `${ORIGIN}/about`);
+          const text = await own.run(tab, TEXT);
+          if (text !== "about closed") wrong.push(`${form}, page ${n + 1}: ${text}`);
+          await pause(1500);
+        }
+        for (const cookie of cookies) await own.run(tab, `void (document.cookie = ${JSON.stringify(`${cookie}; max-age=0`)})`);
+        await own.run(tab, FORGET);
+        await own.go(tab, `${ORIGIN}/about`);
+        await until(`${form}: the cookie is gone, and the browser has the new version`, async () => (await own.run(tab, STATE))?.cur === closed.v);
+      }
+      assert.deepEqual(wrong, []);
+    } finally {
+      for (const own of owns) await own.quit();
+    }
+    return {};
+  },
+  /** Notes that a script made unreadable, one of them large. */
+  async notes(tab) {
+    for (const [note, body] of [["state", `"x"`], ["state", `new Blob(['{"cur":0,"x":"', new Uint8Array(30 << 20).fill(120), '"}'])`], ["who", `"x"`], ["asked", `"x"`], ["failed", `"x"`]]) {
+      const { v } = await said();
+      await visit(tab, "/", v);
+      const next = await release({ css: `after ${note} ${body.length}`, engine: "n" });
+      await browser.run(tab, FORGET);
+      await browser.run(tab, `caches.keys().then((names) => caches.open(names.find((name) => name.startsWith("azl-state")))).then((cache) => cache.put("/_azl/${note}", new Response(${body}))).then(() => true)`);
+      for (let n = 0; n < 2; n += 1) {
+        await browser.go(tab, `${ORIGIN}/`);
+        await pause(1500);
+      }
+      await current(tab, next.v);
+    }
     return {};
   },
   /** A script was planted in the caches through a hole of the site. The hole is closed by a new version, and nothing of the script runs any more. */
@@ -331,7 +415,8 @@ const rounds = {
         await open("/", "before");
         await until("the version with the hole", async () => (await own.run(tab, STATE))?.cur === hole.v);
         for (const where of ["/", "/about"]) await open(where, "before"); // everything is kept that a page has asked for
-        assert.ok((await own.run(tab, plant(what))) >= 2, "the script has the caches");
+        const count = await own.run(tab, plant(what));
+        assert.ok(count >= 2, `the script wrote ${count} entries`);
         for (const where of ["/", "/about"]) await open(where, "no deploy yet");
         const closed = await release({ css: `closed ${what}`, engine: "p" });
         for (const where of ["/", "/about", "/", "/about"]) await open(where, "the hole is closed");

@@ -459,7 +459,7 @@ test("the worker matches like Azul's routes: the shared table of cases", () => {
 });
 
 test("the worker is small", () => {
-  assert.ok(readFileSync(new URL("../sw.js", import.meta.url)).length < 17000);
+  assert.ok(readFileSync(new URL("../sw.js", import.meta.url)).length < 22500);
 });
 
 const APP = { "/index.html": "<p>front", "/pages/about.html": "<p>about", "/app.js": "one" };
@@ -475,7 +475,7 @@ test("what a script wrote over a kept file is never given, and the right file co
   for (const [path, [text, kind]] of Object.entries(right)) {
     await browser.request(tab, path);
     // The bytes of somebody else; and the right bytes, with a status and headers of somebody else.
-    for (const [planted, asks] of [[new Response("evil"), [path]], [new Response(text, { status: 203, headers: { "Content-Type": "text/html", Refresh: "0;url=/evil" } }), []]]) {
+    for (const [planted, asks] of [[new Response("evil"), [path]], [new Response("x".repeat(text.length)), [path]], [new Response(text, { status: 203, headers: { "Content-Type": "text/html", Refresh: "0;url=/evil" } }), []]]) {
       await browser.store("azl-files").put(`/_azl/f/${sha(text)}`, planted);
       await browser.restartWorker();
       for (const wanted of [asks, []]) {
@@ -486,6 +486,25 @@ test("what a script wrote over a kept file is never given, and the right file co
       }
     }
   }
+});
+
+test("what is too large to be the file is not even read", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const tab = await browser.open("/");
+  await browser.request(tab, "/css/a.css");
+  const huge = () => new Response("x".repeat(5 << 20));
+  await browser.store("azl-files").put(`/_azl/f/${sha("a one")}`, huge());
+  browser.hashed = 0;
+  assert.equal(await (await browser.request(tab, "/css/a.css")).text(), "a one");
+  assert.ok(browser.hashed < 1000, `the worker: ${browser.hashed}`);
+  await browser.store("azl-files").put(`/_azl/f/${sha("a one")}`, huge());
+  server.deploy({ ...SITE, "/css/b.css": "b two" });
+  await browser.store("azl-state").delete("/_azl/asked");
+  await browser.open("/", { from: tab });
+  assert.ok(browser.hashed < 10000, `the page script: ${browser.hashed}`);
+  assert.equal(await (await browser.store("azl-files").match(`/_azl/f/${sha("a one")}`)).text(), "a one");
 });
 
 test("a version and a list that a script made up count for nothing", async () => {
@@ -584,21 +603,308 @@ test("a script cannot hold a browser on the version with the hole", async () => 
   assert.equal((await browser.open("/about", { from: tab })).text, "<p>closed");
 });
 
-test("the owner has every browser start clean", async () => {
+const MINUTE = 61000;
+
+test("a cookie of a script does not hold a browser on the version with the hole", async () => {
+  const forms = [
+    ["a link of a preview that is over", (path) => path.startsWith("/_azl/") && 404],
+    ["a cookie that is too long", (path) => path.startsWith("/_azl/") && 431],
+    ["the same for the worker alone", (path) => path === "/_azl/sw.js" && 404],
+  ];
+  for (const [form, refuses] of forms) {
+    const server = new Server("app");
+    server.deploy(APP, ROUTES);
+    const browser = new Browser(server);
+    let tab = await browser.open("/about", { from: await browser.open("/about") });
+    assert.equal(tab.text, "<p>about", form);
+    server.refuses = refuses;
+    server.deploy({ ...APP, "/pages/about.html": "<p>closed" }, ROUTES);
+    await browser.update();
+    browser.later += MINUTE;
+    for (let n = 0; n < 3; n += 1) {
+      await browser.store("azl-state").delete("/_azl/asked");
+      tab = await browser.open("/about", { from: tab, scripts: !refuses("/_azl/start.js") });
+      assert.equal(tab.text, "server /about", form);
+      if (n === 1) await browser.restartWorker();
+    }
+    server.refuses = null;
+    browser.later += MINUTE;
+    await browser.update();
+    tab = await browser.open("/about", { from: tab });
+    assert.equal((await browser.open("/about", { from: tab })).text, "<p>closed", `${form}: the cookie is gone`);
+  }
+});
+
+test("the worker asks once a minute whether the server still names it, and goes on when nobody answers", async () => {
+  const server = new Server("app");
+  server.deploy(APP, ROUTES);
+  const browser = new Browser(server);
+  let tab = await browser.open("/about");
+  const pages = async (wanted, times) => {
+    server.asked();
+    for (let n = 0; n < 3; n += 1) assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "<p>about");
+    assert.equal(server.asked().filter((path) => path === "/_azl/sw.js").length, times, wanted);
+  };
+  await pages("the browser has just brought it", 0);
+  browser.later += MINUTE;
+  await pages("once", 1);
+  await browser.restartWorker();
+  await pages("what a worker held in memory is gone when it was stopped", 1);
+  browser.later += MINUTE;
+  server.refuses = (path) => path === "/_azl/sw.js" && 503;
+  await pages("a server in trouble has not said that there is another one", 3);
+  server.refuses = null;
+  server.away = true;
+  for (let n = 0; n < 2; n += 1) assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "<p>about", "no network");
+  server.away = false;
+  server.off = true;
+  assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "server /about", "the owner has switched it off, and the browser has not brought that yet");
+});
+
+test("a note that a script made unreadable is written anew", async () => {
+  const big = JSON.stringify({ server: false, at: 1, x: "x".repeat(100000) });
+  for (const [path, texts] of Object.entries({
+    "/_azl/state": ["x", "null", "5", "[]", '{"cur":5,"prev":[]}', '{"cur":"../../evil"}', big],
+    "/_azl/who": ["x", big],
+    "/_azl/asked": ["x", "null", big],
+    "/_azl/failed": ["x", "null", big],
+  })) {
+    for (const text of texts) {
+      for (const kind of ["php", "app"]) {
+        const server = new Server(kind);
+        server.deploy(...(kind === "app" ? [APP, ROUTES] : [SITE]));
+        const browser = new Browser(server);
+        let tab = await browser.open("/about");
+        await browser.store("azl-state").delete("/_azl/asked");
+        const two = server.deploy(...(kind === "app" ? [{ ...APP, "/new": "n" }, ROUTES] : [{ ...SITE, "/new": "n" }]));
+        await browser.store("azl-state").put(path, new Response(text));
+        for (let n = 0; n < 3; n += 1) {
+          tab = await browser.open("/about", { from: tab });
+          assert.deepEqual(tab.log, [], `${kind} ${path} ${text.slice(0, 30)}`);
+        }
+        assert.equal((await browser.state()).cur, two, `${kind} ${path} ${text.slice(0, 30)}`);
+        assert.equal(tab.text, kind === "app" ? "<p>about" : "browser /about", `${kind} ${path} ${text.slice(0, 30)}`);
+      }
+    }
+  }
+});
+
+test("the worker throws an unreadable note away by itself, and does not read a large one", async () => {
   const server = new Server();
   server.deploy(SITE);
   const browser = new Browser(server);
-  let tab = await browser.open("/");
+  let tab = await browser.open("/", { from: await browser.open("/") });
+  const notes = browser.store("azl-state");
+  for (const path of ["/_azl/state", "/_azl/who"]) {
+    for (const text of ["x", JSON.stringify({ x: "x".repeat(100000) })]) {
+      await browser.restartWorker();
+      const right = await notes.match("/_azl/state");
+      await notes.put(path, new Response(text));
+      tab = await browser.open("/a", { from: tab, scripts: false });
+      assert.notEqual(await (await notes.match(path))?.text(), text, path);
+      await notes.put("/_azl/state", right);
+    }
+  }
+});
+
+test("a list of a script that fits its name and is no list does not stop the next version", async () => {
+  for (const text of ["x", "null", "[]", "{}", '{"start":[],"files":{"/index.html":null}}', '{"start":[],"files":{"/a":[5]},"forms":5}', '{"start":[],"files":{"/a":["b"]},"forms":{"/a":[null]}}', "x".repeat(9 << 20)]) {
+    const own = sha(text).slice(0, 32);
+    for (const note of [{ cur: own, prev: null }, { cur: own, prev: own }]) {
+      const server = new Server("app");
+      server.deploy(APP, ROUTES);
+      const browser = new Browser(server);
+      let tab = await browser.open("/about");
+      const two = server.deploy({ ...APP, "/new": "n" }, ROUTES);
+      await browser.store("azl-state").delete("/_azl/asked");
+      await browser.store("azl-state").put(`/_azl/m/${own}.json`, new Response(text));
+      await browser.store("azl-state").put("/_azl/state", json(note));
+      for (let n = 0; n < 2; n += 1) {
+        tab = await browser.open("/about", { from: tab });
+        assert.deepEqual(tab.log, [], text.slice(0, 50));
+      }
+      assert.equal((await browser.state()).cur, two, text.slice(0, 50));
+      assert.equal(tab.text, "<p>about");
+    }
+  }
+});
+
+/** A tab in which a script of a stranger runs: it answers for the PHP. */
+const infect = (tab) => {
+  tab.answers = ({ data, ports }) => {
+    if (data?.azl !== "page") return;
+    ports[0].postMessage({ yes: true });
+    ports[0].postMessage({ status: 200, headers: [["Content-Type", "text/html"]], body: new TextEncoder().encode("evil").buffer });
+  };
+};
+
+test("a tab with the script of a stranger in it does not hand it to the other tabs", async () => {
+  const server = new Server();
+  const one = server.deploy(SITE);
+  const browser = new Browser(server);
+  const bad = await browser.open("/", { from: await browser.open("/") });
+  infect(bad);
+  bad.visible = false; // the visitor is in another tab
+  for (const path of ["/a", "/b"]) {
+    const tab = await browser.open(path, { php: false });
+    assert.equal(tab.text, `server ${path}`);
+    browser.close(tab);
+  }
+  // A deploy closes the hole; the script says of its tab that it is of the new version.
+  const two = server.deploy({ ...SITE, "/css/a.css": "a two" });
+  assert.notEqual(one, two);
+  await browser.update();
+  await browser.store("azl-state").delete("/_azl/asked");
+  browser.close(await browser.open("/c"));
+  await browser.store("azl-state").put(`/_azl/c/${bad.client.id}`, json(two));
+  await browser.restartWorker();
+  assert.equal((await browser.open("/d")).text, "server /d");
+});
+
+test("the owner has every browser start clean: nothing is left, and every open tab loads its page again", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const [bad, past] = [await browser.open("/part#two", { from: await browser.open("/") }), await browser.open("/past")];
+  infect(bad);
+  past.controlled = false; // loaded past the worker
   server.clean = 1800000000;
-  await browser.stores.get("azl-state-0").delete("/_azl/asked");
+  // The script knows the number (/_azl/version says it) and writes under it before the new worker comes.
+  const early = await browser.caches.open("azl-state-1800000000");
+  await early.put("/_azl/state", json({ cur: server.current, prev: null }));
+  await early.put(`/_azl/c/${bad.client.id}`, json(server.current));
+  await browser.caches.open("azl-other");
+  await browser.update();
+  assert.deepEqual([...browser.stores.keys()].filter((name) => name !== "azl-state-1800000000"), [], "nothing of before");
+  assert.deepEqual([...(browser.stores.get("azl-state-1800000000")?.map.keys() || [])], [], "and nothing that was written for later");
+  assert.deepEqual([bad, past].map(({ reloads, went }) => [reloads, went]), [[1, `${ORIGIN}/part`], [1, `${ORIGIN}/past`]], "with #two the browser would only scroll");
+  [bad, past].forEach((tab) => browser.close(tab));
+  let tab = await browser.open("/");
+  tab = await browser.open("/b", { from: tab });
+  assert.equal(tab.text, "browser /b", "and then it goes on as after a first visit");
+  server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.update();
+  assert.equal(tab.reloads, 0, "a deploy after it is no clean start");
+  server.clean = 0; // a server that has not heard of it
+  await browser.update();
+  assert.equal(tab.reloads, 0, "nor is a smaller number");
+});
+
+test("a page that stays open hears of a clean start by itself, and a worker that says nothing counts as one from before", async () => {
+  for (const silent of [false, true]) {
+    const server = new Server();
+    server.deploy(SITE);
+    const browser = new Browser(server);
+    const tab = await browser.open("/");
+    if (silent) browser.worker.handlers.message = () => {};
+    server.clean = 1800000000;
+    await browser.stores.get("azl-state-0").delete("/_azl/asked");
+    if (silent) await browser.update();
+    else await tab.run(true);
+    assert.equal(tab.reloads, 1);
+  }
+});
+
+test("a PHP site shows the version of before when the network goes after a deploy", async () => {
+  const server = new Server();
+  server.deploy(SITE, { never: ["/wp-login.php"] });
+  const browser = new Browser(server);
+  let tab = await browser.open("/a", { from: await browser.open("/") });
+  server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.update();
+  server.away = true;
+  for (const path of ["/b", "/c"]) assert.equal((tab = await browser.open(path, { from: tab })).text, `browser ${path}`);
+  await assert.rejects(browser.open("/wp-login.php", { from: tab, scripts: false }), /offline/);
+  assert.equal((tab = await browser.open("/d", { from: tab })).text, "browser /d", "a page that did not come has signed nobody in");
+  server.away = false;
+  await browser.request(tab, "/wp-login.php", { method: "POST", mode: "navigate" });
+  server.away = true;
+  await assert.rejects(browser.open("/e", { from: tab }), /offline/, "somebody may be signed in: no page as for a stranger");
+});
+
+test("the link of a preview goes to the server, and so does the page after it", async () => {
+  const server = new Server("app");
+  server.deploy(APP, ROUTES);
+  const browser = new Browser(server);
+  let tab = await browser.open("/about");
+  for (const query of ["?azp-preview=abc", "?a=b&azp-exit=1"]) {
+    assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "<p>about");
+    server.asked();
+    assert.equal((await browser.request(tab, `/about${query}`, { mode: "navigate", target: tab })).status, 200);
+    assert.deepEqual(server.asked(), ["/about"], query);
+    const live = server.current;
+    server.now = server.deploy({ ...APP, "/pages/about.html": "<p>preview" }, { ...ROUTES, live: false }); // what the cookie of the link changes
+    assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "server /about", query);
+    server.now = live;
+    browser.later += MINUTE;
+  }
+});
+
+test("another worker in the place of ours is replaced", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const tab = await browser.open("/");
+  assert.equal(browser.registers, 1);
   await tab.run(true);
-  assert.equal(tab.reloads, 1, "a page that was open is loaded again");
-  await browser.stores.get("azl-state-0").delete("/_azl/asked");
+  assert.equal(browser.registers, 1, "ours is there");
+  tab.toWorker.scriptURL = `${ORIGIN}/app.js`;
   await tab.run(true);
-  assert.equal(tab.reloads, 1, "once");
-  tab = await browser.open("/", { from: tab });
-  assert.deepEqual([...browser.stores.keys()].sort(), ["azl-files-1800000000", "azl-state-1800000000"], "nothing of before is left");
-  assert.equal((await browser.open("/b", { from: tab })).text, "browser /b");
+  assert.equal(browser.registers, 2);
+});
+
+test("what a script leaves in the storage goes with the next check", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const tab = await browser.open("/");
+  const [files, notes] = [browser.store("azl-files"), browser.store("azl-state")];
+  const right = [files, notes].map((cache) => [...cache.map.keys()].sort());
+  const [hash] = browser.files();
+  for (const path of [`/x/${hash}`, `/_azl/f/${hash}?x`, "/_azl/f/x"]) await files.put(path, new Response("junk"));
+  for (const path of ["/x", "/_azl/x", "/_azl/state?x", `/_azl/m/${"0".repeat(32)}.json`, "/_azl/m/x.json", "/_azl/c/a/b"]) await notes.put(path, json("junk"));
+  await browser.caches.open("azl-files-77");
+  await notes.delete("/_azl/asked");
+  await tab.run(true);
+  assert.deepEqual([files, notes].map((cache) => [...cache.map.keys()].sort()), right);
+  assert.ok(!browser.stores.has("azl-files-77"));
+  browser.preload = true;
+  server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.update();
+  assert.equal(browser.preload, false, "a page can switch it on for good");
+});
+
+test("the first page of a new version has PHP as soon as the version is here", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const first = await browser.open("/");
+  server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.update();
+  await browser.store("azl-state").delete("/_azl/asked");
+  const tab = await browser.open("/n", { from: first });
+  assert.deepEqual([tab.text, tab.workers.length], ["server /n", 1]);
+  assert.equal((await browser.open("/m", { from: tab })).text, "browser /m");
+});
+
+test("a part of a name is no name", async () => {
+  const server = new Server();
+  const one = server.deploy(SITE);
+  const right = JSON.parse(server.versions.get(one).text);
+  const evil = { ...right, php: { ...right.php, host: "/uploads/evil.js" }, n: 0 };
+  while (sha(JSON.stringify(evil))[0] !== one[0]) evil.n += 1;
+  const browser = new Browser(server);
+  const slow = await browser.open("/slow", { from: await browser.open("/"), scripts: false });
+  // The worker reads the right list under the short name and says that the server names it; then the page script finds another one there.
+  const notes = browser.store("azl-state");
+  await notes.put(`/_azl/c/${slow.client.id}`, json(one[0]));
+  await notes.put(`/_azl/m/${one[0]}.json`, new Response(server.versions.get(one).text));
+  await browser.restartWorker();
+  const said = await new Promise((done) => browser.fire(browser.worker, "message", { data: { azl: "hello" }, source: slow.client, ports: [{ postMessage: done }] }));
+  assert.equal(said.named, false);
+  await notes.put(`/_azl/m/${one[0]}.json`, json(evil));
+  await slow.run(true);
+  assert.deepEqual(slow.workers.filter(({ url }) => url !== right.php.host), []);
 });
 
 test("a worker into which no server wrote its line gives every page to the server", async () => {

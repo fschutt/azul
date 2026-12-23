@@ -9,6 +9,9 @@
 // each file. What does not is deleted and asked for from the server. An answer is made of the checked bytes and of the kind that the list names,
 // never of the entry: its status, its headers and its address are as open as its bytes.
 //
+// The browser asks for this file by itself after each navigation. When that fails the old worker stays, and a cookie that a script sets is enough to make
+// it fail. So the worker asks too, before it gives a page: what the server does not name any more is not given (standing).
+//
 // What is kept (two caches, N is SITE.clean, written by start.js):
 //   azl-files-N  /_azl/f/HASH          a file by the SHA-256 of its bytes
 //   azl-state-N  /_azl/state           {"cur": VERSION, "prev": VERSION or null}: the versions that are here whole
@@ -28,6 +31,10 @@ const FILES = `azl-files-${SITE.clean}`;
 const STATE = `azl-state-${SITE.clean}`;
 const HOST_WAIT = 150; //     a tab says within this time whether it can run a page
 const PAGE_WAIT = 10000; //   a page that takes longer comes from the server
+const EVERY = 60000; //       for this long it counts what the server said about this file
+const PATIENCE = 2000; //     an answer about this file that takes longer counts for the next page
+const SMALL = 4 << 10; //     a larger note is none of ours
+const LIST_MAX = 8 << 20; //  and a larger list
 const FILE_MAX = 2 << 20; //  a larger file is not kept, except what a version starts with
 const LARGE = 256 << 10; //   a larger file is checked once while the worker runs
 let room = 32 << 20; //       for the checked bytes of these
@@ -38,27 +45,67 @@ const large = new Map(); // HASH -> Blob, checked
 const tabs = new Map(); //  client id -> VERSION
 let state; //               undefined: not read yet
 
+const isName = (version) => typeof version === "string" && /^[0-9a-f]{32}$/.test(version);
+
+/** A note of ours. One that a script made unreadable is deleted, so that it is written anew. */
 async function readJson(path) {
-  const found = await (await caches.open(STATE)).match(key(path));
-  return found ? found.json() : null;
+  const cache = await caches.open(STATE);
+  const found = await cache.match(key(path));
+  if (!found) return null;
+  try {
+    const text = await found.blob();
+    if (text.size <= SMALL) return JSON.parse(await text.text());
+  } catch {} // no JSON
+  await cache.delete(key(path));
+  return null;
 }
 
 async function stateNow(again) {
-  if (again || state === undefined) state = await readJson("/_azl/state");
+  if (again || state === undefined) state = (await readJson("/_azl/state")) || {};
   return state;
 }
 
 const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 const digest = async (bytes) => hex(await crypto.subtle.digest("SHA-256", bytes));
 
+// What the server says about this file.
+const CURRENT = "current"; //   it would give the same one again
+const REPLACED = "replaced"; // it gives another one to this visitor, or refuses
+const UNKNOWN = "unknown"; //   it was not reached, or is in trouble
+let told = { at: 0, word: UNKNOWN };
+let question = null;
+
+async function askServer() {
+  let word = UNKNOWN;
+  try {
+    const answer = await fetch(key("/_azl/sw.js"), { cache: "no-cache", credentials: "same-origin" });
+    if (answer.status < 500 && answer.status !== 429) {
+      const text = answer.ok ? await answer.text() : "";
+      word = text.includes(`{ now: "${SITE.now}", `) && text.includes(`, clean: ${SITE.clean} };`) ? CURRENT : REPLACED;
+    }
+  } catch {} // no network
+  if (word !== UNKNOWN) told = { at: Date.now(), word };
+  question = null;
+  return word;
+}
+
+/** Whether the server still names what this file names. It is asked once in EVERY, and a page waits for the answer. */
+async function standing(event) {
+  if (Math.abs(Date.now() - told.at) < EVERY) return told.word;
+  question ??= askServer();
+  event.waitUntil(question);
+  return Promise.race([question, new Promise((done) => setTimeout(done, PATIENCE, UNKNOWN))]);
+}
+
 /** The list of a version, when the server named the version above. */
 async function listOf(version) {
-  if (!version) return null;
+  if (!isName(version)) return null;
   if (!lists.has(version)) {
     const cache = await caches.open(STATE);
     const at = key(`/_azl/m/${version}.json`);
-    const bytes = await (await cache.match(at))?.arrayBuffer();
-    if (!bytes) return null;
+    const body = await (await cache.match(at))?.blob();
+    if (!body) return null;
+    const bytes = body.size <= LIST_MAX ? await body.arrayBuffer() : new ArrayBuffer(0);
     const sum = await digest(bytes);
     if (!sum.startsWith(version)) await cache.delete(at);
     // One that fits its name and is not above may be the next version, loaded before the browser had this file anew.
@@ -68,17 +115,17 @@ async function listOf(version) {
   return lists.get(version);
 }
 
+const write = async (path, value) => (await caches.open(STATE)).put(key(path), new Response(JSON.stringify(value)));
+
 /** Something may have signed this visitor in or out: a form was sent, or a page of the server's own was opened. The cookie that says so is one that
  *  no script can read, so the server gives the pages until start.js has asked it (/_azl/version). */
-async function unsure() {
-  await (await caches.open(STATE)).put(key("/_azl/who"), new Response('{"server":true,"unsure":true}'));
-}
+const unsure = () => write("/_azl/who", { server: true, unsure: true });
 
 /** Remembers which version a tab shows. The worker may be stopped at any time, so it is written down as well. */
 async function note(client, version) {
   if (!client || !version || tabs.get(client) === version) return;
   tabs.set(client, version);
-  await (await caches.open(STATE)).put(key(`/_azl/c/${client}`), new Response(JSON.stringify(version)));
+  await write(`/_azl/c/${client}`, version);
 }
 
 async function versionOf(client) {
@@ -129,20 +176,20 @@ function fileOf({ files, forms = {} }, path, accept) {
 /** A file from the cache, by its hash. */
 async function kept(file) {
   if (!file) return null;
-  const [hash, , kind] = file;
+  const [hash, size, kind] = file;
   let body = large.get(hash);
   if (!body) {
     const cache = await caches.open(FILES);
     const at = key(`/_azl/f/${hash}`);
-    const found = await cache.match(at);
+    const found = await (await cache.match(at))?.blob();
     if (!found) return null;
-    body = await found.arrayBuffer();
-    if ((await digest(body)) !== hash) {
+    // The size first: nobody has to read what cannot be the file.
+    if (found.size === size) body = await found.arrayBuffer();
+    if (!body || (await digest(body)) !== hash) {
       await cache.delete(at);
       return null;
     }
-    const size = body.byteLength;
-    if (size > LARGE && size <= room) {
+    if (size > LARGE && size <= room && !large.has(hash)) {
       room -= size;
       large.set(hash, (body = new Blob([body])));
     }
@@ -152,7 +199,7 @@ async function kept(file) {
 
 /** A file of a version from the server, and into the cache on its way when its bytes are the ones that the list names. */
 async function fromServer(event, version, list, path, file) {
-  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version, Accept: file === list.files[path] ? "*/*" : file[2] }, credentials: "same-origin" });
+  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version, Accept: file === list.files[path] ? "*/*" : file[2] }, cache: "no-cache", credentials: "same-origin" });
   if (answer.status !== 200 || answer.redirected || (file[1] > FILE_MAX && !list.start.includes(path))) return answer;
   const keep = async (copy) => {
     const bytes = await copy.arrayBuffer();
@@ -168,7 +215,7 @@ async function forTab(event, path) {
   const list = await listOf(version);
   if (!list && version && /^(style|script|font|image)$/.test(event.request.destination)) {
     // The tab is older than what is kept. The server perhaps has its version, and is asked for that one and not for the current one.
-    return fetch(key(event.request.url), { headers: { "Azl-Version": version }, credentials: "same-origin" });
+    return fetch(key(event.request.url), { headers: { "Azl-Version": version }, cache: "no-cache", credentials: "same-origin" });
   }
   // A site may write style.css?ver=7.2: the query is no part of a file.
   const file = list && fileOf(list, path, event.request.headers.get("Accept"));
@@ -195,12 +242,17 @@ function inBrowser(list, path) {
   return (rule ? rule[1] : list.php.runs) === "browser" && !list.never.some((pattern) => covers(pattern, path));
 }
 
-/** The page of a PHP site from the PHP of a tab that shows the same version. */
+// What fromHere says when it has no page.
+const SERVER = "server"; // the server makes it
+const SIGNS = "signs"; //   the server makes it, and it is one that may sign the visitor in or out
+
+/** The page of a PHP site from the PHP of a tab that shows the same version. Nothing can check such a page, so only a tab that the visitor sees is asked:
+ *  one that lies somewhere with the script of a stranger in it does not hand it to the others. */
 async function fromPhp(event, version, list, url, path) {
-  if (!inBrowser(list, path) || (await readJson("/_azl/who"))?.server) return null;
-  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return null; // a file: the server knows whether it is there
-  const all = await self.clients.matchAll({ type: "window" });
-  all.sort((a, b) => Number(b.focused) - Number(a.focused) || Number(b.visibilityState === "visible") - Number(a.visibilityState === "visible"));
+  if ((await readJson("/_azl/who"))?.server) return SERVER;
+  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return SERVER; // a file: the server knows whether it is there
+  const all = (await self.clients.matchAll({ type: "window" })).filter((client) => client.visibilityState === "visible");
+  all.sort((a, b) => Number(b.focused) - Number(a.focused));
   let asked = false;
   for (const client of all.slice(0, 4)) {
     if ((await versionOf(client.id)) !== version) continue;
@@ -214,8 +266,7 @@ async function fromPhp(event, version, list, url, path) {
     return new Response(page.body, { status: page.status, headers });
   }
   // A page that the PHP of the browser left to the server is often the one that signs somebody in (a link of a mail, the way back from a provider).
-  if (asked) await unsure();
-  return null;
+  return asked ? SIGNS : SERVER;
 }
 
 /** The page of a packed app: a file of the version, by its routes. */
@@ -223,35 +274,40 @@ async function fromApp(list, path) {
   const route = list.routes[best(list.routes.map(([pattern]) => pattern), path)];
   const file = Object.hasOwn(list.files, path) ? path : route?.[1];
   const page = file && (await kept(fileOf(list, file)));
-  if (!page) return null;
+  if (!page) return SERVER;
   const headers = new Headers(page.headers);
   for (const [pattern, set] of list.headers) if (covers(pattern, path)) for (const name of Object.keys(set)) headers.set(name, set[name]);
   return new Response(page.body, { headers });
 }
 
-/** The page at a path as this browser makes it from a version. null: the server does. */
+/** The page at a path as this browser makes it from a version, or who makes it. */
 async function fromHere(event, version, url, path) {
   const list = await listOf(version);
-  if (!list || (list.php && (path === null || !inBrowser(list, path)))) await unsure();
-  if (!list || path === null || list.never.some((pattern) => covers(pattern, path))) return null;
-  const page = list.kind === "app" ? await fromApp(list, path) : list.php ? await fromPhp(event, version, list, url, path) : null;
-  if (page) await note(event.resultingClientId, version);
+  if (!list || (list.php && (path === null || !inBrowser(list, path)))) return SIGNS;
+  if (path === null || list.never.some((pattern) => covers(pattern, path))) return SERVER;
+  const page = list.kind === "app" ? await fromApp(list, path) : list.php ? await fromPhp(event, version, list, url, path) : SERVER;
+  if (page instanceof Response) await note(event.resultingClientId, version);
   return page;
 }
 
 /** A page for the address bar: of the version that the server names, once all of it is here, and of no older one, which may be the one with the hole. */
 async function navigate(event, url, path) {
-  const have = (await stateNow(true)) || {}; // another tab may have changed it
-  const page = await fromHere(event, [have.cur, have.prev].includes(NOW) ? NOW : null, url, path);
-  if (page) return page;
+  const { cur, prev } = await stateNow(true); // another tab may have changed it
+  const version = NOW && [cur, prev].includes(NOW) && (await standing(event)) !== REPLACED ? NOW : null;
+  const page = await fromHere(event, version, url, path);
+  if (page instanceof Response) return page;
+  const who = page === SIGNS ? await readJson("/_azl/who") : null;
+  if (page === SIGNS) await unsure();
   try {
     const answer = await fetch(event.request);
     await note(event.resultingClientId, answer.headers.get("Azl-Version")).catch(() => {});
     return answer;
   } catch (error) {
+    // The server was not reached, so nobody was signed in or out. (A visitor who stopped it may have reached it.)
+    if (page === SIGNS && error?.name !== "AbortError") await (who ? write("/_azl/who", who) : (await caches.open(STATE)).delete(key("/_azl/who")));
     // No network, and the new version is not here yet: the whole one of before is better than no page.
-    const old = have.cur !== NOW && (await fromHere(event, have.cur, url, path));
-    if (old) return old;
+    const old = cur && cur !== version && (await fromHere(event, cur, url, path));
+    if (old instanceof Response) return old;
     throw error;
   }
 }
@@ -259,7 +315,7 @@ async function navigate(event, url, path) {
 /** The runtime and the archive of the site: their names hold their hash, so they are the same for every version. */
 async function byName(event, path) {
   const now = await stateNow();
-  for (const version of new Set([NOW, now?.cur, now?.prev])) {
+  for (const version of new Set([NOW, now.cur, now.prev])) {
     const list = await listOf(version);
     const file = list && fileOf(list, path);
     if (file) return (await kept(file)) || fromServer(event, version, list, path, file);
@@ -267,12 +323,40 @@ async function byName(event, path) {
   return null;
 }
 
-self.addEventListener("install", () => self.skipWaiting());
+/** Whether the owner has every browser start clean, as seen from the worker that goes on until this one is active. The number is no secret, so a script can
+ *  have written under it before: nothing in the caches says it. The worker of before does; one that says nothing counts as older. */
+async function startsClean() {
+  const { active } = self.registration;
+  if (!SITE.clean || !active) return false;
+  const number = await new Promise((done) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => done(data);
+    setTimeout(done, 1000, -1);
+    active.postMessage({ azl: "number" }, [port2]);
+  });
+  return number < SITE.clean;
+}
+
+let clean = false;
+self.addEventListener("install", (event) => {
+  told = { at: Date.now(), word: CURRENT }; // the server has just given it
+  self.skipWaiting();
+  event.waitUntil(startsClean().then((yes) => (clean = yes)));
+});
 self.addEventListener("activate", (event) => {
-  const clean = async () => {
-    for (const name of await caches.keys()) if (name.startsWith("azl-") && ![FILES, STATE].includes(name)) await caches.delete(name);
+  const tidy = async () => {
+    for (const name of await caches.keys()) if (name.startsWith("azl-") && (clean || ![FILES, STATE].includes(name))) await caches.delete(name);
+    await self.registration.navigationPreload?.disable(); // any page can switch it on, and nothing here uses it
   };
-  event.waitUntil(clean().catch(() => {}).then(() => self.clients.claim()));
+  // A clean start ends the scripts that still run in open tabs: each tab loads its page again. (Nothing waits for that: the pages wait for this event.)
+  const open = async () => {
+    if (!clean) return;
+    for (const tab of await self.clients.matchAll({ type: "window" })) {
+      const [page] = tab.url.split("#"); // with it the browser would only scroll
+      tab.navigate?.(page.startsWith(`${self.location.origin}/`) ? page : "/").catch(() => {});
+    }
+  };
+  event.waitUntil(tidy().catch(() => {}).then(() => self.clients.claim()).then(open));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -287,6 +371,10 @@ self.addEventListener("fetch", (event) => {
   const path = pathOf(url);
   const own = url.pathname.startsWith("/_azl/");
   if (own && !/^\/_azl\/(rt|app)\//.test(url.pathname)) return;
+  if (request.mode === "navigate" && /[?&]azp-(preview|exit)=/.test(url.search)) {
+    told = { at: 0, word: UNKNOWN }; // the owner changes the version that this browser gets
+    return;
+  }
   if (!own && request.mode !== "navigate" && path === null) return;
   const work = own ? byName(event, path) : request.mode === "navigate" ? navigate(event, url, path) : forTab(event, path);
   event.respondWith(work.then((answer) => answer || fetch(request), () => fetch(request)));
@@ -294,6 +382,7 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("message", (event) => {
   const { data, source } = event;
+  if (data?.azl === "number") event.ports[0]?.postMessage(SITE.clean); // the next worker asks (startsClean)
   // A tab asks which version its page is of. What the worker noted when it gave the page counts; a tab that was open before the worker says it.
   if (data?.azl === "hello") {
     event.waitUntil(
