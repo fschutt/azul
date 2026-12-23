@@ -20,11 +20,12 @@ use azrun::{
 };
 
 use super::{
-    reach::{connect_public, Door},
+    reach::{self, connect_public},
     Functions, Version,
 };
 use crate::{
     app,
+    door::Door,
     relay::audit::AuditLog,
     server::Shared,
     service_state::{ServiceState, Word},
@@ -185,7 +186,7 @@ impl Service {
         let relay = app::relay_for(store, shared)?;
         if self.shown.iter().any(|shown| functions_of(&shown.site).iter().any(|function| !function.reach.is_empty())) && self.door.is_none() {
             let (may, line) = (Arc::clone(&desk), Arc::new(|line: &str| eprintln!("azproxy: {line}")));
-            self.door = Some(Door::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
+            self.door = Some(reach::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
         }
         let link = Link::new(app::socket_for(store.proxy_root()));
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;

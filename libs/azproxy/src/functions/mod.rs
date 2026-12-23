@@ -29,7 +29,7 @@ use std::{
 };
 
 use azlin_metrics::tally::count::{self, times};
-use azlin_sdt::sitemeta_web::{ServerFunction, Who};
+use azlin_sdt::sitemeta_web::{Scheme, ServerFunction, Who};
 use azrun::{
     bridge::{Link, NoAnswer},
     functions::pool::{Call, Done, Failure},
@@ -497,11 +497,15 @@ impl Functions {
     /// # Errors
     ///
     /// The sentence for the log.
-    pub fn may_reach(&self, asked: &reach::Asked) -> Result<(), String> {
+    pub fn may_reach(&self, asked: &reach::Asked) -> Result<reach::Speaks, String> {
         let versions = self.versions.read().unwrap_or_else(PoisonError::into_inner);
         let function = versions.iter().find(|version| version.number == asked.version).and_then(|version| version.list.iter().find(|function| function.name == asked.function));
-        let listed = function.is_some_and(|function| function.reach.iter().any(|reach| reach.host == asked.host && reach.port == asked.port));
-        if listed { Ok(()) } else { Err(format!("{}:{} is not in reach of azproxy.json", asked.host, asked.port)) }
+        let mut listed = function.into_iter().flat_map(|function| &function.reach).filter(|reach| reach.host == asked.host && reach.port == asked.port).map(|reach| reach.scheme).peekable();
+        if listed.peek().is_none() {
+            return Err(format!("{}:{} is not in reach of azproxy.json", asked.host, asked.port));
+        }
+        // A host that is listed in both ways is one that the owner lets the function say anything to.
+        Ok(if listed.any(|scheme| scheme == Scheme::Tcp) { reach::Speaks::Anything } else { reach::Speaks::Tls })
     }
 }
 

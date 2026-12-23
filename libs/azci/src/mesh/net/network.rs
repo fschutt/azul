@@ -354,14 +354,20 @@ pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // leave
 
-/// Takes the files of the network away from this machine's folder: the list, the name file and the settings of its machines; an owner
-/// key is kept under the name of its network.
-pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
-    for file in [home.members_file(), home.network_file(), home.rights_file(), home.rights_state_file()] {
+/// Takes the settings of the machines, the name file and the list away from this machine's folder. The list goes last, so that a leave
+/// that broke off is done again.
+pub(super) fn forget_rest(home: &Home) -> Result<(), String> {
+    for file in [home.rights_file(), home.rights_state_file(), home.network_file(), home.members_file()] {
         if file.is_file() {
             std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
     }
+    Ok(())
+}
+
+/// [`forget_rest`], and an owner key is kept under the name of its network.
+pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
+    forget_rest(home)?;
     let owner = home.owner_key_file();
     if owner.is_file() {
         let kept = home.dir.join(format!("owner-{}-{}.key", have.name, have.id));
@@ -410,6 +416,8 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     let home = Home::open()?;
     let Some(have) = summary(&home)? else {
+        // the files of a network that lost its list
+        forget_rest(&home)?;
         if json_out {
             json_line(&json!({"v": 1, "ok": true, "left": Value::Null}));
         } else {

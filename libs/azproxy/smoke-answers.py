@@ -24,6 +24,8 @@ SITE = ("--site", HOST, *NET)
 # Exit status: every server did it; one did not; it is not known of one.
 DONE, NOT_DONE, NOT_KNOWN = 0, 1, 75
 CLAIMS = ("everybody", "every server has", "on every server")
+# The sentence that denies it holds the same words.
+DENIED = "not on every server"
 
 
 class Bed(KEYS.Bed):
@@ -52,8 +54,8 @@ class Bed(KEYS.Bed):
 
     def ends(self, what, done, want, name="two"):
         """The exit status is the one of the worst answer; the server that did not do it is named; and nothing is claimed for everybody."""
-        text = done.stdout + done.stderr
-        good = done.returncode == want and (want == DONE or (name in text and not any(claim in done.stdout for claim in CLAIMS)))
+        text, claimed = done.stdout + done.stderr, done.stdout.replace(DENIED, "")
+        good = done.returncode == want and (want == DONE or (name in text and not any(claim in claimed for claim in CLAIMS)))
         return self.note(f"{what} ends with {want}{'' if want == DONE else f' and names {name}'}", good, words(done))
 
 
@@ -117,14 +119,15 @@ def everything(bed):
         bed.locked("two", False)
 
     print("== two can write again", flush=True)
+    # It fetches version five from one by itself. A later version would be faster than that, and then two has no version five to go back to.
+    bed.wait("two gives version five", lambda: "version five" in bed.get("two"))
     bed.page("version six")
     bed.ends("a deploy", bed.owner("deploy", bed.path("page"), *NET), DONE)
     bed.note("both servers give version six as soon as the command ends", all("version six" in bed.get(name) for name in PORTS))
-    time.sleep(12)  # two fetches version five from one, which it could not write before
     bed.ends("a rollback", bed.owner("rollback", *SITE), DONE)
-    bed.note("nobody gets version six", not any("version six" in bed.get(name) for name in PORTS))
+    bed.note("both servers give version five as soon as the command ends", all("version five" in bed.get(name) for name in PORTS))
     time.sleep(12)
-    bed.note("nor after two looks of the servers at each other", not any("version six" in bed.get(name) for name in PORTS))
+    bed.note("and after two looks of the servers at each other", all("version five" in bed.get(name) for name in PORTS))
 
 
 def main():

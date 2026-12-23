@@ -239,6 +239,8 @@ mod trace_cmd;
 mod tools;
 mod tools_list;
 pub mod update;
+#[cfg(feature = "mesh")]
+mod update_host;
 pub mod update_record;
 mod upload_paths;
 mod workaround;

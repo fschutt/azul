@@ -374,7 +374,12 @@
           "type": "string",
           "examples": ["/app"]
         },
-        "network": { "description": "loopback: the app reaches no other host.", "enum": ["loopback"] },
+        "network": { "description": "loopback: the app has no network of its own.", "enum": ["loopback"] },
+        "reach": {
+          "description": "The hosts the app may reach, through the proxy: https://HOST. Default: none.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["https://api.stripe.com"] }
+        },
         "overlap": {
           "description": "true: the old and the new version run at the same time during a switch. Default: false.",
           "type": "boolean"

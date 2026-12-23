@@ -883,7 +883,8 @@ fn parse_code(rd: &Rd<'_>) -> Result<Code> {
     read.ok_or_else(|| rd.fail("sdt-toml-value", "code", format!("code = {text:?} is a method (Shop\\Checkout::begin) or a function (begin_checkout) of the site's PHP")))
 }
 
-fn parse_reach(rd: &Rd<'_>) -> Result<Vec<Reach>> {
+/// The list `reach`: of a server function, and of `[run]`.
+pub(crate) fn parse_reach(rd: &Rd<'_>) -> Result<Vec<Reach>> {
     let mut out = Vec::new();
     for text in rd.strs_opt("reach", 32, 300)?.unwrap_or_default() {
         let wrong = |why: &str| rd.fail("sdt-toml-value", "reach", format!("{text:?} in reach {why} (example: reach = [\"https://api.stripe.com\"])"));

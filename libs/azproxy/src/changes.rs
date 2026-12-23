@@ -88,6 +88,8 @@ pub mod what {
     pub static STATEMENT_ON: &str = "statement-on";
     pub static STATEMENT_OFF: &str = "statement-off";
     pub static SECRET: &str = "secret";
+    /// The mail server of a site; `off` for one that was taken away.
+    pub static MAIL: &str = "mail";
 }
 
 /// A change that was made.

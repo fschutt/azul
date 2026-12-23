@@ -467,7 +467,7 @@ fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
     let runner = runner(&rig);
     let dir = rig.scratch.path().join("empty");
     std::fs::create_dir_all(&dir).unwrap();
-    let error = runner.announce(&Announce { site: "blog.test".to_string(), version: 1, dir, mode: Mode::Live, secrets: vec![], relay: None }).unwrap_err();
+    let error = runner.announce(&Announce { site: "blog.test".to_string(), version: 1, dir, mode: Mode::Live, secrets: vec![], relay: None, outside: None }).unwrap_err();
     assert_eq!(error.status, 400, "{error:?}");
     assert!(error.text.contains("sdt.toml"), "{error:?}");
     runner.shutdown();

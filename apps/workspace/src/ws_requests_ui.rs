@@ -265,6 +265,7 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         (Group::Outgoing, "form") => t_args("azworkspace-asks-out-form", &[("host", Arg::from(host(b)))]),
         (Group::Outgoing, "redirect") => t_args("azworkspace-asks-out-redirect", &[("host", Arg::from(host(b)))]),
         (Group::Outgoing, "load") => t_args("azworkspace-asks-out-load", &[("host", Arg::from(host(b)))]),
+        (Group::Outgoing, "app") => t_args("azworkspace-asks-out-app", &[("host", Arg::from(b))]),
         (Group::Outgoing, "server") => t_args("azworkspace-asks-out-server", &[("name", Arg::from(c)), ("host", Arg::from(b))]),
         (Group::Outgoing, "tcp" | "udp") => t_args("azworkspace-asks-out-line", &[("host", Arg::from(b)), ("kind", Arg::from(a)), ("who", Arg::from(who_words(c)))]),
         (Group::Outgoing, "mail") => {

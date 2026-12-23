@@ -941,7 +941,8 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // update
 
-/// `azci update`: what each machine runs; `--apply` takes the newest release of the mesh for this machine; `--rollback`; `--publish`.
+/// `azci update`: what each machine runs; `--apply` takes the newest release of the mesh for this machine; `--rollback`; `--publish`. A
+/// computer without other machines asks the host of the install scripts (`update_host`).
 fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
@@ -961,7 +962,8 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return publish_release(&file, version, target, json_out);
     }
     if rollback {
-        let exe = std::env::current_exe().map_err(s)?;
+        // the file and not a link to it: the old one lies beside the file
+        let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
         let prev = release::rollback(&exe)?;
         if json_out {
             crate::say(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}).to_string());
@@ -973,8 +975,8 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if apply {
         return apply_update(store, json_out);
     }
-    let Some(view) = view(store)? else {
-        return Err("this machine is in no network: `azci network create NAME` on the first machine, `azci join NAME` on the others".to_string());
+    let Some(view) = view(store)?.filter(|view| view.machines.len() > 1) else {
+        return crate::update_host::show(store, json_out);
     };
     let states = release::states(&view.machines);
     if json_out {
@@ -1023,18 +1025,18 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
 /// `azci update --apply`: asks every member, takes the newest release for this machine that is newer than this program, checks it and swaps.
 fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let home = Home::open()?;
-    let identity = keys::load_or_create(&home)?;
-    let signed = client::my_list(&home)?;
+    let Some(signed) = devices::load(&home)? else {
+        return crate::update_host::take(store, json_out);
+    };
     let pinned = signed.list.owner_keys.clone();
+    let identity = keys::load_or_create(&home)?;
     let (mine, current) = (release::target(), env!("CARGO_PKG_VERSION"));
-    let exe = std::env::current_exe().map_err(s)?;
-    if let Some(who) = release::owned_by(&exe) {
-        return Err(format!("{} belongs to {who}; update it with that, not with `azci update`", exe.display()));
-    }
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
     let targets = client::targets(&home, &identity.id_hex())?;
     if targets.is_empty() {
-        return Err("this mesh has no other member to take a release from".to_string());
+        return crate::update_host::take(store, json_out);
     }
+    release::replaceable(&exe)?;
     let relay = settings::load(store).relay;
     let rt = runtime()?;
     // The kinds of file this machine takes, the best processor level first (`artifact::release_kinds`).
@@ -1082,18 +1084,18 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                     continue;
                 }
                 let blob = blob_store.path(&found.id);
-                match release::install(&blob, &exe, &found) {
+                match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
                     Ok(prev) => {
                         got = Some((found, envelope, target.name.clone(), prev));
                         break 'kinds;
                     }
-                    Err(why) if why.contains(release::ILLEGAL_INSTRUCTION) && at + 1 < kinds.len() => {
+                    Err(release::NotReplaced::IllegalInstruction) if at + 1 < kinds.len() => {
                         let _ = std::fs::remove_file(&blob);
-                        eprintln!("AzCI: the file for {kind} stopped on {}; taking {}", release::ILLEGAL_INSTRUCTION, kinds[at + 1]);
+                        eprintln!("AzCI: the file for {kind} stopped on an illegal instruction; taking {}", kinds[at + 1]);
                         continue 'kinds;
                     }
                     Err(why) => {
-                        failure = Some(why);
+                        failure = Some(why.to_string());
                         break 'kinds;
                     }
                 }

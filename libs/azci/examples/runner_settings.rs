@@ -85,6 +85,8 @@ fn overview() -> Result<(Store, Home, Overview), String> {
 fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
     let (store, home, seen) = overview()?;
     let id = |name: &str| seen.rows.iter().find(|row| row.name == name).map(|row| row.id.clone()).ok_or_else(|| format!("no machine {name} in the network"));
+    let to = id(machine)?;
+    let was = seen.rows.iter().find(|row| row.id == to).map(|row| row.rule.clone()).unwrap_or_default();
     let mut rule = Rule::default();
     for change in changes {
         let (key, value) = change.split_once('=').ok_or_else(|| format!("{change:?} is no NAME=VALUE"))?;
@@ -104,7 +106,7 @@ fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
             _ => return Err(format!("no setting {key:?}")),
         }
     }
-    print(&rights_net::save(&store, &home, &id(machine)?, rule)?);
+    print(&rights_net::save(&store, &home, &to, &was, rule)?);
     Ok(())
 }
 

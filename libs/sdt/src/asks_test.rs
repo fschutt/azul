@@ -77,6 +77,13 @@ fn an_app_asks_for_its_program_its_secrets_its_storage_and_its_database() {
     assert_eq!(outgoing(&small), ["form *", "load *", "script *"]);
     let ruled = format!("{}{}", text(256, 100), policy("default-src 'self'; form-action 'self'"));
     assert_eq!(outgoing(&read(ruled)), ["form *", "load *", "script *"]);
+    // each host that the app reaches is asked for by its name, and one more is new
+    let reaching = |hosts: &str| read(text(256, 100).replace("network = \"loopback\"", &format!("network = \"loopback\"\nreach = [{hosts}]")));
+    let one = reaching("\"https://api.stripe.com\"");
+    assert_eq!(outgoing(&one), ["app api.stripe.com", "form *", "load *", "script *"]);
+    let two = reaching("\"https://api.stripe.com\", \"https://api.example.net\"");
+    assert_eq!(two.new_over(&one).into_iter().map(ToString::to_string).collect::<Vec<_>>(), ["outgoing app api.example.net"]);
+    assert_eq!(one.new_over(&small).len(), 1, "a page that may load from everywhere is no app that may");
     // a folder of the server that everybody may read, and a port of its own, are said
     let open = text(256, 100).replace("kind = \"wasix\"\n", "kind = \"wasix\"\n\n[routes]\nstatic = [{ prefix = \"/db/\", from = \"mount:db\" }]\n").replace("port = \"auto\"", "port = 9000");
     let open = read(open);

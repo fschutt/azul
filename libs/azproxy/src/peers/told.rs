@@ -82,12 +82,18 @@ enum Filled {
 }
 
 /// Whether this server hears what the others write to a site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[must_use]
 pub enum Hears {
+    #[default]
     All,
     /// One of them does not answer: what it wrote meanwhile nobody here knows.
     NotAll,
+}
+
+/// Whether a server may have the site `name`: also one that did not say yet.
+fn may_have(peer: &Peer, name: &str) -> bool {
+    peer.report().is_none_or(|report| report.cut || report.site(name).is_some())
 }
 
 /// The texts of a word, each no longer than a question between servers may be.
@@ -164,8 +170,17 @@ impl Hub {
         let writes = |peer: &Arc<Peer>| match self.place(name) {
             Place::Here => false,
             Place::There(id) => peer.id == id,
-            Place::Any | Place::Open | Place::Stuck(_) => peer.report().is_none_or(|report| report.cut || report.site(name).is_some()),
+            Place::Any | Place::Open | Place::Stuck(_) => may_have(peer, name),
         };
+        self.hears_who(writes)
+    }
+
+    /// As [`Hub::hears`], for the database: the statements of a visitor go to it from the server he is at, also where the app runs on one server.
+    pub fn hears_everyone(&self, name: &str) -> Hears {
+        self.hears_who(|peer| may_have(peer, name))
+    }
+
+    fn hears_who(&self, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {
         if self.partners().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
     }
 

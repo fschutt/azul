@@ -106,6 +106,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Mesh(_)
         | WsJob::Fleet(_)
         | WsJob::PageConnect(_)
+        | WsJob::Zone(_)
         | WsJob::Requests(_)
         | WsJob::Databases(_)
         | WsJob::Site(_)

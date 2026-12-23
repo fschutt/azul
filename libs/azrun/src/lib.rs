@@ -37,6 +37,7 @@ pub mod leftover;
 pub mod limits;
 pub mod logs;
 pub mod mounts;
+pub mod outside;
 pub mod phpwire;
 pub mod plan;
 pub mod ports;
