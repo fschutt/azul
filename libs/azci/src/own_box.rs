@@ -42,8 +42,6 @@ const IMAGE_WAIT: Duration = Duration::from_secs(2400);
 const IMAGE_SECONDS: u64 = 2400;
 /// How long the box may take to say whether it has a program.
 const HAS_WAIT: Duration = Duration::from_secs(10);
-/// How long the azci that waits for a step may take to end when it is asked to.
-const GRACE: Duration = Duration::from_secs(3);
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
 const MOST_BASE_BYTES: u64 = 256 << 20;
@@ -262,7 +260,7 @@ impl Raised {
     /// rests after it, or it is ended: azci reads the files of the job next.
     fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
         let killed = self.killed_for_memory();
-        let ended = system::run_watched(&mut step.command, time.0, GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
+        let ended = system::run_watched(&mut step.command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
         let end = match ended {
             Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
             Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
