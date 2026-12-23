@@ -200,7 +200,13 @@ pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny) {
 /// The app's life: a phone lets the app look for mail now and then while it is not on the screen
 /// (`azul_appkit::background`).
 extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    if info.get_lifecycle_event().into_option() != Some(LifecycleEvent::CheckNow) {
+    let event = info.get_lifecycle_event().into_option();
+    if matches!(event, Some(LifecycleEvent::Paused | LifecycleEvent::LowMemory)) {
+        // the clock of a sleeping phone stands still, so nothing would let the model go later
+        let _ = with_app(&mut data, |s, _| s.kept_kev.let_go());
+        return Update::DoNothing;
+    }
+    if event != Some(LifecycleEvent::CheckNow) {
         return Update::DoNothing;
     }
     with_app(&mut data, |s, app| {

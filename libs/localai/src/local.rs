@@ -263,11 +263,11 @@ impl LocalWriter {
         self.spec
     }
 
-    /// Whether it is still what [`LocalWriter::of`] would give. The memory it holds itself counts as free.
+    /// Whether it is still what [`LocalWriter::of`] would give: the memory it holds itself counts as free.
     #[must_use]
     pub fn fits(&self, store: &ModelStore, free_mb: Option<u64>) -> bool {
-        let own = self.loaded.is_some().then_some(self.spec);
-        self.store.root() == store.root() && present(store, self.spec) && (own.is_some() || pick_writer(|spec| present(store, spec), free_mb).is_some_and(|spec| spec.id == self.spec.id))
+        let own = if self.loaded.is_some() { u64::from(self.spec.ram_mb) } else { 0 };
+        self.store.root() == store.root() && pick_writer(|spec| present(store, spec), free_mb.map(|free| free + own)).is_some_and(|spec| spec.id == self.spec.id)
     }
 
     /// Whether a model is in memory and nothing went wrong with it: worth keeping for the next notes.
