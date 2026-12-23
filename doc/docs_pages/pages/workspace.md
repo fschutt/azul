@@ -33,9 +33,11 @@ Preview a version. Choose Preview, pick the version and how long the link lasts.
 
 Roll back. Choose Roll back and confirm. Every server goes back at once, and the newer version stays on the servers.
 
-Read the state of the row. A page shows one of these: Served, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
+Read the state of the row. A page shows one of these: Served, Paused, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
 
 Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the page.
+
+Pause a page with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
 
 Rename or Remove a page. "Take it offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a page that a server still has, and names the server. "Only from the list" asks no server. The file stays in your folder.
 
@@ -98,6 +100,7 @@ Commands behind the buttons:
 - Preview: `azproxy preview --minutes M`.
 - Roll back: `azproxy rollback`.
 - Check now: `azproxy status` and `azproxy site list`.
+- Pause and Go on: `azproxy site pause HOST --network NAME` and `azproxy site go-on HOST --network NAME`.
 - Approve (Requests): `azproxy site approve HOST FILE.sdt`, then `azproxy deploy FILE.sdt`.
 - Add a Pages VM: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
 

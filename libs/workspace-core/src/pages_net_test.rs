@@ -57,6 +57,7 @@ pub(crate) fn report(proxy: &str, live: &str, staged: &[&str], rollout: Option<(
         previews: 0,
         at: 1,
         pinned: false,
+        paused: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
         app_cache_bytes: 0,
@@ -583,6 +584,33 @@ fn the_state_of_a_page_says_the_machines_differ_and_a_rollout_runs() {
     ws.note_page_reports(&page, vec![report("proxy-1", "v3", &["v4"], Some(("v4", 25))), report("proxy-2", "v3", &["v4"], None)], &limits).expect("noted");
     let (level, words) = state(&ws);
     assert_eq!((level, words.key.as_str(), words.get("count")), (Level::Warn, "azworkspace-pages-state-differs", Some("1")));
+}
+
+#[test]
+fn a_page_is_paused_when_every_server_that_answers_says_so_and_partly_otherwise() {
+    let (mut ws, ids, _, page) = staged();
+    let limits = Limits::default();
+    quiet_ok(&mut ws, &ids[..2]);
+    let mut look = |first: (bool, bool), second: (bool, bool)| {
+        let said = |name: &str, (reachable, paused): (bool, bool)| ProxyReport { reachable, paused, ..report(name, "v3", &[], None) };
+        ws.note_page_reports(&page, vec![said("proxy-1", first), said("proxy-2", second)], &limits).expect("noted");
+        let of = ws.page(&page).expect("the page");
+        let (_, words) = ws.page_state(of, TODAY);
+        (of.paused_on(), of.is_paused(), words.key.clone(), words.get("count").map(str::to_string), words.get("all").map(str::to_string))
+    };
+    assert_eq!(look((true, true), (true, true)), ((2, 2), true, "azworkspace-pages-state-paused".to_string(), None, None));
+    assert_eq!(look((true, true), (true, false)), ((1, 2), false, "azworkspace-pages-state-paused-partly".to_string(), Some("1".to_string()), Some("2".to_string())));
+    let not_there = ProxyReport { live: None, ..report("proxy-2", "v3", &[], None) };
+    ws.note_page_reports(&page, vec![ProxyReport { paused: true, ..report("proxy-1", "v3", &[], None) }, not_there], &limits).expect("noted");
+    assert!(ws.page(&page).expect("the page").is_paused(), "a server without the page has nothing to pause");
+    let mut look = |first: (bool, bool), second: (bool, bool)| {
+        let said = |name: &str, (reachable, paused): (bool, bool)| ProxyReport { reachable, paused, ..report(name, "v3", &[], None) };
+        ws.note_page_reports(&page, vec![said("proxy-1", first), said("proxy-2", second)], &limits).expect("noted");
+        let of = ws.page(&page).expect("the page");
+        (of.paused_on(), of.is_paused())
+    };
+    // a server that did not answer says nothing, whatever it said before
+    assert_eq!((look((true, true), (false, false)), look((true, false), (false, true))), (((1, 1), true), ((0, 1), false)));
 }
 
 #[test]

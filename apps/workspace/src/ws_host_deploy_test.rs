@@ -246,6 +246,32 @@ fn the_previews_of_a_page_end_on_every_machine() {
 }
 
 #[test]
+fn a_page_is_paused_when_its_servers_say_so_and_goes_on_again() {
+    let (mut ws, machines) = world_all_up();
+    let company = page(&ws, "Company site");
+    let state = |ws: &Ws| ws.workspace.page_rows(ws.today()).into_iter().find(|row| row.id == company).map(|row| row.state.key).expect("the row");
+    let before = state(&ws);
+    press(&mut ws, deploy(DeployAct::Pause { page: company.clone(), on: true }));
+    assert_eq!((notice_key(&ws), state(&ws).as_str()), (Some("azworkspace-pages-done-pause"), "azworkspace-pages-state-paused"));
+    assert!(machines.site_on("pages-vm-1", "www.example.org").expect("the site").paused);
+    press(&mut ws, deploy(DeployAct::Pause { page: company.clone(), on: false }));
+    assert_eq!((notice_key(&ws), state(&ws)), (Some("azworkspace-pages-done-go-on"), before));
+    assert!(!machines.site_on("pages-vm-1", "www.example.org").expect("the site").paused);
+}
+
+#[test]
+fn a_pause_that_a_server_missed_or_refused_is_not_called_done() {
+    let (mut ws, _machines) = world();
+    let company = page(&ws, "Company site");
+    press(&mut ws, deploy(DeployAct::Pause { page: company.clone(), on: true }));
+    assert_eq!(notice_key(&ws), Some("azworkspace-pages-delivery-missed"), "one server is off");
+    let (mut ws, machines) = world_all_up();
+    machines.fail_next(azworkspace_core::pages_backend::PagesError::Unreachable);
+    press(&mut ws, deploy(DeployAct::Pause { page: company.clone(), on: true }));
+    assert!(!ws.workspace.page(&company).expect("the page").is_paused(), "nothing is noted that no server said");
+}
+
+#[test]
 fn a_removed_page_leaves_its_servers_first_and_then_the_list() {
     let (mut ws, machines) = world_all_up();
     let company = page(&ws, "Company site");
