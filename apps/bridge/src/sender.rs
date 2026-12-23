@@ -132,9 +132,12 @@ impl AzMailSubmitter {
                 .map(Secret::new);
         }
         if settings.route == SendRoute::Submission {
+            self.follow_account();
+            // The mailbox password of an Azlin account's mail server is under AzMail's other name.
+            let entry = if settings.azlin_submission { secrets::relay_entry } else { secrets::sign_in_entry };
             settings.sign_in = self
                 .secrets
-                .get(&secrets::sign_in_entry(&self.account_id))
+                .get(&entry(&self.account_id))
                 .ok()
                 .flatten()
                 .map(Secret::new);
@@ -148,6 +151,20 @@ impl AzMailSubmitter {
                 .map(Secret::new);
         }
         settings
+    }
+
+    /// The server of a submission is in AzMail's `account.json`, beside its `sending.json`: the spool gets it as it is now,
+    /// where the mail's path looks for it.
+    fn follow_account(&self) {
+        let Some(theirs) = self.settings_file.as_ref().map(|file| file.with_file_name(account::ACCOUNT_FILE)) else { return };
+        let Ok(bytes) = std::fs::read(&theirs) else { return };
+        let ours = account::account_dir(&self.spool, &self.account_id).path().join(account::ACCOUNT_FILE);
+        if std::fs::read(&ours).is_ok_and(|kept| kept == bytes) {
+            return;
+        }
+        if let Err(why) = azul_storage::durable::replace(&ours, &bytes, azul_storage::durable::Mode::Private) {
+            eprintln!("[azul-bridge] the mail account's settings were not taken over: {why}");
+        }
     }
 
     /// Moves every copy AzMail's path filed in the spool's Sent into the drive's Sent mailbox

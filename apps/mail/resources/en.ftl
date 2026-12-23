@@ -298,14 +298,14 @@ azmail-error-write-account = Could not write the account file: { $why }
 azmail-error-read-marks = Could not load read flags ({ $why }). Existing flags stay unchanged until readable again.
 azmail-error-save-marks = Could not save the read marks: { $why }
 azmail-error-write = Could not write { $key }: { $why }
-azmail-bridge-no-password = The system keyring has no password of the bridge ({ $outcome }): azul-bridge password makes a new one.
+azmail-bridge-no-password = The system keyring has no password of the bridge ({ $outcome }). Make a new one in AzDrive: File > Options > Drives.
 
 ## Account Settings: Other programs (the Azlin Bridge)
 
 azmail-bridge-copy = Copy
-azmail-bridge-not-set-up = The Azlin Bridge lets Apple Mail, Thunderbird or Outlook, Finder or Explorer and calendar and contacts programs reach your Azlin drive on this computer. It is not set up here: run azul-bridge init --address <your address>, then azul-bridge serve (azul-bridge autostart enable starts it at every login).
+azmail-bridge-not-set-up = The Azlin Bridge lets Apple Mail, Thunderbird or Outlook, Finder or Explorer and calendar and contacts programs reach your Azlin drive on this computer. Set it up in AzDrive: File > Options > Drives.
 azmail-bridge-running = The Azlin Bridge is running on this computer. Set up the other program with these settings and the bridge's password:
-azmail-bridge-not-running = The Azlin Bridge is set up but not running: start it with azul-bridge serve (azul-bridge autostart enable starts it at every login). The other programs use these settings and the bridge's password:
+azmail-bridge-not-running = The Azlin Bridge is set up but not running. Start it in AzDrive: File > Options > Drives.
 azmail-bridge-mail = Mail (Apple Mail, Thunderbird, Outlook)
 azmail-bridge-files = Files (Finder, Explorer, the file managers)
 azmail-bridge-calendars = Calendars and contacts
@@ -313,7 +313,7 @@ azmail-bridge-copy-all = Copy all settings
 azmail-bridge-every-setting = every setting
 azmail-bridge-copy-password = Copy password
 azmail-bridge-copied = Copied: { $what }.
-azmail-bridge-no-file-password = The bridge's secrets file has no password: azul-bridge password makes a new one.
+azmail-bridge-no-file-password = The bridge's secrets file has no password. Make a new one in AzDrive: File > Options > Drives.
 azmail-bridge-asking-keyring = Asking the system keyring for the bridge's password …
 azmail-bridge-password-copied = Copied the bridge's password: paste it where the other program asks for the password. It leaves the clipboard again in a minute.
 

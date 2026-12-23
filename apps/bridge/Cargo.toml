@@ -63,6 +63,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 base64 = "0.22"
 # The OS folders azlin-cloud-kit's settings start from (the same `dirs` the azcloud CLI uses).
 dirs = "6"
+# No console window for the bridge that a window starts on Windows.
+azlin-start-mode = { path = "../../libs/start-mode" }
 # The tray item (feature `tray`: the azul-bridge-tray binary) - azul's TrayIconData, linked as
 # the apps link libazul (AZ_LINK_PATH). Not in the default build.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }

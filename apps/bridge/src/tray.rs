@@ -170,6 +170,8 @@ mod tests {
             dav_port: 1180,
             pim_port: 1181,
             keyring: String::from("os"),
+            sends_as_azmail: false,
+            drive: None,
         }
     }
 

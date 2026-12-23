@@ -3515,7 +3515,7 @@ fn check_wrap(
 /// | the wrap | an invite wrap whose one-time secret was in memory only | no family | a wrap nobody can open (a key change takes it out) |
 /// | a family that was not made | the wrap is taken back ([`device::take_back_invite`]) | no family | nothing |
 /// | the family | the wrap | a family, the code in memory only | the one window left: a family nobody holds the code of, until a lockdown or the device's removal; the idle expiry (90 days) is for a drive that is not paid, so a PAID drive's family stays while the drive is paid and in its grace (X-DELTA-KEYS5-5) |
-fn invite_job(
+pub(crate) fn invite_job(
     auto: &AutoEncrypted,
     keyring: &dyn KeyringStore,
     make_code: &dyn Fn() -> Result<azcloud_kit::JoinCode, String>,

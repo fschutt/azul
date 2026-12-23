@@ -298,14 +298,14 @@ azmail-error-write-account = Die Kontodatei konnte nicht geschrieben werden: { $
 azmail-error-read-marks = Lesemarkierungen dieses Ordners konnten nicht geladen werden ({ $why }). Bestehende Markierungen bleiben unverändert erhalten.
 azmail-error-save-marks = Die Lesemarkierungen konnten nicht gespeichert werden: { $why }
 azmail-error-write = { $key } konnte nicht geschrieben werden: { $why }
-azmail-bridge-no-password = Der Schlüsselbund des Systems hat kein Kennwort der Brücke ({ $outcome }): azul-bridge password erstellt ein neues.
+azmail-bridge-no-password = Der Schlüsselbund des Systems hat kein Kennwort der Brücke ({ $outcome }). Machen Sie in AzDrive ein neues: Datei > Optionen > Laufwerke.
 
 ## Account Settings: Other programs (the Azlin Bridge)
 
 azmail-bridge-copy = Kopieren
-azmail-bridge-not-set-up = Die Azlin-Brücke lässt Apple Mail, Thunderbird oder Outlook, den Finder oder Explorer und Kalender- und Kontaktprogramme auf diesem Computer auf das Azlin-Laufwerk zugreifen. Die Brücke ist hier nicht eingerichtet. Mit azul-bridge init --address <Adresse> einrichten, dann azul-bridge serve ausführen (azul-bridge autostart enable startet sie bei jeder Anmeldung).
+azmail-bridge-not-set-up = Die Azlin-Brücke lässt Apple Mail, Thunderbird oder Outlook, den Finder oder Explorer und Kalender- und Kontaktprogramme auf diesem Computer auf das Azlin-Laufwerk zugreifen. Richten Sie sie in AzDrive ein: Datei > Optionen > Laufwerke.
 azmail-bridge-running = Die Azlin-Brücke läuft auf diesem Computer. Das andere Programm mit diesen Einstellungen und dem Kennwort der Brücke einrichten:
-azmail-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nicht. Mit azul-bridge serve starten (azul-bridge autostart enable startet sie bei jeder Anmeldung). Die anderen Programme verwenden diese Einstellungen und das Kennwort der Brücke:
+azmail-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nicht. Starten Sie sie in AzDrive: Datei > Optionen > Laufwerke.
 azmail-bridge-mail = E-Mail (Apple Mail, Thunderbird, Outlook)
 azmail-bridge-files = Dateien (Finder, Explorer, die Dateimanager)
 azmail-bridge-calendars = Kalender und Kontakte
@@ -313,7 +313,7 @@ azmail-bridge-copy-all = Alle Einstellungen kopieren
 azmail-bridge-every-setting = alle Einstellungen
 azmail-bridge-copy-password = Kennwort kopieren
 azmail-bridge-copied = Kopiert: { $what }.
-azmail-bridge-no-file-password = Die Geheimnisdatei der Brücke hat kein Kennwort: azul-bridge password erstellt ein neues.
+azmail-bridge-no-file-password = Die Geheimnisdatei der Brücke hat kein Kennwort. Machen Sie in AzDrive ein neues: Datei > Optionen > Laufwerke.
 azmail-bridge-asking-keyring = Frage den Schlüsselbund des Systems nach dem Kennwort der Brücke …
 azmail-bridge-password-copied = Das Kennwort der Brücke wurde kopiert. Es dort einfügen, wo das andere Programm nach dem Kennwort fragt. Es verschwindet in einer Minute wieder aus der Zwischenablage.
 
