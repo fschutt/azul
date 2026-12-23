@@ -1424,6 +1424,12 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         let forget = if how == machines::How::Forget { " --forget" } else { "" };
         return Err(Failure::new(first.exit, NO_DNS, format!("the servers that stay know that {name} is out, and the DNS host did not take the new records ({}). The name still leads visitors to {name}, so it was not stopped. Next: azproxy remove {name}{forget}{words}   (the same command again, until it ends with 0)", which.join("; "))));
     }
+    // What only this server knows of who may see a site is noted before nobody can ask it any more.
+    let asks = match how {
+        machines::How::Stop | machines::How::Uninstall => crate::visitor::owner::Asks::Sites,
+        machines::How::Forget => crate::visitor::owner::Asks::Nothing,
+    };
+    crate::visitor::owner::leaves(&ssh, &home, name, asks)?;
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     note_leaving(&home, name, &[])?;
     if json {
@@ -1798,7 +1804,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 whole = whole.and(why.end());
                 Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
             }
-            (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, from, new, host, err)
+            (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, network, from, new, host, err)
                 .and_then(|end| {
                     whole = whole.and(end);
                     connect::link_bundle(link)
@@ -1806,7 +1812,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 .and_then(|bundle| follow_proxy(new, Some(host), &bundle, env, &mut quiet, err))
                 .map(|()| format!("{host}: {new} follows the link that {from} follows")),
             (Step::Push { host, file, version, from, staged, shares, .. }, Ok(()), Ok(())) => {
-                let given = bring_settings(home, ssh, env, from, new, host, err).map(|end| whole = whole.and(end));
+                let given = bring_settings(home, ssh, env, network, from, new, host, err).map(|end| whole = whole.and(end));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 // A control key that cannot be read is said before the file goes over, not after it.
                 let keys = given.and_then(|()| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
@@ -1874,9 +1880,12 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
 
 /// The sign-in settings of the site go to `new` before anything of it does; the end says whether `from` knows of the new one.
 #[cfg(feature = "install")]
-fn bring_settings(home: &Home, ssh: &CliSsh, env: &Env, from: &str, new: &str, host: &str, err: &mut dyn Write) -> Result<End, Failure> {
+#[allow(clippy::too_many_arguments)]
+fn bring_settings(home: &Home, ssh: &CliSsh, env: &Env, network: &str, from: &str, new: &str, host: &str, err: &mut dyn Write) -> Result<End, Failure> {
     match crate::visitor::owner::give(ssh, home, &[from.to_string()], new, host, env.now, &mut azul_crypto::rng::OsRng, err)? {
-        crate::visitor::owner::Given::NoSettings => Ok(End::Done),
+        crate::visitor::owner::Given::NoSettings { silent } if silent.is_empty() => Ok(End::Done),
+        // It had the site a moment ago, and may have settings for it.
+        crate::visitor::owner::Given::NoSettings { silent } => Err(Failure { exit: exit::TRY_LATER, ..crate::visitor::known::unsure(host, &silent, &[], &format!("--network {network}")) }),
         crate::visitor::owner::Given::Has { others, .. } => {
             outcome::say_troubles(&others, err);
             Ok(others.end())
