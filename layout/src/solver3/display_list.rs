@@ -8167,6 +8167,7 @@ where
                     #[allow(clippy::cast_precision_loss)] // line counts are small
                     let down = line as f32 * rect.size.height;
                     rect.origin.y += down;
+                    rect.origin.x += layout.overflow.blank_lines.at(line);
                     rect
                 }
                 (None, None) => continue,

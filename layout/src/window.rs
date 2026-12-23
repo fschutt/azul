@@ -25204,6 +25204,7 @@ impl LayoutWindow {
                 #[allow(clippy::cast_precision_loss)] // line counts are small
                 let down = line as f32 * rect.size.height;
                 rect.origin.y += down;
+                rect.origin.x += inline_layout.overflow.blank_lines.at(line);
                 rect
             }
         };
@@ -33842,7 +33843,10 @@ impl LayoutWindow {
         if logical_items.is_empty() {
             let empty = UnifiedLayout {
                 items: Vec::new(),
-                overflow: crate::text3::cache::OverflowInfo::default(),
+                overflow: crate::text3::cache::OverflowInfo {
+                    blank_lines: crate::text3::cache::BlankLineStarts::of(constraints),
+                    ..crate::text3::cache::OverflowInfo::default()
+                },
             };
             return self.finish_edited_layout(ifc, empty, constraints);
         }
@@ -40292,6 +40296,20 @@ mod autotest_generated {
                 .is_none(),
             "…and keeps no inline layout (an empty IFC renders nothing)"
         );
+    }
+
+    /// An empty centred paragraph drew its caret at the left edge; the first letter made it jump to the middle.
+    #[test]
+    fn the_caret_of_an_empty_centred_host_stands_in_the_middle() {
+        let host = Dom::create_div()
+            .with_css("text-align: center; width: 201px;")
+            .with_contenteditable(true)
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(""));
+        let win = laid_out(StyledDom::create_from_dom(Dom::create_body().with_child(host)), 400.0, 300.0);
+        let layout = win
+            .get_inline_layout_for_node(DomId::ROOT_ID, NodeId::new(1))
+            .expect("an empty editing host keeps a line for its caret");
+        assert!((layout.overflow.blank_lines.at(0) - 100.0).abs() < 0.5, "{:?}", layout.overflow.blank_lines);
     }
 
     /// `(y, height)` of DOM node `index` (pre-order) in a laid-out window.

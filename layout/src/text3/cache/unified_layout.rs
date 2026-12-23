@@ -1292,6 +1292,8 @@ pub struct OverflowInfo {
     /// Chrome does (`block-ellipsis: auto`); without the flag a clamped
     /// block and one whose text happens to end there look the same.
     pub line_clamped: bool,
+    /// Where the caret of a line without a character stands: no item says it.
+    pub blank_lines: BlankLineStarts,
 }
 
 impl OverflowInfo {
