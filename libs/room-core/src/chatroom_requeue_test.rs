@@ -48,7 +48,7 @@ fn a_message_the_service_refuses_is_not_sent_until_a_device_has_it() {
     assert!(room.outbox.is_empty());
     assert!(room.is_waiting(&big.id), "no device has it");
     // a device that is connected gets it, once there is a key: here it was sealed already
-    room.sealed.insert(big.id.clone(), ChatRecord { room: room.room.clone(), id: big.id.clone(), sender: me.device().to_string(), key_id: String::new(), body: String::new(), sig: String::new() });
+    room.sealed.insert(big.id.clone(), ChatRecord { room: room.room.clone(), id: big.id.clone(), sender: me.device().to_string(), key_id: String::new(), body: String::new(), sig: String::new(), handed: Handed::New });
     assert_eq!(room.peer_records(&me).len(), 1);
     assert!(!room.is_waiting(&big.id));
 }
@@ -70,7 +70,7 @@ fn a_refused_message_counts_as_sent_once_a_connected_device_says_that_it_has_it(
     let mut room = room_with(&me, &[(ben.device().to_string(), &ben)]);
     room.set_linked(BTreeSet::from([ben.device().to_string()]));
     let big = room.send_entry(&me, Entry::message("a picture", None, 0), NOW).expect("a message");
-    room.sealed.insert(big.id.clone(), ChatRecord { room: room.room.clone(), id: big.id.clone(), sender: me.device().to_string(), key_id: String::new(), body: String::new(), sig: String::new() });
+    room.sealed.insert(big.id.clone(), ChatRecord { room: room.room.clone(), id: big.id.clone(), sender: me.device().to_string(), key_id: String::new(), body: String::new(), sig: String::new(), handed: Handed::New });
     assert_eq!(room.peer_records(&me).len(), 1);
     room.in_flight = Some((CallKind::PostMessage(big.id.clone()), NOW));
     room.on_answer(&me, &CallKind::PostMessage(big.id.clone()), Some(413), "{}", NOW);
