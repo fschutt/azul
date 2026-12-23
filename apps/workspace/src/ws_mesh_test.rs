@@ -424,10 +424,12 @@ fn the_timer_looks_while_there_is_a_mesh_and_never_when_the_host_is_not_calm() {
     assert_eq!(due(&st, &model, &stage.facts()), Some(MeshAct::Look));
     let not_calm = Facts { calm: false, ..stage.facts() };
     assert_eq!(due(&st, &model, &not_calm), None, "a sample run, a job or the first setup holds the look back");
-    let just_looked = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS + 1, ..MeshUi::default() };
+    let just_looked = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS + 1, rules_asked: Stage::NOW, ..MeshUi::default() };
     assert_eq!(due(&just_looked, &model, &stage.facts()), None, "not yet");
-    let time_to_look = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS, ..MeshUi::default() };
+    let time_to_look = MeshUi { looked_at: Stage::NOW - LOOK_EVERY_SECS, rules_asked: Stage::NOW, ..MeshUi::default() };
     assert_eq!(due(&time_to_look, &model, &stage.facts()), Some(MeshAct::Look));
+    let page_opened = MeshUi { looked_at: Stage::NOW, ..MeshUi::default() };
+    assert_eq!(due(&page_opened, &model, &stage.facts()), Some(MeshAct::Look), "the page asks what the machines follow at once");
 }
 
 #[test]
