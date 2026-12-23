@@ -636,10 +636,11 @@ impl CalState {
     }
 
     /// The link of `event` that this app still has to register. One in a server's calendar may be somebody else's: only a
-    /// link this person's devices made counts, and only for the meeting server that is set here.
+    /// link this person's devices made counts, and only for the meeting server that is set here (or for none yet).
     pub(crate) fn link_to_register<'a>(&self, event: &'a Event) -> Option<&'a event::Meeting> {
         let ours = |m: &&event::Meeting| {
-            !self.from_server.has_calendar(&event.calendar) || (m.server == self.server && self.from_server.made_link(&m.link))
+            !self.from_server.has_calendar(&event.calendar)
+                || ((m.server == self.server || m.server.is_empty()) && self.from_server.made_link(&m.link))
         };
         event.meeting.as_ref().filter(|m| m.pending).filter(ours)
     }
@@ -1190,15 +1191,17 @@ const LINKS_AT_ONCE: usize = 4;
 /// each. The event's times go along in UTC, so the server keeps the room for the meeting.
 pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny) {
     let server = s.server.clone();
-    if !server.is_empty() {
-        move_links(s, &server, |of| of.is_empty());
+    if server.is_empty() {
+        // none is set, or it was taken out: nothing is sent, also not to the one a link was made for
+        return;
     }
+    move_links(s, &server, |of| of.is_empty());
     let jobs: Vec<SyncJob> = s
         .events
         .iter()
         .filter(|e| !s.syncing.contains(&e.id) && !s.sync_refused.contains_key(&e.id))
         .filter_map(|e| {
-            let m = s.link_to_register(e).filter(|m| !m.server.is_empty())?;
+            let m = s.link_to_register(e)?;
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {

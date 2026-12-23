@@ -327,3 +327,20 @@ fn a_conversation_with_an_unwritten_record_never_says_that_it_is_stored() {
     net.track(&sp, "Ada", false, NOW + 1);
     assert!(!net.keeps(&sp.id));
 }
+
+#[test]
+fn many_conversations_of_before_are_registered_a_few_at_a_time_and_the_one_on_screen_at_once() {
+    let me = identity();
+    let mut net = Net::new(SERVER);
+    let spaces: Vec<Space> = (0..20).map(|_| space()).collect();
+    for s in &spaces {
+        net.track(s, "Ada", true, NOW);
+    }
+    let sent = |jobs: &[Job]| jobs.iter().filter(|j| j.what == What::Register).map(|j| j.room.clone()).collect::<Vec<_>>();
+    let first = sent(&net.jobs(&me, NOW, None));
+    assert_eq!(first.len(), REGISTER_AT_MOST);
+    let late = spaces.iter().find(|s| !first.contains(&s.id)).expect("one that waits");
+    assert_eq!(sent(&net.jobs(&me, NOW + 1, Some(&late.id))), [late.id.clone()]);
+    assert!(sent(&net.jobs(&me, NOW + 2, None)).is_empty());
+    assert_eq!(sent(&net.jobs(&me, NOW + REGISTER_WINDOW_MS + 1, None)).len(), 20 - REGISTER_AT_MOST - 1);
+}
