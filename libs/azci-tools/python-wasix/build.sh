@@ -67,7 +67,7 @@ configure)
     # vfork is a macro here, and there is no fork beside it
     ac_cv_func_vfork=yes ac_cv_func_fork=no ac_cv_func_fork1=no ac_cv_func_forkpty=no
     # they are in the C library and always fail
-    ac_cv_func_memfd_create=no ac_cv_func_eventfd=no ac_cv_func_sigaltstack=no ac_cv_func_fexecve=no ac_cv_header_netpacket_packet_h=no)
+    ac_cv_func_memfd_create=no ac_cv_func_eventfd=no ac_cv_func_sigaltstack=no ac_cv_func_fexecve=no ac_cv_func_getloadavg=no ac_cv_header_netpacket_packet_h=no)
   # modules that make no sense here, or that the Python of the Wasmer registry does not have either
   for m in _dbm _gdbm _tkinter _scproxy _interpreters _interpchannels _interpqueues resource syslog; do SITE+=("py_cv_module_$m=n/a"); done
   run configure env "${SITE[@]}" LINKFORSHARED="-sMODULE_KIND=dynamic-main -sINCLUDE_CPP_SYMBOLS=yes" CCSHARED=-fPIC LDSHARED="wasixcc -shared" LDCXXSHARED="wasix++ -shared" \

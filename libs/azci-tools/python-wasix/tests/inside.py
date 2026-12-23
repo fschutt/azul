@@ -287,6 +287,13 @@ def clocks():
     for zone, want in (("Europe/Berlin", "14:00 CEST"), ("America/New_York", "08:00 EDT"), ("Asia/Kolkata", "17:30 IST"), ("UTC", "12:00 UTC")):
         check(zone, at.astimezone(zoneinfo.ZoneInfo(zone)).strftime("%H:%M %Z"), want)
     check("many zones", len(zoneinfo.available_timezones()) > 550)
+    check("%Z", (time.strftime("%Z", time.gmtime()), time.strftime("%Z", time.localtime()), time.strftime("%Z")), ("UTC",) * 3)
+    for clock in (time.process_time, time.thread_time):
+        a, b = clock(), time.monotonic()
+        time.sleep(0.3)
+        c = clock()
+        sum(i * i for i in range(3_000_000))
+        check(f"{clock.__name__} counts work and no sleep", c - a < 0.1 < clock() - c < time.monotonic() - b)
     check("sleep", 0.19 < (lambda a: (time.sleep(0.2), time.monotonic() - a)[1])(time.monotonic()) < 2)
 
 
@@ -322,7 +329,8 @@ def loaded():
     ctypes.CDLL(None).qsort(numbers, 6, 4, callback(lambda a, b: a[0] - b[0]))
     check("ctypes callback", list(numbers), [1, 2, 3, 4, 5, 6])
     os.environ["LD_LIBRARY_PATH"] = os.path.abspath("so")
-    check("find_library", (find_library("plain"), find_library("c"), find_library("missing")), ("libplain.so", "libc.so", None))
+    check("the C library is the program", ctypes.CDLL(find_library("c")).abs(-5), 5)
+    check("find_library", (find_library("plain"), find_library("c"), find_library("missing")), ("libplain.so", None, None))
 
 
 def variadic(lib):

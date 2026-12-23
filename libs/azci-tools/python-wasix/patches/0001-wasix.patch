@@ -4,6 +4,7 @@ CPython 3.13.18 for WASIX. configure is not changed: python-wasix/build.sh gives
 - Modules/_posixsubprocess.c: children are started with vfork, the only way there is. preexec_fn is refused.
 - Misc/platform_triplet.c: SOABI is wasm32-wasi also with threads, the name that the wheels for WASIX have.
 - Lib/multiprocessing/context.py: spawn is the only start method.
+- Modules/timemodule.c: the clocks of the processor work here, and strftime needs the names of time zones that the C library made, as musl does.
 - Lib/ctypes/util.py: find_library looks for wasm files.
 - Lib/site.py, Lib/sysconfig: no home directory, as for WASI.
 
@@ -58,16 +59,17 @@ index cb72528..dae112c 100644
      (meth)((self), (args))
  #define _PyCFunctionWithKeywords_TrampolineCall(meth, self, args, kw) \
 diff --git a/Lib/ctypes/util.py b/Lib/ctypes/util.py
-index 43f10de..8354e5d 100644
+index 43f10de..8e732eb 100644
 --- a/Lib/ctypes/util.py
 +++ b/Lib/ctypes/util.py
-@@ -98,6 +98,35 @@ elif sys.platform == "android":
+@@ -98,6 +98,34 @@ elif sys.platform == "android":
          fname = f"{directory}/lib{name}.so"
          return fname if os.path.isfile(fname) else None
  
 +elif sys.platform == "wasix":
-+    # The C library is a part of the program itself. Other shared libraries are
-+    # wasm files that begin with a section named dylink.0.
++    # A shared library is a wasm file that begins with a section named dylink.0.
++    # The C library is a part of the program: None is found for it, and
++    # CDLL(None) is the program.
 +    from glob import escape as glob_escape, glob
 +
 +    def _is_wasm_library(path):
@@ -84,8 +86,6 @@ index 43f10de..8354e5d 100644
 +                for n in path.rpartition(".so")[2].split(".")]
 +
 +    def find_library(name):
-+        if name in {"c", "m", "crypt", "dl", "pthread", "resolv", "rt", "util"}:
-+            return "libc.so"
 +        folders = os.environ.get("LD_LIBRARY_PATH", "").split(":")
 +        for folder in filter(None, folders + ["/lib", "/usr/local/lib", "/usr/lib"]):
 +            found = glob(f"{glob_escape(folder)}/lib{glob_escape(name)}.so*")
@@ -240,6 +240,56 @@ index 745160e..61d9200 100644
          /* Block all signals to ensure that no signal handlers are run in the
           * child process while it shares memory with us. Note that signals
           * used internally by C libraries won't be blocked by
+diff --git a/Modules/timemodule.c b/Modules/timemodule.c
+index 23eaa40..bf3dcaf 100644
+--- a/Modules/timemodule.c
++++ b/Modules/timemodule.c
+@@ -593,7 +593,7 @@ time_localtime(PyObject *module, PyObject *args)
+ #endif
+ }
+ 
+-#if defined(__linux__) && !defined(__GLIBC__)
++#if (defined(__linux__) && !defined(__GLIBC__)) || defined(__wasi__)
+ static const char *utc_string = NULL;
+ #endif
+ 
+@@ -645,7 +645,7 @@ gettmarg(time_module_state *state, PyObject *args,
+             if (p->tm_zone == NULL) {
+                 return 0;
+             }
+-#if defined(__linux__) && !defined(__GLIBC__)
++#if (defined(__linux__) && !defined(__GLIBC__)) || defined(__wasi__)
+             // Make an attempt to return the C library's own timezone strings to
+             // it. musl refuses to process a tm_zone field unless it produced
+             // it. See issue #34672.
+@@ -1345,7 +1345,7 @@ py_process_time(time_module_state *state, PyTime_t *tp,
+  */
+ #if defined(HAVE_CLOCK_GETTIME) \
+     && (defined(CLOCK_PROCESS_CPUTIME_ID) || defined(CLOCK_PROF)) \
+-    && !defined(__wasi__) \
++    && (!defined(__wasi__) || defined(_REENTRANT)) \
+     && !defined(__NetBSD__)
+     struct timespec ts;
+ 
+@@ -1547,7 +1547,8 @@ _PyTime_GetThreadTimeWithInfo(PyTime_t *tp, _Py_clock_info_t *info)
+  */
+ #elif defined(HAVE_CLOCK_GETTIME) && \
+       defined(CLOCK_THREAD_CPUTIME_ID) && \
+-      !defined(__EMSCRIPTEN__) && !defined(__wasi__) && \
++      !defined(__EMSCRIPTEN__) && \
++      (!defined(__wasi__) || defined(_REENTRANT)) && \
+       !defined(__NetBSD__)
+ #define HAVE_THREAD_TIME
+ 
+@@ -2119,7 +2120,7 @@ time_exec(PyObject *module)
+         return -1;
+     }
+ 
+-#if defined(__linux__) && !defined(__GLIBC__)
++#if (defined(__linux__) && !defined(__GLIBC__)) || defined(__wasi__)
+     struct tm tm;
+     const time_t zero = 0;
+     if (gmtime_r(&zero, &tm) != NULL)
 diff --git a/Python/wasix_trampoline.c b/Python/wasix_trampoline.c
 new file mode 100644
 index 0000000..99df836

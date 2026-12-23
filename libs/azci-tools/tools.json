@@ -837,7 +837,7 @@
       "patches": [
         {
           "file": "libs/azci-tools/python-wasix/patches/0001-wasix.patch",
-          "sha384": "0ff818c6d405bc87e185c193818b7f1a0ab37514e0305cd19adc9c820217ea45bfd0c0c515b21084c26f395e89fd2db2",
+          "sha384": "5ca8823332f5143c764b00935dae687a1c4ffc22e9929c91fac5302ff6456a67763c5ddae8e63834a7773498d44e6ec9",
           "upstream": null,
           "why": "CPython does not know WASIX. Extensions cast a function of one parameter to one of two, which ends a wasm program: the number of parameters is asked from the runtime. Children are started with vfork, the only way there is, and preexec_fn is refused. The names of extension modules are those of the wheels for WASIX. multiprocessing starts with spawn, ctypes finds wasm libraries, and there is no home directory"
         }
