@@ -20,10 +20,10 @@ use std::{
 
 use super::{
     changes::{Change, Changes, Heard, What},
-    channel::MOST_QUESTION,
     health::{Report, Tells},
     hub::{Hub, WORD_TIME},
     numbers::{Gap, Seen, Word, MOST_LINES, MOST_LINE_BYTES},
+    pass::MOST_QUESTION,
     peer::{lock, Peer},
     seat::Place,
 };

@@ -28,6 +28,8 @@ struct Memory {
     watched: BTreeMap<String, Why>,
     backs: BTreeMap<String, Result<Outcome, Failure>>,
     lost: Vec<String>,
+    /// The servers that end without a list that they can read.
+    without: Vec<(String, NoList)>,
     asked: Vec<String>,
 }
 
@@ -49,6 +51,11 @@ impl Hands for Memory {
         self.asked.push(format!("watch {name}"));
         Ok(self.watched.get(name).cloned())
     }
+
+    fn lists(&mut self, names: &[String]) -> Vec<(String, NoList)> {
+        self.asked.push(format!("lists {}", names.join(" ")));
+        self.without.clone()
+    }
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -65,7 +72,7 @@ fn every_server_is_watched_before_the_next_one_follows() {
     let mut heard = Vec::new();
     let done = rollout(&mut hands, &names(&["a", "b", "c"]), &mut |name, step| heard.push(format!("{name} {step:?}")));
     assert!(done.complete());
-    assert_eq!(hands.asked, ["upgrade a", "watch a", "upgrade b", "watch b", "upgrade c", "watch c"]);
+    assert_eq!(hands.asked, ["upgrade a", "watch a", "upgrade b", "watch b", "upgrade c", "watch c", "lists a b c"]);
     assert_eq!(heard, ["a Updating", "a Watching", "a Updated", "b Updating", "b Watching", "b Updated", "c Updating", "c Watching", "c Updated"]);
 }
 
@@ -73,7 +80,7 @@ fn every_server_is_watched_before_the_next_one_follows() {
 fn a_server_that_has_the_release_is_no_canary() {
     let mut hands = Memory { upgrades: [("a".to_string(), Outcome::Unchanged)].into(), ..Memory::default() };
     let done = rollout(&mut hands, &names(&["a", "b", "c"]), &mut |_, _| {});
-    assert_eq!(hands.asked, ["upgrade a", "upgrade b", "watch b", "upgrade c", "watch c"]);
+    assert_eq!(hands.asked, ["upgrade a", "upgrade b", "watch b", "upgrade c", "watch c", "lists a b c"]);
     assert_eq!(steps(&done), [("a", &Step::Current), ("b", &Step::Updated), ("c", &Step::Updated)]);
 }
 
@@ -102,6 +109,19 @@ fn a_server_that_cannot_be_reached_is_left_as_it_was() {
     let done = rollout(&mut hands, &names(&["a", "b"]), &mut |_, _| {});
     assert_eq!(hands.asked, ["upgrade a", "watch a", "upgrade b", "back a"]);
     assert_eq!(steps(&done), [("a", &Step::TakenBack), ("b", &Step::Failed("it did not answer".to_string()))]);
+}
+
+/// The programs are there and the sites are served, so nothing is taken back, and nobody says that all is done.
+#[test]
+fn a_server_without_a_list_that_it_can_read_is_named_and_not_taken_back() {
+    let why = NoList::WaitsFor { network: "main".to_string(), servers: names(&["z"]) };
+    let mut hands = Memory { without: vec![("b".to_string(), why.clone())], ..Memory::default() };
+    let mut heard = Vec::new();
+    let done = rollout(&mut hands, &names(&["a", "b"]), &mut |name, step| heard.push(format!("{name} {}", step.text())));
+    assert_eq!(steps(&done), [("a", &Step::Updated), ("b", &Step::NoList(why))]);
+    assert!(done.complete() && !done.is_listed());
+    assert!(!hands.asked.iter().any(|asked| asked.starts_with("back")));
+    assert_eq!(heard.last().unwrap(), "b updated, and not all servers talk to each other yet: the server list of main waits until z is updated too");
 }
 
 /// Finding 4 of the review of 22 December: a server whose end is not known was called "not changed" and kept the new programs while
@@ -635,6 +655,29 @@ fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     assert_eq!(ssh.copies().len(), 1);
     let sent = ssh.scripts().into_iter().find(|text| text.contains("TASK=upgrade")).unwrap();
     assert!(sent.contains(&format!("WANT_PROXY='{}'", world.new)) && sent.contains("SERIAL=9\n"));
+}
+
+/// The links between the servers need a key that azproxy 0.2.0 has not. What the server says after its update stands in the record.
+#[test]
+fn an_update_notes_the_key_for_links_of_the_program_that_runs_then() {
+    let public = format!("BRIDGE_PUBLIC={}\n", "04".repeat(32));
+    let with_link = format!("{public}LINK_ID={}\nAZ-STATE=changed\n", "09".repeat(48));
+    let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
+    let same = |ssh: &Scripted| look_of(&World::new(ssh).new);
+    for (keys, expected) in [(output(0, &with_link, ""), Some(crate::fixtures::link(9))), (output(0, &public, ""), None), (lost(), Some(crate::fixtures::link(4)))] {
+        let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), done(), output(0, "", ""), look_of(OLD_SHA), keys]);
+        let world = World::new(&ssh);
+        assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(_)));
+        assert_eq!(world.home.record("a").unwrap().link, expected);
+    }
+    // One that has the program already, and whose key nobody has noted.
+    let ssh = Scripted::new(7);
+    let current = same(&ssh);
+    let ssh = ssh.answering(vec![current, look_of(OLD_SHA), output(0, &with_link, "")]);
+    let world = World::new(&ssh);
+    world.home.save_record(&ProxyRecord { link: None, ..world.home.record("a").unwrap() }).unwrap();
+    assert_eq!(world.upgrade(&ssh).unwrap(), Outcome::Unchanged);
+    assert_eq!(world.home.record("a").unwrap().link, Some(crate::fixtures::link(9)));
 }
 
 /// Finding 8: the hash that the server checks is the one of the signed release, not the one of a file on this disk.

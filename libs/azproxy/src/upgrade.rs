@@ -38,8 +38,9 @@ use crate::{
     fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
+    proxylist::{after_update, AfterUpdate},
     random::hex_token,
-    remote::{pick, Remote},
+    remote::{pick, pick_key, Remote},
     server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
     unit::{Instance, Mode},
 };
@@ -476,14 +477,25 @@ fn checked_program(source: &ServerSource, release: &Release, part: Part, triple:
     Ok((file, listed))
 }
 
-/// The version of the program in the record, after a change: what the server says it runs now. The outcome is known already, so a
-/// look that does not come through, or a disk that is full here, changes nothing about it.
-fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instance) {
+/// What the record says of the program after a change: its version, and the id of the key for the links to the other servers, which an older azproxy does not
+/// have. The outcome is known already, so a look that does not come through, or a disk that is full here, changes nothing about it.
+fn note_program(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instance) {
     let running = look_at(remote, instance).ok().and_then(|seen| seen.azproxy);
-    if let (Some(running), Ok(mut record)) = (running, home.record(name)) {
-        record.version = running.version;
+    let keys = remote.run(&keys_script(instance), 60).ok().filter(|output| pick_key(output, "BRIDGE_PUBLIC").is_some());
+    if let Ok(mut record) = home.record(name) {
+        if let Some(running) = running {
+            record.version = running.version;
+        }
+        if let Some(keys) = keys {
+            record.link = pick_key(&keys, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text));
+        }
         let _ = home.save_record(&record);
     }
+}
+
+/// The script that says the public halves of the keys of a proxy.
+fn keys_script(instance: &Instance) -> String {
+    format!("{privilege}ROOT={root}\n$AS {binary} keygen --root \"$ROOT\"\n", privilege = instance.privilege(), root = instance.root_word(), binary = instance.binary())
 }
 
 /// Refuses a release that this program is too old for.
@@ -603,6 +615,10 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
         }
     }
     if files.is_empty() {
+        // The program may have come there another way.
+        if record.link.is_none() {
+            note_program(home, name, &remote, &instance);
+        }
         return Ok(Outcome::Unchanged);
     }
     let stage = new_stage(rng)?;
@@ -614,7 +630,7 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
     let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
-    note_version(home, name, &remote, &instance);
+    note_program(home, name, &remote, &instance);
     Ok(outcome)
 }
 
@@ -645,7 +661,7 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
     let stage = new_stage(rng)?;
     remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
     let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
-    note_version(home, name, &remote, &instance);
+    note_program(home, name, &remote, &instance);
     Ok(outcome)
 }
 
@@ -674,6 +690,31 @@ pub enum Step {
     NoProgram,
     /// The run ended before its turn.
     Skipped,
+    /// It runs the new programs and serves its sites, and the list that they read is not on all servers of its network. Servers without it talk to no other.
+    NoList(NoList),
+}
+
+/// Why the list of a network is not on all of its servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoList {
+    /// The list of `network` is signed when these servers have the new programs too.
+    WaitsFor { network: String, servers: Vec<String> },
+    /// The list was signed, and `server` did not take it: the reason. It may be another server of the network than the one of this step.
+    NotTaken { network: String, server: String, why: String },
+    /// The list could not be signed: the reason.
+    NotSigned { network: String, why: String },
+}
+
+impl NoList {
+    /// The reason as the end of a sentence.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            NoList::WaitsFor { network, servers } => format!("the server list of {network} waits until {} {} updated too", servers.join(", "), if servers.len() == 1 { "is" } else { "are" }),
+            NoList::NotTaken { network, server, why } => format!("{server} did not take the server list of {network}: {why}"),
+            NoList::NotSigned { network, why } => format!("the server list of {network} was not signed: {why}"),
+        }
+    }
 }
 
 impl Step {
@@ -692,6 +733,7 @@ impl Step {
             Step::Unknown(why) => format!("LOOK AT IT, nobody knows what it runs: {why}"),
             Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),
+            Step::NoList(why) => format!("updated, and not all servers talk to each other yet: {}", why.text()),
         }
     }
 }
@@ -706,7 +748,13 @@ impl Rollout {
     /// Whether every server runs the release.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.servers.iter().all(|(_, step)| matches!(step, Step::Updated | Step::Current))
+        self.servers.iter().all(|(_, step)| matches!(step, Step::Updated | Step::Current | Step::NoList(_)))
+    }
+
+    /// Whether the list of every network is on all of its servers.
+    #[must_use]
+    pub fn is_listed(&self) -> bool {
+        !self.servers.iter().any(|(_, step)| matches!(step, Step::NoList(_)))
     }
 }
 
@@ -733,6 +781,10 @@ pub trait Hands {
     ///
     /// The server does not answer.
     fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure>;
+
+    /// Every server has the new programs: signs the lists of their networks anew where that is needed. Returns the servers of a network whose list is not
+    /// on all of its servers, with the reason.
+    fn lists(&mut self, names: &[String]) -> Vec<(String, NoList)>;
 }
 
 /// Brings `names` to a release: the first server that changes alone, then the others, each with a second look. The first failure
@@ -792,6 +844,13 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
             };
         }
     }
+    // Not before: a server that got its old programs back can read the old list only.
+    let without = if failed { Vec::new() } else { hands.lists(names) };
+    for (name, why) in without {
+        let Some((_, step)) = servers.iter_mut().find(|(have, step)| *have == name && matches!(step, Step::Updated | Step::Current)) else { continue };
+        *step = Step::NoList(why);
+        on(&name, step);
+    }
     for (name, step) in &servers {
         if failed {
             on(name, step);
@@ -838,6 +897,31 @@ impl Hands for Fleet<'_> {
             answer = watch(self.ssh, self.home, name, sites);
         }
         answer
+    }
+
+    fn lists(&mut self, names: &[String]) -> Vec<(String, NoList)> {
+        let mut without = Vec::new();
+        for network in self.home.network_names() {
+            let Ok(found) = self.home.network(&network) else { continue };
+            let here = || names.iter().filter(|name| found.members.contains(name));
+            if here().next().is_none() {
+                continue;
+            }
+            let of_all = |why: NoList| here().map(|name| (name.clone(), why.clone())).collect::<Vec<_>>();
+            match after_update(self.ssh, self.home, &found, crate::mesh::system_resolve, crate::clock::now(), &mut OsRng, &mut std::io::sink()) {
+                AfterUpdate::Same => {}
+                AfterUpdate::Signed(published) => {
+                    for (server, why) in published.failed {
+                        let why = NoList::NotTaken { network: network.clone(), server: server.clone(), why };
+                        // One that this run did not touch has no step of its own.
+                        without.extend(if names.contains(&server) { vec![(server, why)] } else { of_all(why) });
+                    }
+                }
+                AfterUpdate::WaitsFor(servers) => without.extend(of_all(NoList::WaitsFor { network: network.clone(), servers })),
+                AfterUpdate::NotSigned(failure) => without.extend(of_all(NoList::NotSigned { network: network.clone(), why: failure.message })),
+            }
+        }
+        without
     }
 }
 
@@ -907,6 +991,10 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, netwo
     });
     if done.complete() {
         say(out, format!("{network} runs {}\n", release.version))?;
+        if !done.is_listed() {
+            say(out, format!("the servers of {network} do not all have the server list: run the same command again\n"))?;
+            return Ok(exit::TRY_LATER);
+        }
         return Ok(exit::OK);
     }
     say(out, format!("{network} does not run {} on every server: the line of each server says what it runs\n", release.version))?;
