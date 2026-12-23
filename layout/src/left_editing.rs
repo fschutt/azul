@@ -124,7 +124,7 @@ pub(crate) fn range_of_bytes(content: &BlockContent, anchor: usize, caret: usize
 impl LayoutWindow {
     pub(crate) fn text_of_element(&self, node: DomNodeId) -> Option<String> {
         let id = node.node.into_crate_internal()?;
-        Some(self.extract_text_from_inline_content(&self.get_text_before_textinput(node.dom, id)))
+        Some(self.text_of(node.dom, id))
     }
 
     /// Whether `host` is one of blocks: its app applies the edits that split and join them. A field has text

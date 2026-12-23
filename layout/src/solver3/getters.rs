@@ -10165,6 +10165,27 @@ pub fn get_used_line_height(
         .map_or(LineHeight::Normal, LineHeight::Px)
 }
 
+/// Whether the text of `node_id` is shown in other letters than it is written in (`text-transform`).
+pub(crate) fn changes_its_letters(styled_dom: &StyledDom, node_id: NodeId) -> bool {
+    let cache = &styled_dom.css_property_cache.ptr;
+    // (A DOM that declares it nowhere has nothing to find.)
+    let declared = cache
+        .compact_cache
+        .as_ref()
+        .is_none_or(|cc| cc.dom_declared(azul_css::compact_cache::DOM_HAS_TEXT_TRANSFORM));
+    let (Some(data), Some(styled)) = (
+        styled_dom.node_data.as_ref().get(node_id.index()),
+        styled_dom.styled_nodes.as_ref().get(node_id.index()),
+    ) else {
+        return false;
+    };
+    declared
+        && cache
+            .get_text_transform(data, &node_id, &styled.styled_node_state)
+            .and_then(|v| v.get_property())
+            .is_some_and(|transform| *transform != azul_css::props::style::text::StyleTextTransform::None)
+}
+
 /// Get text-indent as the full `StyleTextIndent` value for caller resolution.
 #[must_use]
 pub fn get_text_indent_value(
