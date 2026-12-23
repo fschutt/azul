@@ -16,9 +16,9 @@ use azlin_sdt::{
     keys::OwnerKeys,
     convert::{self, Conversion},
     limits::{bytes_text, Limits as SdtLimits},
-    pack,
+    pack, pack_checks,
     partfile::PartFile,
-    sitefile, siteschema,
+    sitefile, sitefill, siteschema,
     templates::{self, Template},
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
@@ -258,6 +258,9 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     limits.set_all(&parsed.values("limit"))?;
     let home = home_of(env)?;
     if Path::new(from).is_dir() && !sitefile::present(Path::new(from)) {
+        if parsed.has("allow-found") {
+            return Err(Failure::usage("package: --allow-found goes with a folder that has an azproxy.json, where it writes the files; for this one give --allow PATH"));
+        }
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
@@ -275,7 +278,11 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
     let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|place| (*place).to_string()).collect();
-    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)?, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
+    let valid_days = file_valid_days(parsed)?;
+    if parsed.has("allow-found") {
+        allow_found(Path::new(from), &allow, &limits.sdt, err)?;
+    }
+    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
@@ -285,6 +292,33 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     let made = &built.made;
     say(out, &made_text(from, to, made, true))?;
     Ok(exit::OK)
+}
+
+/// `--allow-found`: every file of the folder that looks like a secret is named in `package.allow` of its `azproxy.json`, and `err` says each. A file
+/// that no library brings (`.env`, `id_rsa`, `.git/`) stays refused: it is named by itself or not at all.
+pub(crate) fn allow_found(folder: &Path, allow: &[String], limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+    let found = pack::suspects(folder, allow, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
+    let (own, rest): (Vec<_>, Vec<_>) = found.into_iter().partition(pack_checks::Suspect::is_own);
+    pack_checks::refuse_suspects(&own).map_err(|error| failure(&error))?;
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let path = folder.join(sitefile::FILE);
+    // A folder with the file of before gets its azproxy.json now, as every other run gives it.
+    if let Some(text) = sitefile::read(folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?.made {
+        sitefile::keep(folder, &text, &mut OsRng).map_err(|error| failure(&error))?;
+        let _ = writeln!(err, "azproxy: {}", sitefile::made_text(&path));
+    }
+    let base = fs::read_to_string(&path).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be read: {error}", path.display())))?;
+    let paths: Vec<String> = rest.iter().map(|one| one.path.clone()).collect();
+    let text = sitefill::allow(&base, &paths, PROGRAM_VERSION).map_err(|error| failure(&error))?;
+    let mut part = PartFile::create(&path, &mut OsRng).map_err(|error| failure(&error))?;
+    part.write_all(text.as_bytes()).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be written: {error}", path.display())))?;
+    part.commit().map_err(|error| failure(&error))?;
+    for one in &rest {
+        let _ = writeln!(err, "azproxy: package.allow of {} names {}", sitefile::FILE, one.text());
+    }
+    Ok(())
 }
 
 /// The number of the new file of a migration: one above the old file and one above every build of the hosts that this computer knows,
@@ -300,7 +334,7 @@ fn migrated_version(asked: Option<u64>, old: u64, known: Option<u64>, hosts: &[S
 
 /// `azproxy package OLD.sdt NEW.sdt --site HOST`: the file of an earlier version, opened with the owner's key, written again as the zip form.
 fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to): (&str, &str), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    if parsed.has("allow") {
+    if parsed.has("allow") || parsed.has("allow-found") {
         return Err(Failure::usage("package: --allow goes with a folder; a file of an earlier version is written again as it is"));
     }
     let hosts: Vec<String> = parsed.values("site").iter().map(|host| (*host).to_string()).collect();

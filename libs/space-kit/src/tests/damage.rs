@@ -115,6 +115,52 @@ fn a_program_that_runs_puts_back_what_is_cut_under_it() {
     office.goes_on_without_ben("while it runs");
 }
 
+/// A computer that has read nothing yet meets a damaged list: it says so, each time, until one that has read it puts it right. And a computer that has
+/// read only a part of it writes nothing into the gap.
+#[test]
+fn who_has_not_read_the_list_is_told_that_it_is_damaged() {
+    for which in ["people", "chain"] {
+        for how in ["gone", "rubbish"] {
+            let case = format!("{which}: {how}");
+            let office = office();
+            let books = office.owner.space("books", false).unwrap();
+            let phone_pc = Computer::new(office.dir.path(), "phone");
+            let code = office.owner.invite_device().unwrap();
+            let folder = if which == "people" { String::from("people") } else { office.chain_folder() };
+            let count = office.files(&folder).len();
+            // What Anna's computer has read by now ends here.
+            let annas = office.annas_pc.connect().unwrap();
+            let hers = annas.space("books", false).unwrap();
+            hers.role().unwrap();
+            for role in [Role::Viewer, Role::Editor] {
+                office.owner.invite_member(&format!("{role:?}")).unwrap();
+                books.grant("ben", role).unwrap();
+            }
+            let file = office.files(&folder)[count].clone();
+            let real = std::fs::read(&file).unwrap();
+            match how {
+                "gone" => std::fs::remove_file(&file).unwrap(),
+                _ => std::fs::write(&file, b"rubbish").unwrap(),
+            }
+            for _ in 0..2 {
+                let looked = phone_pc.join(&code).and_then(|phone| phone.space("books", false).map(|_| ()));
+                assert!(matches!(looked, Err(DriveError::Corrupt { .. } | DriveError::Conflict { .. })), "{case}: {looked:?}");
+                if which == "chain" {
+                    assert!(matches!(phone_pc.connect().unwrap().space("books", false), Err(DriveError::Corrupt { .. })), "{case}");
+                }
+            }
+            let refused = if which == "people" { annas.invite_device().map(|_| ()) } else { hers.log("new").unwrap().append("x").map(|_| ()) };
+            assert!(matches!(refused, Err(DriveError::Corrupt { .. })), "{case}: {refused:?}");
+            assert_eq!(hers.drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+            office.owners_pc.connect().unwrap().space("books", false).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), real, "{case}");
+            hers.log("new").unwrap().append("x").unwrap();
+            let phone = if which == "people" { phone_pc.join(&code) } else { phone_pc.connect() }.unwrap();
+            assert_eq!(phone.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+        }
+    }
+}
+
 /// Rubbish at the next number, from anybody who can write into the folder: before, it stopped the account for good.
 #[test]
 fn rubbish_behind_the_list_stops_nobody() {
@@ -144,16 +190,30 @@ fn rubbish_behind_the_list_stops_nobody() {
     assert_eq!(names(again.space("books", false).unwrap().drive().unwrap().as_ref()), ["a.txt", "b.txt"]);
 }
 
-/// Ben keeps an entry that he could sign before he was out, and puts it in the place of the one that put him out. Whoever has read the removal goes on
-/// with it, and says that somebody changed the list; a file that is deleted by hand is put back.
+/// Ben keeps an entry that he could sign before he was out, and puts it in the place of the one that put him out. Whoever has read the removal knows
+/// that he is out, and puts it back. When Ben was an owner, too, his entry can say that the other one is out: then nobody can tell who was first. The
+/// computers go on with what they have read, add nothing, and say so, until somebody deletes the file.
 #[test]
 fn an_entry_in_the_place_of_a_removal_is_not_taken_by_whoever_has_read_it() {
+    for owners in [false, true] {
+        an_entry_in_the_place_of_a_removal(owners);
+    }
+}
+
+fn an_entry_in_the_place_of_a_removal(owners: bool) {
     let office = office();
+    if owners {
+        office.owner.set_rank("ben", Rank::Owner).unwrap();
+    }
     let people = office.people();
     let invite = crate::keys::SecretKeys::generate().unwrap().public;
     let own = hex(office.ben.inner.me.member.as_bytes());
     let drive = office.drive();
-    let what = PeopleOp::Invite { invite, member: own, name: None, until: now() + 60, with_keys: false };
+    let what = if owners {
+        PeopleOp::RemoveMember { member: hex(office.owner.inner.me.member.as_bytes()) }
+    } else {
+        PeopleOp::Invite { invite, member: own, name: None, until: now() + 60, with_keys: false }
+    };
     people_test::append_at(&drive, &people, &office.ben.inner.me.keys, now(), what);
     let at = format!("people/{:012}.json", people.next);
     let his = drive.get(&at).unwrap();
@@ -163,7 +223,7 @@ fn an_entry_in_the_place_of_a_removal_is_not_taken_by_whoever_has_read_it() {
     let real = drive.get(&at).unwrap();
     // The removal was followed by nothing yet, for these two.
     drive.put(&at, &his).unwrap();
-    for pc in [&office.owners_pc, &office.annas_pc] {
+    for pc in [&office.owners_pc, &office.annas_pc].into_iter().filter(|_| owners) {
         let service = pc.connect().unwrap();
         assert_eq!(service.members().unwrap().len(), 2);
         let space = service.space("books", false).unwrap();
@@ -171,10 +231,55 @@ fn an_entry_in_the_place_of_a_removal_is_not_taken_by_whoever_has_read_it() {
         assert_eq!(space.drive().unwrap().get("a.txt").unwrap(), b"one");
         assert!(matches!(service.invite_device(), Err(DriveError::Corrupt { .. })));
     }
-    drive.delete(&at).unwrap();
+    if owners {
+        drive.delete(&at).unwrap();
+    }
     office.owners_pc.connect().unwrap();
     assert_eq!(drive.get(&at).unwrap(), real);
     office.goes_on_without_ben("put back");
+}
+
+/// Ben showed the owner's new computer an entry of his own first, and the others the real one. That computer finds out, and takes what the others have.
+#[test]
+fn a_computer_that_was_shown_another_list_takes_the_right_one() {
+    let office = office();
+    let phone_pc = Computer::new(office.dir.path(), "phone");
+    phone_pc.join(&office.owner.invite_device().unwrap()).unwrap();
+    let drive = office.drive();
+    let people = office.people();
+    let own = hex(office.ben.inner.me.member.as_bytes());
+    let what = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own, name: None, until: now() + 60, with_keys: false };
+    people_test::append_at(&drive, &people, &office.ben.inner.me.keys, now(), what);
+    assert_eq!(phone_pc.connect().unwrap().members().unwrap().len(), 3);
+    drive.delete(&format!("people/{:012}.json", people.next)).unwrap();
+    office.owner.remove_member("ben", true).unwrap();
+    let phone = phone_pc.connect().unwrap();
+    assert_eq!(phone.members().unwrap().len(), 2);
+    phone.invite_member("carla").unwrap();
+    office.goes_on_without_ben("another list first");
+}
+
+/// The same, and what Ben showed to Anna's computer first is that he put the owner out, whose rank he had, too. Nobody can tell who was first. Her
+/// computer goes on with what it has read and adds nothing, until it joins again.
+#[test]
+fn a_computer_that_cannot_tell_which_list_is_right_joins_again() {
+    let office = office();
+    office.owner.set_rank("ben", Rank::Owner).unwrap();
+    let drive = office.drive();
+    let people = office.people();
+    let what = PeopleOp::RemoveMember { member: hex(office.owner.inner.me.member.as_bytes()) };
+    people_test::append_at(&drive, &people, &office.ben.inner.me.keys, now(), what);
+    office.annas_pc.connect().unwrap();
+    drive.delete(&format!("people/{:012}.json", people.next)).unwrap();
+    office.owner.remove_member("ben", true).unwrap();
+    let annas = office.annas_pc.connect().unwrap();
+    assert!(annas.members().unwrap().iter().any(|member| member.name == "ben"));
+    assert!(matches!(annas.invite_device(), Err(DriveError::Corrupt { .. })));
+    let code = office.owner.invite_member("anna again").unwrap();
+    assert_eq!(office.annas_pc.join(&code).unwrap().members().unwrap().len(), 3);
+    office.owner.space("books", false).unwrap().grant("anna again", Role::Editor).unwrap();
+    office.owner.remove_member("anna", true).unwrap();
+    office.goes_on_without_ben("she joined again");
 }
 
 /// An entry of a chain that names more of the people log than there is: it could hold one day. The chain goes on without it, and it never does.
@@ -186,13 +291,22 @@ fn an_entry_that_names_a_state_to_come_never_holds() {
     let chain = || space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
     let ben = hex(office.ben.inner.me.member.as_bytes());
     let people = office.people().next;
-    // He gives himself the role again as of later: when his role has ended meanwhile, he is no manager, but he does not know that yet.
+    // He gives himself the role again as of later. He is known, and he did sign it: so perhaps the list of people was cut, and nobody adds anything to
+    // the space before that is clear. Everybody reads on.
     let grant = ChainOp::Grant { member: ben, role: "manager".into() };
-    chain_test::forge(&drive, &chain(), &office.ben.inner.me.keys, people + 3, grant);
+    chain_test::forge(&drive, &chain(), &office.ben.inner.me.keys, people + 3, grant.clone());
     assert_eq!(space.members().unwrap().len(), 3);
     assert_eq!(office.anna.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one");
-    space.revoke("ben").unwrap();
-    for name in ["x", "y", "z"] {
+    assert!(matches!(space.revoke("ben"), Err(DriveError::Corrupt { .. })));
+    office.owner.remove_member("ben", false).unwrap();
+    // And somebody whom nobody knows does it.
+    let stranger = crate::keys::SecretKeys::generate().unwrap();
+    for _ in 0..2 {
+        chain_test::forge(&drive, &chain(), &stranger, office.people().next + 3, grant.clone());
+        space.grant("anna", Role::Manager).unwrap();
+        space.grant("anna", Role::Editor).unwrap();
+    }
+    for name in ["x", "y", "z", "u", "v"] {
         office.owner.invite_member(name).unwrap();
     }
     for service in [&office.owner, &office.anna] {

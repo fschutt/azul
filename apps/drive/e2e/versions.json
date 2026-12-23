@@ -1,0 +1,196 @@
+[
+ {
+  "name": "azdrive_versions_desktop",
+  "description": "The versions of a file on an encrypted drive: when, and Restore at each older one.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "offer.pdf"
+     ],
+     "dialog": {
+      "kind": "versions",
+      "file": "Projects/offer.pdf",
+      "versions": [
+       {
+        "at": 1797900000
+       },
+       {
+        "at": 1797700000
+       },
+       {
+        "at": 1797000000
+       }
+      ]
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions_back_1"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions_back_2"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azdrive_versions_back_0"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Versions"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_versions_phone",
+  "description": "The versions of a file on an encrypted drive: when, and Restore at each older one.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "offer.pdf"
+     ],
+     "dialog": {
+      "kind": "versions",
+      "file": "Projects/offer.pdf",
+      "versions": [
+       {
+        "at": 1797900000
+       },
+       {
+        "at": 1797700000
+       },
+       {
+        "at": 1797000000
+       }
+      ]
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions_back_1"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_versions_back_2"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azdrive_versions_back_0"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_sheet"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 366
+   },
+   {
+    "op": "print",
+    "text": "SHOT Versions (phone)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

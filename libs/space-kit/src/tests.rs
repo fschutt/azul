@@ -22,11 +22,16 @@ mod lines;
 mod links;
 mod moment;
 mod newer;
+mod old_account;
 mod people;
 mod ranks;
 mod removal;
+mod review;
+mod second;
 mod spaces;
 mod stops;
+mod storm;
+mod third;
 
 /// A computer: its keyring outlives its connections.
 pub(crate) struct Computer {
@@ -58,7 +63,7 @@ impl Computer {
     }
 
     /// This computer as it is now, at a copy of the service in `root`.
-    fn at_copy(&self, root: &Path) -> Computer {
+    pub(crate) fn at_copy(&self, root: &Path) -> Computer {
         let copy = Computer { service: self.service.clone(), caches: self.caches, ..Computer::new(root, self.name) };
         let entry = crate::service::entry_of(&self.service);
         if let Some(keys) = self.keyring.get(&entry).unwrap() {

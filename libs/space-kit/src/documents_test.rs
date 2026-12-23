@@ -394,6 +394,42 @@ fn a_key_that_names_what_will_be_there_tomorrow_is_none_for_anybody() {
 }
 
 #[test]
+fn a_line_stays_when_the_list_it_names_is_exchanged_for_another_one() {
+    let w = world(Role::Editor);
+    let code = w.anna.invite_member("Carl").unwrap();
+    let carl = Computer::new(w.root.path(), "Carl").join(&code).unwrap();
+    let space = w.anna.space("team", false).unwrap();
+    space.grant("Carl", Role::Editor).unwrap();
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    // On a copy of the folder Carl gets less. Here he gets more, and Ben writes a line after that.
+    let copy = TempDir::new("space-kit-copy");
+    crate::tests::copy_tree(w.root.path(), copy.path());
+    let on_copy = w.computers[0].at_copy(copy.path()).connect().unwrap();
+    let mut other = on_copy.space("team", false).unwrap().document("letter").unwrap();
+    let (first, member) = (other.chain.next, hex(carl.inner.me.member.as_bytes()));
+    other.append(&ChainOp::Grant { member: member.clone(), role: "viewer".into() }).unwrap();
+    anna.append(&ChainOp::Grant { member, role: "manager".into() }).unwrap();
+    ben.refresh().unwrap();
+    assert_eq!(ben.add(1, b"two").unwrap(), 2);
+    let want = vec![Some("one".to_string()), Some("two".into())];
+    assert_eq!(texts(&mut anna), want);
+    // The entry of the copy comes to lie where the other one was. It takes something: so it is the one that holds.
+    let at = format!("s/{}/c/{first:012}.json", hex(other.space.as_bytes()));
+    w.drive().put(&at, &other.drive.get(&at).unwrap()).unwrap();
+    let services: Vec<Service> = w.computers.iter().map(|pc| pc.connect().unwrap()).collect();
+    for service in &services {
+        let mut doc = w.doc(service);
+        assert_eq!(doc.chain.role(&carl.inner.me.member), Some(azlin_spaces::SpaceRole::Viewer));
+        assert_eq!(texts(&mut doc), want);
+    }
+    // Whoever had it open all the time comes to the same.
+    assert_eq!((texts(&mut anna), texts(&mut ben)), (want.clone(), want));
+    assert_eq!(ben.add(2, b"three").unwrap(), 3);
+    assert_eq!((texts(&mut anna).len(), texts(&mut w.doc(&services[0]))[2].clone()), (3, Some("three".into())));
+}
+
+#[test]
 fn a_file_behind_the_end_that_nobody_signed_stops_nobody() {
     let w = world(Role::Viewer);
     let mut anna = w.doc(&w.anna);

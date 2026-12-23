@@ -204,7 +204,8 @@ pub(crate) fn shared_volumes(shared: &Path) -> Vec<String> {
 /// (`true` is part of bash and would leave coreutils to them). From the registry, when the job does not run from the base.
 pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), String> {
     let spec = Spec {
-        command: "cat /dev/null".to_string(),
+        // over its input: the cat of the registry does not know what kind of file /dev/null is
+        command: "cat < /dev/null".to_string(),
         trace: false,
         ..like.clone()
     };

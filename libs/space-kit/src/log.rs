@@ -12,23 +12,24 @@
 //! another one names more, and somebody whose role ended, or who was removed, signs nothing that counts once the log has a line from after it.
 //! Whoever ends a role or removes somebody writes such a line into every log of the space, one that says nothing ([`Space::close_logs`]); when that
 //! one does not manage the space, a manager does it by opening it. Every reader comes to the same answer, because it depends on nothing but the
-//! bytes before and the chain.
+//! bytes before and the chain. A state that is none of the history of the space or the account says nothing.
 //!
 //! **A log begins in the chain.** The first who writes in a log signs an entry with its folder (`logs`), and its lines are judged as of that entry at
 //! least. So nobody who is out begins a log, or finds one that nobody has used yet.
 //!
-//! **What does not count** is passed over: bytes that no device of the account signed for this place, a line of somebody who may not write, one that
-//! names another history. Two things are more than that:
+//! **What does not count** is passed over, and changes nothing for the lines behind it: bytes that no device of the account signed for this place, a
+//! line of somebody who may not write. Two things are more than that:
 //!
 //! - A line that names a state which is not there. It could come to be there: whoever signs the next entry of the people log knows its hash before
-//!   the others do. The log ends before such a line, for everybody, until the next one who writes has settled it: an entry `never` of the people log
-//!   or the chain takes the place where that state would have been.
+//!   the others do. The log ends before such a line, for everybody. When the device that is said to have signed it is not known, the next one who
+//!   writes settles it: an entry `never` of the people log takes the place where that state would have been. When it is known, not out, and did sign
+//!   it, a list was cut, or that device pretends it: nobody reads or writes over it until the list is put right, or that device is removed.
 //! - A line that does not follow what lies before it, of somebody who writes here. Then a place before it was exchanged, or he wants it to look so. A
 //!   later line that counts settles it, and so does the removal of the one who signed it. Until then a device refuses the log, but for one that had
 //!   read everything before that line.
 //!
-//! **A log that is damaged or cut.** A device keeps a copy of the lines that it has read, and puts back what is gone or damaged (`places`). When no
-//! device has what was lost, an owner lets the log go on with what is there ([`Log::accept`]). A device that has read nothing yet can be shown a log
+//! **A log that is damaged or cut.** A device keeps a copy of the lines that it has read, and puts back what is gone or damaged, or takes what the
+//! drive has, by the rule of `places`. When no device has what was lost, an owner lets the log go on with what is there ([`Log::accept`]). A device that has read nothing yet can be shown a log
 //! without its newest lines; nothing on the drive can tell it.
 //!
 //! **Lines of version 1** did not name a state. They count in a space that was made in version 1 of the account, where they lie before the first line
@@ -47,11 +48,11 @@ use azul_storage::Limit;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chain::{Accepted, Chain, ChainOp, LOOKS, LOOK_AGAIN},
+    chain::{Accepted, Chain, ChainOp, HOLES_MAX, LOOKS, LOOK_AGAIN},
     keys::id16,
     links::history_of,
     people::{People, PeopleOp, Rank},
-    places::{self, damaged, file_hash, numbers, place, LOOKED_AT_MAX},
+    places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Weighed, LOOKED_AT_MAX},
     space::{Moment, Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, seal, unb64, unhex, unseal, Result},
 };
@@ -73,8 +74,6 @@ const PLACE_HASH: &str = "azlin-space-kit place of a log v2";
 const GONE: &str = "azlin-space-kit place of a log that is gone v2";
 /// The version of the form of a line.
 const LINE_VERSION: u32 = 2;
-/// How many places one listing asks for when only the end of a log is looked at.
-const BLOCK: u64 = 1_000;
 
 /// A line of a log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,12 +167,14 @@ pub(crate) struct Reached {
 impl Reached {
     const START: Reached = Reached { lines: 0, before: Hash32::ZERO, hash: Hash32::ZERO, chain: 0, people: 0, old: None };
 
-    fn after(&self, bytes: Option<&[u8]>) -> Reached {
-        let hash = match bytes {
-            Some(bytes) => hash32(PLACE_HASH, &[self.hash.as_bytes(), bytes]),
-            None => hash32(GONE, &[self.hash.as_bytes()]),
-        };
-        Reached { lines: self.lines + 1, before: self.hash, hash, ..*self }
+    fn after(&self, bytes: &[u8]) -> Reached {
+        Reached { lines: self.lines + 1, before: self.hash, hash: hash32(PLACE_HASH, &[self.hash.as_bytes(), bytes]), ..*self }
+    }
+
+    /// After the places up to `to`, which are gone.
+    fn after_hole(&self, to: u64) -> Reached {
+        let hole = [(self.lines + 1).to_le_bytes(), to.to_le_bytes()].concat();
+        Reached { lines: to, before: self.hash, hash: hash32(GONE, &[self.hash.as_bytes(), &hole]), ..*self }
     }
 }
 
@@ -185,13 +186,15 @@ pub(crate) struct Seen {
     hash: String,
     chain: u64,
     people: u64,
+    /// The hashes of these two states: they can be of a history that was not the right one (`places`).
+    heads: String,
     old: Option<(String, u32)>,
 }
 
 impl Seen {
-    fn of(at: &Reached) -> Seen {
+    fn of(at: &Reached, heads: String) -> Seen {
         let text = |hash: &Hash32| hex(hash.as_bytes());
-        Seen { number: at.lines, before: text(&at.before), hash: text(&at.hash), chain: at.chain, people: at.people, old: at.old.map(|(hash, epoch)| (text(&hash), epoch)) }
+        Seen { heads, number: at.lines, before: text(&at.before), hash: text(&at.hash), chain: at.chain, people: at.people, old: at.old.map(|(hash, epoch)| (text(&hash), epoch)) }
     }
 
     fn reached(&self) -> Result<Reached> {
@@ -212,10 +215,12 @@ impl Seen {
 enum Judged {
     /// Nothing that ever counts.
     Foreign,
-    /// Signed for this place by a device of somebody who writes here now, and it does not follow what lies before it.
-    Loose,
-    /// It names a state that this device does not see.
+    /// Signed for this place by this device of somebody who writes here now, and it does not follow what lies before it, but this hash.
+    Loose(DeviceId, Hash32),
+    /// It names a state that this device does not see, and nobody is known who signed it.
     Ahead,
+    /// It names a state that this device does not see, and this device signed it, which is known and not out.
+    Cut(DeviceId),
     Line(Box<Signed>),
 }
 
@@ -240,6 +245,7 @@ struct Writer {
 }
 
 /// What this device knows of the log before it reads on.
+#[derive(Clone)]
 struct Known {
     /// Where the log begins: no place, and the state in which it was begun. `None` when nobody has begun it: then nothing counts.
     start: Option<Reached>,
@@ -247,6 +253,34 @@ struct Known {
     /// What the state file and the copies of this log are kept under.
     id: String,
     seen: Reached,
+    /// Whether this device had read some of it before, also when that turned out to be wrong just now.
+    was_known: bool,
+    /// The place from which on the drive has another history, and nobody has decided yet which one is right. This device goes on with what it has read,
+    /// and adds nothing.
+    open: Option<u64>,
+}
+
+/// What a comparison with the drive says.
+enum Compared {
+    Mine,
+    Theirs,
+    /// Nobody can tell, from this place on. These are the lines that this device has read and the drive does not have.
+    Open(u64, Vec<(u64, Vec<u8>)>),
+}
+
+/// A line that counts, for the choice between two histories.
+#[derive(Clone, Copy, Debug)]
+struct Word {
+    number: u64,
+    heavy: Heavy,
+    /// 2: whoever wrote it can write it again.
+    grade: u8,
+    device: DeviceId,
+    member: MemberId,
+    /// Not one that only closes the log.
+    says: bool,
+    /// The state after it.
+    at: Reached,
 }
 
 /// What a walk over the places has found.
@@ -257,7 +291,24 @@ struct Walk {
     /// Nothing lies behind.
     is_end: bool,
     loose: Option<u64>,
+    /// The last place with a line of somebody who writes here that does not follow, whatever is certain before it.
+    doubt: Option<u64>,
+    /// The lines among these that this device signed.
+    left: Vec<(u64, Vec<u8>)>,
     ahead: Option<u64>,
+    cut: Option<(u64, DeviceId)>,
+    /// For a walk that only compares: the number of each line that counts, whether whoever wrote it decides between two histories, and 2 when he still
+    /// writes here, 1 when he is still in the account.
+    words: Vec<Word>,
+}
+
+/// What a walk leaves behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    /// What was read is remembered.
+    Copies,
+    /// Nothing: it only compares.
+    Nothing,
 }
 
 fn line_key(ready: &Ready, epoch: u32) -> Option<zeroize::Zeroizing<[u8; 32]>> {
@@ -313,10 +364,10 @@ impl Space {
                 .iter()
                 // The entries that only finish a key change or a removal are no news.
                 .filter(|done| {
-                    use ChainOp::{Arrived, LinkEnd, Logs, Never, Seen, Sealed, Taken};
+                    use ChainOp::{Arrived, LinkEnd, Logs, Seen, Sealed, Taken};
                     match &done.what {
                         LinkEnd { link, .. } => ends.insert((link.clone(), done.by)),
-                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | Logs { .. } | Never { .. }),
+                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | Logs { .. }),
                     }
                 })
                 .map(|done| {
@@ -332,8 +383,7 @@ impl Space {
                         | ChainOp::Seen
                         | ChainOp::Arrived { .. }
                         | ChainOp::Taken { .. }
-                        | ChainOp::Logs { .. }
-                        | ChainOp::Never { .. } => String::new(),
+                        | ChainOp::Logs { .. } => String::new(),
                     };
                     last = done.at.min(now).max(last);
                     Ok((last, done.at, (self.svc.name_of(people, &done.by)?, hex(done.by.as_bytes())), text))
@@ -370,11 +420,10 @@ impl Log<'_> {
         format!("space/{}/log/{}/{number}", hex(self.space.id.as_bytes()), self.folder).into_bytes()
     }
 
-    /// The numbers from `from` on where something lies, each with its size. `near`: only as far as one listing goes.
-    fn numbers(&self, from: u64, near: bool) -> Result<Vec<(u64, u64)>> {
+    /// The files from the place `from` on.
+    fn numbers(&self, from: u64) -> Result<Vec<There>> {
         let folder = format!("l/{}/", self.folder);
-        let prefix = if near { format!("{folder}{:09}", from / BLOCK) } else { folder.clone() };
-        numbers(self.space.bucket.as_ref(), &folder, &prefix, from, |number| self.key_of(number))
+        numbers(self.space.bucket.as_ref(), &folder, &folder, from, |number| self.key_of(number))
     }
 
     /// The bytes at a number, `None` for nothing: from the copies of this device, as far as they go.
@@ -397,51 +446,264 @@ impl Log<'_> {
             };
             Ok((start, chain.accepted(&self.folder)))
         })?;
-        let id = accepted.map_or_else(|| self.folder.clone(), |accepted| format!("{}-{}", self.folder, accepted.seq));
+        let id = accepted.as_ref().map_or_else(|| self.folder.clone(), |accepted| format!("{}-{}", self.folder, accepted.seq));
         let begun = start.unwrap_or(Reached::START);
         // It may have been begun since: then what this device has read of it is from version 1.
-        let seen = self.space.seen_log(&id)?.map_or(Ok(begun), |seen| seen.reached())?;
+        let (seen, heads) = match self.space.seen_log(&id)? {
+            Some(seen) => (seen.reached()?, seen.heads),
+            None => (begun, String::new()),
+        };
+        let is_of_this_history = seen.lines == 0 || heads == self.heads(&seen);
         let seen = Reached { chain: seen.chain.max(begun.chain), people: seen.people.max(begun.people), ..seen };
-        let known = Known { start, accepted, id, seen };
+        let known = Known { start, accepted, id, seen, was_known: seen.lines > 0, open: None };
         if seen.lines == 0 {
             return Ok(known);
         }
+        if !is_of_this_history {
+            // The people log or the chain turned out to be another one. The lines are what they were, and are judged once more.
+            let again = self.walk(&known, begun, seen.lines, Leaves::Nothing, &mut |_, _, _| Ok(true))?.sure;
+            // Those that name a state which is lost, and longer than what there is now, cannot be judged. This device writes its own ones once more.
+            let kept = self.space.kept();
+            for number in again.lines + 1..=seen.lines {
+                let at = self.copy_of(&known, number);
+                kept.get(&at).iter().filter(|bytes| self.is_own(number, bytes)).for_each(|bytes| kept.lose(&self.lost_as(), number, bytes));
+                kept.forget(&at);
+            }
+            self.space.forget_log(&known.id)?;
+            if again.lines > 0 {
+                self.space.remember_log(&known.id, Seen::of(&again, self.heads(&again)))?;
+            }
+            return Ok(Known { was_known: true, ..self.known()? });
+        }
         let before = Reached { lines: seen.lines - 1, hash: seen.before, ..seen };
         let there = place(self.space.bucket.as_ref(), &self.key_of(seen.lines), LINE_LIMIT)?;
-        let is_same = there.as_ref().is_some_and(|bytes| before.after(Some(bytes)).hash == seen.hash);
+        let is_same = there.is_some_and(|bytes| before.after(&bytes).hash == seen.hash);
+        // Each run looks over the whole log once, and again when something does not follow.
         if is_same && !self.space.is_first_look(&known.id) {
             return Ok(known);
         }
-        let is_other = !is_same && there.as_ref().map(|bytes| self.judge(&known, &before, bytes, false)).transpose()?.is_some_and(|judged| !matches!(judged, Judged::Foreign));
-        if is_other || (!is_same && self.space.kept().get(&self.copy_of(&known, seen.lines)).is_none()) {
-            return Err(corrupt(&self.key_of(seen.lines), "this device has read another line there: somebody put the log back, or replaced the line"));
+        match self.compare(&known)? {
+            Compared::Mine => return Ok(known),
+            Compared::Open(first, mine) => {
+                // The next look compares again.
+                self.space.look_over_again(&known.id);
+                if !self.space.svc.is_owner()? {
+                    return Ok(Known { open: Some(first), ..known });
+                }
+                // An owner decides: this history is the right one, and says so with a line that says nothing else.
+                mine.iter().for_each(|(number, copy)| places::put_back(self.space.bucket.as_ref(), &self.key_of(*number), copy));
+                let is_back = |(number, copy): &(u64, Vec<u8>)| place(self.space.bucket.as_ref(), &self.key_of(*number), LINE_LIMIT).is_ok_and(|there| there.as_ref() == Some(copy));
+                if !mine.iter().all(is_back) {
+                    // A drive that takes nothing.
+                    return Ok(Known { open: Some(first), ..known });
+                }
+                self.space.settles_log(&self.folder, true);
+                return Ok(known);
+            }
+            Compared::Theirs => {}
         }
-        self.mend(&known)?;
-        Ok(known)
+        self.space.forget_log(&known.id)?;
+        (1..=seen.lines).for_each(|number| self.space.kept().forget(&self.copy_of(&known, number)));
+        Ok(Known { was_known: true, ..self.known()? })
     }
 
-    /// Puts back the lines that this device has read, where they are gone or have another length.
-    fn mend(&self, known: &Known) -> Result<()> {
+    /// Writes nothing over a line of this device that is left from a history that was not the right one. Not over one that is among the copies: another
+    /// window of this device has just added it.
+    fn take_back(&self, known: &Known, number: u64, bytes: &[u8]) -> Result<bool> {
+        if self.space.kept().get(&self.copy_of(known, number)).as_deref() == Some(bytes) {
+            return Ok(false);
+        }
+        places::clear(self.space.bucket.as_ref(), &self.key_of(number), bytes)
+    }
+
+    /// Whether this device wrote a line for the place `number`, by what it says.
+    fn is_own(&self, number: u64, bytes: &[u8]) -> bool {
+        let body = parts(bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok());
+        body.is_some_and(|body| body.number == number && body.log == self.folder && body.by == hex(self.space.svc.device_id().as_bytes()))
+    }
+
+    /// Whether this device signed a line for the place `number`.
+    fn is_signed_here(&self, number: u64, bytes: &[u8]) -> bool {
+        let is_mine = |(raw, sig): (Vec<u8>, Vec<u8>)| {
+            self.space.facts_known(|_, people| people.devices.get(&self.space.svc.device_id())?.keys.verify("", LINE_DOMAIN, &raw, &sig).ok()).is_some()
+        };
+        self.is_own(number, bytes) && parts(bytes).is_some_and(is_mine)
+    }
+
+    /// The hashes of the state that the lines up to a place have reached.
+    fn heads(&self, at: &Reached) -> String {
+        let text = |hash: Option<Hash32>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
+        self.space.facts_known(|chain, people| format!("{} {}", text(chain.head_as_of(at.chain)), text(people.head_as_of(at.people))))
+    }
+
+    /// Compares the lines that this device has read with the drive, and puts back what is damaged or gone. When the drive is right, this device reads it
+    /// anew ([`choose`]). In a log an owner decides, by a line of his.
+    fn compare(&self, known: &Known) -> Result<Compared> {
         let (kept, drive) = (self.space.kept(), self.space.bucket.as_ref());
-        let there: BTreeMap<u64, u64> = self.numbers(1, false)?.into_iter().collect();
+        let there: BTreeMap<u64, Option<String>> = self.numbers(1)?.into_iter().map(|there| (there.number, there.tag)).collect();
+        let mut other = Vec::new();
         for number in 1..=known.seen.lines {
-            let (key, copy) = (self.key_of(number), self.copy_of(known, number));
-            let is_there = there.get(&number).copied();
-            if is_there.is_some() && is_there == kept.size(&copy) {
+            let at = self.copy_of(known, number);
+            let tag = there.get(&number).cloned().flatten();
+            if tag.is_some() && tag == kept.tag(&at) {
                 continue;
             }
-            let Some(bytes) = kept.get(&copy) else { continue };
-            if is_there.is_none() || place(drive, &key, LINE_LIMIT)?.as_ref() != Some(&bytes) {
-                places::put_back(drive, &key, &bytes);
+            let Some(copy) = kept.get(&at) else { continue };
+            if there.contains_key(&number) && place(drive, &self.key_of(number), LINE_LIMIT)?.as_ref() == Some(&copy) {
+                tag.iter().for_each(|tag| kept.put_tag(&at, tag));
+            } else {
+                other.push((number, copy));
             }
         }
-        Ok(())
+        let Some(first) = other.first().map(|(number, _)| *number) else { return Ok(Compared::Mine) };
+        // The two histories from there on: what this device has read, and what lies on the drive.
+        let start = known.start.unwrap_or(Reached::START);
+        let before = self.walk(known, start, first - 1, Leaves::Nothing, &mut |_, _, _| Ok(true))?.at;
+        let mut own = Vec::new();
+        let mine = self
+            .walk(known, before, known.seen.lines, Leaves::Nothing, &mut |line, _, at| {
+                own.extend((line.device == self.space.svc.device_id()).then_some(at.lines));
+                Ok(true)
+            })?
+            .words;
+        let without = Known { seen: before, ..known.clone() };
+        let theirs = self.walk(&without, before, u64::MAX, Leaves::Nothing, &mut |_, _, _| Ok(true))?.words;
+        let side = |of: &[Word], bytes: Option<Vec<u8>>| Side {
+            is_there: !of.is_empty(),
+            said: Weighed {
+                heavy: of.iter().fold(Heavy::None, |most, one| match (most, one.heavy) {
+                    (Heavy::In, _) | (_, Heavy::In) => Heavy::In,
+                    (Heavy::None, Heavy::None) => Heavy::None,
+                    _ => Heavy::Out,
+                }),
+                ..Weighed::default()
+            },
+            disputed: Settles::Heaviest,
+            key: 0,
+            has_first: of.first().is_some_and(|word| word.number == first),
+            grade: of.first().map_or(0, |word| word.grade),
+            hash: hash32(PLACE_HASH, &[&bytes.unwrap_or_default()]),
+        };
+        let (my_side, their_side) = (side(&mine, self.bytes(known, first)?), side(&theirs, self.bytes(&without, first)?));
+        let (my_late, my_left) = self.unsaid(&mine, &theirs, &before);
+        let (their_late, their_left) = self.unsaid(&theirs, &mine, &before);
+        let is_in = |side: &Side| side.said.heavy == Heavy::In;
+        let choice = match choose(&my_side, &their_side) {
+            // One has a line of an owner and the other one has none, or there is only one.
+            choice if is_in(&my_side) != is_in(&their_side) || mine.is_empty() || theirs.is_empty() => choice,
+            _ if my_late != their_late => if their_late { Choice::Mine } else { Choice::Theirs },
+            // No line of an owner decides. The one stays that has what nobody says again, then the one whose first line knew more.
+            Choice::Open(_) if !my_left || !their_left => {
+                let rest = |is_left: bool, of: &[Word], side: &Side| (is_left, of.first().map(|word| (word.at.chain, word.at.people)), std::cmp::Reverse(*side.hash.as_bytes()));
+                if rest(my_left, &mine, &my_side) >= rest(their_left, &theirs, &their_side) { Choice::Mine } else { Choice::Theirs }
+            }
+            choice => choice,
+        };
+        match choice {
+            Choice::Mine => {
+                other.iter().for_each(|(number, copy)| places::put_back(drive, &self.key_of(*number), copy));
+                Ok(Compared::Mine)
+            }
+            Choice::Theirs => {
+                // Its own lines are lost with that history. It writes them once more.
+                for number in own {
+                    kept.get(&self.copy_of(known, number)).iter().for_each(|bytes| kept.lose(&self.lost_as(), number, bytes));
+                }
+                Ok(Compared::Theirs)
+            }
+            Choice::Open(_) => Ok(Compared::Open(first, other)),
+        }
+    }
+
+    /// What lines a history has whose writer cannot write them again, beside the lines of the other one. First: whether there is one that looks as if it
+    /// was signed after its writer had lost the right to it. The other history says there, or before, that he had, and nobody else who still writes here
+    /// has a line behind it from before that. Second: whether there is any that does not look so.
+    fn unsaid(&self, own: &[Word], other: &[Word], before: &Reached) -> (bool, bool) {
+        self.space.facts_known(|chain, people| {
+            let writes = |word: &Word, at: &Reached| {
+                // Lines of version 1 say nothing of it.
+                at.chain == 0
+                    || matches!(chain.role_as_of(&word.member, at.chain).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(&word.device, at.people)
+            };
+            let (mut is_late, mut is_left) = (false, false);
+            for (word, behind) in own.iter().enumerate().filter(|(_, word)| word.says && word.grade < 2).map(|(at, word)| (word, &own[at + 1..])) {
+                let there = other.iter().rev().find(|one| one.number <= word.number).map_or(before, |one| &one.at);
+                let is_seen = behind.iter().any(|one| one.member != word.member && one.grade == 2 && writes(word, &one.at));
+                if is_seen || writes(word, there) { is_left = true } else { is_late = true }
+            }
+            (is_late, is_left)
+        })
+    }
+
+    /// What the lines are called among the copies that this device wrote and that were lost.
+    fn lost_as(&self) -> String {
+        format!("{}-{}", hex(self.space.id.as_bytes()), self.folder)
+    }
+
+    /// Writes lines of this device once more that were lost because the drive had another history than it had read. Answers whether there were any.
+    fn say_again(&self) -> Result<bool> {
+        let lost = self.space.kept().lost(&self.lost_as());
+        if lost.is_empty() || !self.space.begins_to_say_again(&self.folder) {
+            return Ok(false);
+        }
+        let mut any = false;
+        for (key, bytes) in lost {
+            let body = parts(&bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok());
+            let said = match body.and_then(|body| Some((body.number, body.epoch?, body.text?))) {
+                // What nobody can read is nothing.
+                Some((number, epoch, text)) => match self.space.ready() {
+                    Ok(ready) => self.text_of(number, epoch, &text, &ready).map_or(Ok(()), |text| self.write(Some(&text)).map(|_| any = true)),
+                    Err(e) => Err(e),
+                },
+                None => Ok(()),
+            };
+            // Who may not write here any more says nothing again. Any other failure is no answer: the line waits for the next time.
+            if places::is_settled(&said) {
+                self.space.kept().forget(&key);
+            }
+        }
+        self.space.ends_saying_again(&self.folder);
+        Ok(any)
+    }
+
+    /// Runs `walk` with what this device knows of the log, and again when it finds out that the drive was right and it was not.
+    fn go_over(&self, mut walk: impl FnMut(&Known) -> Result<Walk>) -> Result<(Known, Walk)> {
+        loop {
+            let known = self.known()?;
+            if self.space.settles_log(&self.folder, false) {
+                self.write(None)?;
+                continue;
+            }
+            let walked = walk(&known)?;
+            if known.open.is_some() {
+                return Ok((known, walked));
+            }
+            // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
+            if walked.doubt.is_some_and(|place| self.space.is_first_doubt(&known.id, place)) && known.seen.lines > 0 {
+                self.space.look_over_again(&known.id);
+                continue;
+            }
+            // Lines of this device that are left behind the end from a history that was not the right one: it takes them away.
+            if walked.is_end && known.was_known {
+                let mut any = false;
+                for (number, bytes) in &walked.left {
+                    any |= self.take_back(&known, *number, bytes).unwrap_or(false);
+                }
+                if any {
+                    continue;
+                }
+            }
+            if self.say_again()? {
+                continue;
+            }
+            return Ok((known, walked));
+        }
     }
 
     /// What the bytes of the place after `before` are. `is_known`: this device has checked them before.
     fn judge(&self, known: &Known, before: &Reached, bytes: &[u8], is_known: bool) -> Result<Judged> {
         let first = self.space.facts_known(|chain, people| self.look(known, before, bytes, is_known, chain, people));
-        if !matches!(first, Judged::Ahead) {
+        if !matches!(first, Judged::Ahead | Judged::Cut(_)) {
             return Ok(first);
         }
         self.space.moment()?;
@@ -452,29 +714,29 @@ impl Log<'_> {
         let number = before.lines + 1;
         let (key, space) = (self.key_of(number), hex(self.space.id.as_bytes()));
         // Up to there an owner took what lies there as it is.
-        let may_be_loose = known.accepted.is_some_and(|accepted| number <= accepted.number);
+        let may_be_loose = known.accepted.as_ref().is_some_and(|accepted| number <= accepted.number);
         let Some((raw, sig)) = parts(bytes) else { return Judged::Foreign };
         let signer = |by: &str| {
             let id = DeviceId::from_bytes(id16(&key, by).ok()?);
             let device = people.devices.get(&id)?;
             (is_known || device.keys.verify(&key, LINE_DOMAIN, &raw, &sig).is_ok()).then_some((id, device.member))
         };
-        let loose = |(id, member): (DeviceId, MemberId)| {
-            let writes = matches!(chain.role(&member).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(&id, people.next);
-            if writes { Judged::Loose } else { Judged::Foreign }
+        let loose = |(id, member): (DeviceId, MemberId), prev: &str| match unhex::<32>(&key, prev) {
+            Ok(prev) if writes_now(chain, people, &id, &member) => Judged::Loose(id, Hash32::from_bytes(prev)),
+            _ => Judged::Foreign,
         };
         if let Ok(body) = serde_json::from_slice::<OldBody>(&raw) {
             let is_here = body.v == 1 && body.space == space && body.log == self.folder && body.number == number;
             let Some((device, member)) = signer(&body.by).filter(|_| is_here) else { return Judged::Foreign };
             let Some((last, _)) = before.old else { return Judged::Foreign };
             if body.prev != hex(last.as_bytes()) && !may_be_loose {
-                return loose((device, member));
+                return loose((device, member), &body.prev);
             }
             let kind = Kind::Old { raw: hash32(LINE_HASH, &[&raw]), epoch: body.epoch, text: body.text };
             return Judged::Line(Box::new(Signed { device, member, at: body.at, kind }));
         }
         let Ok(body) = serde_json::from_slice::<Body>(&raw) else { return Judged::Foreign };
-        if body.v != LINE_VERSION || body.space != space || body.log != self.folder || body.number != number || body.chain == 0 || body.people == 0 {
+        if body.v != LINE_VERSION || body.space != space || body.log != self.folder || body.number != number || !(1..places::NUMBER_MAX).contains(&body.chain) || !(1..places::NUMBER_MAX).contains(&body.people) {
             return Judged::Foreign;
         }
         let Ok(id) = id16(&key, &body.by).map(DeviceId::from_bytes) else { return Judged::Foreign };
@@ -482,23 +744,31 @@ impl Log<'_> {
         if device.is_some() && signer(&body.by).is_none() {
             return Judged::Foreign;
         }
-        if people.never_was(bytes, body.people) || chain.never_was(bytes, body.chain) {
+        if people.never_was(bytes, body.people) {
             return Judged::Foreign;
         }
-        if body.people > people.next || body.chain > chain.next {
-            let is_out = people.is_removed(&id) && body.people > people.next;
-            return if is_out { Judged::Foreign } else { Judged::Ahead };
+        let is_out = people.is_removed(&id);
+        if (body.people > people.next || body.chain > chain.next) && !is_out {
+            if body.prev != hex(before.hash.as_bytes()) {
+                return Judged::Foreign;
+            }
+            match device {
+                Some(_) => return Judged::Cut(id),
+                None if body.people > people.next => return Judged::Ahead,
+                // It would have to be known by now.
+                None => {}
+            }
         }
-        // Whoever joined after the state that it names did not sign it in that state.
-        let Some(device) = device.filter(|_| people.has_joined(&id, body.people)) else { return Judged::Foreign };
+        let Some(device) = device else { return Judged::Foreign };
+        // A state that is none of these histories says nothing: the line is judged by what the lines before it have reached. So it counts no more than one
+        // that names an older state, and no less: the histories can have been put right since it was written (`places`).
         let is = |hash: Option<Hash32>, named: &str| hash.is_some_and(|hash| hex(hash.as_bytes()) == named);
-        if !is(chain.head_as_of(body.chain), &body.chain_head) || !is(people.head_as_of(body.people), &body.people_head) {
-            return Judged::Foreign;
-        }
+        let names_chain = if is(chain.head_as_of(body.chain), &body.chain_head) { body.chain } else { 0 };
+        let names_people = if is(people.head_as_of(body.people), &body.people_head) { body.people } else { 0 };
         if body.prev != hex(before.hash.as_bytes()) && !may_be_loose {
-            return loose((id, device.member));
+            return loose((id, device.member), &body.prev);
         }
-        let kind = Kind::New { chain: body.chain, people: body.people, text: body.epoch.zip(body.text) };
+        let kind = Kind::New { chain: names_chain, people: names_people, text: body.epoch.zip(body.text) };
         Judged::Line(Box::new(Signed { device: id, member: device.member, at: body.at, kind }))
     }
 
@@ -525,57 +795,92 @@ impl Log<'_> {
     }
 
     /// Goes over the places after `from`, up to the place `to` at most. `each` gets every line that counts, and answers whether to go on.
-    fn walk(&self, known: &Known, from: Reached, to: u64, each: &mut dyn FnMut(&Signed, Writer, &Reached) -> Result<bool>) -> Result<Walk> {
-        let mut walk = Walk { at: from, sure: from, is_end: false, loose: None, ahead: None };
+    fn walk(&self, known: &Known, from: Reached, to: u64, leaves: Leaves, each: &mut dyn FnMut(&Signed, Writer, &Reached) -> Result<bool>) -> Result<Walk> {
+        let mut walk = Walk { at: from, sure: from, is_end: false, loose: None, doubt: None, left: Vec::new(), ahead: None, cut: None, words: Vec::new() };
         if known.start.is_none() {
             return Ok(Walk { is_end: true, ..walk });
         }
+        // While nobody has decided between two histories, this one ends with what this device has read.
+        let to = if known.open.is_some() { to.min(known.seen.lines) } else { to };
+        walk.is_end = known.open.is_some();
         let mut read: Vec<(u64, Vec<u8>)> = Vec::new();
+        // The running hash as whoever wrote the last line saw it that did not follow.
+        let mut left: Option<Hash32> = None;
         while walk.at.lines < to {
             let before = walk.at;
             let number = before.lines + 1;
+            let hole = known.accepted.as_ref().and_then(|accepted| accepted.gone.iter().find(|(from, _)| *from == number));
+            if let Some((_, last)) = hole {
+                walk.at = before.after_hole(*last);
+                continue;
+            }
             let is_known = number <= known.seen.lines;
-            let bytes = self.bytes(known, number)?;
-            let mut after = before.after(bytes.as_deref());
+            let Some(bytes) = self.bytes(known, number)? else {
+                walk.is_end = true;
+                break;
+            };
+            let mut after = before.after(&bytes);
             let mut goes_on = true;
-            match &bytes {
-                None if known.accepted.is_some_and(|accepted| number < accepted.number) => {}
-                None => {
-                    walk.is_end = true;
+            match self.judge(known, &before, &bytes, is_known)? {
+                // One of its own that names a state which was given up, too: it would look like a sign of damage once there is one as new again.
+                Judged::Foreign => walk.left.extend(self.is_signed_here(number, &bytes).then(|| (number, bytes.clone()))),
+                Judged::Loose(device, prev) => {
+                    walk.doubt = Some(number);
+                    if device == self.space.svc.device_id() {
+                        walk.left.push((number, bytes.clone()));
+                    }
+                    // Everything before the first place after a line that counts is certain. And one that follows another one like it is left, with
+                    // that one, from a history that was not the right one.
+                    let is_sign = walk.sure.lines != before.lines && left != Some(prev);
+                    walk.loose = walk.loose.or(is_sign.then_some(number));
+                    left = Some(prev);
+                }
+                Judged::Ahead => {
+                    (walk.is_end, walk.ahead) = (true, Some(number));
                     break;
                 }
-                Some(bytes) => match self.judge(known, &before, bytes, is_known)? {
-                    Judged::Foreign => {}
-                    // Everything before the first place after a line that counts is certain.
-                    Judged::Loose if walk.sure.lines == before.lines => {}
-                    Judged::Loose => walk.loose = walk.loose.or(Some(number)),
-                    Judged::Ahead => {
-                        (walk.is_end, walk.ahead) = (true, Some(number));
-                        break;
-                    }
-                    Judged::Line(line) => {
-                        match &line.kind {
-                            Kind::Old { raw, epoch, .. } => after.old = after.old.map(|(_, newest)| (*raw, newest.max(*epoch))),
-                            Kind::New { chain, people, .. } => {
-                                (after.chain, after.people, after.old) = (after.chain.max(*chain), after.people.max(*people), None);
-                            }
+                Judged::Cut(device) => {
+                    (walk.is_end, walk.cut) = (true, Some((number, device)));
+                    walk.left.extend((device == self.space.svc.device_id()).then_some((number, bytes)));
+                    break;
+                }
+                Judged::Line(line) => {
+                    // Only a line that counts moves the state: else somebody who is out could make the lines of others count no more.
+                    let mut moved = after;
+                    match &line.kind {
+                        Kind::Old { raw, epoch, .. } => {
+                            moved.old = moved.old.map(|(_, newest)| (*raw, newest.max(*epoch)));
+                            // The next line of version 1 names the hash of this one, whether it counts or not.
+                            after.old = moved.old;
                         }
-                        if let Some(writer) = self.writer(&line, &after)? {
-                            (walk.sure, walk.loose) = (after, None);
-                            goes_on = each(&line, writer, &after)?;
+                        Kind::New { chain, people, .. } => {
+                            (moved.chain, moved.people, moved.old) = (moved.chain.max(*chain), moved.people.max(*people), None);
                         }
                     }
-                },
+                    if let Some(writer) = self.writer(&line, &moved)? {
+                        after = moved;
+                        (walk.sure, walk.loose) = (after, None);
+                        walk.left.clear();
+                        let (heavy, grade) = self.word(&line, &writer);
+                        let says = !matches!(line.kind, Kind::New { text: None, .. });
+                        walk.words.push(Word { number, heavy, grade, says, device: line.device, member: line.member, at: after });
+                        goes_on = each(&line, writer, &after)?;
+                    }
+                }
+            }
+            left = left.map(|left| hash32(PLACE_HASH, &[left.as_bytes(), &bytes]));
+            if walk.sure.lines == number {
+                left = None;
             }
             walk.at = after;
             if number == known.seen.lines && after.hash != known.seen.hash {
                 return Err(corrupt(&self.key_of(number), "the lines before it are other ones than this device has read"));
             }
-            if known.accepted.is_some_and(|accepted| number == accepted.number && after.hash != accepted.hash) {
-                return Err(corrupt(&self.key_of(number), "the lines up to it are other ones than an owner let the log go on with"));
+            if known.accepted.as_ref().is_some_and(|accepted| number == accepted.number && after.hash != accepted.hash) {
+                return Err(damaged(&self.key_of(number), "the lines up to it are other ones than an owner let the log go on with"));
             }
-            if !is_known {
-                read.extend(bytes.map(|bytes| (number, bytes)));
+            if !is_known && leaves == Leaves::Copies {
+                read.push((number, bytes));
             }
             if walk.sure.lines == number {
                 read.drain(..).for_each(|(number, bytes)| self.space.kept().put(&self.copy_of(known, number), &bytes));
@@ -584,13 +889,32 @@ impl Log<'_> {
                 break;
             }
         }
+        if leaves == Leaves::Nothing {
+            return Ok(walk);
+        }
         if walk.sure.lines > known.seen.lines {
-            self.space.remember_log(&known.id, Seen::of(&walk.sure))?;
+            self.space.remember_log(&known.id, Seen::of(&walk.sure, self.heads(&walk.sure)))?;
         }
         if walk.sure.lines > 0 {
             self.space.log_reached(&known.id, walk.sure);
         }
         Ok(walk)
+    }
+
+    /// Whether whoever wrote a line decides between two histories: an owner of the account, then and now. And 2 when he still writes here, 1 when he is
+    /// still in the account.
+    fn word(&self, line: &Signed, writer: &Writer) -> (Heavy, u8) {
+        self.space.facts_known(|chain, people| {
+            let is_in = people.is_active(&line.device, people.next);
+            let is_owner = is_in && people.members.get(&line.member).is_some_and(crate::people::Member::is_owner);
+            let writes = is_owner || writes_now(chain, people, &line.device, &line.member);
+            let heavy = match (writer.rank == Some(Rank::Owner), is_owner) {
+                (false, _) => Heavy::None,
+                (true, false) => Heavy::Out,
+                (true, true) => Heavy::In,
+            };
+            (heavy, u8::from(is_in) + u8::from(writes))
+        })
     }
 
     /// The newest point at or before the place `lines` that this device knows.
@@ -605,30 +929,33 @@ impl Log<'_> {
     /// when the last ones do not follow.
     fn check_end(&self, known: &Known, walk: &Walk) -> Result<()> {
         let last = walk.at.lines;
-        if known.start.is_none() {
+        if known.start.is_none() || known.open.is_some() {
             return Ok(());
         }
         if last < known.seen.lines {
             return Err(damaged(&self.key_of(last + 1), "the line is gone"));
         }
         if let Some(number) = walk.loose {
-            let why = "it does not follow what lies before it: something was exchanged, or whoever signed it pretends it, and then remove him";
+            let why = "it does not follow what lies before it: something was exchanged, or whoever signed it pretends it and has to be removed";
             return Err(damaged(&self.key_of(number), why));
+        }
+        if let Some((number, device)) = &walk.cut {
+            return Err(places::cut_short(&self.key_of(*number), device));
         }
         let near = self.space.end_of_log(&known.id);
         if walk.ahead.is_some() || near == Some(last) {
             return Ok(());
         }
-        let behind = self.numbers(last + 1, near.is_some())?;
-        if behind.first().is_some_and(|(number, _)| *number == last + 1) {
-            // It came just now.
-            return Ok(());
-        }
-        for (number, _) in behind.into_iter().take(LOOKED_AT_MAX) {
+        let folder = format!("l/{}/", self.folder);
+        for number in behind_a_gap(self.space.bucket.as_ref(), &folder, last + 1, near.is_some(), |number| self.key_of(number))? {
             let Some(bytes) = place(self.space.bucket.as_ref(), &self.key_of(number), LINE_LIMIT)? else { continue };
             // Nothing is known of what lies before it. So it does not follow, when somebody who writes here signed it.
             let before = Reached { lines: number - 1, old: Some((Hash32::ZERO, 0)), ..Reached::START };
-            if matches!(self.judge(known, &before, &bytes, false)?, Judged::Loose) {
+            // One of its own, left from a history that was not the right one: it takes it away.
+            if known.was_known && self.is_own(number, &bytes) && self.take_back(known, number, &bytes)? {
+                continue;
+            }
+            if matches!(self.judge(known, &before, &bytes, false)?, Judged::Loose(..)) {
                 return Err(damaged(&self.key_of(last + 1), format!("the line is missing, and there is one with the number {number}")));
             }
         }
@@ -639,8 +966,12 @@ impl Log<'_> {
     /// The end of the log, for one who writes: what names a state that is not there is settled first.
     fn tail(&self) -> Result<Reached> {
         for looks in 0..64 {
-            let known = self.known()?;
-            let walk = self.walk(&known, known.seen, u64::MAX, &mut |_, _, _| Ok(true))?;
+            let (known, walk) = self.to_the_end()?;
+            if let Some(first) = known.open {
+                let why = "somebody put another line there than this device has read. This device goes on with what it has read, and adds nothing until an \
+                           owner has added a line to the log";
+                return Err(corrupt(&self.key_of(first), why));
+            }
             self.check_end(&known, &walk)?;
             match walk.ahead {
                 None => return Ok(walk.at),
@@ -652,25 +983,27 @@ impl Log<'_> {
         Err(conflict("a log (lines that name what is not there come faster than they are settled)"))
     }
 
-    /// Takes the place where the state would have been that the line `number` names: so it never was, and the line does not count.
+    fn to_the_end(&self) -> Result<(Known, Walk)> {
+        self.go_over(|known| self.walk(known, known.seen, u64::MAX, Leaves::Copies, &mut |_, _, _| Ok(true)))
+    }
+
+    /// Takes the place where the state would have been that the line `number` names, and those behind it that nobody signed who is known: so it never
+    /// was, and they do not count.
     fn settle_ahead(&self, number: u64) -> Result<()> {
         let mut files = Vec::new();
-        let mut is_people = false;
         while files.len() < LOOKED_AT_MAX {
             let Some(bytes) = place(self.space.bucket.as_ref(), &self.key_of(number + files.len() as u64), LINE_LIMIT)? else { break };
-            if files.is_empty() {
-                let named = parts(&bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok()).map_or(0, |body| body.people);
-                is_people = named > self.space.facts(|_, people| Ok(people.next))?;
+            let by = parts(&bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok()).and_then(|body| id16("", &body.by).ok());
+            let is_known = by.is_some_and(|by| self.space.facts_known(|_, people| people.devices.contains_key(&DeviceId::from_bytes(by))));
+            if is_known {
+                break;
             }
             files.push(file_hash(&bytes));
         }
         if files.is_empty() {
             return Ok(());
         }
-        if is_people {
-            return self.space.svc.append(&PeopleOp::Never { files }, None).map(|_| ());
-        }
-        self.space.sign_by_right(&ChainOp::Never { files })
+        self.space.svc.append(&PeopleOp::Never { files }, None).map(|_| ())
     }
 
     /// The number of the last place, 0 in an empty log. The last ones need not be lines that count.
@@ -682,8 +1015,7 @@ impl Log<'_> {
         if self.name == AUDIT {
             return Err(invalid("the audit has no lines of its own"));
         }
-        let known = self.known()?;
-        let walk = self.walk(&known, known.seen, u64::MAX, &mut |_, _, _| Ok(true))?;
+        let (known, walk) = self.to_the_end()?;
         self.check_end(&known, &walk)?;
         Ok(walk.at.lines)
     }
@@ -695,8 +1027,7 @@ impl Log<'_> {
     ///
     /// As [`Log::read`].
     pub fn mark(&self, number: u64) -> Result<Option<String>> {
-        let known = self.known()?;
-        let walk = self.walk(&known, self.point(&known, number), number, &mut |_, _, _| Ok(true))?;
+        let (_, walk) = self.go_over(|known| self.walk(known, self.point(known, number), number, Leaves::Copies, &mut |_, _, _| Ok(true)))?;
         Ok((walk.at.lines == number).then(|| hex(walk.at.hash.as_bytes())))
     }
 
@@ -710,13 +1041,39 @@ impl Log<'_> {
         if self.name == AUDIT || !self.space.svc.is_owner()? {
             return Err(denied("only an owner of the account lets a log go on that has lost lines"));
         }
-        let last = self.numbers(1, false)?.last().map(|(number, _)| *number).ok_or_else(|| crate::util::missing("the log"))?;
-        let mut at = Reached::START;
-        while at.lines < last {
-            at = at.after(place(self.space.bucket.as_ref(), &self.key_of(at.lines + 1), LINE_LIMIT)?.as_deref());
+        let (space, drive) = (hex(self.space.id.as_bytes()), self.space.bucket.as_ref());
+        // The last place that a device of the account signed. What anybody left far behind it is not of the log.
+        let is_line = |number: u64, bytes: &[u8]| {
+            let (raw, sig) = parts(bytes)?;
+            let head: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            let is = |name: &str, value: &str| head.get(name).and_then(serde_json::Value::as_str) == Some(value);
+            let is_here = is("space", &space) && is("log", &self.folder) && head.get("number").and_then(serde_json::Value::as_u64) == Some(number);
+            let by = DeviceId::from_bytes(id16("", head.get("by")?.as_str()?).ok()?);
+            self.space.facts_known(|_, people| people.devices.get(&by).filter(|_| is_here)?.keys.verify("", LINE_DOMAIN, &raw, &sig).ok())
+        };
+        let mut there: Vec<u64> = self.numbers(1)?.into_iter().map(|there| there.number).collect();
+        while let Some(last) = there.last() {
+            if place(drive, &self.key_of(*last), LINE_LIMIT)?.is_some_and(|bytes| is_line(*last, &bytes).is_some()) {
+                break;
+            }
+            there.pop();
         }
-        self.space.sign_by_right(&ChainOp::Accept { log: self.folder.clone(), number: last, hash: hex(at.hash.as_bytes()) })?;
-        Ok(last)
+        let (mut at, mut gone) = (Reached::START, Vec::new());
+        for number in &there {
+            if *number > at.lines + 1 {
+                gone.push((at.lines + 1, number - 1));
+                at = at.after_hole(number - 1);
+            }
+            at = at.after(&place(drive, &self.key_of(*number), LINE_LIMIT)?.ok_or_else(|| conflict("the log"))?);
+        }
+        if at.lines == 0 {
+            return Err(crate::util::missing("the log"));
+        }
+        if gone.len() > HOLES_MAX {
+            return Err(denied(format!("the log has more than {HOLES_MAX} holes")));
+        }
+        self.space.sign_by_right(&ChainOp::Accept { log: self.folder.clone(), number: at.lines, hash: hex(at.hash.as_bytes()), gone })?;
+        Ok(at.lines)
     }
 
     /// Adds a line and answers its number. It goes behind whatever lies there.
@@ -782,9 +1139,8 @@ impl Log<'_> {
             let (drive, key) = (self.space.bucket.as_ref(), self.key_of(number));
             // A drive that sends a write again can refuse the second one because the first is there.
             if create(drive, &key, &bytes)? || place(drive, &key, LINE_LIMIT)?.as_ref() == Some(&bytes) {
-                // This device remembers its own line like any other.
-                let known = self.known()?;
-                self.walk(&known, known.seen, number, &mut |_, _, _| Ok(true))?;
+                // This device remembers its own line like any other. If that fails, the next look does it: the line is there.
+                let _ = self.known().and_then(|known| self.walk(&known, known.seen, number, Leaves::Copies, &mut |_, _, _| Ok(true)));
                 return Ok(number);
             }
         }
@@ -809,8 +1165,9 @@ impl Log<'_> {
         if count == 0 {
             return Ok(out);
         }
-        let known = self.known()?;
-        let walk = self.walk(&known, self.point(&known, from - 1), u64::MAX, &mut |line, writer, at| {
+        let (known, walk) = self.go_over(|known| {
+            out.clear();
+            self.walk(known, self.point(known, from - 1), u64::MAX, Leaves::Copies, &mut |line, writer, at| {
             let (Kind::New { text: Some((epoch, text)), .. } | Kind::Old { epoch, text, .. }) = &line.kind else { return Ok(true) };
             if at.lines < from {
                 return Ok(true);
@@ -825,6 +1182,7 @@ impl Log<'_> {
                 out.push(Line { number: at.lines, at: line.at, by, member, device, role, rank, text });
             }
             Ok(out.len() < count)
+            })
         })?;
         if walk.is_end {
             self.check_end(&known, &walk)?;
@@ -847,8 +1205,7 @@ impl Log<'_> {
     /// As [`Log::read`].
     pub fn is_settled(&self) -> Result<bool> {
         let moment = self.space.moment()?;
-        let known = self.known()?;
-        let walk = self.walk(&known, known.seen, u64::MAX, &mut |_, _, _| Ok(true))?;
+        let (known, walk) = self.to_the_end()?;
         self.check_end(&known, &walk)?;
         // One that nobody has begun begins with whoever is still here.
         Ok(known.start.is_none() || is_after(&walk.at, &moment))
@@ -863,8 +1220,13 @@ impl Log<'_> {
     }
 }
 
+fn writes_now(chain: &Chain, people: &People, device: &DeviceId, member: &MemberId) -> bool {
+    matches!(chain.role(member).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(device, people.next)
+}
+
 fn is_after(at: &Reached, moment: &Moment) -> bool {
-    at.chain >= moment.chain_loss && at.people >= moment.people_loss
+    // A line of version 1 does not say when it was signed: they end with the first line of this version.
+    at.old.is_none() && at.chain >= moment.chain_loss && at.people >= moment.people_loss
 }
 
 /// The body and the signature of the bytes of a line.

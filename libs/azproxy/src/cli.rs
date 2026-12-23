@@ -530,7 +530,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     if matches!(subject, Subject::File(_)) && parsed.has("version") {
         return Err(Failure::usage("deploy: the version of a file is written in it. --version names the number of a build made from a folder, or the version that --percent gives a share to"));
     }
-    if matches!(subject, Subject::File(_)) && parsed.has("allow") {
+    if matches!(subject, Subject::File(_)) && (parsed.has("allow") || parsed.has("allow-found")) {
         return Err(Failure::usage("deploy: --allow goes with a folder: the file is made already"));
     }
     let hosts = hosts_of(parsed, &meta.site.hosts, path)?;
@@ -571,7 +571,11 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             };
             let allow: Vec<String> = parsed.values("allow").iter().map(|word| (*word).to_string()).collect();
             let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|place| (*place).to_string()).collect();
-            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)?, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
+            let valid_days = packager::file_valid_days(parsed)?;
+            if parsed.has("allow-found") {
+                packager::allow_found(folder, &allow, &limits.sdt, err)?;
+            }
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
             for note in &built.notes {
                 let _ = writeln!(err, "azproxy: {note}");

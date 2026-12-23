@@ -98,7 +98,9 @@ fn refuse_reach(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<()
         return Ok(());
     };
     let enough = if plan.engine == "postgres" {
-        "a role that owns no other database (CREATE ROLE restorer LOGIN CREATEDB)".to_string()
+        "a role that owns no other database (CREATE ROLE restorer LOGIN CREATEDB). \
+A database that this role restored before is its own: as an administrator, run REASSIGN OWNED BY restorer TO another_role in each of them"
+            .to_string()
     } else {
         // In a GRANT an underscore stands for any character.
         format!("a user with GRANT ALL ON `{}`.* alone", target.replace('_', "\\_"))

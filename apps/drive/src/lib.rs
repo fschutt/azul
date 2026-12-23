@@ -293,6 +293,9 @@ mod l10n;
 /// Links of an encrypted drive that open in a browser: Share, and "My links".
 #[cfg(feature = "encryption")]
 mod links;
+/// The older versions of a file on an encrypted drive, and the way back.
+#[cfg(feature = "encryption")]
+mod versions;
 /// "Restore as of..." of an Azlin drive (Options > Drives, the drive's menu).
 mod restore;
 #[cfg(test)]
@@ -1213,6 +1216,9 @@ pub(crate) enum Popup {
     /// Share on an encrypted drive, and "My links".
     #[cfg(feature = "encryption")]
     Links(Box<links::Dialog>),
+    /// The versions of a file on an encrypted drive.
+    #[cfg(feature = "encryption")]
+    Versions(Box<versions::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4130,6 +4136,8 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
         #[cfg(feature = "encryption")]
         Outcome::Links(outcome) => links::finished(&mut info, s, outcome),
+        #[cfg(feature = "encryption")]
+        Outcome::Versions(outcome) => versions::finished(&mut info, &handle, s, outcome),
         Outcome::Sync(outcome) => {
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }

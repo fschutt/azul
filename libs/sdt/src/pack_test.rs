@@ -284,12 +284,39 @@ fn a_private_key_in_a_text_file_is_refused_with_its_line() {
     let out_dir = TempDir::new("sdt-pack-out");
     site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
-    put(dir.path(), "notes.txt", "my notes\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n");
+    put(dir.path(), "notes.txt", &format!("my notes\n-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", "MI1e".repeat(16)));
     let out = out_dir.path().join("x.sdt");
     let error = fails(run(dir.path(), &out), "sdt-pack-secret-content", "notes.txt line 2: holds a private key");
     assert!(error.detail.contains("\"allow\": [\"/notes.txt\"]"), "{error}");
     let named = Setup { allow: vec!["/notes.txt".to_string()], ..Setup::default() };
     run_with(dir.path(), &out, &named).unwrap();
+}
+
+/// The files of popular plugins of WordPress: a list of authorities, code that writes keys, and a README with a key to try things with.
+#[test]
+fn what_libraries_bring_is_told_from_a_secret_and_the_rest_is_listed_at_once() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    let key = |label: &str| format!("-----BEGIN {label}PRIVATE KEY-----\n{}\n-----END {label}PRIVATE KEY-----\n", "MI1e".repeat(16));
+    site(dir.path(), &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "lib/cacerts.pem", "# all\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    put(dir.path(), "lib/PKCS8.php", "<?php\n/*\n * -----BEGIN ENCRYPTED PRIVATE KEY-----\n * -----BEGIN PRIVATE KEY-----\n */\nreturn \"-----BEGIN PRIVATE KEY-----\\r\\n\" . chunk_split($key, 64);\n");
+    run(dir.path(), &out).unwrap();
+    put(dir.path(), "lib/README.md", &format!("Example:\n{}", key("RSA ")));
+    put(dir.path(), "lib/server.pem", &key(""));
+    let all = |allow: &[String]| suspects(dir.path(), allow, AZPROXY_VERSION, &Limits::default()).unwrap();
+    let error = fails(run(dir.path(), &out), "sdt-secret-name", "2 files look like secrets: lib/README.md (a private key on line 2), lib/server.pem (it matches *.pem)");
+    assert!(error.detail.contains("--allow-found") && !error.detail.contains("needs --allow"), "{error}");
+    put(dir.path(), ".env", "K=V");
+    let error = fails(run(dir.path(), &out), "sdt-secret-name", "3 files look like secrets");
+    assert!(error.detail.contains("but for .env: each of these needs --allow PATH"), "{error}");
+    assert_eq!(all(&[]).iter().map(|one| (one.path.as_str(), one.is_own())).collect::<Vec<_>>(), [("/.env", true), ("/lib/README.md", false), ("/lib/server.pem", false)]);
+    let named = crate::sitefill::allow(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), &["/lib/README.md".to_string(), "/lib/server.pem".to_string()], AZPROXY_VERSION).unwrap();
+    fs::write(dir.path().join(sitefile::FILE), named).unwrap();
+    assert_eq!(all(&[".env".to_string()]), []);
+    run_with(dir.path(), &out, &Setup { allow: vec![".env".to_string()], ..Setup::default() }).unwrap();
 }
 
 #[test]
@@ -457,14 +484,15 @@ fn the_wordpress_template_asks_for_wordpress_and_the_plugin_before_it_packages()
     let error = fails(run(dir.path(), &out), "sdt-pack-file", "app/wp-includes/version.php is not in the folder, and app/wp-config.php is");
     assert!(error.detail.contains("unpack the WordPress release"), "{error}");
     put(dir.path(), "app/wp-includes/version.php", "<?php $wp_version = '7.2';");
-    let error = fails(run(dir.path(), &out), "sdt-pack-file", "app/wp-content/db.php is not in the folder");
-    assert!(error.detail.contains("SQLite Database Integration"), "{error}");
-    put(dir.path(), "app/wp-content/db.php", "<?php // drop-in");
     let error = fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json run.jobs wp-cron command: /app/wp-cron.php is not in the folder");
     assert!(error.detail.contains("so it would be app/wp-cron.php"), "{error}");
     put(dir.path(), "app/wp-cron.php", "<?php // cron");
     put(dir.path(), "app/index.php", "<?php require __DIR__ . '/wp-blog-header.php';");
+    // Without the file of the SQLite plugin it is packaged too: a site that goes live has a database of its own.
+    assert!(run(dir.path(), &out).unwrap().warnings.iter().any(|warning| warning.contains("needs a MySQL or MariaDB database")));
+    put(dir.path(), "app/wp-content/db.php", "<?php // drop-in");
     let made = run(dir.path(), &out).unwrap();
+    assert!(!made.warnings.iter().any(|warning| warning.contains("MariaDB")), "{:?}", made.warnings);
     assert_eq!((made.kind, made.hosts.clone()), (Kind::Wasix, vec!["docs.example.org".to_string()]));
     let (_, opened) = open(&out, &made);
     let run = opened.meta.run.as_ref().unwrap();

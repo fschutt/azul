@@ -90,12 +90,15 @@ struct Seen {
     /// The newest epoch this device has read the index of a space in, sealed under its key.
     #[serde(default)]
     indexes: BTreeMap<String, u32>,
+    /// How often this device has found out that what it had read of a log was not the right history.
+    #[serde(default)]
+    turns: BTreeMap<String, u32>,
     /// The last line of each log that counts, under `space/log`.
     #[serde(default)]
     logs: BTreeMap<String, crate::log::Seen>,
-    /// The losses after which the logs of each space were closed: the numbers in the chain and in the people log.
+    /// The losses after which the logs of each space were closed: the numbers in the chain and in the people log, with the hashes there.
     #[serde(default)]
-    closed: BTreeMap<String, (u64, u64)>,
+    closed: BTreeMap<String, String>,
     /// How many entries of the people log this device has gone over the spaces for.
     #[serde(default)]
     passed: u64,
@@ -236,10 +239,11 @@ fn seen_file(host: &Host) -> PathBuf {
     host.state.join(format!("seen-{}.json", entry.rsplit('/').next().unwrap_or(&entry)))
 }
 
-/// The copies of the signed logs of the account `account` (its id in hexadecimal digits).
-fn kept(host: &Host, account: &str) -> Kept {
+/// The copies of the signed logs of the account, for this device: one that joins again starts over, whatever it was shown before.
+fn kept(host: &Host, stored: &Stored) -> Result<Kept> {
     let entry = entry_of(&host.service);
-    Kept::at(host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry))).join(account))
+    let device = hex(stored.open()?.0.id.as_bytes());
+    Ok(Kept::at(host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry))).join(&stored.account).join(device)))
 }
 
 fn load_seen(host: &Host) -> Result<Seen> {
@@ -371,7 +375,7 @@ impl Service {
             _ => Some(hold_connect(&host)?),
         };
         let known = load_stored(&host)?;
-        let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, &stored.account));
+        let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, stored)).transpose()?;
         let people = People::load(host.drive.as_ref(), copies.unwrap_or_default())?;
         match (known, people) {
             (None, None) => Service::found(host, login, None),
@@ -399,7 +403,8 @@ impl Service {
         if stored.account != hex(people.account.as_bytes()) {
             return Err(corrupt(&host.service, "it holds another account than the one this device joined"));
         }
-        if let Some(pin) = &load_seen(&host)?.people {
+        // A device that has copies has compared them.
+        if let Some(pin) = load_seen(&host)?.people.filter(|_| !people.was_known).as_ref() {
             check_pin("the account", pin, people.head_as_of(pin.0 + 1))?;
         }
         let (keys, member, names) = stored.open()?;
@@ -413,6 +418,12 @@ impl Service {
     /// spaces since (the program stopped in between, or a member took its own device out), an owner does.
     /// What fails keeps nobody from connecting: a space says it again when it is opened.
     fn go_on(&self) {
+        let (drive, keys) = (self.inner.host.drive.as_ref(), &self.inner.me.keys);
+        let _ = self.inner.people().and_then(|mut people| people.take_back(drive, &keys.id));
+        if self.inner.is_owner().unwrap_or(false) {
+            let _ = self.inner.people().and_then(|mut people| people.settle_fork(drive, keys));
+        }
+        self.inner.say_again();
         let _ = self.raise();
         let _ = self.inner.end_old_codes();
         let due = || -> Result<bool> {
@@ -476,7 +487,7 @@ impl Service {
         stored.account = hex(people.account.as_bytes());
         save_stored(&host, &stored)?;
         let account = people.account;
-        let people = People::load(host.drive.as_ref(), kept(&host, &stored.account))?.unwrap_or(people);
+        let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.unwrap_or(people);
         let service = Service::over(host, Me { keys, member, names, account }, people)?;
         // The next connection tries it again.
         let _ = service.raise();
@@ -510,7 +521,7 @@ impl Service {
         let invite = SecretKeys::of_secret(&secret)?;
         check_drive(&host)?;
         let _held = hold_connect(&host)?;
-        let mut people = People::load(host.drive.as_ref(), kept(&host, &text.account))?.ok_or_else(|| missing("the account"))?;
+        let mut people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
         if hex(people.account.as_bytes()) != text.account {
             return Err(denied("this code is of another account"));
         }
@@ -524,7 +535,8 @@ impl Service {
                 if !people.devices.contains_key(&device) {
                     // A join that stopped: its keys are used again.
                     Some(stored)
-                } else if people.is_removed(&device) {
+                } else if people.is_removed(&device) || People::load(host.drive.as_ref(), kept(&host, &stored)?)?.is_some_and(|people| people.is_forked()) {
+                    // It was taken out, or it has read another list than the others and adds nothing any more: it starts over.
                     None
                 } else {
                     return Err(conflict("this device (it has joined this account already)"));
@@ -560,16 +572,13 @@ impl Service {
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
         if let Err(e) = people.append(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
             // A drive that sends a write again can refuse the second one because the first is there.
-            let in_already = People::load(host.drive.as_ref(), kept(&host, &hex(people.account.as_bytes())))?.filter(|people| people.devices.contains_key(&keys.id));
-            match in_already {
-                Some(now) => people = now,
-                None => {
-                    if matches!(e, DriveError::Denied { .. }) {
-                        // Not in, for good. The refusal is what matters, not an entry that stays.
-                        let _ = host.keyring.delete(&entry_of(&host.service));
-                    }
-                    return Err(e);
+            let in_already = People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id));
+            if !in_already {
+                if matches!(e, DriveError::Denied { .. }) {
+                    // Not in, for good. The refusal is what matters, not an entry that stays.
+                    let _ = host.keyring.delete(&entry_of(&host.service));
                 }
+                return Err(e);
             }
         }
         for (space, sealed) in &package.spaces {
@@ -578,6 +587,9 @@ impl Service {
         // The package opens with the code only, and the code is used up. A delete that fails leaves
         // a sealed object that nobody needs.
         let _ = host.drive.delete(&at);
+        // What an earlier device of this computer has seen says nothing about this one.
+        change_seen(&host, |seen| *seen = Seen::default())?;
+        let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.ok_or_else(|| missing("the account"))?;
         let account = people.account;
         Service::over(host, Me { keys, member, names, account }, people)
     }
@@ -876,12 +888,19 @@ impl Service {
         let entries = self.inner.people()?.next;
         let mut first = self.inner.end_old_codes().and_then(|()| self.inner.clear_packages());
         let mut waiting = Vec::new();
+        let mut spaces = Vec::new();
         for id in self.space_ids()? {
-            match Space::open_any(self, id).and_then(|space| Ok((space.settle()?, space.name().to_string()))) {
-                Ok((true, name)) => waiting.push(name),
-                Ok((false, _)) => {}
+            match Space::open_any(self, id).and_then(|space| Ok((space.settle_keys()?, space))) {
+                Ok((waits, space)) => {
+                    waiting.extend(waits.then(|| space.name().to_string()));
+                    spaces.push(space);
+                }
                 Err(e) => first = first.and(Err(e)),
             }
+        }
+        // The keys of all spaces are first: a log can be long.
+        for space in spaces {
+            first = first.and(space.close_logs());
         }
         // A space that is damaged is so the next time, too: only what the drive failed at is done again.
         if !first.as_ref().is_err_and(of_the_drive) {
@@ -1180,8 +1199,12 @@ impl Inner {
     fn remember(&self, people: &People) -> Result<()> {
         let pin = (people.next.saturating_sub(1), hex(people.head.as_bytes()));
         change_seen(&self.host, |seen| {
+            if people.was_wrong {
+                // What was done in the spaces was done for another list.
+                (seen.passed, seen.closed) = (0, BTreeMap::new());
+            }
             // Another window of this device may be ahead.
-            if seen.people.as_ref().is_none_or(|have| have.0 <= pin.0) {
+            if people.was_wrong || seen.people.as_ref().is_none_or(|have| have.0 <= pin.0) {
                 seen.people = Some(pin);
             }
         })
@@ -1202,23 +1225,32 @@ impl Inner {
     }
 
     /// After which losses the logs of `space` were closed last, as far as this device knows.
-    pub(crate) fn closed_logs(&self, space: &SpaceId) -> Result<Option<(u64, u64)>> {
-        Ok(load_seen(&self.host)?.closed.get(&hex(space.as_bytes())).copied())
+    pub(crate) fn closed_logs(&self, space: &SpaceId) -> Result<Option<String>> {
+        Ok(load_seen(&self.host)?.closed.get(&hex(space.as_bytes())).cloned())
     }
 
-    pub(crate) fn remember_closed_logs(&self, space: &SpaceId, loss: (u64, u64)) -> Result<()> {
+    pub(crate) fn remember_closed_logs(&self, space: &SpaceId, loss: String) -> Result<()> {
         change_seen(&self.host, |seen| {
             seen.closed.insert(hex(space.as_bytes()), loss);
         })
     }
 
     /// The last line of a log of `space` that this device has read.
-    pub(crate) fn seen_log(&self, space: &SpaceId, log: &str) -> Result<Option<crate::log::Seen>> {
-        Ok(load_seen(&self.host)?.logs.get(&log_place(space, log)).cloned())
+    pub(crate) fn seen_log(&self, space: &SpaceId, log: &str) -> Result<(u32, Option<crate::log::Seen>)> {
+        let (seen, name) = (load_seen(&self.host)?, log_place(space, log));
+        Ok((seen.turns.get(&name).copied().unwrap_or(0), seen.logs.get(&name).cloned()))
+    }
+
+    pub(crate) fn forget_log(&self, space: &SpaceId, log: &str) -> Result<()> {
+        change_seen(&self.host, |seen| {
+            let name = log_place(space, log);
+            seen.logs.remove(&name);
+            *seen.turns.entry(name).or_default() += 1;
+        })
     }
 
     pub(crate) fn remember_log(&self, space: &SpaceId, log: &str, place: crate::log::Seen) -> Result<()> {
-        if self.seen_log(space, log)?.is_some_and(|seen| seen.number >= place.number) {
+        if self.seen_log(space, log)?.1.is_some_and(|seen| seen.number >= place.number) {
             return Ok(());
         }
         change_seen(&self.host, |seen| {
@@ -1305,8 +1337,25 @@ impl Inner {
         Ok(())
     }
 
+    /// Says again what this device said and was lost, because the drive had another list than it had read, and that one was right.
+    fn say_again(&self) {
+        let again = self.people().map(|people| people.to_say_again(&self.me.keys.id)).unwrap_or_default();
+        for (key, what) in again {
+            let Ok(mut people) = self.people() else { return };
+            if people.is_to_say_again(&what) {
+                let said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
+                if !crate::places::is_settled(&said) || (said.is_err() && people.waits_for_another_device(&what)) {
+                    // It waits for the next time.
+                    continue;
+                }
+            }
+            people.kept.forget(&key);
+        }
+    }
+
     /// Appends `what` to the people log and answers its number.
     pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<u64> {
+        self.say_again();
         let mut people = self.people()?;
         people.append(self.host.drive.as_ref(), what, &self.me.keys, second)?;
         self.remember(&people)?;

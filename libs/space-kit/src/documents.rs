@@ -417,6 +417,10 @@ pub struct Document {
     key_state: State,
     /// The ends of the two logs in the states that lines named.
     ends: BTreeMap<State, Hash32>,
+    /// The number of the line that was judged last, and the state that the lines up to it have reached.
+    reached: Option<(u64, State)>,
+    /// The two logs have another history than when the keys were read.
+    other_history: bool,
     /// The hashes of the last files of lines that were read.
     files: BTreeMap<u64, Hash32>,
     /// The line of this device that the drive gave no answer to, and its number. It may be there, or come while the request is
@@ -554,6 +558,8 @@ impl Document {
             cut_short: false,
             key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
+            reached: None,
+            other_history: false,
             files: BTreeMap::new(),
             unclear: None,
         })
@@ -687,8 +693,7 @@ impl Document {
             return Ok(false);
         }
         let before = (self.state(), self.newest_key());
-        self.people.refresh(self.drive.as_ref())?;
-        self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
+        self.read_lists()?;
         self.read_keys()?;
         if self.key_due() && matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
             self.end_dated_links()?;
@@ -741,8 +746,7 @@ impl Document {
             if look > 0 {
                 std::thread::sleep(LOOK_AGAIN);
             }
-            self.people.refresh(self.drive.as_ref())?;
-            self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
+            self.read_lists()?;
         }
         // Once for each call from outside, however many such lines there are.
         self.waited = true;
@@ -751,7 +755,31 @@ impl Document {
 
     fn append(&mut self, what: &ChainOp) -> Result<()> {
         let Me::Member(svc, _) = &self.me else { return Err(denied("a guest changes nobody's rights")) };
-        self.chain.append(self.drive.as_ref(), &mut self.people, &svc.me.keys, |_, _| Ok(Some(what.clone())))
+        let svc = Arc::clone(svc);
+        self.with_lists(|doc| doc.chain.append(doc.drive.as_ref(), &mut doc.people, &svc.me.keys, |_, _| Ok(Some(what.clone()))))
+    }
+
+    /// Reads what came to the two logs.
+    fn read_lists(&mut self) -> Result<()> {
+        self.with_lists(|doc| {
+            doc.people.refresh(doc.drive.as_ref())?;
+            doc.chain.refresh(doc.drive.as_ref(), &mut doc.people).map(|_| ())
+        })
+    }
+
+    /// Does something that may read the two logs. When one of them has another history then than before (`places`), what was
+    /// known by the old one is looked at anew.
+    fn with_lists(&mut self, act: impl FnOnce(&mut Document) -> Result<()>) -> Result<()> {
+        let before = self.state();
+        let heads = |doc: &Document| (doc.people.head_as_of(before.people), doc.chain.head_as_of(before.chain));
+        let were = heads(self);
+        let done = act(self);
+        if heads(self) != were {
+            self.ends.clear();
+            self.reached = None;
+            self.other_history = true;
+        }
+        done
     }
 
     // ==== links ====
@@ -896,6 +924,10 @@ impl Document {
     /// One that names a state that is not there is neither: it could be there tomorrow. The keys end before it until somebody
     /// who shares here has said that this state never was, as with the lines ([`Document::judge`]).
     fn read_keys(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.other_history) {
+            self.keys.clear();
+            (self.key_files, self.key_state) = (0, State { people: 0, chain: 0 });
+        }
         let mut found: Vec<KeyBody> = Vec::new();
         let files_before = self.key_files;
         let mut before = self.key_state;
@@ -950,7 +982,7 @@ impl Document {
         if is_new {
             // An entry may have said before that a line was sealed under a key that is not there. Whoever knows
             // the key knows that, too.
-            self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
+            self.read_lists()?;
         }
         Ok(())
     }
@@ -958,7 +990,7 @@ impl Document {
     /// The key in `bytes`, if somebody made it who may, in a state that is not before `since`.
     fn signed_key(&mut self, number: u32, bytes: &[u8], since: State) -> Result<KeyFile> {
         let Some((raw, sig)) = parts(bytes) else { return Ok(KeyFile::None) };
-        let Ok(body) = serde_json::from_slice::<KeyBody>(raw) else { return Ok(KeyFile::None) };
+        let Ok(mut body) = serde_json::from_slice::<KeyBody>(raw) else { return Ok(KeyFile::None) };
         if body.v != 1 || body.space != hex(self.space.as_bytes()) || body.doc != hex(&self.folder) || body.number != number {
             return Ok(KeyFile::None);
         }
@@ -978,12 +1010,16 @@ impl Document {
         if self.is_ahead(state) {
             return Ok(KeyFile::Ahead(self.missing(state), crate::places::file_hash(bytes)));
         }
+        if self.ends(state).is_none_or(|ends| hex(ends.as_bytes()) != body.ends) {
+            // (As with a line: it is judged as of the key before it.)
+            body.state = if since.chain > 0 { since } else { self.begun() };
+        }
+        let state = body.state;
         if state.people < since.people || state.chain < since.chain {
             return Ok(KeyFile::None);
         }
-        let known = self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
         let may = self.right_of(&body.by, state) >= Some(Right::Edit);
-        Ok(if known && may && self.verify(&body.by, KEY_DOMAIN, raw, sig) { KeyFile::Key(Box::new(body)) } else { KeyFile::None })
+        Ok(if may && self.verify(&body.by, KEY_DOMAIN, raw, sig) { KeyFile::Key(Box::new(body)) } else { KeyFile::None })
     }
 
     /// Which of the two logs does not reach `state`.
@@ -1000,8 +1036,7 @@ impl Document {
         } else {
             self.append(&ChainOp::Never { files })?;
         }
-        self.people.refresh(self.drive.as_ref())?;
-        self.chain.refresh(self.drive.as_ref(), &mut self.people).map(|_| ())
+        self.read_lists()
     }
 
     /// The keys of the space, read again: it gets a new one when somebody goes.
@@ -1053,8 +1088,7 @@ impl Document {
             let mine = space.document_keys()?;
             let (space_epoch, space_key) = mine.last().cloned().ok_or_else(|| corrupt("a space", "it has no key"))?;
             self.me = Me::Member(Arc::clone(&svc), mine);
-            self.people.refresh(self.drive.as_ref())?;
-            self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
+            self.read_lists()?;
             self.read_keys()?;
             if !self.key_due() && (!anyway || self.key_files > files_before) {
                 // Another device has made it meanwhile.
@@ -1121,7 +1155,39 @@ impl Document {
     /// Everybody has to come to the same answer whenever they read. So a line that names a state or a key that is
     /// not there is neither taken nor passed over: it could be there tomorrow. The log ends before it until
     /// that is settled ([`Document::settle`]).
+    ///
+    /// A line that names a state of a history that was lost since is judged by what the lines before it have reached, as in
+    /// the logs of a space. It counts no more than one that names an older state, and no less.
     fn judge(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
+        let before = self.reached.filter(|(last, _)| last + 1 == number).map(|(_, state)| state);
+        let judged = self.judge_after(before, number, prev, bytes)?;
+        if matches!(judged, Judged::Line(_)) && self.reached.is_none_or(|(last, _)| last != number) {
+            self.reached = before.map(|state| (number, state));
+        }
+        Ok(judged)
+    }
+
+    /// The state in which the document was begun.
+    fn begun(&self) -> State {
+        self.chain.log_begun(&hex(&self.folder)).map_or(State { people: 0, chain: 0 }, |at| State { people: at.people, chain: at.chain })
+    }
+
+    /// The state that the lines before `number` have reached: that of the last one that names one of these histories.
+    fn reached_before(&mut self, number: u64) -> Result<State> {
+        for number in (1..number).rev() {
+            let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT)? else { continue };
+            let Some((raw, sig)) = parts(&bytes) else { continue };
+            let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { continue };
+            let ours = body.v == 1 && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+            let named = self.ends(body.state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
+            if ours && named && self.verify(&body.by, LINE_DOMAIN, raw, sig) {
+                return Ok(body.state);
+            }
+        }
+        Ok(self.begun())
+    }
+
+    fn judge_after(&mut self, before: Option<State>, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let mut line = DocumentLine { number, at: 0, said: None };
         let over = |line: DocumentLine| Ok(Judged::Line(line));
         let Ok(bytes) = bytes else { return over(line) };
@@ -1157,9 +1223,15 @@ impl Document {
         if !is_known(self) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
             return over(line);
         }
-        if self.ends(state).is_none_or(|ends| hex(ends.as_bytes()) != body.ends) {
-            return over(line);
-        }
+        let state = if self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends) {
+            state
+        } else {
+            match before {
+                Some(before) => before,
+                None => self.reached_before(number)?,
+            }
+        };
+        self.reached = Some((number, state));
         let right = self.right_of(&body.by, state).filter(|right| *right >= Right::Comment);
         let (Some(right), Some(person)) = (right, self.person_of(&body.by)) else { return over(line) };
         if body.epoch > self.newest_key() {
