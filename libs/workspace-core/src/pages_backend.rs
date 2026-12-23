@@ -28,7 +28,7 @@ use crate::{
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, Smaller},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -292,6 +292,15 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Refused`] with the words of what is wrong with it (it is gone, it is damaged, it is no page).
     fn read_file(&self, _path: &str) -> Result<PageFile, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// What the `azproxy.json` of a folder has made smaller when the folder is deployed.
+    ///
+    /// # Errors
+    ///
+    /// The folder has no such file, or it cannot be read.
+    fn smaller(&self, _folder: &str) -> Result<Vec<Smaller>, PagesError> {
         Err(PagesError::NotBuilt("azproxy"))
     }
 

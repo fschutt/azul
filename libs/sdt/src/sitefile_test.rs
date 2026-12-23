@@ -310,3 +310,13 @@ fn the_line_of_a_path() {
     assert!(check_names(text, NOW).is_ok(), "a file that is filled in later may lack the site");
     assert!(check_names("{ \"format\": 3, \"page\": [] }", NOW).is_err());
 }
+
+#[test]
+fn one_word_turns_the_optimizer_off() {
+    let all = read(&site(""));
+    assert!(all.meta.optimize.pictures && all.meta.optimize.texts && all.meta.optimize.variants.len() == 2);
+    let off = read(&site(r#""optimize": false"#));
+    assert!(!off.meta.optimize.pictures && !off.meta.optimize.texts && off.meta.optimize.variants.is_empty());
+    assert_eq!(off.signed, read(&site(r#""optimize": { "pictures": false, "texts": false, "variants": [] }"#)).signed);
+    assert_eq!(parse(&site(r#""optimize": true"#), NOW).expect_err("true says nothing").code, "sdt-toml-type");
+}

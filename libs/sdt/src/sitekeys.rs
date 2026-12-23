@@ -23,6 +23,8 @@ pub enum Shape {
     /// A whole number from the first to the second, with an example.
     Int(u64, u64, u64),
     Flag(bool),
+    /// `false` and nothing else.
+    Off,
     /// A list of texts, with an example of one.
     Texts(&'static str),
     /// A list of these words.
@@ -266,7 +268,9 @@ static LIMIT: [Key; 5] = [
     key("scope", "site: every request counts. app: only requests that reach the app. Default: site.", Shape::Word(&["site", "app"])),
 ];
 
-static OPTIMIZE: [Key; 2] = [
+static OPTIMIZE: [Key; 4] = [
+    key("pictures", "false sends each picture only as it is in the folder. Without it a browser gets AVIF or WebP where that is smaller and looks the same.", Shape::Flag(false)),
+    key("texts", "false leaves the comments and the spaces in styles, scripts and SVG pictures. Licences stay in any case.", Shape::Flag(false)),
     key("variants", "Compressed copies of each file: br, gzip.", Shape::Words(&["br", "gzip", "zstd"])),
     key("hashed_names", "Files whose name holds a hash and that never change: detect, off or a list of paths. Default: detect.", Shape::OneOf(&[Shape::Word(&["detect", "off"]), Shape::Texts("/static/*")])),
 ];
@@ -365,7 +369,7 @@ pub static ROOT: [Key; 25] = [
     key("limits", "How often a path may be asked for.", Shape::Rows(&LIMIT)).was("limit"),
     key("cache", "How long a browser keeps the files.", Shape::Rows(&CACHE)),
     key("app_cache", "The answers of the app that the proxy keeps.", Shape::Table(&APP_CACHE)),
-    key("optimize", "What the packager makes smaller.", Shape::Table(&OPTIMIZE)),
+    key("optimize", "What the packager makes smaller: everything, unless something is turned off here. false turns all of it off.", Shape::OneOf(&[Shape::Table(&OPTIMIZE), Shape::Off])),
     key("types", "The media type of an extension.", Shape::Map("webmanifest", "application/manifest+json")),
     key("health", "The page that shows that the app is well.", Shape::Table(&HEALTH)),
     key("relay", "The database of the site.", Shape::Table(&RELAY)),
@@ -403,6 +407,7 @@ impl Shape {
             Shape::Word(words) => text(words.first().unwrap_or(&"")),
             Shape::Int(_, _, example) => example.to_string(),
             Shape::Flag(example) => example.to_string(),
+            Shape::Off => "false".to_string(),
             Shape::Texts(example) => format!("[{}]", text(example)),
             Shape::Words(words) => format!("[{}]", text(words.first().unwrap_or(&""))),
             Shape::Ints(_, _, example) => format!("[{example}]"),

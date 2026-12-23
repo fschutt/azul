@@ -113,6 +113,18 @@ pub fn base64_std(bytes: &[u8]) -> String {
     out
 }
 
+/// Whether an `Accept` header names `kind` itself, with a `q` that is not 0. A browser names the kinds of pictures it knows: `*/*` and
+/// `image/*` are said by those too that know none of them. One that opens the address as a page says `text/html`: the person may keep the file
+/// under its name, so it is the file of the site.
+#[must_use]
+pub fn accepts(accept: &str, kind: &str) -> bool {
+    let named = |wanted: &str| accept.split(',').any(|item| item.split(';').next().is_some_and(|name| name.trim().eq_ignore_ascii_case(wanted)));
+    !named("text/html") && accept.split(',').any(|item| {
+        let mut parts = item.split(';').map(str::trim);
+        parts.next().is_some_and(|name| name.eq_ignore_ascii_case(kind)) && parts.find_map(|part| part.strip_prefix("q=").or_else(|| part.strip_prefix("Q="))).is_none_or(|q| q.trim().parse::<f32>().is_ok_and(|q| q > 0.0))
+    })
+}
+
 #[cfg(test)]
 #[path = "text_test.rs"]
 mod tests;

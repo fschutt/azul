@@ -15,10 +15,15 @@ use azlin_sdt::{
     builds::LocalLedger,
     keys::OwnerKeys,
     convert::{self, Conversion},
+    fate::Fates,
+    hashed::Years,
     limits::{bytes_text, Limits as SdtLimits},
     pack, pack_checks, parts,
     partfile::PartFile,
-    sitefile, sitefill, siteschema,
+    sent::{Bytes, Sent},
+    sitefile, sitefill,
+    sitemeta::Kind,
+    siteschema,
     templates::{self, Template},
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
@@ -78,6 +83,28 @@ struct Made<'a> {
     version: u64,
     root: &'a [u8],
     publisher: &'a [u8],
+    /// What became of each file; nothing for a file that was only written in the new form.
+    fates: &'a Fates,
+    /// How many photos do not say any more where they were taken.
+    places: usize,
+    sent: Sent,
+    years: Years,
+}
+
+/// What a browser keeps for a year without asking, and what says so; nothing for a site without such files.
+fn years_line(years: &Years) -> String {
+    let said: Vec<String> = [(years.by_name, "with a hash in the name"), (years.listed, "on the list hashed_names")].into_iter().filter(|(count, _)| *count > 0).map(|(count, why)| format!("{} {why}", count_text(count, "file"))).collect();
+    if said.is_empty() { String::new() } else { format!("kept by a browser for a year: {}\n", said.join(", ")) }
+}
+
+/// What a visitor gets, in one line; nothing for a site where nothing became smaller.
+fn sent_line(sent: &Sent) -> String {
+    let of = |bytes: &Bytes| format!("{} to {}", bytes_text(bytes.before), bytes_text(bytes.after));
+    if sent.all.after >= sent.all.before {
+        return String::new();
+    }
+    let page = sent.page.as_ref().map_or_else(String::new, |page| format!(", first page {}", of(page)));
+    format!("sent to a visitor: {}{page}\n", of(&sent.all))
 }
 
 /// The lines that say what was made; the last one says what to type next when `next` is set.
@@ -92,15 +119,50 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
         made.version,
         &hex(made.root)[..16],
     );
+    text.push_str(&sent_line(&made.sent));
+    text.push_str(&made.fates.report());
+    if made.places > 0 {
+        text.push_str(&format!("the place where it was taken is out of {}\n", count_text(made.places, "photo")));
+    }
+    text.push_str(&years_line(&made.years));
     if next {
         text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
     }
     text
 }
 
+/// `--files`: a line for each file, the one with the most bytes for a visitor first: the bytes in the folder, the bytes that go out, and what
+/// became of it. A PHP file runs on the server, so its bytes go to nobody.
+fn files_text(made: &pack::Packaged) -> String {
+    let runs = |file: &&pack::PackedFile| made.kind == Kind::Wasix && file.path.to_ascii_lowercase().ends_with(".php");
+    let (php, mut sent): (Vec<_>, Vec<_>) = made.list.iter().partition(runs);
+    sent.sort_by(|a, b| b.bytes.after.cmp(&a.bytes.after).then_with(|| a.path.cmp(&b.path)));
+    let mut text = format!("{:>12} {:>12}  file\n", "in folder", "sent");
+    for file in sent {
+        let mut said = made.fates.of_file(&file.path);
+        if file.keep.for_a_year() {
+            said.push_str("; kept for a year: the file ");
+            said.push_str(file.keep.text());
+        }
+        text.push_str(&format!("{:>12} {:>12}  {}  {said}\n", file.bytes.before, file.bytes.after, file.path));
+    }
+    if !php.is_empty() {
+        text.push_str(&format!("not sent, because PHP runs on the server: {}\n", count_text(php.len(), "file")));
+    }
+    text
+}
+
+/// Writes what [`package_folder`] made for `package`: the list of `--files`, then the lines that every run has.
+pub(crate) fn say_made(parsed: &Parsed, out: &mut dyn Write, from: &str, to: &str, made: &pack::Packaged) -> Result<(), Failure> {
+    if parsed.has("files") {
+        say(out, &files_text(made))?;
+    }
+    say(out, &made_text(from, to, made, true))
+}
+
 /// The lines that say what [`package_folder`] made.
 pub(crate) fn made_text(from: &str, to: &str, made: &pack::Packaged, next: bool) -> String {
-    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher }, next)
+    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher, fates: &made.fates, places: made.places, sent: made.sent, years: made.years }, next)
 }
 
 /// What to package.
@@ -235,10 +297,23 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
         }
     };
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
-    let made = pack::pack_with(&asked, &halves.own, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
+    #[cfg(feature = "smaller")]
+    let smaller = azlin_optimize::site::Smaller::new(Some(home.dir())).telling(pictures_so_far);
+    #[cfg(feature = "smaller")]
+    let optimizer: Option<&dyn pack::Optimizer> = Some(&smaller);
+    #[cfg(not(feature = "smaller"))]
+    let optimizer: Option<&dyn pack::Optimizer> = None;
+    let made = pack::pack_smaller(&asked, &halves.own, optimizer, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
     notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
     Ok(Built { made, notes })
+}
+
+/// A site with many new pictures takes minutes, and the person sees that it goes on.
+#[cfg(feature = "smaller")]
+fn pictures_so_far(done: usize, all: usize) {
+    // drop: not `eprintln!`, which panics when nobody reads the standard error any more
+    let _ = writeln!(std::io::stderr(), "azproxy: {done} of {all} pictures are done");
 }
 
 /// `azproxy package FOLDER FILE.sdt` and `azproxy package OLD.sdt NEW.sdt`.
@@ -261,9 +336,21 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
         if parsed.has("allow-found") {
             return Err(Failure::usage("package: --allow-found goes with a folder that has an azproxy.json, where it writes the files; for this one give --allow PATH"));
         }
+        if parsed.has("optimize") {
+            return Err(Failure::usage("package: --optimize goes with a folder that has an azproxy.json, where it writes what is made smaller"));
+        }
+        if parsed.has("files") && parsed.has("dry-run") {
+            return Err(Failure::usage("package: --files lists what is in the .sdt file, and --dry-run makes none"));
+        }
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
+    if parsed.has("optimize") && !Path::new(from).is_dir() {
+        return Err(Failure::usage("package: --optimize goes with a folder, where it writes into azproxy.json"));
+    }
+    if parsed.has("files") && !Path::new(from).is_dir() {
+        return Err(Failure::usage("package: --files goes with a folder; a file of an earlier version is written again as it is"));
+    }
     for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history", "lenient"] {
         if parsed.has(flag) {
             return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no azproxy.json (azproxy package REPO --site HOST)")));
@@ -282,6 +369,9 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     if parsed.has("allow-found") {
         allow_found(Path::new(from), &allow, &limits.sdt, err)?;
     }
+    if let Some(words) = parsed.value("optimize") {
+        optimize(Path::new(from), words, &limits.sdt, err)?;
+    }
     let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
@@ -289,8 +379,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     for warning in &built.made.warnings {
         let _ = writeln!(err, "azproxy: warning: {warning}");
     }
-    let made = &built.made;
-    say(out, &made_text(from, to, made, true))?;
+    say_made(parsed, out, from, to, &built.made)?;
     Ok(exit::OK)
 }
 
@@ -303,6 +392,54 @@ pub(crate) fn allow_found(folder: &Path, allow: &[String], limits: &SdtLimits, e
     if rest.is_empty() {
         return Ok(());
     }
+    let paths: Vec<String> = rest.iter().map(|one| one.path.clone()).collect();
+    rewrite(folder, limits, err, |base| sitefill::allow(base, &paths, PROGRAM_VERSION))?;
+    for one in &rest {
+        let _ = writeln!(err, "azproxy: package.allow of {} names {}", sitefile::FILE, one.text());
+    }
+    Ok(())
+}
+
+/// The words of `--optimize`: `pictures`, `texts`, `copies` with commas between them, or `all`, or `none`.
+fn parts_of(words: &str) -> Result<Vec<sitefill::Part>, Failure> {
+    match words {
+        "all" => Ok(sitefill::Part::ALL.to_vec()),
+        "none" => Ok(Vec::new()),
+        words => {
+            if let Some(word) = words.split(',').find(|word| !sitefill::Part::ALL.iter().any(|part| part.word() == *word)) {
+                return Err(Failure::usage(format!("--optimize: {word:?} is not known here: give all, none, or some of pictures, texts and copies (example: --optimize pictures,copies)")));
+            }
+            Ok(sitefill::Part::ALL.into_iter().filter(|part| words.split(',').any(|word| word == part.word())).collect())
+        }
+    }
+}
+
+/// The largest `azproxy.json` that is read for [`optimized`].
+const MAX_SITE_FILE: u64 = 1024 * 1024;
+
+/// What the `azproxy.json` of a folder has made smaller; `None` for a folder without one.
+///
+/// # Errors
+///
+/// (74) for a file that cannot be read, (2) for one that is no `azproxy.json`.
+pub fn optimized(folder: &Path) -> Result<Option<Vec<sitefill::Part>>, Failure> {
+    let path = folder.join(sitefile::FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = azlin_sdt::source::read_plain_file(&path, None, MAX_SITE_FILE).map_err(|error| failure(&error))?;
+    let text = String::from_utf8(bytes).map_err(|_| Failure::new(exit::REFUSED, "sdt-toml-syntax", format!("{} is no text", path.display())))?;
+    sitefill::optimized(&text, PROGRAM_VERSION).map(Some).map_err(|error| failure(&error))
+}
+
+/// `--optimize LIST`: what the packager makes smaller is written into `optimize` of the folder's `azproxy.json`, for this build and the later ones.
+pub(crate) fn optimize(folder: &Path, words: &str, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+    let parts = parts_of(words)?;
+    rewrite(folder, limits, err, |base| sitefill::optimize(base, &parts, PROGRAM_VERSION))
+}
+
+/// Changes the `azproxy.json` of a folder: the new text is written beside it and takes its place in one step. A text that stays as it is is not written.
+fn rewrite(folder: &Path, limits: &SdtLimits, err: &mut dyn Write, change: impl FnOnce(&str) -> azlin_sdt::error::Result<String>) -> Result<(), Failure> {
     let path = folder.join(sitefile::FILE);
     // A folder with the file of before gets its azproxy.json now, as every other run gives it.
     if let Some(text) = sitefile::read(folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?.made {
@@ -310,15 +447,13 @@ pub(crate) fn allow_found(folder: &Path, allow: &[String], limits: &SdtLimits, e
         let _ = writeln!(err, "azproxy: {}", sitefile::made_text(&path));
     }
     let base = fs::read_to_string(&path).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be read: {error}", path.display())))?;
-    let paths: Vec<String> = rest.iter().map(|one| one.path.clone()).collect();
-    let text = sitefill::allow(&base, &paths, PROGRAM_VERSION).map_err(|error| failure(&error))?;
+    let text = change(&base).map_err(|error| failure(&error))?;
+    if text == base {
+        return Ok(());
+    }
     let mut part = PartFile::create(&path, &mut OsRng).map_err(|error| failure(&error))?;
     part.write_all(text.as_bytes()).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be written: {error}", path.display())))?;
-    part.commit().map_err(|error| failure(&error))?;
-    for one in &rest {
-        let _ = writeln!(err, "azproxy: package.allow of {} names {}", sitefile::FILE, one.text());
-    }
-    Ok(())
+    part.commit().map_err(|error| failure(&error))
 }
 
 /// The number of the new file of a migration: one above the old file and one above every build of the hosts that this computer knows,
@@ -367,7 +502,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     part.commit().map_err(|error| failure_of(to, &error))?;
     record_builds(home, &hosts, version, written.build_id, env.now, err);
     let files = container.manifest().files.len();
-    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher }, true))?;
+    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher, fates: &Fates::default(), places: 0, sent: Sent::default(), years: Years::default() }, true))?;
     Ok(exit::OK)
 }
 

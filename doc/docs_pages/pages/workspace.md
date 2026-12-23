@@ -31,7 +31,7 @@ Roll a version out to a share of the visitors. Choose Roll out, pick the version
 
 Preview a version. Choose Preview, pick the version and how long the link lasts. The sheet shows the link with a QR code and a Copy button for as long as the sheet is open. The link is in memory only. Choose End the previews to take every link back.
 
-Roll back. Choose Roll back and confirm. Every server goes back at once, and the newer version stays on the servers.
+Roll back. Choose Roll back and confirm. Every server goes back, and the newer version stays on the servers.
 
 Read the state of the row. A page shows one of these: Served, Paused, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
 

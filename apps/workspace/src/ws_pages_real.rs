@@ -22,7 +22,7 @@ use azworkspace_core::{
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -346,6 +346,20 @@ fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[St
     }
 }
 
+/// What the `azproxy.json` of `folder` has made smaller.
+pub(crate) fn smaller_of(folder: &str) -> Result<Vec<Smaller>, PagesError> {
+    let parts = azproxy::packager::optimized(Path::new(folder)).map_err(|failure| PagesError::Failed(failure.message))?;
+    let parts = parts.ok_or_else(|| PagesError::Refused(Words::new("azworkspace-pages-advanced-no-file").arg("path", folder)))?;
+    Ok(parts
+        .into_iter()
+        .map(|part| match part {
+            azlin_sdt::sitefill::Part::Pictures => Smaller::Pictures,
+            azlin_sdt::sitefill::Part::Texts => Smaller::Texts,
+            azlin_sdt::sitefill::Part::Copies => Smaller::Copies,
+        })
+        .collect())
+}
+
 impl PagesBackend for AzproxyPages {
     fn is_sample(&self) -> bool {
         false
@@ -363,6 +377,10 @@ impl PagesBackend for AzproxyPages {
             PagesError::Refused(Words::new(key).arg("path", path))
         })?;
         Ok(PageFile { path: path.to_string(), name: file.name, hosts: file.hosts, version: file.version, publisher: file.publisher, bytes: file.bytes, modified: file.modified, needs_runner: file.needs_runner, needs_database: file.needs_database })
+    }
+
+    fn smaller(&self, folder: &str) -> Result<Vec<Smaller>, PagesError> {
+        smaller_of(folder)
     }
 
     fn stamp(&self, path: &str) -> Option<(u64, u64)> {
