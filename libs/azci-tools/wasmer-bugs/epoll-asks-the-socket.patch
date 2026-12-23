@@ -1,0 +1,485 @@
+perf(wasix): epoll asks a socket what it is ready for and does not register it anew for each wait
+
+Each wait of a server registered its socket with the host again, two system calls and one
+more event for each question of each client.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 7d9f8f7.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after child-ends-in-order.patch.
+
+diff --git a/lib/virtual-net/src/composite.rs b/lib/virtual-net/src/composite.rs
+index 4a1eea0..96ecefe 100644
+--- a/lib/virtual-net/src/composite.rs
++++ b/lib/virtual-net/src/composite.rs
+@@ -1,7 +1,7 @@
+ use std::net::SocketAddr;
+ use std::task::{Context, Poll};
+ 
+-use crate::{Ipv4Addr, Ipv6Addr, NetworkError, VirtualIoSource, VirtualTcpListener};
++use crate::{Ipv4Addr, Ipv6Addr, NetworkError, Readiness, VirtualIoSource, VirtualTcpListener};
+ use virtual_mio::ArcInterestHandler;
+ 
+ #[derive(Debug)]
+@@ -26,6 +26,18 @@ impl Default for CompositeTcpListener {
+ }
+ 
+ impl VirtualIoSource for CompositeTcpListener {
++    fn readiness(&mut self) -> Option<Readiness> {
++        let mut all = Readiness::default();
++        for port in self.ports.iter_mut() {
++            let one = port.readiness()?;
++            all.readable |= one.readable;
++            all.writable |= one.writable;
++            all.closed |= one.closed;
++            all.error |= one.error;
++        }
++        Some(all)
++    }
++
+     fn remove_handler(&mut self) {
+         for port in self.ports.iter_mut() {
+             port.remove_handler();
+diff --git a/lib/virtual-net/src/host.rs b/lib/virtual-net/src/host.rs
+index 7dfa004..d5e8b6c 100644
+--- a/lib/virtual-net/src/host.rs
++++ b/lib/virtual-net/src/host.rs
+@@ -7,7 +7,7 @@ use crate::{
+     VirtualRawSocket, VirtualSocket, VirtualTcpBoundSocket, VirtualTcpListener, VirtualTcpSocket,
+     VirtualUdpSocket,
+ };
+-use crate::{VirtualIoSource, io_err_into_net_error};
++use crate::{Readiness, VirtualIoSource, io_err_into_net_error};
+ use bytes::{Buf, BytesMut};
+ use std::collections::VecDeque;
+ use std::io::{self, Read, Write};
+@@ -480,6 +480,15 @@ impl LocalTcpListener {
+ }
+ 
+ impl VirtualIoSource for LocalTcpListener {
++    #[cfg(not(target_os = "windows"))]
++    fn readiness(&mut self) -> Option<Readiness> {
++        ready_with(
++            &self.handler_guard,
++            self.stream.as_raw_fd(),
++            !self.backlog.is_empty(),
++        )
++    }
++
+     fn remove_handler(&mut self) {
+         let mut guard = HandlerGuardState::None;
+         std::mem::swap(&mut guard, &mut self.handler_guard);
+@@ -946,6 +955,15 @@ impl LocalTcpStream {
+ }
+ 
+ impl VirtualIoSource for LocalTcpStream {
++    #[cfg(not(target_os = "windows"))]
++    fn readiness(&mut self) -> Option<Readiness> {
++        ready_with(
++            &self.handler_guard,
++            self.stream.as_raw_fd(),
++            !self.buffer.is_empty(),
++        )
++    }
++
+     fn remove_handler(&mut self) {
+         let mut guard = HandlerGuardState::None;
+         std::mem::swap(&mut guard, &mut self.handler_guard);
+@@ -1037,6 +1055,49 @@ pub(crate) fn poll_now(fd: RawFd, events: libc::c_short) -> Option<libc::c_short
+     }
+ }
+ 
++/// What the socket is ready for now, in the terms in which `mio` reports an
++/// event of it. Where the system has no word for a half that was closed there is
++/// no answer: a new registration tells it.
++#[cfg(any(target_os = "linux", target_os = "android"))]
++pub(crate) fn ready_now(fd: RawFd) -> Option<Readiness> {
++    let mut asked = libc::pollfd {
++        fd,
++        events: libc::POLLIN | libc::POLLPRI | libc::POLLOUT | libc::POLLRDHUP,
++        revents: 0,
++    };
++    // SAFETY: one entry, which lives across the call
++    if unsafe { libc::poll(&mut asked, 1, 0) } < 0 {
++        return None;
++    }
++    let now = asked.revents;
++    let is = |bits: libc::c_short| now & bits != 0;
++    Some(Readiness {
++        readable: is(libc::POLLIN | libc::POLLPRI),
++        writable: is(libc::POLLOUT),
++        closed: is(libc::POLLHUP)
++            || (is(libc::POLLIN) && is(libc::POLLRDHUP))
++            || (is(libc::POLLOUT) && is(libc::POLLERR))
++            || now == libc::POLLERR,
++        error: is(libc::POLLERR),
++    })
++}
++#[cfg(not(any(target_os = "linux", target_os = "android")))]
++pub(crate) fn ready_now<T>(_: T) -> Option<Readiness> {
++    None
++}
++
++/// [`ready_now`] of a socket whose handler is in place. `taken`: it holds
++/// something that the system gave away already.
++#[cfg(not(target_os = "windows"))]
++pub(crate) fn ready_with(guard: &HandlerGuardState, fd: RawFd, taken: bool) -> Option<Readiness> {
++    if !matches!(guard, HandlerGuardState::ExternalHandler(_)) {
++        return None;
++    }
++    let mut now = ready_now(fd)?;
++    now.readable |= taken;
++    Some(now)
++}
++
+ #[derive(Debug)]
+ pub struct LocalUdpSocket {
+     socket: mio::net::UdpSocket,
+@@ -1273,6 +1334,15 @@ impl LocalUdpSocket {
+ }
+ 
+ impl VirtualIoSource for LocalUdpSocket {
++    #[cfg(not(target_os = "windows"))]
++    fn readiness(&mut self) -> Option<Readiness> {
++        ready_with(
++            &self.handler_guard,
++            self.socket.as_raw_fd(),
++            !self.backlog.is_empty(),
++        )
++    }
++
+     fn remove_handler(&mut self) {
+         let mut guard = HandlerGuardState::None;
+         std::mem::swap(&mut guard, &mut self.handler_guard);
+diff --git a/lib/virtual-net/src/job.rs b/lib/virtual-net/src/job.rs
+index 2b88092..7d9d6a4 100644
+--- a/lib/virtual-net/src/job.rs
++++ b/lib/virtual-net/src/job.rs
+@@ -35,8 +35,8 @@ use virtual_mio::{
+ };
+ 
+ use crate::{
+-    NetworkError, Result, SocketStatus, VirtualConnectedSocket, VirtualIoSource, VirtualSocket,
+-    VirtualTcpBoundSocket, VirtualTcpListener, VirtualTcpSocket, host::poll_now,
++    NetworkError, Readiness, Result, SocketStatus, VirtualConnectedSocket, VirtualIoSource, VirtualSocket,
++    VirtualTcpBoundSocket, VirtualTcpListener, VirtualTcpSocket, host::{poll_now, ready_with},
+     io_err_into_net_error,
+ };
+ 
+@@ -385,6 +385,10 @@ impl VirtualTcpListener for JobListener {
+ }
+ 
+ impl VirtualIoSource for JobListener {
++    fn readiness(&mut self) -> Option<Readiness> {
++        ready_with(&self.guard, self.listener.as_raw_fd(), !self.waiting.is_empty())
++    }
++
+     fn remove_handler(&mut self) {
+         forget(&mut self.guard, &mut self.listener);
+     }
+@@ -563,6 +567,10 @@ impl VirtualSocket for JobStream {
+ }
+ 
+ impl VirtualIoSource for JobStream {
++    fn readiness(&mut self) -> Option<Readiness> {
++        ready_with(&self.guard, self.stream.as_raw_fd(), !self.read.is_empty())
++    }
++
+     fn remove_handler(&mut self) {
+         forget(&mut self.guard, &mut self.stream);
+     }
+diff --git a/lib/virtual-net/src/job_test.rs b/lib/virtual-net/src/job_test.rs
+index 1a157ab..c915176 100644
+--- a/lib/virtual-net/src/job_test.rs
++++ b/lib/virtual-net/src/job_test.rs
+@@ -79,6 +79,49 @@ async fn two_guests_talk_and_a_large_text_arrives_whole() {
+     assert_eq!(client.connect(at("127.0.0.1:5432")).unwrap_err(), NetworkError::ConnectionRefused);
+ }
+ 
++/// The present state is asked of the socket, and the handler stays in its place.
++#[cfg(target_os = "linux")]
++#[tokio::test]
++async fn a_watched_socket_says_what_it_is_ready_for() {
++    #[derive(Debug)]
++    struct Told(mpsc::Sender<InterestType>);
++    impl InterestHandler for Told {
++        fn push_interest(&mut self, interest: InterestType) {
++            let _ = self.0.send(interest);
++        }
++        fn pop_interest(&mut self, _: InterestType) -> bool {
++            false
++        }
++        fn has_interest(&self, _: InterestType) -> bool {
++            false
++        }
++    }
++    let folder = Folder::new("ready");
++    let (server, client) = (folder.guest(), folder.guest());
++    let mut listener = server.bind(at("127.0.0.1:81")).unwrap().listen().unwrap();
++    let mut far = client.connect(at("127.0.0.1:81")).unwrap();
++    let (mut near, _) = listener.accept().await.unwrap();
++    assert_eq!(near.readiness(), None, "nobody watches it");
++    let (tell, told) = mpsc::channel();
++    near.set_handler(Box::new(Told(tell))).unwrap();
++    let idle = Readiness { writable: true, ..Readiness::default() };
++    assert_eq!(near.readiness(), Some(idle));
++    for _ in 0..3 {
++        while told.try_recv().is_ok() {}
++        give(&mut far, b"ab").await;
++        while told.recv_timeout(Duration::from_secs(5)).unwrap() != InterestType::Readable {}
++        assert_eq!(near.readiness(), Some(Readiness { readable: true, ..idle }));
++        let mut two = [MaybeUninit::new(0u8); 2];
++        assert_eq!(near.try_recv(&mut two, false).unwrap(), 2);
++        assert_eq!(near.readiness(), Some(idle));
++    }
++    drop(far);
++    let end = near.readiness().unwrap();
++    assert!(end.readable && end.closed, "{end:?}");
++    near.remove_handler();
++    assert_eq!(near.readiness(), None);
++}
++
+ #[tokio::test]
+ async fn a_port_belongs_to_one_guest_until_it_ends() {
+     let folder = Folder::new("port");
+diff --git a/lib/virtual-net/src/lib.rs b/lib/virtual-net/src/lib.rs
+index cb8ba68..f51229f 100644
+--- a/lib/virtual-net/src/lib.rs
++++ b/lib/virtual-net/src/lib.rs
+@@ -80,6 +80,16 @@ pub struct IpRoute {
+     pub expires_at: Option<Duration>,
+ }
+ 
++/// What a source is ready for at one moment, as `poll(2)` tells it.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct Readiness {
++    pub readable: bool,
++    pub writable: bool,
++    /// The other end has closed, or its half.
++    pub closed: bool,
++    pub error: bool,
++}
++
+ /// Represents an IO source
+ pub trait VirtualIoSource: fmt::Debug + Send + Sync + 'static {
+     /// Removes a previously registered waker using a token
+@@ -90,6 +100,14 @@ pub trait VirtualIoSource: fmt::Debug + Send + Sync + 'static {
+ 
+     /// Polls the source to see if data can be sent
+     fn poll_write_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>>;
++
++    /// What the source is ready for at this moment. Nothing waits, and the
++    /// handler of `set_handler` stays: it goes on to hear of each change.
++    ///
++    /// `None` when the source cannot tell, or has no such handler any more.
++    fn readiness(&mut self) -> Option<Readiness> {
++        None
++    }
+ }
+ 
+ /// An implementation of virtual networking
+diff --git a/lib/wasix/src/net/socket.rs b/lib/wasix/src/net/socket.rs
+index eb96d47..806ddb8 100644
+--- a/lib/wasix/src/net/socket.rs
++++ b/lib/wasix/src/net/socket.rs
+@@ -1893,12 +1893,28 @@ impl InodeSocketProtected {
+     /// epoll took the socket over.
+     pub fn remove_epoll_handler(&mut self, key: usize) {
+         if self.epoll == Some(key) {
+-            self.epoll = None;
+             self.remove_handler();
+         }
+     }
+ 
++    /// What the socket is ready for now. `None` when it cannot tell, or when its
++    /// handler is not the one of the epoll subscription `key` any more: a
++    /// `recv` that waited has taken its place.
++    pub fn epoll_readiness(&mut self, key: usize) -> Option<virtual_net::Readiness> {
++        if self.epoll != Some(key) {
++            return None;
++        }
++        match &mut self.kind {
++            InodeSocketKind::TcpListener { socket, .. } => socket.readiness(),
++            InodeSocketKind::TcpStream { socket, .. } => socket.readiness(),
++            // one that is connected leaves out what others sent
++            InodeSocketKind::UdpSocket { socket, peer: None } => socket.readiness(),
++            _ => None,
++        }
++    }
++
+     pub fn remove_handler(&mut self) {
++        self.epoll = None;
+         match &mut self.kind {
+             InodeSocketKind::TcpListener { socket, .. } => socket.remove_handler(),
+             InodeSocketKind::TcpStream { socket, .. } => socket.remove_handler(),
+@@ -1978,6 +1994,7 @@ impl InodeSocketProtected {
+         &mut self,
+         handler: Box<dyn InterestHandler + Send + Sync>,
+     ) -> virtual_net::Result<()> {
++        self.epoll = None;
+         match &mut self.kind {
+             InodeSocketKind::TcpListener { socket, .. } => socket.set_handler(handler),
+             InodeSocketKind::TcpStream { socket, .. } => socket.set_handler(handler),
+diff --git a/lib/wasix/src/os/epoll/mod.rs b/lib/wasix/src/os/epoll/mod.rs
+index f874c20..42f0a04 100644
+--- a/lib/wasix/src/os/epoll/mod.rs
++++ b/lib/wasix/src/os/epoll/mod.rs
+@@ -184,6 +184,29 @@ impl EpollJoinGuard {
+         Ok(())
+     }
+ 
++    /// What the file is ready for at this moment, or `None` where only a new
++    /// registration tells it.
++    fn present_bits(&self) -> Option<u8> {
++        let inode = self.inode.upgrade()?;
++        let kind = inode.read();
++        let Kind::Socket { socket } = kind.deref() else {
++            return None;
++        };
++        let now = socket
++            .inner
++            .protected
++            .write()
++            .unwrap()
++            .epoll_readiness(self.key)?;
++        let bit = |is: bool, bit: u8| if is { bit } else { 0 };
++        Some(
++            bit(now.readable, READABLE_BIT)
++                | bit(now.writable, WRITABLE_BIT)
++                | bit(now.closed, HUP_BIT)
++                | bit(now.error, ERR_BIT),
++        )
++    }
++
+     fn is_gone(&self) -> bool {
+         self.inode
+             .upgrade()
+@@ -402,6 +425,18 @@ impl EpollSubState {
+         !joins.is_empty() && joins.iter().all(EpollJoinGuard::is_gone)
+     }
+ 
++    /// What the watched file is ready for at this moment (see
++    /// [`EpollJoinGuard::present_bits`]).
++    fn present_bits(&self) -> Option<u8> {
++        let joins = self.joins.lock().unwrap();
++        if joins.is_empty() {
++            return None;
++        }
++        joins
++            .iter()
++            .try_fold(0, |bits, join| Some(bits | join.present_bits()?))
++    }
++
+     /// Detaches and drops all registered handlers for this subscription.
+     pub fn detach_joins(&self) {
+         self.joins.lock().unwrap().clear();
+@@ -537,7 +572,7 @@ pub(crate) fn drain_ready_events(
+             continue;
+         }
+ 
+-        let bits = sub_state.take_pending_bits();
++        let mut bits = sub_state.take_pending_bits();
+         sub_state.clear_enqueued();
+ 
+         if bits == 0 {
+@@ -546,6 +581,12 @@ pub(crate) fn drain_ready_events(
+             continue;
+         }
+ 
++        // What a host told is from a moment ago, and the program may have read all of
++        // it since: the file itself says what is so now.
++        if let Some(now) = sub_state.present_bits() {
++            bits = now;
++        }
++
+         let event = sub_state.fd_meta();
+         let readiness = pending_bits_to_event(bits, event.events());
+         if readiness != EpollType::empty() {
+@@ -578,6 +619,9 @@ struct EpollHandler {
+     sub_state: Arc<EpollSubState>,
+     /// See [`EpollSubState::handler`].
+     number: u64,
++    /// The bits that the subscription asks for. A socket tells with everything
++    /// that it can be written, and a program that waits to read sleeps on.
++    wanted: u8,
+ }
+ 
+ impl EpollHandler {
+@@ -586,11 +630,20 @@ impl EpollHandler {
+     fn new(fd: WasiFd, epoll_state: Arc<EpollState>, sub_state: Arc<EpollSubState>) -> Box<Self> {
+         let number = sub_state.handler.fetch_add(1, Ordering::AcqRel) + 1;
+         sub_state.take_pending_bits();
++        let events = sub_state.fd_meta().events();
++        let mut wanted = HUP_BIT | ERR_BIT;
++        if events.contains(EpollType::EPOLLIN) {
++            wanted |= READABLE_BIT;
++        }
++        if events.contains(EpollType::EPOLLOUT) {
++            wanted |= WRITABLE_BIT;
++        }
+         Box::new(Self {
+             fd,
+             epoll_state,
+             sub_state,
+             number,
++            wanted,
+         })
+     }
+ }
+@@ -604,6 +657,9 @@ impl InterestHandler for EpollHandler {
+             return;
+         }
+         let bit = interest_to_pending_bit(interest);
++        if bit & self.wanted == 0 {
++            return;
++        }
+         if !self.sub_state.set_pending(bit) {
+             EPOLL_ENQUEUE_DEDUPE_HITS.fetch_add(1, Ordering::Relaxed);
+             return;
+@@ -681,8 +737,9 @@ pub(crate) fn register_epoll_handler(
+ 
+ /// Tells the subscriptions that the last `epoll_wait` told once more if they are
+ /// still ready: without `EPOLLET` a descriptor is told as long as it is ready,
+-/// and not at each change only. The handlers are put on their files again, which
+-/// makes these tell their present state.
++/// and not at each change only. A socket of the host is asked, and its handler
++/// stays where it is. On other files the handlers are put again, which makes
++/// these tell their present state.
+ ///
+ /// To be called once for each `epoll_wait`, before it waits: the program had its
+ /// chance to read what it was told.
+@@ -695,6 +752,16 @@ pub(crate) fn rearm_level_triggered(epoll_state: &Arc<EpollState>) {
+         if sub_state.generation() != item.generation {
+             continue;
+         }
++        if let Some(now) = sub_state.present_bits() {
++            let events = pending_bits_to_event(now, sub_state.fd_meta().events());
++            if !events.is_empty() {
++                sub_state.set_pending(now);
++                if sub_state.mark_enqueued() {
++                    epoll_state.enqueue_ready(item.fd, item.generation);
++                }
++            }
++            continue;
++        }
+         let handler = EpollHandler::new(item.fd, epoll_state.clone(), sub_state.clone());
+         for join in sub_state.joins.lock().unwrap().iter() {
+             if let Err(err) = join.install(handler.clone(), true) {
+@@ -837,6 +904,19 @@ mod tests {
+         assert_eq!(level(), EpollType::EPOLLHUP);
+     }
+ 
++    #[test]
++    fn a_program_that_waits_to_read_is_not_woken_by_room_to_write() {
++        let epoll_state = Arc::new(EpollState::new());
++        let (_, sub) = epoll_state
++            .prepare_add(5, &test_epoll_event_ctl(5))
++            .unwrap();
++        let mut handler = EpollHandler::new(5, epoll_state.clone(), sub);
++        handler.push_interest(InterestType::Writable);
++        assert!(epoll_state.dequeue_ready().is_none());
++        handler.push_interest(InterestType::Closed);
++        assert!(epoll_state.dequeue_ready().is_some());
++    }
++
+     #[test]
+     fn edge_and_one_shot_subscriptions_are_told_once() {
+         for flag in [EpollType::EPOLLET, EpollType::EPOLLONESHOT] {
