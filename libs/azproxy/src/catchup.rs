@@ -252,7 +252,7 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
             None => return Some(http::plain(404, "not found", now)),
         },
         What::Pauses => crate::pause::list_text(proxy, &asked.network).into_bytes(),
-        What::Pause { host } => match crate::pause::held(proxy.root(), host).filter(|pause| pause.network == asked.network).and_then(|_| crate::pause::held_text(proxy.root(), host)) {
+        What::Pause { host } => match crate::pause::held_text(proxy.root(), &asked.network, host) {
             Some(text) => text.into_bytes(),
             None => return Some(http::plain(404, "not found", now)),
         },
@@ -528,8 +528,8 @@ impl CatchUp<'_> {
         let mut asked: Vec<&str> = Vec::new();
         for (host, issued) in text.lines().take(released::MOST_RELEASES).filter_map(|line| line.split_once(' ')) {
             let Ok(issued) = issued.parse::<u64>() else { continue };
-            let old = now > issued.saturating_add(self.limits.record_days.saturating_mul(86_400)) || issued < released::marks(self.store.root(), host).take;
-            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held(self.store.root(), host).is_some_and(|held| held.issued >= issued) {
+            let old = issued < released::marks(self.store.root(), host).take;
+            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held(self.store.root(), &live.network, host).is_some_and(|held| held.issued >= issued) {
                 continue;
             }
             if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
@@ -537,7 +537,7 @@ impl CatchUp<'_> {
             }
             asked.push(host);
             let Some(bytes) = self.ask(address, peer.port, &of(What::Pause { host: host.to_string() }), secret, crate::pause::MAX_BYTES as u64, proxylist::PEER_SECONDS) else { continue };
-            match String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| crate::pause::accept(self.store, &text, now, self.limits.record_days).map_err(|failure| failure.message)) {
+            match String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| crate::pause::accept(self.store, &text, now).map_err(|failure| failure.message)) {
                 Ok(Some(pause)) => lines.push(format!("{}, heard from {}", crate::pause::line(&pause), peer.name)),
                 Ok(None) => {}
                 Err(why) => lines.push(format!("{host}: the pause that {} names is refused: {why}", peer.name)),

@@ -2553,6 +2553,7 @@ azworkspace-pages-rename = Umbenennen
 azworkspace-pages-pause = Pausieren
 azworkspace-pages-go-on = Weiter anzeigen
 azworkspace-pages-state-paused = Pausiert
+azworkspace-pages-state-paused-partly = Auf { $count } von { $all } Servern pausiert
 azworkspace-pages-remove = Entfernen
 azworkspace-pages-sheet-page = Seite
 azworkspace-pages-sheet-add = Seite hinzufügen

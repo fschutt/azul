@@ -353,7 +353,7 @@ fn a_server_that_was_off_hears_of_a_pause_and_of_its_end_and_only_from_a_member(
     let (a, b, _, owner) = staged_two(&dir);
     let say = |store: &Store, paused: bool, issued: u64| {
         let word = crate::pause::Pause { network: "main".to_string(), host: HOST.to_string(), paused, issued };
-        crate::pause::accept(store, &crate::pause::sign(&word, &owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
+        crate::pause::accept(store, &crate::pause::sign(&word, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     };
     let limits = Limits::default();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };

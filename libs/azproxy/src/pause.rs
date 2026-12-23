@@ -13,9 +13,10 @@
 //!
 //! * The signature is the one of the control key, over every byte before the line `sig`, with the domain [`DOMAIN`]. Who hands the text on
 //!   does not matter: a server that a stranger took over can hold it back and never make one.
-//! * A server keeps the one that was issued last (`<state>/pauses/HOST.txt`), also before it has the site: a new server gets the word before
-//!   the first version, so it never shows a paused site for a moment.
-//! * A pause does not end by getting old. A text to be taken has to be young, as a release has; the one that is held counts until the next.
+//! * A server keeps the one that was issued last for each network (`<state>/pauses/NETWORK/HOST.txt`; the latest of them counts), also
+//!   before it has the site: a new server gets the word before the first version, so it never shows a paused site for a moment.
+//! * Neither a pause nor its end gets old: a server that was off for months hears of both. An old text that somebody kept takes nothing
+//!   back, because the later one counts, and every server hands on the last one.
 //! * It says nothing about versions: a deploy, a share and the mode of the site go on under a pause and are there when it ends.
 //!
 //! What stays open: the preview links of the owner ([`crate::rollout::turned_away`] asks here) and the uploads with a deploy key.
@@ -145,32 +146,47 @@ fn dir(root: &Path) -> PathBuf {
     root.join("pauses")
 }
 
-/// The signed text that the server holds for `host`.
-#[must_use]
-pub fn held_text(root: &Path, host: &str) -> Option<String> {
-    if !valid_site_name(host) {
-        return None;
-    }
-    String::from_utf8(perm::read_capped(&dir(root).join(format!("{host}.txt")), MAX_BYTES as u64).ok()?).ok()
+fn file(root: &Path, network: &str, host: &str) -> Option<PathBuf> {
+    (crate::home::valid_name(network) && valid_site_name(host)).then(|| dir(root).join(network).join(format!("{host}.txt")))
 }
 
-/// What the server holds for `host` (the signature was checked when it was taken).
+/// The networks of which the server holds a word.
+fn networks(root: &Path) -> Vec<String> {
+    std::fs::read_dir(dir(root)).map(|entries| entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect()).unwrap_or_default()
+}
+
+/// Whether any site of this server is paused.
 #[must_use]
-pub fn held(root: &Path, host: &str) -> Option<Pause> {
-    let text = held_text(root, host)?;
+pub fn any(root: &Path) -> bool {
+    networks(root).iter().any(|network| {
+        let hosts = std::fs::read_dir(dir(root).join(network)).map(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".txt").map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+        hosts.iter().any(|host| since(root, host).is_some())
+    })
+}
+
+/// The signed text that the server holds for `host` in `network`.
+#[must_use]
+pub fn held_text(root: &Path, network: &str, host: &str) -> Option<String> {
+    String::from_utf8(perm::read_capped(&file(root, network, host)?, MAX_BYTES as u64).ok()?).ok()
+}
+
+/// What the server holds for `host` in `network` (the signature was checked when it was taken).
+#[must_use]
+pub fn held(root: &Path, network: &str, host: &str) -> Option<Pause> {
+    let text = held_text(root, network, host)?;
     Pause::parse_body(split_signed(&text).ok()?.0).ok()
 }
 
 /// Since when `host` is paused here; `None` for a site that is shown.
 #[must_use]
 pub fn since(root: &Path, host: &str) -> Option<u64> {
-    held(root, host).filter(|pause| pause.paused).map(|pause| pause.issued)
+    networks(root).iter().filter_map(|network| held(root, network, host)).max_by_key(|pause| (pause.issued, pause.paused)).filter(|pause| pause.paused).map(|pause| pause.issued)
 }
 
 /// `HOST ISSUED` for each text of `network` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
 #[must_use]
 pub fn list_text(proxy: &Store, network: &str) -> String {
-    let of_network = proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|pause| pause.network == network).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
+    let of_network = proxy.site_names().iter().filter_map(|host| held(proxy.root(), network, host)).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
     of_network.concat()
 }
 
@@ -180,8 +196,8 @@ pub fn list_text(proxy: &Store, network: &str) -> String {
 /// # Errors
 ///
 /// A refusal (2) for a server that trusts no owner key, a text that does not verify, one of a network this server is no member of, one older
-/// than `record_days` or than the one held (`pause-older`); an IO failure (74).
-pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<Option<Pause>, Failure> {
+/// than the one held (`pause-older`); an IO failure (74).
+pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Failure> {
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let pause = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
@@ -189,18 +205,15 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<O
     if proxylist::held(store.root(), &pause.network)?.is_none_or(|list| list.member(&own).is_none()) {
         return Err(refused("pause-network", format!("this server is not in the network {} by the signed list it holds", pause.network)));
     }
-    if now > pause.issued.saturating_add(record_days.saturating_mul(86_400)) {
-        return Err(refused("pause-expired", format!("the pause was signed more than {record_days} days ago (the setting record-days)")));
-    }
     // A site that was taken away and comes back is a new one: no word from before counts for it.
     if pause.issued < crate::released::marks(store.root(), &pause.host).take {
         return Err(refused("pause-older", format!("the pause of {} is not taken: the site was taken away after it", pause.host)));
     }
-    let folder = dir(store.root());
-    perm::make_private_dir(&folder)?;
-    let path = folder.join(format!("{}.txt", pause.host));
+    let path = file(store.root(), &pause.network, &pause.host).ok_or_else(|| refused("pause-malformed", "it names no network and no site".to_string()))?;
+    perm::make_private_dir(&dir(store.root()))?;
+    perm::make_private_dir(&dir(store.root()).join(&pause.network))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    if let Some(before) = held(store.root(), &pause.host) {
+    if let Some(before) = held(store.root(), &pause.network, &pause.host) {
         if before == pause {
             return Ok(None);
         }
@@ -221,11 +234,13 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<O
 ///
 /// An IO failure (74).
 pub fn forget(store: &Store, host: &str) -> Result<(), Failure> {
-    let path = dir(store.root()).join(format!("{host}.txt"));
-    match std::fs::remove_file(&path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
-        _ => Ok(()),
+    for path in networks(store.root()).iter().filter_map(|network| file(store.root(), network, host)) {
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Whether visitors of a site get the page of a pause: the host is paused, or another host that its live version names, because that is the
@@ -236,11 +251,18 @@ pub fn holds(root: &Path, host: &str, site: Option<&crate::site::Site>) -> bool 
     since(root, host).is_some() || named.iter().any(|name| name != host && since(root, name).is_some())
 }
 
+/// What a visitor of a paused site gets.
+pub struct TurnedAway {
+    pub page: crate::http::Response,
+    /// The request is for the door of the deploy keys: that one may take it, and nothing behind it.
+    pub may_upload: bool,
+}
+
 /// The answer for a visitor of a paused site, before anything else looks at the request: the sockets, the memory, the sign-in, the database,
 /// the functions and the app come after it. `None` for a site that is shown, for whoever holds an open preview link of the owner
 /// ([`crate::rollout::turned_away`] was asked before), and for an upload with a deploy key.
 #[must_use]
-pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites::Sites, server_name: Option<&str>, now: u64) -> Option<crate::http::Response> {
+pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites::Sites, server_name: Option<&str>, now: u64) -> Option<TurnedAway> {
     // Nearly every request ends here.
     if matches!(mode, crate::server::Mode::Redirect { .. }) || !sites.has_paused() {
         return None;
@@ -258,16 +280,31 @@ pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites
             _ => return None,
         },
     };
-    if !shared.is_paused() || target.split('?').next() == Some(crate::deploykey::door::PATH) {
+    if !shared.is_paused() {
         return None;
     }
+    let may_upload = target.split('?').next() == Some(crate::deploykey::door::PATH);
     let extras = crate::http::extras(head);
     let query = target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
     if crate::rollout::has_open_preview(&shared, query, extras.cookie.as_deref(), now) {
         return None;
     }
     let language = text.split('\n').skip(1).filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("accept-language")).map(|(_, value)| value.trim());
-    Some(page(language, method == "HEAD", now))
+    Some(TurnedAway { page: page(language, method == "HEAD", now), may_upload })
+}
+
+/// Whether a site that goes to a new server is paused there first. `last` is the word that this computer signed last, `says` a server that calls
+/// the site paused. What a server says is never signed: it may be broken into, so a pause that this computer does not know waits for the owner.
+///
+/// # Errors
+///
+/// `pause-unknown` for a pause that only a server knows.
+pub fn to_bring(last: Option<&Pause>, says: Option<&str>, network: &str, host: &str) -> Result<bool, Failure> {
+    match (last, says) {
+        (Some(word), _) => Ok(word.paused),
+        (None, None) => Ok(false),
+        (None, Some(server)) => Err(Failure::new(exit::REFUSED, "pause-unknown", format!("{server} says that {host} is paused, and this computer did not pause it. Say it here first: azproxy site pause {host} --network {network}, or site go-on"))),
+    }
 }
 
 /// The line of `azproxy apply` and of the log.
@@ -309,10 +346,14 @@ mod owner {
     use super::{sign, Pause, MAX_BYTES, MAX_SKEW_SECONDS};
     use crate::home::Home;
 
-    /// The word about `host` that this computer signed last.
+    fn note(home: &Home, network: &str, host: &str) -> std::path::PathBuf {
+        home.dir().join("pauses").join(network).join(format!("{host}.txt"))
+    }
+
+    /// The word about `host` in `network` that this computer signed last.
     #[must_use]
-    pub fn last(home: &Home, host: &str) -> Option<Pause> {
-        let bytes = perm::read_capped(&home.dir().join("pauses").join(format!("{host}.txt")), MAX_BYTES as u64).ok()?;
+    pub fn last(home: &Home, network: &str, host: &str) -> Option<Pause> {
+        let bytes = perm::read_capped(&note(home, network, host), MAX_BYTES as u64).ok()?;
         Pause::parse_body(&String::from_utf8(bytes).ok()?).ok()
     }
 
@@ -327,13 +368,13 @@ mod owner {
     #[allow(clippy::too_many_arguments)]
     pub fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, host: &str, paused: bool, servers: &[String], now: u64, rng: &mut dyn Rng) -> Result<(Vec<String>, Vec<(String, Failure)>), Failure> {
         let keys = home.control_keys(false)?;
-        let folder = home.dir().join("pauses");
-        let path = folder.join(format!("{host}.txt"));
-        let before = last(home, host).map(|pause| pause.issued);
+        let path = note(home, network, host);
+        let before = last(home, network, host).map(|pause| pause.issued);
         let issued = before.filter(|before| *before <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(now, |before| now.max(before.saturating_add(1)));
         let pause = Pause { network: network.to_string(), host: host.to_string(), paused, issued };
         let text = sign(&pause, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
-        perm::make_private_dir(&folder)?;
+        perm::make_private_dir(&home.dir().join("pauses"))?;
+        perm::make_private_dir(&home.dir().join("pauses").join(network))?;
         perm::write_file(&path, pause.body().as_bytes(), 0o600, true)?;
         let (mut told, mut missed) = (Vec::new(), Vec::new());
         for name in servers {

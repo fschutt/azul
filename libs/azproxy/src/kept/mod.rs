@@ -901,7 +901,8 @@ impl Kept {
     /// While a share of two versions is on, the pages of both are looked after.
     pub fn due(&self, now: u64, now_ms: u64, room: usize) -> Vec<Due> {
         // No page is made again without the database, and none goes because of its age.
-        if self.is_down() {
+        // Nor is one made while the site is paused: the app is asked for nothing.
+        if self.is_down() || self.paused.load(Ordering::SeqCst) {
             return Vec::new();
         }
         // The gate belongs to somebody else: it is asked outside the lock.

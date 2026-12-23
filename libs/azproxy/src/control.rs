@@ -514,11 +514,11 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
-    crate::pause::forget(store, host)?;
     if !from.is_dir() {
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
+        crate::pause::forget(store, host)?;
         return Ok(format!("site {host} was not there"));
     }
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
@@ -538,6 +538,8 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
     if crate::memory::pinned_file(store).is_file() {
         crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
     }
+    // Last: while the folder is there, the pause is.
+    crate::pause::forget(store, host)?;
     Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
 }
 

@@ -166,7 +166,8 @@ impl Fleet {
             }
         }
         // Before the first request can reach it.
-        if crate::pause::holds(self.proxy.root(), host, shared.get().as_deref()) {
+        // A version that is not loaded yet does not say which other names it has: with any pause here, nobody sees the site until it does.
+        if crate::pause::holds(self.proxy.root(), host, shared.get().as_deref()) || (shared.get().is_none() && crate::pause::any(self.proxy.root())) {
             self.sites.set_has_paused(true);
             shared.set_paused(true);
         }

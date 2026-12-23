@@ -37,7 +37,7 @@ Read the state of the row. A page shows one of these: Served, Paused, No address
 
 Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the page.
 
-Pause a page with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs on a clock too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back.
+Pause a page with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
 
 Rename or Remove a page. "Take it offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a page that a server still has, and names the server. "Only from the list" asks no server. The file stays in your folder.
 

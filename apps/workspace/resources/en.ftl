@@ -2645,6 +2645,7 @@ azworkspace-pages-rename = Rename
 azworkspace-pages-pause = Pause
 azworkspace-pages-go-on = Go on
 azworkspace-pages-state-paused = Paused
+azworkspace-pages-state-paused-partly = Paused on { $count } of { $all } servers
 azworkspace-pages-remove = Remove
 azworkspace-pages-sheet-page = Page
 azworkspace-pages-sheet-add = Add a page

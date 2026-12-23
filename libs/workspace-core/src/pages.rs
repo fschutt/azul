@@ -129,10 +129,18 @@ pub struct Page {
 }
 
 impl Page {
-    /// Whether a server that answered the last look has the page paused.
+    /// How many of the servers that answered the last look have the page paused, and how many answered.
+    #[must_use]
+    pub fn paused_on(&self) -> (usize, usize) {
+        let answered = self.reports.iter().filter(|report| report.reachable);
+        (answered.clone().filter(|report| report.paused).count(), answered.count())
+    }
+
+    /// Whether every server that answered the last look has the page paused.
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.reports.iter().any(|report| report.reachable && report.paused)
+        let (paused, answered) = self.paused_on();
+        paused > 0 && paused == answered
     }
 }
 
@@ -291,8 +299,10 @@ impl Workspace {
     #[must_use]
     pub fn page_state(&self, page: &Page, today: u32) -> (Level, Words) {
         // what the servers say, never what was only pressed; and before the checks, because a paused page answers 503
-        if page.is_paused() {
-            return (Level::Warn, Words::new("azworkspace-pages-state-paused"));
+        match page.paused_on() {
+            (0, _) => {}
+            (paused, answered) if paused == answered => return (Level::Warn, Words::new("azworkspace-pages-state-paused")),
+            (paused, answered) => return (Level::Fail, Words::new("azworkspace-pages-state-paused-partly").arg("count", paused.to_string()).arg("all", answered.to_string())),
         }
         if let Some(check) = page.checks.iter().find(|c| c.level == Level::Fail) {
             return (Level::Fail, check.words.clone());

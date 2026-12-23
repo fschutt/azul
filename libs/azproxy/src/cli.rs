@@ -1620,18 +1620,19 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             }),
             None => Ok(exit::OK),
         };
+        // a paused site is paused on the new server before it has a version or a link
+        let hushed = if matches!(step, Step::Skip { .. }) { Ok(()) } else { bring_pause(home, ssh, env, network, new, step.host(), &listing) };
         let done: Result<String, Failure> = match &step {
             // without its approval the new server would take any version
             _ if !matches!(approval, Ok(exit::OK)) => Err(approval.err().unwrap_or_else(|| Failure::new(exit::FAILED, "approval", format!("{new} did not take the approval of its versions")))),
+            _ if hushed.is_err() => Err(hushed.err().unwrap_or_else(|| Failure::new(exit::FAILED, "pause-not-given", format!("{new} did not take the pause")))),
             Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
             Step::Push { host, file, version, from, staged, shares, .. } => {
-                // a paused site is paused on the new server before it has a version
-                let hushed = bring_pause(home, ssh, env, network, new, host, from, &listing);
-                let given = hushed.and_then(|()| crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err));
+                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
@@ -1678,17 +1679,15 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     Ok(if status == exit::OK { ordered } else { status })
 }
 
-/// A site that is paused on the server `from` is paused on `new` as well, before the first version goes there. What this computer said last
-/// counts more than what a server says: one that was let go on here is not paused again because a server missed it.
+/// A site that this computer paused is paused on `new` before anything of it goes there ([`crate::pause::to_bring`]).
 #[cfg(feature = "install")]
-fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, from: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
-    let there = listing.proxies.iter().find(|proxy| proxy.proxy == from).and_then(|proxy| proxy.sites.as_ref().ok()).and_then(|sites| sites.iter().find(|site| site.host == host)).and_then(|site| site.paused);
-    let Some(since) = there.filter(|since| crate::pause::last(home, host).is_none_or(|said| said.paused || said.issued <= *since)) else { return Ok(()) };
-    let (told, missed) = crate::pause::tell(ssh, home, network, host, true, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
-    match missed.into_iter().next() {
-        Some((_, failure)) if told.is_empty() => Err(Failure::new(failure.exit, "pause-not-given", format!("{host} is paused since {since}, and {new} did not take the pause, so the site does not go there: {}", failure.message))),
-        _ => Ok(()),
+fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
+    let says = listing.proxies.iter().find(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host && site.paused.is_some()))).map(|proxy| proxy.proxy.as_str());
+    if !crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? {
+        return Ok(());
     }
+    let (_, missed) = crate::pause::tell(ssh, home, network, host, true, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
+    missed.into_iter().next().map_or(Ok(()), |(_, failure)| Err(Failure::new(failure.exit, "pause-not-given", format!("{host} is paused, and {new} did not take the pause, so the site does not go there: {}", failure.message))))
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -2014,9 +2013,7 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     }
     // A pause of a site, or its end.
     if bundle.starts_with(crate::pause::HEADER) {
-        let mut limits = Limits::default();
-        control::load_limits(&store, &mut limits)?;
-        let taken = crate::pause::accept(&store, &bundle, env.now, limits.record_days)?;
+        let taken = crate::pause::accept(&store, &bundle, env.now)?;
         say(out, &format!("{}\n", taken.as_ref().map_or_else(|| "held already".to_string(), crate::pause::line)))?;
         return Ok(exit::OK);
     }

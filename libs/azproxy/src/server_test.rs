@@ -840,13 +840,25 @@ fn a_paused_site_shows_its_page_on_every_way_in_and_the_owner_sees_the_site_thro
     shared.set_picture(picture(vec![grant, over]));
     assert!(get("Cookie: azp-preview=abc123\r\n").ends_with("<h1>live</h1>"));
     assert!(talk(running.addr, head("GET /?azp-preview=abc123", "").as_bytes()).starts_with("HTTP/1.1 302 "));
-    for cookie in ["azp-preview=old456", "azp-preview=wrong", "azp-preview=", "azp-bucket=0.x"] {
+    // a preview of a deploy key is one of a CI job, not of the owner
+    let of_key = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "key789"), until: 784_111_777 + 600, site: shared.get().unwrap(), of_key: true };
+    let mut previews = shared.picture().previews.clone();
+    previews.push(of_key);
+    shared.set_picture(picture(previews));
+    for cookie in ["azp-preview=key789", "azp-preview=old456", "azp-preview=wrong", "azp-preview=", "azp-bucket=0.x"] {
         assert!(!get(&format!("Cookie: {cookie}\r\n")).contains("<h1>live</h1>"), "{cookie}");
     }
     // the site beside it goes on
     assert!(talk(running.addr, b"GET / HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n").ends_with("<h1>other</h1>"));
     // a deploy with a key gets through: its answer is the one of the door
     assert!(!talk(running.addr, head("POST /.well-known/azproxy-deploy", "").as_bytes()).contains("Back soon"));
+    // what the door does not take ends there, and does not fall through to the site
+    for hosts in ["Host: example.test\r\nHost: example.test\r\n", "Host: example.test\r\nHost: other.test\r\n", "Host: example.test:x\r\n"] {
+        for method in ["GET", "POST", "PUT"] {
+            let answer = talk(running.addr, format!("{method} /.well-known/azproxy-deploy HTTP/1.1\r\n{hosts}Connection: close\r\nContent-Length: 0\r\n\r\n").as_bytes());
+            assert!(!answer.starts_with("HTTP/1.1 2") && !answer.contains("<h1>"), "{method} {hosts}: {answer}");
+        }
+    }
     assert!(shared.set_paused(false));
     sites.set_has_paused(false);
     assert!(get("").ends_with("<h1>live</h1>"));

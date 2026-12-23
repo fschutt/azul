@@ -587,6 +587,24 @@ fn the_state_of_a_page_says_the_machines_differ_and_a_rollout_runs() {
 }
 
 #[test]
+fn a_page_is_paused_when_every_server_that_answers_says_so_and_partly_otherwise() {
+    let (mut ws, ids, _, page) = staged();
+    let limits = Limits::default();
+    quiet_ok(&mut ws, &ids[..2]);
+    let mut look = |first: (bool, bool), second: (bool, bool)| {
+        let said = |name: &str, (reachable, paused): (bool, bool)| ProxyReport { reachable, paused, ..report(name, "v3", &[], None) };
+        ws.note_page_reports(&page, vec![said("proxy-1", first), said("proxy-2", second)], &limits).expect("noted");
+        let of = ws.page(&page).expect("the page");
+        let (_, words) = ws.page_state(of, TODAY);
+        (of.paused_on(), of.is_paused(), words.key.clone(), words.get("count").map(str::to_string), words.get("all").map(str::to_string))
+    };
+    assert_eq!(look((true, true), (true, true)), ((2, 2), true, "azworkspace-pages-state-paused".to_string(), None, None));
+    assert_eq!(look((true, true), (true, false)), ((1, 2), false, "azworkspace-pages-state-paused-partly".to_string(), Some("1".to_string()), Some("2".to_string())));
+    // a server that did not answer says nothing, whatever it said before
+    assert!(look((true, true), (false, false)).1 && look((true, false), (false, true)).0 == (0, 1));
+}
+
+#[test]
 fn a_row_of_the_list_has_the_networks_the_staged_versions_and_the_rollout() {
     let (mut ws, ids, _, page) = staged();
     let limits = Limits::default();

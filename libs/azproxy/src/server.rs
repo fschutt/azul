@@ -1235,9 +1235,18 @@ impl Lane {
         // Whoever has a preview link that is not open gets a page that says so, and nothing of the live site.
         let head = head.and_then(|head| rollout::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // A paused site shows nobody anything but its short page, whatever is asked for.
-        let head = head.and_then(|head| crate::pause::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
+        // An upload with a deploy key gets to its door, and what the door does not take ends there.
+        let mut paused = None;
+        let head = head.and_then(|head| match crate::pause::turned_away(&head, mode, sites, server_name.as_deref(), now) {
+            None => Ok(head),
+            Some(away) if away.may_upload => {
+                paused = Some(away.page);
+                Ok(head)
+            }
+            Some(away) => Err(HeadError::Early(away.page)),
+        });
         // A WebSocket of a page leaves this thread, and its place among the connections is free again. HTTP/2 has none.
-        if !matches!(wire, Wire::Pipe(_)) {
+        if !matches!(wire, Wire::Pipe(_)) && paused.is_none() {
             if let Some(line) = head.as_ref().ok().and_then(|head| crate::line::claims(head, mode, sites, server_name.as_deref(), now)) {
                 crate::line::take(line, wire, std::mem::take(&mut rest), sites, address, mode.is_tls(), now);
                 return None;
@@ -1281,6 +1290,9 @@ impl Lane {
         if let (Ok(head), None) = (&head, &taken) {
             let door = crate::deploykey::door::Door { listener: mode, sites, server_name: server_name.as_deref(), address, limits, now };
             taken = crate::deploykey::door::own(head, &mut rest, &mut wire, &door).map(|response| (response, false));
+        }
+        if taken.is_none() {
+            taken = paused.map(|page| (page, false));
         }
         // Everything else in the folder of the proxy (`/_azl/`) is the relay's, on every site, also before the app and the files.
         if let (Ok(head), None) = (&head, &taken) {
