@@ -4,14 +4,15 @@
 use std::sync::Arc;
 
 use azul::prelude::*;
-use azworkspace_core::connect::ConnectBackend;
+use azworkspace_core::{connect::ConnectBackend, words::Words};
 
 use crate::{
     ws_connect_real::AzproxyConnect,
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
-    ws_connect::{self, Answer, ConnectAct, ConnectSheet, Job, Out, World},
+    ws_connect::{self, Answer, ConnectAct, ConnectSheet, Doing, Job, Out, World},
     ws_connect_ui,
+    ws_fleet::FleetAct,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
@@ -44,8 +45,29 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             work(ws, busy, WsJob::PageConnect(Box::new(job)), out);
         }
         Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
+        // the updates of the servers are the ones of the page Updates: one at a time, with their way back, wherever they were started
+        Out::Update { group, proxies } => {
+            crate::ws_host_fleet::reduce(ws, FleetAct::UpdateThese { group: group.clone(), proxies: proxies.clone() }, out);
+            // when nothing runs now, it said itself why not
+            if let Some(run) = ws.fleet_ui.run.as_ref().filter(|run| run.running) {
+                // one that another button started may be about other servers
+                if run.updates(&proxies) {
+                    ws.connect_ui.doing = Doing::Updating { group, steps: run.steps.clone() };
+                } else {
+                    ws.notice = Some(Words::new("azworkspace-busy"));
+                }
+            }
+        }
         Out::OpenUpdates => crate::ws_host_fleet::open(ws),
     }
+}
+
+/// The updates of the servers moved on: an open sheet of "Connect" that waits for one shows its steps, and goes on after it.
+pub(crate) fn servers_moved(ws: &mut Ws) -> Next {
+    let cmds = ws_connect::servers_moved(&mut ws.connect_ui, &ws.workspace, ws.fleet_ui.run.as_ref());
+    let mut out = Vec::new();
+    carry(ws, cmds, Sheet::PageConnect, carry_out, &mut out);
+    next_of(out)
 }
 
 /// What the buttons of "Connect" do.
@@ -64,11 +86,21 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
 }
 
 /// Puts an answer into the window and starts the next step. Nothing follows the answer of a flow that was closed or started again: only
-/// what was not done is told.
+/// what was not done is told, and what a page card asked for is kept.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
+    if answer.touched_keychain() {
+        crate::ws_cloudflare::saved_tokens_changed(ws);
+    }
     if flow != ws.connect_ui.flow {
-        if let Some(words) = answer.not_done() {
-            ws.tell_apart(words);
+        match answer {
+            Answer::Looked { page, result: Ok(kinds) } => {
+                ws.connect_ui.kinds.insert(page, kinds);
+            }
+            other => {
+                if let Some(words) = other.not_done() {
+                    ws.tell_apart(words);
+                }
+            }
         }
         return Next::nothing();
     }

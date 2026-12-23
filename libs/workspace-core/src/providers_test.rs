@@ -373,6 +373,31 @@ fn a_record_of_the_user_that_is_in_the_way_is_left_alone_unless_the_user_said_re
     assert!(calls[..remove_at].iter().all(|c| !c.starts_with("add MX")));
 }
 
+/// "Connect" at another provider names the records that are there, not the ones it wants, and takes away these and no other.
+#[test]
+fn the_records_of_a_page_are_named_before_they_go() {
+    use crate::connect::{provider_records, ConnectFix, Goes, OldRecord, Plan, Step};
+    let memory = Memory::new();
+    let there = |id: &str, kind: &str, name: &str, content: &str| ProviderRecord { id: id.to_string(), kind: kind.to_string(), name: name.to_string(), content: content.to_string(), ttl: 3600, priority: None };
+    memory.records.lock().unwrap().extend([there("c1", "CNAME", "www.example.org", "old.host.example"), there("a1", "A", "example.org", "203.0.113.7")]);
+    let plan = Plan::new("www.example.org", &["198.51.100.31".parse().unwrap(), "198.51.100.32".parse().unwrap()]).expect("a plan");
+    let stop = provider_records(&memory, &plan, "example.org").unwrap_err();
+    assert_eq!((stop.step, stop.fix, stop.words.get("records")), (Step::Records, ConnectFix::ReplaceRecords, Some("CNAME old.host.example")));
+    let old = OldRecord { kind: "CNAME".to_string(), value: "old.host.example".to_string(), proxied: false };
+    assert_eq!(stop.goes, Goes::Records(vec![old.clone()]));
+    assert!(memory.calls().is_empty(), "nothing was written");
+    // a yes to another record is none to this one
+    let other = Plan { given_up: vec![OldRecord { value: "other.host.example".to_string(), ..old.clone() }], ..plan.clone() };
+    assert!(provider_records(&memory, &other, "example.org").is_err() && memory.calls().is_empty());
+    let done = provider_records(&memory, &Plan { given_up: vec![old], ..plan.clone() }, "example.org").expect("replaced");
+    assert_eq!((done.deleted, done.created.len()), (vec!["CNAME old.host.example".to_string()], 2));
+    assert!(memory.records.lock().unwrap().iter().any(|record| record.id == "a1"), "the record of another name stays");
+    // an address of before stands beside the new ones: it is named too
+    memory.records.lock().unwrap().push(there("a2", "A", "www.example.org", "203.0.113.8"));
+    let stop = provider_records(&memory, &plan, "example.org").unwrap_err();
+    assert_eq!(stop.words.get("records"), Some("A 203.0.113.8"));
+}
+
 #[test]
 fn a_provider_that_stops_half_way_says_how_far_it_got_and_a_new_write_finishes() {
     let mut memory = Memory::new();

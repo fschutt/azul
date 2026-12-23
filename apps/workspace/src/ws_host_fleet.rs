@@ -47,7 +47,7 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 /// What the buttons do.
 pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
     // the server that is being ended leaves the workspace when its provider answers
-    if ws.vm.ending.is_some() && matches!(act, FleetAct::Update(_) | FleetAct::Back(_) | FleetAct::Adopt(_) | FleetAct::Publish(_)) {
+    if ws.vm.ending.is_some() && matches!(act, FleetAct::Update(_) | FleetAct::UpdateThese { .. } | FleetAct::Back(_) | FleetAct::Adopt(_) | FleetAct::Publish(_)) {
         ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-busy"));
         return;
     }
@@ -87,7 +87,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Fleet, carry_answered, &mut out);
-    next_of(out)
+    let mut next = next_of(out);
+    next.jobs.extend(crate::ws_host_connect::servers_moved(ws).jobs);
+    next
 }
 
 /// A machine of azci was updated, or was not: the next one of "Update all" follows.
