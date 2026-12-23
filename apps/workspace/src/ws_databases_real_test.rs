@@ -79,6 +79,23 @@ fn the_servers_of_a_website_are_read_from_the_site_list() {
 }
 
 #[test]
+fn a_change_goes_to_the_servers_of_every_network_and_names_the_ones_that_say_nothing() {
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut found = Found::default();
+    found.add("main", Some(names(&["web1", "web2"])));
+    found.add("shop", Some(names(&["web2", "web3"])));
+    found.add("test", Some(Vec::new()));
+    found.add("old", None);
+    let found = found.or_nobody(HOST).unwrap();
+    assert_eq!((found.servers, found.silent), (names(&["web1", "web2", "web3"]), names(&["old"])));
+    let mut nobody = Found::default();
+    nobody.add("main", Some(Vec::new()));
+    assert!(matches!(nobody.clone().or_nobody(HOST), Err(DatabasesError::Refused(words)) if words.key == "azworkspace-databases-no-server"));
+    nobody.add("old", None);
+    assert_eq!(nobody.or_nobody(HOST), Err(DatabasesError::Unreachable));
+}
+
+#[test]
 fn a_change_that_a_server_missed_is_said_with_its_name() {
     let done = delivery_of(vec![answer("web1", r#"{"ok":true}"#), failed("web2", 1, "the disk is full")]).unwrap();
     assert_eq!((done.done, done.missed), (vec!["web1".to_string()], vec!["web2".to_string()]));

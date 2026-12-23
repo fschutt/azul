@@ -342,7 +342,12 @@ fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.access_ui.last_save != LastSave::Kept || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
         return;
     }
-    let started = ws.workspace.next_access(ws.today(), now);
+    // the lists are read as of the day that was followed last: a clock that jumped ends nobody's membership here before a person was asked
+    let today = match ws.workspace.access.day {
+        0 => ws.today(),
+        day => day,
+    };
+    let started = ws.workspace.next_access(today, now);
     if !started.is_empty() {
         let systems = systems(ws);
         for start in started {

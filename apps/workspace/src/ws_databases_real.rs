@@ -56,37 +56,84 @@ impl AzproxyDatabases {
 
     /// The servers of the website `host`: a relay belongs to a server, so every command says which one it is for. A server of the
     /// website's network that does not answer is one of them: it misses the change, and is named.
-    fn servers_of(&self, host: &str) -> Result<Vec<String>, DatabasesError> {
+    fn servers_of(&self, host: &str, reach: Reach) -> Result<Found, DatabasesError> {
         let home = self.azproxy.home().ok_or_else(|| DatabasesError::Failed("azproxy has no home folder".to_string()))?;
         let networks = home.network_names();
         let listed: Vec<String> = networks.iter().filter_map(|name| home.network(name).ok()).flat_map(|network| network.members).collect();
         let alone = home.names().into_iter().filter(|name| !listed.contains(name)).map(|name| ("--proxy", name));
-        let mut silent = false;
+        let mut found = Found::default();
         for (flag, name) in networks.into_iter().map(|name| ("--network", name)).chain(alone) {
             let ran = self.azproxy.run(self.keychain()?, &["site", "list", flag, name.as_str(), "--json"].map(str::to_string), None);
-            match serving(&ran.out, host, &name) {
-                Some(servers) if !servers.is_empty() => return Ok(servers),
-                Some(_) => {}
-                None => silent = true,
+            found.add(&name, serving(&ran.out, host, &name));
+            match reach {
+                Reach::Look if !found.servers.is_empty() => break,
+                Reach::Look | Reach::Change => {}
             }
         }
-        // nothing is said of the website while a server that may have it does not answer
-        Err(if silent { DatabasesError::Unreachable } else { DatabasesError::Refused(Words::new("azworkspace-databases-no-server").arg("host", host)) })
+        found.or_nobody(host)
     }
 
-    /// Runs the relay command `args` on every server of `host`, one after the other. `value` goes to its standard input.
-    fn on_each(&self, host: &str, args: &[String], value: Option<&Secret>) -> Result<Answers, DatabasesError> {
+    /// Runs the relay command `args` on the servers of `host`, one after the other. `value` goes to its standard input.
+    fn on_each(&self, host: &str, reach: Reach, args: &[String], value: Option<&Secret>) -> Result<Answers, DatabasesError> {
+        let found = self.servers_of(host, reach)?;
         let mut answers = Vec::new();
-        for server in self.servers_of(host)? {
+        for server in found.servers {
             let ran = self.azproxy.run(self.keychain()?, &on_server(args, &server), value);
             answers.push((server, answer_of(&ran)));
+        }
+        match reach {
+            Reach::Look => {}
+            Reach::Change => answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable)))),
         }
         Ok(answers)
     }
 
     /// The same for a change that every server has to take.
     fn change(&self, host: &str, args: &[String], value: Option<&Secret>) -> Result<(), DatabasesError> {
-        all_of(self.on_each(host, args, value)?)
+        all_of(self.on_each(host, Reach::Change, args, value)?)
+    }
+}
+
+/// Which servers of a website a command is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// The servers of the first network that has the website: each of them can tell.
+    Look,
+    /// The servers of every network that has it, and the ones that say nothing: they may have it, so they missed the change.
+    Change,
+}
+
+/// What the networks and the single servers said about a website.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// The servers that have it, and the silent ones beside them.
+    pub(crate) servers: Vec<String>,
+    /// The networks and the single servers of which nobody knows whether they have it.
+    pub(crate) silent: Vec<String>,
+}
+
+impl Found {
+    /// The answer of the network or the server `name` ([`serving`]).
+    pub(crate) fn add(&mut self, name: &str, answer: Option<Vec<String>>) {
+        match answer {
+            // a server can be in two networks: it is told once
+            Some(servers) => {
+                for server in servers {
+                    if !self.servers.contains(&server) {
+                        self.servers.push(server);
+                    }
+                }
+            }
+            None => self.silent.push(name.to_string()),
+        }
+    }
+
+    /// The servers, or why there is none to tell. Nothing is said of the website while a server that may have it does not answer.
+    pub(crate) fn or_nobody(self, host: &str) -> Result<Found, DatabasesError> {
+        if !self.servers.is_empty() {
+            return Ok(self);
+        }
+        Err(if self.silent.is_empty() { DatabasesError::Refused(Words::new("azworkspace-databases-no-server").arg("host", host)) } else { DatabasesError::Unreachable })
     }
 }
 
@@ -269,14 +316,14 @@ impl DatabasesBackend for AzproxyDatabases {
             }
         }
         read_address(&plan.url, MAX_URL_BYTES).map_err(DatabasesError::Refused)?;
-        delivery_of(self.on_each(&plan.host, &plan.args(), None)?)
+        delivery_of(self.on_each(&plan.host, Reach::Change, &plan.args(), None)?)
     }
 
     fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        delivery_of(self.on_each(host, &BindPlan::unbind_args(host), None)?)
+        delivery_of(self.on_each(host, Reach::Change, &BindPlan::unbind_args(host), None)?)
     }
 
     fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
@@ -297,14 +344,14 @@ impl DatabasesBackend for AzproxyDatabases {
         if !valid_alias(alias) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-alias-invalid")));
         }
-        worst_of(host, alias, self.on_each(host, &BindPlan::check_args(host, alias), None)?)
+        worst_of(host, alias, self.on_each(host, Reach::Look, &BindPlan::check_args(host, alias), None)?)
     }
 
     fn statements(&self, host: &str) -> Result<Vec<StatementRow>, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        parse_statements(first_of(self.on_each(host, &BindPlan::statements_args(host), None)?)?)
+        parse_statements(first_of(self.on_each(host, Reach::Look, &BindPlan::statements_args(host), None)?)?)
     }
 
     fn approve_statement(&self, host: &str, id: &str) -> Result<(), DatabasesError> {
@@ -326,7 +373,7 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
         let capped = limit.min(MAX_AUDIT_ENTRIES);
-        parse_audit(first_of(self.on_each(host, &BindPlan::audit_args(host, capped), None)?)?)
+        parse_audit(first_of(self.on_each(host, Reach::Look, &BindPlan::audit_args(host, capped), None)?)?)
     }
 
     fn audit_verify(&self, host: &str) -> Result<AuditVerify, DatabasesError> {
@@ -335,7 +382,7 @@ impl DatabasesBackend for AzproxyDatabases {
         }
         // every server has a log of its own: one that is broken is the answer
         let mut intact = None;
-        for (_, answer) in self.on_each(host, &BindPlan::audit_verify_args(host), None)? {
+        for (_, answer) in self.on_each(host, Reach::Look, &BindPlan::audit_verify_args(host), None)? {
             let verify = parse_audit_verify(answer?)?;
             if !verify.ok {
                 return Ok(verify);
@@ -350,7 +397,7 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
         // the log of the first server: the command takes one server at a time
-        let server = self.servers_of(host)?.into_iter().next().ok_or(DatabasesError::Unreachable)?;
+        let server = self.servers_of(host, Reach::Look)?.servers.into_iter().next().ok_or(DatabasesError::Unreachable)?;
         let ran = self.azproxy.run(self.keychain()?, &on_server(&BindPlan::audit_export_args(host, format), &server), None);
         if ran.status != 0 {
             return Err(map_error(&ran));
