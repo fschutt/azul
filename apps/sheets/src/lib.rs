@@ -4656,7 +4656,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     let mut taken: Vec<String> = s.workbooks.iter().map(|(_, c)| c.title.clone()).collect();
     taken.extend(s.doc_rows().into_iter().map(|row| row.name));
     let title = if sample {
-        String::from("Budget 2027")
+        crate::sample::name(&azul_appkit::l10n::locale())
     } else {
         model::next_book_title(&taken)
     };

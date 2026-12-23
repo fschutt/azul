@@ -1304,7 +1304,7 @@ jobs:
           set -o pipefail
           # The integration targets only: the crate's lib has no unit tests, and its empty
           # harness is what `zero_test_guard.sh --strict` refuses (run of 2026-11-21).
-          cargo test -p azlin-contract --test '*' --no-fail-fast 2>&1 | tee azlin-contract-tests.txt
+          cargo test -p azlin-contract --lib --test '*' --no-fail-fast 2>&1 | tee azlin-contract-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-contract-tests.txt
 
       - name: Check azlin-cloud-kit without its features
@@ -3011,7 +3011,7 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      # The path of the binary is baked in (CARGO_MANif: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'EST_DIR): every runner checks out to the same folder, so the
+      # The path of the binary is baked in (CARGO_MANIFEST_DIR): every runner checks out to the same folder, so the
       # binary runs where it is downloaded.
       - name: Build the e2e_json test binary (dev profile)
         run: |
@@ -3732,8 +3732,19 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p azul-core --features codegen --test export_page_codegen --test dom_fragment_codegen 2>&1 | tee xml-codegen-tests.txt
+          cargo test -p azul-core --features codegen --test export_page_codegen --test dom_fragment_codegen --test codegen_attributes --test codegen_components --test codegen_project 2>&1 | tee xml-codegen-tests.txt
           ./scripts/zero_test_guard.sh --strict xml-codegen-tests.txt
+          cargo test -p azul-css --features codegen,parser --test codegen_goldens --test codegen_structure --test a_vec_of_numbers_is_typed_with_the_c_numbers 2>&1 | tee css-codegen-tests.txt
+          ./scripts/zero_test_guard.sh --strict css-codegen-tests.txt
+
+      - name: The web server and the package of a web app
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p azul-dll --features web --test web_server --test web_lift_settings 2>&1 | tee web-server-tests.txt
+          ./scripts/zero_test_guard.sh --strict web-server-tests.txt
+          cargo test -p azul-dll --features web-package --test web_package 2>&1 | tee web-package-tests.txt
+          ./scripts/zero_test_guard.sh --strict web-package-tests.txt
 
       - name: Run export-code E2E (export live page -> compile 4 languages)
         run: bash tests/e2e/test_export_code.sh

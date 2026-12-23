@@ -25,3 +25,4 @@ wasm-instant | bash scripts/check_wasm_instant.sh --self-test && STRICT_WASM_CFG
 package-includes | python3 scripts/check_package_includes.py
 tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list_signed_test.py && python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows
 lock-file | cargo metadata --locked --format-version 1 > /dev/null
+test-targets | python3 scripts/test_test_targets_gate.py && python3 scripts/ci/test_targets_gate.py

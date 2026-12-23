@@ -553,11 +553,30 @@ class App:
 
         return nodes, inside
 
-    def texts_within(self, scope):
+    def _every_within(self, scope):
+        """`(dom_id, nodes, inside)` of every DOM of the window, see `_within`. The document of a
+        VirtualView is inside `scope` as a whole when the node that holds it is: the rows of a
+        DataTable are inside the table's id."""
+        value = self.value("list_doms")
+        doms = value.get("doms") if isinstance(value, dict) else None
+        hosts = {d["dom_id"]: d.get("virtual_view_parent") for d in doms or [] if isinstance(d, dict) and "dom_id" in d} or {0: None}
+        read = {dom: self._within(scope, dom) for dom in hosts}
+
+        def held(dom, depth=0):
+            host = hosts.get(dom)
+            if not host or host["dom_id"] not in read or depth > 8:
+                return False
+            nodes, inside = read[host["dom_id"]]
+            return any(n["index"] == host["node_id"] and inside(n) for n in nodes) or held(host["dom_id"], depth + 1)
+
+        return [(dom, nodes, (lambda _: True) if held(dom) else inside) for dom, (nodes, inside) in read.items()]
+
+    def texts_within(self, scope, every_dom=False):
         """The texts of the window whose node lies inside the node(s) `scope` names (`#id` or a
-        class; `shows` reads every text - a search field holding the word included)."""
-        nodes, inside = self._within(scope)
-        return [n["text"] for n in nodes if n.get("text") and inside(n)]
+        class; `shows` reads every text - a search field holding the word included). `every_dom`:
+        with the rows of the VirtualViews (DataTables) in it."""
+        doms = self._every_within(scope) if every_dom else [(None, *self._within(scope))]
+        return [n["text"] for _, nodes, inside in doms for n in nodes if n.get("text") and inside(n)]
 
     def click_within(self, scope, text, frames=2, every_dom=False):
         """Clicks the node holding exactly `text` inside the node(s) `scope` names (`#id` or a
@@ -566,8 +585,7 @@ class App:
         node is in a VirtualView's DOM (a DataTable renders its header and rows into one), so
         every DOM of the window is searched and the click goes to the DOM that holds the node."""
         def found():
-            for dom in (self.dom_ids() if every_dom else [None]):
-                nodes, inside = self._within(scope, dom)
+            for dom, nodes, inside in (self._every_within(scope) if every_dom else [(None, *self._within(scope))]):
                 by_index = {n["index"]: n for n in nodes}
                 for n in nodes:
                     if n.get("text") == text and inside(n):
