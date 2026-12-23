@@ -9,7 +9,7 @@
 //! - [`NodeGraphCallbacks`] — user-provided callbacks for add, remove, drag, connect, etc.
 //!
 //! **Known limitation:** Connection curves between nodes are currently not rendered
-//! (`draw_connection` returns a null image pending `RenderImageCallbackInfo` support).
+//! (a wire is a stroked curve, `wire_path`).
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -17,14 +17,12 @@ use core::fmt;
 use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{CoreCallback, CoreCallbackData, Update},
-    dom::{Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec, TabIndex},
+    dom::{Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec, SvgNodeData, TabIndex},
     events::FocusEventFilter,
     geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalSizeU32},
-    gl::Texture,
     menu::{Menu, MenuItem, StringMenuItem},
     refany::{OptionRefAny, RefAny},
-    resources::{ImageRef, RawImageFormat},
-    svg::{SvgPath, SvgPathElement, SvgStrokeStyle, TessellatedGPUSvgNode},
+    svg::{SvgMultiPolygon, SvgPath, SvgPathElement, SvgStrokeStyle, TessellatedGPUSvgNode},
     window::CursorPosition::InWindow,
 };
 use azul_css::css::BoxOrStatic;
@@ -1308,6 +1306,7 @@ impl NodeGraph {
             callbacks,
             culled,
             graph_dragged: false,
+            wires_stretched: false,
             pan,
             picked_port: None,
         });
@@ -1501,6 +1500,8 @@ struct NodeGraphLocalDataset {
     culled: Option<CulledDom>,
     /// The graph itself (not a node) was dragged since the button went down.
     graph_dragged: bool,
+    /// A node drag stretched the box of a wire since the button went down: its curve is drawn anew when the drag ends.
+    wires_stretched: bool,
     /// How this render carries the graph's offset ([`PanMode`]): what a pan
     /// and a node drag write, and what the end of a gesture hands back.
     pan: PanMode,
@@ -1544,6 +1545,9 @@ struct ConnectionLocalDataset {
     swap_vert: bool,
     swap_horz: bool,
     color: ColorU,
+    /// The size its box was built with, and with `swap_vert` and `swap_horz` which way its curve runs in it: a node drag stretches the box
+    /// from here ([`connection_drag_writes`]).
+    size: LogicalSize,
 }
 
 #[allow(clippy::float_cmp)] // intentional exact compare: change-detection / identity fast-path / cache-key match
@@ -3316,6 +3320,7 @@ fn drawn_connections(
                     swap_vert: false,
                     swap_horz: false,
                     color: output_color,
+                    size: LogicalSize::zero(),
                 };
 
                 let Some((rect, swap_vert, swap_horz)) =
@@ -3326,6 +3331,7 @@ fn drawn_connections(
 
                 cld.swap_vert = swap_vert;
                 cld.swap_horz = swap_horz;
+                cld.size = rect.size;
 
                 drawn.push((cld, rect));
             }
@@ -3377,13 +3383,13 @@ fn render_connections(
                 }
 
                 let cld_refany = RefAny::new(cld);
-                let connection_div = Dom::create_image(ImageRef::callback(
-                    draw_connection as usize,
-                    cld_refany.clone(),
-                ))
-                .with_dataset(Some(cld_refany).into())
+                let connection_div = Dom::create_div()
+                    .with_svg_data(SvgNodeData::Path(wire_path(&cld)))
+                    .with_dataset(Some(cld_refany).into())
                 .with_css_props(
-                    vec![
+                    [
+                        wire_stroke(cld.color),
+                        vec![
                         CssPropertyWithConditions::simple(CssProperty::Transform(
                             StyleTransformVecValue::Exact(
                                 vec![
@@ -3411,13 +3417,15 @@ fn render_connections(
                                 rect.size.height,
                             ))),
                         )),
+                        ],
                     ]
+                    .concat()
                     .into(),
                 );
 
                 children.push(
                     Dom::create_div()
-                        .with_css("flex-grow: 1; position: absolute; overflow: hidden;")
+                        .with_css("position: absolute;")
                         .with_children(vec![connection_div].into())
                         .with_key(connection_key(&cld)),
                 );
@@ -3427,23 +3435,33 @@ fn render_connections(
         })
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded layout/render numeric
-                                                                   // cast
-extern "C" fn draw_connection(mut refany: RefAny, _info: ()) -> ImageRef {
-    // RenderImageCallbackInfo not available in memtest
-    // let size = info.get_bounds().get_physical_size();
-    let size = LogicalSize {
-        width: 100.0,
-        height: 100.0,
-    };
+/// How wide a wire is, px.
+const WIRE_WIDTH: isize = 2;
 
-    // Cannot call draw_connection_inner without RenderImageCallbackInfo
-    ImageRef::null_image(
-        size.width as usize,
-        size.height as usize,
-        RawImageFormat::R8,
-        Vec::new(),
-    )
+/// The curve of a wire in its own box: from the output port, sideways first, to the input port. The ports stand half a dot from the top
+/// and from the bottom of the box ([`rect_between`]).
+fn wire_path(wire: &ConnectionLocalDataset) -> SvgMultiPolygon {
+    let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (w, h) = (finite(wire.size.width), finite(wire.size.height));
+    let (top, bottom) = (CONNECTION_DOT_HEIGHT / 2.0, h - CONNECTION_DOT_HEIGHT / 2.0);
+    let (x_out, x_in) = if wire.swap_horz { (w, 0.0) } else { (0.0, w) };
+    let (y_out, y_in) = if wire.swap_vert { (top, bottom) } else { (bottom, top) };
+    let curve = SvgCubicCurve {
+        start: SvgPoint { x: x_out, y: y_out },
+        ctrl_1: SvgPoint { x: w / 2.0, y: y_out },
+        ctrl_2: SvgPoint { x: w / 2.0, y: y_in },
+        end: SvgPoint { x: x_in, y: y_in },
+    };
+    let path = SvgPath::create(vec![SvgPathElement::CubicCurve(curve)].into());
+    SvgMultiPolygon::create(vec![path].into())
+}
+
+/// The stroke of a wire: on a node with a path the display list strokes the path with the border and draws no box.
+fn wire_stroke(color: ColorU) -> Vec<CssPropertyWithConditions> {
+    let mut stroke = crate::widgets::themes::decl::border(WIRE_WIDTH).to_vec();
+    stroke.extend(crate::widgets::themes::decl::themed_border_color(color, color));
+    stroke.push(CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)));
+    stroke
 }
 
 const NODE_WIDTH: f32 = 250.0;
@@ -3869,31 +3887,39 @@ fn container_props(
 /// binds: no restyle, no layout, no display list.
 ///
 /// Not the box's `width` and `height`: two layout properties per connection
-/// per mouse move, each a relayout of the window. The box keeps the size it
-/// was built with until the graph is built again, and nothing reads that size
-/// as long as [`draw_connection`] draws nothing: a connection's nodes carry
-/// no callback (nothing is hit-tested on them), and [`connection_rect`], the cull
-/// test and the builder read the graph, not the DOM. Once connections are
-/// drawn their size has to follow a drag - when the drag ends, not per move.
+/// per mouse move, each a relayout of the window. The box keeps the size
+/// `wire` was built with, and the transform stretches it, and its curve, to
+/// `now` (the rect and the swap flags of [`connection_rect`]); a side that
+/// turned is mirrored. A scale acts about the centre of the box, so the
+/// centres are laid on each other. The end of the drag asks for a rebuild,
+/// which draws the curve at its new size.
 #[allow(clippy::float_cmp)] // intentional exact compare: at scale 1 the transform carries no scale
 fn connection_drag_writes(
     graph: &NodeGraph,
-    rect: &LogicalRect,
+    wire: &ConnectionLocalDataset,
+    now: &(LogicalRect, bool, bool),
     pan: PanMode,
 ) -> Vec<CssProperty> {
     let offset = offset_in_boxes(graph, pan);
+    let (rect, swap_vert, swap_horz) = now;
+    let stretch = |now: f32, built: f32, turned: bool| {
+        let factor = if now == built || built <= 0.0 { 1.0 } else { now / built };
+        if turned { -factor } else { factor }
+    };
+    let x = stretch(rect.size.width, wire.size.width, *swap_horz != wire.swap_horz) * graph.scale_factor;
+    let y = stretch(rect.size.height, wire.size.height, *swap_vert != wire.swap_vert) * graph.scale_factor;
     let translate = StyleTransformTranslate2D {
-        x: PixelValue::px(offset.0 + rect.origin.x),
-        y: PixelValue::px(offset.1 + rect.origin.y),
+        x: PixelValue::px(offset.0 + rect.origin.x + (rect.size.width - wire.size.width) / 2.0),
+        y: PixelValue::px(offset.1 + rect.origin.y + (rect.size.height - wire.size.height) / 2.0),
     };
     vec![CssProperty::transform(
-        if graph.scale_factor == 1.0 {
+        if x == 1.0 && y == 1.0 {
             vec![StyleTransform::Translate(translate)]
         } else {
             vec![
                 StyleTransform::Translate(translate),
-                StyleTransform::ScaleX(PercentageValue::new(graph.scale_factor * 100.0)),
-                StyleTransform::ScaleY(PercentageValue::new(graph.scale_factor * 100.0)),
+                StyleTransform::ScaleX(PercentageValue::new(x * 100.0)),
+                StyleTransform::ScaleY(PercentageValue::new(y * 100.0)),
             ]
         }
         .into(),
@@ -4031,12 +4057,17 @@ extern "C" fn nodegraph_unset_active_node(mut refany: RefAny, mut info: Callback
         // one near that has no DOM (`pan_needs_rebuild`); a drag among the
         // nodes that have theirs is done. The app keeps the offset current in
         // `on_node_graph_dragged`.
+        // The same for the wires of a node that was dragged: their curves were stretched, not drawn.
+        let stretched = core::mem::take(&mut refany.wires_stretched);
         if core::mem::take(&mut refany.graph_dragged) {
             if let Some(built) = refany.culled.as_ref() {
                 if pan_needs_rebuild(built, &refany.node_graph, &refany.index) {
                     return Update::RefreshDom;
                 }
             }
+        }
+        if stretched {
+            return Update::RefreshDom;
         }
     }
     Update::DoNothing
@@ -4074,12 +4105,16 @@ extern "C" fn nodegraph_drag_graph_or_nodes(mut refany: RefAny, mut info: Callba
             let graph_box = info.get_hit_node();
             release_gesture_transforms(&mut info, graph_box, refany.pan, panned, node_dragged);
             refany.active_node_being_dragged = None;
+            let stretched = core::mem::take(&mut refany.wires_stretched);
             if core::mem::take(&mut refany.graph_dragged) {
                 if let Some(built) = refany.culled.as_ref() {
                     if pan_needs_rebuild(built, &refany.node_graph, &refany.index) {
                         return Update::RefreshDom;
                     }
                 }
+            }
+            if stretched {
+                return Update::RefreshDom;
             }
         }
         return Update::DoNothing;
@@ -4176,7 +4211,7 @@ extern "C" fn nodegraph_drag_graph_or_nodes(mut refany: RefAny, mut info: Callba
                     continue;
                 };
 
-                let Some(mut cld) = dataset.downcast_mut::<ConnectionLocalDataset>() else {
+                let Some(cld) = dataset.downcast_ref::<ConnectionLocalDataset>() else {
                     continue;
                 };
 
@@ -4191,11 +4226,9 @@ extern "C" fn nodegraph_drag_graph_or_nodes(mut refany: RefAny, mut info: Callba
                     continue;
                 };
 
-                cld.swap_vert = swap_vert;
-                cld.swap_horz = swap_horz;
-
+                refany.wires_stretched = true;
                 for property in
-                    connection_drag_writes(&refany.node_graph, &new_rect, refany.pan)
+                    connection_drag_writes(&refany.node_graph, &cld, &(new_rect, swap_vert, swap_horz), refany.pan)
                 {
                     info.set_css_property(first_child, property);
                 }
@@ -5189,6 +5222,7 @@ mod autotest_generated {
             callbacks: g.callbacks.clone(),
             culled: None,
             graph_dragged: false,
+            wires_stretched: false,
             pan,
             picked_port: None,
         })
@@ -6124,6 +6158,7 @@ mod autotest_generated {
                 b: 0,
                 a: 0,
             },
+            size: LogicalSize::zero(),
         }
     }
 
@@ -6779,50 +6814,86 @@ mod autotest_generated {
     }
 
     // ==================================================================
-    // 11. draw_connection
+    // 11. The wires
     // ==================================================================
 
-    #[test]
-    fn draw_connection_returns_a_fixed_100x100_null_image() {
-        // The real curve rendering is stubbed out pending `RenderImageCallbackInfo`;
-        // until then the size is a constant and must not depend on the payload.
-        let img = draw_connection(RefAny::new(connection(N1, 0, N3, 0)), ());
-        assert_eq!(img.get_size().width, 100.0);
-        assert_eq!(img.get_size().height, 100.0);
-    }
-
-    #[test]
-    fn draw_connection_ignores_a_payload_of_the_wrong_type() {
-        for payload in [
-            RefAny::new(1_u16),
-            RefAny::new(0_u8),
-            RefAny::new(String::new()),
-        ] {
-            let img = draw_connection(payload, ());
-            assert_eq!(img.get_size().width, 100.0);
+    /// The start and the end of the curve of `wire`.
+    fn ends_of(wire: &ConnectionLocalDataset) -> (SvgPoint, SvgPoint) {
+        let shape = wire_path(wire);
+        let path = &shape.rings.as_ref()[0];
+        match &path.items.as_ref()[0] {
+            SvgPathElement::CubicCurve(c) => (c.start, c.end),
+            other => panic!("a wire is a curve: {other:?}"),
         }
     }
 
     #[test]
-    fn draw_connection_does_not_consume_or_corrupt_its_payload() {
-        let cld = RefAny::new(connection(N1, 2, N3, 5));
-        let _ = draw_connection(cld.clone(), ());
-        let _ = draw_connection(cld.clone(), ());
-
-        let mut probe = cld.clone();
-        let read_back = probe
-            .downcast_ref::<ConnectionLocalDataset>()
-            .expect("payload must still be downcastable after the callback ran");
-        assert_eq!(read_back.out_idx, 2);
-        assert_eq!(read_back.in_idx, 5);
+    fn a_wire_runs_from_port_to_port_in_its_box_whichever_way_it_goes() {
+        // (node 2 beside, above or below node 1) and where the two ports are, from the nodes themselves
+        for (x, y) in [(600.0, 300.0), (600.0, -300.0), (-600.0, 300.0), (-600.0, -300.0)] {
+            let mut g = graph_of(&[(0.0, 0.0), (x, y)]);
+            wire(&mut g, 1, 2);
+            let (cld, rect) = drawn_connections(&g, &GraphIndex::of(&g))[0];
+            let (start, end) = ends_of(&cld);
+            let port = CONNECTION_DOT_HEIGHT / 2.0;
+            assert_eq!((rect.origin.x + start.x, rect.origin.y + start.y), (NODE_WIDTH, V_OFFSET + port), "the output of node 1, node 2 at {x}, {y}");
+            assert_eq!((rect.origin.x + end.x, rect.origin.y + end.y), (x, y + V_OFFSET + port), "the input of node 2 at {x}, {y}");
+        }
     }
 
     #[test]
-    fn draw_connection_returns_distinct_image_handles_per_call() {
-        let cld = RefAny::new(connection(N1, 0, N3, 0));
-        let a = draw_connection(cld.clone(), ());
-        let b = draw_connection(cld.clone(), ());
-        assert_ne!(a, b, "each call must mint a fresh ImageRef id");
+    fn every_wire_is_a_stroked_path_and_nothing_cuts_it() {
+        let mut g = graph();
+        g.connect_input_output(N3, 0, N1, 0).expect("N1 -> N3");
+        let wires = render_connections(&g, &GraphIndex::of(&g), marker(), None, PanMode::Containers);
+        let holder = &wires.children.as_ref()[0];
+        assert!(!format!("{:?}", holder.root).to_lowercase().contains("overflow"), "the box moves by its transform: a holder that cuts hides it");
+        let wire = &holder.children.as_ref()[0].root;
+        assert!(matches!(wire.get_svg_data(), Some(SvgNodeData::Path(_))));
+    }
+
+    #[test]
+    fn a_wire_with_an_end_nowhere_draws_no_wild_curve() {
+        let mut cld = connection(N1, 0, N3, 0);
+        cld.size = LogicalSize { width: f32::INFINITY, height: f32::NAN };
+        let (start, end) = ends_of(&cld);
+        assert!([start.x, start.y, end.x, end.y].iter().all(|v| v.is_finite()));
+    }
+
+    /// Where the box of `wire` is painted under `write`: the scale acts about its centre, then the translation.
+    fn painted(wire: &ConnectionLocalDataset, write: &[CssProperty]) -> (LogicalRect, bool, bool) {
+        let [CssProperty::Transform(value)] = write else { panic!("one transform: {write:?}") };
+        let (mut at, mut scale) = ((0.0, 0.0), (1.0, 1.0));
+        for step in value.get_property().expect("a value").as_ref() {
+            match step {
+                StyleTransform::Translate(t) => at = (t.x.number.get(), t.y.number.get()),
+                StyleTransform::ScaleX(p) => scale.0 = p.normalized(),
+                StyleTransform::ScaleY(p) => scale.1 = p.normalized(),
+                other => panic!("{other:?}"),
+            }
+        }
+        let size = LogicalSize { width: wire.size.width * f32::abs(scale.0), height: wire.size.height * f32::abs(scale.1) };
+        let origin = LogicalPosition { x: at.0 + (wire.size.width - size.width) / 2.0, y: at.1 + (wire.size.height - size.height) / 2.0 };
+        (LogicalRect { origin, size }, scale.1 < 0.0, scale.0 < 0.0)
+    }
+
+    #[test]
+    fn a_dragged_wire_reaches_the_ports_of_the_moved_node_also_past_the_other_one() {
+        let mut g = graph_of(&[(0.0, 0.0), (600.0, 300.0)]);
+        wire(&mut g, 1, 2);
+        let cld = drawn_connections(&g, &GraphIndex::of(&g))[0].0;
+        for (x, y) in [(700.0, 310.0), (300.0, 100.0), (-400.0, 200.0), (600.0, -250.0), (-400.0, -250.0)] {
+            let mut moved = graph_of(&[(0.0, 0.0), (x, y)]);
+            wire(&mut moved, 1, 2);
+            let now = connection_rect(&moved, &GraphIndex::of(&moved), cld).expect("both nodes");
+            let (rect, turned_vert, turned_horz) = painted(&cld, &connection_drag_writes(&moved, &cld, &now, PanMode::Containers));
+            let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+            assert!(
+                near(rect.origin.x, now.0.origin.x) && near(rect.origin.y, now.0.origin.y) && near(rect.size.width, now.0.size.width) && near(rect.size.height, now.0.size.height),
+                "node 2 at {x}, {y}: painted {rect:?}, the ports span {:?}", now.0
+            );
+            assert_eq!((turned_vert, turned_horz), (now.1 != cld.swap_vert, now.2 != cld.swap_horz), "node 2 at {x}, {y}");
+        }
     }
 
     // ==================================================================
@@ -7191,6 +7262,7 @@ mod autotest_generated {
             callbacks: g.callbacks.clone(),
             culled: Some(CulledDom::of(&away, &GraphIndex::of(&g), view)),
             graph_dragged: true,
+            wires_stretched: false,
             pan: PanMode::Containers,
             picked_port: None,
         });
@@ -7319,6 +7391,9 @@ mod autotest_generated {
     /// 1 -> 2 at (min(10, 250), 71 + min(495, 200)) = (10, 271), 2 -> 3 at
     /// (min(0, 260), 71 + min(800, 495)) = (0, 566). On the containers these are the
     /// values written; on the boxes each is (7, 9) more: (17, 504), (17, 280), (7, 575).
+    /// The wires were built 250 x 315: 1 -> 2 is 240 x 310 now, 2 -> 3 is 260 x 320, so each
+    /// is stretched, and its centre laid on the centre of where it belongs: (10 + (240 - 250) / 2,
+    /// 271 + (310 - 315) / 2) = (5, 268.5) and (5, 568.5).
     /// Mutation: `offset_in_boxes` answering the offset for `Containers` writes the second
     /// list for the first (the picture: the node jumps by the offset when it is grabbed).
     #[test]
@@ -7357,12 +7432,22 @@ mod autotest_generated {
                 .map(|write| write.1)
                 .collect::<Vec<_>>()
         };
+        let stretched = |x: f32, y: f32, across: f32, down: f32| {
+            vec![CssProperty::transform(
+                vec![
+                    StyleTransform::Translate(StyleTransformTranslate2D { x: PixelValue::px(x), y: PixelValue::px(y) }),
+                    StyleTransform::ScaleX(PercentageValue::new(across)),
+                    StyleTransform::ScaleY(PercentageValue::new(down)),
+                ]
+                .into(),
+            )]
+        };
         assert_eq!(
             dragged(PanMode::Containers),
             vec![
                 vec![translate(10.0, 495.0)],
-                vec![translate(10.0, 271.0)],
-                vec![translate(0.0, 566.0)],
+                stretched(5.0, 268.5, 96.0, 310.0 / 315.0 * 100.0),
+                stretched(5.0, 568.5, 104.0, 320.0 / 315.0 * 100.0),
             ],
             "the offset on the containers: the box of node 2, the wires 1 -> 2 and 2 -> 3"
         );
@@ -7370,8 +7455,8 @@ mod autotest_generated {
             dragged(PanMode::Nodes),
             vec![
                 vec![translate(17.0, 504.0)],
-                vec![translate(17.0, 280.0)],
-                vec![translate(7.0, 575.0)],
+                stretched(12.0, 277.5, 96.0, 310.0 / 315.0 * 100.0),
+                stretched(12.0, 577.5, 104.0, 320.0 / 315.0 * 100.0),
             ],
             "the offset on the boxes"
         );
@@ -7444,6 +7529,7 @@ mod autotest_generated {
                 callbacks: g.callbacks.clone(),
                 culled: built_at.map(|x| CulledDom::of(&at(x), &GraphIndex::of(&g), view)),
                 graph_dragged,
+                wires_stretched: false,
                 pan: PanMode::Containers,
                 picked_port: None,
             })
@@ -8637,8 +8723,8 @@ mod audit_a3_solver_tests {
 
     /// A3-solver-35c. A step of a node drag wrote three properties on every
     /// connection of the dragged node, `width` and `height` among them: two
-    /// relayouts of the window per connection per mouse move, for a box
-    /// nothing is drawn in. It writes the `transform` alone.
+    /// relayouts of the window per connection per mouse move. It writes the
+    /// `transform` alone, which stretches the box.
     ///
     /// Mutation: the `width` / `height` of the box pushed onto the list again
     /// makes it 3 writes, 2 of them layout properties.
@@ -8651,7 +8737,8 @@ mod audit_a3_solver_tests {
             g.scale_factor = scale;
             let drawn = drawn_connections(&g, &GraphIndex::of(&g));
             assert_eq!(drawn.len(), 1, "harness: the wire is drawn");
-            let writes = connection_drag_writes(&g, &drawn[0].1, PanMode::Containers);
+            let (cld, rect) = drawn[0];
+            let writes = connection_drag_writes(&g, &cld, &(rect, cld.swap_vert, cld.swap_horz), PanMode::Containers);
             assert_eq!(writes.len(), 1, "scale {scale}: one write a connection a step");
             let batch: CssPropertyVec = writes.clone().into();
             assert!(
@@ -8669,10 +8756,10 @@ mod audit_a3_solver_tests {
         // (250, 71) - in the graph's own coordinates when the containers carry the
         // offset (A3-solver-35b), under the offset (7, 9) when the boxes do.
         g.scale_factor = 1.0;
-        let rect = drawn_connections(&g, &GraphIndex::of(&g))[0].1;
+        let (cld, rect) = drawn_connections(&g, &GraphIndex::of(&g))[0];
         for (mode, x, y) in [(PanMode::Containers, 250.0, 71.0), (PanMode::Nodes, 257.0, 80.0)] {
             assert_eq!(
-                connection_drag_writes(&g, &rect, mode),
+                connection_drag_writes(&g, &cld, &(rect, cld.swap_vert, cld.swap_horz), mode),
                 vec![CssProperty::transform(
                     vec![StyleTransform::Translate(StyleTransformTranslate2D {
                         x: PixelValue::px(x),
@@ -8881,6 +8968,7 @@ mod audit_a3_solver_tests {
                 b: 0,
                 a: 0,
             },
+            size: LogicalSize::zero(),
         };
         for (out, inn) in [(1, 3), (3, 1), (1, 1), (1, 2), (7, 3)] {
             assert_eq!(
