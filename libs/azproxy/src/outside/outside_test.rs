@@ -45,9 +45,9 @@ fn a_password_belongs_to_one_version_of_one_site_at_one_door() {
 fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let one = link(&store, HOST, 1).unwrap();
-    assert_eq!(one, link(&store, HOST, 1).unwrap(), "an app that runs goes on when the proxy starts again");
-    let two = link(&store, HOST, 2).unwrap();
+    let one = link(&store, HOST, 1, &[]).unwrap();
+    assert_eq!(one, link(&store, HOST, 1, &[]).unwrap(), "an app that runs goes on when the proxy starts again");
+    let two = link(&store, HOST, 2, &[]).unwrap();
     assert!(one.mail.password != two.mail.password && one.id() != two.id() && one.mail.socket == two.mail.socket);
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     assert!(!one.mail.password.contains(key.as_str()));
@@ -65,7 +65,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let service = Service { host: HOST.to_string(), key, ..Service::default() };
     let door = service.open_mail(&store, None).unwrap();
-    let way = link(&store, HOST, 4).unwrap().mail;
+    let way = link(&store, HOST, 4, &[]).unwrap().mail;
     assert_eq!(way.socket, door.socket());
     let mut stream = UnixStream::connect(&way.socket).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -73,7 +73,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(hear(&mut reader).ends_with("azl-mail=not-set-up\r\n"));
     let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("535 "), "the version is not on the site");
-    service.versions.write().unwrap().insert(4, 1_800_000_000);
+    service.versions.write().unwrap().insert(4, Version::default());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("235 "));
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("554 5.3.5 "));
     // The owner sets the server: the next mail goes out, on the same connection.
@@ -95,6 +95,51 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     // The hour goes on after a new start: one recipient got a mail.
     let at = last[0].ts;
     assert_eq!((sent_lately(&store, at), sent_lately(&store, at + 3_600)), (1, 0));
+}
+
+/// The app of a version reaches the hosts of its own list and no other, and the owner sees both.
+#[test]
+fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
+    let dir = TempDir::new("outside");
+    let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
+    assert!(link(&store, HOST, 1, &[]).unwrap().hosts.is_none(), "a version without a list has no such door");
+    let names = ["localhost".to_string()];
+    let way = link(&store, HOST, 4, &names).unwrap().hosts.unwrap();
+    assert_eq!((way.names.as_slice(), way.door.password == link(&store, HOST, 4, &names).unwrap().mail.password), (&names[..], false));
+    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
+    service.versions.write().unwrap().extend([(4, Version { last: 1, hosts: names.to_vec() }), (5, Version::default())]);
+    service.note(&store, &mut |line| panic!("{line}"));
+    let _door = service.open_hosts(&store, None).unwrap();
+    let ask = |version: u64, target: &str| {
+        let door = link(&store, HOST, version, &names).unwrap().hosts.unwrap().door;
+        let login = azlin_sdt::text::base64_std(format!("{}:{}", door.user, door.password).as_bytes());
+        let mut stream = UnixStream::connect(&door.socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.write_all(format!("CONNECT {target} HTTP/1.1\r\nProxy-Authorization: Basic {login}\r\n\r\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    };
+    // A name of the list that leads to this computer, another name, a version whose list does not have it, and one that is not on the site.
+    for (version, target) in [(4, "localhost:443"), (4, "example.org:443"), (4, "example.org:443"), (5, "localhost:443"), (4, "localhost:25")] {
+        assert_eq!(ask(version, target), "HTTP/1.1 403 Forbidden\r\n", "{version} {target}");
+    }
+    assert_eq!(ask(6, "localhost:443"), "HTTP/1.1 407 Proxy Authentication Required\r\n");
+    let last = crate::relay::audit::newest(&store.hosts_log_file(), 10).unwrap();
+    let said: Vec<(&str, &str)> = last.iter().rev().map(|line| (line.stmt.as_str(), line.kind.as_str())).collect();
+    assert_eq!(said, [("localhost", "not-public"), ("example.org", "not-listed"), ("localhost", "not-listed"), ("localhost", "port")]);
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(store.hosts_file()).unwrap()).unwrap();
+    assert_eq!(written, serde_json::json!([{ "version": 4, "hosts": ["localhost"] }]));
+}
+
+#[test]
+fn an_app_that_asks_for_ever_new_hosts_fills_no_log() {
+    let mut lately = Lately::default();
+    let mut new = |name: u64, now: u64| lately.is_new(&hosts::Refused { version: 1, host: format!("h{name}.example.org"), no: hosts::No::NotListed }, now);
+    let now = 1_800_000_000;
+    assert_eq!((0..500).filter(|name| new(*name, now)).count(), MOST_REFUSED);
+    assert!(!new(1, now + REFUSED_EVERY - 1) && new(1, now + REFUSED_EVERY) && !new(1, now + REFUSED_EVERY));
 }
 
 #[test]

@@ -198,6 +198,14 @@ static MAIL_FLAGS: [Flag; 15] = [
     JSON_FLAG,
 ];
 
+static HOSTS_FLAGS: [Flag; 5] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    JSON_FLAG,
+];
+
 static HTTP2_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -421,7 +429,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 44] = [
+pub static COMMANDS: [Command; 45] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -574,6 +582,15 @@ pub static COMMANDS: [Command; 44] = [
         flags: &MAIL_FLAGS,
         positionals: 1,
         examples: &["azproxy mail set --site blog.example.org --host mail.example.org --user blog --from blog@example.org --network main < password.txt", "azproxy mail test --site blog.example.org --to me@example.org --network main", "azproxy mail status --site blog.example.org --network main"],
+    },
+    Command {
+        name: "hosts",
+        summary: "the hosts that the app of a site reaches, and the ones it did not get to",
+        usage: "hosts --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]",
+        details: "The app of a site has no way to the network. It reaches the hosts that stand in run.reach of its azproxy.json, over HTTPS and through azproxy, which it finds in HTTPS_PROXY. You see these hosts and say yes to them when the version is deployed; another list is another version.\n\nazproxy looks the name up itself, and a name that leads to an address of a private network, to the server itself or to the metadata of a cloud is refused. A refused host is shown here at most once in an hour for each version.",
+        flags: &HOSTS_FLAGS,
+        positionals: 0,
+        examples: &["azproxy hosts --site blog.example.org --network main"],
     },
     Command {
         name: "http2",

@@ -3,6 +3,8 @@
 //! loopback on to, as it does for the database ([`crate::relay::front`]).
 //!
 //! - [`smtp`]: the mail of the app. The proxy hands it to the mail server that the owner set ([`settings`]); the app never sees that login.
+//! - [`hosts`]: the hosts that the version names in `run.reach`, which the owner let on the site with the version. It is open while a version
+//!   that is on the site names one.
 //!
 //! All apps of a server share the loopback of the runner, so a door asks for the password that only the app of its site was given. It is
 //! made of a key that stays with the proxy and of the number of the version, so the proxy knows which version asks.
@@ -10,34 +12,39 @@
 //! What became of each mail is an [`outcome::Outcome`], and one line in the log of the site, with the domains of its recipients.
 
 pub mod command;
+pub mod hosts;
+pub mod hosts_command;
 pub mod outcome;
 pub mod settings;
 pub mod smtp;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azlin_sdt::Suite;
-use azrun::outside::{DoorLink, Outside};
+use azrun::outside::{DoorLink, Hosts, Outside};
 use zeroize::Zeroizing;
 
 use self::{
+    hosts::Listed,
     outcome::{Kind, Limit, No, Outcome},
     smtp::{Desk, Over},
 };
 use crate::{
     app,
     door::{Door, Most},
+    functions::reach::connect_public,
     line::counts::{Counts, Rate, Who},
     relay::{
         audit::{self, AuditEvent, AuditLog, Decision},
         service::made_secret,
     },
     server::Shared,
+    site::Site,
     store::Store,
     visitor::{
         access::Mail,
@@ -50,7 +57,12 @@ use crate::{
 static KEY: &str = "AZL_DOORS";
 /// The apps of one site speak to the mail door on so many connections at once.
 const MOST_MAIL: Most = Most { connections: 16, full: b"421 4.3.2 Too many connections\r\n" };
-/// The log of the mails of a site: the bytes of one file, and the files that are kept.
+/// The apps of one site have so many connections to hosts at once.
+const MOST_HOSTS: Most = Most { connections: 32, full: b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" };
+/// A host that was refused is written down once in this time, and no more than so many of them.
+const REFUSED_EVERY: u64 = 3_600;
+const MOST_REFUSED: usize = 64;
+/// The log of the mails of a site, and the one of its hosts: the bytes of one file, and the files that are kept.
 const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const LOG_FILES: usize = 4;
 /// A version that is not on the site any more may use the doors for so many seconds: the one before answers until the new one is ready.
@@ -78,14 +90,21 @@ fn version_of(key: &str, door: &str, host: &str, user: &str, password: &str) -> 
     (user == user_of(version) && smtp::same(password, &password_of(key, door, host, version))).then_some(version)
 }
 
-/// The ways out that the runner is told for a version of the site.
+/// The hosts that the signed file of a version names.
+pub(crate) fn hosts_of(site: &Site) -> &[String] {
+    site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(&[], |run| run.reach.as_slice())
+}
+
+/// The ways out that the runner is told for a version of the site that names these hosts.
 ///
 /// # Errors
 ///
 /// A sentence when the key of the doors cannot be made.
-pub(crate) fn link(store: &Store, host: &str, version: u64) -> Result<Outside, String> {
+pub(crate) fn link(store: &Store, host: &str, version: u64, names: &[String]) -> Result<Outside, String> {
     let key = made_secret(store.proxy_root(), host, KEY)?;
-    Ok(Outside { mail: DoorLink { socket: store.mail_socket(host), user: user_of(version), password: password_of(&key, "mail", host, version), port: None } })
+    let door = |word: &str, socket| DoorLink { socket, user: user_of(version), password: password_of(&key, word, host, version), port: None };
+    let hosts = (!names.is_empty()).then(|| Hosts { door: door("hosts", store.hosts_socket(host)), names: names.to_vec() });
+    Ok(Outside { mail: door("mail", store.mail_socket(host)), hosts })
 }
 
 fn now_ms() -> u64 {
@@ -127,8 +146,16 @@ fn line_of(host: &str, over: &Over) -> String {
     format!("{host}: mail of version {} to {to}: {}{}{detail}", over.version, over.outcome.kind().word(), if detail.is_empty() { "" } else { ": " })
 }
 
-/// The versions whose app may use the doors, and when each of them was on the site last.
-type Versions = Arc<RwLock<BTreeMap<u64, u64>>>;
+/// A version whose app may use the doors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Version {
+    /// When it was on the site last.
+    last: u64,
+    /// The hosts that its app reaches.
+    hosts: Vec<String>,
+}
+
+type Versions = Arc<RwLock<BTreeMap<u64, Version>>>;
 
 /// Whether this version may use the doors.
 fn is_on(versions: &Versions, version: u64) -> bool {
@@ -143,6 +170,9 @@ pub struct Service {
     key: Zeroizing<String>,
     versions: Versions,
     mail: Option<Door>,
+    hosts: Option<Door>,
+    /// The lists that are written down since this program runs; `None` when none are.
+    noted: Option<BTreeMap<u64, Vec<String>>>,
     /// What was said last, so that a fault that stays is said once.
     said: String,
 }
@@ -156,6 +186,10 @@ impl Service {
         }
         let shown = app::shown(shared, now);
         let Some(host) = shown.first().and_then(|site| app::host_of(site)) else {
+            if !self.host.is_empty() {
+                self.versions = Versions::default();
+                self.note(store, log);
+            }
             *self = Service::default();
             return;
         };
@@ -174,21 +208,44 @@ impl Service {
         }
         {
             let mut versions = self.versions.write().unwrap_or_else(PoisonError::into_inner);
-            versions.extend(shown.iter().map(|site| (site.version, now)));
-            versions.retain(|_, last| now.saturating_sub(*last) <= STAYS);
+            versions.extend(shown.iter().map(|site| (site.version, Version { last: now, hosts: hosts_of(site).to_vec() })));
+            versions.retain(|_, version| now.saturating_sub(version.last) <= STAYS);
         }
-        if self.mail.as_ref().is_some_and(Door::in_place) {
+        self.note(store, log);
+        let mut why = Vec::new();
+        if !self.mail.as_ref().is_some_and(Door::in_place) {
+            // The one before closes first: it may be the same socket.
+            self.mail = None;
+            self.mail = self.open_mail(store, group).map_err(|text| why.push(format!("mail: the door for the app is not open: {text}"))).ok();
+        }
+        if self.lists().is_empty() {
+            self.hosts = None;
+        } else if !self.hosts.as_ref().is_some_and(Door::in_place) {
+            self.hosts = None;
+            self.hosts = self.open_hosts(store, group).map_err(|text| why.push(format!("hosts: the door for the app is not open: {text}"))).ok();
+        }
+        if why.is_empty() {
+            self.said.clear();
+        } else {
+            self.say(why.join("; "), log);
+        }
+    }
+
+    /// The versions that reach a host, and their hosts.
+    fn lists(&self) -> BTreeMap<u64, Vec<String>> {
+        self.versions.read().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, version)| !version.hosts.is_empty()).map(|(number, version)| (*number, version.hosts.clone())).collect()
+    }
+
+    /// Writes down which hosts each version reaches, for the owner who asks ([`hosts_command`]). The door does not read it.
+    fn note(&mut self, store: &Store, log: &mut dyn FnMut(&str)) {
+        let lists = self.lists();
+        if self.noted.as_ref() == Some(&lists) {
             return;
         }
-        // The one before closes first: it may be the same socket.
-        self.mail = None;
-        match self.open_mail(store, group) {
-            Ok(door) => {
-                self.mail = Some(door);
-                self.said.clear();
-            }
-            Err(why) => self.say(format!("mail: the door for the app is not open: {why}"), log),
+        if let Err(why) = hosts_command::note(store, &lists) {
+            log(&format!("hosts: the list for the owner is not written: {}", why.message));
         }
+        self.noted = Some(lists);
     }
 
     fn say(&mut self, text: String, log: &mut dyn FnMut(&str)) {
@@ -230,6 +287,52 @@ impl Service {
             now_ms: Arc::new(now_ms),
         };
         open_with(&store.mail_socket(&self.host), group, desk)
+    }
+}
+
+impl Service {
+    /// Opens the host door of the site.
+    fn open_hosts(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
+        let journal = AuditLog::open(store.hosts_log_file(), LOG_BYTES, LOG_FILES)?;
+        let (site, versions, lately) = (self.host.clone(), Arc::clone(&self.versions), Mutex::new(Lately::default()));
+        let desk = hosts::Desk {
+            login: self.login("hosts"),
+            listed: Arc::new(move |version, name| match versions.read().unwrap_or_else(PoisonError::into_inner).get(&version) {
+                None => Listed::OldVersion,
+                Some(version) if version.hosts.iter().any(|one| one == name) => Listed::Yes,
+                Some(_) => Listed::No,
+            }),
+            connect: Arc::new(|name: &str, port: u16, wait: Duration| connect_public(name, port, wait)),
+            refused: Arc::new(move |refused| {
+                let now = crate::clock::now();
+                if !lately.lock().unwrap_or_else(PoisonError::into_inner).is_new(refused, now) {
+                    return;
+                }
+                eprintln!("azproxy: {site}: version {} asked for {:?}: {}", refused.version, refused.host, refused.no);
+                let event = AuditEvent { site: site.clone(), alias: "hosts".to_string(), stmt: refused.host.clone(), kind: refused.no.kind().word().to_string(), decision: Decision::Deny, reason: refused.no.to_string(), count: 1, rows: 0 };
+                if let Err(why) = journal.append(&event, now) {
+                    eprintln!("azproxy: {site}: the log of the hosts: {why}");
+                }
+            }),
+        };
+        Door::open(&store.hosts_socket(&self.host), group, "azl-hosts", MOST_HOSTS, Arc::new(move |stream, guest| hosts::serve(&stream, guest, &desk)))
+    }
+}
+
+/// What was refused lately, so that an app that asks again and again writes one line.
+#[derive(Default)]
+struct Lately {
+    since: u64,
+    told: BTreeSet<(u64, String, &'static str)>,
+}
+
+impl Lately {
+    /// Whether this one is new.
+    fn is_new(&mut self, refused: &hosts::Refused, now: u64) -> bool {
+        if now.saturating_sub(self.since) >= REFUSED_EVERY {
+            (self.since, self.told) = (now, BTreeSet::new());
+        }
+        self.told.len() < MOST_REFUSED && self.told.insert((refused.version, refused.host.clone(), refused.no.kind().word()))
     }
 }
 

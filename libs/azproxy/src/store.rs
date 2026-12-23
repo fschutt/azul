@@ -214,6 +214,24 @@ impl Store {
         self.keys.join("relay").join(format!("{name}.sock"))
     }
 
+    /// The socket through which the app of a site reaches the hosts of its list ([`crate::outside::hosts`]), beside [`Store::relay_socket`].
+    #[must_use]
+    pub fn hosts_socket(&self, host: &str) -> PathBuf {
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-hosts-socket\0", host.as_bytes()])[..8]);
+        self.keys.join("relay").join(format!("{name}.sock"))
+    }
+
+    /// The hosts that each version of the site reaches now, and the log of the ones that were refused.
+    #[must_use]
+    pub fn hosts_file(&self) -> PathBuf {
+        self.root.join("hosts").join("now.json")
+    }
+
+    #[must_use]
+    pub fn hosts_log_file(&self) -> PathBuf {
+        self.root.join("hosts").join("log.jsonl")
+    }
+
     /// The log of the mails of the site.
     #[must_use]
     pub fn mail_log_file(&self) -> PathBuf {

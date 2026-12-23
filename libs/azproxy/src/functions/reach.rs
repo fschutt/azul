@@ -7,8 +7,9 @@
 //! neither its key nor its answers. A redirect to another host is another connection, which has to be on the list like the first.
 
 use std::{
+    fmt,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Shutdown, TcpStream},
+    net::{IpAddr, Shutdown, TcpStream},
     os::unix::net::UnixStream,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
@@ -26,7 +27,7 @@ const MOST: usize = 64;
 const ASK_WAIT: Duration = Duration::from_secs(5);
 const ASK_BYTES: u64 = 2048;
 /// How long a host may take to answer.
-const CONNECT_WAIT: Duration = Duration::from_secs(10);
+pub const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a host may go on after the function has ended its side, and how often that is looked at.
 const LAST_WORDS: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
@@ -57,23 +58,52 @@ impl Asked {
 /// Whether the function of the signed file may go there: `Ok`, or the sentence for the log.
 pub type May = Arc<dyn Fn(&Asked) -> Result<(), String> + Send + Sync>;
 /// Makes the connection to a host that is on the list.
-pub type Connect = Arc<dyn Fn(&str, u16, Duration) -> Result<TcpStream, String> + Send + Sync>;
+pub type Connect = Arc<dyn Fn(&str, u16, Duration) -> Result<TcpStream, NoWay> + Send + Sync>;
 
 /// Whether both ends of a connection are on this computer.
 fn leads_here(stream: &TcpStream) -> bool {
     matches!((stream.local_addr(), stream.peer_addr()), (Ok(own), Ok(other)) if own.ip() == other.ip())
 }
 
+/// Why there is no connection to a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NoWay {
+    /// The name has no address.
+    NoAddress { host: String },
+    /// One of its addresses is not public; what it is instead.
+    NotPublic { host: String, address: IpAddr, what: &'static str },
+    /// It leads to this server itself.
+    Here { host: String },
+    /// None of its addresses answers.
+    Silent { host: String, port: u16 },
+}
+
+impl fmt::Display for NoWay {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoWay::NoAddress { host } => write!(out, "{host} has no address"),
+            NoWay::NotPublic { host, address, what } => write!(out, "{host} leads to {address}, which is {what}"),
+            NoWay::Here { host } => write!(out, "{host} leads to this server itself"),
+            NoWay::Silent { host, port } => write!(out, "{host}:{port} does not answer"),
+        }
+    }
+}
+
 /// Resolves the name once, refuses it when one of its addresses is not public, and connects to an address that was looked at.
 ///
 /// # Errors
 ///
-/// A sentence for the log.
-pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream, String> {
+/// Why there is no connection.
+pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream, NoWay> {
     use std::net::ToSocketAddrs;
-    let found: Vec<_> = (host, port).to_socket_addrs().map_err(|_| format!("{host} has no address"))?.take(16).collect();
+    let name = || host.to_string();
+    let found: Vec<_> = (host, port).to_socket_addrs().map_err(|_| NoWay::NoAddress { host: name() })?.take(16).collect();
+    if found.is_empty() {
+        return Err(NoWay::NoAddress { host: name() });
+    }
     if let Some((address, what)) = found.iter().find_map(|address| Some((address, azlin_sdt::sitemeta_web::not_public(address.ip())?))) {
-        return Err(format!("{host} leads to {}, which is {what}", address.ip()));
+        return Err(NoWay::NotPublic { host: name(), address: address.ip(), what });
     }
     let until = Instant::now() + wait;
     for address in &found {
@@ -84,12 +114,12 @@ pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream
         if let Ok(stream) = TcpStream::connect_timeout(address, left) {
             // A firewall in front of this server does not see such a connection.
             if leads_here(&stream) {
-                return Err(format!("{host} leads to this server itself"));
+                return Err(NoWay::Here { host: name() });
             }
             return Ok(stream);
         }
     }
-    Err(format!("{host}:{port} does not answer"))
+    Err(NoWay::Silent { host: name(), port })
 }
 
 /// Opens the way out at `socket`. `group` is the group of the app runner; without one only this user can connect. `say` takes a line for the log.
@@ -115,7 +145,7 @@ fn serve(mut sandbox: UnixStream, may: &May, connect: &Connect, say: &Arc<dyn Fn
         let _ = sandbox.write_all(b"no: not understood\n");
         return;
     };
-    let made = may(&asked).and_then(|()| connect(&asked.host, asked.port, CONNECT_WAIT));
+    let made = may(&asked).and_then(|()| connect(&asked.host, asked.port, CONNECT_WAIT).map_err(|no| no.to_string()));
     let host = match made {
         Ok(host) => host,
         Err(why) => {

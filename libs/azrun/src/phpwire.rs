@@ -19,7 +19,7 @@ use std::{fs, path::Path};
 
 use azlin_sdt::sitemeta_run::MountSource;
 
-use crate::{engine::Engine, plan::Plan};
+use crate::{engine::Engine, outside::AUTHORITIES_FILE, plan::Plan};
 
 /// The name of the file in the folder of the secrets.
 pub static PREPEND_FILE: &str = "azl-prepend.php";
@@ -33,6 +33,8 @@ pub static FULL_HEADER: &str = "X-Azrun-Cache";
 static CACHE_FILE: &str = "php-cache";
 /// The setting of PHP for the size of that cache.
 static CACHE_SIZE: &str = "opcache.memory_consumption";
+/// The settings of PHP for the file of certificate authorities, one for its curl and one for its streams.
+static AUTHORITIES: [&str; 2] = ["curl.cainfo", "openssl.cafile"];
 /// The MiB that PHP takes by itself for its cache of compiled files, and the most that it gets.
 const CACHE_MB: (u64, u64) = (128, 512);
 /// The most bytes read of a settings file of PHP.
@@ -63,7 +65,8 @@ pub fn prepend_for(plan: &Plan) -> Option<String> {
         return None;
     }
     let mut text = HEAD.to_string();
-    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_fixed_program(plan).then_some(PROGRAM)];
+    let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
+    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
     for part in parts.into_iter().flatten() {
         text.push_str(part.trim_start_matches("<?php\n"));
     }
@@ -72,6 +75,7 @@ pub fn prepend_for(plan: &Plan) -> Option<String> {
 }
 
 static MAIL: &str = include_str!("wordpress_mail.php");
+static HOSTS: &str = include_str!("wordpress_hosts.php");
 static PROGRAM: &str = include_str!("wordpress_program.php");
 
 static HEAD: &str = r"<?php
@@ -84,7 +88,7 @@ static HEAD: &str = r"<?php
     }
     // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
     set_error_handler(static function (int $level, string $text): bool {
-        return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE) already defined/', $text) === 1;
+        return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE|WP_PROXY_(HOST|PORT|USERNAME|PASSWORD|BYPASS_HOSTS)|WP_HTTP_BLOCK_EXTERNAL|WP_ACCESSIBLE_HOSTS) already defined/', $text) === 1;
     }, E_WARNING | E_NOTICE);
 })();
 ";
@@ -111,8 +115,13 @@ static DATABASE: &str = r"// The database of the site is behind the relay of the
 struct Settings {
     prepend: Option<String>,
     basedir: Option<String>,
-    /// The settings of the cache of compiled files that the file names.
-    cache: Vec<String>,
+    /// The settings among the ones of [`is_ours`] that the file names.
+    named: Vec<String>,
+}
+
+/// Whether [`tuned`] would give the setting a value: one of the cache of compiled files, or a file of certificate authorities.
+fn is_ours(name: &str) -> bool {
+    name.starts_with("opcache.") || AUTHORITIES.contains(&name)
 }
 
 /// The settings of this command. `None` for a settings file that is there for PHP and cannot be read here: nobody knows what it says.
@@ -134,7 +143,7 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
         return None;
     }
     let own = words.iter().zip(words.iter().skip(1)).filter(|(word, _)| *word == "-d").filter_map(|(_, setting)| setting.split('=').next());
-    found.cache.extend(own.map(str::trim).filter(|name| name.starts_with("opcache.")).map(str::to_string));
+    found.named.extend(own.map(str::trim).filter(|name| is_ours(name)).map(str::to_string));
     Some(found)
 }
 
@@ -149,7 +158,7 @@ fn read_settings(text: &str) -> Settings {
         match name.trim() {
             "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
             "open_basedir" => found.basedir = value,
-            name if name.starts_with("opcache.") => found.cache.push(name.to_string()),
+            name if is_ours(name) => found.named.push(name.to_string()),
             _ => {}
         }
     }
@@ -205,7 +214,7 @@ pub fn cache_mb(plan: &Plan, run_dir: &Path) -> u64 {
 #[must_use]
 pub fn grow(plan: &Plan, run_dir: &Path, now: u64) -> Option<u64> {
     let next = (now * 2).min(most_cache(plan));
-    if next <= now || settings(&plan.run.command, plan).is_none_or(|found| found.cache.iter().any(|name| name == CACHE_SIZE)) {
+    if next <= now || settings(&plan.run.command, plan).is_none_or(|found| found.named.iter().any(|name| name == CACHE_SIZE)) {
         return None;
     }
     fs::write(run_dir.join(CACHE_FILE), next.to_string()).ok()?;
@@ -230,8 +239,11 @@ pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) 
     if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
+    let named = |name: &str| found.named.iter().any(|named| named == name);
+    if plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some()) {
+        own.extend(AUTHORITIES.into_iter().filter(|name| !named(name)).map(|name| format!("{name}={GUEST_SECRETS}/{AUTHORITIES_FILE}")));
+    }
     if serves {
-        let named = |name: &str| found.cache.iter().any(|named| named == name);
         // The strings are kept inside the cache: PHP does not start when they do not fit into the size that a version names.
         if !named(CACHE_SIZE) {
             let cache = cache_mb(plan, run_dir);

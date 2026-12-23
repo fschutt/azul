@@ -31,7 +31,7 @@ fn rig(port: u16) -> Rig {
     let may: May = Arc::new(|asked: &Asked| if asked.function == "pay" && asked.host == "host.test" && asked.port == 443 { Ok(()) } else { Err(format!("{}:{} is not in reach", asked.host, asked.port)) });
     let connect: Connect = Arc::new(move |host: &str, to: u16, wait: Duration| {
         hosts.lock().unwrap().push((host.to_string(), to));
-        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), wait).map_err(|error| error.to_string())
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), wait).map_err(|_| NoWay::Silent { host: host.to_string(), port: to })
     });
     let door = open(&dir().join("r.sock"), None, may, connect, Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_string()))).unwrap();
     Rig { door, said, asked }
@@ -102,7 +102,7 @@ fn a_name_that_leads_inside_is_refused_after_it_was_resolved() {
     let port = listener.local_addr().unwrap().port();
     // `localhost` is a name that every machine resolves to an address that is not public: what an attacker's name server would answer.
     for host in ["localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "10.0.0.1", "192.168.1.1", "::ffff:127.0.0.1"] {
-        let why = connect_public(host, port, Duration::from_secs(1)).unwrap_err();
+        let why = connect_public(host, port, Duration::from_secs(1)).unwrap_err().to_string();
         assert!(why.contains("leads to"), "{host}: {why}");
     }
     assert!(listener.accept().is_err());

@@ -500,7 +500,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             continue;
         }
         // An app whose door has no key (the disk is full) runs without it.
-        let outside = crate::outside::link(store, &host, version);
+        let outside = crate::outside::link(store, &host, version, crate::outside::hosts_of(site));
         let other_ways = have.is_some_and(|known| known.outside.as_ref().is_some_and(|had| outside.as_ref().is_ok_and(|now| *had != now.id())));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let other = other_database || other_ways;
@@ -512,7 +512,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                 // What is in memory was made from the other database.
                 shared.kept.purge();
             }
-            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail is" }));
+            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail and its hosts is" }));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -561,7 +561,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
         if let Err(why) = &outside {
-            done.lines.push(format!("app: version {version} of {host} starts without a way to its mail: {why}"));
+            done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
         }
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;

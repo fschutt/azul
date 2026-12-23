@@ -67,24 +67,8 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     // A user on the command line has a password, unless the one that is kept is meant.
     let password = if verb == Verb::Set && parsed.has("user") && !parsed.has("keep-password") { Some(secret_input(parsed, env, "mail set")?) } else { None };
     #[cfg(feature = "install")]
-    if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
-        let home = crate::cli::home_of(env)?;
-        let ssh = crate::cli::CliSsh::of(env);
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let done = crate::relay::remote::each(&home, &servers, host, |proxy| match crate::relay::remote::ask(&ssh, &home, proxy, &words, password.as_ref().map(|password| password.as_slice()), None) {
-            // The server was asked for the mail, and its answer was lost: it may be sent.
-            Err(failure) if verb == Verb::Test && failure.code == crate::outcome::SSH_LOST => Ok(tested(&Outcome::Unknown { why: failure.message })),
-            other => other,
-        })?;
-        if parsed.has("json") {
-            let rows: Vec<Value> = done.iter().map(|one| match &one.result {
-                Ok(value) => json!({ "proxy": one.proxy, "answer": value, "error": Value::Null }),
-                Err(failure) => json!({ "proxy": one.proxy, "answer": Value::Null, "error": failure.message }),
-            }).collect();
-            say(out, &format!("{}\n", Value::Array(rows)))?;
-            return Ok(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK));
-        }
-        return crate::relay::remote::report(&done, false, out, &mut |value: &Value| value["message"].as_str().unwrap_or("done").to_string());
+    if let Some(status) = on_servers(parsed, env, host, &words, password.as_ref().map(|password| password.as_slice()), &|failure| lost(verb, failure), out)? {
+        return Ok(status);
     }
     let _ = words;
     let proxy = Store::new(&root_of(parsed, "mail")?);
@@ -123,6 +107,36 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         Verb::Status => done(status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?, out)?,
     }
     Ok(exit::OK)
+}
+
+/// Runs a command on the servers that it names, and says what each of them answered; `None` when it names none. `lost` looks at each
+/// failure: an answer that did not arrive can say something, too.
+#[cfg(feature = "install")]
+pub(super) fn on_servers(parsed: &Parsed, env: &Env, host: &str, words: &[String], input: Option<&[u8]>, lost: &dyn Fn(Failure) -> Result<Value, Failure>, out: &mut dyn Write) -> Result<Option<i32>, Failure> {
+    use crate::relay::remote;
+    let Some(servers) = remote::servers_of(parsed)? else { return Ok(None) };
+    let home = crate::cli::home_of(env)?;
+    let ssh = crate::cli::CliSsh::of(env);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let done = remote::each(&home, &servers, host, |proxy| remote::ask(&ssh, &home, proxy, &words, input, None).or_else(lost))?;
+    if !parsed.has("json") {
+        return remote::report(&done, false, out, &mut |value: &Value| value["message"].as_str().unwrap_or("done").to_string()).map(Some);
+    }
+    let rows: Vec<Value> = done.iter().map(|one| match &one.result {
+        Ok(value) => json!({ "proxy": one.proxy, "answer": value, "error": Value::Null }),
+        Err(failure) => json!({ "proxy": one.proxy, "answer": Value::Null, "error": failure.message }),
+    }).collect();
+    say(out, &format!("{}\n", Value::Array(rows)))?;
+    Ok(Some(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK)))
+}
+
+/// A server that was asked for a test mail and whose answer was lost: the mail may be sent.
+#[cfg(feature = "install")]
+fn lost(verb: Verb, failure: Failure) -> Result<Value, Failure> {
+    if verb == Verb::Test && failure.code == crate::outcome::SSH_LOST {
+        return Ok(tested(&Outcome::Unknown { why: failure.message }));
+    }
+    Err(failure)
 }
 
 /// The answer of a server for a test mail.

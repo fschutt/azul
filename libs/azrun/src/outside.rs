@@ -14,6 +14,17 @@ pub static SMTP_PORT_ENV: &str = "SMTP_PORT";
 pub static SMTP_USER_ENV: &str = "SMTP_USER";
 pub static SMTP_PASSWORD_ENV: &str = "SMTP_PASSWORD";
 
+/// The names under which an app finds the way to its hosts. Programs for the web know the first three; the last one is the list, with commas.
+pub static HTTPS_PROXY_ENV: &str = "HTTPS_PROXY";
+pub static HTTP_PROXY_ENV: &str = "HTTP_PROXY";
+pub static NO_PROXY_ENV: &str = "NO_PROXY";
+pub static HOSTS_ENV: &str = "AZL_HOSTS";
+/// The certificate authorities, in the folder of the secrets: a package of PHP brings none.
+pub static AUTHORITIES_FILE: &str = "azl-authorities.pem";
+static AUTHORITIES: &str = include_str!("../../azci-tools/ca-bundle/ca-bundle.pem");
+/// The most hosts of a version.
+const MOST_HOSTS: usize = 64;
+
 /// One door of the proxy.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DoorLink {
@@ -56,6 +67,35 @@ impl DoorLink {
 pub struct Outside {
     /// Plain SMTP: the proxy hands the mails to the mail server that the owner of the site set.
     pub mail: DoorLink,
+    /// The way to the hosts of the version, for one that names some.
+    pub hosts: Option<Hosts>,
+}
+
+/// The way to the hosts that the version names in `reach`: a proxy for HTTPS that connects to them and to no other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hosts {
+    pub door: DoorLink,
+    pub names: Vec<String>,
+}
+
+impl Hosts {
+    fn from_json(value: &Value) -> Result<Hosts, String> {
+        let wrong = || format!("\"names\" of \"hosts\" is a list of 1 to {MOST_HOSTS} names of hosts");
+        let list = value.get("names").and_then(Value::as_array).filter(|list| (1..=MOST_HOSTS).contains(&list.len())).ok_or_else(wrong)?;
+        let names = list.iter().map(|name| name.as_str().filter(|name| azlin_sdt::proxy::valid_host(name)).map(str::to_string)).collect::<Option<Vec<_>>>().ok_or_else(wrong)?;
+        Ok(Hosts { door: DoorLink::from_json("hosts", value)?, names })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut value = self.door.to_json();
+        value["names"] = json!(self.names);
+        value
+    }
+
+    /// The address of the proxy as programs take it from their environment.
+    fn address(&self, port: u16) -> String {
+        format!("http://{}:{}@127.0.0.1:{port}", self.door.user, self.door.password)
+    }
 }
 
 impl Outside {
@@ -66,31 +106,35 @@ impl Outside {
     }
 
     pub(crate) fn from_json(value: &Value) -> Result<Outside, String> {
-        Ok(Outside { mail: DoorLink::from_json("mail", value.get("mail").ok_or("\"outside\" needs \"mail\"")?)? })
+        let hosts = match value.get("hosts") {
+            None | Some(Value::Null) => None,
+            Some(hosts) => Some(Hosts::from_json(hosts)?),
+        };
+        Ok(Outside { mail: DoorLink::from_json("mail", value.get("mail").ok_or("\"outside\" needs \"mail\"")?)?, hosts })
     }
 
     pub(crate) fn to_json(&self) -> Value {
-        json!({ "mail": self.mail.to_json() })
+        json!({ "mail": self.mail.to_json(), "hosts": self.hosts.as_ref().map(Hosts::to_json) })
     }
 
     /// The doors, for the runner to open a port for each.
     pub(crate) fn doors(&mut self) -> Vec<&mut DoorLink> {
-        vec![&mut self.mail]
+        std::iter::once(&mut self.mail).chain(self.hosts.iter_mut().map(|hosts| &mut hosts.door)).collect()
     }
 
     /// The ports that are open.
     pub(crate) fn ports(&self) -> Vec<u16> {
-        self.mail.port.into_iter().collect()
+        self.mail.port.into_iter().chain(self.hosts.iter().filter_map(|hosts| hosts.door.port)).collect()
     }
 
     /// The passwords, for the lines of a log to be cleaned of them.
     pub(crate) fn passwords(&self) -> Vec<String> {
-        vec![self.mail.password.clone()]
+        std::iter::once(&self.mail).chain(self.hosts.iter().map(|hosts| &hosts.door)).map(|door| door.password.clone()).collect()
     }
 
     /// The files beside the secrets of the version.
     pub(crate) fn files(&self) -> Vec<(&'static str, String)> {
-        vec![(SMTP_PASSWORD_ENV, self.mail.password.clone())]
+        std::iter::once((SMTP_PASSWORD_ENV, self.mail.password.clone())).chain(self.hosts.iter().map(|_| (AUTHORITIES_FILE, AUTHORITIES.to_string()))).collect()
     }
 }
 
@@ -118,6 +162,15 @@ pub(crate) fn names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String,
     plain.extend(own.iter().cloned().chain(usual.iter().cloned()).map(|(name, value)| (name.to_string(), value)));
     hidden.extend(secret.iter().cloned().map(|(name, value)| (name.to_string(), value)));
     hidden.push((SMTP_PASSWORD_ENV.to_string(), mail.password.clone()));
+    let Some(hosts) = &outside.hosts else { return Ok(()) };
+    let port = hosts.door.port.ok_or("the port to the hosts is not open")?;
+    for name in [HTTPS_PROXY_ENV, HTTP_PROXY_ENV, NO_PROXY_ENV, HOSTS_ENV] {
+        plain.retain(|(have, _)| have != name);
+        hidden.retain(|(have, _)| have != name);
+    }
+    plain.extend([(NO_PROXY_ENV.to_string(), "127.0.0.1,localhost".to_string()), (HOSTS_ENV.to_string(), hosts.names.join(","))]);
+    // The login is in the address, so both stay out of the command line.
+    hidden.extend([HTTPS_PROXY_ENV, HTTP_PROXY_ENV].map(|name| (name.to_string(), hosts.address(port))));
     Ok(())
 }
 

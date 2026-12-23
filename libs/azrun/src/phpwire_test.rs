@@ -194,7 +194,7 @@ fn with_mail(dir: &Path, wordpress: bool) -> Plan {
     let mut plan = plan_in(dir, wordpress, "");
     plan.relay = None;
     let mail = crate::outside::DoorLink { socket: PathBuf::from("/x/mail.sock"), user: "v1".to_string(), password: "the-password-of-the-door".to_string(), port: Some(20_010) };
-    plan.outside = Some(crate::outside::Outside { mail });
+    plan.outside = Some(crate::outside::Outside { mail, hosts: None });
     plan
 }
 
@@ -238,4 +238,26 @@ fn a_site_that_keeps_its_plugins_goes_on_changing_them() {
     plan.run.mounts.push(mount);
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("phpmailer_init") && !text.contains("'DISALLOW_FILE_MODS' => true"), "{text}");
+}
+
+/// The hosts that a version names: WordPress asks its proxy for them, and PHP knows the authorities that sign for them.
+#[test]
+fn an_app_with_hosts_finds_the_proxy_and_the_authorities() {
+    let scratch = Scratch::new("wp-hosts");
+    let mut plan = with_mail(scratch.path(), true);
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    assert!(!words.contains("curl.cainfo") && !words.contains("AZL_HOSTS") && !words.contains("SSL_CERT_FILE") && !prepend_for(&plan).unwrap().contains("WP_PROXY_HOST'"), "{words}");
+    let door = crate::outside::DoorLink { socket: PathBuf::from("/x/hosts.sock"), user: "v1".to_string(), password: "the-other-password".to_string(), port: Some(20_011) };
+    plan.outside.as_mut().unwrap().hosts = Some(crate::outside::Hosts { door, names: vec!["api.stripe.com".to_string()] });
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    for expected in ["-d curl.cainfo=/run/secrets/azl-authorities.pem ", "-d openssl.cafile=/run/secrets/azl-authorities.pem ", "--env AZL_HOSTS=api.stripe.com ", "--env NO_PROXY=127.0.0.1,localhost ", "--env SSL_CERT_FILE=/run/secrets/azl-authorities.pem "] {
+        assert!(words.contains(expected), "{expected}: {words}");
+    }
+    assert!(!words.contains("the-other-password"), "{words}");
+    assert!(prepend_for(&plan).unwrap().contains("'WP_PROXY_HOST'"));
+    assert!(fs::read_to_string(scratch.path().join("run/secrets/azl-authorities.pem")).unwrap().contains("BEGIN CERTIFICATE"));
+    // A version that names a list of its own keeps it.
+    plan.run.command.splice(1..1, ["-d".to_string(), "curl.cainfo=/app/own.pem".to_string()]);
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    assert!(!words.contains("curl.cainfo=/run/secrets") && words.contains("openssl.cafile=/run/secrets/azl-authorities.pem"), "{words}");
 }
