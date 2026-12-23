@@ -52,10 +52,17 @@ pub(crate) extern "C" fn on_server_blur(
     let text = state.get_text().as_str().to_string();
     if text.trim().is_empty() {
         // An empty field says "none" with Enter only: leaving it puts the address back.
+        // What was typed outranks the DOM until the app sets the text, so it is set.
+        let mut shown = None;
         if let Some(mut s) = data.downcast_mut::<MeetState>() {
-            if let Some(room) = s.room.as_mut() {
+            if let Some(room) = s.room.as_mut().filter(|room| !room.worker.is_empty()) {
                 room.server_text = room.worker.clone();
+                shown = Some(room.worker.clone());
             }
+        }
+        if let Some(address) = shown {
+            let field = info.get_hit_node();
+            TextInput::set_text_in(&mut info, field, AzString::from(address.as_str()));
         }
         return Update::RefreshDom;
     }

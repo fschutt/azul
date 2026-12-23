@@ -42,6 +42,10 @@ pub(crate) const IDLE_SYNC_MS: u64 = 8_000;
 pub(crate) const HTTP_TIMEOUT_SECS: u64 = 5;
 /// How long a registration that failed waits before it is sent again (ms).
 const REGISTER_RETRY_MS: u64 = 10_000;
+/// How many conversations are registered at most in [`REGISTER_WINDOW_MS`]: the service takes 20 from one address in that time, and some are
+/// left for meetings. The conversation on screen does not wait.
+const REGISTER_AT_MOST: usize = 14;
+const REGISTER_WINDOW_MS: u64 = 600_000;
 
 /// What a request is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,12 +132,14 @@ pub(crate) struct Net {
     /// The conversations of which a record could not be written to the disk. The log in memory has it, so nothing would try again: the
     /// service must keep them until the app starts anew.
     unwritten: BTreeSet<String>,
+    /// When conversations were sent to be registered in the last [`REGISTER_WINDOW_MS`].
+    registered_at: Vec<u64>,
 }
 
 impl Net {
     /// No conversation yet; `server` is the meeting service's address (empty: none is set, nothing is sent).
     pub(crate) fn new(server: &str) -> Net {
-        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default(), voice: here::VoiceRooms::default(), watches: watched::Watches::default(), unwritten: BTreeSet::new() }
+        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default(), voice: here::VoiceRooms::default(), watches: watched::Watches::default(), unwritten: BTreeSet::new(), registered_at: Vec::new() }
     }
 
     /// No conversation yet at another `server`, by the same app with the same logs.
@@ -335,10 +341,13 @@ impl Net {
             }
         }
         let watched = self.watches.covers(now);
+        self.registered_at.retain(|at| now.saturating_sub(*at) < REGISTER_WINDOW_MS);
         for (room, slot) in &mut self.slots {
             if let Some(register) = slot.register.as_mut() {
-                if !register.in_flight && now >= register.retry_at {
+                let room_left = self.registered_at.len() < REGISTER_AT_MOST || open == Some(room.as_str());
+                if !register.in_flight && now >= register.retry_at && room_left {
                     register.in_flight = true;
+                    self.registered_at.push(now);
                     jobs.push(register_job(&self.server, room, &register.invite_key, What::Register));
                 }
                 continue;
