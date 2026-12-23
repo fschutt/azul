@@ -17,8 +17,18 @@
 //! `streams` (the standard streams of the program, not locked), `package` (`azproxy package` of a repository without azproxy.json:
 //! detection, the secret scan, `.htaccess`, the SQL sites) and `sqlgate` (the normalizer and the allowlist of the SQL relay),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
+//!
+//! The library has two sides. What reads, writes, signs and sends (settings, lists, orders, packages) is there on every system. What runs on a
+//! server (the listener, the loop, the relay to a database, the apps, the pages kept in memory) is there with the feature `server`, on Linux and
+//! macOS. A module that has something of both keeps the first part in its own file and the second one in a file below it. A desktop app takes the
+//! library without `server`; the features stand in `Cargo.toml`, one sentence for each.
 
 #![forbid(unsafe_code)]
+
+#[cfg(all(feature = "server", not(unix)))]
+compile_error!("azproxy: the feature `server` is for Linux and macOS. Build with `--no-default-features --features desktop` here.");
+#[cfg(all(test, not(feature = "server")))]
+compile_error!("azproxy: the tests of this library play a server, so they need the feature `server`.");
 
 /// What a call of this library answers when it did not work: the exit status of the command line, a word, a sentence.
 pub use azdrive_cli::tools::exit::Failure;

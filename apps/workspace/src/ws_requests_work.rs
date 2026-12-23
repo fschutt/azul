@@ -785,6 +785,6 @@ pub(crate) fn run(world: &World, work: Work) -> Answer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // the test plays the server
 #[path = "ws_requests_work_test.rs"]
 mod ws_requests_work_test;

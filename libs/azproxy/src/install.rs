@@ -475,7 +475,7 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, source: Optio
     Err(Failure::new(
         exit::REFUSED,
         "no-binary",
-        format!("there is no {name} beside this program. Build the program for the server and name it: cargo build --release --no-default-features --target {triple} -p azlin-azproxy, then azproxy install ... --binary target/{triple}/release/azproxy"),
+        format!("there is no {name} beside this program. Build the program for the server and name it: cargo build --release --no-default-features --features server --target {triple} -p azlin-azproxy, then azproxy install ... --binary target/{triple}/release/azproxy"),
     ))
 }
 

@@ -29,7 +29,7 @@ export CC_x86_64_unknown_linux_musl=$W/musl-cc
 if [ "$WHAT" = test ]; then # the tests of the two crates that the bed changes
   export CARGO_PROFILE_DEV_DEBUG=0; bad=0
   C test -p azlin-azproxy -p azlin-sdt --lib --no-fail-fast || bad=1
-  C test -p azlin-azproxy --lib --no-default-features --no-fail-fast || bad=1
+  C test -p azlin-azproxy --lib --no-default-features --features server --no-fail-fast || bad=1
   C test -p azlin-azci --lib --no-default-features --features metrics-db,mesh,test-hooks --no-fail-fast || bad=1
   echo "TESTED $SHA $([ $bad = 0 ] && echo green || echo RED)"; exit $bad
 fi
@@ -37,7 +37,7 @@ put() { cp -f "$1" "$OUT/$2.part" && mv -f "$OUT/$2.part" "$OUT/$2"; }
 if [ "$WHAT" != azci ]; then
   C build --release -p azlin-azproxy --bin azproxy
   put "$CARGO_TARGET_DIR/release/azproxy" azproxy-owner
-  C build --release --target $T -p azlin-azproxy --no-default-features --bin azproxy
+  C build --release --target $T -p azlin-azproxy --no-default-features --features server --bin azproxy
   put "$CARGO_TARGET_DIR/$T/release/azproxy" azproxy
   C build --release --target $T -p azlin-azrun --bins
   put "$CARGO_TARGET_DIR/$T/release/azrun" azrun
