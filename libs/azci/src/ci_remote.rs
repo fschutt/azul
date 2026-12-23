@@ -393,7 +393,7 @@ impl Launcher for Away {
         Ask::parse(&command)?;
         let tools = self.files_of(&entry.tools)?;
         let job = self.store.create(&Spec { command: command.clone(), outputs: true, tools, ..Spec::default() }).map_err(|e| format!("new job: {e}"))?;
-        let record = Record { node: self.member.name.clone(), job: None, out: None, note: String::new() };
+        let record = Record { node: self.member.name.clone(), ..Record::default() };
         let secrets = self.secrets.pack_for(entry);
         parts
             .write(&job)

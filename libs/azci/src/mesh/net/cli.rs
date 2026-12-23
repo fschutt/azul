@@ -39,7 +39,6 @@ use super::{
     endpoint::{self, Lan},
     exec::{Executor, RunnerExecutor},
     keys::{self, Identity, Owner},
-    limits::*,
     members::{self, clean_name, Role},
     names, network, pair, relay, release,
     serve::{self, Config, Server},

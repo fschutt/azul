@@ -35,7 +35,6 @@ use tokio::io::AsyncWriteExt;
 
 use super::{
     endpoint,
-    limits::*,
     talk::{Ask, Said},
 };
 

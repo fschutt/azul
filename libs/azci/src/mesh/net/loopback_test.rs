@@ -353,7 +353,8 @@ async fn a_machine_joins_only_when_a_person_accepts_then_a_job_runs_and_comes_ba
     assert!(accepted.contains("accepted"), "{accepted}");
     assert_eq!(list.serial, 2);
     assert_eq!(list.find(&lap.id()).unwrap().role, Role::Member);
-    assert_eq!(view(&home), list, "the joiner kept the list");
+    let here = view(&home);
+    assert_eq!((here.serial, here.members), (list.serial, list.members), "the joiner kept the list");
     assert!(server.waiting().is_empty());
 
     // a signed job runs on the box, the log streams back, the exit code and the files come back

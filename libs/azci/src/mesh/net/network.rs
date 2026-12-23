@@ -19,10 +19,7 @@ use crate::{
     textfmt::id12,
 };
 
-use azlin_mesh::{
-    answer::{Answer, Answers, End, Net, Reason},
-    Id,
-};
+use azlin_mesh::answer::{Answer, Answers, End, Net, Reason};
 
 use super::{
     cli::{runtime, take_value},
