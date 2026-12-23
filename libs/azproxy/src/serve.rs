@@ -10,13 +10,13 @@
 //! The listeners: the plain one on this computer's own address, always; and, when the config says HTTPS, the HTTPS
 //! listener on the public address and, if there is a redirect port, a plain listener there that sends every visitor
 //! to HTTPS. All are bound before any of them starts, so a port that is taken is a failure at the start, not a
-//! listener that is missing.
+//! listener that is missing. What comes before they open, and in which order, is in [`opening`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
@@ -30,6 +30,7 @@ use azdrive_cli::{
     },
     upload::Opener,
 };
+use azrun::watchdog::{self, Watched};
 use azul_storage::Transport;
 
 use crate::{
@@ -51,6 +52,10 @@ use crate::{
     store::Store,
     tls::{self, Certificates, Policy},
 };
+
+mod opening;
+pub use opening::{is_held_back, load_first, take_plan, CLOSED_AT_MOST};
+use opening::Ready;
 
 /// Something that is tried again and again: its failure is said when it begins, and once more when it is over, so a full disk does not
 /// fill its own journal.
@@ -98,7 +103,7 @@ pub struct Fleet {
     pub runs: BTreeMap<String, Arc<SiteRun>>,
     /// The folders that were left alone because there is no room, so that the log says it once.
     noted: BTreeSet<String>,
-    /// Whether the live versions are loaded by the thread of each site after the listeners are up (a proxy that serves), and not here.
+    /// Whether [`Fleet::open`] leaves the live versions to [`opening::load`] and the threads of the sites (a proxy that serves).
     lazy: bool,
     /// The pinned site list loaded from `control/pinned.txt`.
     pinned: PinnedList,
@@ -231,6 +236,13 @@ impl Fleet {
                 added.push(run);
             }
         }
+        self.settle_pauses(log);
+        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
+        (added, gone)
+    }
+
+    /// Which sites are paused now: as the pauses on this server say, and the other names in the versions that are loaded.
+    fn settle_pauses(&self, log: &mut dyn FnMut(&str)) {
         let paused: Vec<bool> = self.runs.iter().map(|(host, run)| self.is_paused(host, &run.store, &run.shared)).collect();
         if paused.contains(&true) {
             self.sites.set_has_paused(true);
@@ -243,8 +255,6 @@ impl Fleet {
             self.sites.line().switch(host, line::command::is_on(&run.store) && !paused);
         }
         self.sites.set_has_paused(paused.contains(&true));
-        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
-        (added, gone)
     }
 
     /// The site of a host that runs.
@@ -342,17 +352,17 @@ pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned
 ///
 /// A failure of the folders (74) or of an address (78, 74, 2 for a plain address that is public).
 pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
-    start_with(store, config, limits, clock, log, false)
+    start_with(store, config, limits, clock, log, None, &|| {})
 }
 
-/// [`start`], with the choice of when the live versions are loaded: `lazy` leaves them to the thread of each site, which loads its
-/// version after the listeners are up. A site answers 503 with Retry-After until then, so a restart does not wait for the files of
-/// every site to be read and compared with their digests before the first request is answered.
+/// [`start`] for a proxy that serves: the live versions are loaded side by side, and the ports open when all are there or `patience` is
+/// over. A site whose version is not loaded by then answers 503 with Retry-After until it is, so one large site does not hold up the others
+/// for long. `word` is called after each step: a start that is slow is no program that hangs.
 ///
 /// # Errors
 ///
 /// As [`start`].
-pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), lazy: bool) -> Result<Started, Failure> {
+pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), patience: Option<Duration>, word: &dyn Fn()) -> Result<Started, Failure> {
     // Only the folder itself: the folders of the files of a site are made in the folder of the site.
     perm::make_private_dir(store.root())?;
     let mut capped = limits.clone();
@@ -366,12 +376,25 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
     if let Some(done) = migrate::run(store)? {
         log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
-    let mut fleet = Fleet::new(store, config, limits, clock, lazy, log);
-    if lazy {
+    let mut fleet = Fleet::new(store, config, limits, clock, patience.is_some(), log);
+    if patience.is_some() {
         // Before the listeners: the loop of the lists opens it.
         fleet.sites.uploads().wait_for_the_others(clock());
     }
     let _ = fleet.scan(log);
+    word();
+    let loaded = opening::load(fleet, patience, log);
+    word();
+    let placed = loaded.place(clock, log);
+    word();
+    let ready = placed.settle(log);
+    word();
+    open_ports(ready, store, config, limits, clock, log)
+}
+
+/// Opens the ports of a proxy that is [`Ready`].
+fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
+    let fleet = ready.into_fleet();
     if fleet.runs.is_empty() {
         log("no site yet: run azproxy follow LINK --site HOST");
     }
@@ -419,23 +442,31 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
 /// As [`start`].
 #[allow(clippy::too_many_arguments)]
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
-    let mut started = start_with(store, config, limits, clock, log, true)?;
-    let memory_pool = Arc::clone(started.fleet.sites.memory());
-    match crate::peers::hub::Hub::new(store, &started.fleet.sites, clock) {
-        Ok(hub) => {
-            // The apps that run already go on without a pause: what the runner has and where they run is known before the first request.
-            hub.look_at_runner();
-            hub.settle_seats();
-            started.fleet.sites.set_hub(Arc::new(hub));
+    let watched = Watched::of(&|name| std::env::var(name).ok(), std::process::id());
+    let mut started = start_with(store, config, limits, clock, log, Some(CLOSED_AT_MOST), &|| {
+        if let Some(watched) = &watched {
+            watched.say();
         }
-        // A proxy with no key yet is in no network.
-        Err(failure) => log(&format!("network: not started: {}", failure.message)),
-    }
+    })?;
+    let memory_pool = Arc::clone(started.fleet.sites.memory());
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));
     let mut restarting = false;
+    // Goes up with every turn of the loop below, for the word to systemd that this program works.
+    let turns = Arc::new(AtomicU64::new(0));
     thread::scope(|scope| {
+        if let Some(watched) = watched {
+            let (flag, turns) = (Arc::clone(&control_stop), Arc::clone(&turns));
+            let ports: Vec<SocketAddr> = [Some(started.addr), started.https_addr, started.redirect_addr].into_iter().flatten().collect();
+            scope.spawn(move || {
+                let mut seen = u64::MAX;
+                watched.run(&flag, &mut || {
+                    let turn = turns.load(Ordering::SeqCst);
+                    std::mem::replace(&mut seen, turn) != turn && ports.iter().all(|port| watchdog::answers(*port, Duration::from_secs(10)))
+                });
+            });
+        }
         // The pull of the control link: one thread for the proxy, whatever the number of sites.
         scope.spawn({
             let (flag, restart, tx) = (Arc::clone(&control_stop), Arc::clone(&restart), tx.clone());
@@ -534,6 +565,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
+            turns.fetch_add(1, Ordering::SeqCst);
             // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
                 let now = clock();

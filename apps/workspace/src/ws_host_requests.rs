@@ -7,7 +7,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
     ws_deploy::DeployAct,
-    ws_host::{carry, facts, next_of, Pre},
+    ws_host::{carry, facts, next_counted, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
     ws_requests::{self, Out, RequestsAct},
@@ -97,7 +97,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let cmds: Vec<ws_requests::Cmd> = cmds.into_iter().filter(|cmd| mine || !matches!(cmd, ws_requests::Cmd::Close)).collect();
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Requests, carry_out, &mut out);
-    next_of(out)
+    next_counted(ws, out)
 }
 
 /// The timer.
@@ -131,3 +131,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     });
     state["requests"] = serde_json::json!({ "taking": st.me.is_some(), "open": st.open_count(), "items": items, "sheet": open, "waiting": st.waiting.len(), "unreadable": st.unreadable });
 }
+
+#[cfg(test)]
+#[path = "ws_host_requests_test.rs"]
+mod ws_host_requests_test;

@@ -161,6 +161,8 @@ fn the_deliver_script_pins_the_checksum_and_installs_the_two_units_after_the_pro
     assert!(script.contains("AZ-ERROR=checksum:"), "a download that differs from the pin is refused");
     assert!(script.contains("print-unit"));
     assert!(!script.contains("systemctl enable") && !script.contains("systemctl start"), "installed, not started");
+    let again = script.find("systemctl try-restart azlin-deliver.service azlin-sync.service").expect("a side that runs gets the new program");
+    assert!(sync_unit < again && script.find("systemctl daemon-reload").is_some_and(|reload| reload < again), "after the units are written and read");
     assert!(!script.contains("azlin-deliver print-unit"), "the unit text comes from the one program: azdrive deliver print-unit");
     assert!(!script.contains("MODE=check"));
     let look = deliver_script(&binaries(), TRIPLE, Mode::Check).unwrap().script;

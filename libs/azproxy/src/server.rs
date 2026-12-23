@@ -87,6 +87,8 @@ pub struct Shared {
     paused: AtomicBool,
     /// What a browser that keeps the site asks for ([`crate::webclient`]).
     pub desk: crate::webclient::Desk,
+    /// Held while the first version of the site is loaded: two may try after a start.
+    pub(crate) loads: Mutex<()>,
 }
 
 impl Shared {
@@ -112,6 +114,7 @@ impl Shared {
             functions: RwLock::new(None),
             paused: AtomicBool::new(false),
             desk: crate::webclient::Desk::default(),
+            loads: Mutex::default(),
         };
         shared.show_kept(0);
         shared

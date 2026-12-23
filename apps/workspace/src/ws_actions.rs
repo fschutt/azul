@@ -295,6 +295,13 @@ pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) 
     out.push(Effect::Job(Box::new(job)));
 }
 
+/// Work without words at the foot: something is kept that nobody waits for. It counts, and it holds the window, as every other work does.
+pub(crate) fn work_quietly(ws: &mut Ws, job: WsJob, out: &mut Vec<Effect>) {
+    ws.running += 1;
+    ws.holds |= crate::ws_close::holds(&job, None);
+    out.push(Effect::Job(Box::new(job)));
+}
+
 /// Starts the looks at the versions: the newest published one, and one look at every server that
 /// has its key and its confirmed code.
 fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
@@ -1492,16 +1499,23 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    if let Some(mut guard) = app.downcast_mut::<Manager>() {
+    let save = if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
         if signed_out_by_time(ws) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
-        if nobody_acts(ws) {
+        // what is not on the disk is tried again, whoever sits there
+        let save = if crate::ws_access::save_due(ws, now()) { ws.take_save() } else { None };
+        if save.is_none() && nobody_acts(ws) {
             return TimerCallbackReturn::continue_unchanged();
         }
+        save.map(|job| (job, ws.limits.clone()))
     } else {
         return TimerCallbackReturn::terminate_unchanged();
+    };
+    if let Some((job, limits)) = save {
+        ws_jobs::spawn(&mut info.callback_info, app, job, limits);
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_site::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Site(crate::ws_site::SiteAct::Look));
