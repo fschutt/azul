@@ -405,7 +405,8 @@ fn a_release_from_before_the_address_starts_no_new_server_on_a_file() {
             crate::relay::store::save_config(&a.site(HOST).unwrap().relay_dir(), address).unwrap();
         }
         let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
-        CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+        let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+        assert!(lines.iter().any(|line| line.contains("release of site.example.org")), "{lines:?}");
         // The order of the owner comes over in both cases: a server that lives on a file already goes by it.
         assert_eq!(released::held(b.root(), HOST), Some(release));
         assert_eq!(released::database_of(b.root(), HOST), says);

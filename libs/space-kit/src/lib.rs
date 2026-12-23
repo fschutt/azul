@@ -13,6 +13,8 @@
 //! | [`versions`] | the versions of a file, restore |
 //! | [`links`] | links with a password, an audience, dates and counts |
 //! | [`log`] | logs in one order, and the audit |
+//! | [`documents`] | a document several people write: permission links, its key, its log, who has it open |
+//! | [`desk`] | a document's folder, served by the device it lies on to somebody with a link |
 //! | [`held`] | files whose sender may not send any more: a manager decides |
 //! | `people`, `chain` | the signed logs that say who is a member and who has which role |
 //! | `places` | what the two have in common: numbered files, what is passed over, how a damaged log is mended |
@@ -117,6 +119,8 @@
 )]
 
 mod chain;
+pub mod desk;
+pub mod documents;
 pub mod folder;
 mod guard;
 pub mod held;
@@ -131,6 +135,8 @@ mod uploads;
 mod util;
 pub mod versions;
 
+pub use desk::{Answer, Desk, FarFolder, Question};
+pub use documents::{Document, DocumentLine, DocumentLink, DocumentLinkInfo, FrameKeys, Here, Right, Writer};
 pub use folder::ServiceFolder;
 pub use held::HeldFile;
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};

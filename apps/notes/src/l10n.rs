@@ -13,7 +13,14 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
 /// AzNotes's resources per language.
-const RESOURCES: [(&str, &str); 4] = [("en", EN), ("de", DE), ("en", azul_importer::words::EN), ("de", azul_importer::words::DE)];
+const RESOURCES: [(&str, &str); 6] = [
+    ("en", EN),
+    ("de", DE),
+    ("en", azul_importer::words::EN),
+    ("de", azul_importer::words::DE),
+    ("en", azlin_together_ui::share::EN),
+    ("de", azlin_together_ui::share::DE),
+];
 
 /// Every resource the engine gets, per language: appkit's, then AzNotes's (the tests read them).
 #[cfg(test)]

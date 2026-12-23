@@ -24,6 +24,7 @@ pub(crate) fn action_of(action: MoreAction) -> Action {
         MoreAction::ExportPdf => Action::ExportPdf,
         MoreAction::ExportMarkdown => Action::ExportMarkdown,
         MoreAction::ExportText => Action::ExportText,
+        MoreAction::Share => Action::Share,
         MoreAction::History => Action::History,
         MoreAction::Palette => Action::Palette,
         MoreAction::Shortcuts => Action::Shortcuts,

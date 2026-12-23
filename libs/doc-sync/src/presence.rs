@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    id::{Actor, Id},
+    id::{Actor, Id, Person},
     op::{get_owner, get_place, put_owner, put_place, Change, Owner, Place, LINE_MAX},
     replica::Replica,
     state::State,
@@ -139,6 +139,10 @@ impl Roster {
         self.people.insert(actor, (count, now, spot));
     }
 
+    pub(crate) fn forget(&mut self, person: Person) {
+        self.people.retain(|actor, _| actor.person != person);
+    }
+
     /// Lets those go who were not heard. Returns whether somebody went.
     pub fn tidy(&mut self, now: u64) -> bool {
         let before = self.people.len();
@@ -179,6 +183,12 @@ impl Replica {
         let seq = self.state().places.get(place);
         let id = |index: u64| index.checked_sub(1).and_then(|i| seq?.id_at(i));
         Spot::Text { place: place.clone(), caret: id(caret), anchor: id(anchor) }
+    }
+
+    /// Where a spot is now, the person's own one too: it stays at its character whatever others change.
+    #[must_use]
+    pub fn find(&self, spot: &Spot) -> Cursor {
+        cursor(self.state(), spot)
     }
 }
 

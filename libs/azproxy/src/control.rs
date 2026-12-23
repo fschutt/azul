@@ -451,11 +451,10 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
-    let dir = site.version_dir(&rollout.new);
-    if let Some(dir) = dir.as_ref().filter(|_| rollout.percent > 0) {
-        may_go_live(&site, dir).map_err(refusal_of)?;
+    for dir in rollout.shown().iter().filter_map(|root| site.version_dir(root)) {
+        may_go_live(&site, &dir).map_err(refusal_of)?;
     }
-    let database = match dir.map(|dir| crate::app_database::database_of(&site, &dir)) {
+    let database = match site.version_dir(&rollout.new).map(|dir| crate::app_database::database_of(&site, &dir)) {
         Some(Database::OnAFile) => format!(" {}", crate::app_database::ON_A_FILE),
         Some(Database::NotOnAFile) | None => String::new(),
     };
