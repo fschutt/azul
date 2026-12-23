@@ -74,6 +74,7 @@ fn an_app_of_php_reads_the_file_of_the_runner_and_then_its_own_first_file() {
 #[test]
 fn the_settings_of_php_are_read_as_php_reads_them() {
     let text = |text: &str| Value::Text(text.to_string());
+    let filled = |text: &str| Value::Filled(text.to_string());
     for (value, read) in [
         ("/a/b.php", text("/a/b.php")),
         (" \"/a/b.php\" ; why", text("/a/b.php")),
@@ -89,23 +90,35 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
         ("NULL ; no list", Value::Empty),
         ("on", text("1")),
         ("'none'", text("none")),
-        // It joins the parts of a line, fills in variables, and counts with these signs; a text that does not end goes on in the next line.
+        // A variable is filled in between double quotes and without quotes, and only in this form.
+        ("\"exec ${MORE}\"", filled("exec ${MORE}")),
+        ("${MORE}:/tmp ; two", filled("${MORE}:/tmp")),
+        ("/a$b/c", text("/a$b/c")),
+        ("\"/app$\"", text("/app$")),
+        ("'${MORE}'", Value::Unread),
+        ("/app/${MORE", Value::Unread),
+        // It joins the parts of a line and counts with these signs; a text that does not end goes on in the next line, and so does a `$` at its end.
+        ("/app$", Value::Unread),
         ("\"exec\",\"system\"", Value::Unread),
         ("exec,\"system\"", Value::Unread),
         ("\"/app\":\"/data\"", Value::Unread),
         ("\"exec,", Value::Unread),
-        ("\"exec ${MORE}\"", Value::Unread),
-        ("${MORE}", Value::Unread),
+        ("/caf\u{fffd}", Value::Unread),
         ("\"C:\\app\"", Value::Unread),
         ("1|2", Value::Unread),
     ] {
         assert_eq!(Value::in_a_file(value), read, "{value}");
     }
     // Around a word of the command that begins with another sign than a letter or a digit, PHP puts the quotes itself.
-    for (value, read) in [("/app;b", text("/app;b")), (" /app", text(" /app")), ("/app$", Value::Unread), ("none", Value::Empty), ("'/app'", text("/app")), ("exec;x", text("exec")), ("", Value::Empty)] {
+    for (value, read) in [("/app;b", text("/app;b")), (" /app", text(" /app")), ("/app$", text("/app$")), ("/${A}", filled("/${A}")), ("none", Value::Empty), ("'/app'", text("/app")), ("exec;x", text("exec")), ("", Value::Empty)] {
         assert_eq!(Value::in_a_command(value), read, "{value}");
     }
     assert_eq!(read_settings("auto_prepend_file = '/a.php'\nopen_basedir=/app\nopen_basedir = /data\n; disable_functions = exec\n"), Settings { prepend: text("/a.php"), basedir: text("/data"), ..Settings::default() });
+    // A part for a web server never ends, and one without a path or a name is a section like any other.
+    for part in ["PATH=/app/old", "Host = old.test", "pathological"] {
+        assert_eq!(read_settings(&format!("[PHP]\nopen_basedir = /app\n[{part}]\nopen_basedir = /old\n[mail]\ndisable_functions = exec\n")), Settings { basedir: text("/app"), ..Settings::default() }, "{part}");
+    }
+    assert_eq!(read_settings("[PATH]\nopen_basedir = /app\n[mail]\ndisable_functions = exec\n"), Settings { basedir: text("/app"), disabled: text("exec"), ..Settings::default() });
 }
 
 /// The settings of a server come from the runner, whatever version of azproxy made the package, and a value of the version stays.
@@ -279,14 +292,17 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     // Nothing stands there for PHP, so there is no start file and no list of folders.
     let nothing = words(&plan, &["php", "-c", "/app/azrun.ini", "-d", "auto_prepend_file=none", "-d", "open_basedir=Off", "x.php"]);
     assert!(nothing.contains(" -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=") && !nothing.contains("azl.first") && !nothing.contains("open_basedir=\""), "{nothing}");
+    // PHP fills in a variable of the settings file in the word too.
+    let filled = argv(&with_mail(&scratch.path().join("filled"), "open_basedir = ${BASE}:/tmp\n"), scratch.path(), &owned(&["php", "-c", "/app/azrun.ini", "x.php"])).0;
+    assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php\" x.php"), "{filled}");
     // Nobody knows what PHP reads here: the pages are there, and nothing is laid over what the version says.
     for (unknown, why) in [
         (&["php", "-c", "/etc/php.ini", "x.php"][..], "the settings file \"/etc/php.ini\""),
         (&["php", "--what", "x.php"], "the word \"--what\""),
         (&["php", "-d", "disable_functions=get_cfg_var", "x.php"], "disable_functions takes get_cfg_var out"),
-        (&["php", "-d", "disable_functions=\"exec\",\"mail\"", "x.php"], "disable_functions is not"),
+        (&["php", "-c", "/app/azrun.ini", "-d", "disable_functions=\"exec\",\"mail\"", "x.php"], "disable_functions is not"),
         (&["php", "-d", "auto_prepend_file=/app/a\"b.php", "x.php"], "auto_prepend_file is not"),
-        (&["php", "-d", "open_basedir=/app:${MORE}", "x.php"], "open_basedir is not"),
+        (&["php", "-d", "open_basedir=\"/app\":\"/data\"", "x.php"], "open_basedir is not"),
     ] {
         assert!(!words(&plan, unknown).contains("azl-prepend.php"), "{unknown:?}");
         plan.run.command = owned(unknown);
@@ -320,11 +336,20 @@ fn the_log_names_each_command_that_goes_without() {
     assert!(said[0].starts_with("the setup: the settings file \"/etc/php.ini\"") && said[1].starts_with("the job mails: the code stands in the command itself"), "{said:?}");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.jobs[0].command.clone());
     assert!(!words.contains("azl-prepend.php"), "{words}");
+    // Only the server has answers that are asked ahead, so a job without a way out misses nothing.
+    let mut alone = plan_in(&scratch.path().join("relay"), Processes::One, "");
+    alone.run.jobs = vec![job("cleans", &["php", "-c", "/etc/php.ini", "job.php"])];
+    assert_eq!(left_out(&alone), Vec::<String>::new());
+    alone.run.command = command(&["php", "-c", "/etc/php.ini", "server.php"]);
+    assert!(left_out(&alone).len() == 1 && left_out(&alone)[0].ends_with(": it runs without the answers that are asked ahead"));
     // It reaches its hosts all the same: the authorities are words of the command.
     let door = plan.outside.as_ref().unwrap().mail.clone();
     plan.outside.as_mut().unwrap().hosts = Some(crate::outside::Hosts { door, names: vec!["api.example.net".to_string()] });
     let named = tuned(command(&["php", "-r", "x();"]), &plan, &scratch.path().join("run"), false);
     assert_eq!(named.join(" "), format!("php -d curl.cainfo={GUEST_SECRETS}/{AUTHORITIES_FILE} -d openssl.cafile={GUEST_SECRETS}/{AUTHORITIES_FILE} -r x();"));
+    // Over settings that nobody can read here the runner lays nothing, and these words are missing too.
+    let unread = left_out(&plan);
+    assert!(unread[0].ends_with("it runs without mail(), the proxy of file_get_contents(), the certificate authorities of curl"), "{unread:?}");
 }
 
 #[test]
@@ -433,7 +458,7 @@ fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     }
     assert_eq!(left_out(&plan), Vec::<String>::new());
     plan.relay = None;
-    assert_eq!(prepend_for(&plan), None, "no database behind a relay, and no way out");
+    assert!(prepend_for(&plan).is_some_and(|text| !text.contains("DB_USER")), "no database behind a relay, and no way out: only its own start file before its router");
     plan.run.command[0] = "node".to_string();
     plan.relay = Some(link());
     assert_eq!(prepend_for(&plan), None, "no PHP");

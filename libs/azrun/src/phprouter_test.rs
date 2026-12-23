@@ -101,12 +101,24 @@ fn a_router_that_runs_without_the_start_file_is_named() {
         (PACKAGED, "php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php", Why::Word("--what".to_string()), "\"--what\""),
         (PACKAGED, "php -c /etc/php.ini -S 127.0.0.1:1 r.php", Why::File("/etc/php.ini".to_string()), "\"/etc/php.ini\""),
         (relative, SERVER, Why::Relative("start.php".to_string()), "\"start.php\""),
+        ("auto_prepend_file = \"/app/a\" \"b.php\"\n", SERVER, Why::StartFile, "auto_prepend_file"),
     ] {
         let plan = app(scratch.path(), ini, command);
         assert!(why.text().contains(said), "{}", why.text());
         assert_eq!(left_out(&plan), [format!("{}: the app runs without its start file (auto_prepend_file) at the addresses that its router answers", why.text())], "{command}");
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Missing(why), None, None), "{command}");
     }
+    // PHP fills in the variable in what it is handed, so the path goes on as it stands.
+    let plan = app(scratch.path(), "auto_prepend_file = /app/${DIR}/start.php\n", SERVER);
+    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    assert_eq!((left_out(&plan), front(&plan)), (Vec::new(), Front::Stands { path: "/app/public/azrun-router.php".to_string(), word: "/app/public/azrun-router.php".to_string() }));
+    assert!(with_prepend(words(SERVER), &plan, &secrets).contains(&"azl.first=\"/app/${DIR}/start.php\"".to_string()));
+    // An app without a start file of its own is told only what it misses.
+    let mut plan = plan_in(scratch.path(), Processes::One, "");
+    plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php");
+    assert!(left_out(&plan)[0].ends_with("its start file (auto_prepend_file) at the addresses that its router answers"), "nobody knows whether it has one");
+    plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 ${PORT}.php");
+    assert_eq!(left_out(&plan), ["the router \"${PORT}.php\" of the command is known only when it starts: the app runs without the answers that are asked ahead"]);
     // An app that also misses its mail for this reason hears it in one line, and mail() is not taken out of PHP where nothing stands in for it.
     let mut plan = with_mail(scratch.path(), relative);
     plan.run.command = words(SERVER);

@@ -126,11 +126,20 @@ fn lines(plan: &Plan, text: &mut String) {
     }
 }
 
-/// What a command goes without when the start file of the runner does not run for it.
-fn without(plan: &Plan) -> Vec<&'static str> {
+/// What this command goes without when the start file of the runner does not run for it.
+fn without(command: &[String], plan: &Plan) -> Vec<&'static str> {
     let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
-    let parts = [plan.outside.is_some().then_some("mail()"), has_hosts.then_some("the proxy of file_get_contents()"), plan.relay.is_some().then_some("the answers that are asked ahead")];
-    parts.into_iter().flatten().collect()
+    [
+        plan.outside.is_some().then_some("mail()"),
+        has_hosts.then_some("the proxy of file_get_contents()"),
+        // `tuned` says them in words of the command, and only over settings that it can read.
+        (has_hosts && settings(command, plan).is_err()).then_some("the certificate authorities of curl"),
+        // A job and the setup answer no request.
+        (plan.relay.is_some() && command == plan.run.command).then_some("the answers that are asked ahead"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// What the commands of this version keep the runner from doing for them, for the log of the app: one line for each command that has something.
@@ -139,8 +148,12 @@ pub fn left_out(plan: &Plan) -> Vec<String> {
     let mut said = Vec::new();
     match phprouter::front(plan) {
         Front::Missing(why) => {
-            let mut parts = if has_lines(plan) { without(plan) } else { Vec::new() };
-            parts.push("its start file (auto_prepend_file) at the addresses that its router answers");
+            let command = &plan.run.command;
+            let mut parts = without(command, plan);
+            // Where the settings cannot be read, nobody knows whether the app has one.
+            if settings(command, plan).map_or(true, |(found, _)| found.prepend.has_something()) {
+                parts.push("its start file (auto_prepend_file) at the addresses that its router answers");
+            }
             said.push(format!("{}: the app runs without {}", why.text(), parts.join(", ")));
         }
         Front::Unneeded | Front::Stands { .. } => said.extend(left_out_of(&plan.run.command, plan)),
@@ -151,15 +164,17 @@ pub fn left_out(plan: &Plan) -> Vec<String> {
 }
 
 fn left_out_of(command: &[String], plan: &Plan) -> Option<String> {
-    command.first().filter(|word| *word == "php" && has_lines(plan))?;
+    command.first().filter(|word| *word == "php")?;
+    let parts = without(command, plan);
     match readable(command, plan) {
+        Ok(_) if plan.outside.is_none() => None,
         Ok((found, _)) => match found.mail() {
-            Mail::TakenOut if plan.outside.is_some() => Some("disable_functions has mail: this version has no mail()".to_string()),
-            Mail::TakenOut | Mail::ThroughTheDoor { .. } => None,
+            Mail::ThroughTheDoor { .. } => None,
+            Mail::TakenOut => Some("disable_functions has mail: this version has no mail()".to_string()),
+            Mail::Unread => Some(format!("{}: it runs without mail()", Why::Functions.text())),
         },
-        // Without a way out of the sandbox there is nothing that such code could miss.
-        Err(Why::Code) if plan.outside.is_none() => None,
-        Err(why) => Some(format!("{}: it runs without {}", why.text(), without(plan).join(", "))),
+        Err(_) if parts.is_empty() => None,
+        Err(why) => Some(format!("{}: it runs without {}", why.text(), parts.join(", "))),
     }
 }
 
@@ -168,7 +183,7 @@ static MAIL: &str = include_str!("php_mail.php");
 static HOSTS: &str = include_str!("php_hosts.php");
 
 /// The first file of the version comes last, outside of a function: its variables are the ones of the app.
-static THEN: &str = r"if ((string) get_cfg_var('azl.first') !== '') {
+static THEN: &str = r"if (function_exists('get_cfg_var') && (string) get_cfg_var('azl.first') !== '') {
     require get_cfg_var('azl.first');
 }
 ";
@@ -243,7 +258,9 @@ pub(crate) enum Value {
     /// The setting is there and has nothing in it.
     Empty,
     Text(String),
-    /// PHP makes it of several parts, or fills in a variable: nobody knows here what it says.
+    /// One text with variables (`${NAME}`) that PHP fills in when it reads it. Handed on as it stands, it says the same.
+    Filled(String),
+    /// PHP makes it of several parts, or counts with it: nobody knows here what it says.
     Unread,
 }
 
@@ -251,8 +268,28 @@ impl Value {
     fn of(text: &str) -> Value {
         if text.is_empty() {
             Value::Empty
+        } else if text.contains('\u{fffd}') {
+            // The place of a byte that is none of UTF-8: this is not what stands in the file.
+            Value::Unread
         } else {
             Value::Text(text.to_string())
+        }
+    }
+
+    /// The same for a text in which PHP fills in variables.
+    fn with_variables(text: &str) -> Value {
+        match Value::of(text) {
+            Value::Text(text) if !text.contains("${") => Value::Text(text),
+            Value::Text(text) if text.split("${").skip(1).all(|part| part.contains('}')) => Value::Filled(text),
+            Value::Text(_) | Value::Filled(_) | Value::Unread => Value::Unread,
+            Value::Empty | Value::Unsaid => Value::Empty,
+        }
+    }
+
+    fn has_something(&self) -> bool {
+        match self {
+            Value::Unsaid | Value::Empty => false,
+            Value::Text(_) | Value::Filled(_) | Value::Unread => true,
         }
     }
 
@@ -260,11 +297,16 @@ impl Value {
     fn in_a_file(line: &str) -> Value {
         let line = line.trim();
         let is_the_end = |behind: &str| behind.trim_start().is_empty() || behind.trim_start().starts_with(';');
-        for quote in ['"', '\''] {
-            let Some(rest) = line.strip_prefix(quote) else { continue };
-            return match rest.split_once(quote) {
-                // PHP reads `\` and fills in variables between double quotes, and a `\` before the last quote keeps the text open.
-                Some((text, behind)) if is_the_end(behind) && !text.ends_with('\\') && (quote == '\'' || !text.contains(['\\', '$'])) => Value::of(text),
+        // Between single quotes nothing is read or filled in. Between double ones PHP reads `\`, and one before the last quote keeps the text open.
+        if let Some(rest) = line.strip_prefix('\'') {
+            return match rest.split_once('\'') {
+                Some((text, behind)) if is_the_end(behind) && !text.contains("${") => Value::of(text),
+                Some(_) | None => Value::Unread,
+            };
+        }
+        if let Some(rest) = line.strip_prefix('"') {
+            return match rest.split_once('"') {
+                Some((text, behind)) if is_the_end(behind) && !text.contains('\\') => Value::with_variables(text),
                 Some(_) | None => Value::Unread,
             };
         }
@@ -272,9 +314,9 @@ impl Value {
         match text.to_ascii_lowercase().as_str() {
             "none" | "off" | "no" | "false" | "null" => Value::Empty,
             "on" | "yes" | "true" => Value::Text("1".to_string()),
-            // Quotes in the middle, variables, and the signs that PHP counts with.
-            _ if text.contains(['"', '\'', '$', '&', '|', '^', '~', '!', '(', ')', '=']) => Value::Unread,
-            _ => Value::of(text),
+            // Quotes in the middle, and the signs that PHP counts with. A `$` at the end takes the next line with it.
+            _ if text.contains(['"', '\'', '&', '|', '^', '~', '!', '(', ')', '=']) || text.ends_with('$') => Value::Unread,
+            _ => Value::with_variables(text),
         }
     }
 
@@ -282,10 +324,10 @@ impl Value {
     fn in_a_command(value: &str) -> Value {
         match value.chars().next() {
             Some(first) if !first.is_ascii_alphanumeric() && first != '"' && first != '\'' => {
-                if value.contains(['"', '\\', '$']) {
+                if value.contains(['"', '\\']) {
                     Value::Unread
                 } else {
-                    Value::of(value)
+                    Value::with_variables(value)
                 }
             }
             Some(_) | None => Value::in_a_file(value),
@@ -310,7 +352,7 @@ pub enum Why {
     Relative(String),
     /// The list of folders cannot get one more.
     Folders,
-    /// The list of the functions that the version takes out cannot get one more.
+    /// The list of the functions that the version takes out cannot be read.
     Functions,
     /// The start file asks with this function what the command says.
     GetCfgVar,
@@ -369,6 +411,8 @@ enum Mail {
     ThroughTheDoor { without: String },
     /// The version takes it out itself, and has none.
     TakenOut,
+    /// Nobody knows here what the list of the version takes out, and it must not lose any of it.
+    Unread,
 }
 
 impl Settings {
@@ -389,7 +433,7 @@ impl Settings {
         match &self.session_handler {
             // Sessions in files, as every `php.ini` has them, are not a place yet: the folder is.
             Value::Text(handler) if !handler.eq_ignore_ascii_case("files") => return Sessions::WhereTheVersionSays,
-            Value::Unread => return Sessions::OfEachProcess,
+            Value::Filled(_) | Value::Unread => return Sessions::OfEachProcess,
             Value::Text(_) | Value::Empty | Value::Unsaid => {}
         }
         // The other folders of the sandbox are the ones of one process. `5;/data/sessions` says how many folders deep the files lie.
@@ -398,54 +442,64 @@ impl Settings {
         let is_open = match &self.basedir {
             Value::Unsaid | Value::Empty => true,
             Value::Text(dirs) => covers_all(dirs, plan),
-            Value::Unread => false,
+            Value::Filled(_) | Value::Unread => false,
         };
         match &self.session_path {
             Value::Text(path) if is_shared(path) => Sessions::WhereTheVersionSays,
             Value::Unsaid if is_open => Sessions::InTheirFolder,
-            Value::Text(_) | Value::Unsaid | Value::Empty | Value::Unread => Sessions::OfEachProcess,
+            Value::Text(_) | Value::Filled(_) | Value::Unsaid | Value::Empty | Value::Unread => Sessions::OfEachProcess,
         }
     }
 
-    /// The functions that are taken out, in small letters.
-    fn taken_out(&self) -> Vec<String> {
+    /// The functions that are taken out, in small letters; `None` for a list that nobody can read here, or hand on.
+    fn taken_out(&self) -> Option<Vec<String>> {
         match &self.disabled {
-            Value::Text(list) => list.split([',', ' ']).filter(|name| !name.is_empty()).map(str::to_ascii_lowercase).collect(),
-            Value::Unsaid | Value::Empty | Value::Unread => Vec::new(),
+            Value::Unsaid | Value::Empty => Some(Vec::new()),
+            Value::Text(list) if can_be_quoted(list) => Some(list.split([',', ' ']).filter(|name| !name.is_empty()).map(str::to_ascii_lowercase).collect()),
+            Value::Text(_) | Value::Filled(_) | Value::Unread => None,
         }
     }
 
     fn mail(&self) -> Mail {
-        let mut names = self.taken_out();
-        if names.iter().any(|name| name == "mail") {
-            return Mail::TakenOut;
+        match self.taken_out() {
+            None => Mail::Unread,
+            Some(names) if names.iter().any(|name| name == "mail") => Mail::TakenOut,
+            Some(mut names) => {
+                names.push("mail".to_string());
+                Mail::ThroughTheDoor { without: names.join(",") }
+            }
         }
-        names.push("mail".to_string());
-        Mail::ThroughTheDoor { without: names.join(",") }
     }
 
     /// Whether PHP can read the start file of the runner, and this one the start file of the app. What the version says of these settings is handed
     /// on between quotes, alone or in a longer list.
     pub(crate) fn lets_ours_run(&self) -> Result<(), Why> {
-        let is_plain = |value: &Value| match value {
+        let goes_on = |value: &Value| match value {
             Value::Unsaid | Value::Empty => true,
-            Value::Text(text) => !text.contains(['"', '\\', '$', ';']),
+            Value::Text(text) | Value::Filled(text) => can_be_quoted(text),
             Value::Unread => false,
         };
         if self.runs == Runs::CodeOfTheCommand {
-            Err(Why::Code)
-        } else if !is_plain(&self.prepend) {
-            Err(Why::StartFile)
-        } else if !is_plain(&self.basedir) {
-            Err(Why::Folders)
-        } else if !is_plain(&self.disabled) {
-            Err(Why::Functions)
-        } else if self.taken_out().iter().any(|name| name == "get_cfg_var") {
-            Err(Why::GetCfgVar)
-        } else {
-            Ok(())
+            return Err(Why::Code);
+        }
+        if !goes_on(&self.prepend) {
+            return Err(Why::StartFile);
+        }
+        if !goes_on(&self.basedir) {
+            return Err(Why::Folders);
+        }
+        match self.taken_out() {
+            Some(names) if names.iter().any(|name| name == "get_cfg_var") => Err(Why::GetCfgVar),
+            // The start file of the app would not run where the list has that function, and nobody would say so.
+            None if self.prepend.has_something() => Err(Why::Functions),
+            Some(_) | None => Ok(()),
         }
     }
+}
+
+/// Whether PHP reads this text between double quotes as it stands.
+fn can_be_quoted(text: &str) -> bool {
+    !text.contains(['"', '\\'])
 }
 
 /// The settings of a command over which the runner can lay its own, and the place in it for them.
@@ -603,8 +657,12 @@ fn of_the_server(name: &str) -> bool {
 /// The last value of each setting, as PHP takes it.
 fn read_settings(text: &str) -> Settings {
     let mut found = Settings::default();
-    // What stands under `[PATH=...]` and `[HOST=...]` is for the requests of a web server, and PHP does not take it on a command line.
-    let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
+    // What stands under `[PATH=...]` and `[HOST=...]` is for the requests of a web server, and PHP does not take it on a command line. It never leaves
+    // such a part again: the sections after it belong to it, whatever their names are.
+    let special = |line: &str| {
+        let name = line.trim_start().strip_prefix('[').and_then(|name| name.split(']').next()).unwrap_or_default();
+        name.len() > 4 && name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("path") || start.eq_ignore_ascii_case("host"))
+    };
     for line in text.lines().take_while(|line| !special(line)) {
         let Some((name, value)) = line.split_once('=').filter(|(name, _)| !name.contains(';')) else { continue };
         found.take(name, Value::in_a_file(value));
@@ -633,17 +691,18 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         files.push(format!("{GUEST_SECRETS}/{}", phprouter::ROUTER_FILE));
         words[at].clone_from(&files[1]);
     }
-    if let Value::Text(first) = &found.prepend {
+    if let Value::Text(first) | Value::Filled(first) = &found.prepend {
         own.push(format!("{OWN_FIRST}=\"{first}\""));
     }
     match found.mail() {
         Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions=\"{without}\""), format!("{OWN_MAIL}=1")]),
-        Mail::ThroughTheDoor { .. } | Mail::TakenOut => {}
+        Mail::ThroughTheDoor { .. } | Mail::TakenOut | Mail::Unread => {}
     }
     // The list of the version gets these files, which hold no secret, and not the folder of the secrets.
     match &found.basedir {
-        Value::Text(dirs) if !files.iter().all(|file| covers(dirs, file)) => own.push(format!("open_basedir=\"{dirs}:{}\"", files.join(":"))),
-        Value::Text(_) | Value::Unsaid | Value::Empty | Value::Unread => {}
+        Value::Text(dirs) if files.iter().all(|file| covers(dirs, file)) => {}
+        Value::Text(dirs) | Value::Filled(dirs) => own.push(format!("open_basedir=\"{dirs}:{}\"", files.join(":"))),
+        Value::Unsaid | Value::Empty | Value::Unread => {}
     }
     // PHP takes the last word of each setting, so they stand after all others.
     words.splice(end..end, own.into_iter().flat_map(|setting| ["-d".to_string(), setting]));

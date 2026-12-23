@@ -81,7 +81,7 @@ pub fn front(plan: &Plan) -> Front {
         return Front::Missing(why);
     }
     match (found.prepend, router) {
-        (Value::Text(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
+        (Value::Text(path) | Value::Filled(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
         (_, Router::Named { path, word }) => Front::Stands { path, word: words[word].clone() },
         (_, Router::Unread(why)) => Front::Missing(why),
         (_, Router::Absent) => Front::Unneeded,
