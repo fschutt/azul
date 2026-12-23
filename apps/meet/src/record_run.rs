@@ -261,8 +261,10 @@ pub(crate) extern "C" fn on_delete_now(data: RefAny, _info: CallbackInfo) -> Upd
 fn delete(path: &std::path::Path) -> std::io::Result<()> {
     for file in [path.to_path_buf(), path.with_extension("json")] {
         match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            Ok(()) | Err(_) => {}
+            Ok(()) => {}
+            // drop: it is gone already, which was asked for
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(())
