@@ -65,6 +65,9 @@ const MAX_NETWORKS: usize = 64;
 /// The status of a command of azproxy when a server did not answer, or it is not known what came of it.
 const TRY_LATER: i32 = azproxy::outcome::End::NotKnown.code();
 
+/// The status of a command of azproxy that was refused and changed nothing.
+const REFUSED: i32 = 2;
+
 /// The most sites of one network that are read.
 const MAX_SITES: usize = 1000;
 
@@ -586,25 +589,28 @@ impl PagesBackend for AzproxyPages {
             return Ok(Synced::default());
         }
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
-        let call = |verb: &str, server: Option<&str>| -> Result<(), PagesError> {
+        let is_made = || home.network_names().contains(&sync.name);
+        let is_in = |server: &str| azproxy::proxylist::members(&home, &sync.name).iter().any(|member| member == server);
+        // `is_so`: each command asks the servers first, and may hear that another computer did the same already
+        let call = |verb: &str, server: Option<&str>, is_so: &dyn Fn() -> bool| -> Result<(), PagesError> {
             let args: Vec<String> = ["network", verb, sync.name.as_str()].into_iter().chain(server).map(str::to_string).collect();
             let ran = self.azproxy.run(self.keychain()?, &args, None);
-            // a server that was off when the list went out is named below; the network is changed all the same
-            if ran.status == 0 || ran.status == LATER {
-                Ok(())
-            } else {
-                Err(PagesError::Failed(ran.why))
+            match ran.status {
+                // a server that was off when the list went out is named below; the network is changed all the same
+                0 | LATER => Ok(()),
+                REFUSED if is_so() => Ok(()),
+                _ => Err(PagesError::Failed(ran.why)),
             }
         };
-        let make = || if home.network_names().contains(&sync.name) { Ok(()) } else { call("create", None) };
+        let make = || if is_made() { Ok(()) } else { call("create", None, &is_made) };
         match change {
             MemberChange::Made => make()?,
             MemberChange::Joined(server) => {
                 home.record(server).map_err(|_| PagesError::Unreachable)?;
                 make()?;
-                call("add", Some(server))?;
+                call("add", Some(server), &|| false)?;
             }
-            MemberChange::Left(server) => call("remove", Some(server))?,
+            MemberChange::Left(server) => call("remove", Some(server), &|| !is_in(server))?,
         }
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
         let (missed, done): (Vec<String>, Vec<String>) = self.members(&sync.name)?.into_iter().partition(|name| late.contains(name));

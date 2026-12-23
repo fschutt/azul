@@ -564,20 +564,23 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
     let mut missed = Vec::new();
     for network in networks_of(home, name) {
         let caught = proxylist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
+        // whatever stops the rest, the next list that is signed goes without it
+        proxylist::will_leave(home, &network, &[name])?;
         let mut members = home.network(&network)?;
         if members.remove(name).map_err(|error| proxy_failure(&error))? {
             home.save_network(&members)?;
         }
-        // a list that was never signed is known to no server
-        if !members.members.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
+        // the servers that stay, the ones without a login here too; a list that was never signed is known to no server
+        let stay: Vec<String> = proxylist::members(home, &network).into_iter().filter(|server| server != name).collect();
+        if !stay.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
             // without the key of the network nothing is signed, and no other key is made in its place
             if home.control_keys(false).is_err() {
-                missed.extend(members.members);
+                missed.extend(stay);
                 continue;
             }
             match proxylist::publish_quietly(ssh, home, &members, caught, &[name]) {
                 Ok(done) => missed.extend(done.failed.into_iter().map(|(server, _)| server)),
-                Err(_) => missed.extend(members.members),
+                Err(_) => missed.extend(stay),
             }
         }
     }

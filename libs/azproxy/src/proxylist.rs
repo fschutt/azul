@@ -668,7 +668,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, catch_up, is_current, members, publish_change, publish_now, publish_quietly, renew, saved, undelivered, About, CaughtUp, Found, Published, Renewed, TakenOver};
+pub use owner::{build, catch_up, is_settled, members, publish_change, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Found, Newest, Published, Renewed, TakenOver};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -717,11 +717,60 @@ mod owner {
     }
 
     fn save_undelivered(home: &Home, network: &str, names: &[String]) -> Result<(), Failure> {
-        let path = undelivered_file(home, network);
-        if !names.is_empty() {
-            return perm::write_file(&path, (names.join("\n") + "\n").as_bytes(), 0o600, true);
+        save_names(&undelivered_file(home, network), names)
+    }
+
+    /// The file that names the servers that a person took out of the network, one in a line. It goes when a list without them is signed: a signing that fails
+    /// loses no removal.
+    fn leaving_file(home: &Home, network: &str) -> std::path::PathBuf {
+        home.dir().join("lists").join(format!("{network}.leaving"))
+    }
+
+    fn leaving(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
+        let path = leaving_file(home, network);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(text.lines().map(str::to_string).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(Failure::io(&path.display().to_string(), &error)),
         }
-        match std::fs::remove_file(&path) {
+    }
+
+    /// Notes that the servers `names` were taken out of `network`, before anything else is done about it: the next list that is signed goes without them,
+    /// whatever happens until then. [`catch_up`] for a command that names such a server takes its note away.
+    ///
+    /// # Errors
+    ///
+    /// The disk.
+    pub fn will_leave(home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
+        let mut all = leaving(home, network)?;
+        all.extend(names.iter().map(ToString::to_string));
+        save_leaving(home, network, all)
+    }
+
+    /// Takes the notes of [`will_leave`] away: no list names these servers.
+    ///
+    /// # Errors
+    ///
+    /// The disk.
+    pub fn will_leave_no_more(home: &Home, network: &str) -> Result<(), Failure> {
+        save_leaving(home, network, Vec::new())
+    }
+
+    fn save_leaving(home: &Home, network: &str, mut names: Vec<String>) -> Result<(), Failure> {
+        names.sort();
+        names.dedup();
+        save_names(&leaving_file(home, network), &names)
+    }
+
+    /// One name in a line; without names the file goes.
+    fn save_names(path: &std::path::Path, names: &[String]) -> Result<(), Failure> {
+        if let (false, Some(parent)) = (names.is_empty(), path.parent()) {
+            perm::make_private_dir(parent)?;
+        }
+        if !names.is_empty() {
+            return perm::write_file(path, (names.join("\n") + "\n").as_bytes(), 0o600, true);
+        }
+        match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
             _ => Ok(()),
         }
@@ -769,11 +818,33 @@ mod owner {
         pub found: Found,
         /// The servers that did not say which list they hold, each with the reason.
         pub silent: Vec<(String, String)>,
+        pub newest: Newest,
         /// The servers that only one of two lists with the same number names. Two computers signed them at the same time, and nobody can say whether such a
         /// server was put in by the one or taken out by the other: the next list goes without it.
         pub disputed: Vec<String>,
+        /// The servers that the next list goes without: the disputed ones, and the ones that were taken out here before no list was signed ([`will_leave`]).
+        pub leaves: Vec<String>,
+        /// The servers of the list that hold none, or one that nobody can read: they are alone until they are given one.
+        pub bare: Vec<String>,
         /// The servers that the command is about ([`About::Servers`]): what this computer knows of them now is what the next list says.
         pub fresh: Vec<String>,
+    }
+
+    /// The lists with the highest number that the servers and this computer hold.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Newest {
+        /// One, or none at all.
+        One,
+        /// Two computers signed at the same time, and the servers do not agree until a higher number comes. The one that was signed last stands.
+        Several,
+    }
+
+    impl CaughtUp {
+        /// Whether the next list says of the server `member` what the last one says. Another computer may know better where a server is, and how it is set up.
+        /// Only one that answers where this computer looks for it is listed anew: one that the command names, and one with another key here.
+        fn stands(&self, home: &Home, member: &Member) -> bool {
+            self.silent.iter().any(|(server, _)| *server == member.name) || (!self.fresh.contains(&member.name) && is_known(home, member))
+        }
     }
 
     impl TakenOver {
@@ -808,6 +879,17 @@ mod owner {
         list.members.iter().map(|member| &member.name)
     }
 
+    /// This computer has no list of the network that it can read, and nobody that could say who is in it now answers. A list that is signed all the same would
+    /// take the place of the one that the servers hold, and sign out who is missing here.
+    fn nobody_says(name: &str, mine: &Kept, servers: &[&String]) -> Failure {
+        let why = match mine {
+            Kept::Damaged(_) => "is damaged",
+            Kept::Nothing | Kept::List(_) => "is missing",
+        };
+        let servers = servers.iter().map(|server| server.as_str()).collect::<Vec<_>>().join(", ");
+        Failure::new(exit::REFUSED, "nobody-says", format!("the server list of {name} on this computer {why}, and no server of {name} that could say who is in it answers ({servers}), so nothing was changed and no list was signed. Next: the same command again when one of them answers. For a server that is gone for good: azproxy remove NAME --forget"))
+    }
+
     /// Asks the servers of the network `name` for their lists, before this computer changes who is in it or signs a list. The newest list that the owner signed
     /// takes the place of the one here, and the network here gets the servers of it: a computer that knows a part of the servers, or an old backup of one,
     /// signs nobody out and brings nobody back. A server that joined here, and that no list was signed with yet, stays.
@@ -817,7 +899,8 @@ mod owner {
     ///
     /// # Errors
     ///
-    /// A name that cannot be a network, a damaged file of the network, the disk.
+    /// A name that cannot be a network, a damaged file of the network, the disk. The refusal `nobody-says` for a network that is there already, when this computer
+    /// has no list of it that it can read and no server of it answers.
     pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
         let there = home.network_names().iter().any(|known| known == name);
         let mut network = if there { home.network(name)? } else { Network::new(name).map_err(|error| proxy_failure(&error))? };
@@ -826,8 +909,14 @@ mod owner {
             About::Servers(names) => (names, None),
             About::Without(name) => (&[], Some(name)),
         };
-        let mut caught = CaughtUp { found: Found::NotAsked, silent: Vec::new(), disputed: Vec::new(), fresh: named.iter().map(ToString::to_string).collect() };
-        let Ok(keys) = home.control_keys(false) else { return Ok(caught) };
+        let fresh = named.iter().map(ToString::to_string).collect();
+        let mut caught = CaughtUp { found: Found::NotAsked, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: leaving(home, name)?, bare: Vec::new(), fresh };
+        // What a person says of a server now goes before what was said of it earlier.
+        caught.leaves.retain(|server| !named.contains(&server.as_str()));
+        let Ok(keys) = home.control_keys(false) else {
+            save_leaving(home, name, caught.leaves.clone())?;
+            return Ok(caught);
+        };
         caught.found = Found::NothingNewer;
         let key = keys.keys.verify_keys();
         let mine = saved(home, name)?;
@@ -849,7 +938,10 @@ mod owner {
             at += 1;
             let (text, list) = match crate::fleet::read_list(ssh, home, &server, name, &key, now) {
                 Ok(Holding::List { text, list }) => (text, list),
-                Ok(Holding::NoList) => continue,
+                Ok(Holding::NoList) => {
+                    caught.bare.push(server);
+                    continue;
+                }
                 Err(failure) => {
                     let later = if network.members.contains(&server) || named.contains(&server.as_str()) { ", and it gets the new list from the others when it is back" } else { "" };
                     // drop: a reader that went away ends no command that is under way
@@ -871,7 +963,38 @@ mod owner {
             let place = best.iter().position(|(_, _, have)| have.issued < list.issued).unwrap_or(best.len());
             best.insert(place, (Some(server), text, list));
         }
-        let Some((from, text, list)) = best.first() else { return Ok(caught) };
+        let before = network.clone();
+        if best.is_empty() {
+            // What a server says that joins now, or leaves, is no word about the others.
+            let asked = |server: &&String| Some(server.as_str()) != skipped;
+            let mut can_say: Vec<&String> = before.members.iter().filter(asked).filter(|server| !named.contains(&server.as_str())).collect();
+            if can_say.is_empty() {
+                can_say = before.members.iter().filter(asked).collect();
+            }
+            if !can_say.is_empty() && !can_say.iter().any(|server| caught.bare.contains(server)) {
+                return Err(nobody_says(name, &mine, &can_say));
+            }
+        }
+        if !caught.leaves.is_empty() {
+            let which = caught.leaves.join(", ");
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: {which} was taken out of {name} before, and no list was signed since. The next one goes without {which}. To have it in the network: azproxy network add {name} {}", caught.leaves.join(" "));
+        }
+        let Some((from, text, list)) = best.first() else {
+            caught.bare.clear();
+            for server in &caught.leaves {
+                network.remove(server).map_err(|error| proxy_failure(&error))?;
+            }
+            if network != before {
+                home.save_network(&network)?;
+            }
+            save_leaving(home, name, caught.leaves.clone())?;
+            return Ok(caught);
+        };
+        caught.bare.retain(|server| names(list).any(|name| name == server));
+        if best.len() > 1 {
+            caught.newest = Newest::Several;
+        }
         for (_, _, other) in &best {
             let only = |one: &ProxyList, two: &ProxyList| -> Vec<String> { one.members.iter().filter(|member| !two.members.iter().any(|have| have.id == member.id || have.name == member.name)).map(|member| member.name.clone()).collect() };
             caught.disputed.extend(only(list, other).into_iter().chain(only(other, list)));
@@ -879,19 +1002,9 @@ mod owner {
         caught.disputed.sort();
         caught.disputed.dedup();
         caught.disputed.retain(|server| !named.contains(&server.as_str()));
-        if let Some(from) = from {
-            let path = file(home, name);
-            if let Some(parent) = path.parent() {
-                perm::make_private_dir(parent)?;
-            }
-            if let Kept::Damaged(_) = mine {
-                super::set_aside(&path, &super::start_of(&path)?.unwrap_or_default())?;
-            }
-            perm::write_file(&path, text.as_bytes(), 0o600, true)?;
-            // Who missed the list of before does not matter any more.
-            save_undelivered(home, name, &[])?;
-        }
-        let before = network.clone();
+        caught.leaves.extend(caught.disputed.iter().cloned());
+        caught.leaves.sort();
+        caught.leaves.dedup();
         // Joined here, and no list was signed with it yet.
         let waits = |server: &String| matches!(&mine, Kept::List(mine) if !names(mine).any(|name| name == server));
         let is_new = from.is_some();
@@ -900,17 +1013,32 @@ mod owner {
                 Some(member) => !is_new || named.contains(&server.as_str()) || is_known(home, member),
                 None => !is_new || waits(server),
             };
-            if !stays || caught.disputed.contains(server) {
+            if !stays || caught.leaves.contains(server) {
                 network.remove(server).map_err(|error| proxy_failure(&error))?;
             }
         }
-        for member in list.members.iter().filter(|member| is_new && !caught.disputed.contains(&member.name)) {
+        for member in list.members.iter().filter(|member| is_new && !caught.leaves.contains(&member.name)) {
             if is_known(home, member) || (named.contains(&member.name.as_str()) && home.record(&member.name).is_ok()) {
                 network.add(&member.name).map_err(|error| proxy_failure(&error))?;
             }
         }
+        // The list is written last: what stops before it does all of this again, and what stopped after it could take a server that another computer took
+        // out for one that joined here.
+        save_leaving(home, name, caught.leaves.clone())?;
         if network != before || (is_new && !there) {
             home.save_network(&network)?;
+        }
+        if is_new {
+            let path = file(home, name);
+            if let Some(parent) = path.parent() {
+                perm::make_private_dir(parent)?;
+            }
+            if let Kept::Damaged(_) = mine {
+                super::set_aside(&path, &super::start_of(&path)?.unwrap_or_default())?;
+            }
+            // Who missed the list of before does not matter any more.
+            save_undelivered(home, name, &[])?;
+            perm::write_file(&path, text.as_bytes(), 0o600, true)?;
         }
         if !caught.disputed.is_empty() {
             let which = caught.disputed.join(", ");
@@ -921,9 +1049,9 @@ mod owner {
             let taken = TakenOver {
                 from: from.clone(),
                 issued: list.issued,
-                joined: names(list).filter(|name| !before.members.contains(name) && Some(name.as_str()) != skipped).cloned().collect(),
+                joined: names(list).filter(|name| !before.members.contains(name) && !caught.leaves.contains(name) && Some(name.as_str()) != skipped).cloned().collect(),
                 left: before.members.iter().filter(|server| !names(list).any(|name| name == *server) && !waits(server)).cloned().collect(),
-                foreign: names(list).filter(|name| !network.members.contains(name) && !caught.disputed.contains(name) && Some(name.as_str()) != skipped).cloned().collect(),
+                foreign: names(list).filter(|name| !network.members.contains(name) && !caught.leaves.contains(name) && Some(name.as_str()) != skipped).cloned().collect(),
             };
             out.write_all(taken.line(name).as_bytes()).map_err(|error| Failure::io("the output", &error))?;
             caught.found = Found::Newer(taken);
@@ -937,7 +1065,8 @@ mod owner {
     }
 
     /// What this computer knows of the server `name` now: the fingerprints of its keys, the addresses of the host of the login (looked up when it is a name), the
-    /// place and the port. `last` is what the last list says of it: when the name cannot be looked up now, the addresses in it stay.
+    /// place and the port. `last` is what the last list says of it: when the name cannot be looked up now, the addresses in it stay, and so does the place that
+    /// another computer gave it.
     fn entry(home: &Home, name: &str, last: Option<&Member>, resolve: Resolve) -> Result<Member, Failure> {
         let record = home.record(name)?;
         let (_, host) = crate::home::split_login(&record.login)?;
@@ -949,24 +1078,24 @@ mod owner {
         if let (true, Some(last)) = (addresses.is_empty(), last) {
             addresses.clone_from(&last.addresses);
         }
-        Ok(Member { name: name.to_string(), id: crate::records::fingerprint(&record.bridge_public), link: record.link, addresses, place: home.place(name)?, port: record.peer_port })
+        let place = home.place(name)?.or_else(|| last.and_then(|last| last.place.clone()));
+        Ok(Member { name: name.to_string(), id: crate::records::fingerprint(&record.bridge_public), link: record.link, addresses, place, port: record.peer_port })
     }
 
     /// The next list of `network`: the last one, without the servers in `leaves`, with the ones that joined here. Only the command that takes a server out takes
-    /// it out: one that the network does not have here stays. The servers in `fresh` are listed as this computer knows them now, and so is one that has another
-    /// key here than in the list ([`entry`]). The others stand as they were: another computer may know better where they are. The serial is one above the last one.
+    /// it out: one that the network does not have here stays. Which servers are listed as this computer knows them now ([`entry`]), and which stand as they were,
+    /// says [`CaughtUp::stands`]. The serial is one above the last one.
     ///
     /// # Errors
     ///
     /// A failure for a member with no record on this computer, or a record or place file that cannot be read.
-    pub fn build(home: &Home, network: &Network, fresh: &[String], leaves: &[&str], resolve: Resolve, now: u64) -> Result<ProxyList, Failure> {
+    pub fn build(home: &Home, network: &Network, caught: &CaughtUp, leaves: &[&str], resolve: Resolve, now: u64) -> Result<ProxyList, Failure> {
         let (serial, last) = match saved(home, &network.name)? {
-            Kept::Nothing => (1, Vec::new()),
             Kept::List(list) => (list.serial.saturating_add(1), list.members),
-            // Its number is not known, and the servers take a higher one only: the time is higher than any count.
-            Kept::Damaged(_) => (now, Vec::new()),
+            // A damaged one counts as none. The servers were asked, and one of them that answered holds none ([`nobody_says`]).
+            Kept::Nothing | Kept::Damaged(_) => (1, Vec::new()),
         };
-        let stands = |member: &&Member| !network.members.contains(&member.name) || (!fresh.contains(&member.name) && is_known(home, member));
+        let stands = |member: &&Member| !network.members.contains(&member.name) || caught.stands(home, member);
         let mut members: Vec<Member> = last.iter().filter(|member| !leaves.contains(&member.name.as_str())).filter(stands).cloned().collect();
         for name in &network.members {
             if !members.iter().any(|member| member.name == *name) {
@@ -989,7 +1118,7 @@ mod owner {
         pub list: ProxyList,
         /// The servers that hold the list now.
         pub given: Vec<String>,
-        /// The servers that did not take it, each with the reason.
+        /// The servers that did not take it, each with the reason. When nobody took it, the ones without a login here are among them.
         pub failed: Vec<(String, String)>,
         /// The servers in it for which this computer has no login: they take it from the others.
         pub others: Vec<String>,
@@ -1033,10 +1162,23 @@ mod owner {
     /// Whether `list` names each server of `network` with the keys that this computer knows, and the ones in `fresh` with the addresses, the place and the port that
     /// it knows now. The list may name more servers: this computer does not know them.
     #[must_use]
-    pub fn is_current(home: &Home, network: &Network, list: &ProxyList, fresh: &[String], resolve: Resolve) -> bool {
+    fn is_current(home: &Home, network: &Network, list: &ProxyList, fresh: &[String], resolve: Resolve) -> bool {
         network.members.iter().all(|name| {
             let Some(member) = list.members.iter().find(|member| member.name == *name) else { return false };
             is_known(home, member) && (!fresh.contains(name) || entry(home, name, Some(member), resolve).is_ok_and(|now| now == *member))
+        })
+    }
+
+    /// Whether the servers of `network` have the list that says how things are now, so that none is signed.
+    ///
+    /// # Errors
+    ///
+    /// The failure of a file that cannot be read.
+    pub fn is_settled(home: &Home, network: &Network, caught: &CaughtUp, resolve: Resolve) -> Result<bool, Failure> {
+        Ok(match saved(home, &network.name)? {
+            Kept::Nothing => network.members.is_empty(),
+            Kept::Damaged(_) => false,
+            Kept::List(list) => caught.newest == Newest::One && caught.leaves.is_empty() && caught.bare.is_empty() && undelivered(home, &network.name).is_empty() && is_current(home, network, &list, &caught.fresh, resolve),
         })
     }
 
@@ -1047,13 +1189,9 @@ mod owner {
         let mut look = || -> Result<Renewed, Failure> {
             let caught = catch_up(ssh, home, name, About::Servers(&[server]), now, out, err)?;
             let network = home.network(name)?;
-            let is_same = match saved(home, name)? {
-                // Without the key of the owner this computer never signs one.
-                Kept::Nothing => caught.found == Found::NotAsked,
-                Kept::Damaged(_) => false,
-                Kept::List(list) => undelivered(home, name).is_empty() && caught.disputed.is_empty() && is_current(home, &network, &list, &caught.fresh, resolve),
-            };
-            if is_same {
+            // Without the key of the owner this computer never signs one.
+            let is_not_mine = caught.found == Found::NotAsked && saved(home, name)? == Kept::Nothing;
+            if is_not_mine || is_settled(home, &network, &caught, resolve)? {
                 return Ok(Renewed::Same);
             }
             publish(ssh, home, &network, caught, &[], resolve, now, rng, err).map(Renewed::Signed)
@@ -1091,8 +1229,8 @@ mod owner {
     /// A failure when the list cannot be made or signed, or the file cannot be written.
     #[allow(clippy::too_many_arguments)]
     fn publish(ssh: &dyn SshTransport, home: &Home, network: &Network, caught: CaughtUp, leaves: &[&str], resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Published, Failure> {
-        let out: Vec<&str> = leaves.iter().copied().chain(caught.disputed.iter().map(String::as_str)).collect();
-        let list = build(home, network, &caught.fresh, &out, resolve, now)?;
+        let out: Vec<&str> = leaves.iter().copied().chain(caught.leaves.iter().map(String::as_str)).collect();
+        let list = build(home, network, &caught, &out, resolve, now)?;
         // What no server would take is not signed, and does not lie here in the place of the list that they have.
         ProxyList::parse_body(&list.body()).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
         // Never made here: a key that no server trusts signs a list that every server refuses. `install` makes the key and brings it along.
@@ -1108,6 +1246,7 @@ mod owner {
         // Written before the list: a command that is stopped between the two, or before a server took it, is made up for by the next one.
         save_undelivered(home, &network.name, &network.members)?;
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+        save_leaving(home, &network.name, Vec::new())?;
         let (mut given, mut failed) = (Vec::new(), Vec::new());
         for name in &network.members {
             let mut lines = Vec::new();
@@ -1116,8 +1255,12 @@ mod owner {
                 Err(failure) => failed.push((name.clone(), failure.message)),
             }
         }
+        let others: Vec<String> = names(&list).filter(|name| !network.members.contains(name)).cloned().collect();
+        // Nobody has the list, so nobody hands it on to them.
+        if given.is_empty() {
+            failed.extend(others.iter().map(|name| (name.clone(), "this computer has no login for it".to_string())));
+        }
         save_undelivered(home, &network.name, &failed.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())?;
-        let others = names(&list).filter(|name| !network.members.contains(name)).cloned().collect();
         Ok(Published { list, given, failed, others, caught })
     }
 

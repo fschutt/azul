@@ -124,10 +124,18 @@ pub struct Servers {
 
 struct Running {
     name: String,
-    host: String,
-    key: HostKey,
+    host: Mutex<String>,
+    /// The last number of its first address, which makes its host key too.
+    last: u8,
     store: Store,
     is_silent: AtomicBool,
+}
+
+impl Running {
+    /// Its host key, at the address where it is now.
+    fn host_key(&self) -> HostKey {
+        Scripted::on(&self.host.lock().unwrap(), 22, self.last).key
+    }
 }
 
 impl Servers {
@@ -148,8 +156,7 @@ impl Servers {
         let store = Store::new(self.dir.path().join(name));
         crate::commands::keygen(store.root(), &mut Vec::new()).unwrap();
         assert_eq!(crate::control::trust(&store, &crate::records::public_text(owner), false).unwrap(), crate::control::Trusted::Set);
-        let key = Scripted::on(&host, 22, last).key;
-        self.all.push(Running { name: name.to_string(), host, key, store, is_silent: AtomicBool::new(false) });
+        self.all.push(Running { name: name.to_string(), host: Mutex::new(host), last, store, is_silent: AtomicBool::new(false) });
     }
 
     /// Another computer of the owner: it has the key of the first one and knows the servers `names`, and no network yet.
@@ -166,14 +173,27 @@ impl Servers {
         for name in names {
             let server = self.server(name);
             home.save_record(&self.record(name)).unwrap();
-            azworkspace_core::ssh::pin(&home.known_hosts(), &server.key).unwrap();
+            azworkspace_core::ssh::pin(&home.known_hosts(), &server.host_key()).unwrap();
         }
+    }
+
+    /// `name` answers at `host` from now on, and nobody answers where it was. `home` has its new address.
+    pub fn moves(&self, name: &str, host: &str, home: &Home) {
+        let server = self.server(name);
+        *server.host.lock().unwrap() = host.to_string();
+        azworkspace_core::ssh::pin(&home.known_hosts(), &server.host_key()).unwrap();
+        home.save_record(&self.record(name)).unwrap();
+    }
+
+    /// The disk of `name` has another text where the list of the network `main` was.
+    pub fn loses_its_list(&self, name: &str) {
+        std::fs::write(proxylist::dir(self.server(name).store.root()).join("main.txt"), "torn").unwrap();
     }
 
     /// What a computer notes about the server `name`.
     pub fn record(&self, name: &str) -> ProxyRecord {
         let server = self.server(name);
-        ProxyRecord { name: name.to_string(), login: format!("deploy@{}", server.host), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 443, bridge_public: server.store.bridge_public().unwrap(), link: crate::fixtures::link_of(&server.store), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
+        ProxyRecord { name: name.to_string(), login: format!("deploy@{}", server.host.lock().unwrap()), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 443, bridge_public: server.store.bridge_public().unwrap(), link: crate::fixtures::link_of(&server.store), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
     }
 
     fn server(&self, name: &str) -> &Running {
@@ -196,7 +216,7 @@ impl Servers {
     }
 
     fn at(&self, host: &str) -> Outcome<&Running> {
-        self.all.iter().find(|server| server.host == host && !server.is_silent.load(Ordering::SeqCst)).ok_or_else(|| Words::new("azworkspace-ssh-failed").arg("host", host).arg("user", "deploy"))
+        self.all.iter().find(|server| *server.host.lock().unwrap() == host && !server.is_silent.load(Ordering::SeqCst)).ok_or_else(|| Words::new("azworkspace-ssh-failed").arg("host", host).arg("user", "deploy"))
     }
 }
 
@@ -207,7 +227,7 @@ pub fn said(list: &ProxyList) -> (u64, Vec<String>) {
 
 impl SshTransport for Servers {
     fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
-        self.at(host).map(|server| server.key.clone())
+        self.at(host).map(Running::host_key)
     }
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
