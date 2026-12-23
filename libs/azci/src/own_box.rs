@@ -368,7 +368,10 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
                 }
             })();
             let taken = raised.end();
-            ended?;
+            ended.map_err(|why: String| {
+                let kept = folder.join("failed-image.txt");
+                if fs::rename(&log, &kept).is_ok() { format!("{why} (all of it: {})", kept.display()) } else { why }
+            })?;
             if !taken {
                 return Err("the box of the layer does not end".to_string());
             }
@@ -380,19 +383,25 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
     })
 }
 
-/// The rustup of a machine that has none: the installer of the Rust project is rustup itself when it has that name. Published on 3 November 2026.
-static RUSTUP: (&str, &str) = ("https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55");
+/// The rustup of a machine that has none, for each kind of processor: the installer of the Rust project, which is rustup itself when it has that
+/// name. The digests are those that the project publishes beside the files of version 1.29.3.
+static RUSTUP: [(&str, &str); 2] = [
+    ("x86_64", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
+    ("aarch64", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
+];
 
-/// Fetches it once. It runs in boxes only.
+/// Fetches it once, and looks at its digest before every box that gets it. It runs in boxes only, and its folders are in the one that azci keeps for
+/// the cargo of the repository: nothing of the person's is written.
 fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
-    let (url, sha256) = RUSTUP;
+    let (machine, sha256) = RUSTUP.iter().find(|(machine, _)| *machine == std::env::consts::ARCH).ok_or("azci knows no rustup for this kind of processor")?;
+    let url = format!("https://static.rust-lang.org/rustup/archive/1.29.3/{machine}-unknown-linux-gnu/rustup-init");
     let file = folder.join("rustup-1.29.3");
-    if crate::runtime::sha256(&file).is_ok_and(|digest| digest == sha256) {
+    if crate::runtime::sha256(&file).is_ok_and(|digest| digest == *sha256) {
         return Ok(file);
     }
     let part = folder.join(format!("rustup.{}", std::process::id()));
-    apt_index::download_with("curl", url, &part, 64 << 20, 300)?;
-    if !crate::runtime::sha256(&part).is_ok_and(|digest| digest == sha256) {
+    apt_index::download_with("curl", &url, &part, 64 << 20, 300)?;
+    if !crate::runtime::sha256(&part).is_ok_and(|digest| digest == *sha256) {
         let _ = fs::remove_file(&part);
         return Err(format!("{url} is not the file that azci expects (SHA-256 {sha256})"));
     }

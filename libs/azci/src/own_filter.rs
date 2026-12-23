@@ -55,6 +55,9 @@ const ERROR: u32 = 0x0005_0000;
 pub const NOTHING: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
+/// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
+/// kernel's audit socket that way, and with it every package that brings a group.
+pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
 /// Calls with this bit are those of x32, which count in another way under the same `AUDIT_ARCH`.
 const X32: u32 = 0x4000_0000;
 /// The flags of `clone` that ask for a namespace: cgroup, uts, ipc, user, pid, net, mount.
@@ -112,7 +115,7 @@ fn asked(name: &str) -> Vec<Step> {
             out.push(argument(0));
             SOCKETS.iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)]));
-            out.push(answer(REFUSED));
+            out.push(answer(NO_SUCH_SOCKET));
         }
         "personality" => {
             out.push(argument(0));

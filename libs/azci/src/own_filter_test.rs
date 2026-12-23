@@ -75,7 +75,7 @@ fn a_process_a_socket_and_a_terminal_are_looked_at() {
         for family in 0..60 {
             let open = [1, 2, 10].contains(&family);
             assert_eq!(ask("socket", [family, 1, 0]) == OPEN, open || family == 16, "{family}");
-            assert_eq!(ask("socket", [family, 1, 9]) == OPEN, open, "{family}");
+            assert_eq!(ask("socket", [family, 1, 9]), if open { OPEN } else { NO_SUCH_SOCKET }, "{family}");
             // the kernel reads 32 bit of the family: what stands above them changes nothing
             assert_eq!(ask("socket", [family | 1 << 32, 1, 9]) == OPEN, open, "{family}");
         }
