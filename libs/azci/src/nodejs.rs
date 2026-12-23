@@ -169,6 +169,7 @@ pub fn answer_of(program: &Path) -> Option<String> {
 /// Whether the folder of the pin in `store` holds the unpacked pinned archive: the digest file names the digest of the pin, and the
 /// program is a file. The digest file is written last, so that a folder with it is complete.
 pub fn own_copy_is_pinned(store: &Path, pin: &Pin) -> bool {
+    // drop: a digest that cannot be read proves nothing, and the archive is fetched and checked anew
     let digest = fs::read_to_string(pin.folder(store).join(DIGEST_FILE)).unwrap_or_default();
     digest.split_whitespace().next() == Some(pin.sha256.as_str()) && pin.program(store).is_file()
 }
