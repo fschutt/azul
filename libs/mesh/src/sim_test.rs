@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azul_crypto::sig::{SigningKeys, VerifyKeys};
 
 use crate::{
-    help::{id, keys, list, server, signed, NOW},
+    help::{id, keys, list, server, signed},
     list::{better, judge, List, News, Refused, Signed, Stand},
     Digest, Id,
 };
