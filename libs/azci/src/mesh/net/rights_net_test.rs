@@ -6,9 +6,9 @@ use crate::mesh::net::scratch;
 #[test]
 fn a_machine_says_itself_what_it_follows() {
     let said = |part: Value| follows_of(&Ok(json!({"t": "pong", "rights": part})));
-    assert_eq!(said(json!({"epoch": 4, "since": 9, "why": null})), Follows::Version { epoch: 4, since: 9 });
-    assert_eq!(said(json!({"epoch": 0, "since": 0, "why": "the settings are gone"})), Follows::Stopped("the settings are gone".to_string()));
-    assert!(matches!(said(Value::Null), Follows::Stopped(_)));
+    assert_eq!(said(json!({"epoch": 4, "since": 9, "fault": null})), Follows::Version { epoch: 4, since: 9 });
+    assert_eq!(said(json!({"epoch": 0, "since": 0, "fault": Fault::Gone { seen: 4 }.to_json()})), Follows::Stopped(Fault::Gone { seen: 4 }));
+    assert_eq!(said(Value::Null), Follows::Stopped(Fault::Unknown));
     assert_eq!(follows_of(&Err("timed out".to_string())), Follows::Silent("timed out".to_string()));
 }
 

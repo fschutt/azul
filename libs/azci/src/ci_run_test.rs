@@ -1531,9 +1531,9 @@ impl Launcher for Machine {
         Ok(Box::new(OneTry { word, fault: None }))
     }
 
-    fn takes(&self, entry: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.secrets.serves(entry)?;
-        if self.takes { Ok(()) } else { Err("another version".to_string()) }
+        if self.takes { Ok(()) } else { Err(NotHere::OtherAzci) }
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -1668,7 +1668,7 @@ fn a_job_that_no_machine_takes_is_blocked_with_every_reason() {
     let (mut a, mut b) = (machine("box", &log, &["passes"]), machine("pc", &log, &["passes"]));
     (a.takes, b.takes) = (false, false);
     let done = spread_with(&[entry("a", &[])], &mut [a, b], 1, quick(), &Memo::default());
-    assert_eq!(done[0].end, Final::Blocked("no machine takes it: box: another version; pc: another version".to_string()));
+    assert_eq!(done[0].end, Final::Blocked(format!("no machine takes it: box: {0}; pc: {0}", NotHere::OtherAzci)));
     let mut shut = machine("box", &log, &["passes"]);
     shut.open = false;
     let done = spread_with(&[entry("a", &[])], &mut [shut], 1, quick(), &Memo::default());

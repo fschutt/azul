@@ -164,8 +164,8 @@ fn a_member_takes_jobs_while_it_answers_and_runs_the_same_build() {
     assert!(member.fits().is_err());
     member.set(Facts { engine: "azci 0.0.1".to_string(), ..good.clone() });
     assert!(member.fits().is_err());
-    member.set(Facts { takes: Takes::of(&json!({"builds": true, "tests": true, "heavy": true, "why": null, "refuses": "you may not"})), ..good.clone() });
-    assert_eq!(member.fits(), Err("you may not".to_string()));
+    member.set(Facts { takes: Takes::None(Refusal::Agent), ..good.clone() });
+    assert_eq!(member.fits(), Err(NotHere::Refused(Refusal::Agent)));
     if let Some(old) = Instant::now().checked_sub(FRESH * 2) {
         member.set(Facts { seen: Some(old), ..good });
         member.silent("timed out".to_string());

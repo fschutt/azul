@@ -278,7 +278,7 @@ mod the_list {
             self.ask_by(has_keyring, &|_| Ok(None), ask)
         }
 
-        fn ask_by<T>(&self, has_keyring: bool, rule: &dyn Fn(&str) -> Result<Option<Applied>, String>, ask: impl FnOnce(&Source) -> T) -> T {
+        fn ask_by<T>(&self, has_keyring: bool, rule: &dyn Fn(&str) -> Result<Option<Applied>, Refusal>, ask: impl FnOnce(&Source) -> T) -> T {
             let root = self.root();
             let keyring = || -> Box<dyn Keyring> {
                 self.opened.set(self.opened.get() + 1);
@@ -334,10 +334,10 @@ mod the_list {
     }
 
     /// The settings of the network: `open` for each machine, the defaults for one that is not named, and none that can be read for `lost`.
-    fn settings(open: &'static [(&'static str, &'static [&'static str])]) -> impl Fn(&str) -> Result<Option<Applied>, String> {
+    fn settings(open: &'static [(&'static str, &'static [&'static str])]) -> impl Fn(&str) -> Result<Option<Applied>, Refusal> {
         move |machine| {
             if machine == "lost" {
-                return Err("the settings are gone".to_string());
+                return Err(Refusal::Unreadable(crate::refusal::Fault::Gone { seen: 3 }));
             }
             let names = open.iter().find(|(name, _)| *name == machine).map(|(_, names)| names.iter().map(|name| name.to_string()).collect());
             let rule = crate::rights::Rule { secrets: names, ..Default::default() };

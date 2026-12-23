@@ -133,17 +133,19 @@ fn a_box_remembers_who_sent_a_job_across_a_restart_and_keeps_the_newest() {
     let kept = scratch("signed-senders");
     let file = kept.join("senders.log");
     let mut senders = Senders::load(&file);
-    senders.note("abc-defg-hij", "mac-id").unwrap();
-    senders.note("klm-nprs-tvw", "pc-id").unwrap();
+    let ended = |_: &str| false;
+    senders.note("abc-defg-hij", "mac-id", &ended).unwrap();
+    senders.note("klm-nprs-tvw", "pc-id", &ended).unwrap();
     assert_eq!(senders.of("abc-defg-hij").as_deref(), Some("mac-id"));
     assert_eq!(Senders::load(&file).of("klm-nprs-tvw").as_deref(), Some("pc-id"), "a restart keeps it");
     assert_eq!(senders.of("no-such"), None);
-    assert!(senders.note("bad code", "x").is_err());
+    assert!(senders.note("bad code", "x", &ended).is_err());
     // past twice the cap the file is cut to the newest
     for n in 0..(MAX_SENDERS * 2) {
-        senders.note(&format!("job-{n}"), "mac-id").unwrap();
+        senders.note(&format!("job-{n}"), "mac-id", &|code| code == "klm-nprs-tvw").unwrap();
     }
     assert_eq!(senders.of("abc-defg-hij"), None, "the oldest went");
+    assert_eq!(senders.of("klm-nprs-tvw").as_deref(), Some("pc-id"), "a job that still runs keeps its sender");
     assert_eq!(senders.of(&format!("job-{}", MAX_SENDERS * 2 - 1)).as_deref(), Some("mac-id"));
     assert!(fs::read_to_string(&file).unwrap().lines().count() <= MAX_SENDERS * 2);
 }

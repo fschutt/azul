@@ -296,15 +296,18 @@ impl Senders {
         Senders { file: file.to_path_buf(), lines }
     }
 
-    /// Notes that `device` sent the job `code`.
-    pub fn note(&mut self, code: &str, device: &str) -> Result<(), String> {
+    /// Notes that `device` sent the job `code`. A full file is cut to the newest jobs and the ones that `goes_on` names: a job that runs keeps
+    /// its sender, however many came after it.
+    pub fn note(&mut self, code: &str, device: &str, goes_on: &dyn Fn(&str) -> bool) -> Result<(), String> {
         if !valid_job_code(code) || device.contains(char::is_whitespace) {
             return Err(format!("{code:?} cannot be noted as a job"));
         }
         if self.lines >= MAX_SENDERS * 2 {
             let text = fs::read_to_string(&self.file).unwrap_or_default();
             let all: Vec<&str> = text.lines().collect();
-            let kept = &all[all.len().saturating_sub(MAX_SENDERS)..];
+            let (old, new) = all.split_at(all.len().saturating_sub(MAX_SENDERS));
+            let running = old.iter().filter(|line| line.split_once(' ').is_some_and(|(code, _)| goes_on(code)));
+            let kept: Vec<&str> = running.chain(new).copied().collect();
             let mut text = kept.join("\n");
             text.push('\n');
             write_private(&self.file, text.as_bytes())?;

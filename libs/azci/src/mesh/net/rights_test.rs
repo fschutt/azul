@@ -46,10 +46,10 @@ fn a_machine_follows_what_the_owner_signed_and_says_since_when() {
     let net = net("rights-follow");
     assert_eq!((net.rule().rule, net.rule().version), (Rule::default(), 0), "without settings the defaults hold");
     let signed = net.save(no_tests());
-    assert_eq!(offer(&net.box_, &signed.envelope, "pc"), Ok((1, true)));
+    assert_eq!(offer(&net.box_, &signed.envelope, "pc"), Ok(Offered::Taken(1)));
     assert_eq!((net.rule().rule, net.rule().version), (no_tests(), 1));
-    assert_eq!(offer(&net.box_, &signed.envelope, "pc"), Ok((1, false)), "the same ones again change nothing");
-    let state = State::load(&net.box_);
+    assert_eq!(offer(&net.box_, &signed.envelope, "pc"), Ok(Offered::Held(1)), "the same ones again change nothing");
+    let state = State::load(&net.box_).unwrap();
     assert_eq!((state.epoch, state.from.as_str(), state.refused), (1, "pc", None));
     assert!(status_lines(&net.box_)[0].contains("version 1 since"));
     assert_eq!(pong_part(&net.box_, &net.box_id)["tests"], json!(false));
@@ -61,14 +61,15 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
     offer(&net.box_, &second.envelope, "pc").unwrap();
-    let still = |why: Result<(u64, bool), String>, words: &str| {
-        let why = why.unwrap_err();
-        assert!(why.contains(words), "{why}");
+    let still = |offered: Result<Offered, Fault>, wanted: &dyn Fn(&Fault) -> bool| {
+        let why = offered.unwrap_err();
+        assert!(wanted(&why), "{why:?}");
         assert_eq!((net.rule().rule, net.rule().version), (no_tests(), 2));
         let told = status_lines(&net.box_).join("\n");
-        assert!(told.contains("refused settings from mallory") && told.contains(words), "{told}");
+        assert!(told.contains("refused settings from mallory") && told.contains(&why.to_string()), "{told}");
     };
-    still(offer(&net.box_, &first.envelope, "mallory"), "version 1");
+    let unsigned = |why: &Fault| matches!(why, Fault::Signature(_));
+    still(offer(&net.box_, &first.envelope, "mallory"), &|why| *why == Fault::Older { version: 1, seen: 2 });
 
     // the owner of another network, with a record for this one and with one of its own
     let other = super::tests::net("rights-refuse-other");
@@ -76,26 +77,26 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
     assert!(foreign.sign(&other.owner).is_err(), "it does not even sign for a network that is not its own");
     let body = foreign.body();
     let forged = json!({"v": 1, "body": hex(&body), "sig": hex(&other.owner.sign(DOMAIN_RIGHTS, &body).unwrap())});
-    still(offer(&net.box_, &forged, "mallory"), "not signed by the owner");
-    still(offer(&net.box_, &other.save(Rule::default()).envelope, "mallory"), "not signed by the owner");
+    still(offer(&net.box_, &forged, "mallory"), &unsigned);
+    still(offer(&net.box_, &other.save(Rule::default()).envelope, "mallory"), &unsigned);
 
     // the owner's key, but for another network, another purpose or with other words
     let elsewhere = Record { network: "0".repeat(64), ..foreign.clone() }.body();
     let signed = |body: &[u8], domain: &str| json!({"v": 1, "body": hex(body), "sig": hex(&net.owner.sign(domain, body).unwrap())});
-    still(offer(&net.box_, &signed(&elsewhere, DOMAIN_RIGHTS), "mallory"), "another network");
-    still(offer(&net.box_, &signed(&body, super::super::keys::DOMAIN_LIST), "mallory"), "not signed by the owner");
+    still(offer(&net.box_, &signed(&elsewhere, DOMAIN_RIGHTS), "mallory"), &|why| *why == Fault::OtherNetwork);
+    still(offer(&net.box_, &signed(&body, super::super::keys::DOMAIN_LIST), "mallory"), &unsigned);
     let mut altered = second.envelope.clone();
     altered["body"] = json!(hex(&Record { epoch: 3, runners: Vec::new(), ..second.record.clone() }.body()));
-    still(offer(&net.box_, &altered, "mallory"), "not signed by the owner");
+    still(offer(&net.box_, &altered, "mallory"), &unsigned);
 
     // a member signs with its own key
     let member = keys::load_or_create(&net.box_).unwrap();
     let own = json!({"v": 1, "body": hex(&body), "sig": hex(&keys::sign(&member, DOMAIN_RIGHTS, &body).unwrap())});
-    still(offer(&net.box_, &own, "mallory"), "not signed by the owner");
+    still(offer(&net.box_, &own, "mallory"), &unsigned);
 
     // the same number with other words, by the owner's own hand
     let twin = signed(&Record { runners: Vec::new(), ..second.record.clone() }.body(), DOMAIN_RIGHTS);
-    still(offer(&net.box_, &twin, "mallory"), "version 2");
+    still(offer(&net.box_, &twin, "mallory"), &|why| *why == Fault::Twice { version: 2 });
 }
 
 #[test]
@@ -110,17 +111,16 @@ fn settings_that_cannot_be_read_any_more_stop_every_job_until_they_come_again() 
             Some(bytes) => std::fs::write(net.box_.rights_file(), bytes).unwrap(),
             None => std::fs::remove_file(net.box_.rights_file()).unwrap(),
         }
-        let why = applied(&net.box_, &net.box_id).unwrap_err();
-        assert!(why.contains("takes no job"), "{why}");
+        assert!(matches!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Damaged(_) | Fault::Gone { seen: 2 }))));
         assert!(status_lines(&net.box_)[0].contains("no job runs here"));
         assert!(offer(&net.box_, &first.envelope, "pc").is_err(), "an older one does not come in through the gap");
-        assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok((2, true)));
+        assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
         assert_eq!(net.rule().rule, no_tests());
     }
     // the file of before, put back by hand
     std::fs::write(net.box_.rights_file(), first.envelope.to_string()).unwrap();
-    assert!(applied(&net.box_, &net.box_id).unwrap_err().contains("went back"));
-    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok((2, true)));
+    assert_eq!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Older { version: 1, seen: 2 })));
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
 }
 
 #[test]
@@ -179,4 +179,49 @@ fn a_change_names_only_members_and_raises_the_number() {
     let stranger = Owner::generate().unwrap();
     assert!(commit(&net.pc, &stranger, |_| {}).is_err());
     assert_eq!(load(&net.pc).unwrap().unwrap().record.epoch, 3);
+}
+
+#[test]
+fn notes_that_cannot_be_read_stop_every_job_and_open_no_way_for_older_settings() {
+    let net = net("rights-notes");
+    let first = net.save(Rule::default());
+    let second = net.save(no_tests());
+    offer(&net.box_, &second.envelope, "pc").unwrap();
+    std::fs::write(net.box_.rights_state_file(), "{\"epoch\"").unwrap();
+    assert!(matches!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Damaged(_)))));
+    assert!(status_lines(&net.box_)[0].contains("no job runs here"));
+    assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
+    assert!(applied(&net.box_, &net.box_id).is_err());
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)), "the ones that it holds mend the notes");
+    assert_eq!(net.rule().rule, no_tests());
+}
+
+#[test]
+fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
+    let net = net("rights-joins");
+    let first = net.save(Rule::default());
+    let second = net.save(no_tests());
+    let mut list = devices::load(&net.pc).unwrap().unwrap().list;
+    list.add(Device::of(&Identity::generate().unwrap(), "new", ROLE_MEMBER)).unwrap();
+    let signed = devices::commit(&net.pc, &net.owner, &list).unwrap();
+    assert_eq!(signed.list.settings, 2);
+    // the box was never offered settings, or lost all it had of them
+    assert_eq!(devices::offer(&net.box_, &signed.envelope).unwrap().1, true);
+    assert_eq!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Gone { seen: 2 })), "it does not start on the defaults");
+    assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
+    assert_eq!(net.rule().rule, no_tests());
+    // the owner lost both files: the next ones have a higher number all the same
+    std::fs::remove_file(net.pc.rights_file()).unwrap();
+    std::fs::remove_file(net.pc.rights_state_file()).unwrap();
+    assert_eq!(net.save(Rule::default()).record.epoch, 3);
+}
+
+#[test]
+fn a_machine_outside_the_network_gets_no_secret_when_the_owner_chose_the_ones_of_another() {
+    let net = net("rights-stranger");
+    let see = |name: &str| of_named_in(&net.pc, name).unwrap().unwrap().may_see("TOKEN").is_ok();
+    assert!(see("box") && see("stranger"));
+    net.save(Rule { secrets: Some(["TOKEN".to_string()].into()), ..Rule::default() });
+    assert!(see("box") && !see("stranger"));
 }
