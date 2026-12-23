@@ -294,9 +294,23 @@ pub(crate) enum Kept {
     NotMoved(String),
 }
 
-/// Whether an answer is a step of a job that goes on (it ends no "running").
+/// Whether an answer ends no "running": `Started` ended it, and what comes after it is of an agent that serves. An agent that could not
+/// start says only `Stopped(Err)`, and that ends it.
 pub(crate) fn is_progress(answer: &AgentAnswer) -> bool {
-    matches!(answer, AgentAnswer::Asked(_) | AgentAnswer::Stopped(_))
+    match answer {
+        AgentAnswer::Asked(_) | AgentAnswer::Stopped(Ok(())) => true,
+        AgentAnswer::Stopped(Err(_))
+        | AgentAnswer::Started(_)
+        | AgentAnswer::Kept { .. }
+        | AgentAnswer::BackedUp(_)
+        | AgentAnswer::Tested(_)
+        | AgentAnswer::Configured(_)
+        | AgentAnswer::Deleted { .. }
+        | AgentAnswer::WrittenBack { .. }
+        | AgentAnswer::Rotated { .. }
+        | AgentAnswer::FirstLogin { .. }
+        | AgentAnswer::Password { .. } => false,
+    }
 }
 
 fn home() -> Option<PathBuf> {

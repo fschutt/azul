@@ -358,7 +358,7 @@ fn next_of(ws: &mut Ws, effects: Vec<Effect>, save: bool) -> Next {
 /// steps start with the newest state on the disk: what is taken away is never something a restart forgets.
 pub(crate) fn saved(ws: &mut Ws, result: Result<(), Words>, again: bool) -> Next {
     if let Err(why) = result {
-        ws.notice = Some(why.clone());
+        // the window says it in a line of its own until a save succeeds (`ws_frame`)
         ws.access_ui.last_save = LastSave::Failed { at: ws.clock(), why };
         return Next::nothing();
     }
@@ -368,13 +368,7 @@ pub(crate) fn saved(ws: &mut Ws, result: Result<(), Words>, again: bool) -> Next
     // a save that is tried again by itself opens no keyring: the steps then wait for the person, the file does not
     let may_start = match std::mem::take(&mut ws.access_ui.last_save) {
         LastSave::Kept => true,
-        LastSave::Failed { why, .. } => {
-            // "could not be saved" is over
-            if ws.notice.as_ref() == Some(&why) {
-                ws.notice = None;
-            }
-            ws.services.keys_ready()
-        }
+        LastSave::Failed { .. } => ws.services.keys_ready(),
     };
     let mut out = Vec::new();
     if std::mem::take(&mut ws.access_ui.ready) && may_start {
@@ -448,18 +442,22 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     next_of(ws, out, false)
 }
 
+/// Whether a save that failed is to be tried again now. It needs no key and nobody signed in, and it disturbs no other work.
+pub(crate) fn save_due(ws: &Ws, now: u64) -> bool {
+    match &ws.access_ui.last_save {
+        LastSave::Kept => false,
+        LastSave::Failed { at, .. } => ws.services.sample_dns.is_none() && !ws.saving && now.abs_diff(*at) >= WRITE_AGAIN_SECS,
+    }
+}
+
 /// Whether something is due by itself. The keyring is never opened for it: a server whose key is there
 /// waits until the person did something that opens it.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
     if ws.services.sample_dns.is_some() || ws.onboarding_open || ws.login.shown() {
         return false;
     }
-    match &ws.access_ui.last_save {
-        // a save needs no key and disturbs no other work
-        LastSave::Failed { at, .. } => return !ws.saving && now.abs_diff(*at) >= WRITE_AGAIN_SECS,
-        LastSave::Kept => {}
-    }
-    if ws.running > 0 || !ws.services.gate.is_open() {
+    // what is not on the disk comes first ([`save_due`])
+    if ws.access_ui.last_save != LastSave::Kept || ws.running > 0 || !ws.services.gate.is_open() {
         return false;
     }
     let book = &ws.workspace.access;
