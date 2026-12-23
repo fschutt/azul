@@ -1749,7 +1749,10 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             _ if hushed.is_err() => Err(hushed.err().unwrap_or_else(|| Failure::new(exit::FAILED, "pause-not-given", format!("{new} did not take the pause")))),
             Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
-            Step::Wait { host, version, from } => Ok(format!("{host}: {new} takes version {version} from {from} by itself, within minutes")),
+            Step::Wait { host, version, from, acme } => {
+                let certificate = if *acme { format!(". Once it is there, its certificate: azproxy cert {}", bring_words(home, network, host)?.join(" ")) } else { String::new() };
+                Ok(format!("{host}: {new} takes version {version} from {from} by itself, within minutes{certificate}"))
+            }
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
@@ -1777,6 +1780,10 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         match done {
             Ok(line) => {
                 say(out, &format!("{line}\n"))?;
+                // The site comes without a certificate that a browser takes: the install is not done.
+                if status == exit::OK && matches!(step, Step::Wait { acme: true, .. }) {
+                    status = exit::TRY_LATER;
+                }
                 match crate::bring::certificate_of(&step, &listing, new) {
                     crate::bring::Certificate::Nothing => {}
                     crate::bring::Certificate::Order { host, from } => orders.push((host, from)),
@@ -1815,21 +1822,32 @@ fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, h
 }
 
 /// Signs the sites of `listing` that the servers of `network` do not know as sites of the network (they were put there by an earlier azproxy).
-/// A server that joins takes them, and their certificates, from the others then. Only sites whose publisher is the key of this computer, or the
-/// one that it approved: what a server says about a publisher is not signed. Returns the hosts that the servers know.
+/// A server that joins takes them from the others then. Only sites that this computer deployed to `network` ([`folders::of_network`]) and whose
+/// publisher is the key of this computer, or the one that it approved: what a server says about its sites and their publishers is not signed,
+/// and a site that the owner gave to one server stays there. Returns the hosts that the servers know.
 #[cfg(feature = "install")]
 fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, err: &mut dyn Write) -> Vec<String> {
     let mut known: Vec<String> = Vec::new();
     let own = home.owner_keys(false).ok().map(|keys| keys.publisher());
     let Ok(members) = home.network(network).map(|network| network.members) else { return known };
+    let ours = match folders::of_network(home, network) {
+        Ok(ours) => ours,
+        Err(failure) => {
+            let _ = writeln!(err, "azproxy: {new} does not take the sites of {network} by itself: {}", failure.message);
+            return known;
+        }
+    };
     for site in listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| proxy.sites.as_ref().ok()).flatten() {
         if site.live.is_none() || site.follows.is_some() || known.contains(&site.host) {
+            continue;
+        }
+        let there = crate::netsite::last(home, network, &site.host).is_some_and(|text| !text.gone);
+        if !there && !ours.iter().any(|one| one.host == site.host) {
             continue;
         }
         let approval = crate::approval::remembered(home, &site.host);
         let publisher = site.publisher.as_deref().and_then(azlin_sdt::text::unhex::<32>);
         let Some(publisher) = publisher.filter(|key| Some(*key) == own || approval.as_ref().is_some_and(|build| build.publisher == *key)) else { continue };
-        let there = crate::netsite::last(home, network, &site.host).is_some_and(|text| !text.gone);
         let text = crate::netsite::NetworkSite {
             network: network.to_string(),
             host: site.host.clone(),

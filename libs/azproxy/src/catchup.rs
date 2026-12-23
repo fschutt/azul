@@ -9,8 +9,7 @@
 //!    does not know, and is asked nothing more.
 //! 4. `GET .../sites` and `GET .../site/HOST`: which sites the owner put on the network ([`crate::netsite`]). A server that does not have one of
 //!    them makes it and takes its live version.
-//! 5. `GET .../certificate/HOST`: the certificate of such a site ([`crate::certshare`]), for a server that has none, or one that ends earlier.
-//! 6. `GET .../deploys/HOST` and `GET .../build/HOST/ROOT`: the deploy keys of a site and the versions that they brought
+//! 5. `GET .../deploys/HOST` and `GET .../build/HOST/ROOT`: the deploy keys of a site and the versions that they brought
 //!    ([`crate::deploykey::share`]).
 //!
 //! `KEY` is the public key of the server that asks, in hexadecimal. The server that answers takes the question only when the
@@ -39,7 +38,6 @@ use azul_crypto::Rng;
 use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
 use crate::{
-    certshare,
     deploykey::ticket::Signed,
     http,
     limits::Limits,
@@ -185,8 +183,6 @@ pub enum What {
     Sites,
     /// The signed text of one of them.
     Site { host: String },
-    /// The certificate of a site, with its key.
-    Certificate { host: String },
 }
 
 impl What {
@@ -203,7 +199,6 @@ impl What {
             What::Build { host, root } => format!("build|{host}|{root}"),
             What::Sites => "sites".to_string(),
             What::Site { host } => format!("site|{host}"),
-            What::Certificate { host } => format!("certificate|{host}"),
         }
     }
 }
@@ -233,7 +228,6 @@ pub fn question(path: &str) -> Option<Question> {
         ["build", host, root] if crate::store::valid_site_name(host) && unhex::<32>(root).is_some() => What::Build { host: (*host).to_string(), root: (*root).to_string() },
         ["sites"] => What::Sites,
         ["site", host] if crate::store::valid_site_name(host) => What::Site { host: (*host).to_string() },
-        ["certificate", host] if crate::store::valid_site_name(host) => What::Certificate { host: (*host).to_string() },
         _ => return None,
     };
     Some(Question { network: (*network).to_string(), key, what })
@@ -252,13 +246,7 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
         return Some(http::plain(403, "this key is not a server of this network at this address", now));
     }
     let plain = match &asked.what {
-        What::Live => {
-            let mut text = live_text(proxy, &fingerprint(&asked.key), now);
-            if let Some(limits) = limits_of(proxy) {
-                text.extend(netsite::hosts(proxy.root()).iter().filter_map(|host| certshare::line(proxy, host, &asked.network, &limits)));
-            }
-            text.into_bytes()
-        }
+        What::Live => live_text(proxy, &fingerprint(&asked.key), now).into_bytes(),
         What::File { host, version } => match signed_file(proxy, host, *version) {
             Some(bytes) => bytes,
             None => return Some(http::plain(404, "not found", now)),
@@ -287,34 +275,15 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
             None => return Some(http::plain(404, "not found", now)),
         },
         What::Sites => netsite::list_text(proxy, &asked.network).into_bytes(),
-        What::Site { host } => match netsite::held(proxy.root(), host).filter(|site| site.network == asked.network).and_then(|_| netsite::held_text(proxy.root(), host)) {
+        What::Site { host } => match netsite::held(proxy.root(), &asked.network, host).and_then(|_| netsite::held_text(proxy.root(), &asked.network, host)) {
             Some(text) => text.into_bytes(),
             None => return Some(http::plain(404, "not found", now)),
         },
-        What::Certificate { host } => {
-            let own = proxy.bridge_public().ok().and_then(|key| list.member(&fingerprint(&key)).cloned());
-            match limits_of(proxy).and_then(|limits| certshare::export(proxy, host, &asked.network, own.as_ref(), &limits, now)) {
-                Some(bytes) => return Some(sealed(&asked, &bytes, rng, now)),
-                None => return Some(http::plain(404, "not found", now)),
-            }
-        }
     };
-    Some(sealed(&asked, &plain, rng, now))
-}
-
-/// The answer to `asked`: `plain`, sealed to the server that asked.
-fn sealed(asked: &Question, plain: &[u8], rng: &mut dyn Rng, now: u64) -> http::Response {
-    match seal(&asked.key, &asked.network, &asked.what.words(), plain, rng) {
-        Ok(sealed) => http::bytes(200, sealed, now),
-        Err(why) => http::plain(500, &format!("the answer could not be sealed: {why}"), now),
+    match seal(&asked.key, &asked.network, &asked.what.words(), &plain, rng) {
+        Ok(sealed) => Some(http::bytes(200, sealed, now)),
+        Err(why) => Some(http::plain(500, &format!("the answer could not be sealed: {why}"), now)),
     }
-}
-
-/// The settings of this server; `None` when they cannot be read. It names and hands out no certificate then.
-fn limits_of(proxy: &Store) -> Option<Limits> {
-    let mut limits = Limits::default();
-    crate::control::load_limits(proxy, &mut limits).ok()?;
-    Some(limits)
 }
 
 /// Whether `key` is a member of `list` (not this server is checked by the caller) and `client` is one of its addresses.
@@ -324,9 +293,8 @@ fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
 }
 
 /// `HOST VERSION` for each site with a live version whose signed file is kept, one line each, and `access HOST DIGEST` for each site with
-/// access settings that are for the server `asker` too, `closed HOST` for one whose settings do not name that server, `cert HOST DIGEST END` for
-/// each certificate that is handed out, and `deploys HOST DIGEST` for each with deploy keys (a server that does not know them reads no version in
-/// such a line and goes on). While a version of a deploy key is live, `HOST VERSION` is the last one of the owner: the other one is signed by the
+/// access settings that are for the server `asker` too, `closed HOST` for one whose settings do not name that server, and
+/// `deploys HOST DIGEST` for each with deploy keys (a server that does not know them reads no version in such a line and goes on). While a version of a deploy key is live, `HOST VERSION` is the last one of the owner: the other one is signed by the
 /// key, and what the owner let comes before it.
 #[must_use]
 pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
@@ -378,7 +346,6 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
         What::Build { host, root } => format!("build/{host}/{root}"),
         What::Sites => "sites".to_string(),
         What::Site { host } => format!("site/{host}"),
-        What::Certificate { host } => format!("certificate/{host}"),
     };
     format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
@@ -401,9 +368,6 @@ enum Came {
 /// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no room, no approval) may be
 /// gone then, and a large file is not sent every minute until that.
 const REFUSED_SECONDS: u64 = 6 * 3600;
-
-/// The most lines of a peer that are read for certificates.
-const MOST_SITES_TOLD: usize = 4 * netsite::MOST;
 
 fn refused_file(site: &Store) -> PathBuf {
     site.state_dir().join("peer-refused")
@@ -573,7 +537,6 @@ impl CatchUp<'_> {
         }
         lines.extend(released::settle_all(self.store));
         lines.extend(released.iter().filter_map(|host| released::waits(self.store, host)));
-        lines.extend(self.certificates(&heard, &key.slot_secret, &public, now));
         lines
     }
 
@@ -589,7 +552,7 @@ impl CatchUp<'_> {
         for line in text.lines().take(netsite::MOST) {
             let Some((host, issued)) = line.split_once(' ') else { continue };
             let Ok(issued) = issued.parse::<u64>() else { continue };
-            if asked.contains(&host) || !crate::store::valid_site_name(host) || issued < netsite::marks(self.store.root(), host).take || netsite::held(self.store.root(), host).is_some_and(|held| held.issued >= issued) {
+            if asked.contains(&host) || !crate::store::valid_site_name(host) || issued < netsite::marks(self.store.root(), host).take || netsite::held(self.store.root(), &live.network, host).is_some_and(|held| held.issued >= issued) {
                 continue;
             }
             if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
@@ -630,7 +593,8 @@ impl CatchUp<'_> {
             }
         }
         waiting.sort_by(|left, right| right.1.cmp(&left.1));
-        let since = Instant::now();
+        // Each server has its own time: one that names a high version and sends it slowly holds up nobody but itself.
+        let mut spent: Vec<(&str, Duration)> = Vec::new();
         for (host, version, told) in waiting {
             if done.iter().any(|name| name == host) {
                 continue;
@@ -639,13 +603,16 @@ impl CatchUp<'_> {
                 lines.extend(netsite::say_once(self.store, host, why));
                 continue;
             }
-            if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
-                lines.push(format!("the new sites took over {PEER_LOOK_SECONDS} seconds: the others wait for the next look"));
-                break;
+            let peer = told.peer.id.as_str();
+            if spent.iter().filter(|(id, _)| *id == peer).map(|(_, time)| *time).sum::<Duration>() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                lines.push(format!("{host}: {} took over {PEER_LOOK_SECONDS} seconds: this site waits for the next look, or for another server", told.peer.name));
+                continue;
             }
             let Ok(site) = self.store.site(host) else { continue };
             let Ok(Some(pinned)) = crate::status::load_publisher(&site) else { continue };
+            let since = Instant::now();
             let (came, line) = self.fetch(told.network, told.peer, told.address, secret, public, &site, host, version, pinned, now);
+            spent.push((peer, since.elapsed()));
             lines.push(line);
             if came == Came::Taken {
                 done.push(host.to_string());
@@ -670,34 +637,6 @@ impl CatchUp<'_> {
                 (Came::Refused, format!("{host}: version {version} of {} refused: {}", peer.name, failure.message))
             }
         }
-    }
-
-    /// The certificates that this server lacks, or that end later on another one: from the server whose certificate ends last.
-    fn certificates(&self, heard: &[Heard<'_>], secret: &[u8; azlin_sdt::suite::KEY_BYTES], public: &[u8], now: u64) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut offers: Vec<(&str, u64, &Heard<'_>)> = heard.iter().flat_map(|told| told.told.iter().take(MOST_SITES_TOLD).filter_map(|line| certshare::read_line(line)).filter(|(host, digest, end)| crate::store::valid_site_name(host) && certshare::wants(self.store, host, told.network, digest, *end, now)).map(move |(host, _, end)| (host, end, told))).collect();
-        offers.sort_by(|left, right| right.1.cmp(&left.1));
-        let mut done: Vec<&str> = Vec::new();
-        let since = Instant::now();
-        for (host, _, told) in offers {
-            if done.contains(&host) || since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
-                continue;
-            }
-            let question = Question { network: told.network.to_string(), key: public.to_vec(), what: What::Certificate { host: host.to_string() } };
-            let Some(bytes) = self.ask(told.address, told.peer.port, &question, secret, certshare::most_bytes(self.limits), proxylist::PEER_SECONDS) else { continue };
-            match certshare::take(self.store, host, told.network, &bytes, self.limits, now) {
-                Ok(shared) => {
-                    done.push(host);
-                    match shared {
-                        certshare::Shared::Taken(line) => lines.push(format!("{line}, from {}", told.peer.name)),
-                        certshare::Shared::OursIsAsGood => {}
-                    }
-                }
-                // The next server that has one is asked.
-                Err(failure) => lines.extend(netsite::say_once(self.store, host, format!("{host}: the certificate of {} is refused: {}", told.peer.name, failure.message))),
-            }
-        }
-        lines
     }
 
     /// Asks a peer for the pauses it knows of, and takes those that were said after the ones held here.

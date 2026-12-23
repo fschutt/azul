@@ -23,8 +23,9 @@ pub enum Step {
     Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String> },
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
-    /// The new server takes it from the others by itself ([`crate::netsite`]): this computer has no build of the version that is live.
-    Wait { host: String, version: u64, from: String },
+    /// The new server takes it from the others by itself ([`crate::netsite`]): this computer has no build of the version that is live. `acme`
+    /// says that the authority gave the network a certificate for it, which does not come with it.
+    Wait { host: String, version: u64, from: String, acme: bool },
     /// Not brought, with the reason.
     Skip { host: String, why: String },
 }
@@ -116,7 +117,7 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                 (None, Some((file, root))) if root == live.root => {
                     Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
                 }
-                (None, _) if spreads(&host) => Step::Wait { host, version: live.version, from },
+                (None, _) if spreads(&host) => Step::Wait { host, version: live.version, from, acme },
                 (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
                 (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
             };

@@ -167,7 +167,7 @@ fn a_site_that_the_others_tell_is_taken_from_them_when_this_computer_has_no_buil
     for (kept, knows) in [(None, true), (Some(("/builds/a.sdt".into(), "cd".repeat(32))), true), (None, false)] {
         let steps = plan(&picture, "new1", "main", &|_| kept.clone(), &|_| None, &|_| knows);
         if knows {
-            assert_eq!(steps, vec![Step::Wait { host: "a.test".to_string(), version: 7, from: "fra1".to_string() }]);
+            assert_eq!(steps, vec![Step::Wait { host: "a.test".to_string(), version: 7, from: "fra1".to_string(), acme: false }]);
         } else {
             assert!(matches!(&steps[0], Step::Skip { why, .. } if why.contains("keeps no build")), "{steps:?}");
         }

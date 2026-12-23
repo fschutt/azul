@@ -516,6 +516,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     crate::released::forget(store, host, issued)?;
     crate::netsite::forget(store, host, issued)?;
     if !from.is_dir() {
+        crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
@@ -536,6 +537,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
         to = graveyard.join(format!("{host}-{now}-{number}"));
     }
     fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
+    crate::netsite::followed(store, host)?;
     if crate::memory::pinned_file(store).is_file() {
         crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
     }
