@@ -587,7 +587,7 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                                 Dom::create_span_with_text(AzString::from(
                                     pay_words::yearly_label(d.chosen_tier()),
                                 ))
-                                .with_css("margin-left: 8px;")
+                                .with_css("margin-left: 8px; cursor: pointer;")
                                 .with_callback(
                                     EventFilter::Hover(HoverEventFilter::Click),
                                     event_ref(app, AddEvent::Yearly),
@@ -1013,7 +1013,7 @@ fn payment(d: &AddDialog, app: &RefAny) -> Vec<Dom> {
             )
             .with_child(
                 Dom::create_span_with_text(AzString::from(consent))
-                    .with_css("margin-left: 8px; font-size: 12px; flex-shrink: 1; min-width: 0px;")
+                    .with_css("margin-left: 8px; font-size: 12px; flex-shrink: 1; min-width: 0px; cursor: pointer;")
                     .with_callback(
                         EventFilter::Hover(HoverEventFilter::Click),
                         event_ref(app, AddEvent::Consent),
