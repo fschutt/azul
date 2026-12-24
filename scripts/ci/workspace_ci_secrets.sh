@@ -10,7 +10,8 @@ target="${CARGO_TARGET_DIR:-target}"
 export LD_LIBRARY_PATH="$AZ_LINK_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # the azci of the install script: no window, no keyring. A target folder of its own keeps it apart from the one with a window.
 cargo build --locked -p azlin-azci --no-default-features --features metrics-db --target-dir "$target/headless-azci"
-cargo build --locked -p azlin-workspace --bin AzWorkspace
+# with test-hooks the person at the terminal is a stand-in (AZWORKSPACE_TEST_PERSON); a build for users has none
+cargo build --locked -p azlin-workspace --features test-hooks --bin AzWorkspace
 work="$(mktemp -d)"
 trap 'rm -r "${work:?}"' EXIT
 export AZ_KEYRING=file AZ_KEYRING_FILE="$work/keyring.json" AZ_BACKEND=headless

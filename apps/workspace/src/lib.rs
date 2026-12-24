@@ -226,6 +226,7 @@ mod ws_runs_ui;
 mod ws_person;
 mod ws_person_ui;
 mod ws_proof;
+mod ws_ci_ask;
 mod ws_sample_de;
 mod ws_save;
 mod ws_secrets;

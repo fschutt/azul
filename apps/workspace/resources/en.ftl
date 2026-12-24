@@ -3903,6 +3903,7 @@ azworkspace-login-reason-create = create a new account
 azworkspace-login-asks-person = Your computer will now ask for your finger or password.
 azworkspace-person-title = Confirm that it is you
 azworkspace-person-reason = show or change a password or secret
+azworkspace-ci-secrets-reason = give a CI job these secrets: { $names }
 azworkspace-person-password = Password of this computer
 azworkspace-person-placeholder = Password
 azworkspace-person-confirm = Confirm

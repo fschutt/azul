@@ -13,6 +13,11 @@ fn folder(name: &str) -> Scratch {
     dir
 }
 
+/// The question as text, and its answer.
+fn serve(root: &Path, keyring: Box<dyn Keyring>, refused: &dyn Fn(&str, &str) -> Option<String>, input: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
+    super::serve(root, keyring, refused, &Question::read(input)?, output)
+}
+
 fn wanted(names: &[&str]) -> Wanted {
     Wanted { names: names.iter().map(|n| n.to_string()).collect(), repository: Some("me/ci".to_string()), ..Wanted::default() }
 }

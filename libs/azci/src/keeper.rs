@@ -174,19 +174,41 @@ pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String>
     secrets::unpack(&packed)
 }
 
-/// Answers the question on `input` with the values on `output`: what AzWorkspace runs for [`VERB`]. `refused` is asked for each
-/// secret with the runner and the name, and says why that runner does not get it. One refusal and the job gets none.
+/// The question of a run, as [`ask`] writes it.
+pub struct Question {
+    wanted: Wanted,
+    runner: String,
+}
+
+impl Question {
+    /// # Errors
+    ///
+    /// In words: it cannot be read.
+    pub fn read(input: impl Read) -> Result<Question, String> {
+        let mut text = String::new();
+        input.take(MOST_REQUEST_BYTES).read_to_string(&mut text).map_err(|e| format!("the question about secrets: {e}"))?;
+        let request: Value = serde_json::from_str(&text).map_err(|_| "this program answers AzCI, which writes its question to stdin".to_string())?;
+        let (wanted, runner) = wanted_of(&request)?;
+        Ok(Question { wanted, runner })
+    }
+
+    /// What a person reads of it before he says yes: the names. None: the job gets no secret.
+    pub fn told(&self) -> Vec<String> {
+        let tools = self.wanted.read_by_tools.iter().map(|(name, _)| name).filter(|_| self.wanted.store.is_some());
+        self.wanted.names.iter().chain(tools).map(|name| crate::terminal::plain(name)).collect()
+    }
+}
+
+/// Answers `question` with the values on `output`: what AzWorkspace runs for [`VERB`], after the person showed himself. `refused` is asked for
+/// each secret with the runner and the name, and says why that runner does not get it. One refusal and the job gets none.
 ///
 /// # Errors
 ///
-/// In words: the question cannot be read, an agent asked and no person said yes, a secret is not there, or the runner may not have it.
-pub fn serve(root: &Path, keyring: Box<dyn Keyring>, refused: &dyn Fn(&str, &str) -> Option<String>, input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut text = String::new();
-    input.take(MOST_REQUEST_BYTES).read_to_string(&mut text).map_err(|e| format!("the question about secrets: {e}"))?;
-    let request: Value = serde_json::from_str(&text).map_err(|_| "this program answers AzCI, which writes its question to stdin".to_string())?;
-    let (wanted, runner) = wanted_of(&request)?;
-    let values = secrets::for_job_with(root, keyring, &wanted, &runner)?;
-    if let Some(why) = values.keys().find_map(|name| refused(&runner, name)) {
+/// In words: an agent asked and no person said yes, a secret is not there, or the runner may not have it.
+pub fn serve(root: &Path, keyring: Box<dyn Keyring>, refused: &dyn Fn(&str, &str) -> Option<String>, question: &Question, mut output: impl Write) -> Result<(), String> {
+    let Question { wanted, runner } = question;
+    let values = secrets::for_job_with(root, keyring, wanted, runner)?;
+    if let Some(why) = values.keys().find_map(|name| refused(runner, name)) {
         return Err(why);
     }
     let packed = Zeroizing::new(secrets::pack(&values));

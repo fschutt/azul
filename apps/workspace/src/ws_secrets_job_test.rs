@@ -20,6 +20,11 @@ use crate::{ws::Services, ws_actions::Act, ws_e2e::press, ws_runs_real::AzciRuns
 
 /// The answer of `azci run --attach`: whether the job passed, and all it said.
 fn job(azci: &str, home: &Path, options: &[&str], command: &str) -> (bool, String) {
+    job_with(azci, home, options, command, "yes")
+}
+
+/// `person`: what the stand-in at the terminal does (`ws_ci_ask.rs`).
+fn job_with(azci: &str, home: &Path, options: &[&str], command: &str, person: &str) -> (bool, String) {
     let checkout = home.join("checkout");
     std::fs::create_dir_all(&checkout).expect("a folder to run in");
     let done = Command::new(azci)
@@ -29,6 +34,7 @@ fn job(azci: &str, home: &Path, options: &[&str], command: &str) -> (bool, Strin
         .current_dir(&checkout)
         .env("HOME", home)
         .env("AZCI_HOME", home.join("azci"))
+        .env("AZWORKSPACE_TEST_PERSON", person)
         .output()
         .expect("azci starts");
     (done.status.success(), format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)))
@@ -66,6 +72,8 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
     // the note names this test; the real program answers from here on
     azci::keeper::note(&root, &PathBuf::from(program)).expect("the note");
 
+    let (passed, said) = job_with(&azci, &home, &["--secret", "DEPLOY_TOKEN"], show, "away");
+    assert!(!passed && said.contains("nobody is there") && !said.contains("length"), "nobody showed himself: {said}");
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN"], show);
     assert!(passed && said.contains("length 16") && said.contains("it is ***") && !said.contains("for-everything-1"), "{said}");
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN", "--repo", "me/shop"], show);
