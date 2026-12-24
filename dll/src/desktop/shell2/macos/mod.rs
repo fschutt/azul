@@ -6,6 +6,7 @@
 //! AppKit calls must run on the main thread, and global screen/window coordinates use
 //! a bottom-left origin anchored to the primary screen.
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMove};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -102,6 +103,7 @@ mod os_drag;
 pub(crate) mod menu;
 pub mod registry;
 pub(crate) mod system_style;
+mod title_bar;
 mod tooltip;
 pub mod vsync_ticks;
 pub mod after_turn;
@@ -1294,6 +1296,14 @@ define_class!(
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
             !self.ivars().transparent.get()
+        }
+
+        /// Never: the view answers every press, and the engine says which one moves the window
+        /// (`azul_layout::window_top`). AppKit asks this below a transparent title bar, and its own answer for a view
+        /// that is not opaque is yes, which moves the window with a press on a button.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
         }
 
         // Event Handling
@@ -3168,6 +3178,14 @@ define_class!(
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
             !self.ivars().transparent.get()
+        }
+
+        /// Never: the view answers every press, and the engine says which one moves the window
+        /// (`azul_layout::window_top`). AppKit asks this below a transparent title bar, and its own answer for a view
+        /// that is not opaque is yes, which moves the window with a press on a button.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
         }
 
         // Event Handling
@@ -5486,16 +5504,19 @@ impl PlatformWindow for MacOSWindow {
         }
     }
 
-    fn handle_begin_interactive_move(&mut self) {
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
         // Delegate interactive window drag to AppKit's `performWindowDragWithEvent:` using `currentEvent`.
-        unsafe {
-            if let Some(mtm) = MainThreadMarker::new() {
-                let app = NSApplication::sharedApplication(mtm);
-                if let Some(event) = app.currentEvent() {
-                    self.window.performWindowDragWithEvent(&event);
-                }
-            }
-        }
+        let event = MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent());
+        let Some(event) = event else {
+            return WindowMove::Refused(MoveRefusal::NoPress);
+        };
+        self.window.performWindowDragWithEvent(&event);
+        WindowMove::BySystem
+    }
+
+    fn titlebar_double_click(&self) -> azul_layout::window_top::TitlebarDoubleClick {
+        title_bar::double_click_setting()
     }
 
     fn flush_a11y_tree_update(&mut self) {
@@ -11232,6 +11253,10 @@ mod objc_class_registration_tests {
             assert!(
                 declared.contains(&sel!(isOpaque)),
                 "{name} inherits isOpaque instead of answering it"
+            );
+            assert!(
+                declared.contains(&sel!(mouseDownCanMoveWindow)),
+                "{name} lets AppKit decide which press moves the window"
             );
         }
     }

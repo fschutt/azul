@@ -11,6 +11,7 @@
 //! Core state lives in `CommonWindowState`, `CpuBackend`, `event_queue`, and
 //! `pending_window_creates`.
 
+use crate::desktop::shell2::common::window_top::WindowMove;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -2278,8 +2279,10 @@ impl HeadlessWindow {
 // PlatformWindow trait implementation
 
 impl PlatformWindow for HeadlessWindow {
-    /// Headless has no window manager to hand a drag to.
-    fn handle_begin_interactive_move(&mut self) {}
+    /// Nobody sees a headless window. It answers as a desktop does, so that a scene goes on as it would there.
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::BySystem
+    }
 
     /// A headless window plays no sound and no haptic: the `SoundManager` records the requests
     /// (`assert_sound`) and the drain marks them `skipped:headless`.

@@ -7,6 +7,7 @@
 //! Type-checks without the iOS SDK (`objc` macros check against the `objc` crate); linking
 //! against UIKit/Foundation happens in `dll/build.rs::configure_ios`.
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMove};
 use std::{
     cell::RefCell,
     ffi::c_void,
@@ -2740,7 +2741,9 @@ impl IOSWindow {
 impl PlatformWindow for IOSWindow {
     /// Mobile windows are managed by the system shell and are never dragged
     /// by the application.
-    fn handle_begin_interactive_move(&mut self) {}
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::Refused(MoveRefusal::FixedWindow)
+    }
 
     /// `WKWebView`s in the render view (`webview::IosWebViews`), made at the
     /// first call.

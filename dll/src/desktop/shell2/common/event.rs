@@ -38,9 +38,11 @@ use azul_layout::{
     hit_test::FullHitTest,
     window::{LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
+    window_top::{press_owner, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
 };
 use rust_fontconfig::FcFontCache;
 
+use super::window_top::{EventGoes, TitleBarAct, WindowMenu, WindowMove};
 use crate::{
     desktop::wr_translate2::{self, AsyncHitTester, WrRenderApi},
     log_debug, log_error, log_trace, log_warn,
@@ -5054,17 +5056,41 @@ pub trait PlatformWindow {
         None
     }
 
-    /// Ends the active gesture session and hands the title-bar drag to the window manager
-    /// (required because the WM grab swallows the matching `ButtonRelease`).
-    fn hand_drag_to_window_manager(&mut self) {
-        if let Some(lw) = self.get_layout_window_mut() {
-            lw.gesture_drag_manager.end_current_session();
+    /// Lets the system move the window with the pointer that holds it. The system swallows the release of the button, so
+    /// the gesture, the held button and the press end here: a release that never comes would leave the button down, and the
+    /// next press would be none.
+    fn hand_drag_to_window_manager(&mut self) -> WindowMove {
+        let moved = self.handle_begin_interactive_move();
+        match moved {
+            WindowMove::BySystem => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.gesture_drag_manager.end_current_session();
+                    lw.hover_manager.clear_press_targets();
+                    lw.text_selection_drag_anchor = None;
+                }
+                self.get_common_mut().update_unsynced_state(|ws| {
+                    ws.mouse_state.left_down = false;
+                    ws.mouse_state.right_down = false;
+                    ws.mouse_state.middle_down = false;
+                });
+            }
+            WindowMove::Refused(_) => {}
         }
-        self.handle_begin_interactive_move();
+        moved
     }
 
-    /// Starts a native WM-managed interactive window move (required trait method with no default).
-    fn handle_begin_interactive_move(&mut self);
+    /// Starts the system's own move of the window.
+    fn handle_begin_interactive_move(&mut self) -> WindowMove;
+
+    /// What the system does with a double click on a title bar.
+    fn titlebar_double_click(&self) -> TitlebarDoubleClick {
+        TitlebarDoubleClick::Zoom
+    }
+
+    /// Opens the system's menu of the window at `at` (in the window).
+    fn show_window_menu(&mut self, _at: LogicalPosition) -> WindowMenu {
+        WindowMenu::None
+    }
 
     /// Releases pointer lock on focus loss through `handle_set_pointer_lock(false)` so backends
     /// balance OS state (e.g., Win32 `ShowCursor` counter, macOS cursor association, X11 grab,
@@ -6957,7 +6983,13 @@ pub trait PlatformWindow {
 
             // === Window Move ===
             CallbackChange::BeginInteractiveMove => {
-                self.hand_drag_to_window_manager();
+                match self.hand_drag_to_window_manager() {
+                    WindowMove::BySystem => {}
+                    WindowMove::Refused(why) => log_debug!(
+                        super::debug_server::LogCategory::Window,
+                        "[window-top] a callback asked for a move of the window: {why:?}"
+                    ),
+                }
                 ProcessEventResult::DoNothing
             }
 
@@ -8214,10 +8246,108 @@ pub trait PlatformWindow {
         )
     }
 
-    /// Returns `true` if `target` or an ancestor declares `-azul-app-region: drag` (stopped by `no-drag` on a descendant).
-    fn node_is_window_drag_region(&self, target: azul_core::dom::DomNodeId) -> bool {
-        self.get_layout_window()
-            .is_some_and(|lw| azul_layout::drag_autoscroll::node_is_window_drag_region(lw, target))
+    /// A drag, a double click or a right click at the top of the window is the window's, unless what lies there answers it
+    /// ([`azul_layout::window_top`]). `ev` is one of those events, `at` where it was pressed.
+    fn act_as_title_bar(
+        &mut self,
+        ev: &azul_core::events::SyntheticEvent,
+        act: TitleBarAct,
+        at: LogicalPosition,
+    ) -> EventGoes {
+        let hit = self.get_common_mut().perform_hit_test(at);
+        let what = match act {
+            TitleBarAct::Move | TitleBarAct::DoubleClick => PressUse::Move,
+            TitleBarAct::Menu => PressUse::Menu,
+        };
+        let Some(owner) = self
+            .get_layout_window()
+            .map(|lw| press_owner(lw, self.get_current_window_state(), &hit, at, what))
+        else {
+            return EventGoes::ToThePage;
+        };
+        log_debug!(
+            super::debug_server::LogCategory::Input,
+            "[window-top] {act:?} at {at:?}: {owner:?}"
+        );
+        let part = match owner {
+            PressOwner::Window(part) => part,
+            PressOwner::Content(_) | PressOwner::Page => return EventGoes::ToThePage,
+        };
+        match act {
+            TitleBarAct::Move => {
+                let target = azul_layout::managers::hover::deepest_node_across_doms(&hit).unwrap_or(ev.target);
+                match part {
+                    WindowPart::Declared if self.tears_off(target, at) => return EventGoes::ToThePage,
+                    WindowPart::Declared | WindowPart::Strip => {}
+                }
+                match self.hand_drag_to_window_manager() {
+                    WindowMove::BySystem => EventGoes::NoFurther,
+                    WindowMove::Refused(why) => {
+                        log_debug!(
+                            super::debug_server::LogCategory::Window,
+                            "[window-top] the window is not moved: {why:?}"
+                        );
+                        EventGoes::ToThePage
+                    }
+                }
+            }
+            TitleBarAct::DoubleClick => {
+                let next = self
+                    .titlebar_double_click()
+                    .frame_after(&self.get_current_window_state().flags);
+                if let Some(next) = next {
+                    // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
+                    self.get_common_mut()
+                        .update_window_state(WindowStateSource::App, |ws| ws.flags.frame = next);
+                }
+                EventGoes::NoFurther
+            }
+            TitleBarAct::Menu => match self.show_window_menu(at) {
+                WindowMenu::Shown => EventGoes::NoFurther,
+                WindowMenu::None => EventGoes::ToThePage,
+            },
+        }
+    }
+
+    /// Whether a drag of the declared region under `target` moves a panel and not the window: the grip of a torn-off
+    /// window, a popup (which stays), or the grip of a panel docked in this window, which tears off.
+    fn tears_off(&mut self, target: azul_core::dom::DomNodeId, press: LogicalPosition) -> bool {
+        if super::transient::tear_drag_begin(self.get_current_window_state(), Some(press)) {
+            log_debug!(
+                super::debug_server::LogCategory::Window,
+                "[transient] tear-off drag begins"
+            );
+            return true;
+        }
+        if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
+            return true; // popups without tearoff ignore the drag strip
+        }
+        // Inline-docked panel grip: tear off the panel rather than the host window.
+        let panel = target
+            .node
+            .into_crate_internal()
+            .filter(|_| target.dom == azul_core::dom::DomId::ROOT_ID)
+            .and_then(|n| {
+                self.get_layout_window()
+                    .and_then(|lw| lw.inline_docked_panel_of(n))
+            });
+        let Some(panel) = panel else {
+            return false;
+        };
+        let began = self
+            .get_layout_window_mut()
+            .is_some_and(|lw| lw.begin_inline_tear(panel, press));
+        if began {
+            log_debug!(
+                super::debug_server::LogCategory::Window,
+                "[transient] inline panel {panel:?} tear-off drag begins"
+            );
+            // The panel tore off immediately: create its frameless
+            // proxy window now so it follows the cursor from the
+            // first move, not only once the pointer leaves us.
+            self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        }
+        began
     }
 
     fn dispatch_events_propagated(
@@ -8236,9 +8366,9 @@ pub trait PlatformWindow {
             lw.sound_the_press(events);
         }
 
-        // Handle `-azul-app-region: drag` (window drag on DragStart, maximize toggle on DoubleClick,
-        // or transient tear-off drag inside `<transient-window>`).
-        for ev in events {
+        // What the window does itself (its top is a title bar, a grip tears a panel off) does not go to the page as well.
+        let mut taken_by_the_window: Vec<usize> = Vec::new();
+        for (event_index, ev) in events.iter().enumerate() {
             use azul_core::events::EventType;
             // An inline-docked panel grip updates the drag proxy during Drag and decides placement on DragEnd.
             let inline_tear_active = self
@@ -8327,78 +8457,28 @@ pub trait PlatformWindow {
                 }
                 _ => {}
             }
-            let is_drag_start = matches!(ev.event_type, EventType::DragStart);
-            let is_double = matches!(ev.event_type, EventType::DoubleClick);
-            if !(is_drag_start || is_double) {
-                continue;
-            }
-            // Classify DragStart against the press-point node (`drag_source_node`) rather than current hover.
-            let target = if is_drag_start {
-                self.drag_source_node().unwrap_or(ev.target)
-            } else {
-                ev.target
+            let act = match ev.event_type {
+                EventType::DragStart => TitleBarAct::Move,
+                EventType::DoubleClick => TitleBarAct::DoubleClick,
+                EventType::ContextMenu => TitleBarAct::Menu,
+                _ => continue,
             };
-            let is_region = self.node_is_window_drag_region(target);
-            log_debug!(
-                super::debug_server::LogCategory::Input,
-                "[app-region] {:?} on {:?} (drag region: {})",
-                ev.event_type,
-                target,
-                is_region
-            );
-            if !is_region {
+            let at = match act {
+                // The point that was pressed, not the one the pointer has reached.
+                TitleBarAct::Move => self.drag_press_position(),
+                TitleBarAct::DoubleClick => self.get_current_window_state().mouse_state.cursor_position.get_position(),
+                // The menu key asks for the menu of the focused node.
+                TitleBarAct::Menu => match &ev.data {
+                    azul_core::events::EventData::Mouse(mouse) => Some(mouse.position),
+                    _ => None,
+                },
+            };
+            let Some(at) = at else {
                 continue;
-            }
-            if is_drag_start {
-                let press = self.drag_press_position();
-                if super::transient::tear_drag_begin(self.get_current_window_state(), press) {
-                    log_debug!(
-                        super::debug_server::LogCategory::Window,
-                        "[transient] tear-off drag begins"
-                    );
-                    continue;
-                }
-                if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
-                    continue; // popups without tearoff ignore the drag strip
-                }
-                // Inline-docked panel grip: tear off the panel rather than the host window.
-                let panel = target
-                    .node
-                    .into_crate_internal()
-                    .filter(|_| target.dom == azul_core::dom::DomId::ROOT_ID)
-                    .and_then(|n| {
-                        self.get_layout_window()
-                            .and_then(|lw| lw.inline_docked_panel_of(n))
-                    });
-                if let (Some(panel), Some(press)) = (panel, press) {
-                    let began = self
-                        .get_layout_window_mut()
-                        .is_some_and(|lw| lw.begin_inline_tear(panel, press));
-                    if began {
-                        log_debug!(
-                            super::debug_server::LogCategory::Window,
-                            "[transient] inline panel {panel:?} tear-off drag begins"
-                        );
-                        // The panel tore off immediately: create its frameless
-                        // proxy window now so it follows the cursor from the
-                        // first move, not only once the pointer leaves us.
-                        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-                        continue;
-                    }
-                }
-                self.hand_drag_to_window_manager();
-            } else {
-                // Double-click on a drag region toggles the frame, the way
-                // double-clicking a native title bar does.
-                let cur = self.get_common_mut().current_window_state().flags.frame;
-                let next = if cur == azul_core::window::WindowFrame::Maximized {
-                    azul_core::window::WindowFrame::Normal
-                } else {
-                    azul_core::window::WindowFrame::Maximized
-                };
-                // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
-                self.get_common_mut()
-                    .update_window_state(WindowStateSource::App, |ws| ws.flags.frame = next);
+            };
+            match self.act_as_title_bar(ev, act, at) {
+                EventGoes::NoFurther => taken_by_the_window.push(event_index),
+                EventGoes::ToThePage => {}
             }
         }
 
@@ -8428,6 +8508,9 @@ pub trait PlatformWindow {
             let mut planned = Vec::new();
 
             for (event_index, event) in events.iter().enumerate() {
+                if taken_by_the_window.contains(&event_index) {
+                    continue;
+                }
                 let event_filters =
                     azul_core::events::event_type_to_filters(event.event_type, &event.data);
 
