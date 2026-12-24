@@ -470,7 +470,12 @@ impl World {
             for at in 0..2 {
                 let book = open(at, device.who, &copy, &mut Roll(1));
                 book.tasks().for_each(|task| add(at, task));
-                let leads = |number: u64, uid: Uid| matches!(book.find(number, Some(uid.tag())), Found::Task(found) if found == uid);
+                // Without the tag: with it the task is found under any number.
+                let leads = |number: u64, uid: Uid| match book.find(number, None) {
+                    Found::Task(found) => found == uid,
+                    Found::Several(tasks) | Found::NotThatOne(tasks) => tasks.contains(&uid),
+                    Found::NotKnown => false,
+                };
                 known.extend(shown.iter().filter(|(p, number, uid)| *p == at && leads(*number, *uid)));
             }
         }
@@ -642,15 +647,16 @@ impl World {
                     Found::NotKnown => !is_there || is_lost,
                     Found::NotThatOne(_) => false,
                 };
-                // Of a task that is lost on every disk nobody can know that it had this number.
-                if !is_right && !(is_set_back && !is_there) {
+                // Of a task that is lost on every disk nobody can know that it had this number. The same after the whole bucket or a machine was
+                // set back: the number is given again, and nobody knows that it was given before.
+                if !is_right && !(is_set_back && (!is_there || is_lost)) {
                     self.complain(format!("in {at} somebody saw {} under {number}, and it leads to {typed:?}", uid.tag()));
                 }
                 let followed = book.find(number, Some(uid.tag()));
                 let is_right = match &followed {
                     Found::Task(found) => *found == uid,
                     Found::NotKnown => !is_there || is_lost,
-                    Found::NotThatOne(_) => !is_there && is_set_back,
+                    Found::NotThatOne(_) => (!is_there || is_lost) && is_set_back,
                     Found::Several(_) => false,
                 };
                 if !is_right {
