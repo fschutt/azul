@@ -258,7 +258,7 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
     for (person, member) in workspace.people.iter_mut().zip(["aa", "bb"]) {
         (person.member, person.account) = (Some(member.repeat(16)), Some("of the first computer".to_string()));
     }
-    let address = workspace.people[0].address();
+    let anna = workspace.people[0].id.clone();
     admin_model::save(from.path(), &workspace, &Limits::default()).unwrap();
     let mut team = TeamFile::new(Place::Folder("/srv/space".to_string()), &"aa".repeat(16), &account);
     // whoever made the space is its owner by the list
@@ -272,7 +272,7 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
     assert!(matches!(made.copy.unpack(&code, ACCOUNT, to.path(), 11, &|| true), Ok(Unpacked::There(_))));
     let back = admin_model::look(to.path(), &Limits::default()).unwrap();
     assert!(back.people.iter().all(|person| person.member.is_none()) && !to.path().join("team.json").exists());
-    assert_eq!(back.people.iter().filter(|person| person.account.as_ref() == Some(&account)).map(admin_model::Person::address).collect::<Vec<_>>(), [address]);
+    assert_eq!(back.people.iter().filter(|person| person.account.as_ref() == Some(&account)).map(|person| person.id.clone()).collect::<Vec<_>>(), [anna]);
     let refused = |team: TeamFile| {
         write(&team);
         make().map(|made| made.shared).unwrap_err().key

@@ -369,16 +369,16 @@ impl MailAccess<'_> {
         Ok(out.iter().map(|line| outside_name(line)).collect())
     }
 
-    /// Locks the mailboxes among `items` (with `whole` also the one of `address`), takes the other
+    /// Locks the mailboxes among `items` (with `whole` also the one of `address`, for a person who has one), takes the other
     /// `items` away, and looks again.
     ///
     /// # Errors
     ///
     /// The server cannot be reached, or a change was refused.
-    pub fn take(&self, address: &str, items: &[Ref], whole: bool) -> Result<Taken, Off> {
+    pub fn take(&self, address: Option<&str>, items: &[Ref], whole: bool) -> Result<Taken, Off> {
         let (accounts, apps, _) = self.everything()?;
         // the same name at another domain is another person: an account is found by both
-        let to_lock = |a: &&Account| (whole && a.address.eq_ignore_ascii_case(address)) || items.iter().any(|i| i.kind == RefKind::Mailbox && a.address.eq_ignore_ascii_case(&i.id));
+        let to_lock = |a: &&Account| (whole && address.is_some_and(|own| a.address.eq_ignore_ascii_case(own))) || items.iter().any(|i| i.kind == RefKind::Mailbox && a.address.eq_ignore_ascii_case(&i.id));
         let locked: Vec<&Account> = accounts.iter().filter(to_lock).collect();
         for account in &locked {
             self.lock(account)?;
@@ -504,8 +504,8 @@ impl MailAccess<'_> {
 
     /// Deletes registered apps and every grant any account gave them. With `whole` also the apps that name
     /// the person as their contact.
-    fn take_apps(&self, items: &[Ref], apps: &[Value], accounts: &[Account], address: &str, whole: bool) -> Result<(), Off> {
-        let theirs = |app: &&Value| items.iter().any(|i| i.kind == RefKind::MailApp && i.id == text(app, "id")) || (whole && contact_of(app).is_some_and(|c| c.eq_ignore_ascii_case(address)));
+    fn take_apps(&self, items: &[Ref], apps: &[Value], accounts: &[Account], address: Option<&str>, whole: bool) -> Result<(), Off> {
+        let theirs = |app: &&Value| items.iter().any(|i| i.kind == RefKind::MailApp && i.id == text(app, "id")) || (whole && contact_of(app).is_some_and(|c| address.is_some_and(|own| c.eq_ignore_ascii_case(own))));
         let gone: Vec<&Value> = apps.iter().filter(theirs).filter(|app| safe_id(text(app, "id"))).collect();
         if gone.is_empty() {
             return Ok(());
