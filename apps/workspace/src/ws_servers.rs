@@ -9,6 +9,7 @@
 
 use azul::{prelude::*, str::String as AzString};
 use azul_appkit::{
+    commands::{Choice, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -21,6 +22,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
+    ws_commands::{again, card_bar, choice, page_bar, row_dots, with_menu, BUSY},
     ws_group_sheets::said,
     ws_lines::{self, Line},
     ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
@@ -67,19 +69,15 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 // ---- the list ----
 
 fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
-    let mut children = vec![controls(vec![
-        primary(app, "azworkspace-server-add", "workspace-server-add", Act::AddServerSheet),
-        if ws.running > 0 {
-            idle_button(app, "azworkspace-check-now", "workspace-servers-check", Act::CheckNow, "azworkspace-busy")
-        } else {
-            button(app, "azworkspace-check-now", "workspace-servers-check", Act::CheckNow)
-        },
-    ])];
+    let head = Commands::of("workspace-servers", t("azworkspace-section-servers"))
+        .main(Command::new("workspace-server-add", "azworkspace-server-add", "add", Act::AddServerSheet))
+        .sign(again("workspace-servers-check", "azworkspace-check-now", Act::CheckNow).held_while(ws.running > 0, BUSY));
+    let mut children = vec![page_bar(app, &head)];
     if ws.workspace.servers.is_empty() {
         children.push(card("workspace-servers-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
     for server in &ws.workspace.servers {
-        children.push(server_row(app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
+        children.push(server_row(ws, app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
         if ws.server_open.as_deref() == Some(server.id.as_str()) {
             children.push(detail(ws, app, server, lines));
         }
@@ -87,8 +85,18 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-servers", children)
 }
 
-/// One server: how it stands in one row; it opens its detail.
-fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
+/// What can be done with one server. A server whose key nobody confirmed yet is asked for it by the same look.
+fn server_commands(ws: &Ws, server: &Server) -> Commands<Act> {
+    let id = &server.id;
+    let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
+    Commands::of(format!("workspace-server-{id}"), server.name.as_str())
+        .main(again("workspace-server-check", check, Act::CheckServer(id.clone())).held_while(ws.running > 0, BUSY))
+        .with(Command::new("workspace-server-change", "azworkspace-server-change", "edit", Act::ChangeServerSheet(id.clone())).held_while(ws.running > 0, BUSY))
+        .danger(Command::new("workspace-server-remove", "azworkspace-server-remove", "delete", Act::Ask(Box::new(Act::RemoveServer(id.clone())))))
+}
+
+/// One server: how it stands in one row; it opens its detail, which has the commands at its head then.
+fn server_row(ws: &Ws, app: &RefAny, server: &Server, open: bool) -> Dom {
     let (level, words) = standing(server);
     let roles: Vec<Dom> = server
         .roles
@@ -101,6 +109,11 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
         })
         .collect();
     let checked = if server.checked_at == 0 { String::new() } else { ago(server.checked_at) };
+    let list = server_commands(ws, server);
+    let mut end = vec![muted(&checked)];
+    if !open {
+        end.push(row_dots(app, &list));
+    }
     let inside = pieces::flex_row(
         &format!(
             "gap: 12px; padding: 10px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; {}",
@@ -120,11 +133,13 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
                     muted(&words),
                 ],
             ),
-            muted(&checked),
-        ],
+        ]
+        .into_iter()
+        .chain(end)
+        .collect(),
     );
     let act = if open { Act::BackToServers } else { Act::OpenServer(server.id.clone()) };
-    pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str())
+    with_menu(pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str()), app, &list)
 }
 
 /// The open server: what was installed, and what its health lines say.
@@ -154,8 +169,6 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
             })
             .collect()
     };
-    // a server whose key nobody confirmed yet: "Check now" reads it and asks
-    let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
     let sign_in = server.host_key.as_ref().map_or_else(|| server.user.clone(), |code| format!("{} - {code}", server.user));
     card(
         &format!("workspace-server-detail-{}", server.id),
@@ -168,19 +181,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                     pieces::selectable(pieces::address(sign_in.as_str())),
                 ],
             ),
-            controls(vec![
-                if ws.running > 0 {
-                    idle_button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()), "azworkspace-busy")
-                } else {
-                    button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()))
-                },
-                if ws.running > 0 {
-                    idle_button(app, "azworkspace-server-change", "workspace-server-change", Act::ChangeServerSheet(server.id.clone()), "azworkspace-busy")
-                } else {
-                    button(app, "azworkspace-server-change", "workspace-server-change", Act::ChangeServerSheet(server.id.clone()))
-                },
-                button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
-            ]),
+            card_bar(app, &server_commands(ws, server)),
             ended_here(ws, app, server),
             crate::ws_host_programs::card_of(ws, app, server),
             crate::ws_keys_ui::server_keys(ws, app, server),
@@ -295,11 +296,10 @@ fn role_slug(role: ServerRole) -> &'static str {
 /// What the server of the form is for: one choice of three, with a line that says what it is.
 fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
     let chosen = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
-    let chips: Vec<Dom> = [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner]
-        .into_iter()
-        .map(|role| crate::ws_groups_ui::chip(app, &t(role_words(role)), &format!("workspace-server-role-{}", role_slug(role)), Act::PickServerRole(role), role == chosen))
-        .collect();
-    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips)])
+    let roles = [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner];
+    let options = roles.map(|role| Choice::new(format!("workspace-server-role-{}", role_slug(role)), role_words(role), Act::PickServerRole(role)));
+    let at = roles.iter().position(|role| *role == chosen);
+    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(vec![choice(app, "workspace-server-role", "azworkspace-server-role", &options, at)])])
 }
 
 /// The form of a server that is in the list.
