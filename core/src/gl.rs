@@ -15,7 +15,7 @@ use core::{
     ffi, fmt,
     hash::{Hash, Hasher},
     mem::ManuallyDrop,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering as AtomicOrdering},
 };
 
 use azul_css::{
@@ -933,6 +933,35 @@ impl GlContextPtr {
     pub fn get_fxaa_shader(&self) -> GLuint {
         self.ptr.fxaa_shader
     }
+
+    /// The last handle of `object` is gone: it is deleted by the next
+    /// [`Self::delete_discarded`]. (0 is no object.)
+    fn discard(&self, object: GlObject) {
+        match object {
+            GlObject::Texture(0)
+            | GlObject::VertexArray(0)
+            | GlObject::Buffer(0)
+            | GlObject::Program(0) => {}
+            GlObject::Texture(_)
+            | GlObject::VertexArray(_)
+            | GlObject::Buffer(_)
+            | GlObject::Program(_) => self.ptr.discarded.push(object),
+        }
+    }
+
+    /// Delete the textures, vertex arrays, buffers and programs of this context whose last handle
+    /// is gone. Call it only while this context is current: a frame does, and so does everything
+    /// that makes a new texture or buffer in it.
+    pub fn delete_discarded(&self) {
+        for object in self.ptr.discarded.take() {
+            match object {
+                GlObject::Texture(name) => self.delete_textures((&[name][..]).into()),
+                GlObject::VertexArray(name) => self.delete_vertex_arrays((&[name][..]).into()),
+                GlObject::Buffer(name) => self.delete_buffers((&[name][..]).into()),
+                GlObject::Program(name) => self.delete_program(name),
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -949,6 +978,93 @@ pub struct GlContextPtrInner {
     /// The GLSL `#version` directive that compiled (e.g. "150" or "300 es"),
     /// discovered by the probe in `new()`. Empty if the context is unusable.
     pub glsl_version: AzString,
+    /// The objects of this context whose last handle is gone
+    /// ([`GlContextPtr::delete_discarded`]).
+    pub discarded: DiscardedGlObjects,
+}
+
+/// An object of one GL context, by its name there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlObject {
+    Texture(GLuint),
+    VertexArray(GLuint),
+    Buffer(GLuint),
+    Program(GLuint),
+}
+
+/// GL objects that wait to be deleted.
+///
+/// The last handle of a texture goes whenever the display list, the cache or the callback that
+/// held it goes, whichever context is current at that moment. Two contexts that share nothing
+/// count their names from 1 each, so a delete there would take another window's texture of the
+/// same number. A handle therefore only puts its name down here, and the names are deleted when
+/// their own context is current. Nothing waits longer than its context: its objects go with it.
+pub struct DiscardedGlObjects {
+    /// The object put down last; each knows the one before it.
+    last: AtomicPtr<DiscardedGlObject>,
+}
+
+struct DiscardedGlObject {
+    object: GlObject,
+    before: *mut DiscardedGlObject,
+}
+
+impl DiscardedGlObjects {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            last: AtomicPtr::new(core::ptr::null_mut()),
+        }
+    }
+
+    /// Put `object` down. From any thread: an image's last handle may go on a worker.
+    fn push(&self, object: GlObject) {
+        let entry = Box::into_raw(Box::new(DiscardedGlObject {
+            object,
+            before: core::ptr::null_mut(),
+        }));
+        let mut last = self.last.load(AtomicOrdering::Relaxed);
+        loop {
+            // SAFETY: `entry` is reachable from nowhere else until the exchange succeeds.
+            unsafe { (*entry).before = last };
+            match self.last.compare_exchange_weak(
+                last,
+                entry,
+                AtomicOrdering::AcqRel,
+                AtomicOrdering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(now) => last = now,
+            }
+        }
+    }
+
+    /// Every object put down so far; none of them stays here.
+    fn take(&self) -> Vec<GlObject> {
+        let mut at = self.last.swap(core::ptr::null_mut(), AtomicOrdering::AcqRel);
+        let mut objects = Vec::new();
+        while !at.is_null() {
+            // SAFETY: the swap took the whole chain, so nobody else reaches these entries, and
+            // each was made by `Box::into_raw` in `push`.
+            let entry = unsafe { Box::from_raw(at) };
+            objects.push(entry.object);
+            at = entry.before;
+        }
+        objects
+    }
+}
+
+impl Default for DiscardedGlObjects {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for DiscardedGlObjects {
+    fn drop(&mut self) {
+        // Their context goes too, and its objects with it.
+        drop(self.take());
+    }
 }
 
 impl fmt::Debug for GlContextPtrInner {
@@ -964,16 +1080,8 @@ impl fmt::Debug for GlContextPtrInner {
     }
 }
 
-impl Drop for GlContextPtrInner {
-    fn drop(&mut self) {
-        self.ptr.delete_program(self.svg_shader);
-        self.ptr.delete_program(self.svg_multicolor_shader);
-        self.ptr.delete_program(self.fxaa_shader);
-        if self.brush_shader != 0 {
-            self.ptr.delete_program(self.brush_shader);
-        }
-    }
-}
+// (No `Drop`: the programs above go with their context. The last handle goes when the window has
+// closed, and then another window's context is current, whose programs have the same numbers.)
 
 impl_option!(
     GlContextPtr,
@@ -1330,6 +1438,7 @@ impl GlContextPtr {
                 brush_shader: brush_program_id,
                 glsl_version,
                 ptr: gl_context,
+                discarded: DiscardedGlObjects::new(),
             }))),
             renderer_type,
             run_destructor: true,
@@ -3267,6 +3376,8 @@ impl Texture {
         size: PhysicalSizeU32,
         background: ColorU,
     ) -> Self {
+        // The context is current, or this could not make a texture in it.
+        gl_context.delete_discarded();
         let textures = gl_context.gen_textures(1);
         let texture_id = textures.as_ref()[0];
 
@@ -3675,7 +3786,7 @@ impl_traits_for_gl_object!(Texture, texture_id);
 impl Drop for Texture {
     fn drop(&mut self) {
         // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
-        // cannot `fetch_sub` the freed refcount box (UAF) or call `delete_textures` twice.
+        // cannot `fetch_sub` the freed refcount box (UAF) or put the texture down twice.
         if !self.run_destructor {
             return;
         }
@@ -3683,8 +3794,7 @@ impl Drop for Texture {
         let copies = unsafe { (*self.refcount).fetch_sub(1, AtomicOrdering::SeqCst) };
         if copies == 1 {
             drop(unsafe { Box::from_raw(self.refcount.cast_mut()) });
-            self.gl_context
-                .delete_textures((&[self.texture_id])[..].into());
+            self.gl_context.discard(GlObject::Texture(self.texture_id));
         }
     }
 }
@@ -3899,8 +4009,7 @@ impl Drop for VertexArrayObject {
         let copies = unsafe { (*self.refcount).fetch_sub(1, AtomicOrdering::SeqCst) };
         if copies == 1 {
             drop(unsafe { Box::from_raw(self.refcount.cast_mut()) });
-            self.gl_context
-                .delete_vertex_arrays((&[self.vao_id])[..].into());
+            self.gl_context.discard(GlObject::VertexArray(self.vao_id));
         }
     }
 }
@@ -3968,9 +4077,9 @@ impl Drop for VertexBuffer {
                 fields: VertexAttributeVec::from_const_slice(&[]),
             };
             drop(unsafe { Box::from_raw(self.refcount.cast_mut()) });
-            self.vao
-                .gl_context
-                .delete_buffers((&[self.vertex_buffer_id, self.index_buffer_id])[..].into());
+            let gl_context = &self.vao.gl_context;
+            gl_context.discard(GlObject::Buffer(self.vertex_buffer_id));
+            gl_context.discard(GlObject::Buffer(self.index_buffer_id));
         }
     }
 }
@@ -3993,6 +4102,9 @@ impl VertexBuffer {
         index_buffer_format: IndexBufferFormat,
     ) -> Self {
         use core::mem;
+
+        // The context is current, or this could not make a buffer in it.
+        gl_context.delete_discarded();
 
         // Save the OpenGL state
         let mut current_vertex_array = [0_i32];
@@ -4231,12 +4343,12 @@ impl_traits_for_gl_object!(GlShader, program_id);
 impl Drop for GlShader {
     fn drop(&mut self) {
         // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
-        // cannot call `delete_program` twice on the same ID.
+        // cannot put the same program down twice.
         if !self.run_destructor {
             return;
         }
         self.run_destructor = false;
-        self.gl_context.delete_program(self.program_id);
+        self.gl_context.discard(GlObject::Program(self.program_id));
     }
 }
 

@@ -1657,6 +1657,7 @@ mod paint_stroke_state_tests {
                 fxaa_shader: 0,
                 brush_shader: 77,
                 glsl_version: AzString::from_const_str("150"),
+                discarded: DiscardedGlObjects::new(),
             }))),
             renderer_type: RendererType::Hardware,
             run_destructor: true,
@@ -1862,5 +1863,175 @@ mod paint_stroke_state_tests {
         let first_bytes_of_rows: Vec<u8> = (0..3).map(|row| bytes.as_ref()[row * 8]).collect();
         assert_eq!(first_bytes_of_rows, vec![1, 2, 3], "row 0 stays row 0: the memory is top-down");
         assert_eq!(with(|g| g.framebuffer), 9, "the renderer's framebuffer is bound again");
+    }
+}
+
+mod discarded_object_tests {
+    //! A handle never deletes its GL object itself: the context that is current when the last
+    //! handle goes may be another window's, where the same number is another object.
+
+    use core::cell::RefCell;
+
+    use super::*;
+
+    std::thread_local! {
+        /// Every name a delete call named, whichever context it was made through.
+        static DELETED: RefCell<Vec<GlObject>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn note(names: *const u32, n: i32, object: fn(GLuint) -> GlObject) {
+        for i in 0..n.max(0) as usize {
+            // SAFETY: the loader passes `n` names.
+            let name = unsafe { *names.add(i) };
+            DELETED.with(|d| d.borrow_mut().push(object(name)));
+        }
+    }
+
+    extern "system" fn delete_textures(n: i32, names: *const u32) {
+        note(names, n, GlObject::Texture);
+    }
+    extern "system" fn delete_vertex_arrays(n: i32, names: *const u32) {
+        note(names, n, GlObject::VertexArray);
+    }
+    extern "system" fn delete_buffers(n: i32, names: *const u32) {
+        note(names, n, GlObject::Buffer);
+    }
+    extern "system" fn delete_program(name: u32) {
+        DELETED.with(|d| d.borrow_mut().push(GlObject::Program(name)));
+    }
+
+    fn window() -> GlContextPtr {
+        // SAFETY: every field is a function pointer, null is valid for each.
+        let mut gl: GenericGlContext = unsafe { core::mem::zeroed() };
+        type Names = extern "system" fn(i32, *const u32);
+        gl.glDeleteTextures = delete_textures as Names as *const () as *mut c_void;
+        gl.glDeleteVertexArrays = delete_vertex_arrays as Names as *const () as *mut c_void;
+        gl.glDeleteBuffers = delete_buffers as Names as *const () as *mut c_void;
+        gl.glDeleteProgram = delete_program as extern "system" fn(u32) as *const () as *mut c_void;
+        GlContextPtr {
+            ptr: ManuallyDrop::new(Box::new(Rc::new(GlContextPtrInner {
+                ptr: Rc::new(gl),
+                svg_shader: 1,
+                svg_multicolor_shader: 2,
+                fxaa_shader: 3,
+                brush_shader: 4,
+                glsl_version: AzString::from_const_str("150"),
+                discarded: DiscardedGlObjects::new(),
+            }))),
+            renderer_type: RendererType::Hardware,
+            run_destructor: true,
+        }
+    }
+
+    fn texture(name: GLuint, of: &GlContextPtr) -> Texture {
+        Texture::create(
+            name,
+            TextureFlags {
+                is_opaque: false,
+                is_video_texture: false,
+            },
+            PhysicalSizeU32 { width: 4, height: 4 },
+            ColorU::TRANSPARENT,
+            of.clone(),
+            RawImageFormat::RGBA8,
+        )
+    }
+
+    fn deleted() -> Vec<GlObject> {
+        DELETED.with(|d| core::mem::take(&mut *d.borrow_mut()))
+    }
+
+    #[test]
+    fn a_texture_is_deleted_in_its_own_context_and_never_by_its_last_handle() {
+        let (one, other) = (window(), window());
+        let of_one = texture(5, &one);
+        let of_other = texture(5, &other);
+        let _ = deleted();
+        drop(of_one.clone());
+        drop(of_one);
+        assert_eq!(deleted(), Vec::new(), "whose texture 5 it would have been, nobody knows here");
+        // The other window's frame: nothing of the first one is its business.
+        other.delete_discarded();
+        assert_eq!(deleted(), Vec::new());
+        // The window's own frame.
+        one.delete_discarded();
+        assert_eq!(deleted(), vec![GlObject::Texture(5)]);
+        one.delete_discarded();
+        assert_eq!(deleted(), Vec::new(), "each once");
+        drop(of_other);
+    }
+
+    #[test]
+    fn the_buffers_and_the_vertex_array_of_a_vertex_buffer_wait_too() {
+        let of = window();
+        let layout = VertexLayout {
+            fields: VertexAttributeVec::from_const_slice(&[]),
+        };
+        let buffer = VertexBuffer::new_raw(
+            7,
+            3,
+            VertexArrayObject::new(layout, 8, of.clone()),
+            0,
+            0,
+            IndexBufferFormat::Triangles,
+        );
+        let _ = deleted();
+        drop(buffer);
+        assert_eq!(deleted(), Vec::new());
+        of.delete_discarded();
+        let mut gone = deleted();
+        gone.sort_by_key(|object| matches!(object, GlObject::VertexArray(_)));
+        assert_eq!(gone, vec![GlObject::Buffer(7), GlObject::VertexArray(8)], "0 is no buffer");
+    }
+
+    #[test]
+    fn a_closed_window_deletes_no_program_and_no_texture_of_the_window_that_is_current_now() {
+        let closed = window();
+        let last = texture(9, &closed);
+        let _ = deleted();
+        drop(closed);
+        drop(last);
+        assert_eq!(deleted(), Vec::new(), "they went with their context");
+    }
+
+    #[test]
+    fn a_new_texture_makes_room_for_itself_first() {
+        let of = window();
+        drop(texture(5, &of));
+        let _ = deleted();
+        let _new = Texture::allocate_rgba8(
+            of.clone(),
+            PhysicalSizeU32 { width: 4, height: 4 },
+            ColorU::TRANSPARENT,
+        );
+        assert_eq!(deleted(), vec![GlObject::Texture(5)], "an app that draws without a frame leaks nothing");
+    }
+
+    #[test]
+    fn objects_put_down_from_many_threads_are_all_there_once() {
+        let discarded = DiscardedGlObjects::new();
+        std::thread::scope(|scope| {
+            for thread in 0..4_u32 {
+                let discarded = &discarded;
+                scope.spawn(move || {
+                    for i in 0..500 {
+                        discarded.push(GlObject::Texture(thread * 1000 + i + 1));
+                    }
+                });
+            }
+        });
+        let mut names: Vec<u32> = discarded
+            .take()
+            .into_iter()
+            .map(|object| match object {
+                GlObject::Texture(name)
+                | GlObject::VertexArray(name)
+                | GlObject::Buffer(name)
+                | GlObject::Program(name) => name,
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 2000);
     }
 }
