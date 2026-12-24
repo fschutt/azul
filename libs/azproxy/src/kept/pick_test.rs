@@ -85,7 +85,7 @@ fn a_sitemap_gives_its_newest_pages_first_and_its_further_lists() {
 
 #[test]
 fn what_does_something_or_needs_a_login_is_no_page() {
-    for address in ["/wp-admin/edit.php", "/wp-login.php?x=1", "/account/logout", "/a.JPG", "/cart/", "/wp-json/wp/v2"] {
+    for address in ["/admin/posts.php", "/login.php?x=1", "/account/logout", "/a.JPG", "/cart/", "/item/5/delete"] {
         assert!(!is_a_page(address), "{address}");
     }
     assert!(is_a_page("/2026/12/hello-world/") && is_a_page("/product.php?id=5") && is_a_page("/"));

@@ -107,7 +107,7 @@ fn a_page_of_an_app_behind_the_gate_is_not_made_and_one_that_was_kept_before_is_
     let times = at(NOW);
     let mut seat = Seat::default();
     // While everybody may see it, it is a page like any other.
-    for path in ["/members/x", "/news"] {
+    for path in ["/members/x", "/members/y", "/news"] {
         assert!(matches!(first(kept, &app, &id(&site, path), &ask(path), None, Duration::from_secs(5), times), Found::Copy { .. }));
         assert!(from_memory(&mut seat, &sites, path).is_some());
     }
@@ -120,8 +120,8 @@ fn a_page_of_an_app_behind_the_gate_is_not_made_and_one_that_was_kept_before_is_
         assert!(matches!(page(kept, &app, &id(&site, path), Class::default(), Haste::Nobody, times).end, End::Private(_)), "{path}");
     }
     assert_eq!(app.count(), asked, "the app is not even asked for them: the renderer has no session");
-    // The copy from before goes at the next look.
-    assert_eq!(kept.size().0, 2);
+    // A copy from before goes when somebody wants to make its page again, and the others at the next look.
+    assert_eq!(kept.size().0, 2, "/members/y and /news");
     let _ = kept.due(NOW + 1, 1_000, 10);
     assert_eq!(kept.size().0, 1);
     node.shared.visitor.set_state(State::Broken);
