@@ -1013,14 +1013,14 @@ fn probe_palette_stamp() -> Option<u64> {
         let previous = lib.send_id(appearances, lib.sel(b"currentAppearance\0"));
         // As in `discover`: without it a colour answers for the light appearance.
         if !appearance.is_null() {
-            let _ = lib.send_id_id(appearances, set, appearance);
+            let _ = lib.send_id_id(appearances, set, appearance); // drop: the setter returns nothing
         }
         let colors = lib.cls(b"NSColor\0");
         let read = |name: &[u8]| extract_color(lib, lib.send_id(colors, lib.sel(name)));
         let accent = read(b"controlAccentColor\0");
         let highlight = read(b"selectedTextBackgroundColor\0");
         if !appearance.is_null() {
-            let _ = lib.send_id_id(appearances, set, previous);
+            let _ = lib.send_id_id(appearances, set, previous); // drop: the setter returns nothing
         }
         let number = |c: ColorU| u64::from(u32::from_be_bytes([c.r, c.g, c.b, c.a]));
         Some((number(accent?) << 32) | number(highlight?))

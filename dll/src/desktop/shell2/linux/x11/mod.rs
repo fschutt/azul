@@ -7744,7 +7744,7 @@ impl X11Window {
                     let style = super::system_style::restyled_in_new_colors(&self.common);
                     self.snapshot_window_state_baseline("linux.palette_moved");
                     if self.adopt_system_style(style) {
-                        let _ = self.process_window_events(0);
+                        let _ = self.process_window_events(0); // drop: the window is drawn again below in any case
                         self.needs_redraw.raise();
                     }
                 }
