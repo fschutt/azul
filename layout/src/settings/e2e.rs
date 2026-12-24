@@ -45,6 +45,9 @@ pub struct E2eSettings {
     /// `AZ_E2E_SHOT_DIR=<dir>`: every screenshot of a scenario is also written there, numbered in
     /// capture order.
     pub shot_dir: Option<PathBuf>,
+    /// `AZ_E2E_INTERFACE=<file>`: while scenes run, a line of JSON is added there for each text a window shows (can it be
+    /// selected), each node one can press (what the pointer shows over it) and each block that gets selected.
+    pub interface: Option<PathBuf>,
     /// `AZ_ACT_DEBUG` is set: the in-process runner traces the default keyboard actions.
     pub act_debug: bool,
     /// `AZ_ANIM_DEBUG` is set: the in-process runner names each scenario it starts.
@@ -93,6 +96,7 @@ impl E2eSettings {
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             dump_divergent_pixels: env.is_set("AZ_E2E_DUMP"),
             shot_dir: os_var(env, SHOT_DIR_VAR).map(PathBuf::from),
+            interface: os_var(env, "AZ_E2E_INTERFACE").filter(|file| !file.is_empty()).map(PathBuf::from),
             act_debug: env.is_set("AZ_ACT_DEBUG"),
             anim_debug: env.is_set("AZ_ANIM_DEBUG"),
             synthetic_devices: env.var("AZ_SYNTHETIC_DEVICES"),

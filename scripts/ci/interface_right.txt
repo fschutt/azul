@@ -1,0 +1,3 @@
+# What interface_gate.py leaves alone, and why: `program | fault | words | place | why`, `*` for anything. The list only shrinks.
+#
+# fault: selected, caption or pointer. words and place as OUT/interface/PROGRAM.txt shows them (place: the node, then the boxes around it, inside out).
