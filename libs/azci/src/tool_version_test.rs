@@ -61,6 +61,7 @@ fn the_number_of_a_package_is_not_taken_for_the_version_of_node() {
     let package = &list.get("node").unwrap().version;
     assert!(matches!(Ours::of_tool(Program::Node, package), Ours::Known(version) if version != *package), "node {package}: which Node is it? Write it into OF_PACKAGE");
     assert_eq!(Ours::of_tool(Program::Node, "0.2.5"), ours("24.13.2"));
+    assert_eq!(Ours::of_tool(Program::Node, "0.2.5-r2"), ours("24.13.2"), "the second build of one version");
     assert_eq!(Ours::of_tool(Program::Python, "3.13.20"), ours("3.13.15"), "what python --version answers");
     assert_eq!(Ours::of_tool(Program::Node, "24.14.0"), ours("24.14.0"));
     let newer = Ours::of_tool(Program::Node, "0.3.0");

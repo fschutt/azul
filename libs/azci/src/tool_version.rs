@@ -113,6 +113,8 @@ pub enum Ours {
 impl Ours {
     /// From the version that the store gives the tool.
     pub fn of_tool(program: Program, version: &str) -> Ours {
+        // the store writes `-r2` behind the version of a tool that was built a second time: the program answers the same
+        let version = version.rsplit_once("-r").filter(|(_, build)| build.parse::<u32>().is_ok()).map_or(version, |(version, _)| version);
         let known = match OF_PACKAGE.iter().find(|(of, package, _)| *of == program && *package == version) {
             Some((_, _, answers)) => Some(*answers),
             None => {
