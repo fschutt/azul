@@ -75,19 +75,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-cf-check"
+        "selector": ".offers-workspace-cf-check"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-cf-write"
+        "selector": ".offers-workspace-cf-write"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-enter"
+        "selector": ".offers-workspace-adv-enter"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-connect"
+        "selector": ".offers-workspace-connect"
       },
       {
         "op": "assert_not_exists",
@@ -131,7 +131,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-cf-forget"
+        "selector": ".offers-workspace-cf-forget"
       },
       {
         "op": "print",

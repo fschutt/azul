@@ -41,6 +41,12 @@ pub(crate) fn page_bar(app: &RefAny, list: &Commands<Act>) -> Dom {
     commands::bar::<Manager>(app, list, Place::Page)
 }
 
+/// The commands of a card, or of a row with one thing to do: a quiet button and the "...".
+#[must_use]
+pub(crate) fn card_bar(app: &RefAny, list: &Commands<Act>) -> Dom {
+    commands::bar::<Manager>(app, list, Place::Card)
+}
+
 /// The "..." at the end of a row that a click opens.
 #[must_use]
 pub(crate) fn row_dots(app: &RefAny, list: &Commands<Act>) -> Dom {
@@ -64,3 +70,12 @@ pub(crate) fn choice(app: &RefAny, id: &str, name: &str, options: &[Choice<Act>]
 pub(crate) fn again(id: &str, label: &str, act: Act) -> Command<Act> {
     Command::new(id, label, "refresh", act)
 }
+
+/// "Copy" as its sign alone, at the end of the text that it copies.
+#[must_use]
+pub(crate) fn copy(app: &RefAny, id: &str, act: Act) -> Dom {
+    commands::icon_only::<Manager>(app, &Command::new(id, "azworkspace-copy", "content_copy", act))
+}
+
+/// The reason why nothing new is started while something runs.
+pub(crate) const BUSY: &str = "azworkspace-busy";
