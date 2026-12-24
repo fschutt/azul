@@ -2,15 +2,24 @@ use azlin_metrics::{journal::Journal, model::CATALOG, store::Point, Key, Kind, L
 
 use super::*;
 use crate::metrics::{
-    alerts::{evaluate, AlertState, EventKind, Severity},
+    alerts::{evaluate, AlertState, EventKind, Places, Severity},
+    condition::Fault,
     rules::default_rules,
     testkit::NOW,
 };
 
 const DISK: &str = "server.disk.used.pct";
 
-fn rule(op: Op, value: f64, for_seconds: u64) -> Rule {
-    Rule { op, value: Num::of(value), for_seconds, window: if op == Op::RisesBy { 600 } else { 0 }, ..draft(DISK, "Disk").unwrap() }
+fn over(value: f64) -> Condition {
+    Condition::Over(Num::of(value))
+}
+
+fn rises(by: f64, within: u64) -> Condition {
+    Condition::Rises { by: Num::of(by), within }
+}
+
+fn rule(when: Condition, for_seconds: u64) -> Rule {
+    Rule { when, for_seconds, ..draft(DISK, "Disk").unwrap() }
 }
 
 fn key(metric: &str, server: &str) -> Key {
@@ -44,24 +53,29 @@ fn every_metric_has_a_draft_that_may_be_saved() {
 #[test]
 fn a_rule_that_is_not_fit_is_told_by_its_field() {
     let settings = Settings::default();
-    let good = rule(Op::Gt, 80.0, 600);
+    let good = rule(over(80.0), 600);
     let many: Vec<Filter> = (0..9).map(|at| Filter::Has(format!("l{at}"))).collect();
     let cases = [
         (Rule { metric: "cpu".to_string(), ..good.clone() }, "azworkspace-monitor-metric-invalid"),
-        (Rule { name: None, ..good.clone() }, "azworkspace-monitor-title-empty"),
-        (Rule { name: Some("  ".to_string()), ..good.clone() }, "azworkspace-monitor-title-empty"),
+        (Rule { name: None, ..good.clone() }, "azworkspace-monitor-rule-name"),
+        (Rule { name: Some("  ".to_string()), ..good.clone() }, "azworkspace-monitor-rule-name"),
         (Rule { name: Some("x".repeat(61)), ..good.clone() }, "azworkspace-monitor-limit-title"),
         (Rule { filters: many, ..good.clone() }, "azworkspace-monitor-limit-filters"),
         (Rule { filters: vec![Filter::Eq("Server".to_string(), "a".to_string())], ..good.clone() }, "azworkspace-monitor-rule-filter"),
         (Rule { filters: vec![Filter::Eq("server".to_string(), "a\nb".to_string())], ..good.clone() }, "azworkspace-monitor-rule-filter"),
-        (Rule { value: Num::of(101.0), ..good.clone() }, "azworkspace-monitor-rule-value"),
-        (Rule { value: Num::of(-1.0), ..good.clone() }, "azworkspace-monitor-rule-value"),
-        (Rule { op: Op::RisesBy, window: 0, ..good.clone() }, "azworkspace-monitor-rule-window"),
+        (Rule { when: over(100.0), ..good.clone() }, "azworkspace-monitor-rule-value"),
+        (Rule { when: over(-1.0), ..good.clone() }, "azworkspace-monitor-rule-value"),
+        (Rule { when: Condition::Under(Num::of(0.0)), ..good.clone() }, "azworkspace-monitor-rule-value"),
+        (Rule { when: Condition::Fault(Fault::Any), ..good.clone() }, "azworkspace-monitor-rule-value"),
+        (Rule { when: rises(5.0, 0), ..good.clone() }, "azworkspace-monitor-rule-window"),
         (Rule { for_seconds: 47 * 3600 + 1, ..good.clone() }, "azworkspace-monitor-rule-long"),
-        (Rule { op: Op::RisesBy, window: 40 * 3600, for_seconds: 8 * 3600, ..good.clone() }, "azworkspace-monitor-rule-long"),
-        (Rule { op: Op::Gt, ..draft("server.reach.down", "x").unwrap() }, "azworkspace-monitor-rule-state"),
-        (Rule { value: Num::of(3.0), ..draft("server.reach.down", "x").unwrap() }, "azworkspace-monitor-rule-state"),
-        (Rule { op: Op::Gt, ..draft("server.net.rx.bytes", "x").unwrap() }, "azworkspace-monitor-rule-counter"),
+        (Rule { when: rises(5.0, 40 * 3600), for_seconds: 8 * 3600, ..good.clone() }, "azworkspace-monitor-rule-long"),
+        (Rule { when: over(1.0), ..draft("server.reach.down", "x").unwrap() }, "azworkspace-monitor-rule-state"),
+        (Rule { when: Condition::Fault(Fault::Any), ..draft("server.reach.down", "x").unwrap() }, "azworkspace-monitor-rule-state"),
+        (Rule { when: over(1.0), ..draft("server.net.rx.bytes", "x").unwrap() }, "azworkspace-monitor-rule-counter"),
+        (Rule { scope: Scope::Only(Vec::new()), ..good.clone() }, "azworkspace-monitor-rule-scope"),
+        (Rule { scope: Scope::Only(vec!["a".to_string(); 51]), ..good.clone() }, "azworkspace-monitor-rule-scope"),
+        (Rule { scope: Scope::Only(vec!["a".to_string()]), ..draft("workspace.members.count", "x").unwrap() }, "azworkspace-monitor-rule-scope"),
     ];
     for (rule, want) in cases {
         assert_eq!(code(check(&rule, &settings)), want);
@@ -76,48 +90,85 @@ fn a_shipped_rule_can_be_copied_and_the_copy_changed() {
     for shipped in default_rules() {
         let id = monitor.duplicate_rule(&shipped.id, "Mine").unwrap_or_else(|words| panic!("{}: {words:?}", shipped.id));
         let copy = monitor.rules().into_iter().find(|rule| rule.id == id).unwrap();
-        assert_eq!((copy.metric, copy.op, copy.value, copy.name.as_deref()), (shipped.metric, shipped.op, shipped.value, Some("Mine")));
+        assert_eq!((copy.metric, copy.when, copy.name.as_deref()), (shipped.metric, shipped.when, Some("Mine")));
         monitor.delete_rule(&id).unwrap();
     }
     let id = monitor.duplicate_rule("disk-85", " Small disk\t").unwrap();
     let mut mine = monitor.rules().into_iter().find(|rule| rule.id == id).unwrap();
     assert_eq!(mine.name.as_deref(), Some("Small disk"));
-    mine.value = Num::of(70.0);
+    mine.when = over(70.0);
     monitor.change_rule(mine).unwrap();
-    assert_eq!(monitor.custom_rules[0].value.get(), 70.0);
-    let shipped = monitor.rules().into_iter().find(|rule| rule.id == "disk-85").unwrap();
-    assert_eq!(shipped.value.get(), 85.0);
-    let named = Rule { name: Some("x".to_string()), ..shipped };
-    assert_eq!(code(monitor.change_rule(named)), "azworkspace-monitor-no-rule", "a shipped rule is not changed");
+    assert_eq!(monitor.custom_rules[0].when, over(70.0));
+    assert_eq!(the(&monitor, "disk-85").when, over(85.0), "the shipped one is as it was");
+}
+
+fn the(monitor: &Monitor, id: &str) -> Rule {
+    monitor.rules().into_iter().find(|rule| rule.id == id).unwrap()
+}
+
+#[test]
+fn a_shipped_rule_can_be_changed_and_put_back_and_not_deleted() {
+    let mut monitor = Monitor::default();
+    for shipped in default_rules() {
+        monitor.change_rule(shipped.clone()).unwrap_or_else(|words| panic!("{}: {words:?}", shipped.id));
+    }
+    assert!(monitor.is_default(), "a rule that is as it ships is not kept");
+    monitor.set_rule_enabled("disk-85", false);
+    let only_a = Scope::Only(vec!["a".to_string()]);
+    monitor.change_rule(Rule { when: over(70.0), for_seconds: 1800, scope: only_a.clone(), severity: Severity::Note, tell: Tell::Nobody, ..the(&monitor, "disk-85") }).unwrap();
+    let changed = the(&monitor, "disk-85");
+    assert_eq!((changed.when, changed.for_seconds, changed.scope, changed.severity, changed.tell), (over(70.0), 1800, only_a, Severity::Note, Tell::Nobody));
+    assert_eq!((changed.name, changed.group.as_deref(), changed.enabled), (None, Some("disk"), false), "a change does not turn it on");
+    assert!(monitor.is_changed("disk-85") && !monitor.is_changed("disk-95"));
+    let saved: Monitor = serde_json::from_str(&serde_json::to_string(&monitor).unwrap()).unwrap();
+    assert_eq!(saved, monitor);
+    monitor.reset_rule("disk-85").unwrap();
+    assert_eq!((the(&monitor, "disk-85").when, monitor.changed.len(), monitor.off.len()), (over(85.0), 0, 1));
     assert_eq!(code(monitor.delete_rule("disk-85")), "azworkspace-monitor-no-rule");
+    assert_eq!(code(monitor.reset_rule("mine")), "azworkspace-monitor-no-rule");
+    assert_eq!(code(monitor.change_rule(Rule { id: "gone".to_string(), ..rule(over(80.0), 0) })), "azworkspace-monitor-no-rule");
+}
+
+/// What a person can choose for a new rule can be saved, and nothing is offered that this app cannot read.
+#[test]
+fn every_metric_that_is_offered_makes_a_rule() {
+    let settings = Settings::default();
+    for subject in [Subject::Server, Subject::Mail, Subject::Domain, Subject::Website, Subject::Runner] {
+        let offered = metrics_of(subject);
+        assert!(!offered.is_empty(), "{subject:?}");
+        for metric in offered {
+            assert_eq!(Subject::of(metric), subject);
+            assert_eq!(code(check(&draft(metric, "Mine").unwrap(), &settings)), "ok", "{metric}");
+        }
+    }
 }
 
 #[test]
 fn there_are_at_most_fifty_own_rules_and_each_has_its_own_id() {
     let mut monitor = Monitor::default();
-    let ids: std::collections::HashSet<String> = (0..LIMITS.rules).map(|_| monitor.add_rule(rule(Op::Gt, 80.0, 0)).unwrap()).collect();
+    let ids: std::collections::HashSet<String> = (0..LIMITS.rules).map(|_| monitor.add_rule(rule(over(80.0), 0)).unwrap()).collect();
     assert_eq!(ids.len(), 50);
-    assert_eq!(code(monitor.add_rule(rule(Op::Gt, 80.0, 0)).map(|_| ())), "azworkspace-monitor-limit-rules");
+    assert_eq!(code(monitor.add_rule(rule(over(80.0), 0)).map(|_| ())), "azworkspace-monitor-limit-rules");
 }
 
 #[test]
 fn an_alert_starts_anew_when_its_rule_asks_something_else() {
     let mut monitor = Monitor::default();
-    let id = monitor.add_rule(rule(Op::Gt, 80.0, 0)).unwrap();
+    let id = monitor.add_rule(rule(over(80.0), 0)).unwrap();
     let store = store(&[90.0; 5]);
     let judge = |monitor: &mut Monitor| {
-        let (state, events) = evaluate(&store, &monitor.rules(), &monitor.alerts, NOW);
+        let (state, events) = evaluate(&store, &monitor.rules(), &Places::default(), &monitor.alerts, NOW);
         monitor.alerts = state;
         events.iter().filter(|event| event.rule == id && event.kind == EventKind::Fired).count()
     };
     assert_eq!((judge(&mut monitor), judge(&mut monitor)), (1, 0));
     let mut mine = monitor.custom_rules[0].clone();
     mine.name = Some("Other name".to_string());
-    mine.severity = Severity::Broken;
+    mine.severity = Severity::Critical;
     monitor.change_rule(mine.clone()).unwrap();
     let active = |monitor: &Monitor| monitor.alerts.active.iter().filter(|active| active.rule == id).count();
     assert_eq!(active(&monitor), 1, "another name is no other question");
-    mine.value = Num::of(95.0);
+    mine.when = over(95.0);
     monitor.change_rule(mine).unwrap();
     assert_eq!((active(&monitor), judge(&mut monitor), active(&monitor)), (0, 0, 0));
     monitor.delete_rule(&id).unwrap();
@@ -145,19 +196,19 @@ fn the_rehearsal_says_what_the_rule_would_have_done() {
         values.truncate(700);
         let whole = store(&values);
         let points: Vec<Point> = whole.get(&key(DISK, "a")).unwrap().raw.clone();
-        for (op, value) in [(Op::Gt, 80.0), (Op::Le, 60.4), (Op::RisesBy, 20.0)] {
+        for when in [over(80.0), Condition::Under(Num::of(60.45)), rises(20.0, 600)] {
             for for_seconds in [0, 300, 1_200] {
-                let rule = Rule { id: "mine".to_string(), ..rule(op, value, for_seconds) };
+                let rule = Rule { id: "mine".to_string(), ..rule(when, for_seconds) };
                 let (mut state, mut told) = (AlertState::default(), 0);
                 let mut grown = Store::standard();
                 for point in &points {
                     grown.push(&key(DISK, "a"), Kind::Gauge, point.t, point.v).unwrap();
-                    let (next, events) = evaluate(&grown, std::slice::from_ref(&rule), &state, point.t);
+                    let (next, events) = evaluate(&grown, std::slice::from_ref(&rule), &Places::default(), &state, point.t);
                     told += u32::try_from(events.iter().filter(|event| event.kind == EventKind::Fired && event.notify).count()).unwrap();
                     state = next;
                 }
                 let said = rehearse(&whole, &rule, NOW);
-                assert_eq!((said.told, said.lines), (told, 1), "{op:?} {value} for {for_seconds} s in round {round}");
+                assert_eq!((said.told, said.lines), (told, 1), "{when:?} for {for_seconds} s in round {round}");
                 *(if told > 0 { &mut fired_somewhere } else { &mut quiet_somewhere }) += 1;
             }
         }
@@ -170,9 +221,9 @@ fn a_rule_without_numbers_says_so_and_numbers_older_than_a_week_do_not_count() {
     let rule_of = |metric: &str| draft(metric, "x").unwrap();
     assert_eq!(rehearse(&Store::standard(), &rule_of(DISK), NOW), Rehearsal::default());
     let mut store = store(&[90.0; 30]);
-    let said = rehearse(&store, &rule(Op::Gt, 80.0, 0), NOW);
+    let said = rehearse(&store, &rule(over(80.0), 0), NOW);
     assert_eq!(said, Rehearsal { lines: 1, told: 1, from: NOW - 29 * 60, to: NOW });
-    assert_eq!(rehearse(&store, &rule(Op::Gt, 80.0, 0), NOW + 8 * 86_400).lines, 0);
+    assert_eq!(rehearse(&store, &rule(over(80.0), 0), NOW + 8 * 86_400).lines, 0);
     // Six days ago the numbers are quarters of an hour: one that was full for the whole time, and one that was full for a minute of it.
     for (day, minutes) in [(6u64, 30u64), (4, 1)] {
         for minute in 0..45 {
@@ -180,8 +231,8 @@ fn a_rule_without_numbers_says_so_and_numbers_older_than_a_week_do_not_count() {
         }
     }
     store.compact(NOW);
-    assert_eq!(rehearse(&store, &rule(Op::Gt, 80.0, 0), NOW).told, 3);
-    assert_eq!(rehearse(&store, &rule(Op::Gt, 80.0, 600), NOW).told, 2, "a minute is not ten");
+    assert_eq!(rehearse(&store, &rule(over(80.0), 0), NOW).told, 3);
+    assert_eq!(rehearse(&store, &rule(over(80.0), 600), NOW).told, 2, "a minute is not ten");
 }
 
 #[test]

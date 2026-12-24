@@ -148,6 +148,7 @@ mod ws_mail_sending;
 mod ws_mail_work;
 mod ws_mesh;
 mod ws_mesh_ui;
+mod ws_alert_words;
 mod ws_monitor;
 mod ws_monitor_sources;
 mod ws_monitor_scenes;

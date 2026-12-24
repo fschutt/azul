@@ -6,8 +6,8 @@
 //! while the window was closed. The pages ([`crate::ws_graphs`], [`crate::ws_alerts`]) only read the
 //! state; what a button does is [`reduce`].
 //!
-//! The alerts that fire are lines of the one check list ([`lines`]): the Overview, the section pages,
-//! the dot at the foot and the badge of the sidebar show them like every other line.
+//! What is wrong is one list ([`with_alerts`]): the alerts of the rules, one line for each cause, and what a look at a server or a domain found
+//! and no rule watches. The bell counts it and the page of the alerts shows it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,9 +18,10 @@ use std::{
 use azul::prelude::*;
 use azworkspace_core::{
     admin_model::Workspace,
-    checks::Level,
+    checks::{Fix, Level},
     metrics::{
-        alerts::{self, Event, EventKind},
+        alerts::{self, About, Active, Covers, End, Event, EventKind, Incident},
+        condition::Subject,
         dashboard::{Dashboard, Panel, PanelKind, Threshold, Title},
         engine::Engine,
         export,
@@ -43,6 +44,7 @@ use crate::{
     ws_actions::Effect,
     ws_jobs::{Next, WsJob},
     ws_keyssh::KeySsh,
+    ws_alert_words,
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
     ws_monitor_sources,
@@ -57,8 +59,75 @@ pub(crate) const LOOK_MIN: u64 = 10;
 /// How often a server's history timer is asked whether it is alive, after the first read.
 pub(crate) const CHECK_EVERY: u64 = 600;
 
-/// The silences the buttons offer, in seconds: an hour and a day.
-pub(crate) static SILENCES: [u64; 2] = [3600, 86_400];
+/// For how long a line is silenced: what the picker offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HowLong {
+    Hour,
+    EightHours,
+    Day,
+    Mended,
+}
+
+impl HowLong {
+    pub(crate) const ALL: [HowLong; 4] = [HowLong::Hour, HowLong::EightHours, HowLong::Day, HowLong::Mended];
+
+    pub(crate) fn end(self, now: Time) -> End {
+        match self {
+            HowLong::Hour => End::At(now + 3600),
+            HowLong::EightHours => End::At(now + 8 * 3600),
+            HowLong::Day => End::At(now + 86_400),
+            HowLong::Mended => End::Mended,
+        }
+    }
+
+    /// Its name for scenes.
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            HowLong::Hour => "hour",
+            HowLong::EightHours => "eight-hours",
+            HowLong::Day => "day",
+            HowLong::Mended => "mended",
+        }
+    }
+
+    /// The key of its words.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            HowLong::Hour => "azworkspace-alerts-hush-hour-label",
+            HowLong::EightHours => "azworkspace-alerts-hush-hours-label",
+            HowLong::Day => "azworkspace-alerts-hush-day-label",
+            HowLong::Mended => "azworkspace-alerts-hush-mended-label",
+        }
+    }
+}
+
+/// The two panes of the page of the alerts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    /// What is wrong now.
+    #[default]
+    Active,
+    /// What is watched.
+    Rules,
+}
+
+/// What can be folded open on the page.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    /// What is silenced.
+    Quiet,
+    /// What happened.
+    History,
+    /// The other alerts of a line, by the id of the line.
+    More(String),
+}
+
+/// What the page of the alerts shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AlertsUi {
+    pub(crate) pane: Pane,
+    pub(crate) opened: BTreeSet<Part>,
+}
 
 /// Seconds since 1970.
 pub(crate) fn now() -> Time {
@@ -249,6 +318,8 @@ pub(crate) struct MonitorState {
     pub(crate) installing: BTreeSet<String>,
     /// When the open page was drawn again by the timer.
     pub(crate) redrawn: Time,
+    /// The page of the alerts.
+    pub(crate) alerts: AlertsUi,
     /// The alerts that fired and want a notification; the window tells the system and empties it.
     pub(crate) to_notify: Vec<Words>,
     /// The history comes from invented data (a scene or `--sample`): nothing is looked at.
@@ -283,6 +354,7 @@ impl MonitorState {
             checked: BTreeMap::new(),
             installing: BTreeSet::new(),
             redrawn: 0,
+            alerts: AlertsUi::default(),
             to_notify: Vec::new(),
             invented: !real,
             expiry,
@@ -427,9 +499,23 @@ fn start_look(ws: &mut Ws, now: Time, all: bool, out: &mut Vec<Effect>) {
     }
 }
 
-/// The names the alerts show for a label value: a server's id becomes its name.
-fn name_of_label(ws: &Ws) -> impl Fn(&str, &str) -> Option<String> + '_ {
-    move |label, value| if label == "server" { ws.workspace.server(value).map(|s| s.name.clone()) } else { None }
+/// Which website is on which servers: the numbers do not say it.
+fn places_of(ws: &Ws) -> alerts::Places {
+    let mut places = alerts::Places::default();
+    for page in ws.workspace.pages.list.iter().filter(|page| !page.address.is_empty()) {
+        let of_networks = ws.workspace.networks.list.iter().filter(|network| page.networks.contains(&network.id)).flat_map(|network| network.members.iter().cloned());
+        let servers: BTreeSet<String> = page.vms.iter().cloned().chain(of_networks).collect();
+        places.put("page", &page.address, servers.into_iter().collect());
+    }
+    places
+}
+
+/// Judges the alerts at `at`, with what the window knows and the numbers do not say.
+pub(crate) fn judge(ws: &mut Ws, at: Time) -> Vec<Event> {
+    let found: BTreeSet<String> = ws.found_lines().into_iter().map(|line| line.id).collect();
+    ws.monitor.engine.places = places_of(ws);
+    alerts::mend_checks(&mut ws.monitor.engine.alerts, &|id| found.contains(id));
+    ws.monitor.engine.judge(at)
 }
 
 /// Puts an answer into the window's state.
@@ -456,9 +542,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 }
                 m.checked.insert(server, at);
             }
-            let events = m.engine.judge(at);
+            let quiet = m.engine.alerts.quiet.len();
+            let events = judge(ws, at);
             tell(ws, &events);
-            if !events.is_empty() {
+            if !events.is_empty() || quiet != ws.monitor.engine.alerts.quiet.len() {
                 ws.monitor.engine.save_into(&mut ws.workspace.monitor);
                 next.save = true;
             }
@@ -481,14 +568,17 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 
 /// The alerts that fired and may be told are kept for the window to post.
 fn tell(ws: &mut Ws, events: &[Event]) {
-    let words: Vec<Words> = {
-        let name_of = name_of_label(ws);
+    let is_told = |event: &&Event| match event.kind {
+        EventKind::Fired | EventKind::Returned => event.notify,
+        EventKind::Resolved => false,
+    };
+    let words: Vec<Words> = ws_alert_words::with_speech(ws, |speech| {
         events
             .iter()
-            .filter(|e| e.kind == EventKind::Fired && e.notify)
-            .filter_map(|event| ws.monitor.engine.rules.iter().find(|r| r.id == event.rule).map(|rule| alerts::words_of(rule, &event.key, event.value.get(), &name_of)))
+            .filter(is_told)
+            .filter_map(|event| ws.monitor.engine.rules.iter().find(|r| r.id == event.rule).map(|rule| alerts::words_of(rule, &event.key, event.value.get(), speech)))
             .collect()
-    };
+    });
     ws.monitor.to_notify.extend(words);
 }
 
@@ -527,31 +617,70 @@ pub(crate) fn tick(app: &mut RefAny, info: &mut CallbackInfo) -> bool {
 
 // ---- the check list ----
 
-/// The alerts that fire, as lines of the one list.
-pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
-    let name_of = name_of_label(ws);
-    ws.monitor
-        .engine
-        .lines(now(), &name_of)
+/// What is wrong now by the rules, one for each cause.
+pub(crate) fn incidents(ws: &Ws) -> Vec<Incident> {
+    ws_alert_words::with_speech(ws, |speech| ws.monitor.engine.incidents(now(), speech))
+}
+
+/// The page an alert belongs to, and the name of what it is about.
+fn home_of(ws: &Ws, key: &Key) -> (String, Place) {
+    let subject = Subject::of(&key.name);
+    let value = subject.label().and_then(|label| key.label(label)).unwrap_or_default().to_string();
+    match subject {
+        // the alerts of the mail are about the server that has it: its page has the repairs
+        Subject::Server | Subject::Mail => match ws.workspace.server(&value) {
+            Some(server) => (server.name.clone(), Place::Server(server.id.clone())),
+            None => (value, Place::Alerts),
+        },
+        Subject::Domain if ws.workspace.domain(&value).is_some() => (value.clone(), Place::Domain(value)),
+        Subject::Website => match ws.workspace.pages.list.iter().find(|page| page.address == value) {
+            Some(page) => (page.name.clone(), Place::Page(page.id.clone())),
+            None => (value, Place::Alerts),
+        },
+        Subject::Runner => (value, Place::Runners),
+        Subject::Domain | Subject::Storage | Subject::Workspace => (value, Place::Alerts),
+    }
+}
+
+/// The line of an incident in the one list.
+pub(crate) fn line_of(ws: &Ws, incident: &Incident) -> Line {
+    let first = &incident.first;
+    let (source, place) = home_of(ws, &first.key);
+    // the app can start one service again, the mail server
+    let restarts_another = first.check.fix == Some(Fix::RestartService) && !first.key.label("unit").is_some_and(|unit| unit.starts_with("stalwart"));
+    let fix = first.check.fix.filter(|_| !restarts_another);
+    Line { id: first.check.id.clone(), level: first.check.level, source, words: first.check.words.clone(), fix, place }
+}
+
+/// Whether the line `id` of a look says what the alert says already.
+fn says_the_same(ws: &Ws, alert: &Active, id: &str) -> bool {
+    let of_server = |rest: &str| alert.key.label("server").is_some_and(|server| id == format!("server:{server}:{rest}"));
+    let of_domain = |rest: &str| alert.key.label("domain").is_some_and(|domain| id == format!("domain:{domain}:{rest}"));
+    match alert.key.name.as_str() {
+        // what an earlier look found on a server that does not answer now is as old as that look
+        alerts::SERVER_DOWN => alert.key.label("server").is_some_and(|server| id.starts_with(&format!("server:{server}:"))) && !of_server("install"),
+        "server.disk.used.pct" => of_server("disk"),
+        "server.unit.failed" => alert.key.label("unit").is_some_and(|unit| unit.starts_with("stalwart")) && (of_server("service") || of_server("ready")),
+        "mail.cert.days" => of_server("certificate"),
+        "mail.port.closed" => alert.key.label("port").is_some_and(|port| of_server(&format!("port-{port}"))),
+        "mail.dns.drift" if alert.value.get() >= 2.0 => of_domain("required") || of_domain("waiting"),
+        "mail.dns.drift" => of_domain("advised"),
+        "pages.down" => ws.workspace.pages.list.iter().any(|page| Some(page.address.as_str()) == alert.key.label("page") && id == format!("page:{}", page.id)),
+        _ => false,
+    }
+}
+
+/// The one list of what is wrong: `found` is what the looks found. What an alert says too is there once, as the alert (it knows since when),
+/// also while the alert is silenced; and what is silenced is not there.
+pub(crate) fn with_alerts(ws: &Ws, found: Vec<Line>) -> Vec<Line> {
+    let state = &ws.monitor.engine.alerts;
+    let now = now();
+    let mut lines: Vec<Line> = found
         .into_iter()
-        .map(|alert| {
-            let server = alert.key.label("server").and_then(|id| ws.workspace.server(id));
-            let domain = alert.key.label("domain").filter(|name| ws.workspace.domain(name).is_some());
-            let (source, place) = match alert.area {
-                "servers" => match server {
-                    Some(server) => (server.name.clone(), Place::Server(server.id.clone())),
-                    None => (alert.key.labels.first().map(|(_, v)| v.clone()).unwrap_or_default(), Place::Alerts),
-                },
-                "mail" => (server.map(|s| s.name.clone()).unwrap_or_default(), Place::Mail),
-                "domains" => match domain {
-                    Some(name) => (name.to_string(), Place::Domain(name.to_string())),
-                    None => (String::new(), Place::Alerts),
-                },
-                _ => (String::new(), Place::Alerts),
-            };
-            Line { id: alert.check.id, level: alert.check.level, source, words: alert.check.words, fix: alert.check.fix, place }
-        })
-        .collect()
+        .filter(|line| !alerts::is_check_silenced(state, &line.id, now) && !alerts::wrong(state).any(|alert| says_the_same(ws, alert, &line.id)))
+        .collect();
+    lines.extend(incidents(ws).iter().map(|incident| line_of(ws, incident)));
+    lines
 }
 
 // ---- what a button does ----
@@ -596,9 +725,15 @@ pub(crate) enum MonitorAct {
     ExportSave,
     ExportClose,
     RuleOn(String, bool),
-    Ack(String, Key),
-    Silence(String, Key, u64),
-    Unsilence(usize),
+    /// A pane of the page of the alerts.
+    Alerts(Pane),
+    /// Folds a part of that page open or shut.
+    Fold(Part),
+    /// Opens the page of what an alert is about.
+    Go(Place),
+    Silence { about: Box<About>, covers: Covers, how_long: HowLong },
+    /// Ends the silence over this.
+    Unsilence(Covers),
     /// Put the history timer on a server.
     InstallTimer(String),
 }
@@ -834,29 +969,62 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::ExportClose => ws.monitor.export = None,
         MonitorAct::RuleOn(id, on) => {
-            ws.workspace.monitor.set_rule_enabled(&id, on);
-            ws.monitor.engine.set_rules(&ws.workspace.monitor);
-            let events = ws.monitor.engine.judge(now());
-            tell(ws, &events);
-            kept(ws, out);
+            change_rules(ws, out, |monitor| {
+                monitor.set_rule_enabled(&id, on);
+                Ok(())
+            });
         }
-        MonitorAct::Ack(rule, key) => {
-            if alerts::acknowledge(&mut ws.monitor.engine.alerts, &rule, &key, now()) {
-                kept(ws, out);
+        MonitorAct::Alerts(pane) => ws.monitor.alerts.pane = pane,
+        MonitorAct::Fold(part) => {
+            if !ws.monitor.alerts.opened.remove(&part) {
+                ws.monitor.alerts.opened.insert(part);
             }
         }
-        MonitorAct::Silence(rule, key, seconds) => {
-            let labels = key.labels.clone();
-            match alerts::silence(&mut ws.monitor.engine.alerts, Some(&rule), &labels, now(), seconds) {
+        MonitorAct::Go(place) => go(ws, &place),
+        MonitorAct::Silence { about, covers, how_long } => {
+            let at = now();
+            match alerts::silence(&mut ws.monitor.engine.alerts, *about, covers, how_long.end(at), at) {
                 Ok(()) => kept(ws, out),
                 Err(words) => failed(ws, words),
             }
         }
-        MonitorAct::Unsilence(index) => {
-            alerts::unsilence(&mut ws.monitor.engine.alerts, index);
+        MonitorAct::Unsilence(covers) => {
+            alerts::unsilence(&mut ws.monitor.engine.alerts, &covers, now());
             kept(ws, out);
         }
         MonitorAct::InstallTimer(server) => install(ws, &server, out),
+    }
+}
+
+/// Changes the rules, and judges at once by the new ones.
+fn change_rules(ws: &mut Ws, out: &mut Vec<Effect>, change: impl FnOnce(&mut Monitor) -> Outcome<()>) {
+    // the state of the alerts goes along: a rule that asks something else starts anew
+    ws.monitor.engine.save_into(&mut ws.workspace.monitor);
+    match change(&mut ws.workspace.monitor) {
+        Ok(()) => {
+            ws.monitor.engine.set_rules(&ws.workspace.monitor);
+            let events = judge(ws, now());
+            tell(ws, &events);
+            kept(ws, out);
+        }
+        Err(words) => failed(ws, words),
+    }
+}
+
+/// Opens the page of what an alert is about.
+fn go(ws: &mut Ws, place: &Place) {
+    ws.open_section(place.section());
+    match place {
+        Place::Server(id) => ws.server_open = Some(id.clone()),
+        Place::Domain(name) => {
+            ws.tab = 1;
+            crate::ws_cloudflare::open(ws, Some(name.clone()));
+        }
+        Place::Page(id) => ws.pages_ui.page = Some(id.clone()),
+        Place::Alerts => ws.open_view(Section::Overview, View::Alerts),
+        Place::Runners => ws.open_view(Section::Runners, View::Runners),
+        Place::Versions => ws.open_view(Section::Servers, View::Versions),
+        Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup => {}
     }
 }
 

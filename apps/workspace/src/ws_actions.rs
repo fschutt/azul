@@ -770,7 +770,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         }
         crate::ws_lines::Place::Alerts => {
             ws.open_section(Section::Overview);
-            ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
+            show_view(ws, crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0));
         }
         crate::ws_lines::Place::Runners => ws.open_view(Section::Runners, crate::ws_nav::View::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
@@ -791,6 +791,8 @@ fn show_view(ws: &mut Ws, index: usize) {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
         crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
+        // what is wrong comes first, whatever was open the last time
+        crate::ws_nav::View::Alerts => ws.monitor.alerts = crate::ws_monitor::AlertsUi::default(),
         _ => {}
     }
 }

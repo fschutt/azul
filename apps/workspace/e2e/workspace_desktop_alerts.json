@@ -1,0 +1,544 @@
+[
+  {
+    "name": "azworkspace_desktop_alerts",
+    "description": "AzWorkspace on a desktop window (1280 x 800, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-alerts"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-alerts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alerts-pane"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-cert-14-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1-silence"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alerts-history-head"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rules-servers"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-quiet-head"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "alerts"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.pane",
+        "equals": "active"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alert-disk-85-srv-1-silence",
+        "command": "hour"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.silences",
+        "equals": 1
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-alerts-quiet-head"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-alerts-quiet-head"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-hour-later"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-quiet-head"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 2
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.silences",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT The hour is over and the disk is still full: the line is back"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-disk-mended"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-cert-14-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-alerts-history-head"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-alerts-history-head"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-alerts"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "rules"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-servers"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-domains"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-disk-85"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-active"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.pane",
+        "equals": "rules"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-cert-14"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-cert-14"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "active"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-cert-14-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-server-down"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-server-down-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A server does not answer: one line, and what hangs on it is folded open below it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-no-alerts"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alerts-none"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-history-head"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT Nothing is wrong: the page says so and nothing else"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -14,10 +14,11 @@
 //! | [`source_other`] | pages, runners, the storage account (seams with a "not set up" stand-in) and the counters of the workspace |
 //! | [`dashboard`] | dashboards as data: rows of panels with a query, a kind, thresholds and a unit |
 //! | [`defaults`] | the dashboards that ship, one per part of the Workspace |
-//! | [`alerts`] | rules, the state machine, silences, the history, and the lines for the check list |
+//! | [`alerts`] | rules, the state machine, silences, the history, and the lines: one for each cause |
+//! | [`condition`] | what a rule asks, what it is about, and for which of them it holds |
 //! | [`rules`] | the rules that ship |
 //! | [`saved`] | what the workspace file keeps, and the edits of dashboards |
-//! | [`own_rules`] | the rules a person makes: their check, a rehearsal over the last week, and the keep times with their cost |
+//! | [`own_rules`] | the rules a person makes or changes: their check, a rehearsal over the last week, and the keep times with their cost |
 //! | [`engine`] | what the app holds: the history in its file, the alerts, the gaps; record, backfill, judge |
 //! | [`export`] | CSV of one panel, a dashboard as JSON and back |
 //! | [`gather`] | the sources of a workspace, and which are due |
@@ -28,6 +29,7 @@
 //! time.
 
 pub mod alerts;
+pub mod condition;
 pub mod dashboard;
 pub mod defaults;
 pub mod engine;

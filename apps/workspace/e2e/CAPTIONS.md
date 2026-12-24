@@ -911,49 +911,83 @@ Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server
 
 ## workspace_desktop_monitor
 
-AzWorkspace on a desktop window (1280 x 800, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+AzWorkspace on a desktop window (1280 x 800, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, a workspace with no history yet, the form of a panel, and the CSV of a panel.
 
 1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
 2. The same dashboard over 7 days
 3. The Servers dashboard: load, memory, disks as dials, the network in and out
 4. Graphs under Servers: the server without a history timer says so and offers to install it
 5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
-6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
-7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
-8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
-9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
-10. The values of one panel as CSV, to copy or to save as a file
+6. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+7. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+8. The values of one panel as CSV, to copy or to save as a file
 
 ## workspace_phone_monitor
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, a workspace with no history yet, the form of a panel, and the CSV of a panel.
 
 1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
 2. The same dashboard over 7 days
 3. The Servers dashboard: load, memory, disks as dials, the network in and out
 4. Graphs under Servers: the server without a history timer says so and offers to install it
 5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
-6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
-7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
-8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
-9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
-10. The values of one panel as CSV, to copy or to save as a file
+6. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+7. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+8. The values of one panel as CSV, to copy or to save as a file
 
 ## workspace_desktop_monitor_dark
 
-AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, and Graphs under Servers.
 
 1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
-2. The Alerts tab in the dark mode: what fires, the rules and the history
-3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+2. Graphs under Servers in the dark mode: the server without a history timer and its Install button
 
 ## workspace_phone_monitor_dark
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, and Graphs under Servers.
 
 1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
-2. The Alerts tab in the dark mode: what fires, the rules and the history
-3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+2. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+
+## workspace_desktop_alerts
+
+AzWorkspace on a desktop window (1280 x 800, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
+3. The hour is over and the disk is still full: the line is back
+4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
+5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+6. A server does not answer: one line, and what hangs on it is folded open below it
+7. Nothing is wrong: the page says so and nothing else
+
+## workspace_phone_alerts
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
+3. The hour is over and the disk is still full: the line is back
+4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
+5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+6. A server does not answer: one line, and what hangs on it is folded open below it
+7. Nothing is wrong: the page says so and nothing else
+
+## workspace_desktop_alerts_dark
+
+AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora): the alerts, with invented history: what is wrong now, a server that does not answer with all that hangs on it as one line, and the rules.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. A server does not answer: one line, and what hangs on it is folded open below it
+3. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+
+## workspace_phone_alerts_dark
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora): the alerts, with invented history: what is wrong now, a server that does not answer with all that hangs on it as one line, and the rules.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. A server does not answer: one line, and what hangs on it is folded open below it
+3. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
 
 ## workspace_desktop_drive
 

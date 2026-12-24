@@ -460,13 +460,13 @@ fn an_alert_that_fires_is_told_once_and_a_line_of_the_list_that_belongs_to_its_p
     let mut ws = window();
     ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
     let server = ws.workspace.servers[0].id.clone();
-    let lines = lines(&ws);
+    let lines = ws.lines();
     let disk = lines.iter().find(|l| l.id.starts_with("alert:disk-85")).expect("the disk line");
-    assert_eq!(disk.place, Place::Server(server));
+    assert_eq!(disk.place, Place::Server(server.clone()));
     assert_eq!(disk.level, Level::Warn);
     assert_eq!(disk.source, ws.workspace.servers[0].name);
     let cert = lines.iter().find(|l| l.id.starts_with("alert:cert-14")).expect("the certificate line");
-    assert_eq!(cert.place, Place::Mail);
+    assert_eq!(cert.place, Place::Server(server), "the certificate is on the server: its repair runs there");
     assert!(cert.fix.is_some(), "the certificate can be asked for again");
 
     // a window that starts with no memory of the alerts judges them again and asks once
@@ -491,6 +491,41 @@ fn an_answer_with_nothing_in_it_ends_the_look_and_changes_nothing_else() {
     let next = apply(&mut ws, answer);
     assert!(!ws.monitor.busy && !next.save && next.jobs.is_empty());
     assert_eq!(ws.monitor.engine.looked_at, at);
+}
+
+/// What an alert says already is not said a second time by the look at the server, whatever the look finds.
+#[test]
+fn what_an_alert_and_a_look_both_found_is_one_line() {
+    let mut ws = window();
+    ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
+    let server = ws.workspace.servers[0].id.clone();
+    let line = |check: &str| Line { id: format!("server:{server}:{check}"), level: Level::Warn, source: String::new(), words: Words::new("azworkspace-alerts-none"), fix: None, place: Place::Server(server.clone()) };
+    let ids: Vec<String> = with_alerts(&ws, vec![line("disk"), line("certificate"), line("ptr")]).into_iter().map(|line| line.id).collect();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert!(ids.iter().any(|id| id.ends_with(":ptr")) && !ids.iter().any(|id| id.ends_with(":disk") || id.ends_with(":certificate")));
+}
+
+/// Found on the page: the repair of an alert about any service started the mail server again.
+#[test]
+fn only_the_service_that_the_app_can_start_again_offers_it() {
+    let mut ws = window();
+    ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
+    let server = ws.workspace.servers[0].id.clone();
+    for (unit, offered) in [("stalwart-mail.service", true), ("nginx.service", false)] {
+        let mut broken = Collected::default();
+        broken.put(&MetricLimits::default(), "server.unit.failed", &[("server", server.as_str()), ("unit", unit)], Kind::State, 2.0);
+        let at = now();
+        for minute in (0..6).rev() {
+            ws.monitor.engine.record_from(broken.clone(), at - minute * 60, &["test".to_string()]);
+        }
+        let _events = judge(&mut ws, at);
+        let found = incidents(&ws).into_iter().find(|incident| incident.first.key.label("unit") == Some(unit)).expect("the alert of the service");
+        assert_eq!(line_of(&ws, &found).fix.is_some(), offered, "{unit}");
+        let mut fine = Collected::default();
+        fine.put(&MetricLimits::default(), "server.unit.failed", &[("server", server.as_str()), ("unit", unit)], Kind::State, 0.0);
+        ws.monitor.engine.record_from(fine, at, &["test".to_string()]);
+        ws.monitor.engine.alerts = AlertState::default();
+    }
 }
 
 /// Found with three real servers: a key that the app keeps has no file, so every server whose key was pasted or made here "did not

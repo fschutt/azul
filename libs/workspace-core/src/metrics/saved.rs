@@ -1,10 +1,10 @@
 //! What the workspace file keeps of the monitor: the settings, the dashboards the user made, the rules
-//! the user made or turned off, and the state of the alerts. (The numbers themselves are in a ring
+//! the user made, changed or turned off, and the state of the alerts. (The numbers themselves are in a ring
 //! file of their own, next to the workspace file.) Every operation here is a plain function on the
 //! data: the app calls it and saves.
 //!
 //! The shipped dashboards and rules are not saved. They are generated, so a new version can improve
-//! them; only the choice "off" is kept.
+//! them; only what the user changed about a rule is kept, and the choice "off".
 
 use azlin_metrics::{retention::TIERS, Key, Limits, Retention};
 use serde::{Deserialize, Serialize};
@@ -28,10 +28,12 @@ pub struct EditLimits {
     pub thresholds: usize,
     pub filters: usize,
     pub rules: usize,
+    /// The servers (domains, websites) a rule can name.
+    pub scope: usize,
 }
 
 /// The caps (one place).
-pub static LIMITS: EditLimits = EditLimits { dashboards: 20, rows: 30, panels_per_row: 4, panels: 60, title_chars: 60, thresholds: 6, filters: 8, rules: 50 };
+pub static LIMITS: EditLimits = EditLimits { dashboards: 20, rows: 30, panels_per_row: 4, panels: 60, title_chars: 60, thresholds: 6, filters: 8, rules: 50, scope: 50 };
 
 /// The layout of the saved part.
 pub const FORMAT: u32 = 1;
@@ -98,6 +100,8 @@ pub struct Monitor {
     pub dashboards: Vec<Dashboard>,
     /// The rules the user made.
     pub custom_rules: Vec<Rule>,
+    /// The shipped rules the user changed, by their id. (`off` says which are off.)
+    pub changed: Vec<Rule>,
     /// The ids of the shipped rules that are turned off.
     pub off: Vec<String>,
     pub alerts: AlertState,
@@ -107,7 +111,7 @@ pub struct Monitor {
 
 impl Default for Monitor {
     fn default() -> Monitor {
-        Monitor { format: FORMAT, settings: Settings::default(), dashboards: Vec::new(), custom_rules: Vec::new(), off: Vec::new(), alerts: AlertState::default(), counter: 1 }
+        Monitor { format: FORMAT, settings: Settings::default(), dashboards: Vec::new(), custom_rules: Vec::new(), changed: Vec::new(), off: Vec::new(), alerts: AlertState::default(), counter: 1 }
     }
 }
 
@@ -169,11 +173,14 @@ impl Monitor {
         id
     }
 
-    /// The shipped rules (those that are off say so) and the rules the user made.
+    /// The shipped rules (as the user changed them; those that are off say so) and the rules the user made.
     #[must_use]
     pub fn rules(&self) -> Vec<Rule> {
         let mut all = rules::default_rules();
         for rule in &mut all {
+            if let Some(changed) = self.changed.iter().find(|changed| changed.id == rule.id) {
+                *rule = changed.clone();
+            }
             rule.enabled = !self.off.contains(&rule.id);
         }
         all.extend(self.custom_rules.iter().cloned());

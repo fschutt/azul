@@ -477,13 +477,20 @@ extern "C" fn on_switch<H: CommandHost>(mut data: RefAny, mut info: CallbackInfo
 /// Something that is on or off, with its words before the switch. `act` turns it over.
 #[must_use]
 pub fn switch<H: CommandHost>(app: &RefAny, id: &str, words: &str, is_on: bool, act: H::Act) -> Dom {
+    let control = bare_switch::<H>(app, id, words, is_on, act);
+    crate::pieces::flex_row("gap: 8px; flex-shrink: 0;", vec![crate::pieces::block("font-size: 13px;", crate::pieces::text(label(words))), control])
+}
+
+/// A switch in a row that says already what it is for (a line of a table): `name` is what a screen reader says.
+#[must_use]
+pub fn bare_switch<H: CommandHost>(app: &RefAny, id: &str, name: &str, is_on: bool, act: H::Act) -> Dom {
     let control = Switch::create(is_on)
-        .with_accessibility_name(label(words))
+        .with_accessibility_name(label(name))
         .with_on_toggle(run_ref::<H>(app, act), on_switch::<H> as SwitchOnToggleCallbackType)
         .dom()
         .with_id(s(id));
     let height = if is_phone::<H>(app) { "min-height: 44px;" } else { "" };
-    crate::pieces::flex_row(&format!("gap: 8px; flex-shrink: 0; {height}"), vec![crate::pieces::block("font-size: 13px;", crate::pieces::text(label(words))), control])
+    crate::pieces::flex_row(&format!("flex-shrink: 0; {height}"), vec![control])
 }
 
 // ---- by name ----

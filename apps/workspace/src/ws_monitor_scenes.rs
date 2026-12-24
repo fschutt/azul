@@ -7,6 +7,9 @@
 //! four hours ago, its certificate has 12 days left, and its mail queue swelled to 61 messages
 //! about eight hours ago and drained again. So the Alerts tab has two firing alerts and one that
 //! fired and resolved, and the charts have something to show.
+//!
+//! Two scenes go on from what the window shows: an hour passes for the alerts (`monitor-hour-later`), and the disk is emptied and stays so
+//! (`monitor-disk-mended`).
 
 use std::f64::consts::TAU;
 
@@ -14,6 +17,7 @@ use azworkspace_core::{
     admin_model::{self, NewServer, ServerRole, Workspace},
     limits::Limits,
     metrics::{
+        alerts::{End, What},
         dashboard::{Panel, PanelKind, Title},
         source::{Collected, Gap, Part},
         source_drive, source_mail,
@@ -26,18 +30,22 @@ use azworkspace_core::{
 use crate::{
     ws::Ws,
     ws_e2e::{made_key, reset},
-    ws_monitor::{now, open_dashboard, Editor, Export},
+    ws_monitor::{now, open_dashboard, Editor, Export, Pane},
     ws_nav::{Section, View},
 };
 
 /// The scenes of the monitor.
-pub(crate) static NAMES: [&str; 10] = [
+pub(crate) static NAMES: [&str; 14] = [
     "monitor-overview",
     "monitor-servers",
     "monitor-mail",
     "monitor-domains",
     "monitor-empty",
     "monitor-alerts",
+    "monitor-server-down",
+    "monitor-no-alerts",
+    "monitor-hour-later",
+    "monitor-disk-mended",
     "monitor-editor",
     "monitor-export",
     "monitor-arrange",
@@ -91,6 +99,8 @@ struct Shape {
     members: usize,
     disk_end: f64,
     cert_days: f64,
+    /// For how many seconds before the end the mail server has not answered.
+    down_for: u64,
 }
 
 /// What every source gave at `t`, `age` seconds before the end of the history.
@@ -104,6 +114,14 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
         let server = host.id.as_str();
         let at = |what: u64| noise(index, host.salt + what);
         let one = &[("server", server)];
+        if host.hot && age < shape.down_for {
+            // a server that does not answer gives no numbers: what is known is seen from here
+            out.put(&limits, "server.reach.down", one, Kind::State, 2.0);
+            for port in ["25", "465", "587", "993"] {
+                out.put(&limits, "mail.port.closed", &[("server", server), ("port", port), ("from", "app")], Kind::State, 1.0);
+            }
+            continue;
+        }
         let cpu = 14.0 + 9.0 * wave(t, DAY as f64) + 6.0 * at(1);
         out.put(&limits, "server.cpu.pct", one, Kind::Gauge, cpu);
         out.put(&limits, "server.load.1m", one, Kind::Gauge, cpu / 50.0 + 0.1 * at(2));
@@ -200,7 +218,7 @@ fn workspace() -> Workspace {
 
 /// Puts a week of invented history into the window, and the state the history timers and the parts
 /// that are not set up would have left.
-fn seed(ws: &mut Ws) {
+fn seed(ws: &mut Ws, down_for: u64) {
     let hosts: Vec<Host> = ws
         .workspace
         .servers
@@ -208,7 +226,7 @@ fn seed(ws: &mut Ws) {
         .enumerate()
         .map(|(i, s)| Host { id: s.id.clone(), mail: s.roles.contains(&ServerRole::Mail), hot: i == 0, salt: 100 * (i as u64 + 1) })
         .collect();
-    let shape = Shape { hosts, domains: ws.workspace.domains.iter().map(|d| d.name.clone()).collect(), members: ws.workspace.people.len(), disk_end: 88.0, cert_days: 12.0 };
+    let shape = Shape { hosts, domains: ws.workspace.domains.iter().map(|d| d.name.clone()).collect(), members: ws.workspace.people.len(), disk_end: 88.0, cert_days: 12.0, down_for };
     let end = now();
     let start = end - SPAN;
     let mut t = start;
@@ -222,9 +240,9 @@ fn seed(ws: &mut Ws) {
         t += if end - t > DAY { COARSE } else { FINE };
         index += 1;
     }
+    ws.monitor.engine.record(collected_at(&shape, end, start, end, index), end);
+    let _events = crate::ws_monitor::judge(ws, end);
     let engine = &mut ws.monitor.engine;
-    engine.record(collected_at(&shape, end, start, end, index), end);
-    let _events = engine.judge(end);
     engine.looked_at = end;
     for host in &shape.hosts {
         // the build server has no history timer yet: its numbers were taken while the window was open
@@ -268,23 +286,69 @@ fn seed_fresh(ws: &mut Ws) {
     engine.looked_at = at;
 }
 
+/// Time passes for the alerts: all they remember is `seconds` older, and they are judged again.
+fn later(ws: &mut Ws, seconds: u64) {
+    let back = |t: &mut Time| *t = t.saturating_sub(seconds);
+    let back_to = |end: &mut End| match end {
+        End::At(at) => back(at),
+        End::Mended => {}
+    };
+    let state = &mut ws.monitor.engine.alerts;
+    for active in &mut state.active {
+        back(&mut active.since);
+        back(&mut active.fired_at);
+        back(&mut active.last_seen);
+    }
+    for silence in &mut state.quiet {
+        back(&mut silence.from);
+        back_to(&mut silence.end);
+    }
+    for change in &mut state.log {
+        back(&mut change.t);
+        match &mut change.what {
+            What::Silenced(end) => back_to(end),
+            What::Fired | What::Returned | What::Resolved => {}
+        }
+    }
+    for told in &mut state.notified {
+        back(&mut told.at);
+    }
+    let _events = crate::ws_monitor::judge(ws, now());
+}
+
+/// The disk of the first server is emptied, and is so for long enough that its alert ends.
+fn disk_mended(ws: &mut Ws) {
+    let Some(server) = ws.workspace.servers.first().map(|server| server.id.clone()) else { return };
+    let mut out = Collected::default();
+    out.put(&MetricLimits::default(), "server.disk.used.pct", &[("server", server.as_str()), ("mount", "/")], Kind::Gauge, 41.0);
+    let at = now();
+    ws.monitor.engine.record_from(out, at, &["scene".to_string()]);
+    let _events = crate::ws_monitor::judge(ws, at);
+    later(ws, 2 * azworkspace_core::metrics::alerts::CLEAR_AFTER);
+}
+
 /// Puts the window into the scene `name`.
 pub(crate) fn apply(ws: &mut Ws, name: &str) {
+    match name {
+        "monitor-hour-later" => return later(ws, HOUR),
+        "monitor-disk-mended" => return disk_mended(ws),
+        _ => {}
+    }
     if name == "monitor-fresh" {
         reset(ws, Workspace::default());
         seed_fresh(ws);
         return open(ws, Section::Overview, View::Graphs);
     }
     reset(ws, workspace());
-    if name != "monitor-empty" {
-        seed(ws);
+    if !["monitor-empty", "monitor-no-alerts"].contains(&name) {
+        seed(ws, if name == "monitor-server-down" { 45 * 60 } else { 0 });
     }
     match name {
         "monitor-servers" | "monitor-mail" | "monitor-domains" => {
             open(ws, Section::Overview, View::Graphs);
             ws.monitor.dashboard = name.trim_start_matches("monitor-").to_string();
         }
-        "monitor-alerts" => open(ws, Section::Overview, View::Alerts),
+        "monitor-alerts" | "monitor-server-down" | "monitor-no-alerts" => open(ws, Section::Overview, View::Alerts),
         "monitor-editor" => {
             open(ws, Section::Overview, View::Graphs);
             if let Some(id) = own_dashboard(ws) {
@@ -334,8 +398,13 @@ pub(crate) fn state(ws: &Ws) -> serde_json::Value {
         "panels": panels,
         "series": m.engine.store().len(),
         "firing": alerts.active.iter().filter(|a| a.phase == azworkspace_core::metrics::alerts::Phase::Firing).count(),
-        "history": alerts.history.len(),
-        "silences": alerts.silences.len(),
+        "incidents": crate::ws_monitor::incidents(ws).len(),
+        "history": alerts.log.len(),
+        "silences": alerts.quiet.len(),
+        "pane": match m.alerts.pane {
+            Pane::Active => "active",
+            Pane::Rules => "rules",
+        },
         "rules": m.engine.rules.len(),
         "gaps": m.engine.all_gaps().len(),
         "editor": m.editor.is_some(),

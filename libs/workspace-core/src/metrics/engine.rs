@@ -12,7 +12,7 @@ use azlin_metrics::{journal::Journal, query, store::Store, Answer, Limits, Query
 
 use crate::{
     metrics::{
-        alerts::{self, AlertLine, AlertState, Event, Rule},
+        alerts::{self, AlertState, Event, Incident, Places, Rule, Speech},
         saved::Monitor,
         source::{Collected, Gap},
         source_server::{self, Backfill, Fetched, Sampler},
@@ -30,6 +30,8 @@ pub struct Engine {
     loose: Store,
     pub rules: Vec<Rule>,
     pub alerts: AlertState,
+    /// What stands on which server, for what the numbers do not say (a website).
+    pub places: Places,
     /// The gaps of the newest look at the sources.
     pub gaps: Vec<Gap>,
     /// The gaps of the servers' own history timers (by server id).
@@ -55,6 +57,7 @@ impl Engine {
             loose: Store::new(Limits::default(), retention),
             rules: monitor.rules(),
             alerts: monitor.alerts.clone(),
+            places: Places::default(),
             gaps: Vec::new(),
             sampler_gaps: BTreeMap::new(),
             samplers: BTreeMap::new(),
@@ -232,15 +235,15 @@ impl Engine {
 
     /// Judges the alerts at `now`. What changed is returned: the app tells the user of what wants it.
     pub fn judge(&mut self, now: Time) -> Vec<Event> {
-        let (next, events) = alerts::evaluate(self.store(), &self.rules, &self.alerts, now);
+        let (next, events) = alerts::evaluate(self.store(), &self.rules, &self.places, &self.alerts, now);
         self.alerts = next;
         events
     }
 
-    /// The lines of the check list for the alerts that fire now.
+    /// What is wrong now and not silenced, one line for each cause.
     #[must_use]
-    pub fn lines(&self, now: Time, name_of: &dyn Fn(&str, &str) -> Option<String>) -> Vec<AlertLine> {
-        alerts::lines(&self.alerts, &self.rules, now, name_of)
+    pub fn incidents(&self, now: Time, speech: Speech<'_>) -> Vec<Incident> {
+        alerts::incidents(&self.alerts, &self.rules, &self.places, now, speech)
     }
 
     /// Runs a query against the history.
@@ -249,9 +252,10 @@ impl Engine {
         query::run(self.store(), query, now)
     }
 
-    /// Takes the rules from the workspace file again (the user turned one on or off).
+    /// Takes the rules from the workspace file again (the user changed one), with the alerts and silences that are left of them.
     pub fn set_rules(&mut self, monitor: &Monitor) {
         self.rules = monitor.rules();
+        self.alerts = monitor.alerts.clone();
     }
 
     /// Puts what the file keeps of the alerts back into `monitor`.

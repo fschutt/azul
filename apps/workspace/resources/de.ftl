@@ -909,23 +909,23 @@ azworkspace-metric-workspace-domains-count = Domains
 azworkspace-alert-server-down = { $server } antwortet nicht.
 azworkspace-alert-server-down-name = Server antwortet nicht
 azworkspace-alert-disk-85 = Die Platte { $mount } auf { $server } ist zu { $value } voll.
-azworkspace-alert-disk-85-name = Platte zu mehr als 85 % voll
-azworkspace-alert-disk-95 = Die Platte { $mount } auf { $server } ist fast voll: { $value }.
-azworkspace-alert-disk-95-name = Platte zu mehr als 95 % voll
-azworkspace-alert-inodes-90 = { $mount } auf { $server } hat { $value } seiner Dateieinträge belegt.
-azworkspace-alert-inodes-90-name = Über 90 % der Dateieinträge belegt
-azworkspace-alert-mem-90 = { $server } nutzt { $value } seines Speichers.
-azworkspace-alert-mem-90-name = Arbeitsspeicher zu mehr als 90 % belegt
-azworkspace-alert-cpu-90 = { $server } ist seit einiger Zeit ausgelastet: { $value } des Prozessors.
-azworkspace-alert-cpu-90-name = Prozessor über 90 %
+azworkspace-alert-disk-85-name = Platte wird voll
+azworkspace-alert-disk-95 = Die Platte { $mount } auf { $server } ist zu { $value } voll.
+azworkspace-alert-disk-95-name = Platte fast voll
+azworkspace-alert-inodes-90 = { $value } der Inodes von { $mount } auf { $server } sind belegt.
+azworkspace-alert-inodes-90-name = Inodes fast aufgebraucht
+azworkspace-alert-mem-90 = { $server } nutzt { $value } des Arbeitsspeichers.
+azworkspace-alert-mem-90-name = Arbeitsspeicher fast voll
+azworkspace-alert-cpu-90 = { $server } nutzt { $value } des Prozessors.
+azworkspace-alert-cpu-90-name = Prozessor ausgelastet
 azworkspace-alert-unit-failed = Der Dienst { $unit } auf { $server } ist ausgefallen.
 azworkspace-alert-unit-failed-name = Dienst ausgefallen
 azworkspace-alert-reboot-needed = { $server } braucht einen Neustart, um ein Update abzuschließen.
 azworkspace-alert-reboot-needed-name = Neustart nötig
 azworkspace-alert-cert-14 = Das Zertifikat von { $server } läuft in { $value } ab.
-azworkspace-alert-cert-14-name = Zertifikat läuft in unter 14 Tagen ab
-azworkspace-alert-cert-3 = Das Zertifikat von { $server } läuft sehr bald ab, in { $value }.
-azworkspace-alert-cert-3-name = Zertifikat läuft in unter 3 Tagen ab
+azworkspace-alert-cert-14-name = Zertifikat läuft bald ab
+azworkspace-alert-cert-3 = Das Zertifikat von { $server } läuft in { $value } ab.
+azworkspace-alert-cert-3-name = Zertifikat läuft in Kürze ab
 azworkspace-alert-queue-growing = Die Mail-Warteschlange von { $server } wächst weiter. Jetzt warten { $value } Nachrichten.
 azworkspace-alert-queue-growing-name = Mail-Warteschlange wächst
 azworkspace-alert-port-closed-server = Auf Port { $port } von { $server } lauscht kein Dienst.
@@ -933,28 +933,31 @@ azworkspace-alert-port-closed-server-name = Mail-Port auf dem Server geschlossen
 azworkspace-alert-port-closed-app = Port { $port } von { $server } ist von diesem Computer aus nicht erreichbar.
 azworkspace-alert-port-closed-app-name = Mail-Port von hier nicht erreichbar
 azworkspace-alert-sync-lag-1h = Mail auf { $server } wartet seit { $value } darauf, in den Speicher zu kommen.
-azworkspace-alert-sync-lag-1h-name = Mail-Sicherung über eine Stunde im Rückstand
-azworkspace-alert-sync-lag-1d = Mail auf { $server } erreicht den Speicher nicht. Die älteste wartet seit { $value }.
-azworkspace-alert-sync-lag-1d-name = Mail-Sicherung über einen Tag im Rückstand
+azworkspace-alert-sync-lag-1h-name = Mail-Sicherung im Rückstand
+azworkspace-alert-sync-lag-1d = Mail auf { $server } wartet seit { $value } darauf, in den Speicher zu kommen.
+azworkspace-alert-sync-lag-1d-name = Mail-Sicherung weit im Rückstand
 azworkspace-alert-storage-waiting = { $server } wartet auf den Speicher.
 azworkspace-alert-storage-waiting-name = Server wartet auf den Speicher
 azworkspace-alert-storage-down = { $server } erreicht den Speicher nicht.
 azworkspace-alert-storage-down-name = Speicher vom Server nicht erreichbar
-azworkspace-alert-failed-files = Einige Dateien auf { $server } konnten nicht im Speicher gesichert werden: { $value }.
+azworkspace-alert-failed-files = Dateien auf { $server }, die nicht im Speicher gesichert werden konnten: { $value }
 azworkspace-alert-failed-files-name = Dateien nicht im Speicher gesichert
 azworkspace-alert-drift = Der DNS-Eintrag { $check } von { $domain } ist falsch.
 azworkspace-alert-drift-name = Falscher DNS-Eintrag
 azworkspace-alert-drift-required = Der DNS-Eintrag { $check } von { $domain } fehlt oder ist falsch.
 azworkspace-alert-drift-required-name = Nötiger DNS-Eintrag fehlt oder ist falsch
-azworkspace-alert-domain-expiry-30 = { $domain } läuft in { $value } ab. Bald verlängern.
-azworkspace-alert-domain-expiry-30-name = Domain läuft in unter 30 Tagen ab
-azworkspace-alert-domain-expiry-7 = { $domain } läuft sehr bald ab, in { $value }. Jetzt verlängern.
-azworkspace-alert-domain-expiry-7-name = Domain läuft in unter 7 Tagen ab
+azworkspace-alert-domain-expiry-30 = { $domain } läuft in { $value } ab.
+azworkspace-alert-domain-expiry-30-name = Domain läuft bald ab
+azworkspace-alert-domain-expiry-7 = { $domain } läuft in { $value } ab.
+azworkspace-alert-domain-expiry-7-name = Domain läuft in Kürze ab
 azworkspace-alert-pages-down = Die Website { $page } antwortet nicht.
 azworkspace-alert-pages-down-name = Website antwortet nicht
-azworkspace-alert-runner-offline = Der Runner { $runner } ist offline.
-azworkspace-alert-runner-offline-name = Runner offline
-azworkspace-alert-custom = { $name }: { $value }. Die Grenze ist { $limit }.
+azworkspace-alert-runner-offline = Der Runner { $runner } antwortet nicht.
+azworkspace-alert-runner-offline-name = Runner antwortet nicht
+azworkspace-alert-custom = { $name }: { $place }, { $value }
+azworkspace-alert-custom-state = { $name }: { $place }
+azworkspace-alert-expired-certificate = Das Zertifikat von { $place } ist abgelaufen.
+azworkspace-alert-expired-domain = Die Domain { $place } ist abgelaufen.
 azworkspace-gap-app-only-queue = Die Mail-Warteschlange wird nur gelesen, solange diese App geöffnet ist.
 azworkspace-gap-app-only-certificate = Das Zertifikat wird nur gelesen, solange diese App geöffnet ist.
 azworkspace-gap-app-only-ports-outside = Die Mail-Ports werden von diesem Computer aus nur geprüft, solange diese App geöffnet ist.
@@ -1011,7 +1014,9 @@ azworkspace-monitor-no-rule = Diese Regel gibt es nicht, oder sie gehört zur Ap
 azworkspace-monitor-rule-counter = Dieser Wert wächst nur. Eine Regel kann fragen, um wie viel er steigt.
 azworkspace-monitor-rule-filter = Der Filter nennt ein Merkmal, das kein Messwert haben kann.
 azworkspace-monitor-rule-long = Die Minutenwerte werden nicht so lange behalten. Höchstens { $hours } Stunden.
-azworkspace-monitor-rule-state = Wählen Sie „Warnung“ oder „Aktion erforderlich“.
+azworkspace-monitor-rule-state = Diese Bedingung passt nicht zu diesem Messwert.
+azworkspace-monitor-rule-name = Namen eingeben
+azworkspace-monitor-rule-scope = Mindestens einen Eintrag wählen, oder alle.
 azworkspace-monitor-rule-value = Diesen Wert hat dieser Messwert nie.
 azworkspace-monitor-rule-window = Die Minuten fehlen, in denen der Wert steigt.
 
@@ -1102,40 +1107,145 @@ azworkspace-monitor-install-no-program = Das Sicherungsprogramm ist noch nicht a
 azworkspace-monitor-install-old-program = Das Programm auf diesem Server ist für den Verlauf zu alt. Zuerst aktualisieren.
 azworkspace-monitor-install-failed = Der Verlauf ließ sich auf dem Server nicht einrichten (Code { $code }).
 azworkspace-monitor-threshold-invalid = Ein Grenzwert muss eine Zahl sein.
-azworkspace-monitor-rule-when = { $metric } { $op } { $value }
-azworkspace-monitor-rule-rises = { $metric } steigt um { $value } innerhalb von { $minutes } Minuten
-azworkspace-monitor-rule-for = { $minutes ->
-    [one] eine Minute lang
-   *[other] { $minutes } Minuten lang
+
+## Die Seite der Warnungen
+azworkspace-alerts-active = { $count ->
+    [0] Aktiv
+    [one] Aktiv ({ $count })
+   *[other] Aktiv ({ $count })
 }
-azworkspace-alerts-none = Im Moment meldet sich nichts
-azworkspace-alerts-count = { $count ->
-    [one] Eine Warnung ist aktiv.
-   *[other] { $count } Warnungen sind aktiv.
-}
-azworkspace-alerts-firing = Jetzt aktiv
-azworkspace-alerts-quiet = Alle Regeln sind ruhig.
-azworkspace-alerts-since = Begann { $ago }.
-azworkspace-alerts-seen = Als gesehen markiert.
-azworkspace-alerts-silenced = Es ist stumm geschaltet.
-azworkspace-alerts-ack = Gesehen
-azworkspace-alerts-silence-hour = 1 Stunde stummschalten
-azworkspace-alerts-silence-day = 1 Tag stummschalten
-azworkspace-alerts-silences = Stumm geschaltet
-azworkspace-alerts-silence-line = { $rule } ist stumm geschaltet bis { $until }.
-azworkspace-alerts-every-rule = Jede Regel
-azworkspace-alerts-unsilence = Stummschaltung aufheben
 azworkspace-alerts-rules = Regeln
-azworkspace-alerts-turn-off = Ausschalten
-azworkspace-alerts-turn-on = Einschalten
-azworkspace-alerts-look = Warnungen
-azworkspace-alerts-broken = Aktion erforderlich
+azworkspace-alerts-none = Keine Warnungen
+azworkspace-alerts-rules-none = Keine Regeln
+azworkspace-alerts-since = seit { $span }
+azworkspace-alerts-since-now = gerade eben
+azworkspace-alerts-more-follow = { $count ->
+    [one] 1 weitere Warnung deswegen
+   *[other] { $count } weitere Warnungen deswegen
+}
+azworkspace-alerts-more-alike = { $count ->
+    [one] 1 weitere
+   *[other] { $count } weitere
+}
+azworkspace-alerts-silence-button = Stumm schalten
+azworkspace-alerts-hush-hour-label = 1 Stunde
+azworkspace-alerts-hush-hours-label = 8 Stunden
+azworkspace-alerts-hush-day-label = 1 Tag
+azworkspace-alerts-hush-mended-label = Bis behoben
+azworkspace-alerts-open-place = Seite öffnen
+azworkspace-alerts-open-rule = Regel anzeigen
+azworkspace-alerts-quiet = Stumm ({ $count })
+azworkspace-alerts-until = bis { $moment }
+azworkspace-alerts-until-mended = bis behoben
+azworkspace-alerts-unsilence-button = Stummschaltung beenden
 azworkspace-alerts-history = Verlauf
-azworkspace-alerts-history-none = Es hat sich noch nichts gemeldet.
-azworkspace-alerts-did-fire = hat sich gemeldet
-azworkspace-alerts-did-resolve = behoben
-azworkspace-alerts-did-ack = wurde als gesehen markiert
-azworkspace-alerts-did-silence = wurde stumm geschaltet
+azworkspace-alerts-gone-rule = Gelöschte Regel
+azworkspace-alerts-did-fire = Aufgetreten
+azworkspace-alerts-did-silence = Stumm { $until }
+azworkspace-alerts-did-return = Stummschaltung beendet
+azworkspace-alerts-did-resolve = Behoben
+azworkspace-severity-note = Hinweis
+azworkspace-severity-warning = Warnung
+azworkspace-severity-critical = Kritisch
+azworkspace-tell-device = Auf diesem Gerät
+azworkspace-tell-nobody = Nur in der Liste
+azworkspace-rule-name-label = Name
+azworkspace-rule-condition-label = Bedingung
+azworkspace-rule-lasts-label = Dauer
+azworkspace-rule-severity-label = Schweregrad
+azworkspace-rule-tell-label = Mitteilung
+azworkspace-rule-at-once = sofort
+azworkspace-rule-only-for = Nur { $names }
+azworkspace-condition-over = { $what } über { $value }
+azworkspace-condition-under = { $what } unter { $value }
+azworkspace-condition-any = { $what }: mindestens 1
+azworkspace-condition-rises = { $what }: in { $span } um mehr als { $value } gestiegen
+azworkspace-condition-from-here = { $condition }, von diesem Gerät aus
+azworkspace-condition-from-server = { $condition }, auf dem Server selbst
+azworkspace-condition-lasts = { $condition }, { $span } lang
+azworkspace-span-seconds = { $count ->
+    [one] 1 Sekunde
+   *[other] { $count } Sekunden
+}
+azworkspace-span-minutes = { $count ->
+    [one] 1 Minute
+   *[other] { $count } Minuten
+}
+azworkspace-span-hours = { $count ->
+    [one] 1 Stunde
+   *[other] { $count } Stunden
+}
+azworkspace-span-days = { $count ->
+    [one] 1 Tag
+   *[other] { $count } Tage
+}
+azworkspace-span-in-days = { $count ->
+    [0] weniger als einem Tag
+    [one] 1 Tag
+   *[other] { $count } Tagen
+}
+
+## Was eine Regel der Warnungen fragt
+azworkspace-when-server-cpu-pct = Prozessor
+azworkspace-when-server-load-1m = Last (1 Minute)
+azworkspace-when-server-load-5m = Last (5 Minuten)
+azworkspace-when-server-load-15m = Last (15 Minuten)
+azworkspace-when-server-mem-used-pct = Arbeitsspeicher
+azworkspace-when-server-mem-avail-bytes = Freier Arbeitsspeicher
+azworkspace-when-server-swap-used-pct = Auslagerungsspeicher
+azworkspace-when-server-disk-used-pct = Platte
+azworkspace-when-server-disk-inodes-pct = Inodes
+azworkspace-when-server-net-rx-bytes = Empfangene Daten
+azworkspace-when-server-net-tx-bytes = Gesendete Daten
+azworkspace-when-server-uptime-seconds = Laufzeit
+azworkspace-when-server-reboot-needed = Neustart nötig
+azworkspace-when-server-units-failed = Ausgefallene Dienste
+azworkspace-when-server-unit-failed = Dienst ausgefallen
+azworkspace-when-server-journal-errors = Fehler im Protokoll
+azworkspace-when-server-reach-ms = Antwortzeit
+azworkspace-when-server-reach-down = Server antwortet nicht
+azworkspace-when-mail-queue-length = Mail-Warteschlange
+azworkspace-when-mail-port-closed = Mail-Port geschlossen
+azworkspace-when-mail-cert-days = Restlaufzeit des Zertifikats
+azworkspace-when-mail-cert-days-under = Zertifikat läuft in weniger als { $value } ab
+azworkspace-when-mail-dns-drift = DNS-Eintrag falsch
+azworkspace-when-mail-dns-drift-broken = Nötiger DNS-Eintrag fehlt oder ist falsch
+azworkspace-when-mail-delivered-count = Im Speicher gesicherte Mail
+azworkspace-when-mail-failed-count = Fehlgeschlagene Mail
+azworkspace-when-mail-rep-rdns-failed = Reverse-DNS nicht bestätigt
+azworkspace-when-mail-rep-listed-count = Sperrlisten, die den Server nennen
+azworkspace-when-mail-rep-bounce-percent = Abgelehnte Mail
+azworkspace-when-mail-rep-dmarc-pass-percent = Mail, die DMARC besteht
+azworkspace-when-drive-spool-bytes = Noch nicht gesicherte Mail
+azworkspace-when-drive-spool-files = Noch nicht gesicherte Dateien
+azworkspace-when-drive-unsynced-oldest-seconds = Rückstand der Mail-Sicherung
+azworkspace-when-drive-ack-age-seconds = Zeit seit der letzten Antwort des Speichers
+azworkspace-when-drive-storage-down = Server wartet auf den Speicher
+azworkspace-when-drive-storage-down-broken = Server erreicht den Speicher nicht
+azworkspace-when-drive-failed-files = Nicht im Speicher gesicherte Dateien
+azworkspace-when-domain-records-drift = DNS-Einträge falsch
+azworkspace-when-domain-records-drift-broken = Nötige DNS-Einträge fehlen oder sind falsch
+azworkspace-when-domain-records-missing = Fehlende DNS-Einträge
+azworkspace-when-domain-expiry-days = Restlaufzeit der Domain
+azworkspace-when-domain-expiry-days-under = Domain läuft in weniger als { $value } ab
+azworkspace-when-domain-dns-ms = DNS-Abfrage
+azworkspace-when-pages-down = Website antwortet nicht
+azworkspace-when-pages-cert-days = Restlaufzeit des Website-Zertifikats
+azworkspace-when-pages-cert-days-under = Website-Zertifikat läuft in weniger als { $value } ab
+azworkspace-when-pages-requests-minute = Anfragen pro Minute
+azworkspace-when-pages-response-ms = Antwortzeit der Website
+azworkspace-when-runner-offline = Runner antwortet nicht
+azworkspace-when-runner-queue-length = Wartende Jobs
+azworkspace-when-runner-job-seconds = Dauer eines Jobs
+azworkspace-when-runner-job-failed-day = Fehlgeschlagene Jobs in 24 Stunden
+azworkspace-when-storage-used-bytes = Belegter Speicher
+azworkspace-when-storage-plan-bytes = Speicher im Tarif
+azworkspace-when-storage-used-pct = Belegter Anteil des Speichers
+azworkspace-when-storage-bill-days = Zeit bis zur nächsten Rechnung
+azworkspace-when-storage-bill-days-under = Nächste Rechnung in weniger als { $value }
+azworkspace-when-workspace-members-count = Personen
+azworkspace-when-workspace-servers-count = Server
+azworkspace-when-workspace-domains-count = Domains
 
 ## The first setup
 azworkspace-ob-step = Schritt { $n } von { $of }
