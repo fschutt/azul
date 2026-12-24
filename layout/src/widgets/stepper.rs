@@ -37,10 +37,10 @@ use azul_css::{
         basic::{color::ColorU, PixelValue, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexBasis, LayoutFlexDirection,
-            LayoutFlexGrow, LayoutHeight, LayoutJustifyContent, LayoutMinWidth, LayoutPaddingTop,
-            LayoutWidth,
+            LayoutFlexGrow, LayoutHeight, LayoutJustifyContent, LayoutMaxWidth, LayoutMinWidth,
+            LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop, LayoutWidth, StyleTextOverflow,
         },
-        property::{CssProperty, LayoutFlexBasisValue, LayoutWidthValue},
+        property::{CssProperty, LayoutFlexBasisValue, LayoutWidthValue, StyleTextOverflowValue},
         style::{
             StyleBackgroundContent, StyleBackgroundContentVec, StyleBorderBottomLeftRadius,
             StyleBorderBottomRightRadius, StyleBorderTopLeftRadius, StyleBorderTopRightRadius,
@@ -235,12 +235,14 @@ impl ConnFill {
     }
 }
 
-/// Row container: a horizontal flex row whose steps spread evenly.
+/// Row container: a horizontal flex row as wide as its place, whose steps share the width evenly.
 static STEPPER_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    // Its own width would be that of the names one after the other, wherever it stands in a row.
+    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::Px(PixelValue::const_percent(100)))),
 ];
 
 /// One step cell: a vertical flex column (indicator row over label) that grows to
@@ -255,6 +257,8 @@ pub(crate) static STEPPER_STEP_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::FlexBasis(LayoutFlexBasisValue::Exact(
         LayoutFlexBasis::Exact(PixelValue::const_px(0)),
     ))),
+    // A long name takes no room from its neighbours: it is cut ([`LABEL_BASE`]).
+    CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(0))),
     CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Pointer)),
 ];
 
@@ -286,11 +290,21 @@ pub(crate) static CONNECTOR_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
 ];
 
+/// The room at each side of a step's name, in px: two names never touch.
+const LABEL_SIDE_PX: isize = 6;
+
 /// A step label's structure: clickable text - the pointer, never a text
-/// selection.
+/// selection - on one line, cut with "..." where the step is narrower.
 pub(crate) static LABEL_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
     CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Pointer)),
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+    CssPropertyWithConditions::simple(CssProperty::const_max_width(LayoutMaxWidth::const_percent(100))),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_left(LayoutPaddingLeft::const_px(LABEL_SIDE_PX))),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_right(LayoutPaddingRight::const_px(LABEL_SIDE_PX))),
+    crate::widgets::themes::decl::overflow_x_hidden(),
+    crate::widgets::themes::decl::nowrap(),
+    CssPropertyWithConditions::simple(CssProperty::TextOverflow(StyleTextOverflowValue::Exact(StyleTextOverflow::Ellipsis))),
 ];
 
 /// Builds the indicator-row style: a full-width flex row that vertically centres
@@ -2035,15 +2049,11 @@ mod autotest_generated {
     // ==================================================================
 
     #[test]
-    fn label_style_declares_the_same_six_properties_for_both_states() {
+    fn label_style_declares_the_same_properties_for_both_states() {
         let reached = label_style(true);
         let unreached = label_style(false);
-        assert_eq!(
-            reached.as_ref().len(),
-            6,
-            "a step label declares exactly six properties"
-        );
-        assert_eq!(unreached.as_ref().len(), 6);
+        assert_eq!(reached.as_ref().len(), LABEL_BASE.len() + 4, "the structure, then flat's size, place and ink");
+        assert_eq!(unreached.as_ref().len(), reached.as_ref().len());
         assert_eq!(property_kinds(&reached), property_kinds(&unreached));
     }
 
@@ -2398,7 +2408,11 @@ mod autotest_generated {
         );
 
         let props = properties(&s.resolved_container_style());
-        assert_eq!(props.len(), 4);
+        assert_eq!(props.len(), 5);
+        assert!(
+            props.contains(&CssProperty::const_width(LayoutWidth::Px(PixelValue::const_percent(100)))),
+            "as wide as its place, also in a row, or the names run together"
+        );
         assert!(props.iter().any(|p| matches!(
             p, CssProperty::Display(d) if d.get_property() == Some(&LayoutDisplay::Flex))));
         assert!(props.iter().any(|p| matches!(
@@ -2413,7 +2427,7 @@ mod autotest_generated {
         assert_eq!(
             flex_grow_value(&props),
             Some(0.0),
-            "the stepper hugs its steps instead of filling the parent"
+            "the stepper takes no height from a column it stands in"
         );
         assert_unconditional_and_unique(&s.resolved_container_style(), "STEPPER_CONTAINER_STYLE");
     }
