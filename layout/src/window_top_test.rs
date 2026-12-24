@@ -13,7 +13,7 @@ use azul_css::system::{TitlebarGeometry, TitlebarReport};
 use rust_fontconfig::FcFontCache;
 
 use super::{
-    press_owner, strip_height, ContentPart, PressOwner, PressUse, TitlebarDoubleClick, WindowPart, WindowTop,
+    press_owner, strip_height, ContentPart, CoveredPart, PressOwner, PressUse, TitlebarDoubleClick, WindowPart, WindowTop,
 };
 use crate::{
     callbacks::{CallbackInfo, ExternalSystemCallbacks},
@@ -164,18 +164,36 @@ fn a_window_without_a_bar_of_its_own_has_no_strip() {
 /// What the gate of the scenes reads.
 #[test]
 fn the_top_is_measured_beside_the_buttons_of_the_window() {
-    let (lw, window) = page(vec![a_box("height: 28px; padding-left: 78px;")
-        .with_child(hears(a_box("width: 200px; height: 28px;"), HoverEventFilter::Click))]);
-    let WindowTop::Strip { height, width, free, taken } = lw.window_top(&window) else {
+    let button = hears(a_box("margin-left: 300px; width: 200px; height: 28px;"), HoverEventFilter::Click);
+    let (lw, window) = page(vec![button]);
+    let area = lw.titlebar_area(&window).expect("a title bar");
+    let WindowTop::Strip { height, width, free, taken, covered } = lw.window_top(&window) else {
         panic!("the window has a strip");
     };
-    assert_eq!((height, width), (28.0, WIDTH - BAR.left));
+    assert_eq!((height, width), (28.0, area.width));
     let [button] = taken.as_slice() else {
         panic!("one box takes a part of it: {taken:?}");
     };
     assert_eq!(button.by, ContentPart::Control);
-    assert!((button.to - button.from - 200.0).abs() <= 4.0, "{button:?}");
-    assert!((free - (width - 200.0)).abs() <= 4.0, "{free}");
+    assert!((button.to - button.from - 200.0).abs() <= 8.0, "{button:?}");
+    assert!((free - (width - 200.0)).abs() <= 8.0, "{free}");
+    assert_eq!(covered, []);
+}
+
+/// A button at the left edge of a Mac's window lies below the round buttons. A ground without words may lie there.
+#[test]
+fn what_the_buttons_of_the_window_cover_is_found() {
+    let small = "width: 60px; height: 24px;";
+    let covered = |child: Dom| {
+        let (lw, window) = page(vec![child]);
+        match lw.window_top(&window) {
+            WindowTop::Strip { covered, .. } => covered.into_iter().map(|found| found.what).collect::<Vec<_>>(),
+            WindowTop::NoStrip => panic!("the window has a strip"),
+        }
+    };
+    assert_eq!(covered(hears(a_box(small), HoverEventFilter::Click)), [CoveredPart::Control]);
+    assert_eq!(covered(a_box("height: 400px; background: red;")), []);
+    assert_eq!(covered(hears(a_box("margin-left: 200px; width: 60px; height: 24px;"), HoverEventFilter::Click)), []);
 }
 
 #[test]

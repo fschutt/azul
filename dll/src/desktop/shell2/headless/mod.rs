@@ -12671,6 +12671,9 @@ mod tests {
     // AZ_E2E / AZ_DEBUG host coverage (`tests/e2e_host.rs`).
     mod e2e_host;
 
+    // A drag and a double click at the top of the window (`tests/the_top_of_a_window_moves_and_zooms_it.rs`).
+    mod the_top_of_a_window_moves_and_zooms_it;
+
     // Permission-bearing node subscription under its own node id (`tests/permission_probe.rs`).
     mod permission_probe;
 

@@ -310,6 +310,12 @@ pub(crate) fn holds_selectable_text(lw: &LayoutWindow, node: DomNodeId) -> bool 
             .is_some_and(|styled| is_text_selectable(node.styled, node.id, &styled.styled_node_state))
 }
 
+/// The way from `from` to `to` in pieces of [`STEP`]; the last one is what is left.
+fn steps(from: f32, to: f32) -> impl Iterator<Item = (f32, f32)> {
+    let start = move |piece: u16| f32::from(piece).mul_add(STEP, from);
+    (0..u16::MAX).map(start).take_while(move |at| *at < to).map(move |at| (at, (at + STEP).min(to)))
+}
+
 /// A stretch of the strip that is not the window's, from its left end to its right one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taken {
@@ -321,6 +327,24 @@ pub struct Taken {
     pub by: ContentPart,
     /// The box that has it.
     pub node: Option<DomNodeId>,
+}
+
+/// Something of the page that stands below the window's own buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Covered {
+    /// The box.
+    pub node: DomNodeId,
+    /// What of it is there.
+    pub what: CoveredPart,
+}
+
+/// What the window's own buttons cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CoveredPart {
+    /// Something one presses.
+    Control,
+    /// Letters.
+    Letters,
 }
 
 /// The top of a window, asked point by point.
@@ -339,11 +363,14 @@ pub enum WindowTop {
         free: f32,
         /// What takes the rest.
         taken: Vec<Taken>,
+        /// What lies below the window's own buttons, each box once.
+        covered: Vec<Covered>,
     },
 }
 
 impl LayoutWindow {
-    /// What a press along the middle of the window's strip takes hold of, from the window's own buttons to the other end.
+    /// What a press along the middle of the window's strip takes hold of, beside the window's own buttons, and what of the
+    /// page lies below them.
     pub fn window_top(&self, window: &FullWindowState) -> WindowTop {
         let (Some(height), Some(area)) = (strip_height(self, window), self.titlebar_area(window)) else {
             return WindowTop::NoStrip;
@@ -351,25 +378,52 @@ impl LayoutWindow {
         let mut boxes = CpuHitTester::new();
         boxes.rebuild_from_layout_with_gpu(&self.layout_results, Some(&self.gpu_state_manager));
         let (mut free, mut taken): (f32, Vec<Taken>) = (0.0, Vec::new());
-        let mut x = area.x;
-        while x < area.x + area.width {
-            let to = (x + STEP).min(area.x + area.width);
-            let at = LogicalPosition::new((x + to) / 2.0, height / 2.0);
+        for (from, to) in steps(area.x, area.x + area.width) {
+            let at = LogicalPosition::new((from + to) / 2.0, height / 2.0);
             let hit = self.boxes_under(&boxes, at);
             match press_owner(self, window, &hit, at, PressUse::Move) {
-                PressOwner::Window(_) => free += to - x,
+                PressOwner::Window(_) => free += to - from,
                 PressOwner::Content(by) => {
                     let node = deepest_node_across_doms(&hit);
                     match taken.last_mut() {
-                        Some(last) if last.by == by && last.node == node && last.to >= x => last.to = to,
-                        _ => taken.push(Taken { from: x, to, by, node }),
+                        Some(last) if last.by == by && last.node == node && last.to >= from => last.to = to,
+                        _ => taken.push(Taken { from, to, by, node }),
                     }
                 }
                 PressOwner::Page => {}
             }
-            x = to;
         }
-        WindowTop::Strip { height, width: area.width, free, taken }
+        let mut covered = Vec::new();
+        let buttons = steps(0.0, area.x).chain(steps(area.x + area.width, window.size.dimensions.width));
+        for (from, to) in buttons {
+            for (upper, lower) in steps(0.0, height) {
+                let at = LogicalPosition::new((from + to) / 2.0, (upper + lower) / 2.0);
+                match self.covered_at(&self.boxes_under(&boxes, at)) {
+                    Some(found) if !covered.contains(&found) => covered.push(found),
+                    Some(_) | None => {}
+                }
+            }
+        }
+        WindowTop::Strip { height, width: area.width, free, taken, covered }
+    }
+
+    /// What of the page the front-most box of `hit` shows there: a control, letters, or nothing (a ground, a picture).
+    fn covered_at(&self, hit: &FullHitTest) -> Option<Covered> {
+        let node = deepest_node_across_doms(hit)?;
+        match said_by_the_page(self, node, PressUse::Move) {
+            Some(PressOwner::Content(ContentPart::Control | ContentPart::Edits)) => {
+                return Some(Covered { node, what: CoveredPart::Control });
+            }
+            Some(_) | None => {}
+        }
+        let id = node.node.into_crate_internal()?;
+        let at = hit.hovered_nodes.get(&node.dom)?.regular_hit_test_nodes.get(&id)?.point_relative_to_item.get();
+        let letters = self.get_inline_layout_for_node(node.dom, id)?.bounds();
+        let inside = at.x >= letters.x
+            && at.x < letters.x + letters.width
+            && at.y >= letters.y
+            && at.y < letters.y + letters.height;
+        inside.then_some(Covered { node, what: CoveredPart::Letters })
     }
 
     fn boxes_under(&self, boxes: &CpuHitTester, at: LogicalPosition) -> FullHitTest {
