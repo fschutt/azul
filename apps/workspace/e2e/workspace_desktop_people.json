@@ -232,12 +232,12 @@
         "selector": "#workspace-people-row-0"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Nobody yet"
+        "op": "assert_exists",
+        "selector": "#workspace-people-row-maker"
       },
       {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_exists",
+        "selector": "#workspace-people-your-address"
       },
       {
         "op": "azworkspace_state"
@@ -249,7 +249,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A workspace with nobody in it: one sentence and the button that adds the first person"
+        "text": "SHOT Nobody was added yet: the one who made the workspace is in the list, as its owner"
       },
       {
         "op": "take_screenshot"
