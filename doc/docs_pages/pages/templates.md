@@ -2,7 +2,7 @@
 
 ## What it is
 
-A template is a folder to start a site from. It holds an `azproxy.json` and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New folder from template writes the same folder from the same table.
+A template is a folder to start a site from. It holds an `azproxy.json` and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New website writes the same folder from the same table.
 
 ## How it works
 
@@ -32,7 +32,7 @@ The answer lists the files it wrote and ends with a `Next:` line that says what 
 
 5. [Package the folder](/pages/proxy/docs/package) and put it on a server.
 
-In AzDrive, right-click in a folder, choose New folder from template, and pick a template. The new folder is named after the template, for example My page. Open `azproxy.json`, write the host of your site there, and choose Package as page.
+In AzDrive, right-click in a folder, choose New website, pick a template, type a name and press Create. Open `azproxy.json` in the new folder, write the host of your site there, and choose Package as website.
 
 <!-- scene: pages-new-folder-from-template -->
 

@@ -1328,7 +1328,7 @@ steps = [
 
 [[app.hero_scene]]
 platform = "mobile"
-name = "Pages"
+name = "Websites"
 key = "pages"
 env = { AZWORKSPACE_FORM = "phone" }
 steps = [
@@ -1338,7 +1338,7 @@ steps = [
 
 [[app.hero_scene]]
 platform = "desktop"
-name = "Pages"
+name = "Websites"
 key = "pages"
 steps = [
   { op = "azworkspace_scene", name = "pages" },

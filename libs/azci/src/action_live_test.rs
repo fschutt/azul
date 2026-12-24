@@ -370,6 +370,21 @@ fn the_values_of_the_container_are_worked_out_or_named() {
 }
 
 #[test]
+fn no_program_runs_while_the_container_of_the_job_is_not_known() {
+    let mut bed = Bed::new("no-container").program(".js", passes);
+    let (source, _) = serve(&bed.root, "acme/pre", &[("action.yml", "runs:\n  using: node20\n  pre: a.js\n  main: b.js\n  post: c.js\n"), ("a.js", ""), ("b.js", ""), ("c.js", "")]);
+    let flow = |steps: &str| format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ubuntu\n      env: {{ X: \"${{{{ vars.WORD }}}}\" }}\n    steps:\n{steps}");
+    for steps in ["      - name: x\n        continue-on-error: true\n        run: exit 0\n      - name: y\n        if: always()\n        run: exit 0\n", "      - uses: acme/pre@main\n        name: x\n"] {
+        for keep_going in [false, true] {
+            let report = bed.run_as(&flow(steps), &source, Unknown::Block, Options { keep_going, ..Options::default() });
+            assert!(report.steps.iter().all(|step| matches!(step.end, StepEnd::CouldNotRun | StepEnd::NotReached)), "{keep_going} {steps}: {:?}", report.steps);
+            assert!(report.steps[0].reason.contains("the container of the job reads vars.WORD"), "{keep_going} {steps}: {:?}", report.steps);
+            assert_eq!((report.verdict(), bed.calls.len()), (Verdict::NotRun, 0), "{keep_going} {steps}");
+        }
+    }
+}
+
+#[test]
 fn an_action_inside_of_another_that_needs_a_program_before_the_job_is_named() {
     let mut bed = Bed::new("inner-pre").program(".js", passes);
     serve(&bed.root, "acme/pre", &[("action.yml", "runs:\n  using: node20\n  pre: a.js\n  main: b.js\n"), ("a.js", ""), ("b.js", "")]);
@@ -396,9 +411,10 @@ fn a_step_that_puts_a_link_in_the_place_of_our_folder_reaches_nothing() {
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let outside = bed.root.join("outside");
     fs::create_dir_all(&outside).unwrap();
-    let report = bed.run(&job(&format!("      - name: swap\n        run: mv .azci-job old && ln -s '{}' .azci-job\n      - uses: acme/echo@main\n        name: e\n", outside.display())), &source);
-    assert_eq!(step(&report, "e").end, StepEnd::CouldNotRun, "{:?}", report.steps);
-    assert_eq!(report.verdict(), Verdict::NotRun);
+    let report = bed.run(&job(&format!("      - name: swap\n        run: mv .azci-job old && ln -s '{}' .azci-job\n      - uses: acme/echo@main\n        name: e\n        if: always()\n", outside.display())), &source);
+    // the step that put the link there is the one that failed
+    assert_eq!((step(&report, "swap").end, step(&report, "e").end, report.verdict()), (StepEnd::Failed, StepEnd::CouldNotRun, Verdict::Failed), "{:?}", report.steps);
+    assert!(step(&report, "swap").reason.contains(".azci-job is a link"), "{}", step(&report, "swap").reason);
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing was written there");
 }
 

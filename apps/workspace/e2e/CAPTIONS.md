@@ -280,7 +280,6 @@ The CI jobs tab of the Runners section on a desktop window (1280 x 800, flora): 
 4. One workflow file
 5. A folder without workflows
 6. What was opened last
-7. The repository that the program was started in
 
 ## workspace_phone_ci_jobs
 

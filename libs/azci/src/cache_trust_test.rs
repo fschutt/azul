@@ -922,7 +922,8 @@ fn the_cache_signing_key_has_a_file_and_a_folder_of_its_own_apart_from_node_key(
 #[test]
 fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_file() {
     let base = folder("signer-trust");
-    let socket = base.join("run").join("signer.sock");
+    // the shortest name of the folder: the path of a socket has room for a hundred letters
+    let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
         leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;

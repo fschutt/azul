@@ -189,7 +189,6 @@ pub(crate) static SCENES: &[&str] = &[
     "ci-jobs-file",
     "ci-jobs-none",
     "ci-jobs-last",
-    "ci-jobs-here",
     "secrets",
     "agents",
     "times",

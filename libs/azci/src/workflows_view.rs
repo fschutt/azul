@@ -468,6 +468,11 @@ fn tools_from(sources: Sources) -> Result<Catalogue, String> {
 /// Reads the workflow file at `path` again and says of each job where it runs. `stop`: nobody waits for the answer any more.
 #[must_use]
 pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
+    judge_by(path, sources, stop, || tools_from(sources))
+}
+
+/// [`judge`] with the list of the tools that `tools` gives.
+fn judge_by(path: &Path, sources: Sources, stop: &Stop, tools: impl FnOnce() -> Result<Catalogue, String>) -> Judged {
     let (workflow, root) = match read(path) {
         Ok(found) => found,
         Err(why) => return Judged { row: row_of(path, &Err(why)), jobs: Jobs::Broken },
@@ -481,7 +486,7 @@ pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
         Sources::Asked => &Patient::new(stop),
         Sources::Kept => &Nobody,
     };
-    let jobs = match (tools_from(sources), reach) {
+    let jobs = match (tools(), reach) {
         (Ok(tools), Ok(reach)) => places_of(&workflow, root.as_deref(), &tools, reach, source),
         (Err(why), _) | (_, Err(why)) => Jobs::Failed(short(&why)),
     };

@@ -166,11 +166,11 @@ fn a_machine_that_stopped_answering_is_an_end_of_its_own() {
 fn an_answer_that_says_0_with_a_report_that_does_not_is_failed() {
     let store = store_in("badreport");
     // the machine says failed too: it judged the same answer
-    for report in [Value::Null, report(&[("Test", StepEnd::Failed, "exit 1")])] {
+    for (report, says) in [(Value::Null, "azci job ended with exit 0: 12345"), (report(&[("Test", StepEnd::Failed, "exit 1")]), "azci job ended with exit 0, and its report says \"failed\"")] {
         let mut run = arrived(&store);
         answer_with(&run, |a| a.report = report.clone());
         end(&run.job, Status::Failed, Some(1));
-        assert!(matches!(run.poll().unwrap().end, Final::Failed(why) if why.contains("ended with exit 0, ")), "{report}");
+        assert_eq!(run.poll().unwrap().end, Final::Failed(says.to_string()), "{report}");
         assert_eq!(run.job.state().status, Status::Failed, "azci wait CODE says the same");
     }
 }

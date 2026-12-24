@@ -142,7 +142,7 @@ TLS 1.3 is the only version. A browser that lists a post-quantum key exchange ge
 - [Connect your domain](/pages/proxy/docs/connect-your-domain): the certificate.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): put pages on the servers.
 - [Limits](/pages/proxy/docs/limits): the settings of a proxy.
-- [AzWorkspace](/pages/proxy/docs/workspace): Pages VMs and networks.
+- [AzWorkspace](/pages/proxy/docs/workspace): web servers and networks.
 
 ## More
 
