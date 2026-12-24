@@ -301,6 +301,39 @@ pub fn join_and(items: &[String]) -> String {
     }
 }
 
+/// The regions whose weeks start on Sunday (CLDR's `weekData`), with the ones that start on
+/// Saturday: the date pickers know Sunday and Monday.
+const SUNDAY_REGIONS: &str = "AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN IS JM JP KE KH KR \
+                              LA MH MM MO MT MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI \
+                              WS YE ZA ZW AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY";
+/// The languages whose main region is one of them: a locale without a region.
+const SUNDAY_LANGUAGES: &str = "en ja ko he hi th ar fa pt id zu am ne km lo";
+
+/// The day a week starts on where `locale` (`de-DE`, `en_US.UTF-8`, `pt`) is spoken: its region
+/// says, else its language; Monday (ISO 8601) for everybody else.
+#[must_use]
+pub fn first_weekday(locale: &str) -> Weekday {
+    let mut parts = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .split(['-', '_']);
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    // The region is the part of two letters or three digits (`zh-Hant-TW`, `es-419`).
+    let region = parts
+        .find(|p| p.len() == 2 || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit())))
+        .map(str::to_ascii_uppercase);
+    let sunday = match region {
+        Some(region) => SUNDAY_REGIONS.split(' ').any(|r| r == region),
+        None => SUNDAY_LANGUAGES.split(' ').any(|l| l == language),
+    };
+    if sunday {
+        Weekday::Sun
+    } else {
+        Weekday::Mon
+    }
+}
+
 /// The days a month grid shows for `day`'s month: six whole weeks from the week (starting on
 /// `week_start`) that holds the 1st - 42 days, the month's days among the weeks around them.
 /// AzCalendar's Month view and AzTasks' planned month lay their cells out by it.
@@ -643,5 +676,26 @@ mod tests {
         assert_eq!(sunday_first[0], day(2026, 9, 27));
         // February 2027 starts on a Monday: its grid starts on the 1st.
         assert_eq!(month_grid(day(2027, 2, 28), Weekday::Mon)[0], day(2027, 2, 1));
+    }
+
+    #[test]
+    fn a_week_starts_on_the_locales_day() {
+        for (locale, first) in [
+            ("de-DE", Weekday::Mon),
+            ("de", Weekday::Mon),
+            ("de_AT.UTF-8", Weekday::Mon),
+            ("en-US", Weekday::Sun),
+            ("en_US.UTF-8", Weekday::Sun),
+            ("en", Weekday::Sun),
+            ("en-GB", Weekday::Mon),
+            ("fr-CA", Weekday::Sun),
+            ("zh-Hant-TW", Weekday::Sun),
+            ("zh-Hans-CN", Weekday::Mon),
+            ("es-419", Weekday::Mon),
+            ("C.UTF-8", Weekday::Mon),
+            ("", Weekday::Mon),
+        ] {
+            assert_eq!(first_weekday(locale), first, "{locale:?}");
+        }
     }
 }

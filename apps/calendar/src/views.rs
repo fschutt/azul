@@ -2,7 +2,7 @@
 //! and the List (an agenda of the coming days). What each one shows (its days, around an anchor
 //! day the navigation moves), its title, how Previous / Next move it, which events fall in it
 //! (a repeating event once per date its rule makes), the month view's "+N more", and the
-//! agenda's days. Weeks start on the locale's day (`week::first_weekday`).
+//! agenda's days. Weeks start on the locale's day (`azul_pim::dates::first_weekday`).
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 

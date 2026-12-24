@@ -805,6 +805,7 @@ fn birthday_picker(app: &RefAny, form: &Form) -> Dom {
     let year = u32::try_from(b.picker_year()).unwrap_or(2000);
     let mut controls = vec![
         DatePicker::create(year, b.month, b.day)
+            .with_week_start(azul_appkit::l10n::week_start())
             .with_accessibility_name(label("azcontacts-birthday"))
             .with_on_change(app.clone(), on_birthday_picked as DatePickerOnChangeCallbackType)
             .dom()

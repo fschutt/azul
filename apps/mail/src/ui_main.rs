@@ -2110,6 +2110,7 @@ pub(crate) fn todo_bar(s: &MailApp, app: &RefAny) -> Dom {
         .collect();
     ToDoBar::create(s.calendar.0, s.calendar.1, s.calendar.2)
         .with_today(s.today.0, s.today.1, s.today.2)
+        .with_week_start(azul_appkit::l10n::week_start())
         .with_appointments_empty(label("azmail-todo-no-appointments"))
         .with_task_line(label("azmail-todo-new-task"), s.task_text.as_str())
         .with_tasks(tasks)
