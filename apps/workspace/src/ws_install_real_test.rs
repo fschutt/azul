@@ -186,3 +186,12 @@ fn the_arguments_are_the_ones_of_the_command_line() {
     assert_eq!(error_of("host-key-changed", 77, "", None), InstallError::HostKeyChanged);
     assert_eq!(error_of("no-binary", 2, "no program for the server", Some(2)), InstallError::Failed { step: Some(2), text: "no program for the server".to_string() });
 }
+
+#[test]
+fn root_leaves_the_folder_of_the_account_to_the_account() {
+    let script = account_script(TEST_KEY).unwrap();
+    let before = script.split("runuser").next().unwrap();
+    assert!(!before.contains(".ssh"), "{before}");
+    assert!(script.contains("runuser -u azci -- env HOME=\"$folder\" sh -s <<'AZCI-KEY'\nset -eu\n") && script.ends_with("\nAZCI-KEY\n"), "{script}");
+    assert!(account_script("no key").is_err());
+}

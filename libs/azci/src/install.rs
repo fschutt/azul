@@ -374,7 +374,6 @@ pub fn box_script(account: &str, want_sha384: &str) -> String {
          ACCOUNT={account_q}\n\
          WANT={want_q}\n\
          USER_ID=$(id -u \"$ACCOUNT\")\n\
-         if [ -e \"/var/lib/azci-native-box/$USER_ID\" ]; then exit 0; fi\n\
          PROGRAM=$(getent passwd \"$ACCOUNT\" | cut -d: -f6)/.local/bin/azci\n\
          OWN=$(mktemp -d /root/azci-box.XXXXXXXX)\n\
          trap 'rm -rf \"$OWN\"' EXIT\n\
@@ -382,7 +381,7 @@ pub fn box_script(account: &str, want_sha384: &str) -> String {
          cp \"$PROGRAM\" \"$OWN/azci\"\n\
          RAW=$({digest})\n\
          GOT=$(printf '%s\\n' \"$RAW\" | tr ' \\t=' '\\n\\n\\n' | grep -E '^[0-9a-fA-F]{{96}}$' | head -n 1 | tr 'A-F' 'a-f')\n\
-         if [ \"$GOT\" != \"$WANT\" ]; then echo 'azci there is not the signed program' >&2; exit 41; fi\n\
+         if [ \"$GOT\" != \"$WANT\" ]; then echo 'the azci of the server is not the signed program that came with this one' >&2; exit 41; fi\n\
          chmod 0700 \"$OWN/azci\"\n\
          SUDO_USER=\"$ACCOUNT\" SUDO_UID=\"$USER_ID\" \"$OWN/azci\" native box --for \"$PROGRAM\" </dev/null\n",
         account_q = sh_quote(account),

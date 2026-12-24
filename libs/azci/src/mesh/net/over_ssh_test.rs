@@ -112,7 +112,7 @@ fn a_list_without_this_machine_or_with_another_owner_is_not_taken() {
         sent = text.to_string();
         ran(take(&two.server, text, &mut || Ok(7477)))
     });
-    assert_eq!(alone, Err(NotJoined::Reach(NoReach::Ended("the list of members does not have this machine with its keys".to_string()))));
+    assert_eq!(alone, Err(NotJoined::Listed("the list of members does not have this machine with its keys".to_string())));
     let mut value: Value = serde_json::from_str(&sent).unwrap();
     value["owner"] = json!(Identity::generate().unwrap().keys_hex());
     assert!(take(&two.server, &value.to_string(), &mut || Ok(7477)).is_err());
@@ -138,4 +138,15 @@ fn without_a_network_or_its_owner_key_no_machine_is_asked() {
     let _mine = network::own_or_new(&two.owner, "main").unwrap();
     std::fs::rename(two.owner.owner_key_file(), two.owner.dir.join("away")).unwrap();
     assert!(matches!(bring(&two.owner, "ci", None, &mut asked), Err(NotJoined::NotOwner { .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_machine_that_says_no_end_or_nothing_at_all_is_let_go() {
+    let sh = |script: &str, patience: u64| talk(std::process::Command::new("/bin/sh").args(["-c", script]), "one line", Duration::from_secs(patience)).unwrap();
+    let (status, out, err) = sh("cat; echo no >&2; exit 3", 30);
+    assert_eq!((status.code(), out.as_str(), err.as_str()), (Some(3), "one line", "no\n"));
+    assert_eq!(sh("exec sleep 60", 1).0.code(), None);
+    let (_, out, _) = sh("exec yes", 30);
+    assert_eq!(out.len() as u64, MAX_TEXT);
 }

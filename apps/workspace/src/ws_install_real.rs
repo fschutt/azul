@@ -20,11 +20,15 @@ use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
+    key_store::load,
     ssh::{SshTransport, Target},
+    ssh_russh::RusshSsh,
+    ssh_upgrade::add_line_script,
+    stalwart_plan::Secret,
     words::Words,
 };
 
-use crate::ws_keyssh::KeySsh;
+use crate::{ws_keyssh::KeySsh, ws_keystore::KeyringKeys};
 
 /// The exit status azproxy and azci give when the server could not be reached (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
@@ -126,6 +130,25 @@ impl AzproxyInstall {
         if network.owner_here { Ok(home) } else { Err(InstallError::NotJoined(over_ssh::NotJoined::NotOwner { keeper: network.keeper_name, network: network.name }.to_string())) }
     }
 
+    /// The public half of the key of the plan, as a line of `authorized_keys`: from the file beside a key file, or from the key itself.
+    fn public_line(&self, plan: &InstallPlan) -> Result<String, Words> {
+        #[cfg(test)]
+        if self.ssh.is_some() {
+            return Ok(TEST_KEY.to_string());
+        }
+        let unusable = || Words::new("azworkspace-ssh-key-unusable");
+        let key = match (&plan.key_store, &plan.key_file, &self.keyring) {
+            (Some(name), _, Some(keyring)) => load(&KeyringKeys::new(keyring.clone()), name)?,
+            (Some(_), _, None) => return Err(Words::new("azworkspace-connect-no-keychain")),
+            (None, Some(file), _) => match std::fs::read_to_string(format!("{file}.pub")) {
+                Ok(line) => return Ok(line),
+                Err(_) => Secret::new(&std::fs::read_to_string(file).map_err(|_| unusable())?),
+            },
+            (None, None, _) => return Err(Words::new("azworkspace-program-no-key")),
+        };
+        Ok(RusshSsh::new(&key, None, azul_appkit::update::unix_now())?.public_line())
+    }
+
     /// The transport and the `--key` of the plan.
     fn transport(&self, plan: &InstallPlan) -> Result<(Arc<dyn SshTransport>, PathBuf), InstallError> {
         let key = match (&plan.key_store, &plan.key_file) {
@@ -143,15 +166,28 @@ impl AzproxyInstall {
     }
 }
 
-/// Makes the account of azci on a server whose root account the person has: it opens with the keys that open root, and its services go on without a login.
-/// The account may have been there before, so root writes nothing into its folder: a link in it could lead anywhere. The account itself takes the keys.
-static ACCOUNT_SCRIPT: &str = "set -eu
-id azci >/dev/null 2>&1 || useradd --create-home --shell /bin/bash azci
-folder=$(getent passwd azci | cut -d: -f6)
-runuser -u azci -- env HOME=\"$folder\" sh -c 'set -eu; umask 077; mkdir -p \"$HOME/.ssh\"; cat > \"$HOME/.ssh/authorized_keys.new\"; mv -f \"$HOME/.ssh/authorized_keys.new\" \"$HOME/.ssh/authorized_keys\"' < \"$HOME/.ssh/authorized_keys\"
-command -v loginctl >/dev/null 2>&1 && loginctl enable-linger azci
-exit 0
-";
+/// Makes the account of azci on a server whose root account the person has: it opens with the key of this connection, and its services go on without a login.
+/// Root writes nothing into the folder of the account, where a link could lead anywhere: the account takes the key itself. An account of that name that is no work
+/// of AzWorkspace belongs to somebody else and stays as it is.
+fn account_script(public_line: &str) -> Result<String, Words> {
+    let add = add_line_script(public_line)?;
+    Ok(format!(
+        "set -eu
+note=/var/lib/azworkspace/azci-account
+if id {AZCI_USER} >/dev/null 2>&1; then
+  if [ ! -e \"$note\" ]; then echo 'the server has an account {AZCI_USER} that AzWorkspace did not make' >&2; exit 1; fi
+else
+  mkdir -p -m 755 /var/lib/azworkspace
+  useradd --create-home --user-group --shell /bin/bash {AZCI_USER}
+  : > \"$note\"
+fi
+if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger {AZCI_USER}; fi
+folder=$(getent passwd {AZCI_USER} | cut -d: -f6)
+runuser -u {AZCI_USER} -- env HOME=\"$folder\" sh -s <<'AZCI-KEY'
+{add}AZCI-KEY
+"
+    ))
+}
 
 /// The root account of the server of `plan`, with the host keys that azci keeps.
 fn root_target(plan: &InstallPlan, host: &str, key: &Path, store_root: &Path) -> Target {
@@ -211,7 +247,8 @@ impl InstallBackend for AzproxyInstall {
                 Some(root) => {
                     azci::install::trust_host(ssh.as_ref(), &store_root, &root.host, root.port, Some(&plan.host_key), &mut |seen| seen.fingerprint == plan.host_key)
                         .map_err(|failure| error_of(&failure.code, failure.exit, &failure.message, None))?;
-                    as_root(ssh.as_ref(), root, ACCOUNT_SCRIPT).map_err(|text| InstallError::Failed { step: Some(1), text })?;
+                    let script = self.public_line(plan).and_then(|line| account_script(&line)).map_err(InstallError::Refused)?;
+                    as_root(ssh.as_ref(), root, &script).map_err(|text| InstallError::Failed { step: Some(1), text })?;
                     InstallPlan { login: format!("{AZCI_USER}@{}", root.host), ..plan.clone() }
                 }
                 None => plan.clone(),
@@ -237,12 +274,13 @@ impl InstallBackend for AzproxyInstall {
                 Ok(installed) => {
                     // jobs that run on the machine itself need this once, from root
                     let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, &azci::install::box_script(AZCI_USER, &installed.sha384)).err());
+                    let with_box = |why: String| in_the_way.iter().fold(why, |all, more| format!("{all}; {more}"));
                     match installed.joined {
                         Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
                             Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })
                         }
-                        Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) => Err(InstallError::NotJoined(why)),
-                        Err(why) => Err(InstallError::NotJoined(why.to_string())),
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) | Err(over_ssh::NotJoined::Listed(why)) => Err(InstallError::NoJobs(with_box(why))),
+                        Err(why) => Err(InstallError::NotJoined(with_box(why.to_string()))),
                     }
                 }
                 Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
@@ -284,6 +322,10 @@ impl InstallBackend for AzproxyInstall {
         }
     }
 }
+
+/// The key of the tests, whose servers read no keyring.
+#[cfg(test)]
+static TEST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7hT0oCVcvLYzWp7bXwT1kJvY5bq0oU3m1xYc0r2D4k";
 
 #[cfg(test)]
 #[path = "ws_install_real_test.rs"]

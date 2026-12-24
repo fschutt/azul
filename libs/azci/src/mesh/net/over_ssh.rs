@@ -11,16 +11,18 @@
 //! there -> here                  whether its listener runs, and on which port
 //! ```
 //!
-//! In place of the two screens that a person compares (`pair.rs`) stands the ssh session: the person confirmed the host key of the server, the caller takes
-//! no other one for any of the calls, and the account that azci has there opened with the key of the person. The random bytes stand where `pair.rs` has the
-//! value of its TLS connection: an answer to another question does not verify.
+//! In place of the two screens that a person compares (`pair.rs`) stands ssh: every call is a connection of its own, and all of them go to one host key. In
+//! AzWorkspace, and with `--host-key`, that is the key that the person confirmed; without `--host-key` it is the one that the first contact showed. The account
+//! that azci has there opened with the key of the person. The random bytes stand where `pair.rs` has the value of its TLS connection: an answer to another
+//! question does not verify.
 //!
 //! Joining approves nothing: the settings go along as the owner signed them before.
 
 use std::{
     io::Read,
     net::{IpAddr, SocketAddr},
-    process::Stdio,
+    process::{Command, ExitStatus, Stdio},
+    time::{Duration, Instant},
 };
 
 use azlin_mesh::Id;
@@ -40,7 +42,7 @@ use super::{
     members::{self, clean_name, InFile, Member, Network, View},
     network,
     pair::{self, About, Asking},
-    rights,
+    rights::{self, Offered},
     util::{hex, unhex32, Home},
 };
 
@@ -48,6 +50,8 @@ use super::{
 const VERSION: u64 = 1;
 /// The most that azci reads of one of them.
 const MAX_TEXT: u64 = 8 << 20;
+/// How long one call may take: the machine starts its listener in it.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 /// Why azci on the machine gave no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +64,7 @@ pub enum NoReach {
 }
 
 /// Runs azci on the machine with these words (plain letters, without blanks) and one line of text on its standard input: what it printed. Every call goes to the
-/// machine whose host key the person confirmed.
+/// same host key.
 pub type Reach<'a> = &'a mut dyn FnMut(&[&str], &str) -> Result<String, NoReach>;
 
 /// Whether the machine takes jobs.
@@ -106,6 +110,8 @@ pub enum NotJoined {
     Reach(NoReach),
     /// What the machine answered does not hold.
     Refused(String),
+    /// The machine is in the list of the members, and it did not take the list: it takes no jobs until the next try.
+    Listed(String),
     /// This computer could not do its part.
     Here(String),
 }
@@ -116,6 +122,7 @@ impl std::fmt::Display for NotJoined {
             NotJoined::NoNetwork(why) => write!(f, "{why}; azci install --ssh then adds the machine to it"),
             NotJoined::NotOwner { keeper, network } => write!(f, "{keeper} accepts new machines into {network}: run azci install --ssh there"),
             NotJoined::InAnother(network) => write!(f, "it is in the network {network} already; azci leave on it takes it out"),
+            NotJoined::Listed(why) => write!(f, "it is in the network and takes no jobs yet: {why}"),
             NotJoined::Reach(NoReach::Lost(why) | NoReach::Ended(why)) | NotJoined::Refused(why) | NotJoined::Here(why) => f.write_str(why),
         }
     }
@@ -238,7 +245,9 @@ fn take(home: &Home, text: &str, listen: &mut dyn FnMut() -> Result<u16, String>
     };
     if !value["settings"].is_null() {
         let keeper = view.founder().map_or("the owner", |member| member.name.as_str());
-        rights::offer(home, &value["settings"], keeper).map_err(|why| why.to_string())?;
+        match rights::offer(home, &value["settings"], keeper).map_err(|why| why.to_string())? {
+            Offered::Taken(_) | Offered::Held(_) => {}
+        }
     }
     client::take_hints(home, &view, &me.id(), &value["hints"]);
     Ok(match listen() {
@@ -310,7 +319,8 @@ fn give(home: &Home, network: &Network, view: &View, me: &keys::Identity, member
         "v": VERSION, "network": view.name, "id": view.short_id(), "owner": hex(&view.owner.to_bytes()), "list": network.text().ok_or_else(|| here("the list of the members is gone"))?,
         "settings": rights::envelope(home), "hints": client::hints_json(home, view, &me.id()), "mid": me.id_text(), "md": me.dial().to_string(),
     });
-    let said = read(&reach(&["__join", "take"], &text.to_string()).map_err(NotJoined::Reach)?).map_err(NotJoined::Refused)?;
+    let said = reach(&["__join", "take"], &text.to_string()).map_err(|(NoReach::Lost(why) | NoReach::Ended(why))| NotJoined::Listed(why))?;
+    let said = read(&said).map_err(NotJoined::Listed)?;
     let port = said["port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0);
     if let (Some(ip), Some(port)) = (at, port) {
         client::remember(home, &member.id_text(), &[SocketAddr::new(ip, port)]).map_err(here)?;
@@ -326,22 +336,52 @@ pub fn bring_node(node: &Node) -> Result<Brought, NotJoined> {
     let host = node.login.split_once('@').map_or(node.login.as_str(), |(_, host)| host);
     let at = address_of(host, node.port);
     bring(&home, &node.name, at, &mut |words, text| {
-        use std::io::Write;
         let lost = |why: std::io::Error| NoReach::Lost(format!("ssh: {why}"));
         let words: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
-        let mut child = node.azci(&words).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(lost)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // drop: a machine that hung up says why in its output
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let out = child.wait_with_output().map_err(lost)?;
-        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        match out.status.code() {
-            Some(0) => Ok(said(&out.stdout)),
+        let (status, out, err) = talk(&mut node.azci(&words), text, PATIENCE).map_err(lost)?;
+        match status.code() {
+            Some(0) => Ok(out),
             // the code of ssh itself
-            Some(255) | None => Err(NoReach::Lost(first_line(&said(&out.stderr)))),
-            Some(_) => Err(NoReach::Ended(first_line(&said(&out.stderr)))),
+            Some(255) | None => Err(NoReach::Lost(first_line(&err))),
+            Some(_) => Err(NoReach::Ended(first_line(&err))),
         }
+    })
+}
+
+/// Runs `command` with `text` on its standard input: how it ended, what it printed and what it said on stderr. One that takes longer than `patience` is
+/// ended, and no more than [`MAX_TEXT`] of either is kept.
+fn talk(command: &mut Command, text: &str, patience: Duration) -> std::io::Result<(ExitStatus, String, String)> {
+    use std::io::Write;
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    fn kept(from: Option<impl Read>) -> String {
+        let mut bytes = Vec::new();
+        // drop: a pipe that breaks ends the text
+        let _ = from.map(|from| from.take(MAX_TEXT).read_to_end(&mut bytes));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Some(mut stdin) = stdin {
+                // drop: a machine that hung up says why in its output
+                let _ = stdin.write_all(text.as_bytes());
+            }
+        });
+        let (out, err) = (scope.spawn(move || kept(stdout)), scope.spawn(move || kept(stderr)));
+        let end = Instant::now() + patience;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                late => {
+                    // drop: it ended a moment ago then
+                    let _ = child.kill();
+                    let status = child.wait();
+                    break late.and(status);
+                }
+            }
+        };
+        Ok((status?, out.join().unwrap_or_default(), err.join().unwrap_or_default()))
     })
 }
 

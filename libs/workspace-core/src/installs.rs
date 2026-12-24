@@ -193,6 +193,8 @@ pub enum InstallError {
     Refused(Words),
     /// The program is on the server, and the server is not in the network of this computer: why.
     NotJoined(String),
+    /// The server is in the network of this computer, and takes no jobs yet: why.
+    NoJobs(String),
     /// This build has no real install for the program.
     NotBuilt(&'static str),
     /// Anything else, with the step it stopped at; the text is for the log, never shown.
@@ -204,7 +206,7 @@ impl InstallError {
     #[must_use]
     pub fn log_text(&self) -> Option<&str> {
         match self {
-            InstallError::Failed { text, .. } | InstallError::NotJoined(text) => Some(text),
+            InstallError::Failed { text, .. } | InstallError::NotJoined(text) | InstallError::NoJobs(text) => Some(text),
             InstallError::Unreachable | InstallError::HostKeyChanged | InstallError::Refused(_) | InstallError::NotBuilt(_) => None,
         }
     }
@@ -217,6 +219,7 @@ impl InstallError {
             InstallError::HostKeyChanged => Words::new("azworkspace-program-host-key-changed"),
             InstallError::Refused(words) => words.clone(),
             InstallError::NotJoined(why) => Words::new("azworkspace-program-not-joined").arg("why", why),
+            InstallError::NoJobs(why) => Words::new("azworkspace-program-no-jobs").arg("why", why),
             InstallError::NotBuilt(what) => Words::new("azworkspace-program-not-built").arg("what", what),
             InstallError::Failed { step: Some(step), .. } => Words::new("azworkspace-program-failed-at").arg("step", step).arg("of", INSTALL_STEPS),
             InstallError::Failed { step: None, .. } => Words::new("azworkspace-program-failed"),
