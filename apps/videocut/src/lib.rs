@@ -1458,7 +1458,7 @@ const PANE_CSS: &str = "display: flex; flex-direction: column; flex-grow: 1; min
 // flora's label (capitals), the tool bar is flora's strip over a hairline, the timecode is
 // Garamond (tabular figures), notes 12px, the bin's items at the house radius.
 const PANE_TITLE_CSS: &str = "font-size: 12px; font-weight: bold; color: system:secondary-text; \
-     padding: 0px 2px 6px 2px; user-select: none; @theme(flora) { font-size: 11px; \
+     padding: 0px 2px 6px 2px; @theme(flora) { font-size: 11px; \
      text-transform: uppercase; letter-spacing: 0.12em; }";
 const STAGE_CSS: &str = "display: flex; flex-grow: 1; min-height: 120px; background-color: #000000; \
      overflow: hidden;";
@@ -1467,9 +1467,9 @@ const ROW_CSS: &str = "display: flex; flex-direction: row; align-items: center; 
      padding-top: 6px;";
 const GAP_CSS: &str = "margin-right: 6px;";
 const TC_CSS: &str = "font-size: 13px; font-family: system:monospace; color: system:text; \
-     margin-right: 10px; user-select: none; @theme(flora) { font-family: EB Garamond, Georgia, \
+     margin-right: 10px; @theme(flora) { font-family: EB Garamond, Georgia, \
      serif; font-size: 14px; font-variant-numeric: tabular-nums lining-nums; }";
-const NOTE_CSS: &str = "font-size: 11px; color: system:secondary-text; user-select: none; \
+const NOTE_CSS: &str = "font-size: 11px; color: system:secondary-text; \
      @theme(flora) { font-size: 12px; }";
 const LIST_CSS: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
      overflow-y: auto;";
@@ -1477,10 +1477,9 @@ const BIN_ITEM_CSS: &str = "display: flex; flex-direction: row; align-items: cen
      margin-bottom: 2px; border-radius: 4px; cursor: pointer; @theme(flora) { border-radius: 3px; }";
 const BIN_ITEM_SELECTED_CSS: &str = "background-color: system:selection-background;";
 const BIN_THUMB_CSS: &str = "width: 64px; height: 36px; margin-right: 8px; background-color: #000000;";
-const BIN_NAME_CSS: &str = "font-size: 12px; color: system:text; user-select: none;";
+const BIN_NAME_CSS: &str = "font-size: 12px; color: system:text;";
 const FIELD_CSS: &str = "display: flex; flex-direction: row; align-items: center; padding: 2px 0px;";
-const FIELD_LABEL_CSS: &str = "font-size: 12px; color: system:secondary-text; width: 92px; \
-     user-select: none;";
+const FIELD_LABEL_CSS: &str = "font-size: 12px; color: system:secondary-text; width: 92px;";
 const METERS_CSS: &str = "display: flex; flex-direction: column; align-items: center; width: 56px; \
      padding: 6px 4px; background-color: system:window-background;";
 const METER_ROW_CSS: &str = "display: flex; flex-direction: row; flex-grow: 1; min-height: 40px; \
