@@ -14,10 +14,10 @@
 
 use azul::{
     callbacks::{CallbackType, TimerCallbackInfo, TimerCallbackReturn},
-    css::WindowEventFilter,
     prelude::*,
     task::{TerminateTimer, Timer, TimerId},
     time::{Duration, SystemTimeDiff},
+    window::WindowEventFilter,
 };
 
 /// How often the app looks while its window does not have the focus, once the time is up or nearly.
