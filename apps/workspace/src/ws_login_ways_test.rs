@@ -310,6 +310,31 @@ fn by_code(cell: Cell, name: &str) {
     assert_eq!(ws.login.signed_in_id(), Some(family.first.as_str()), "{name}: with the code: {}", step_words(&ws));
 }
 
+/// A new computer. "Log in" says where an account of another computer comes from; "Restore workspace" says which field is empty, and closes again.
+#[test]
+fn a_new_computer_shows_the_way_on_and_the_way_back() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-new-computer"));
+    let mut ws = mac.start(&home);
+    press(&mut ws, login(LoginAct::LogIn));
+    let (dom, said) = page(&ws);
+    assert_eq!(step_words(&ws), "azworkspace-login-no-key");
+    assert!(has_id(&dom, "workspace-login-way") && has_id(&dom, "workspace-login-copy") && !has_id(&dom, "workspace-login-details"), "{said:?}");
+    press(&mut ws, login(LoginAct::AskCopy));
+    for (path, code, words) in [("", "", "azworkspace-copy-no-file"), ("", "1234", "azworkspace-copy-no-file"), ("/nowhere/AzWorkspace.azworkspace", " ", "azworkspace-recovery-not-typed")] {
+        ws.drafts.recovery_path = path.to_string();
+        ws.drafts.recovery_code = code.to_string();
+        press(&mut ws, login(LoginAct::Recover));
+        assert_eq!(step_words(&ws), words);
+        is_open(&ws, words);
+        assert!(has_id(&page(&ws).0, "workspace-login-fields-cancel") && !ws.services.gate.is_open());
+    }
+    press(&mut ws, login(LoginAct::Cancel));
+    let (dom, said) = page(&ws);
+    assert!(!has_id(&dom, "workspace-login-recover") && !has_id(&dom, "workspace-login-problem") && has_id(&dom, "workspace-login-copy"), "as at the start: {said:?}");
+    assert!(ws.drafts.recovery_code.is_empty() && ws.drafts.recovery_path.is_empty());
+}
+
 /// Two people at one computer: each has a workspace of his own, the one who was here last is chosen, and a key that is gone is one person's
 /// trouble only.
 #[test]
