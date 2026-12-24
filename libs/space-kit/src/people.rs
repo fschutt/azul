@@ -174,7 +174,7 @@ pub(crate) struct Invite {
     pub(crate) made: u64,
     pub(crate) until: u64,
     /// The number of its entry.
-    seq: u64,
+    pub(crate) seq: u64,
     with_keys: bool,
     pub(crate) state: InviteState,
 }

@@ -7,6 +7,7 @@
 //! | module | what |
 //! |---|---|
 //! | [`service`] | connect, join, members, join codes, lockdown, the recovery code |
+//! | [`codes`] | how a join code stands, who let somebody in, and the note of a second use |
 //! | [`folder`] | a folder that several programs write, as the drive of an account |
 //! | `guard` | the drive a member writes to: it asks before each write |
 //! | [`space`] | roles, the key of a space and its change when a member leaves |
@@ -119,6 +120,7 @@
 )]
 
 mod chain;
+pub mod codes;
 pub mod desk;
 pub mod documents;
 pub mod folder;
@@ -135,6 +137,7 @@ mod uploads;
 mod util;
 pub mod versions;
 
+pub use codes::{CodeState, SecondUse};
 pub use desk::{Answer, Desk, FarFolder, Question};
 pub use documents::{Document, DocumentLine, DocumentLink, DocumentLinkInfo, FrameKeys, Here, Right, Writer};
 pub use folder::ServiceFolder;
@@ -142,7 +145,7 @@ pub use held::HeldFile;
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log, Written};
 pub use people::Rank;
-pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, Unfinished, Work, JOIN_PREFIX};
+pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, Unfinished, Work, CODE_BYTES, JOIN_PREFIX};
 pub use space::{Role, Space, SpaceMember, Stamp};
 pub use uploads::UPLOAD_MAX;
 pub use util::Result;
