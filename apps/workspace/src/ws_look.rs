@@ -336,6 +336,11 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
     });
 }
 
+/// Puts the secret `text` on the clipboard: the history of the clipboard does not keep it, and it is taken off after a minute.
+pub(crate) fn copy_secret(info: &mut CallbackInfo, text: &str) {
+    azul_appkit::secret_clipboard::clipboard_secret(info, text, "AZWORKSPACE_SECRET_CLEARED");
+}
+
 // ---- parts that open ----
 
 /// A part of a page that a button opens and closes.

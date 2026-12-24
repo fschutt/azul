@@ -4,18 +4,20 @@ use azul_storage::{
     keyring::{KeyringError, KeyringStore},
     testing::TempDir,
 };
-use azworkspace_core::account::ACCOUNT_KEY_NAME;
+use azworkspace_core::{account::ACCOUNT_KEY_NAME, accounts_here::AccountsHere, secret_stores::Zeroizing};
 
 use super::*;
 use crate::{
     has_id,
+    ws_access::LastSave,
     ws_actions::{reduce, Act},
     ws_cloudflare::PastedKey,
     ws_e2e::press,
     ws_flow::Flow,
     ws_login::{LoginAct, Step},
-    ws_mac_test::{begin, next_start_asks, page, AtDialog, Mac},
+    ws_mac_test::{arrives, begin, next_start_asks, page, AtDialog, Mac},
     ws_nav::Section,
+    ws_recovery::RecoveryAct,
 };
 
 /// What stands for every secret.
@@ -71,6 +73,97 @@ fn whatever_took_the_person_away_the_window_locks_once() {
         login(&mut ws, LoginAct::LogIn);
         assert_eq!((ws.login.signed_in_id(), ws.login.locked, mac.dialogs()), (Some(id.as_str()), None, before + 1));
     }
+}
+
+/// Somebody else at the locked window has the recovery code from a note, or wants an account of his own: he is asked who he is, as with "Log
+/// in". The keyring holds more than the key of one account.
+#[test]
+fn a_new_account_and_a_recovery_code_ask_who_it_is() {
+    let _english = crate::l10n::in_english();
+    let (mac, home, mut ws, id) = signed_in("lock-beside");
+    assert_eq!(mac.dialogs(), 0, "the first account of a computer is nobody's yet");
+    press(&mut ws, Act::Recovery(RecoveryAct::Open));
+    let code = ws.recovery.code.as_ref().expect("a code").to_string();
+    ws.drafts.recovery_code = code.clone();
+    press(&mut ws, Act::Recovery(RecoveryAct::Save));
+    assert!(ws.person_left(Why::Away));
+
+    mac.at_dialog(AtDialog::IsAnother);
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
+    assert_eq!(AccountsHere::load(home.path()).all().count(), 1, "none was made");
+    login(&mut ws, LoginAct::AskCode);
+    ws.drafts.recovery_code = code.clone();
+    login(&mut ws, LoginAct::Recover);
+    assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
+    assert_eq!((mac.dialogs(), ws.login.locked), (2, Some(Why::Away)));
+
+    mac.at_dialog(AtDialog::ShowsHimself);
+    ws.drafts.recovery_code = code;
+    login(&mut ws, LoginAct::Recover);
+    assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
+}
+
+/// What could not be written yet is in this window only, and so is what running work has to say: nobody takes that away with an account of
+/// his own. The one who left it comes in.
+#[test]
+fn another_account_waits_for_changes_and_for_work() {
+    let _english = crate::l10n::in_english();
+    let (_mac, home, mut ws, anna) = signed_in("lock-unsaved");
+    login(&mut ws, LoginAct::SignOut);
+    login(&mut ws, LoginAct::Create);
+    let berta = ws.login.signed_in_id().expect("signed in").to_string();
+    ws.drafts.server_name = "vps1".to_string();
+    assert!(ws.person_left(Why::Away));
+    let failed = || LastSave::Failed { at: 0, why: Words::new("azworkspace-login-not-kept") };
+    let is_here = |ws: &Ws| ws.login.shown() && ws.login.locked == Some(Why::Away) && ws.drafts.server_name == "vps1" && ws.login.file.as_ref().is_some_and(|file| file.key_id() == berta);
+    let refused = |ws: &mut Ws, expected: &str| {
+        for act in [LoginAct::Create, LoginAct::Choose(anna.clone()), LoginAct::Forget(anna.clone())] {
+            ws.notice = None;
+            login(ws, act.clone());
+            assert!(is_here(ws) && !ws.login.is_busy(), "{expected}: {act:?}");
+            assert_eq!(said(ws), Some(expected), "{act:?}");
+            assert!(has_id(&page(ws).0, "workspace-login-said"), "{expected}: {act:?}");
+        }
+        ws.notice = None;
+    };
+    ws.access_ui.last_save = failed();
+    refused(&mut ws, "azworkspace-login-wait-unsaved");
+    ws.access_ui.last_save = LastSave::Kept;
+    ws.saving = true;
+    refused(&mut ws, "azworkspace-login-wait-save");
+    ws.saving = false;
+    (ws.running, ws.holds) = (1, true);
+    refused(&mut ws, "azworkspace-login-wait-work");
+    (ws.running, ws.holds) = (0, false);
+
+    // a save fails while the new account is on its way: it is in the list, and the window stays where it is
+    let first = begin(&mut ws, Act::Login(LoginAct::Create)).expect("the work of the press");
+    let asked = arrives(&mut ws, first).expect("the work with the question");
+    ws.access_ui.last_save = failed();
+    assert!(arrives(&mut ws, asked).is_none());
+    assert!(is_here(&ws) && !ws.services.gate.is_open());
+    assert_eq!((said(&ws), ws.login.accounts.all().count()), (Some("azworkspace-login-wait-unsaved"), 3));
+    assert_eq!(AccountsHere::load(home.path()).all().count(), 3);
+
+    // he who left it comes in, and finds it
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((ws.login.signed_in_id(), ws.drafts.server_name.as_str()), (Some(berta.as_str()), "vps1"));
+}
+
+/// What is copied for a minute is marked as a secret, and "Sign out" takes it off the clipboard.
+#[test]
+fn a_secret_on_the_clipboard_is_one() {
+    let (_mac, _home, mut ws, _id) = signed_in("lock-clipboard");
+    let secret = |text: &str| Effect::CopySecret(Zeroizing::new(text.to_string()));
+    press(&mut ws, Act::Recovery(RecoveryAct::Open));
+    let code = ws.recovery.code.as_ref().expect("a code").to_string();
+    assert!(reduce(&mut ws, Act::Recovery(RecoveryAct::Copy)).contains(&secret(&code)));
+    ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: SECRET.to_string(), ended: None };
+    assert!(reduce(&mut ws, Act::CopyPassword).contains(&secret(SECRET)));
+    ws.sheet = Sheet::None;
+    assert!(reduce(&mut ws, Act::CopyPassword).is_empty());
+    assert!(reduce(&mut ws, Act::Login(LoginAct::SignOut)).contains(&Effect::ForgetCopied));
 }
 
 /// The question of the system takes the focus of the window. Even if that were told as an absence, the sign-in it belongs to goes on.

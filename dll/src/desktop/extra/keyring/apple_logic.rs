@@ -211,20 +211,18 @@ pub(crate) enum GateOutcome {
     Authenticated,
     Failed,
     Cancelled,
-    FellBackToPasscode,
     LockedOut,
     NotEnrolled,
     Unavailable,
     Error,
 }
 
-/// Maps an `evaluatePolicy` `LAError` code to a gate outcome (`userFallback` -> `FellBackToPasscode`).
+/// Maps an `evaluatePolicy` `LAError` code to a gate outcome. `userFallback` is a press on "Enter Password": nobody typed one.
 #[must_use]
 pub(crate) const fn gate_outcome(code: i64) -> GateOutcome {
     match code {
         LA_USER_CANCEL | LA_SYSTEM_CANCEL | LA_APP_CANCEL => GateOutcome::Cancelled,
-        LA_USER_FALLBACK => GateOutcome::FellBackToPasscode,
-        LA_AUTHENTICATION_FAILED => GateOutcome::Failed,
+        LA_USER_FALLBACK | LA_AUTHENTICATION_FAILED => GateOutcome::Failed,
         LA_BIOMETRY_LOCKOUT => GateOutcome::LockedOut,
         LA_BIOMETRY_NOT_ENROLLED | LA_PASSCODE_NOT_SET => GateOutcome::NotEnrolled,
         LA_BIOMETRY_NOT_AVAILABLE => GateOutcome::Unavailable,

@@ -54,7 +54,7 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
     if ok.is_none() {
         // No JNI / Java helper -- resolve the round-trip rather than hang.
         REQUEST_HANDLE.store(0, Ordering::Relaxed);
-        results.push(BiometricResult::Unavailable);
+        results.push(BiometricResult::Error);
     }
 }
 

@@ -653,6 +653,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         guard.ws.set_phone(phone);
         guard.ws.width = info.get_window_width();
         // the picture of the login screen is decoded once, when the screen is first shown, and given back behind it (7 MB)
+        if guard.ws.login.shown() {
+            // a question of the person who left is answered by nobody else
+            guard.confirm_uninstall = None;
+        }
         if guard.ws.login.shown() || guard.ws.is_stranger() {
             if !guard.ws.login_art_tried {
                 guard.ws.login_art_tried = true;
@@ -669,7 +673,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let m = &*guard;
     let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
-        // here too: a sign-in that was on its way when the person went ends when he is back
+        // here too: what a recovery code was typed for ends when the person went, and an account to remove is not shown any more
         // and the answer to a question of the system that was open then: without it the next question would wait for this one for ever
         let root = ws_frame::login_window(m, &app, &info)
             .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
@@ -683,8 +687,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     locks_after(root, away, &app)
 }
 
-/// `root`, and the window locks when the person was not at it for more than `seconds`.
+/// `root`, and the window locks when the person was not at it for more than `seconds`. A secret he copied does not outlast the window.
 fn locks_after(root: Dom, seconds: u64, app: &RefAny) -> Dom {
+    let root = root.with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested);
     let root = azul_appkit::suspend::after(root, seconds, app.clone(), on_suspended);
     azul_appkit::away::after(root, seconds, app.clone(), on_away)
 }
@@ -882,6 +887,12 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
 /// besides, for a system that tells of nothing.
 extern "C" fn on_suspended(data: RefAny, info: CallbackInfo) -> Update {
     person_left(data, info, ws_lock::Why::Suspended)
+}
+
+/// The window is about to close, by the person or by itself: the timer that takes a copied secret off the clipboard would go with it.
+extern "C" fn on_close_requested(_data: RefAny, mut info: CallbackInfo) -> Update {
+    azul_appkit::secret_clipboard::forget_copied(&mut info);
+    Update::DoNothing
 }
 
 /// Another program has been in front for so long, or the window was hidden or minimized.

@@ -434,6 +434,8 @@ pub enum CheckError {
     Cancelled,
     /// This computer has no way to ask.
     Unavailable,
+    /// It has one, and it did not work now: nobody was asked.
+    NotNow,
 }
 
 impl CheckError {
@@ -444,6 +446,7 @@ impl CheckError {
             CheckError::Denied => "azworkspace-kept-check-denied",
             CheckError::Cancelled => "azworkspace-kept-check-cancelled",
             CheckError::Unavailable => "azworkspace-kept-check-unavailable",
+            CheckError::NotNow => "azworkspace-kept-check-not-now",
         })
     }
 }

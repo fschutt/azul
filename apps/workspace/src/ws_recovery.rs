@@ -685,7 +685,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
             let job = ws.recovery_job(Task::Copy(folder));
             work(ws, "azworkspace-busy-copy", job, out);
         }
-        RecoveryAct::Copy => out.extend(ws.recovery.code.as_ref().map(|code| Effect::Copy(code.to_string()))),
+        RecoveryAct::Copy => out.extend(ws.recovery.code.as_ref().map(|code| Effect::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(code.to_string())))),
         RecoveryAct::CopyRest => {
             let job = ws.recovery_job(Task::Rest);
             work(ws, "azworkspace-busy-recovery", job, out);

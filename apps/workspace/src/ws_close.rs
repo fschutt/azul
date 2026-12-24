@@ -129,12 +129,15 @@ pub(crate) fn held(m: &Manager) -> Held {
     }
 }
 
+/// Whether work on the servers runs that must not stop in the middle.
+pub(crate) fn works_on_servers(ws: &crate::ws::Ws) -> bool {
+    (ws.running > 0 && ws.holds) || ws.fleet_ui.run.as_ref().is_some_and(|run| run.running)
+}
+
 /// Whether work runs that a closed window would stop in the middle.
 pub(crate) fn works(m: &Manager) -> bool {
-    let servers = m.ws.running > 0 && m.ws.holds;
-    let updates = m.ws.fleet_ui.run.as_ref().is_some_and(|run| run.running);
     let install = m.wizard.step == model::Step::Installing && !m.wizard.progress.finished;
-    servers || updates || install || m.changing
+    works_on_servers(&m.ws) || install || m.changing
 }
 
 /// The timer: the work is done and written, and the window was to close then. A password that is shown once, a question or bad news keep it

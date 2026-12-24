@@ -35,7 +35,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notice(None) => "quiet",
             Cmd::Notice(Some(_)) => "notice",
             Cmd::Save => "save",
-            Cmd::Copy(_) => "copy",
+            Cmd::Copy(_) | Cmd::CopySecret(_) => "copy",
             Cmd::Log(..) => "log",
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
@@ -220,7 +220,7 @@ fn a_preview_link_is_shown_in_its_sheet_and_forgotten_when_it_is_left() {
     assert!(cmds.iter().any(|c| matches!(c, Cmd::Open(DeploySheet::Links { page }) if *page == company)), "the links are shown in a sheet of their own");
     assert!(!st.shown.is_empty());
     let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::CopyLink(0));
-    assert!(matches!(cmds.as_slice(), [Cmd::Copy(text)] if text.starts_with("https://www.example.org/?azp-preview=")), "the link goes to the clipboard");
+    assert!(matches!(cmds.as_slice(), [Cmd::CopySecret(text)] if text.starts_with("https://www.example.org/?azp-preview=")), "the link goes to the clipboard");
     assert!(update(&mut st, &mut model, &stage.facts(), None, DeployAct::CopyLink(7)).is_empty(), "a number that is no link copies nothing");
     assert!(!format!("{st:?}").contains("azp-preview"), "no Debug output holds the link");
     let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Back(None));

@@ -28,7 +28,7 @@ use azworkspace_core::{
 use crate::{ws_login::Refusal, ws_look, Manager};
 
 /// How long the work waits for the person. The dialog of the system closes by itself before that.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The dialog of the system. Every question has a number: an answer is good for the work of its own question only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,7 +135,7 @@ pub(crate) enum Question {
     OnRead,
     /// The dialog is open, and the work waits for its answer.
     InDialog(Arc<Asked>),
-    /// The person showed that it is he in another way: the recovery code. Or a sample run, which has nobody to ask.
+    /// A sample run has nobody to ask.
     NotNeeded,
 }
 
@@ -160,6 +160,7 @@ impl Question {
                 Err(CheckError::Unavailable) => Said::CannotAsk,
                 Err(CheckError::Cancelled) => Said::No(Refusal::Closed),
                 Err(CheckError::Denied) => Said::No(Refusal::WrongPassword),
+                Err(CheckError::NotNow) => Said::No(Refusal::NotAsked),
             },
         }
     }
@@ -187,7 +188,8 @@ fn meaning(result: BiometricResult) -> Result<(), CheckError> {
         BiometricResult::Authenticated | BiometricResult::FellBackToPasscode => Ok(()),
         BiometricResult::Unavailable | BiometricResult::NotEnrolled => Err(CheckError::Unavailable),
         BiometricResult::Cancelled => Err(CheckError::Cancelled),
-        BiometricResult::Failed | BiometricResult::LockedOut | BiometricResult::Error => Err(CheckError::Denied),
+        BiometricResult::Failed | BiometricResult::LockedOut => Err(CheckError::Denied),
+        BiometricResult::Error => Err(CheckError::NotNow),
     }
 }
 
@@ -215,7 +217,7 @@ impl SystemCheck {
         };
         let answer = meaning(result);
         slot.way = match answer {
-            Ok(()) | Err(CheckError::Denied | CheckError::Cancelled) => Way::Yes,
+            Ok(()) | Err(CheckError::Denied | CheckError::Cancelled | CheckError::NotNow) => Way::Yes,
             Err(CheckError::Unavailable) => Way::No,
         };
         slot.dialog = Dialog::Answered(number, answer);

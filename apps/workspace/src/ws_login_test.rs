@@ -38,7 +38,7 @@ fn each_answer_of_the_keyring_is_a_reason_of_its_own() {
         (KeyringError::WrongPassword, "azworkspace-login-wrong-password"),
         (KeyringError::LockedOut, "azworkspace-login-locked-out"),
         (KeyringError::Denied, "azworkspace-login-not-read"),
-        (KeyringError::NotAsked, "azworkspace-login-not-read"),
+        (KeyringError::NotAsked, "azworkspace-login-not-asked"),
         (KeyringError::Unavailable, "azworkspace-login-not-read"),
         (KeyringError::Failed("error -1".to_string()), "azworkspace-login-not-read"),
     ];
@@ -48,7 +48,7 @@ fn each_answer_of_the_keyring_is_a_reason_of_its_own() {
         assert_eq!(read.words().key, words, "{error:?}");
         assert!(codes.insert(read.code()), "{error:?} has a line of its own: {}", read.code());
         let kept = Refusal::of(error.clone(), Doing::Create);
-        assert_eq!(kept.words().key, if words == "azworkspace-login-not-read" { "azworkspace-login-not-kept" } else { words }, "{error:?}");
+        assert_eq!(kept.words().key, if words.starts_with("azworkspace-login-not-") { "azworkspace-login-not-kept" } else { words }, "{error:?}");
         assert!(!crate::ws_look::say(&read.words()).contains("azworkspace-") && !crate::ws_look::say(&kept.words()).contains("azworkspace-"));
     }
 }
@@ -169,7 +169,7 @@ fn a_key_that_is_read_in_silence_signs_nobody_in() {
         (BiometricResult::FellBackToPasscode, None),
         (BiometricResult::Cancelled, Some(Refusal::Closed)),
         (BiometricResult::Failed, Some(Refusal::WrongPassword)),
-        (BiometricResult::Error, Some(Refusal::WrongPassword)),
+        (BiometricResult::Error, Some(Refusal::NotAsked)),
         (BiometricResult::LockedOut, Some(Refusal::WrongPassword)),
     ];
     for (says, expected) in answers {

@@ -251,7 +251,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
         TeamAct::PickDrive(drive) => ws.team.drive = drive,
         TeamAct::Share => share(ws, out),
         TeamAct::Look => look(ws, Call::Look, out),
-        TeamAct::CopyCode => out.extend(code_text(ws).map(|text| Effect::Copy(text.to_string()))),
+        TeamAct::CopyCode => out.extend(code_text(ws).map(Effect::CopySecret)),
         TeamAct::ShareCode => out.extend(code_text(ws).map(Effect::HandOn)),
         TeamAct::ForgetTried(id) => look(ws, Call::ForgetTried { id }, out),
         TeamAct::Withdraw(id) => look(ws, Call::Withdraw { id }, out),

@@ -334,6 +334,7 @@ fn a_no_from_the_person_never_reaches_the_library() {
         (CheckError::Denied, "azworkspace-kept-check-denied"),
         (CheckError::Cancelled, "azworkspace-kept-check-cancelled"),
         (CheckError::Unavailable, "azworkspace-kept-check-unavailable"),
+        (CheckError::NotNow, "azworkspace-kept-check-not-now"),
     ] {
         let check = FakeCheck::refuse(error);
         assert_eq!(words_key(reveal(&fake, &check, &org("NPM_TOKEN"), CheckFor::Show)), words);

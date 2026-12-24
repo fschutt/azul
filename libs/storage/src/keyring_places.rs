@@ -172,10 +172,10 @@ pub fn is_steady(entry: &str) -> bool {
     ROWS.iter().find(|row| row.rest(entry).is_some()).is_some_and(|row| row.steady)
 }
 
-/// Whether `entry` is the key of an account: whoever holds it is signed in.
+/// Whether `entry` is the key of an account, or the copy of one that a rebuild left when it was cut off: whoever holds it is signed in.
 #[must_use]
 pub fn is_account_key(entry: &str) -> bool {
-    entry == ACCOUNT_KEY || entry.starts_with(ACCOUNT_KEY_OF)
+    entry.strip_prefix(ACCOUNT_KEY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')) || entry.starts_with(ACCOUNT_KEY_OF)
 }
 
 /// The label with the readable part of the name in it.

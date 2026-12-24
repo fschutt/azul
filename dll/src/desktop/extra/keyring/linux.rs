@@ -644,20 +644,69 @@ impl UserCheck for LinuxCheck {
     /// The text of the dialog is the policy file's own message: polkit takes no details (a
     /// `polkit.message` of ours) from a caller that is not root, it refuses the whole call.
     fn authorize(&self, _reason: &str) -> Authorization {
-        polkit_check(true)
+        polkit_check(true).into()
     }
 }
 
 impl LinuxCheck {
     /// Whether the policy file of the polkit action is installed, asked without showing a dialog.
     fn authorize_registered(&self) -> Authorization {
-        polkit_check(false)
+        polkit_check(false).into()
     }
+}
+
+/// What polkit says to the question for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Polkit {
+    Granted,
+    /// The user closed the dialog or did not prove who he is. Asked without a dialog: he would have to.
+    Dismissed,
+    /// He could prove it, and no program of the desktop was there to ask him.
+    NoAgent,
+    /// The policy says no for this session.
+    Refused,
+    /// The policy file is not installed.
+    Unregistered,
+    /// This computer has no polkit, or no system bus.
+    NoService,
+    Broken,
+}
+
+impl Polkit {
+    /// What it means that polkit did not answer the question.
+    fn of(error: &zbus::Error) -> Self {
+        let text = error.to_string();
+        if text.contains("not registered") || text.contains("Unknown action") {
+            Self::Unregistered
+        } else if text.contains("ServiceUnknown") || text.contains("NameHasNoOwner") {
+            Self::NoService
+        } else {
+            crate::plog_warn!("[keyring] polkit CheckAuthorization failed: {}", text);
+            Self::Broken
+        }
+    }
+}
+
+impl From<Polkit> for Authorization {
+    fn from(answer: Polkit) -> Self {
+        match answer {
+            Polkit::Granted => Self::Granted,
+            Polkit::Dismissed => Self::Cancelled,
+            Polkit::NoAgent | Polkit::Refused | Polkit::NoService => Self::Unavailable,
+            Polkit::Unregistered => Self::Unregistered,
+            Polkit::Broken => Self::Error,
+        }
+    }
+}
+
+/// Asks the person at the computer to prove that he is its user, with the dialog of the desktop. Blocking.
+pub(crate) fn ask_for_the_user() -> Polkit {
+    polkit_check(true)
 }
 
 /// Query `org.freedesktop.PolicyKit1.Authority.CheckAuthorization` for [`POLKIT_ACTION`].
 /// When `interactive` is true, sets `AllowUserInteraction` so the desktop agent may prompt.
-fn polkit_check(interactive: bool) -> Authorization {
+fn polkit_check(interactive: bool) -> Polkit {
     use std::collections::HashMap;
 
     use zbus::{
@@ -666,19 +715,20 @@ fn polkit_check(interactive: bool) -> Authorization {
     };
 
     let Ok(conn) = Connection::system() else {
-        return Authorization::Unavailable;
+        return Polkit::NoService;
     };
-    let Ok(authority) = Proxy::new(
+    let authority = match Proxy::new(
         &conn,
         "org.freedesktop.PolicyKit1",
         "/org/freedesktop/PolicyKit1/Authority",
         "org.freedesktop.PolicyKit1.Authority",
-    ) else {
-        return Authorization::Unavailable;
+    ) {
+        Ok(authority) => authority,
+        Err(e) => return Polkit::of(&e),
     };
     let pid = std::process::id();
     let Some(start_time) = process_start_time(pid) else {
-        return Authorization::Error;
+        return Polkit::Broken;
     };
     let mut subject_details: HashMap<&str, Value<'_>> = HashMap::new();
     subject_details.insert("pid", Value::from(pid));
@@ -691,26 +741,15 @@ fn polkit_check(interactive: bool) -> Authorization {
     let reply: Result<(bool, bool, HashMap<String, String>), zbus::Error> =
         authority.call("CheckAuthorization", &(subject, POLKIT_ACTION, details, flags, ""));
     match reply {
-        Ok((true, _, _)) => Authorization::Granted,
-        // Not authorised, and authenticating could not change that: the policy says no for this
-        // session (an inactive one), or no agent was there to ask.
-        Ok((false, false, _)) if !interactive => Authorization::Unavailable,
-        Ok((false, true, _)) if interactive => Authorization::Unavailable,
+        Ok((true, _, _)) => Polkit::Granted,
+        // Not authorised, and authenticating could not change that (an inactive session).
+        Ok((false, false, _)) if !interactive => Polkit::Refused,
+        Ok((false, true, _)) if interactive => Polkit::NoAgent,
         // Not authorised: the user dismissed the dialog or did not prove who they are (asked with
         // interaction), or authenticating would be asked of them (asked without: the level can
         // be met).
-        Ok((false, _, _)) => Authorization::Cancelled,
-        Err(e) => {
-            let text = e.to_string();
-            if text.contains("not registered") || text.contains("Unknown action") {
-                Authorization::Unregistered
-            } else if text.contains("ServiceUnknown") || text.contains("NameHasNoOwner") {
-                Authorization::Unavailable
-            } else {
-                crate::plog_warn!("[keyring] polkit CheckAuthorization failed: {}", text);
-                Authorization::Error
-            }
-        }
+        Ok((false, _, _)) => Polkit::Dismissed,
+        Err(e) => Polkit::of(&e),
     }
 }
 

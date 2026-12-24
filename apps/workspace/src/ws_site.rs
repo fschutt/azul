@@ -364,7 +364,7 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             match ws_site_keys::update(&mut st.keys, model, f, site.networks.len(), act) {
                 Step::Nothing => {}
                 Step::Open(sheet) => cmds.extend([Cmd::Notice(None), Cmd::Open(sheet)]),
-                Step::Copy(text) => cmds.push(Cmd::Copy(text)),
+                Step::Copy(text) => cmds.push(Cmd::CopySecret(text)),
                 Step::Refused(words) => cmds.push(Cmd::Notice(Some(words))),
                 Step::Call(call) => {
                     st.keys.ask(&site.host, f.now);

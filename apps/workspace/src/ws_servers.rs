@@ -388,7 +388,7 @@ fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, ended: O
     rows.extend(ended.map(crate::ws_password::ended_lines));
     rows.extend(test_mail_line(ws, address));
     rows.push(controls(vec![
-        primary(app, "azworkspace-password-copy", "workspace-password-copy", Act::CopyText(password.to_string())),
+        primary(app, "azworkspace-password-copy", "workspace-password-copy", Act::CopyPassword),
         button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet),
     ]));
     pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows)

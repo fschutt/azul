@@ -122,7 +122,7 @@ fn the_gate_tells_the_causes_apart() {
     assert_eq!(gate_outcome(LA_USER_CANCEL), GateOutcome::Cancelled);
     assert_eq!(gate_outcome(LA_SYSTEM_CANCEL), GateOutcome::Cancelled);
     assert_eq!(gate_outcome(LA_APP_CANCEL), GateOutcome::Cancelled);
-    assert_eq!(gate_outcome(LA_USER_FALLBACK), GateOutcome::FellBackToPasscode);
+    assert_eq!(gate_outcome(LA_USER_FALLBACK), GateOutcome::Failed, "a press on \"Enter Password\" proves nothing");
     assert_eq!(gate_outcome(LA_AUTHENTICATION_FAILED), GateOutcome::Failed);
     assert_eq!(gate_outcome(LA_BIOMETRY_LOCKOUT), GateOutcome::LockedOut);
     assert_eq!(gate_outcome(LA_BIOMETRY_NOT_ENROLLED), GateOutcome::NotEnrolled);

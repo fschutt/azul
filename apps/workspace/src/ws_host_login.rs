@@ -14,6 +14,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Sheet, Ws},
+    ws_access::LastSave,
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
@@ -102,7 +103,7 @@ fn ways(ws: &Ws) -> Vec<Way> {
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy {
         return vec![way(ws.home.clone(), account::ACCOUNT_KEY_NAME.to_string())];
     }
-    if ws.dir.join(azworkspace_core::recovery::FILE).is_file() {
+    if has_code_here(ws) {
         return vec![way(ws.dir.clone(), ws.login.entry())];
     }
     account_remove::left_behind(&ws.home, &ws.login.accounts).into_iter().map(|id| way(folder_of(&ws.home, &id), account::own_entry(&id))).collect()
@@ -124,7 +125,7 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
-/// The work with the code that was typed. The code is the proof: nobody asks but the system, when a key is read or written.
+/// The work with the code that was typed.
 fn recovery_job(ws: &mut Ws, question: Question) -> Job {
     let _opened = ws.services.gate.open("recovery code");
     let code = azworkspace_core::secret_stores::Zeroizing::new(ws.drafts.recovery_code.to_string());
@@ -182,6 +183,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             ws.lock();
             // whoever signs in next is asked anew
             ws.waiting.clear();
+            out.push(Effect::ForgetCopied);
             if crate::ws_team::waits_untold(ws) {
                 out.push(Effect::Save);
             }
@@ -193,12 +195,40 @@ fn is_other(ws: &Ws, id: &str) -> bool {
     ws.login.file.as_ref().is_none_or(|file| file.key_id() != id)
 }
 
+/// Whether the account that is chosen has a recovery code.
+fn has_code_here(ws: &Ws) -> bool {
+    ws.dir.join(azworkspace_core::recovery::FILE).is_file()
+}
+
+/// Why the window cannot go to another account now. With this workspace would go what is not on the disk yet, and what work that runs has to
+/// say: the page of a new site, a password that is shown once.
+fn stays_for(ws: &Ws) -> Option<Words> {
+    let is_kept = match ws.access_ui.last_save {
+        LastSave::Kept => true,
+        LastSave::Failed { .. } => false,
+    };
+    let key = if ws.newsite_ui.making {
+        "azworkspace-newsite-wait"
+    } else if crate::ws_close::works_on_servers(ws) {
+        "azworkspace-login-wait-work"
+    } else if !is_kept {
+        "azworkspace-login-wait-unsaved"
+    } else if ws.saving || ws.save_again {
+        "azworkspace-login-wait-save"
+    } else {
+        return None;
+    };
+    Some(Words::new(key))
+}
+
 /// Whether a press can open the workspace of another account.
 fn leads_elsewhere(ws: &Ws, act: &LoginAct) -> bool {
     match act {
         LoginAct::Choose(id) => is_other(ws, id),
         // The workspace of the window closes with its account, and the removal of another one can sign in to that.
-        LoginAct::Forget(_) | LoginAct::Create | LoginAct::Recover => true,
+        LoginAct::Forget(_) | LoginAct::Create => true,
+        // the code of the account that is chosen brings that one back
+        LoginAct::Recover => ws.recovery.asks == crate::ws_recovery::Asks::Copy || !has_code_here(ws),
         LoginAct::LogIn
         | LoginAct::Cancel
         | LoginAct::Again
@@ -222,9 +252,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
         crate::ws_accounts::reduce(ws, act, out);
         return;
     }
-    // The page and the password of a site that is made now are shown in this workspace, and nowhere else.
-    if ws.newsite_ui.making && leads_elsewhere(ws, &act) {
-        ws.notice = Some(Words::new("azworkspace-newsite-wait"));
+    if let Some(words) = stays_for(ws).filter(|_| leads_elsewhere(ws, &act)) {
+        if ws.login.refusal().is_some() {
+            // the page says one thing at a time
+            ws.login.step = Step::Idle;
+        }
+        ws.notice = Some(words);
         return;
     }
     let act = match act {
@@ -259,8 +292,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
         }
         LoginAct::Choose(id) => {
             let is_other = is_other(ws, &id);
-            // a save of the workspace before is being written this moment: it ends at once, and the next press goes on
-            if ws.login.shown() && !ws.login.is_busy() && is_other && !ws.saving {
+            if ws.login.shown() && !ws.login.is_busy() && is_other {
                 choose(ws, &id);
             }
             return;
@@ -319,15 +351,22 @@ pub(crate) fn thrown_away(ws: &mut Ws, answer: &Answer) {
     }
 }
 
+/// What the dialog of the system says the question is for.
+fn reason(ws: &Ws, doing: Doing) -> Words {
+    match doing {
+        Doing::Create => Words::new("azworkspace-login-reason-create"),
+        // the code may be the one of another account than the one that is chosen
+        Doing::LogIn => crate::ws_accounts::reason_to_log_in(&ws.login.accounts, ws.login.file.as_ref().filter(|_| !ws.login.is_by_code).map(AccountFile::key_id)),
+    }
+}
+
 /// The person has to be asked: the window says what comes, and the work is done once more with the question. `guard`: who asks him. Whoever does
 /// not wait any more is not asked.
 fn ask(ws: &mut Ws, doing: Doing, guard: &Guard) -> Next {
     if !ws.login.is_busy() {
         return Next::nothing();
     }
-    let is_by_code = ws.login.is_by_code;
-    // the code is the proof: only the system may have to ask
-    let question = if is_by_code { Ok(Question::OnRead) } else { SystemCheck::question(ws.services.secrets.system.as_ref(), guard) };
+    let question = SystemCheck::question(ws.services.secrets.system.as_ref(), guard);
     let question = match question {
         Ok(question) => question,
         Err(refusal) => {
@@ -337,17 +376,26 @@ fn ask(ws: &mut Ws, doing: Doing, guard: &Guard) -> Next {
         }
     };
     let ask = match question.how() {
-        How::InDialog => Some(crate::ws_accounts::reason_to_log_in(&ws.login.accounts, ws.login.file.as_ref().map(AccountFile::key_id))),
+        How::InDialog => Some(reason(ws, doing)),
         How::OnRead => None,
     };
     ws.login.step = Step::Asking(doing);
-    let again = if is_by_code {
+    let again = if ws.login.is_by_code {
         recovery_job(ws, question)
     } else {
-        let file = ws.login.file.clone();
-        job(ws, doing, file, question, false)
+        let (file, is_sure) = (ws.login.file.clone(), ws.login.is_sure);
+        job(ws, doing, file, question, is_sure)
     };
     Next { jobs: vec![WsJob::Login(Box::new(again))], ask, ..Next::nothing() }
+}
+
+/// Another account proved its key, and the window cannot leave this one now: the account is in the list, nobody is signed in, and `words` say why.
+fn stays_here(ws: &mut Ws, accounts: AccountsHere, was_locked: Option<crate::ws_lock::Why>, words: Words) -> Next {
+    ws.login.wait.end();
+    (ws.login.accounts, ws.login.step, ws.login.locked) = (accounts, Step::Idle, was_locked);
+    ws.close_keyring();
+    ws.notice = Some(words);
+    Next::nothing()
 }
 
 /// Puts an answer into the window. Signed in, the window goes on to the first setup or the workspace.
@@ -374,10 +422,14 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut proof = None;
     let was_locked = ws.login.locked.take();
     if let Ok(signed) = &came {
-        proof = signed.proof.clone();
         // the page and the texts behind a locked window are for him who left it
         let is_another = was_locked.is_some() && ws.login.file.as_ref().map(AccountFile::key_id) != Some(signed.account.key_id.as_str());
-        if ws.services.is_real() && (answer.dir != ws.dir || is_another) {
+        let goes = ws.services.is_real() && (answer.dir != ws.dir || is_another);
+        if let Some(words) = stays_for(ws).filter(|_| goes) {
+            return stays_here(ws, signed.accounts.clone(), was_locked, words);
+        }
+        proof = signed.proof.clone();
+        if goes {
             // a new account, or one that the code brought back, has a workspace of its own
             let login = ws.login.with_chosen(signed.account.file.clone(), signed.accounts.clone());
             ws.go_to(login);

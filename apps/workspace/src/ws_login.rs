@@ -19,6 +19,10 @@
 //! ([`Step::Asking`]), and only after a yes the key signs. A refusal is one sentence and the buttons; nothing asks by itself a second
 //! time. A key that is not there is never replaced by a new one. A computer that has no way to ask signs in and says that it has none.
 //!
+//! "Create new account" and the recovery code ask the person too, as soon as this computer knows an account ([`needs_person`]): the keyring
+//! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. Only the first account
+//! of a computer is made without a question.
+//!
 //! No answer of the system holds the person up ([`Wait`]): "Cancel" goes back to the buttons at any time, and after
 //! [`LATE`] a sentence says that nothing came ([`Step::NoAnswer`]). What the work finds after "Cancel" is thrown away.
 //!
@@ -240,7 +244,8 @@ impl Refusal {
             Refusal::WrongPassword => Words::new("azworkspace-login-wrong-password"),
             Refusal::LockedOut => Words::new("azworkspace-login-locked-out"),
             Refusal::StillOpen => Words::new("azworkspace-kept-check-open"),
-            Refusal::Denied | Refusal::NotAsked | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
+            Refusal::NotAsked => Words::new("azworkspace-login-not-asked"),
+            Refusal::Denied | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
             Refusal::NoAccount => Fault::NoKey.words(),
             Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
             Refusal::KeyDamaged => Fault::BadKey.words(),
@@ -282,12 +287,14 @@ pub(crate) struct LoginUi {
     pub(crate) wait: Wait,
     /// The press before was the one with the recovery code.
     pub(crate) is_by_code: bool,
+    /// With the press before the person wanted a new account although a key is here.
+    pub(crate) is_sure: bool,
 }
 
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, locked: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, locked: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false, is_sure: false }
     }
 }
 
@@ -307,12 +314,13 @@ impl LoginUi {
             accounts,
             wait: Wait::default(),
             is_by_code: false,
+            is_sure: false,
         }
     }
 
     /// The same screen with the account `file` chosen, and nothing going on.
     pub(crate) fn with_chosen(&self, file: AccountFile, accounts: AccountsHere) -> LoginUi {
-        LoginUi { file: Some(file), accounts, step: Step::Idle, locked: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
+        LoginUi { file: Some(file), accounts, step: Step::Idle, locked: None, wait: Wait::default(), is_by_code: false, is_sure: false, ..self.clone() }
     }
 
     /// The folder of the workspace of the account that is chosen; without one, the home folder.
@@ -475,7 +483,7 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
     };
     let is_sure = st.refusal() == Some(&Refusal::Exists);
     st.step = Step::Working(doing);
-    st.is_by_code = false;
+    (st.is_by_code, st.is_sure) = (false, is_sure);
     vec![Cmd::Notice(None), Cmd::Out(Out::Job { doing, file: st.file.clone(), is_sure })]
 }
 
@@ -604,6 +612,8 @@ enum Proven {
     /// The key is the account's, and signs.
     Account(Box<Account>),
     Refused(Refusal),
+    /// The person has to show himself first, and no key was made.
+    HasToAsk,
     /// The person did not want it any more, and no key was made.
     Stopped,
 }
@@ -618,8 +628,30 @@ impl Proven {
     }
 }
 
-/// The key pair of a new account, in the entry and the folder that are free for it.
-fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
+/// Whether this computer has an account of somebody: one in the list, or a key without its file.
+fn knows_somebody(job: &Job) -> bool {
+    if job.file.is_some() || AccountsHere::load(&job.home).all().next().is_some() {
+        return true;
+    }
+    match job.quiet.get(account::ACCOUNT_KEY_NAME).map(|key| key.map(azworkspace_core::secret_stores::Zeroizing::new)) {
+        // without a keyring there is no key of anybody in it
+        Ok(None) | Err(KeyringError::Unavailable) => false,
+        Ok(Some(_))
+        | Err(KeyringError::NotAsked | KeyringError::Denied | KeyringError::Deferred | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut | KeyringError::Failed(_)) => true,
+    }
+}
+
+/// Whether the person has to show who he is before this press opens anything.
+fn needs_person(job: &Job) -> bool {
+    match (job.doing, &job.recover) {
+        (Doing::LogIn, None) => true,
+        // the code says whose workspace comes back, and not who sits at this computer
+        (Doing::LogIn, Some(_)) | (Doing::Create, _) => knows_somebody(job),
+    }
+}
+
+/// The key pair of a new account, in the entry and the folder that are free for it. `is_shown`: whoever has to show himself did.
+fn create(job: &mut Job, store: &dyn KeyStore, why: &Why, is_shown: bool) -> Proven {
     // The look and the new key are one step: another window may make the first account of this computer in the same moment.
     let held = if job.is_first { job.keyring.hold(account::ACCOUNT_KEY_NAME).ok() } else { None };
     job.is_first = held.is_some();
@@ -639,6 +671,9 @@ fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
     }
     if job.stop.is_set() {
         return Proven::Stopped;
+    }
+    if !is_shown {
+        return Proven::HasToAsk;
     }
     let made = if job.is_first {
         account::create_now(store, job.now)
@@ -667,7 +702,7 @@ fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
 /// "Use the recovery code": the keys come back into the first place where the code opens the file, and the account of that place signs in.
 /// The files of a copy go into that place before. `Err`: what the press came to instead.
 fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>, folder: &mut Folder) -> Result<Option<Words>, Came> {
-    // what comes back asks nobody whose code opens the file: only the system may have to
+    // the person was asked already where this computer knows somebody: here only the system may have to
     let has_to_ask = |_error: KeyringError| Err(Came::HasToAsk(Guard::System));
     let asking = if job.question.is_said() || matches!(job.question, Question::NotNeeded) { Asking::User } else { Asking::Never };
     if let Some((path, way)) = job.copy.take().zip(ways.first()) {
@@ -723,13 +758,16 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     let why = Why::default();
     let keys = |keyring: &Arc<dyn KeyringStore>| crate::ws_keystore::KeyringKeys::noting(keyring.clone(), why.clone());
     finish_removals(job, limits);
-    // the code is a proof of its own, and a new key is nobody's yet
-    let needs_person = job.doing == Doing::LogIn && job.recover.is_none();
+    let needs_person = needs_person(job);
     let is_asked = match &job.question {
         Question::NotYet => false,
         Question::OnRead | Question::InDialog(_) | Question::NotNeeded => true,
     };
-    if needs_person && !is_asked {
+    if needs_person && !is_asked && job.recover.is_some() {
+        // before the code puts anything into the keyring
+        return Came::HasToAsk(Guard::Nobody);
+    }
+    if needs_person && !is_asked && job.doing == Doing::LogIn {
         match job.quiet.get(account::ACCOUNT_KEY_NAME).map(|key| key.map(azworkspace_core::secret_stores::Zeroizing::new)) {
             // Only that it came in silence counts: the key is dropped here.
             Ok(Some(_)) => return Came::HasToAsk(Guard::Nobody),
@@ -752,13 +790,13 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     }
     if let Some((code, ways)) = job.recover.take() {
         match bring_back(job, &code, ways, folder) {
-            Ok(words) => *said = words,
+            Ok(words) => *said = words.or_else(|| said.take()),
             Err(came) => return came,
         }
     }
     let store = keys(&job.keyring);
     let proven = match job.doing {
-        Doing::Create => create(job, &store, &why),
+        Doing::Create => create(job, &store, &why, !needs_person || is_asked),
         Doing::LogIn => log_in(job, &store, &why),
     };
     let account = match proven {
@@ -766,6 +804,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
         Proven::Account(_) if needs_person && !is_asked => return Came::HasToAsk(Guard::Nobody),
         Proven::Account(account) => *account,
         Proven::Refused(refusal) => return Came::Refused(refusal),
+        Proven::HasToAsk => return Came::HasToAsk(Guard::Nobody),
         Proven::Stopped => return Came::Stopped,
     };
     // The public half is written when it is new, or when the file of the device was lost. An account that was made is noted also when nobody

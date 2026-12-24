@@ -461,7 +461,7 @@ fn a_value_is_shown_only_after_the_check_and_leaves_the_screen_with_its_sheet() 
 
 #[test]
 fn a_person_who_says_no_sees_no_value_and_the_library_is_not_asked() {
-    for (answer, words) in [(CheckError::Denied, "azworkspace-kept-check-denied"), (CheckError::Cancelled, "azworkspace-kept-check-cancelled"), (CheckError::Unavailable, "azworkspace-kept-check-unavailable")] {
+    for (answer, words) in [(CheckError::Denied, "azworkspace-kept-check-denied"), (CheckError::Cancelled, "azworkspace-kept-check-cancelled"), (CheckError::Unavailable, "azworkspace-kept-check-unavailable"), (CheckError::NotNow, "azworkspace-kept-check-not-now")] {
         let mut b = looked();
         b.check.answer(Err(answer));
         press(&mut b.ws, secrets(SecretsAct::Show(local("NPM_TOKEN"))));
