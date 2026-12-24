@@ -148,6 +148,15 @@ impl Limits {
             "start-waiting" => self.start_waiting = check(0, 4096)? as usize,
             _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, workers, worker-rest-seconds, room-mb, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
         }
+        Ok(())
+    }
+
+    /// Whether the settings fit together, asked when the last one is set: a range of ports that moves is above its old end until both are written.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a range of ports that ends before it begins.
+    pub fn check(&self) -> Result<(), String> {
         if self.port_first > self.port_last {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));
         }

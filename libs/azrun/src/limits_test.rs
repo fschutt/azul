@@ -16,8 +16,12 @@ fn a_setting_is_set_inside_its_range_and_refused_outside_it() {
 #[test]
 fn the_first_port_stays_below_the_last() {
     let mut limits = Limits::default();
-    let error = limits.set("port-first", "30000").unwrap_err();
-    assert!(error.contains("port-last"), "{error}");
+    limits.set("port-first", "30200").unwrap();
+    let error = limits.check().unwrap_err();
+    assert!(error.contains("port-first 30200 is above port-last"), "{error}");
+    // The end of the range stands behind its beginning on the line.
+    limits.set("port-last", "30219").unwrap();
+    assert_eq!(limits.check(), Ok(()));
 }
 
 #[test]

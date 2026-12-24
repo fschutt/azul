@@ -244,6 +244,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         let (name, value) = setting.split_once('=').ok_or_else(|| format!("azrun serve: --set {setting} is written NAME=VALUE"))?;
         limits.set(name, value).map_err(|why| format!("azrun serve: {why}"))?;
     }
+    limits.check().map_err(|why| format!("azrun serve: {why}"))?;
     let engine = if flags.switch("--no-sandbox-for-tests") {
         Engine::Direct
     } else {
