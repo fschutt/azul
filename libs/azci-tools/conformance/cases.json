@@ -7488,6 +7488,7 @@
     "node",
     "node-tools"
    ],
+   "ca": "bundle",
    "flags": [
     "--experimental-napi"
    ],
@@ -7550,6 +7551,7 @@
     "node",
     "node-tools"
    ],
+   "ca": "bundle",
    "script": "npm ci --no-audit --no-fund >/dev/null && [ -x p/run.js ] && npm run -s t && npx --no-install said",
    "want": 0,
    "stdout": "hello\nhello\n",
@@ -7575,6 +7577,7 @@
    "tools": [
     "node"
    ],
+   "ca": "bundle",
    "script": "node m.js && [ -x a ] && [ -x b ] && [ ! -x c ] && ./a",
    "want": 0,
    "stdout": "ran\n",
@@ -7596,6 +7599,7 @@
    "tools": [
     "node"
    ],
+   "ca": "bundle",
    "script": "node -e \"require('fs').promises.chmod('nothing', 0o755).catch((e) => console.log(e.code))\"",
    "want": 0,
    "stdout": "ENOENT\n",
