@@ -7328,6 +7328,18 @@ impl CallbackInfo {
         window.app_services.session.suspended_for_ms().unwrap_or(ended)
     }
 
+    /// Returns how long the person has been at something else than this app (another app in front, the windows hidden or minimised), in milliseconds.
+    ///
+    /// The app's own windows, popups and menus, a file dialog, and a question the system asks for the app (fingerprint, password, keyring) do not count. When the person is back, this is the length of the last absence, until the focus leaves the app's window the next time; `0` before the first. Where the system does not say which app is in front (Linux), the focus of the app's windows counts.
+    ///
+    /// # Returns
+    ///
+    /// The duration in milliseconds.
+    #[must_use]
+    pub fn get_away_ms(&self) -> u64 {
+        self.get_layout_window().app_services.session.away_for_ms()
+    }
+
     /// Returns unbounded raw pointer motion deltas in device units since the previous frame while pointer lock is active, or `None`.
     ///
     /// # Returns

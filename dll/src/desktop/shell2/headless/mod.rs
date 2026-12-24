@@ -12735,6 +12735,9 @@ mod tests {
     // (`tests/an_app_hears_of_a_suspension_before_its_next_frame.rs`).
     mod an_app_hears_of_a_suspension_before_its_next_frame;
 
+    // How long another app has been in front of this one (`tests/an_app_knows_how_long_another_one_is_in_front.rs`).
+    mod an_app_knows_how_long_another_one_is_in_front;
+
     // An app on a phone knows whether the person is at it (`tests/an_app_on_a_phone_knows_whether_it_is_in_front.rs`).
     mod an_app_on_a_phone_knows_whether_it_is_in_front;
 

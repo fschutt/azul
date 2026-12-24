@@ -2123,6 +2123,8 @@ pub struct CommonWindowState {
     /// Creation and last-focus activation timestamps used by `desktop::app_events` to target
     /// app-level events; updated by [`Self::note_focus_gained`].
     pub app_order: azul_layout::managers::app_target::WindowActivationOrder,
+    /// Where this window says that it has the focus, for the app's question who is in front ([`PlatformWindow::look_who_is_in_front`]).
+    seat: azul_layout::managers::device_events::WindowSeat,
     /// Last OS-reported desktop theme (retained even when the app pins a mode so switching
     /// back to system theme takes effect immediately; written via [`Self::adopt_desktop_theme`]).
     desktop_theme: azul_core::window::DarkLightMode,
@@ -2394,6 +2396,7 @@ impl CommonWindowState {
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
         );
+        let seat = azul_layout::managers::device_events::WindowSeat::new(&undo_manager.services().session, app_order.created);
         Self {
             layout_window: None,
             current_window_state,
@@ -2427,6 +2430,7 @@ impl CommonWindowState {
             defer_content_layout: false,
             a11y_dirty: true,
             app_order,
+            seat,
             desktop_theme,
             renderer_clear_color: None,
             close_unconfirmed: false,
@@ -3525,6 +3529,13 @@ pub trait PlatformWindow {
                     .device_event_manager
                     .session_change_is_waiting(&lw.app_services.session)
         })
+    }
+
+    /// Looks whether the person is at the app, for `CallbackInfo::get_away_ms`: before the window's events are told and before its
+    /// timers run, so that a callback that asks hears how it is now.
+    fn look_who_is_in_front(&mut self) {
+        let has_focus = self.get_current_window_state().window_focused;
+        self.get_common_mut().seat.look(has_focus, crate::desktop::extra::front::ask(), crate::desktop::extra::front::dialog());
     }
 
     /// Tells the DOM what happened to the app's session since the last look, a sleep only the
@@ -10205,6 +10216,9 @@ pub trait PlatformWindow {
                 layout_window.app_services.session.user_is_here();
             }
         }
+        if depth == 0 {
+            self.look_who_is_in_front();
+        }
         // The next session change of the app, told with this pass's events.
         if depth == 0 {
             if let Some(lw) = self.get_layout_window_mut() {
@@ -12260,6 +12274,7 @@ pub trait PlatformWindow {
         if expired_timer_ids.is_empty() {
             return (ProcessEventResult::DoNothing, Vec::new());
         }
+        self.look_who_is_in_front();
 
         // Capability-pump and long-press timers use inert markers; their work runs as a pass after the timer loop.
         let capability_pump_fired = expired_timer_ids

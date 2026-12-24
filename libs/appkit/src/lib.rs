@@ -278,6 +278,9 @@ pub mod spelling;
 pub mod size_class;
 #[cfg(feature = "look")]
 pub mod secret_clipboard;
+/// The person is at another app for more than some seconds: what a signed-in session ends with.
+#[cfg(feature = "azul")]
+pub mod away;
 #[cfg(feature = "azul")]
 pub mod suspend;
 #[cfg(feature = "azul")]

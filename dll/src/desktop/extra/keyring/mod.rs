@@ -438,7 +438,14 @@ pub(crate) fn answer_as(
         }
     };
     match backend {
-        Backend::Platform => platform_turn(interaction, run),
+        Backend::Platform => {
+            // The sheet and the dialogs of the keyring can be windows of another program: the person who answers them is at this app.
+            let _question = (!interaction.quiet())
+                .then(crate::desktop::process_app::services)
+                .flatten()
+                .map(|services| azul_layout::managers::device_events::OpenQuestion::new(&services.session));
+            platform_turn(interaction, run)
+        }
         _ => run(),
     }
 }

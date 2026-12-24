@@ -25,6 +25,8 @@ pub mod extra_settings;
 /// over JNI, the desktop's backend over paths elsewhere. See `documents/mod.rs`.
 pub mod documents;
 pub mod file_picker;
+/// Which program the person is at (`CallbackInfo::get_away_ms`). See `front.rs`.
+pub mod front;
 /// Gamepad input polled each frame via [`gamepad::poll`] (gilrs on desktop; pending on mobile) into `GamepadManager`.
 pub mod gamepad;
 pub mod geolocation;
