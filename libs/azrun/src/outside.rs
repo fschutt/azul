@@ -121,11 +121,6 @@ impl Outside {
         std::iter::once(&mut self.mail).chain(self.hosts.iter_mut().map(|hosts| &mut hosts.door)).collect()
     }
 
-    /// The ports that are open.
-    pub(crate) fn ports(&self) -> Vec<u16> {
-        self.mail.port.into_iter().chain(self.hosts.iter().filter_map(|hosts| hosts.door.port)).collect()
-    }
-
     /// The passwords, for the lines of a log to be cleaned of them, also as a program sends them (`Basic`, `AUTH PLAIN`).
     pub(crate) fn passwords(&self) -> Vec<String> {
         let plain = |door: &DoorLink, begin: &str, between: &str| azlin_sdt::text::base64_std(format!("{begin}{}{between}{}", door.user, door.password).as_bytes());

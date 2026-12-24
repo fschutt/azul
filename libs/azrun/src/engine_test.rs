@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     mounts::MountPath,
     plan::{Announce, Mode},
-    testkit::{author_toml, Scratch},
+    testkit::{at, author_toml, Scratch},
 };
 
 fn plan_in(dir: &Path, toml_extra: &str) -> Plan {
@@ -27,7 +27,7 @@ fn the_direct_engine_runs_the_command_as_it_is_with_the_port_and_the_secret_in_i
     let scratch = Scratch::new("engine");
     let plan = plan_in(scratch.path(), "");
     let command = vec!["app".to_string(), "--port=${PORT}".to_string()];
-    let line = line(&Engine::Direct, &plan, &mounts(&plan), &scratch.path().join("secrets"), &scratch.path().join("run"), Some(20001), &command).unwrap();
+    let line = line(&Engine::Direct, &plan, &mounts(&plan), &scratch.path().join("secrets"), &scratch.path().join("run"), Some(&at(20001)), &command).unwrap();
     assert_eq!(line.argv, ["app", "--port=20001"]);
     let get = |name: &str| line.env.iter().find(|(have, _)| have == name).map(|(_, value)| value.as_str());
     assert_eq!(get("AZRUN_FAKE_APP_PORT"), Some("20001"));
@@ -49,9 +49,9 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string(), "-t".to_string(), "/app".to_string()];
     let secrets_dir = scratch.path().join("secrets");
-    let line = line(&engine, &plan, &mounts(&plan), &secrets_dir, &scratch.path().join("run"), Some(20007), &command).unwrap();
+    let line = line(&engine, &plan, &mounts(&plan), &secrets_dir, &scratch.path().join("run"), Some(&at(20007)), &command).unwrap();
     let text = line.argv.join(" ");
-    assert!(text.starts_with("/opt/wasmer run --cranelift --net --volume "), "{text}");
+    assert!(text.starts_with(&format!("/opt/wasmer run --cranelift --offline --net={} --volume ", ways::rules(Some(&at(20007)), &[]))), "{text}");
     assert!(text.contains(&format!("--volume {}:/app", plan.tree.display())) && text.contains("/data/db --volume"), "{text}");
     assert!(text.contains(&format!("--volume {}:/run/secrets", secrets_dir.display())), "{text}");
     assert!(text.contains("--cwd /app") && text.contains("--env AZRUN_FAKE_APP_PORT=20007") && text.contains("--env HOST_SEEN=blog.test"), "{text}");
@@ -76,7 +76,7 @@ fn an_app_knows_the_folders_that_stay_between_its_versions() {
     let scratch = Scratch::new("engine-kept");
     let mut plan = plan_in(scratch.path(), "");
     let folders = |plan: &Plan| {
-        let made = line(&Engine::Direct, plan, &mounts(plan), &scratch.path().join("secrets"), &scratch.path().join("run"), Some(20001), &["app".to_string()]).unwrap();
+        let made = line(&Engine::Direct, plan, &mounts(plan), &scratch.path().join("secrets"), &scratch.path().join("run"), Some(&at(20001)), &["app".to_string()]).unwrap();
         made.env.into_iter().filter(|(name, _)| name == KEPT_FOLDERS_ENV).map(|(_, value)| value).collect::<Vec<_>>()
     };
     assert_eq!(folders(&plan), ["/data/db"], "the folder of the version is none");
@@ -126,7 +126,7 @@ fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let mut plan = plan_in(scratch.path(), "");
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
-    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &["php".to_string()]).unwrap_err().to_string();
+    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(1)), &["php".to_string()]).unwrap_err().to_string();
     assert!(error.contains("not in the tools folder") && error.contains(&"ab".repeat(32)), "{error}");
 }
 
@@ -139,7 +139,7 @@ fn a_job_has_no_port_and_an_empty_command_is_refused() {
     assert!(job.env.iter().any(|(name, _)| name == "HOST_SEEN"));
     let error = line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["x".to_string(), "${PORT}".to_string()]).unwrap_err().to_string();
     assert!(error.contains("PORT"), "{error}");
-    assert!(line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &[]).is_err());
+    assert!(line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(1)), &[]).is_err());
 }
 
 #[test]
@@ -149,12 +149,34 @@ fn the_walls_of_an_app_name_its_own_folders_and_ports_only() {
     let mut folders = mounts(&plan);
     folders[1].persist = Some(crate::mounts::Persist { name: "db".to_string(), quota_mb: 8, exclusive: true, everywhere: false, live: true, behind: Some("/live/of/the/site".into()) });
     let walls = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), Some(18_000));
-    assert_eq!((walls.run, walls.bind, walls.connect), (vec![PathBuf::from("/opt/wasmer")], vec![18_000], vec![18_000]));
+    assert_eq!((walls.run, walls.bind, walls.connect), (vec![PathBuf::from("/opt/wasmer")], vec![18_000], vec![]));
     assert_eq!(walls.write, [Path::new("/run/v1").to_path_buf(), "/cache".into(), plan.dir.join("db")]);
     assert!(walls.read.contains(&plan.tree) && walls.read.iter().chain(&walls.write).all(|path| path != Path::new("/live/of/the/site") && path != Path::new("/tools")), "{:?}", walls.read);
     // A job has no port of its own.
     let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), None);
     assert!(job.bind.is_empty() && job.connect.is_empty());
+}
+
+/// The engine and the kernel let an app to the same doors. A flag without rules would open the ports of every other app.
+#[test]
+fn an_app_and_its_jobs_connect_to_the_doors_that_the_proxy_has_for_them() {
+    let scratch = Scratch::new("engine-doors");
+    let mut plan = plan_in(scratch.path(), "");
+    let tools = scratch.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join("ab".repeat(32)), b"webc").unwrap();
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
+    let door = |port: u16| crate::outside::DoorLink { socket: format!("/var/lib/azproxy/relay/{port}.sock").into(), user: "v1".to_string(), password: "pw".to_string(), port: Some(port) };
+    plan.relay = Some(crate::plan::RelayLink { socket: "/var/lib/azproxy/relay/1.sock".into(), user: "azl".to_string(), password: "pw".to_string(), database: "db".to_string(), port: Some(18_001), client: None });
+    plan.outside = Some(crate::outside::Outside { mail: door(18_002), hosts: Some(crate::outside::Hosts { door: door(18_003), names: vec!["api.example.net".to_string()] }) });
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
+    for listens in [Some(at(18_000)), None] {
+        let made = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), listens.as_ref(), &["php".to_string()]).unwrap();
+        let rules: Vec<&String> = made.argv.iter().filter(|word| word.starts_with("--net")).collect();
+        assert_eq!(rules, [&format!("--net={}", ways::rules(listens.as_ref(), &[18_001, 18_002, 18_003]))]);
+        let walls = made.walls.unwrap();
+        assert_eq!((walls.bind, walls.connect), (listens.iter().map(|listens| listens.port).collect(), vec![18_001, 18_002, 18_003]));
+    }
 }
 
 /// The file is read by the engine as a shell reads such a file: a sign that means something there stands behind a backslash.
@@ -194,7 +216,7 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
     let blocked = scratch.path().join("blocked");
     std::fs::write(&blocked, "").unwrap();
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
-    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(1), &["php".to_string()]).unwrap_err();
+    let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(&at(1)), &["php".to_string()]).unwrap_err();
     assert!(matches!(error, NoLine::Unwritten(_)), "{error:?}");
 }
 
@@ -227,7 +249,7 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let mut made = |tool: &str| {
         plan.run.program = Program::Package { tool: tool.to_string(), version: "0.2.5".to_string(), sha256: format!("sha256-{hex}") };
-        line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(20007), &["node".to_string(), "/app/server.mjs".to_string()])
+        line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(20007)), &["node".to_string(), "/app/server.mjs".to_string()])
     };
     for tool in ["node-quickjs", "php"] {
         assert!(!made(tool).unwrap().argv.iter().any(|word| word.contains("napi")), "{tool}");

@@ -2,8 +2,8 @@
 //! one of the other ways out ([`crate::outside`]). The guest speaks TCP and has no Unix sockets (the engine answers `connect` to one with "Invalid argument"), and the runner has no
 //! network but its loopback, so these ports are the ways out of it, and each leads to one place.
 //!
-//! The apps of all sites share the loopback of the runner, so an app can reach the door of another one. What it finds there asks for a
-//! password that only the other app was given.
+//! The apps of all sites share the loopback of the runner. The engine lets an app connect to its own doors only ([`crate::ways`]), and what is behind
+//! one asks for a password that only its app was given.
 
 use std::{
     io::{Read, Write},

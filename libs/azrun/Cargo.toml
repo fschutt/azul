@@ -19,8 +19,8 @@ serde_json = { version = "1", optional = true }
 # kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
 # version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
 libc = { version = "0.2", optional = true }
-# How much of the disk is free (statvfs), without unsafe code. The same version as libs/azproxy.
-rustix = { version = "1", default-features = false, features = ["std", "fs"], optional = true }
+# How much of the disk is free (statvfs), and connections from a port that is chosen, without unsafe code. The same version as libs/azproxy.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "net"], optional = true }
 
 [features]
 default = ["runner"]

@@ -1,3 +1,5 @@
+use std::net::{Ipv4Addr, TcpStream};
+
 use super::*;
 use crate::{
     sys,
@@ -245,11 +247,11 @@ fn the_probe_returns_the_status_and_an_error_for_a_port_nobody_listens_on() {
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     let port = instance.port().unwrap();
-    assert_eq!(probe(port, "x", "/ok", Duration::from_secs(5)).map(|said| said.status), Ok(200));
-    assert_eq!(probe(port, "x", "/unknown", Duration::from_secs(5)).map(|said| said.status), Ok(404));
+    assert_eq!(probe(&rig.ctx.callers, port, "x", "/ok", Duration::from_secs(5)).map(|said| said.status), Ok(200));
+    assert_eq!(probe(&rig.ctx.callers, port, "x", "/unknown", Duration::from_secs(5)).map(|said| said.status), Ok(404));
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
-    assert!(probe(port, "x", "/ok", Duration::from_millis(300)).is_err());
+    assert!(probe(&rig.ctx.callers, port, "x", "/ok", Duration::from_millis(300)).is_err());
 }
 
 #[test]

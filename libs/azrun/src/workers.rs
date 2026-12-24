@@ -18,7 +18,7 @@
 use std::{
     fmt,
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::TcpStream,
     process::ExitStatus,
     sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
@@ -26,6 +26,7 @@ use std::{
 };
 
 use crate::{
+    callers::Callers,
     cap::End,
     child::{self, Spawned},
     engine, http,
@@ -455,9 +456,9 @@ impl Read for WhileItStays<'_> {
 
 /// The front page once, as the proxy asks for a page that everybody gets, so that the files of the app are compiled. What it answers does not
 /// matter. It ends after `limit`, and when `stays` says no.
-fn warm(port: u16, host: &str, limit: Duration, stays: &dyn Fn() -> bool) -> Result<(), String> {
+fn warm(callers: &Callers, port: u16, host: &str, limit: Duration, stays: &dyn Fn() -> bool) -> Result<(), String> {
     let until = Instant::now() + limit;
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5)).map_err(|error| error.to_string())?;
+    let mut stream = callers.call(port, Duration::from_secs(5)).map_err(|error| error.to_string())?;
     write!(stream, "GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n{}: 1\r\nConnection: close\r\n\r\n", crate::bridge::EVERYBODY).map_err(|error| error.to_string())?;
     let mut reader = io::BufReader::new(WhileItStays { stream, until, stays });
     http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("{error:?}"))?;
@@ -557,7 +558,7 @@ impl Instance {
     fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
         let began = Instant::now();
-        let line = match engine::line(&self.ctx.engine, plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &plan.run.command) {
+        let line = match engine::line(&self.ctx.engine, plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(&self.ctx.callers.listens(port)), &plan.run.command) {
             Ok(line) => line,
             Err(error) => {
                 self.note(&format!("worker {id}: cannot start: {error}"));
@@ -590,8 +591,8 @@ impl Instance {
             if let Some((why, _)) = leaves() {
                 break Some(why);
             }
-            if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
-                let warmed = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
+            if crate::instance::probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
+                let warmed = warm(&self.ctx.callers, port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
                 let told = leaves().map(|(why, _)| why);
                 if let (Err(error), None) = (warmed, told) {
                     self.note(&format!("worker {id}: the front page gave no answer, its files are compiled at the first request: {error}"));

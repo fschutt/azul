@@ -1,8 +1,9 @@
 //! The command line of an app: the engine, the package of the tools store, the folders it sees and the environment it gets.
 //!
-//! The line has the shape of the line azci starts a guest with: `wasmer run --cranelift --net --volume HOST:GUEST ... --cwd DIR
-//! --env K=V ... PACKAGE --entrypoint PROGRAM -- ARGS`. `--net` opens the network of the host to the guest; the unit of the service
-//! has no network but the loopback, and that is what makes the flag safe there. A secret is never a word of the line (a command line
+//! The line has the shape of the line azci starts a guest with: `wasmer run --cranelift --offline --net=RULES --volume HOST:GUEST ... --cwd DIR
+//! --env K=V ... PACKAGE --entrypoint PROGRAM -- ARGS`. The rules say which connections the guest takes and opens ([`crate::ways`]); the unit of
+//! the service has no network but the loopback besides. With `--offline` the engine fetches no package that a guest names, which would be a
+//! connection past the rules. A secret is never a word of the line (a command line
 //! can be read by every user of the machine): it is a file under `/run/secrets` of the guest, and the variables that hold one are in a file of
 //! the run folder that only the user of the runner reads and the engine takes them from (`--env-file`).
 //!
@@ -19,10 +20,12 @@ use std::path::{Path, PathBuf};
 use azlin_sdt::sitemeta_run::{MountSource, Needs, Program};
 
 use crate::{
+    callers::Listens,
     host_panic::{new_tag, TAG_ENV},
     mounts::{make_private_dir, MountPath},
     plan::{expand, Mode, Plan},
     walls::{self, Walls},
+    ways,
     words::Kept,
 };
 
@@ -133,14 +136,15 @@ impl From<&str> for NoLine {
     }
 }
 
-/// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `port` is `None` for a job. `secrets_dir` is
+/// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `listens` is `None` for a job. `secrets_dir` is
 /// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
 ///
 /// # Errors
 ///
 /// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, a mount that is not usable, or a
 /// system that gives no random bytes for the tag of the engine; [`NoLine::Unwritten`] when the disk takes no file.
-pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, NoLine> {
+pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
+    let port = listens.map(|listens| listens.port);
     if command.is_empty() {
         return Err("the command is empty".into());
     }
@@ -191,7 +195,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
         Engine::Wasmer { program, tools, compiler, cache } => {
-            let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--net".to_string()];
+            let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={}", ways::rules(listens, &ways::doors(plan)))];
             let needs = plan.run.program.needs();
             match needs {
                 Needs::Nothing => {}

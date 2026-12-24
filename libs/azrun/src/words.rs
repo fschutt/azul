@@ -257,7 +257,8 @@ impl Standing {
     }
 }
 
-/// What the kernel keeps each app of a runner to.
+/// What the kernel keeps each app of a runner to. The engine keeps it to its own connections before that, whatever the kernel is; the files of the other
+/// sites are kept by the kernel.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -305,9 +306,9 @@ impl Kept {
     pub const fn sentence(self) -> &'static str {
         match self {
             Kept::NotAsked => "none: the apps run without an engine",
-            Kept::EngineOnly => "of the engine only: this kernel gives no Landlock (Linux 5.13 or newer has it)",
-            Kept::Files => "the kernel keeps each app to its own files (from Linux 6.7 on to its own ports too)",
-            Kept::FilesAndPorts => "the kernel keeps each app to its own files and ports",
+            Kept::EngineOnly => "of the engine only: this kernel gives no Landlock (Linux 5.13 or newer has it), and without it an app can read files of the other sites",
+            Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
+            Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
         }
     }
 }

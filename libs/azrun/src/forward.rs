@@ -21,7 +21,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::TcpStream,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -512,7 +512,7 @@ fn place_in(instance: &Instance, queued: &Queued, patience: Duration) -> Result<
             Denied::Waited => Turned::Busy,
         })?;
         if let Some(reached) = instance.reach(round) {
-            match TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, reached.port())), Duration::from_secs(5)) {
+            match instance.ctx.callers.call(reached.port(), Duration::from_secs(5)) {
                 Ok(app) => return Ok(Admitted { permit, reached, app }),
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                     instance.refuses(&reached);

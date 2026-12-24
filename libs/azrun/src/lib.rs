@@ -26,6 +26,8 @@ pub mod api;
 #[cfg(feature = "runner")]
 pub mod bridge;
 #[cfg(feature = "runner")]
+pub mod callers;
+#[cfg(feature = "runner")]
 pub mod cap;
 #[cfg(feature = "runner")]
 pub mod child;
@@ -91,6 +93,8 @@ pub mod stands;
 pub mod walls;
 #[cfg(feature = "runner")]
 pub mod watchdog;
+#[cfg(feature = "runner")]
+pub mod ways;
 #[cfg(feature = "runner")]
 pub mod workers;
 pub mod words;

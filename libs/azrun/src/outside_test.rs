@@ -72,7 +72,7 @@ fn an_app_finds_the_way_to_its_hosts_in_the_names_that_software_knows() {
     hidden.retain(|(name, _)| !name.starts_with("SMTP_"));
     assert_eq!(plain, [pair("NO_PROXY", "127.0.0.1,localhost"), pair("no_proxy", "127.0.0.1,localhost"), pair("AZL_HOSTS", "api.stripe.com,api.example.net")]);
     assert_eq!(hidden, ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"].map(|name| pair(name, "http://v3:pw4@127.0.0.1:20001")));
-    assert_eq!(open.ports(), [20_000, 20_001]);
+    assert_eq!((open.mail.port, open.hosts.as_ref().and_then(|hosts| hosts.door.port)), (Some(20_000), Some(20_001)));
     // A program that prints what it sends prints them in base64: `pw3`, `\0v3\0pw3`, `v3:pw4`.
     assert_eq!(open.passwords(), ["pw3", "cHcz", "AHYzAHB3Mw==", "pw4", "djM6cHc0"]);
     assert_eq!(open.files().iter().map(|(name, _)| *name).collect::<Vec<_>>(), [SMTP_PASSWORD_ENV, AUTHORITIES_FILE]);

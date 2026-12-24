@@ -14,6 +14,7 @@ use std::{
 use azlin_sdt::sitemeta::Mode as SdtMode;
 
 use crate::{
+    callers::Callers,
     cap::Caps,
     client,
     engine::Engine,
@@ -280,7 +281,8 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let (caps, refused) = Caps::take(&|name| std::env::var(name).ok());
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, crews: Default::default(), caps: Arc::new(caps) });
+    let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {

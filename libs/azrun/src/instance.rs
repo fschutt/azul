@@ -13,7 +13,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io::Write,
-    net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -27,6 +26,7 @@ use azlin_sdt::sitemeta_run::When;
 use serde_json::json;
 
 use crate::{
+    callers::Callers,
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
     dbdoor::DbDoor,
@@ -54,6 +54,8 @@ pub struct Context {
     pub engine: Engine,
     pub limits: Limits,
     pub ports: Arc<PortPool>,
+    /// The ports that the apps are called from.
+    pub callers: Callers,
     /// The workers of every app of the runner, which share its memory.
     pub crews: Crews,
     /// The hard caps on the memory of the apps.
@@ -257,14 +259,13 @@ pub struct Probed {
     pub cache_full: bool,
 }
 
-/// Asks `path` of the app on `port`.
+/// Asks `path` of the app on `port`, from a port of the runner.
 ///
 /// # Errors
 ///
 /// A sentence when the app does not answer in `timeout` or answers something that is no HTTP.
-pub fn probe(port: u16, host: &str, path: &str, timeout: Duration) -> Result<Probed, String> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| format!("connect: {error}"))?;
+pub fn probe(callers: &Callers, port: u16, host: &str, path: &str, timeout: Duration) -> Result<Probed, String> {
+    let mut stream = callers.call(port, timeout).map_err(|error| format!("connect: {error}"))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nAccept: */*\r\n{PROBE_HEADER}: 1\r\nConnection: close\r\n\r\n");
@@ -831,7 +832,7 @@ impl Instance {
                 return;
             };
             let port = lease.port();
-            let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &self.plan.run.command) {
+            let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(&self.ctx.callers.listens(port)), &self.plan.run.command) {
                 Ok(line) => Ok(line),
                 Err(NoLine::Wrong(why)) => {
                     self.fail(format!("cannot start: {why}"));
@@ -1029,7 +1030,7 @@ impl Instance {
             let now = Instant::now();
             if !ready {
                 if now >= next_probe {
-                    match probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
+                    match probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
                         Ok(said) if plan.health.expect.contains(&said.status) => {
                             ready = true;
                             // The other workers answered while this one started.
@@ -1053,7 +1054,7 @@ impl Instance {
                     if self.lock().restart_wanted.is_some() {
                         continue;
                     }
-                    let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
+                    let answer = probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(10));
                     drop((first, permit));
                     match answer {
                         Ok(said) if plan.health.expect.contains(&said.status) => {
