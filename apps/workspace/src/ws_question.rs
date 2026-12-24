@@ -62,6 +62,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::Mail(MailAct::Relay(RelayAct::SwitchOff(domain))) => ("azworkspace-ask-relay-title", Words::new("azworkspace-ask-relay").arg("domain", domain), "azworkspace-relay-off"),
         Act::Sync(SyncAct::Delete(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync").arg("address", address), "azworkspace-ask-sync-go"),
         Act::Sync(SyncAct::Backlog(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync-old").arg("address", address), "azworkspace-sync-old-delete"),
+        Act::DropKey => ("azworkspace-ask-own-key-title", Words::new("azworkspace-ask-own-key"), "azworkspace-key-make"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

@@ -757,6 +757,18 @@ fn the_typed_server_and_its_key_are_there_again_after_a_restart() {
     assert!(again.workspace.onboarding.typed.is_empty() && again.pending_key.is_none());
 }
 
+/// The public half of the first key may be at the provider: nothing makes a second one behind the person's back.
+#[test]
+fn a_key_that_was_kept_is_taken_before_a_new_one_is_made() {
+    let mut ws = window_on(Workspace::default());
+    let kept = crate::ws_e2e::made_key();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.typed.key = Some(kept.clone());
+    let effects = reduce(&mut ws, Act::MakeKey);
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Job(_))), "no key is made");
+    assert_eq!(ws.pending_key, Some(kept));
+}
+
 #[test]
 fn a_secret_can_be_read_after_a_press_and_not_on_the_next_page() {
     let mut ws = finished();

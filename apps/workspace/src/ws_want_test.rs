@@ -30,7 +30,7 @@ fn saves(effects: &[Effect]) -> bool {
 fn a_new_account_sees_the_question_and_nothing_else() {
     let _words = crate::l10n::in_english();
     let dom = overview(&new_account());
-    for want in Want::ANSWERS {
+    for want in Want::ALL {
         assert!(has_id(&dom, &format!("workspace-want-{}", want.name())), "{}", want.name());
     }
     assert!(has_id(&dom, "workspace-want-go") && has_id(&dom, "workspace-start-join"), "whoever was invited has the way in");
@@ -54,6 +54,27 @@ fn several_answers_are_ticked_and_next_ends_the_question() {
     assert!(has_id(&dom, "workspace-guide-website") && has_id(&dom, "workspace-guide-email"));
     assert!(!has_id(&dom, "workspace-guide-server"), "the website asks for a server when it needs one");
     assert!(!has_id(&dom, "workspace-tiles"), "nothing is there to count");
+}
+
+#[test]
+fn show_everything_ends_the_question_with_one_press() {
+    let _words = crate::l10n::in_english();
+    let mut m = new_account();
+    assert!(!saves(&reduce(&mut m.ws, Act::Want(Want::Office))));
+    assert!(saves(&reduce(&mut m.ws, Act::Want(Want::Everything))));
+    assert_eq!(m.ws.workspace.wants, Wants::of(&[Want::Office, Want::Everything]), "what was ticked stays ticked");
+    assert!(m.ws.wanting.is_open());
+}
+
+/// Somebody who has servers and never answered sees them, and what is broken, below the question.
+#[test]
+fn the_question_hides_nothing_of_a_workspace_with_something_in_it() {
+    let _words = crate::l10n::in_english();
+    let mut m = new_account();
+    m.ws.workspace = Workspace { wants: Wants::default(), ..azworkspace_core::admin_model::sample() };
+    let dom = overview(&m);
+    assert!(has_id(&dom, "workspace-want-go") && has_id(&dom, "workspace-page-overview") && has_id(&dom, "workspace-tiles"));
+    assert!(!has_id(&dom, "workspace-start-join"), "a workspace with something in it is not given up for another one");
 }
 
 #[test]

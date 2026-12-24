@@ -6,12 +6,14 @@ The Overview answers two questions: what do I do next, and how does it all stand
 
 A new account is asked one question in the place of the Overview: "What do you want to do
 first?" Five rows answer it, and several can be ticked: "Mail, calendar and files for my
-company or team", "A website", "Test and publish my software", "Look after other companies",
-"Show me everything". "Next" ends it. Below stands "Join team", for whoever was invited. The
+company", "Set up a club, a family or a team", "Publish a website", "Write and publish
+software", "Look after other companies". "Next" ends it. Below, apart, stand "Join team", for
+whoever was invited, and "Show everything", which ends the question with one press. The
 answers are saved in the workspace (`azworkspace_core::wants::Wants`) and changed at any time in
-Settings > Account > Areas in the sidebar. There is no second question.
+Settings > Account > Areas in the sidebar. There is no second question. In a workspace with
+something in it that never answered, the question stands above the page and hides nothing.
 
-The answers decide two things, and forbids nothing:
+The answers decide two things, and forbid nothing:
 
 - what the Overview offers to do first (the table below),
 - which areas the sidebar lists from the start (`Section::is_for` and `View::is_for` in
@@ -61,6 +63,7 @@ No subtitles, no explanations. A string is a label.
 | Answer | It is offered, in this order |
 | --- | --- |
 | Mail, calendar and files | Email, People, Files, Join team |
+| A club, a family or a team | People, Files, Email, Join team |
 | A website | Website, Domain |
 | Software | CI jobs, Website, Database, Server |
 | Other companies | Domain, Email, Website, People |

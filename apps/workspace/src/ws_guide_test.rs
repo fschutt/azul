@@ -22,7 +22,7 @@ fn window_on(workspace: Workspace) -> Ws {
 fn a_new_workspace_is_offered_everything_that_fits_the_person_in_order() {
     let has = Has::of(&window_on(Workspace::default()));
     assert_eq!(has, Has::default());
-    for want in Want::ANSWERS {
+    for want in Want::ALL {
         let wants = Wants::of(&[want]);
         assert_eq!(left(&wants, &has, anybody), offered(&wants), "{}", want.name());
     }
@@ -31,9 +31,8 @@ fn a_new_workspace_is_offered_everything_that_fits_the_person_in_order() {
 
 #[test]
 fn nobody_is_offered_more_than_four_things_but_who_wants_to_see_everything() {
-    let tasks = [Want::Office, Want::Website, Want::Software, Want::Companies];
-    for first in tasks {
-        for second in tasks {
+    for first in Want::ANSWERS {
+        for second in Want::ANSWERS {
             let offers = left(&Wants::of(&[first, second]), &Has::default(), anybody);
             assert!((2..=SHOWN).contains(&offers.len()), "{} and {}", first.name(), second.name());
         }
@@ -52,6 +51,8 @@ fn each_answer_has_its_first_thing_before_the_second_of_another() {
     // what is there makes room for the next one
     let has = Has { email: true, ..Has::default() };
     assert_eq!(left(&shop, &has, anybody), [Step::Website, Step::People, Step::Domain, Step::Files]);
+    // a club has its people first
+    assert_eq!(left(&Wants::of(&[Want::Team]), &Has::default(), anybody), [Step::People, Step::Files, Step::Email, Step::Join]);
 }
 
 #[test]
@@ -71,7 +72,7 @@ fn a_shop_is_offered_no_server_and_no_key() {
 fn what_is_there_is_not_offered_and_the_others_keep_their_order() {
     let has = Has { email: true, people: true, ..Has::default() };
     assert_eq!(left(&Wants::of(&[Want::Office]), &has, anybody), [Step::Files, Step::Join]);
-    assert!(left(&Wants::of(&Want::ANSWERS), &ALL, anybody).is_empty());
+    assert!(left(&Wants::of(&Want::ALL), &ALL, anybody).is_empty());
 }
 
 #[test]

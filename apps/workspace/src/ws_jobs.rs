@@ -923,30 +923,40 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             Next::nothing()
         }
         WsResult::KeyReady(result) => {
-            // the pasted text is let go whatever came of it
-            ws.drafts.key_text.clear();
-            ws.key_work = crate::ws_servers::KeyWork::Idle;
             match result {
-                Ok(key) => {
-                    if key.generated {
-                        ws.workspace.ssh.note_made(&key, now());
+                Ok(key) if key.generated => {
+                    ws.key_work = crate::ws_servers::KeyWork::Idle;
+                    ws.workspace.ssh.note_made(&key, now());
+                    // whoever pasted a key of their own meanwhile keeps it, and the sheet they type in stays as it is
+                    if ws.pending_key.is_none() {
+                        ws.pending_key = Some(key);
                     }
+                    // its public half may be at the provider before the server is in the list
+                    return Next::save();
+                }
+                Ok(key) => {
+                    // the pasted text is let go
+                    ws.drafts.key_text.clear();
                     ws.key_more = crate::ws_servers::KeyMore::Shut;
-                    // a pasted key goes back to the page that asked; a key that was made while something else opened changes nothing there
+                    // back to the page that asked
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
                         ws.sheet = Sheet::None;
                     }
-                    // one of the person's own, for "Add server"; one that was made belongs to the first setup, also when that was closed meanwhile
-                    if !key.generated && !ws.onboarding_open {
+                    // outside the first setup it is for "Add server"
+                    if !ws.onboarding_open {
                         ws.vm.pasted = Some(key);
                         return Next::nothing();
                     }
                     ws.pending_key = Some(key);
-                    // its public half may be at the provider before the server is in the list
                     return Next::save();
                 }
-                Err(words) => ws.notice = Some(words),
+                Err(words) => {
+                    // a pasted text is let go whatever came of it
+                    ws.drafts.key_text.clear();
+                    ws.key_work = crate::ws_servers::KeyWork::Idle;
+                    ws.notice = Some(words);
+                }
             }
             Next::nothing()
         }

@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_first_start",
-    "description": "The first start of AzWorkspace on a desktop window (1280 x 800, flora): a new account is asked one question, what do you want to do first, with five answers of which several can be ticked. They lead to the Overview with the things to do that fit them, and the sidebar lists the areas that fit them. Show all at the foot of the sidebar lists every area.",
+    "description": "The first start of AzWorkspace on a desktop window (1280 x 800, flora): a new account is asked one question, what do you want to do first, with five answers of which several can be ticked, and Show everything as a line of its own below. They lead to the Overview with the things to do that fit them, and the sidebar lists the areas that fit them. Show all at the foot of the sidebar lists every area.",
     "only_on": [
       "linux",
       "windows",
@@ -107,6 +107,10 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-want-office"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-want-team"
       },
       {
         "op": "assert_exists",
@@ -488,7 +492,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-want-office",
+        "selector": "#workspace-want-team",
         "block": "center",
         "behavior": "instant"
       },
@@ -497,7 +501,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-want-office"
+        "selector": "#workspace-want-team"
       },
       {
         "op": "wait_frame"
@@ -544,7 +548,7 @@
       {
         "op": "assert_response",
         "path": "result.wants",
-        "equals": "office"
+        "equals": "team"
       },
       {
         "op": "azworkspace_state"
@@ -560,7 +564,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "email people files join"
+        "equals": "people files email join"
       },
       {
         "op": "assert_not_exists",
@@ -568,7 +572,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The Overview of a team"
+        "text": "SHOT The Overview of a club, a family or a team"
       },
       {
         "op": "take_screenshot"
@@ -810,32 +814,6 @@
       {
         "op": "click",
         "selector": "#workspace-want-everything"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-want-go",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"

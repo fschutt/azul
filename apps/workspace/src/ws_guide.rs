@@ -44,6 +44,8 @@ pub(crate) const SHOWN: usize = 4;
 const fn steps_of(want: Want) -> &'static [Step] {
     match want {
         Want::Office => &[Step::Email, Step::People, Step::Files, Step::Join],
+        // a club or a family shares something first; an address of their own can wait
+        Want::Team => &[Step::People, Step::Files, Step::Email, Step::Join],
         Want::Website => &[Step::Website, Step::Domain],
         Want::Software => &[Step::Ci, Step::Website, Step::Database, Step::Server],
         Want::Companies => &[Step::Domain, Step::Email, Step::Website, Step::People],
@@ -179,6 +181,11 @@ impl Step {
 pub(crate) fn left(wants: &Wants, has: &Has, may: impl Fn(Step) -> bool) -> Vec<Step> {
     let shown = if wants.has(Want::Everything) { STEPS.len() } else { SHOWN };
     offered(wants).into_iter().filter(|step| !step.done(has) && may(*step)).take(shown).collect()
+}
+
+/// Whether the way into the workspace of somebody else is offered under the question.
+pub(crate) fn may_join(ws: &Ws) -> bool {
+    !Step::Join.done(&Has::of(ws)) && crate::ws_rights::refused(ws, &Act::Start(Step::Join)).is_none()
 }
 
 /// What is left of the offers for the person at the window. What was begun goes on in the list of the open points (`ws_half`).

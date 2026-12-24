@@ -217,6 +217,8 @@ impl Ws {
                 let words = Words::new("azworkspace-work-lost");
                 self.log(now, words.clone());
                 self.notice = Some(words);
+                // the key may be the work that is gone: its button is there again
+                self.key_work = crate::ws_servers::KeyWork::Idle;
             }
             Counted::Right | Counted::More => {}
         }

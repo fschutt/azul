@@ -186,14 +186,14 @@ fn every_section_is_for_somebody_and_every_answer_has_its_list() {
     let list = |wants: &[Want]| Section::all().filter(|section| section.is_for().fits(&Wants::of(wants))).map(Section::name).collect::<Vec<_>>();
     assert_eq!(list(&[]), ["overview", "domains", "settings"]);
     assert_eq!(list(&[Want::Office]), ["overview", "domains", "mail", "people", "settings"]);
+    assert_eq!(list(&[Want::Team]), list(&[Want::Office]));
     assert_eq!(list(&[Want::Website]), ["overview", "domains", "pages", "settings"]);
     assert_eq!(list(&[Want::Office, Want::Website]), ["overview", "domains", "mail", "pages", "people", "settings"]);
     assert_eq!(list(&[Want::Software]), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(list(&[Want::Companies]), ["overview", "domains", "mail", "pages", "people", "servers", "updates", "settings"]);
     assert_eq!(list(&[Want::Everything]).len(), SECTION_COUNT);
     for section in Section::all() {
-        let tasks = [Want::Office, Want::Website, Want::Software, Want::Companies];
-        assert!(tasks.iter().any(|want| section.is_for().fits(&Wants::of(&[*want]))), "{}", section.name());
+        assert!(Want::ANSWERS.iter().any(|want| section.is_for().fits(&Wants::of(&[*want]))), "{}", section.name());
     }
 }
 
@@ -201,7 +201,7 @@ fn every_section_is_for_somebody_and_every_answer_has_its_list() {
 #[test]
 fn every_section_has_a_view_for_everybody() {
     for section in Section::all() {
-        for want in Want::ANSWERS {
+        for want in Want::ALL {
             assert!(section.views().iter().any(|view| view.is_for().fits(&Wants::of(&[want]))), "{} for {}", section.name(), want.name());
         }
         assert!(section.views().iter().all(|view| view.is_for().fits(&Wants::of(&[Want::Everything]))));

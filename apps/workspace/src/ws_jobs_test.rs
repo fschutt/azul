@@ -310,7 +310,7 @@ fn a_key_that_was_pasted_is_the_one_of_the_next_server_and_its_text_is_let_go() 
         public_line: Some("ssh-ed25519 AAAA mail".to_string()),
         fingerprint: Some(SAMPLE_FINGERPRINT.to_string()),
         key_id: None,
-        generated: true,
+        generated: false,
     };
     apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
     assert_eq!((&ws.vm.pasted, &ws.pending_key, &ws.sheet), (&Some(key.clone()), &None, &Sheet::None));
@@ -323,6 +323,20 @@ fn a_key_that_was_pasted_is_the_one_of_the_next_server_and_its_text_is_let_go() 
     apply(&mut ws, WsResult::KeyReady(Err(Words::new("azworkspace-ssh-key-invalid"))));
     assert!(ws.drafts.key_text.is_empty(), "the text is let go whatever came of it");
     assert!(ws.notice.is_some());
+}
+
+/// The key that the app makes by itself comes when it comes: it takes the place of nothing.
+#[test]
+fn a_late_made_key_leaves_a_pasted_one_and_the_open_sheet_alone() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    ws.onboarding_open = true;
+    let made = crate::ws_e2e::made_key();
+    let own = KeyRef { label: "own".to_string(), generated: false, ..made.clone() };
+    ws.pending_key = Some(own.clone());
+    ws.sheet = Sheet::Key;
+    ws.drafts.key_text = "half a key".to_string();
+    apply(&mut ws, WsResult::KeyReady(Ok(made)));
+    assert_eq!((&ws.pending_key, &ws.sheet, ws.drafts.key_text.as_str()), (&Some(own), &Sheet::Key, "half a key"));
 }
 
 #[test]

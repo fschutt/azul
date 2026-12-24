@@ -316,7 +316,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
     if is_open {
         let own = button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet);
         // one that was pasted gives way to one that the app makes
-        let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::DropKey));
+        let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::Ask(Box::new(Act::DropKey))));
         rows.push(controls(made.into_iter().chain([own]).collect()));
     }
     pieces::column("gap: 6px;", rows)

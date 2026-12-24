@@ -216,7 +216,7 @@ const EVERYTHING: For = For::These(&[]);
 const SOFTWARE: For = For::These(&[Want::Software]);
 /// Whoever runs servers of their own.
 const TECHNICAL: For = For::These(&[Want::Software, Want::Companies]);
-const OFFICE: For = For::These(&[Want::Office, Want::Companies]);
+const OFFICE: For = For::These(&[Want::Office, Want::Team, Want::Companies]);
 const SITES: For = For::These(&[Want::Website, Want::Software, Want::Companies]);
 
 impl Section {

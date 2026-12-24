@@ -37,10 +37,13 @@ pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
         .with_id(id)
 }
 
-/// The Overview page. Until the person has said what they want, the one question of a new account stands in its place.
+/// The Overview page. Until the person has said what they want, the one question of a new account stands in its place, or above it when the
+/// workspace has something in it.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    if ws.workspace.wants.is_open() {
+    let begun = ws.flows.begun();
+    let asks = ws.workspace.wants.is_open();
+    if asks && ws.workspace.has_nothing() && begun.is_empty() {
         return crate::ws_want::question(ws, app);
     }
     let level = ws_lines::overall(lines);
@@ -53,10 +56,12 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     // what this person may not do is not offered
     let left = ws_guide::left_for(ws);
     let mut children = Vec::new();
-    if !is_quiet {
-        children.extend(status(ws, app, level, count, left.is_empty()));
+    if asks {
+        children.push(crate::ws_want::above(ws, app));
     }
-    let begun = ws.flows.begun();
+    if !is_quiet {
+        children.extend(status(ws, app, level, count, left.is_empty() && !asks));
+    }
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }

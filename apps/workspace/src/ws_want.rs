@@ -18,6 +18,7 @@ use crate::{
 const fn icon(want: Want) -> &'static str {
     match want {
         Want::Office => "mail",
+        Want::Team => "group",
         Want::Website => "public",
         Want::Software => "code",
         Want::Companies => "business",
@@ -29,6 +30,7 @@ const fn icon(want: Want) -> &'static str {
 const fn words(want: Want) -> &'static str {
     match want {
         Want::Office => "azworkspace-want-office",
+        Want::Team => "azworkspace-want-team",
         Want::Website => "azworkspace-want-website",
         Want::Software => "azworkspace-want-software",
         Want::Companies => "azworkspace-want-companies",
@@ -43,7 +45,7 @@ fn answer(app: &RefAny, want: Want, ticked: bool) -> Dom {
     let label = pieces::block("font-size: 15px; font-weight: bold;", pieces::text(text.as_str()));
     let label = match want {
         Want::Companies => with_help(label, &t("azworkspace-want-companies-info")),
-        Want::Office | Want::Website | Want::Software | Want::Everything => label,
+        Want::Office | Want::Team | Want::Website | Want::Software | Want::Everything => label,
     };
     let (mark, line) = if ticked { (glyph("check_box", "color: system:accent;"), "system:accent") } else { (glyph("check_box_outline_blank", "opacity: 0.5;"), "system:separator") };
     let row = pieces::flex_row(
@@ -53,17 +55,30 @@ fn answer(app: &RefAny, want: Want, ticked: bool) -> Dom {
     pressable(app, row, &text, Act::Want(want)).with_id(format!("workspace-want-{}", want.name()).as_str())
 }
 
-/// The question, in the place of the Overview. Whoever was invited has the way in below it.
+/// The question, in the place of the Overview of a new account.
 pub(crate) fn question(ws: &Ws, app: &RefAny) -> Dom {
+    frame_page("workspace-page-want", rows(ws, app))
+}
+
+/// The question above an Overview that has something to say already: what is there and what is broken stays in sight.
+pub(crate) fn above(ws: &Ws, app: &RefAny) -> Dom {
+    pieces::column("gap: 10px; padding-bottom: 12px; flex-shrink: 0;", rows(ws, app)).with_id("workspace-want-above")
+}
+
+/// The title and the answers. Below them, apart, the way in for whoever was invited, and "Show everything", which is no answer.
+fn rows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     const NEXT: &str = "azworkspace-button-next";
     const GO: &str = "workspace-want-go";
     let mut rows: Vec<Dom> = Want::ANSWERS.iter().map(|want| answer(app, *want, ws.wanting.has(*want))).collect();
     let go = if ws.wanting.is_open() { idle_button(app, NEXT, GO, Act::Wanted, "azworkspace-want-none") } else { primary(app, NEXT, GO, Act::Wanted) };
     rows.push(pieces::flex_row("justify-content: flex-end; padding-top: 4px;", vec![go]));
     rows.push(pieces::block("height: 12px; flex-shrink: 0;", pieces::text("")));
-    rows.push(choice(app, Step::Join.icon(), &t(Step::Join.title()), "workspace-start-join", Act::Start(Step::Join)));
+    if crate::ws_guide::may_join(ws) {
+        rows.push(choice(app, Step::Join.icon(), &t(Step::Join.title()), "workspace-start-join", Act::Start(Step::Join)));
+    }
+    rows.push(choice(app, icon(Want::Everything), &t(words(Want::Everything)), "workspace-want-everything", Act::Want(Want::Everything)));
     let title = with_help(pieces::block("font-size: 22px; font-weight: bold;", pieces::text(t("azworkspace-want-title"))), &t("azworkspace-want-info")).with_id("workspace-want-title");
-    frame_page("workspace-page-want", vec![title, pieces::column("gap: 10px; width: 100%; max-width: 560px;", rows).with_id("workspace-want")])
+    vec![title, pieces::column("gap: 10px; width: 100%; max-width: 560px;", rows).with_id("workspace-want")]
 }
 
 /// The answers in the settings, a line with a box for each. The last one that is ticked stays: without an answer the question comes back.
@@ -73,7 +88,7 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         let may = !wants.toggled(want).is_open();
         switch(app, &format!("workspace-want-{}", want.name()), &t(words(want)), wants.has(want), Act::Want(want), may)
     };
-    Want::ANSWERS.iter().map(|want| line(*want)).collect()
+    Want::ALL.iter().map(|want| line(*want)).collect()
 }
 
 #[cfg(test)]

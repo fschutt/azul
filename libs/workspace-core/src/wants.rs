@@ -9,27 +9,32 @@ use serde::{Deserialize, Serialize};
 /// An answer to "What do you want to do first?". The order is the one of the question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Want {
-    /// "Mail, calendar and files for my company or team".
+    /// "Mail, calendar and files for my company".
     Office,
-    /// "A website".
+    /// "Set up a club, a family or a team".
+    Team,
+    /// "Publish a website".
     Website,
-    /// "Test and publish my software".
+    /// "Write and publish software".
     Software,
     /// "Look after other companies".
     Companies,
-    /// "Show me everything".
+    /// "Show everything": no answer but a line below them, it ends the question at once.
     Everything,
 }
 
 impl Want {
     /// The answers, in the order of the question.
-    pub const ANSWERS: [Want; 5] = [Want::Office, Want::Website, Want::Software, Want::Companies, Want::Everything];
+    pub const ANSWERS: [Want; 5] = [Want::Office, Want::Team, Want::Website, Want::Software, Want::Companies];
+    /// Everything that can be ticked in the settings: the answers and "Show everything".
+    pub const ALL: [Want; 6] = [Want::Office, Want::Team, Want::Website, Want::Software, Want::Companies, Want::Everything];
 
     /// The name scripts and ids know it by.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Want::Office => "office",
+            Want::Team => "team",
             Want::Website => "website",
             Want::Software => "software",
             Want::Companies => "companies",
@@ -91,7 +96,7 @@ impl Wants {
     pub fn depth(&self) -> Depth {
         let technical = self.iter().any(|want| match want {
             Want::Software | Want::Companies | Want::Everything => true,
-            Want::Office | Want::Website => false,
+            Want::Office | Want::Team | Want::Website => false,
         });
         if technical { Depth::Full } else { Depth::Plain }
     }

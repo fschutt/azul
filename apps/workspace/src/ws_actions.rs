@@ -13,6 +13,7 @@ use azworkspace_core::{
     half::{self, Stand, Thing},
     presets,
     stalwart_plan::{Secret, StepId},
+    wants::{Want, Wants},
     words::{Outcome, Words},
     zone_net::{self, CheckSource},
 };
@@ -40,7 +41,7 @@ pub(crate) enum Act {
     /// Starts one of the things that the Overview offers ("Publish website").
     Start(crate::ws_guide::Step),
     /// An answer to the question of a new account is ticked or not, there or in the settings.
-    Want(azworkspace_core::wants::Want),
+    Want(Want),
     /// The question of a new account is answered.
     Wanted,
     /// "Advanced" of the key of a new server.
@@ -607,7 +608,7 @@ fn server_defaults(ws: &mut Ws) {
 }
 
 /// What the person wants is kept, and the sidebar lists what fits it.
-fn set_wants(ws: &mut Ws, wants: azworkspace_core::wants::Wants, out: &mut Vec<Effect>) {
+fn set_wants(ws: &mut Ws, wants: Wants, out: &mut Vec<Effect>) {
     out.push(Effect::Say(format!("AZWORKSPACE_WANTS {}", wants.names())));
     ws.workspace.wants = wants;
     ws.listed = crate::ws_shown::Listed::default();
@@ -616,13 +617,21 @@ fn set_wants(ws: &mut Ws, wants: azworkspace_core::wants::Wants, out: &mut Vec<E
 
 /// The server of the first setup needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
 pub(crate) fn make_key(ws: &mut Ws, out: &mut Vec<Effect>) {
-    if ws.pending_key.is_none() && ws.key_work == KeyWork::Idle && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
+    if ws.pending_key.is_none() && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
         start_key(ws, out);
     }
 }
 
 fn start_key(ws: &mut Ws, out: &mut Vec<Effect>) {
-    ws.key_work = KeyWork::Making;
+    // the key that was made before the app was closed or somebody signed out may be at the provider already: it is the one
+    if let Some(kept) = ws.workspace.onboarding.typed.key.clone().filter(|_| ws.pending_key.is_none()) {
+        ws.pending_key = Some(kept);
+        return;
+    }
+    match ws.key_work {
+        KeyWork::Making => return,
+        KeyWork::Idle => ws.key_work = KeyWork::Making,
+    }
     let job = WsJob::MakeKey { label: key_label(ws), keyring: ws.services.keyring_for_jobs() };
     work(ws, "azworkspace-busy-key", job, out);
 }
@@ -896,7 +905,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::Want(want) => {
             if ws.workspace.wants.is_open() {
-                ws.wanting = ws.wanting.toggled(want);
+                let wanting = ws.wanting.toggled(want);
+                match want {
+                    // no answer among others: nothing is left to ask
+                    Want::Everything => {
+                        ws.wanting = Wants::default();
+                        set_wants(ws, wanting, &mut out);
+                    }
+                    Want::Office | Want::Team | Want::Website | Want::Software | Want::Companies => ws.wanting = wanting,
+                }
             } else {
                 // the last one stays: without an answer the question would come back
                 let wants = ws.workspace.wants.toggled(want);
@@ -1117,8 +1134,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::DropKey => {
+            // "Add server" has the key of the app waiting beside the pasted one; the key of the first setup is not its to drop
+            if !ws.onboarding_open {
+                ws.vm.pasted = None;
+                return out;
+            }
+            ws.sheet = Sheet::None;
             ws.pending_key = None;
-            ws.vm.pasted = None;
             ws.workspace.onboarding.typed.key = None;
             make_key(ws, &mut out);
         }
