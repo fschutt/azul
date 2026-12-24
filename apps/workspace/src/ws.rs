@@ -31,6 +31,7 @@ use azworkspace_core::{
     upgrade::{ReleaseCache, RefreshState, ServerFacts},
     words::Words,
     zone_net::{MicroNet, ZoneNet},
+    wants::{Want, Wants},
 };
 
 use crate::{
@@ -742,9 +743,9 @@ pub(crate) fn sample_maker(workspace: &mut Workspace) {
 }
 
 /// The samples and the pictures show every area. A scene of a first start puts the question back.
-pub(crate) fn sample_who(workspace: &mut Workspace) {
-    if workspace.who.is_open() {
-        workspace.who = azworkspace_core::who::Who::Experienced;
+pub(crate) fn sample_wants(workspace: &mut Workspace) {
+    if workspace.wants.is_open() {
+        workspace.wants = Wants::of(&[Want::Everything]);
     }
 }
 
@@ -867,6 +868,8 @@ pub(crate) struct Ws {
     pub(crate) key_more: crate::ws_servers::KeyMore,
     /// Which areas the sidebar lists.
     pub(crate) listed: crate::ws_shown::Listed,
+    /// What is ticked in the question of a new account, until "Next" is pressed.
+    pub(crate) wanting: Wants,
     /// The flows that were begun, and the one in the content area.
     pub(crate) flows: crate::ws_flow::Flows,
     pub(crate) onboard: crate::ws_onboard::Transient,
@@ -1176,7 +1179,7 @@ impl Ws {
     /// made by [`Ws::open`], which asks for the sign-in.
     pub(crate) fn with(dir: PathBuf, mut workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
         sample_maker(&mut workspace);
-        sample_who(&mut workspace);
+        sample_wants(&mut workspace);
         Ws::on(dir, workspace, limits, services, unreadable)
     }
 
@@ -1192,6 +1195,7 @@ impl Ws {
             key_work: crate::ws_servers::KeyWork::default(),
             key_more: crate::ws_servers::KeyMore::default(),
             listed: crate::ws_shown::Listed::default(),
+            wanting: Wants::default(),
             flows: crate::ws_flow::Flows::default(),
             workspace,
             limits,

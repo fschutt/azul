@@ -19,7 +19,7 @@ use azworkspace_core::checks::Level;
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_guide::{self, Has, Step},
+    ws_guide::{self, Step},
     ws_lines::{self, Kind, Line, Tile},
     ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, muted, primary},
     Manager,
@@ -37,18 +37,18 @@ pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
         .with_id(id)
 }
 
-/// The Overview page. Until the person has said who they are, the one question of a new account stands in its place.
+/// The Overview page. Until the person has said what they want, the one question of a new account stands in its place.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    if ws.workspace.who.is_open() {
-        return crate::ws_who::question(app);
+    if ws.workspace.wants.is_open() {
+        return crate::ws_want::question(ws, app);
     }
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
     // without a server and a domain there is nothing to look at, and nothing is fine yet
     let empty = lines.iter().all(|line| line.kind() != Kind::Fault) && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
     // what this person may not do is not offered
-    let left: Vec<Step> = ws_guide::left(ws.workspace.who, &Has::of(ws)).into_iter().filter(|step| crate::ws_rights::refused(ws, &Act::Start(*step)).is_none()).collect();
+    let left = ws_guide::left_for(ws);
     let mut children = Vec::new();
     if !empty {
         children.extend(status(ws, app, level, count, left.is_empty()));

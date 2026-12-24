@@ -4238,11 +4238,16 @@ azworkspace-busy-pageconnect-find = Finding provider
 azworkspace-busy-pageconnect-step = Connecting domain
 ## The Overview's guide and its cards
 
-azworkspace-you-title = What describes you best?
-azworkspace-you-business = I have a shop or a business
-azworkspace-you-team = I work with a team
-azworkspace-you-builder = I build websites and software
-azworkspace-you-experienced = I'm an experienced user
+azworkspace-want-title = What do you want to do first?
+azworkspace-want-info = You can change this later in Settings. Nothing gets lost.
+azworkspace-want-office = Mail, calendar and files for my company or team
+azworkspace-want-website = A website
+azworkspace-want-software = Test and publish my software
+azworkspace-want-companies = Look after other companies
+azworkspace-want-companies-info = Each company gets an account of its own. You choose it when you sign in.
+azworkspace-want-everything = Show me everything
+azworkspace-want-none = Choose at least one.
+azworkspace-want-setting = Areas in the sidebar
 azworkspace-area-mail-start = Set up email
 azworkspace-area-mail-add = Add mailbox
 azworkspace-area-see-updates = Show updates
@@ -4258,7 +4263,7 @@ azworkspace-guide-join = Join team
 azworkspace-guide-ci = Run CI jobs
 azworkspace-server-key-info = With this key the server lets this app in. Your hosting provider calls it SSH key.
 
-azworkspace-guide-title = What do you want to do?
+azworkspace-guide-title = Next steps
 azworkspace-guide-server = Add server
 azworkspace-guide-domain = Add domain
 azworkspace-tile-open = Open

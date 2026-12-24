@@ -1,4 +1,4 @@
-//! What the sidebar lists now. Who the person is says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
+//! What the sidebar lists now. What the person wants to do says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
 //! that there is something in, that needs a look, or that is open: the answer hides, it never forbids. "Show all" at the foot of the
 //! sidebar lists every area there is.
 
@@ -8,7 +8,7 @@ use azworkspace_core::{
     checks::Level,
     groups::GroupKind,
     networks::NetworkKind,
-    who::Who,
+    wants::Want,
 };
 
 use crate::{
@@ -107,7 +107,7 @@ fn needs_a_look(lines: &[Line], is_there: impl Fn(&Place) -> bool) -> bool {
 /// Whether the sidebar lists `section`.
 pub(crate) fn lists(ws: &Ws, lines: &[Line], section: Section) -> bool {
     ws.listed == Listed::All
-        || section.is_for().fits(ws.workspace.who)
+        || section.is_for().fits(&ws.workspace.wants)
         || holds(ws, section)
         || ws.section == section
         || needs_a_look(lines, |place| place.section() == section)
@@ -117,7 +117,7 @@ pub(crate) fn lists(ws: &Ws, lines: &[Line], section: Section) -> bool {
 pub(crate) fn lists_view(ws: &Ws, lines: &[Line], section: Section, number: usize) -> bool {
     let Some(view) = ws.views_of(section).get(number).copied() else { return false };
     ws.listed == Listed::All
-        || view.is_for().fits(ws.workspace.who)
+        || view.is_for().fits(&ws.workspace.wants)
         || holds_view(ws, view)
         || (ws.section == section && ws.tab == number)
         || needs_a_look(lines, |place| view_of(place) == Some(view))
@@ -137,7 +137,7 @@ pub(crate) fn listed(ws: &Ws, lines: &[Line], mut rows: Vec<Row>) -> Vec<Row> {
         Some((section, Some(number))) => lists(ws, lines, section) && lists_view(ws, lines, section, number),
         None => true,
     });
-    if rows.len() < all || (ws.listed == Listed::All && ws.workspace.who != Who::Experienced) {
+    if rows.len() < all || (ws.listed == Listed::All && !ws.workspace.wants.has(Want::Everything)) {
         rows.push(Row { tag: ws_nav::ALL_TAG, label: t(ws.listed.words()), dom_id: "workspace-nav-all".to_string(), in_rail: false, quiet: true, ..Row::default() });
     }
     rows

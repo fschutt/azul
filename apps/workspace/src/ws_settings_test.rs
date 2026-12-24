@@ -5,16 +5,16 @@ use azul_appkit::{
     azlin_config::AzlinConfig,
     ui::{create_kit_in, KitWorld},
 };
-use azworkspace_core::{admin_model::{sample, ServerRole}, limits::Limits, who::Who};
+use azworkspace_core::{admin_model::{sample, ServerRole}, limits::Limits, wants::{Want, Wants}};
 
 use super::*;
 use crate::{has_id, ws::Services, ABOUT, SHORTCUTS, SPEC};
 
-fn manager(who: Who) -> Manager {
+fn manager(want: Want) -> Manager {
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), AzlinConfig::parse("{}").0.updates);
     m.kit = create_kit_in(SPEC, ABOUT, &SHORTCUTS, &[], AppArgs::default(), &KitWorld::sandbox());
     m.ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None);
-    m.ws.workspace.who = who;
+    m.ws.workspace.wants = Wants::of(&[want]);
     m
 }
 
@@ -27,7 +27,7 @@ fn page_of(m: &mut Manager, view: View) -> Dom {
 #[test]
 fn every_view_of_the_settings_has_its_own_page() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(Who::Experienced);
+    let mut m = manager(Want::Everything);
     let pages = [
         (View::General, "workspace-page-general"),
         (View::Account, "workspace-page-account"),
@@ -46,22 +46,22 @@ fn every_view_of_the_settings_has_its_own_page() {
 #[test]
 fn the_notices_name_the_runners_only_to_whoever_has_them_in_the_sidebar() {
     let _words = crate::l10n::in_english();
-    for (who, runners) in [(Who::Team, false), (Who::Builder, true)] {
-        let mut m = manager(who);
+    for (want, runners) in [(Want::Office, false), (Want::Software, true)] {
+        let mut m = manager(want);
         m.ws.workspace.runners.secrets.clear();
         for server in &mut m.ws.workspace.servers {
             server.roles.retain(|role| *role != ServerRole::Runner);
         }
         let dom = page_of(&mut m, View::Notices);
         assert!(has_id(&dom, "workspace-notices-trouble"));
-        assert_eq!(has_id(&dom, "workspace-notices-joining"), runners, "{who:?}");
+        assert_eq!(has_id(&dom, "workspace-notices-joining"), runners, "{want:?}");
     }
 }
 
 #[test]
 fn advanced_leads_to_the_keys_and_has_the_version() {
     let _words = crate::l10n::in_english();
-    let dom = page_of(&mut manager(Who::Experienced), View::Advanced);
+    let dom = page_of(&mut manager(Want::Everything), View::Advanced);
     for id in ["workspace-settings-keys", "appkit-shortcuts", "workspace-settings-about"] {
         assert!(has_id(&dom, id), "{id}");
     }

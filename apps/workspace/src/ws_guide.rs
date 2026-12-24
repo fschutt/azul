@@ -1,4 +1,4 @@
-//! What the Overview offers to do ("What do you want to do?"): the few things that fit the person (`azworkspace_core::who`), each a row that
+//! What the Overview offers to do ("Next steps"): the few things that fit what the person wants (`azworkspace_core::wants`), each a row that
 //! starts it. What is there already has no row, so the list is what is left, and it is gone when nothing is left
 //! (`apps/workspace/DASHBOARD.md`).
 //!
@@ -7,10 +7,14 @@
 //!
 //! Plain data: no widgets, nothing to open a window for.
 
-use azworkspace_core::{admin_model::Person, who::Who};
+use azworkspace_core::{
+    admin_model::Person,
+    wants::{Want, Wants},
+};
 
 use crate::{
     ws::Ws,
+    ws_actions::Act,
     ws_nav::{Section, View},
     ws_shown::{has_groups, has_others},
 };
@@ -33,16 +37,35 @@ pub(crate) enum Step {
 /// Every thing to do, in the order of the sidebar.
 pub(crate) static STEPS: [Step; 9] = [Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Join, Step::Database, Step::Server, Step::Ci];
 
-/// What `who` is offered, the most wanted first.
-pub(crate) const fn offered(who: Who) -> &'static [Step] {
-    match who {
-        // the question stands in the place of the offers
-        Who::NotSaid => &[],
-        Who::Business => &[Step::Website, Step::Email, Step::Files, Step::People],
-        Who::Team => &[Step::People, Step::Files, Step::Email, Step::Join],
-        Who::Builder => &[Step::Website, Step::Database, Step::Server, Step::Ci],
-        Who::Experienced => &[Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Database, Step::Server, Step::Ci],
+/// How many things are offered at a time.
+pub(crate) const SHOWN: usize = 4;
+
+/// What leads to `want`, the most needed first.
+const fn steps_of(want: Want) -> &'static [Step] {
+    match want {
+        Want::Office => &[Step::Email, Step::People, Step::Files, Step::Join],
+        Want::Website => &[Step::Website, Step::Domain],
+        Want::Software => &[Step::Ci, Step::Website, Step::Database, Step::Server],
+        Want::Companies => &[Step::Domain, Step::Email, Step::Website, Step::People],
+        Want::Everything => &[Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Database, Step::Server, Step::Ci],
     }
+}
+
+/// What a person who wants `wants` is offered: the first thing of each answer, then the second of each, and each thing once. Nothing while
+/// the question stands in the place of the offers.
+pub(crate) fn offered(wants: &Wants) -> Vec<Step> {
+    if wants.has(Want::Everything) {
+        return steps_of(Want::Everything).to_vec();
+    }
+    let mut out: Vec<Step> = Vec::new();
+    for place in 0..STEPS.len() {
+        for step in wants.iter().filter_map(|want| steps_of(want).get(place)) {
+            if !out.contains(step) {
+                out.push(*step);
+            }
+        }
+    }
+    out
 }
 
 /// What the workspace has, as far as the offers ask.
@@ -152,9 +175,15 @@ impl Step {
     }
 }
 
-/// What is left of the offers for the person, in their order. Empty: the list is gone.
-pub(crate) fn left(who: Who, has: &Has) -> Vec<Step> {
-    offered(who).iter().copied().filter(|step| !step.done(has)).collect()
+/// What is left of the offers, in their order: what is not there yet and `may` be started. Empty: the list is gone.
+pub(crate) fn left(wants: &Wants, has: &Has, may: impl Fn(Step) -> bool) -> Vec<Step> {
+    let shown = if wants.has(Want::Everything) { STEPS.len() } else { SHOWN };
+    offered(wants).into_iter().filter(|step| !step.done(has) && may(*step)).take(shown).collect()
+}
+
+/// What is left of the offers for the person at the window.
+pub(crate) fn left_for(ws: &Ws) -> Vec<Step> {
+    left(&ws.workspace.wants, &Has::of(ws), |step| crate::ws_rights::refused(ws, &Act::Start(step)).is_none())
 }
 
 #[cfg(test)]

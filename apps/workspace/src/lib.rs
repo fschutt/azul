@@ -236,7 +236,7 @@ mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
 mod ws_waiting;
-mod ws_who;
+mod ws_want;
 mod ws_zone;
 mod ws_zone_ui;
 mod ws_vm_fakes;

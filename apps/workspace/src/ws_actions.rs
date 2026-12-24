@@ -38,8 +38,10 @@ pub(crate) enum Act {
     OpenView(Section, usize),
     /// Starts one of the things that the Overview offers ("Publish website").
     Start(crate::ws_guide::Step),
-    /// The answer to the question of a new account, or another one in the settings.
-    IAm(azworkspace_core::who::Who),
+    /// An answer to the question of a new account is ticked or not, there or in the settings.
+    Want(azworkspace_core::wants::Want),
+    /// The question of a new account is answered.
+    Wanted,
     /// "Advanced" of the key of a new server.
     KeyMore,
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
@@ -593,6 +595,14 @@ fn server_defaults(ws: &mut Ws) {
     }
 }
 
+/// What the person wants is kept, and the sidebar lists what fits it.
+fn set_wants(ws: &mut Ws, wants: azworkspace_core::wants::Wants, out: &mut Vec<Effect>) {
+    out.push(Effect::Say(format!("AZWORKSPACE_WANTS {}", wants.names())));
+    ws.workspace.wants = wants;
+    ws.listed = crate::ws_shown::Listed::default();
+    out.push(Effect::Save);
+}
+
 /// The server of the first setup needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
 pub(crate) fn make_key(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.pending_key.is_none() && ws.key_work == KeyWork::Idle && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
@@ -872,11 +882,22 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
             out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
         }
-        Act::IAm(who) => {
-            ws.workspace.who = who;
-            ws.listed = crate::ws_shown::Listed::default();
-            out.push(Effect::Save);
-            out.push(Effect::Say(format!("AZWORKSPACE_WHO {}", who.name())));
+        Act::Want(want) => {
+            if ws.workspace.wants.is_open() {
+                ws.wanting = ws.wanting.toggled(want);
+            } else {
+                // the last one stays: without an answer the question would come back
+                let wants = ws.workspace.wants.toggled(want);
+                if !wants.is_open() {
+                    set_wants(ws, wants, &mut out);
+                }
+            }
+        }
+        Act::Wanted => {
+            let wants = std::mem::take(&mut ws.wanting);
+            if !wants.is_open() {
+                set_wants(ws, wants, &mut out);
+            }
         }
         Act::KeyMore => ws.key_more = ws.key_more.other(),
         Act::CheckNow => {

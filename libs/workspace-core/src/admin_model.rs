@@ -30,7 +30,7 @@ use crate::{
     ssh::{valid_host, HostKey, HostKeyRecord},
     ssh_keys::KeyRef,
     stalwart_plan::{Release, StepId, StepState},
-    who::Who,
+    wants::Wants,
     words::{Outcome, Words},
 };
 
@@ -762,9 +762,9 @@ pub struct Workspace {
     /// The databases a provider hosts and the workspace is connected to. Old files have none. Left out of the file while there never was one.
     #[serde(default, skip_serializing_if = "crate::databases::Databases::is_empty")]
     pub databases: crate::databases::Databases,
-    /// Who the person at this account is: what the window shows from the start. Left out of the file until the question is answered.
-    #[serde(default, skip_serializing_if = "Who::is_open")]
-    pub who: Who,
+    /// What the person at this account wants to do: what the window shows from the start. Left out of the file until the question is answered.
+    #[serde(default, skip_serializing_if = "Wants::is_open")]
+    pub wants: Wants,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -801,7 +801,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), who: Who::NotSaid, onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 

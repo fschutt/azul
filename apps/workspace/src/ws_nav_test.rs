@@ -180,17 +180,20 @@ fn a_page_without_a_row_marks_the_row_of_its_section() {
     assert_eq!(selected, ["settings"]);
 }
 
-/// The table: which section is for whom. The experienced see all of them, and before the question is answered nothing but what is for all.
+/// The table: which section is for whom. Before the question is answered it is nothing but what is for all.
 #[test]
 fn every_section_is_for_somebody_and_every_answer_has_its_list() {
-    let list = |who: Who| Section::all().filter(|section| section.is_for().fits(who)).map(Section::name).collect::<Vec<_>>();
-    assert_eq!(list(Who::NotSaid), ["overview", "domains", "settings"]);
-    assert_eq!(list(Who::Business), ["overview", "domains", "mail", "pages", "people", "settings"]);
-    assert_eq!(list(Who::Team), ["overview", "domains", "mail", "people", "updates", "settings"]);
-    assert_eq!(list(Who::Builder), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
-    assert_eq!(list(Who::Experienced).len(), SECTION_COUNT);
+    let list = |wants: &[Want]| Section::all().filter(|section| section.is_for().fits(&Wants::of(wants))).map(Section::name).collect::<Vec<_>>();
+    assert_eq!(list(&[]), ["overview", "domains", "settings"]);
+    assert_eq!(list(&[Want::Office]), ["overview", "domains", "mail", "people", "settings"]);
+    assert_eq!(list(&[Want::Website]), ["overview", "domains", "pages", "settings"]);
+    assert_eq!(list(&[Want::Office, Want::Website]), ["overview", "domains", "mail", "pages", "people", "settings"]);
+    assert_eq!(list(&[Want::Software]), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
+    assert_eq!(list(&[Want::Companies]), ["overview", "domains", "mail", "pages", "people", "servers", "updates", "settings"]);
+    assert_eq!(list(&[Want::Everything]).len(), SECTION_COUNT);
     for section in Section::all() {
-        assert!([Who::Business, Who::Team, Who::Builder].iter().any(|who| section.is_for().fits(*who)), "{}", section.name());
+        let tasks = [Want::Office, Want::Website, Want::Software, Want::Companies];
+        assert!(tasks.iter().any(|want| section.is_for().fits(&Wants::of(&[*want]))), "{}", section.name());
     }
 }
 
@@ -198,22 +201,23 @@ fn every_section_is_for_somebody_and_every_answer_has_its_list() {
 #[test]
 fn every_section_has_a_view_for_everybody() {
     for section in Section::all() {
-        for who in Who::ANSWERS {
-            assert!(section.views().iter().any(|view| view.is_for().fits(who)), "{} for {}", section.name(), who.name());
+        for want in Want::ANSWERS {
+            assert!(section.views().iter().any(|view| view.is_for().fits(&Wants::of(&[want]))), "{} for {}", section.name(), want.name());
         }
-        assert!(section.views().iter().all(|view| view.is_for().fits(Who::Experienced)));
+        assert!(section.views().iter().all(|view| view.is_for().fits(&Wants::of(&[Want::Everything]))));
     }
 }
 
 /// What a shop has in its sidebar, view by view.
 #[test]
 fn a_shop_and_a_team_see_no_view_of_an_administrator() {
-    let views = |who: Who| {
-        let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(who)).copied().collect::<Vec<_>>();
-        Section::all().filter(|section| section.is_for().fits(who)).flat_map(of).collect::<Vec<View>>()
+    let views = |wants: &[Want]| {
+        let wants = Wants::of(wants);
+        let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(&wants)).copied().collect::<Vec<_>>();
+        Section::all().filter(|section| section.is_for().fits(&wants)).flat_map(of).collect::<Vec<View>>()
     };
-    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::General, View::Account, View::Notices, View::Channel]);
-    assert_eq!(views(Who::Team), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::General, View::Account, View::Notices, View::Channel]);
+    assert_eq!(views(&[Want::Office]), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::People, View::Groups, View::General, View::Account, View::Notices, View::Channel]);
+    assert_eq!(views(&[Want::Website]), [View::Overview, View::Domains, View::Pages, View::SiteVisitors, View::General, View::Account, View::Notices, View::Channel]);
 }
 
 #[test]

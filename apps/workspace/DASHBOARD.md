@@ -4,13 +4,14 @@ The Overview answers two questions: what do I do next, and how does it all stand
 
 ## The one question of a new account
 
-A new account is asked one question in the place of the Overview: "What describes you best?" Four big rows
-answer it: "I have a shop or a business", "I work with a team", "I build websites and software",
-"I'm an experienced user". Below them stands "Join team", for whoever was invited. The answer is
-saved in the workspace (`azworkspace_core::who::Who`) and changed at any time in Settings >
-Account. There is no second question.
+A new account is asked one question in the place of the Overview: "What do you want to do
+first?" Five rows answer it, and several can be ticked: "Mail, calendar and files for my
+company or team", "A website", "Test and publish my software", "Look after other companies",
+"Show me everything". "Next" ends it. Below stands "Join team", for whoever was invited. The
+answers are saved in the workspace (`azworkspace_core::wants::Wants`) and changed at any time in
+Settings > Account > Areas in the sidebar. There is no second question.
 
-The answer decides two things, and forbids nothing:
+The answers decide two things, and forbids nothing:
 
 - what the Overview offers to do first (the table below),
 - which areas the sidebar lists from the start (`Section::is_for` and `View::is_for` in
@@ -25,7 +26,7 @@ everything until it is pressed again (`ws_shown.rs`).
 1. **State.** A dot, "No problems found" or the number of open points, and Check now. A workspace
    with nothing in it has none.
 2. **Begun.** A card per flow that was left in the middle, with Continue.
-3. **What do you want to do?** One big row per thing the workspace does not have yet. The row
+3. **Next steps.** One big row per thing the workspace does not have yet. The row
    starts it.
 4. **Cards.** One per section with something in it. A card is a title, one status or number
    with its dot, and Open.
@@ -57,13 +58,16 @@ No subtitles, no explanations. A string is a label.
 | Domain | a domain exists | Domains |
 | Database | a database is in the list | Databases, the Add database sheet |
 
-| Answer | It is offered |
+| Answer | It is offered, in this order |
 | --- | --- |
-| A shop or a business | Website, Email, People, Files |
-| A team | People, Files, Email, Join team |
-| Websites and software | Website, Database, Server, CI jobs |
-| Experienced | all but Join team, in the order of the sidebar |
+| Mail, calendar and files | Email, People, Files, Join team |
+| A website | Website, Domain |
+| Software | CI jobs, Website, Database, Server |
+| Other companies | Domain, Email, Website, People |
+| Everything | all but Join team, in the order of the sidebar |
 
+- Several answers: the first thing of each, then the second of each. Four rows at a time; what
+  is there makes room for the next one.
 - No row asks for something that another one needs first. The website asks for its server when
   it needs one.
 - Nobody is asked for a key. The app makes the key of a new server when the form opens and
@@ -71,8 +75,8 @@ No subtitles, no explanations. A string is a label.
 - What this person may not do is not offered.
 - Nothing left: no heading, no list. Check now is the main button then.
 
-Code: `ws_who.rs` (the question), `ws_guide.rs` (the offers, plain data), `ws_overview.rs`
-(the page), `Act::IAm` and `Act::Start` in `ws_actions.rs`.
+Code: `ws_want.rs` (the question), `ws_guide.rs` (the offers, plain data), `ws_overview.rs`
+(the page), `Act::Want`, `Act::Wanted` and `Act::Start` in `ws_actions.rs`.
 
 ## Databases
 

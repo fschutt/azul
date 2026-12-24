@@ -52,7 +52,7 @@ fn account(m: &Manager, app: &RefAny) -> Dom {
         parts.push(section("azworkspace-account-title", rows(account)).with_id("workspace-settings-account"));
     }
     parts.extend([
-        section("azworkspace-you-title", rows(vec![crate::ws_who::setting(ws, app)])).with_id("workspace-settings-who"),
+        section("azworkspace-want-setting", rows(crate::ws_want::setting(ws, app))).with_id("workspace-settings-wants"),
         section("azworkspace-recovery-title", rows(crate::ws_recovery::setting(ws, app))).with_id("workspace-settings-recovery"),
     ]);
     frame_page("workspace-page-account", parts)

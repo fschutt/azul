@@ -10,6 +10,10 @@ use crate::ws::Services;
 
 static ALL: Has = Has { website: true, email: true, files: true, people: true, anything: true, runner: true, server: true, domain: true, database: true };
 
+fn anybody(_: Step) -> bool {
+    true
+}
+
 fn window_on(workspace: Workspace) -> Ws {
     Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), workspace, Limits::default(), Services::sample(), None)
 }
@@ -18,58 +22,74 @@ fn window_on(workspace: Workspace) -> Ws {
 fn a_new_workspace_is_offered_everything_that_fits_the_person_in_order() {
     let has = Has::of(&window_on(Workspace::default()));
     assert_eq!(has, Has::default());
-    for who in Who::ANSWERS {
-        assert_eq!(left(who, &has), offered(who), "{}", who.name());
+    for want in Want::ANSWERS {
+        let wants = Wants::of(&[want]);
+        assert_eq!(left(&wants, &has, anybody), offered(&wants), "{}", want.name());
     }
-    assert!(left(Who::NotSaid, &has).is_empty(), "the question comes first");
+    assert!(left(&Wants::default(), &has, anybody).is_empty(), "the question comes first");
 }
 
 #[test]
-fn nobody_is_offered_more_than_four_things_but_the_experienced() {
-    for who in [Who::Business, Who::Team, Who::Builder] {
-        assert!((3..=4).contains(&offered(who).len()), "{}", who.name());
-        assert!(offered(who).iter().all(|step| STEPS.contains(step)));
+fn nobody_is_offered_more_than_four_things_but_who_wants_to_see_everything() {
+    let tasks = [Want::Office, Want::Website, Want::Software, Want::Companies];
+    for first in tasks {
+        for second in tasks {
+            let offers = left(&Wants::of(&[first, second]), &Has::default(), anybody);
+            assert!((2..=SHOWN).contains(&offers.len()), "{} and {}", first.name(), second.name());
+        }
     }
     // the way into the workspace of somebody else is for who has not begun one: it stands under the question
     let all: Vec<Step> = STEPS.iter().copied().filter(|step| *step != Step::Join).collect();
-    assert_eq!(all.len(), offered(Who::Experienced).len());
-    assert!(all.iter().all(|step| offered(Who::Experienced).contains(step)));
+    let everything = left(&Wants::of(&[Want::Everything, Want::Office]), &Has::default(), anybody);
+    assert_eq!(all.len(), everything.len());
+    assert!(all.iter().all(|step| everything.contains(step)));
+}
+
+#[test]
+fn each_answer_has_its_first_thing_before_the_second_of_another() {
+    let shop = Wants::of(&[Want::Office, Want::Website]);
+    assert_eq!(left(&shop, &Has::default(), anybody), [Step::Email, Step::Website, Step::People, Step::Domain]);
+    // what is there makes room for the next one
+    let has = Has { email: true, ..Has::default() };
+    assert_eq!(left(&shop, &has, anybody), [Step::Website, Step::People, Step::Domain, Step::Files]);
+}
+
+#[test]
+fn what_a_person_may_not_do_is_not_offered() {
+    let office = Wants::of(&[Want::Office]);
+    assert_eq!(left(&office, &Has::default(), |step| step != Step::People), [Step::Email, Step::Files, Step::Join]);
 }
 
 /// Neither a key nor a server is the first thing that somebody is asked for who wants a website.
 #[test]
 fn a_shop_is_offered_no_server_and_no_key() {
-    for who in [Who::Business, Who::Team] {
-        assert!(!offered(who).contains(&Step::Server), "{}", who.name());
-    }
+    assert!(!offered(&Wants::of(&[Want::Office, Want::Website])).contains(&Step::Server));
     assert!(STEPS.iter().all(|step| step.name() != "key"));
 }
 
 #[test]
 fn what_is_there_is_not_offered_and_the_others_keep_their_order() {
     let has = Has { email: true, people: true, ..Has::default() };
-    assert_eq!(left(Who::Business, &has), [Step::Website, Step::Files]);
-    for who in Who::ANSWERS {
-        assert!(left(who, &ALL).is_empty(), "{}", who.name());
-    }
+    assert_eq!(left(&Wants::of(&[Want::Office]), &has, anybody), [Step::Files, Step::Join]);
+    assert!(left(&Wants::of(&Want::ANSWERS), &ALL, anybody).is_empty());
 }
 
 #[test]
 fn a_workspace_with_something_in_it_is_not_given_up_for_another_one() {
-    assert!(left(Who::Team, &Has::default()).contains(&Step::Join));
+    assert!(left(&Wants::of(&[Want::Office]), &Has::default(), anybody).contains(&Step::Join));
     let has = Has::of(&window_on(sample()));
-    assert!(has.anything && !left(Who::Team, &has).contains(&Step::Join));
+    assert!(has.anything && !left(&Wants::of(&[Want::Office]), &has, anybody).contains(&Step::Join));
 }
 
 #[test]
 fn a_database_in_the_list_ends_its_offer() {
     let mut workspace = sample();
-    assert!(left(Who::Builder, &Has::of(&window_on(workspace.clone()))).contains(&Step::Database));
+    assert!(left(&Wants::of(&[Want::Software]), &Has::of(&window_on(workspace.clone())), anybody).contains(&Step::Database));
     let limits = Limits::default();
     let owner = workspace.people.first().map(|p| p.id.clone()).unwrap_or_default();
     let c = azworkspace_core::pages::PagesCtx { actor: &owner, today: 20_833, limits: &limits };
     assert!(workspace.add_database(&c, "shop", "postgres://db.example.net/shop").is_ok());
-    assert!(!left(Who::Builder, &Has::of(&window_on(workspace))).contains(&Step::Database));
+    assert!(!left(&Wants::of(&[Want::Software]), &Has::of(&window_on(workspace)), anybody).contains(&Step::Database));
 }
 
 #[test]

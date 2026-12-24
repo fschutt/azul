@@ -4238,11 +4238,16 @@ azworkspace-busy-pageconnect-find = Anbieter wird gesucht
 azworkspace-busy-pageconnect-step = Domain wird verbunden
 ## The Overview's guide and its cards
 
-azworkspace-you-title = Was trifft auf Sie zu?
-azworkspace-you-business = Ich habe einen Laden oder eine Firma
-azworkspace-you-team = Ich arbeite in einem Team
-azworkspace-you-builder = Ich entwickle Websites und Software
-azworkspace-you-experienced = Ich kenne mich gut aus
+azworkspace-want-title = Was möchten Sie zuerst tun?
+azworkspace-want-info = Sie können das später in den Einstellungen ändern. Es geht nichts verloren.
+azworkspace-want-office = Mail, Kalender und Dateien für meine Firma oder mein Team
+azworkspace-want-website = Eine Website
+azworkspace-want-software = Meine Software testen und veröffentlichen
+azworkspace-want-companies = Andere Firmen betreuen
+azworkspace-want-companies-info = Jede Firma bekommt ein eigenes Konto. Sie wählen es beim Anmelden.
+azworkspace-want-everything = Alles anzeigen
+azworkspace-want-none = Wählen Sie mindestens eine Antwort.
+azworkspace-want-setting = Bereiche in der Seitenleiste
 azworkspace-area-mail-start = E-Mail einrichten
 azworkspace-area-mail-add = Postfach hinzufügen
 azworkspace-area-see-updates = Updates anzeigen
@@ -4258,7 +4263,7 @@ azworkspace-guide-join = Team beitreten
 azworkspace-guide-ci = CI-Jobs ausführen
 azworkspace-server-key-info = Mit diesem Schlüssel lässt der Server diese App herein. Ihr Hoster nennt ihn SSH-Schlüssel.
 
-azworkspace-guide-title = Was möchten Sie tun?
+azworkspace-guide-title = Nächste Schritte
 azworkspace-guide-server = Server hinzufügen
 azworkspace-guide-domain = Domain hinzufügen
 azworkspace-tile-open = Öffnen

@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_first_start",
-    "description": "The first start of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): a new account is asked one question, who are you, with four answers. Each answer leads to the Overview with the things to do that fit it, and the sidebar lists the areas that fit it.",
+    "description": "The first start of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): a new account is asked one question, what do you want to do first, with five answers of which several can be ticked. They lead to the Overview with the things to do that fit them, and the sidebar lists the areas that fit them.",
     "only_on": [
       "linux",
       "windows",
@@ -73,8 +73,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.who",
-        "equals": "not-said"
+        "path": "result.wants",
+        "equals": ""
       },
       {
         "op": "azworkspace_state"
@@ -94,11 +94,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-who"
+        "selector": "#workspace-page-want"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-who-title"
+        "selector": "#workspace-want-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "assert_exists",
@@ -106,19 +110,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-who-business"
+        "selector": "#workspace-want-office"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-who-team"
+        "selector": "#workspace-want-website"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-who-builder"
+        "selector": "#workspace-want-software"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-who-experienced"
+        "selector": "#workspace-want-companies"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-want-everything"
       },
       {
         "op": "assert_not_exists",
@@ -134,14 +142,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT A new account: one question, who are you"
+        "text": "SHOT A new account: one question, what do you want to do first"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-business",
+        "selector": "#workspace-want-office",
         "block": "center",
         "behavior": "instant"
       },
@@ -150,7 +158,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-business"
+        "selector": "#workspace-want-office"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-website"
       },
       {
         "op": "wait_frame"
@@ -170,32 +204,16 @@
       },
       {
         "op": "assert_response",
-        "path": "result.who",
-        "equals": "business"
+        "path": "result.wants",
+        "equals": ""
       },
       {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sidebar",
-        "equals": "overview domains mail pages people settings"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.guide",
-        "equals": "website email files people"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-page-who"
+        "op": "assert_exists",
+        "selector": "#workspace-page-want"
       },
       {
         "op": "print",
-        "text": "SHOT The Overview of a shop"
+        "text": "SHOT Two answers are ticked"
       },
       {
         "op": "take_screenshot"
@@ -219,7 +237,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-team",
+        "selector": "#workspace-want-office",
         "block": "center",
         "behavior": "instant"
       },
@@ -228,7 +246,59 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-team"
+        "selector": "#workspace-want-office"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-website"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
@@ -248,8 +318,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.who",
-        "equals": "team"
+        "path": "result.wants",
+        "equals": "office website"
       },
       {
         "op": "azworkspace_state"
@@ -257,7 +327,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview domains mail people updates settings"
+        "equals": "overview domains mail pages people settings"
       },
       {
         "op": "azworkspace_state"
@@ -265,11 +335,115 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "people files email join"
+        "equals": "email website people domain"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-page-who"
+        "selector": "#workspace-page-want"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of a shop: mail and a website"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-office",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-office"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.wants",
+        "equals": "office"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail people settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "email people files join"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-want"
       },
       {
         "op": "print",
@@ -297,7 +471,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-builder",
+        "selector": "#workspace-want-software",
         "block": "center",
         "behavior": "instant"
       },
@@ -306,7 +480,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-builder"
+        "selector": "#workspace-want-software"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
@@ -326,8 +526,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.who",
-        "equals": "builder"
+        "path": "result.wants",
+        "equals": "software"
       },
       {
         "op": "azworkspace_state"
@@ -343,15 +543,15 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "website database server ci"
+        "equals": "ci website database server"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-page-who"
+        "selector": "#workspace-page-want"
       },
       {
         "op": "print",
-        "text": "SHOT The Overview of somebody who builds websites and software"
+        "text": "SHOT The Overview of somebody who publishes software"
       },
       {
         "op": "take_screenshot"
@@ -375,7 +575,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-experienced",
+        "selector": "#workspace-want-companies",
         "block": "center",
         "behavior": "instant"
       },
@@ -384,7 +584,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-experienced"
+        "selector": "#workspace-want-companies"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
@@ -404,8 +630,112 @@
       },
       {
         "op": "assert_response",
-        "path": "result.who",
-        "equals": "experienced"
+        "path": "result.wants",
+        "equals": "companies"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail pages people servers updates settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "domain email website people"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-want"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of somebody who looks after other companies"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-everything",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-everything"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.wants",
+        "equals": "everything"
       },
       {
         "op": "azworkspace_state"
@@ -425,11 +755,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-page-who"
+        "selector": "#workspace-page-want"
       },
       {
         "op": "print",
-        "text": "SHOT The Overview of an experienced user, with every area in the sidebar"
+        "text": "SHOT The Overview of somebody who wants to see everything"
       },
       {
         "op": "take_screenshot"
@@ -474,7 +804,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-who"
+        "selector": "#workspace-page-want"
       },
       {
         "op": "print",
@@ -485,7 +815,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-business",
+        "selector": "#workspace-want-office",
         "block": "center",
         "behavior": "instant"
       },
@@ -494,7 +824,59 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-business"
+        "selector": "#workspace-want-office"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-website"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
