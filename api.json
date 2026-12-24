@@ -142114,6 +142114,12 @@
                                     "doc": [
                                         "Reference body font size in points (e.g. `11.0`) so run sizes scale proportionally to `font_size` and zoom; `0.0` derives it from `font_size` at 96 DPI (`font_size * 0.75`)."
                                     ]
+                                },
+                                "bullet": {
+                                    "type": "RichBullet",
+                                    "doc": [
+                                        "The bullet of a list item whose words have no font of their own."
+                                    ]
                                 }
                             }
                         ],
@@ -142610,6 +142616,37 @@
                                     "type": "DomVec"
                                 },
                                 "fn_body": "object.page_doms(page_starts, first_page, page_count)"
+                            },
+                            "set_bullet": {
+                                "doc": [
+                                    "The bullet of the list items: the one that goes with the font the editor stands in."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "bullet": "RichBullet"
+                                    }
+                                ],
+                                "fn_body": "object.set_bullet(bullet)"
+                            },
+                            "with_bullet": {
+                                "doc": [
+                                    "Builder method for `set_bullet`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "bullet": "RichBullet"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichTextEditor"
+                                },
+                                "fn_body": "object.with_bullet(bullet)"
                             },
                             "set_line_height": {
                                 "doc": [
@@ -144502,6 +144539,37 @@
                                     "type": "RichFont",
                                     "doc": [
                                         "The family and size typed text takes (the run's own, unless picked)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "RichBullet": {
+                        "doc": [
+                            "The bullet of the list items of an editor: it goes with the font of the text. An item whose first words have a font of their own",
+                            "has that font's disc, whatever the editor says."
+                        ],
+                        "external": "azul_layout::widgets::rich_text_editor::RichBullet",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Petals": {
+                                    "doc": [
+                                        "The four drawn petals: a text in the theme's own serif."
+                                    ]
+                                },
+                                "Disc": {
+                                    "doc": [
+                                        "The round bullet character of the text's own font."
                                     ]
                                 }
                             }

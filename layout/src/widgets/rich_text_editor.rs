@@ -460,6 +460,18 @@ impl RichTextToolbar {
     }
 }
 
+/// The bullet of the list items of an editor: it goes with the font of the text. An item whose first words have a font of their own
+/// has that font's disc, whatever the editor says.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RichBullet {
+    /// The four drawn petals: a text in the theme's own serif.
+    #[default]
+    Petals,
+    /// The round bullet character of the text's own font.
+    Disc,
+}
+
 /// A picture the app resolved for an image block's `src`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -600,6 +612,8 @@ pub struct RichTextEditor {
     pub read_only: bool,
     /// Reference body font size in points (e.g. `11.0`) so run sizes scale proportionally to `font_size` and zoom; `0.0` derives it from `font_size` at 96 DPI (`font_size * 0.75`).
     pub body_points: f32,
+    /// The bullet of a list item whose words have no font of their own.
+    pub bullet: RichBullet,
 }
 
 impl RichTextEditor {
@@ -629,6 +643,7 @@ impl RichTextEditor {
             read_only: false,
             theme: crate::widgets::themes::OptionUiTheme::None,
             body_points: 0.0,
+            bullet: RichBullet::Petals,
         }
     }
 
@@ -786,6 +801,18 @@ impl RichTextEditor {
     #[must_use]
     pub const fn with_line_height(mut self, factor: f32) -> Self {
         self.set_line_height(factor);
+        self
+    }
+
+    /// The bullet of the list items: the one that goes with the font the editor stands in.
+    pub const fn set_bullet(&mut self, bullet: RichBullet) {
+        self.bullet = bullet;
+    }
+
+    /// Builder method for `set_bullet`.
+    #[must_use]
+    pub const fn with_bullet(mut self, bullet: RichBullet) -> Self {
+        self.set_bullet(bullet);
         self
     }
 
@@ -1117,6 +1144,7 @@ struct RenderCtx<'a> {
     spacing: f32,
     /// A line's height as a factor of `font_px`.
     line_height: f32,
+    bullet: RichBullet,
     /// The editor's shared data (`None` read-only: no callbacks).
     data: Option<&'a RefAny>,
 }
@@ -1151,6 +1179,7 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
         } else {
             1.5
         },
+        bullet: editor.bullet,
         data,
     };
     let ((first, start_byte), (stop_block, stop_byte), id) = match range {
@@ -1399,6 +1428,31 @@ fn petal_px(px: f32) -> f32 {
     (px * 0.5).round().max(4.0)
 }
 
+/// The room between a bullet and the text of its item, in em.
+const BULLET_GAP_EM: f32 = 0.6;
+
+/// The font the first words of `block` name for themselves.
+fn first_family(block: &RichBlock) -> Option<&str> {
+    let first = block.runs.as_ref().iter().find(|run| !run.text.as_str().is_empty())?;
+    first.font.family_str().filter(|_| !first.formats.code)
+}
+
+/// The bullet character of the text's font, at the right end of a box `width` px wide on the item's first line (`line` px tall).
+/// Without a `family` it is drawn in the font and the ink of the item. It is no text of the document: neither the caret nor a selection
+/// goes into it.
+fn disc_dom(width: f32, line: f32, family: Option<&str>) -> Dom {
+    let font = family.map_or_else(String::new, |family| {
+        format!("font-family: {};", crate::widgets::rich_text::doc::family_css(family))
+    });
+    Dom::create_div()
+        .with_attribute(AttributeType::ContentEditable(false))
+        .with_css(&format!(
+            "position: absolute; left: 0px; top: 0px; width: {width}px; height: {line}px; line-height: {line}px; \
+             text-align: right; text-indent: 0px; user-select: none; {font}"
+        ))
+        .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("\u{2022}"))
+}
+
 /// The size of a check item's box at the editor's 14 px default text size, in px: it grows and shrinks with the text (`em` of
 /// [`block_dom_as`]).
 const CHECK_BOX_PX: f32 = 20.0;
@@ -1486,8 +1540,9 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
         RichBlockKind::Bullet(indent) => {
             classes.push(rich_html::BULLET_CLASS.to_string());
             classes.push(rich_html::indent_class(*indent));
-            // The bullet is the four-petal glyph, drawn (a font's disc is a dot at a phone's size): the item makes room for it the
-            // way a check item does, and the glyph stands in that room, on the middle of the first line's x-height.
+            // The bullet goes with the font of the text: the disc of a font the words or the editor name, else the four petals.
+            // The item makes room for it the way a check item does, and it stands in that room; the petals stand on the middle of
+            // the first line's x-height.
             // the text starts where a disc's text started: the room is the 26 em-units the indent keeps for a marker
             let room = 26.0 * em;
             let item = with_runs_in(Dom::create_li(), ctx, block, true).with_css(&format!(
@@ -1499,13 +1554,18 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                 // the tail of an item the page before holds: its bullet is there
                 return finish_block(ctx, index, item, classes, continued);
             }
-            let size = petal_px(px);
-            let left = room - size - 0.6 * px;
-            let top = ((line - size) / 2.0 + 0.08 * px).max(0.0);
-            item.with_child(
-                crate::widgets::rich_text::petal::petal_dom(size, left, top)
-                    .with_class(AzString::from_const_str(rich_html::ISLAND_CLASS)),
-            )
+            let family = first_family(block);
+            let bullet = if family.is_some() { RichBullet::Disc } else { ctx.bullet };
+            let right = room - BULLET_GAP_EM * px;
+            let glyph = match bullet {
+                RichBullet::Petals => {
+                    let size = petal_px(px);
+                    let top = ((line - size) / 2.0 + 0.08 * px).max(0.0);
+                    crate::widgets::rich_text::petal::petal_dom(size, right - size, top)
+                }
+                RichBullet::Disc => disc_dom(right, line, family),
+            };
+            item.with_child(glyph.with_class(AzString::from_const_str(rich_html::ISLAND_CLASS)))
         }
         RichBlockKind::Numbered(indent) => {
             classes.push(rich_html::NUMBERED_CLASS.to_string());
@@ -4576,6 +4636,10 @@ mod marks;
 #[cfg(test)]
 #[path = "rich_text_editor_a11y_test.rs"]
 mod a11y_test;
+
+#[cfg(test)]
+#[path = "rich_text_editor_bullet_test.rs"]
+mod bullet_test;
 
 #[cfg(test)]
 #[path = "rich_text_editor_check_box_test.rs"]
