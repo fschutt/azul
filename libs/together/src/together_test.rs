@@ -344,6 +344,47 @@ fn a_guest_hears_soon_that_the_host_is_silent_and_at_once_who_is_back() {
 }
 
 #[test]
+fn who_starts_again_hears_the_others_while_the_connection_of_before_still_stands() {
+    let mut w = World::new();
+    let anna = Service::connect(host(w.root.path(), &w.own("a"), "Anna"), "Anna").unwrap();
+    anna.space("team", true).unwrap();
+    let a = w.add(on_drive(&anna), "Anna");
+    let (tell, links) = channel();
+    w.it(a).change_rights(move |doc| {
+        let _ = tell.send(doc.make_link(Right::Edit, 0)?);
+        Ok(())
+    });
+    w.until("anna is there", |w| w.it(a).document().is_some());
+    w.type_in(a, 0, "hers").unwrap();
+    let secret = links.recv().unwrap().secret.to_string();
+    let place = Place { node: hex(&w.sites[a].node), relay: None };
+    let invited = || Setup::Invited { secret: secret.clone(), places: vec![place.clone()], guest: [1; 16] };
+    let g = w.add(invited(), "Gast");
+    w.all_have("hers", &[a, g]);
+    w.until("both know each other", |w| w.it(a).connected_to().len() == 1 && w.it(g).connected_to().len() == 1);
+    // His program ends without a word and begins again; nobody tells anna that the connection of before leads nowhere.
+    std::mem::forget(w.sites[g].it.take());
+    let files = Folder::new(&w.own("Gast")).unwrap();
+    let mut again = Together::open(invited(), "Gast", Box::new(files)).unwrap();
+    again.ready(Place { node: hex(&w.sites[g].node), relay: None });
+    w.sites[g].it = Some(again);
+    w.until("he is there twice", |w| {
+        w.it(a).connected_to().len() == 2 && w.it(g).connected_to().len() == 1 && w.text(g).as_deref() == Some("hers")
+    });
+    let for_secs = |w: &mut World, secs: u64| {
+        for _ in 0..secs {
+            w.ahead += 1_000;
+            w.round();
+        }
+    };
+    for_secs(&mut w, LATER_MS / 1_000 + 5);
+    w.type_in(a, 0, "new ").unwrap();
+    // (Too soon for the next look at the log.)
+    for_secs(&mut w, 2);
+    assert_eq!(w.text(g).as_deref(), Some("new hers"));
+}
+
+#[test]
 fn a_guest_who_was_away_while_the_key_changed_comes_back_to_the_same_text() {
     let mut w = World::new();
     let anna = Service::connect(host(w.root.path(), &w.own("a"), "Anna"), "Anna").unwrap();

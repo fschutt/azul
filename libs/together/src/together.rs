@@ -39,6 +39,8 @@ const MOMENT_IDLE_MS: u64 = 4_000;
 /// A device that said nothing for so long does not listen either, also when nobody said that its connection ended (ms). (A phone
 /// that sleeps is woken by the questions of its guests, one in [`LOOK_WITH_MS`].)
 const SILENT_MS: u64 = 20_000;
+/// Of two connections to one device, the one that was heard so much later is the one that leads there (ms).
+const LATER_MS: u64 = 5_000;
 /// The first word of a connection is said again until the other end answers (ms).
 const HELLO_EVERY_MS: u64 = 3_000;
 /// A connection that ends because of who is there stays up for so long, so that they hear it (ms).
@@ -928,6 +930,12 @@ impl Together {
         self.phone_up();
     }
 
+    /// Every connection went, also those to whom nobody said yet who they are.
+    pub fn all_disconnected(&mut self) {
+        self.peers.clear();
+        self.phone_up();
+    }
+
     fn take_proof(&mut self, handle: u64, bytes: &[u8]) {
         if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
             // It goes out with the next look at the connections.
@@ -1144,7 +1152,7 @@ impl Together {
         self.look(now);
         self.speak(now);
         if let Some(phone) = &self.phone {
-            let host = self.peers.iter().find(|p| self.host.as_ref().is_some_and(|h| h.contains(&p.node)));
+            let host = first_heard(self.peers.iter().filter(|p| self.host.as_ref().is_some_and(|h| h.contains(&p.node))));
             if let Some(host) = host.map(|p| p.handle) {
                 for (id, question) in phone.take_out() {
                     let bytes = Frame::Question(id, &question).encode(&self.doc);
@@ -1475,10 +1483,13 @@ impl Together {
         Some(Frame::Sealed(&sealed).encode(&self.doc).into())
     }
 
-    /// One connection for each device, the oldest: two devices may have dialed each other at the same moment.
+    /// One connection for each device, the oldest: two devices may have dialed each other at the same moment. But a program that ended
+    /// without a word and began again has left one behind that leads nowhere, for as long as nobody says that it ended.
     fn handles(&self) -> Vec<(u64, Person)> {
-        let mut seen = BTreeSet::new();
-        self.peers.iter().filter(|p| p.who.is_some() && seen.insert(p.node)).filter_map(|p| Some((p.handle, p.who?.1))).collect()
+        let known = self.peers.iter().filter(|p| p.who.is_some());
+        let nodes: BTreeSet<[u8; 32]> = known.clone().map(|p| p.node).collect();
+        let leads = nodes.iter().filter_map(|node| first_heard(known.clone().filter(|p| p.node == *node)));
+        leads.filter_map(|p| Some((p.handle, p.who?.1))).collect()
     }
 
     fn speak(&mut self, now: u64) {
@@ -1539,6 +1550,12 @@ impl Drop for Together {
         }
         self.jobs.give(Job::Stop);
     }
+}
+
+/// The first of `peers` that was not heard much earlier than another one of them.
+fn first_heard<'a>(mut peers: impl Iterator<Item = &'a Peer> + Clone) -> Option<&'a Peer> {
+    let last = peers.clone().map(|p| p.heard).max()?;
+    peers.find(|p| last.saturating_sub(p.heard) <= LATER_MS)
 }
 
 fn key_of(node: &str) -> Option<[u8; 32]> {

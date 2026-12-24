@@ -29,5 +29,5 @@ linkpass    | 5 | -       | -p azlin-linkpass
 secrets     | 36 | -       | -p azlin-secrets
 mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 # (counted in the sources, like the ones above.)
-together    | 15 | -       | -p azlin-together --lib
+together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
