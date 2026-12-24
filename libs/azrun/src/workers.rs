@@ -29,7 +29,7 @@ use crate::{
     callers::Callers,
     cap::End,
     child::{self, Spawned},
-    engine, http,
+    http,
     instance::Instance,
     phpwire, room,
 };
@@ -558,7 +558,7 @@ impl Instance {
     fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
         let began = Instant::now();
-        let line = match engine::line(&self.ctx.engine, plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(&self.ctx.callers.listens(port)), &plan.run.command) {
+        let line = match self.line(Some(&self.ctx.callers.listens(port)), &plan.run.command) {
             Ok(line) => line,
             Err(error) => {
                 self.note(&format!("worker {id}: cannot start: {error}"));

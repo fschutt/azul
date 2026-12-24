@@ -8,22 +8,25 @@
 //! the run folder that only the user of the runner reads and the engine takes them from (`--env-file`).
 //!
 //! The tool `node` runs JavaScript in the V8 of the engine and gets `--experimental-napi` for it. That code is outside of the sandbox of
-//! WebAssembly: the walls of the kernel ([`crate::walls`]) are what keeps it in, so it starts on no kernel without them, and it shares no folder of
-//! compiled code with the apps of others. `node-quickjs` runs inside the sandbox and is slower.
+//! WebAssembly: the walls of the kernel ([`crate::walls`]) are what keeps it in, so it starts on no kernel without them. `node-quickjs` runs inside the sandbox and is slower.
 //!
 //! [`Engine::Direct`] runs the command of `[run]` as a program of the machine itself, with no sandbox. It exists for the tests of
 //! this crate and for a person who tries a plan on a machine that has no engine; `azrun serve` accepts it only with
 //! `--no-sandbox-for-tests`, and the service unit never passes it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use azlin_sdt::sitemeta_run::{MountSource, Needs, Program};
 
 use crate::{
     callers::Listens,
+    compiled,
     host_panic::{new_tag, TAG_ENV},
     mounts::{make_private_dir, MountPath},
-    plan::{expand, Mode, Plan},
+    plan::{expand, Plan},
     walls::{self, Walls},
     ways,
     words::Kept,
@@ -78,21 +81,58 @@ fn may_leave_the_sandbox(kept: Kept) -> Result<(), String> {
     }
 }
 
-/// The folder of the compiled code for a process: one for all apps, as long as the sandbox of the engine keeps them from it. Else one for each
-/// site beside the folders of its versions, and one for each preview: who may only show a preview puts nothing where the live version loads it.
-fn code_folder(cache: &Path, needs: Needs, mode: Mode, run_dir: &Path) -> Result<PathBuf, NoLine> {
+/// The folder that an app writes its compiled code to ([`crate::compiled`]): of its version alone, so nothing that it puts there is run by the next
+/// one or by another site.
+pub(crate) fn code_folder(run_dir: &Path) -> PathBuf {
+    run_dir.join("code")
+}
+
+/// Takes that folder away. The app may have put a file or a link in its place: a link goes, and what it leads to stays.
+///
+/// # Errors
+///
+/// The error of the file system.
+pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
+    let own = code_folder(run_dir);
+    let gone = match fs::remove_dir_all(&own) {
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => fs::remove_file(&own),
+        done => done,
+    };
+    match gone {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// The first words of a line: the engine, how it compiles, its rules for connections, and what the program needs of it.
+fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
+    let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={rules}")];
     match needs {
-        Needs::Nothing => Ok(cache.to_path_buf()),
+        Needs::Nothing => {}
+        Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
         Needs::Napi => {
-            let around = match mode {
-                Mode::Live | Mode::Candidate => run_dir.parent().ok_or("the folder of the process has no parent")?,
-                Mode::Preview => run_dir,
-            };
-            let own = around.join("node-code");
-            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
-            Ok(own)
+            // Another system than Linux has no such walls: there a person tries a site of his own.
+            if cfg!(target_os = "linux") {
+                may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
+            }
+            argv.push("--experimental-napi".to_string());
         }
     }
+    Ok(argv)
+}
+
+/// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
+/// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
+pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
+    let (Engine::Wasmer { program, tools, compiler, cache }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
+    let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
+    let (store, package) = (compiled::store(cache), package_file(tools, sha256));
+    let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
+    argv.extend([package.display().to_string(), "--entrypoint".to_string(), name.clone(), "--".to_string(), "--version".to_string()]);
+    let mut env = base_env(&store);
+    env.push(("WASMER_CACHE_DIR".to_string(), store.display().to_string()));
+    let walls = Walls { run: vec![program.clone()], read: vec![package], write: vec![store.clone()], bind: Vec::new(), connect: Vec::new() };
+    Some((Line { argv, env, cwd: Some(store.clone()), panic_tag: None, walls: Some(walls) }, store))
 }
 
 /// The package file of a runtime: `tools/HEX`.
@@ -195,19 +235,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
         Engine::Wasmer { program, tools, compiler, cache } => {
-            let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={}", ways::rules(listens, &ways::doors(plan)))];
-            let needs = plan.run.program.needs();
-            match needs {
-                Needs::Nothing => {}
-                Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
-                Needs::Napi => {
-                    // Another system than Linux has no such walls: there a person tries a site of his own.
-                    if cfg!(target_os = "linux") {
-                        may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
-                    }
-                    argv.push("--experimental-napi".to_string());
-                }
-            }
+            let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
                 argv.push(format!("{}:{}", mount.host.display(), mount.guest));
@@ -254,12 +282,17 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 }
             }
             let mut env = base_env(run_dir);
-            let cache = code_folder(cache, needs, plan.mode, run_dir)?;
-            env.push(("WASMER_CACHE_DIR".to_string(), cache.display().to_string()));
+            let own = code_folder(run_dir);
+            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
+            env.push(("WASMER_CACHE_DIR".to_string(), own.display().to_string()));
             // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;
             env.push((TAG_ENV.to_string(), tag.clone()));
-            let walls = walls::of(program, tools, &cache, plan, mounts, run_dir, port);
+            let mut walls = walls::of(program, tools, plan, mounts, run_dir, port);
+            match &plan.run.program {
+                Program::Package { .. } => walls.read.push(compiled::store(cache)),
+                Program::Module(_) => {}
+            }
             Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
         }
     }
@@ -268,8 +301,10 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
 /// The files of [`env_file`]: the one of the server and the one of the jobs.
 static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
 
-/// Takes the files with the secrets of an ended version away; its next start writes them again.
-pub fn forget_env(run_dir: &Path) {
+/// Takes the files with the secrets of an ended version away, and the code that it compiled; its next start makes them again.
+pub fn forget(run_dir: &Path) {
+    // drop: what stays here goes before the next start of this version
+    let _ = clear_code(run_dir);
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
         let _ = std::fs::remove_file(run_dir.join(name));

@@ -106,7 +106,7 @@ flags
   --socket PATH         where to listen; HOME/azrun.sock by default
   --tools DIR           the folder with the packages of the tools store, one file for each digest; HOME/tools by default
   --compiler NAME       cranelift (the default), llvm or singlepass
-  --cache DIR           the compiled modules of the engine; HOME/engine-cache by default
+  --cache DIR           the compiled code of the runtimes, which the apps read; HOME/engine-cache by default
   --set NAME=VALUE      one setting: instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes,
                         read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes,
                         sandboxes-per-site, sandboxes-ahead, function-connections, function-queue,
@@ -268,7 +268,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     sys::block_shutdown_signals();
     mounts::make_private_dir(&home).map_err(|error| format!("azrun serve: {}: {error}", home.display()))?;
     if let Engine::Wasmer { cache, .. } = &engine {
-        mounts::make_private_dir(cache).map_err(|error| format!("azrun serve: {}: {error}", cache.display()))?;
+        mounts::make_private_dir(&crate::compiled::store(cache)).map_err(|error| format!("azrun serve: {}: {error}", cache.display()))?;
     }
     let socket = flags.one("--socket").map_or_else(|| home.join("azrun.sock"), PathBuf::from);
     let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
@@ -282,7 +282,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, crews: Default::default(), caps: Arc::new(caps) });
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {

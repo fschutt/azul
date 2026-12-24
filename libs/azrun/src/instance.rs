@@ -17,7 +17,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
-        Arc, Condvar, Mutex, PoisonError, Weak,
+        Arc, Condvar, Mutex, Once, PoisonError, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -27,9 +27,10 @@ use azlin_sdt::sitemeta_run::When;
 use serde_json::json;
 
 use crate::{
-    callers::Callers,
+    callers::{Callers, Listens},
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
+    compiled::Compiled,
     dbdoor::DbDoor,
     engine::{self, Engine, Line, NoLine},
     gate::Gate,
@@ -57,6 +58,8 @@ pub struct Context {
     pub ports: Arc<PortPool>,
     /// The ports that the apps are called from.
     pub callers: Callers,
+    /// The runtimes that are compiled for all sites.
+    pub compiled: Compiled,
     /// The workers of every app of the runner, which share its memory.
     pub crews: Crews,
     /// The hard caps on the memory of the apps.
@@ -211,6 +214,8 @@ pub struct Instance {
     drained: Condvar,
     /// How the last run of each job ended, by its name; a job that did not run yet has no entry.
     jobs: Mutex<BTreeMap<String, JobStand>>,
+    /// The runtime has its links in the folder for compiled code. That is once, before the first process, because the app writes to that folder.
+    linked: Once,
 }
 
 impl std::fmt::Debug for Instance {
@@ -305,6 +310,8 @@ impl Instance {
         let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
+        engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
@@ -333,6 +340,7 @@ impl Instance {
             inflight: Mutex::new(0),
             drained: Condvar::new(),
             jobs: Mutex::new(BTreeMap::new()),
+            linked: Once::new(),
         });
         ctx.crews.join(&instance.workers);
         instance.site.join(&instance);
@@ -657,7 +665,21 @@ impl Instance {
     ///
     /// A sentence from the engine line.
     pub fn job_line(&self, command: &[String]) -> Result<Line, NoLine> {
-        engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, None, command)
+        self.line(None, command)
+    }
+
+    /// The line that starts `command`, with the compiled code of its runtime in the folder of the site.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`engine::line`].
+    pub(crate) fn line(&self, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
+        self.linked.call_once(|| {
+            if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
+                self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
+            }
+        });
+        engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)
     }
 
     /// The KiB that the first process holds.
@@ -838,7 +860,7 @@ impl Instance {
                 return;
             };
             let port = lease.port();
-            let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(&self.ctx.callers.listens(port)), &self.plan.run.command) {
+            let line = match self.line(Some(&self.ctx.callers.listens(port)), &self.plan.run.command) {
                 Ok(line) => Ok(line),
                 Err(NoLine::Wrong(why)) => {
                     self.fail(format!("cannot start: {why}"));

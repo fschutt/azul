@@ -36,6 +36,8 @@ pub mod cli;
 #[cfg(feature = "runner")]
 pub mod client;
 #[cfg(feature = "runner")]
+pub mod compiled;
+#[cfg(feature = "runner")]
 pub mod dbdoor;
 #[cfg(feature = "runner")]
 pub mod engine;

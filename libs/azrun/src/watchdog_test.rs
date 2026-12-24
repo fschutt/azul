@@ -52,5 +52,6 @@ fn a_listener_that_takes_a_connection_and_does_nothing_with_it_hangs() {
     let thread = thread::spawn(move || drop(closes.accept().unwrap()));
     assert!(answers(address, Duration::from_secs(10)), "the end of the connection is an answer");
     thread.join().unwrap();
-    assert!(!answers(address, wait), "nobody listens any more");
+    // A process that another test starts at this moment has a copy of the listener until its program begins.
+    assert!((0..20).any(|_| !answers(address, wait)), "nobody listens any more");
 }

@@ -1,0 +1,110 @@
+//! The compiled code of the programs that apps run.
+//!
+//! The engine compiles a program at its first start, and puts the result into a file with the hash that the package says its program has. It does
+//! not look whether that is true, and an app may start a package of its own making. So no two sites have a folder for this code together: what the
+//! app of one puts there, another would run with its own secrets.
+//!
+//! - Each version of a site has a folder of its own ([`crate::engine::code_folder`]): a clean version runs nothing of the one before.
+//! - A package of the tools store is compiled once for all sites, by a process of the runner with nothing of a site in it: the program says its
+//!   version. A version finds a link to that file in its folder. It is on the disk and in memory once, and the walls
+//!   let the apps read it only.
+//! - Where that process fails, each version compiles for itself.
+
+use std::{
+    collections::HashMap,
+    fs, io,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    cap::Place,
+    child,
+    engine::Line,
+    instance::Context,
+    logs::Logs,
+    mounts::make_private_dir,
+};
+
+/// The longest that a package may take to compile: a large one needs a minute on a small server.
+const LONGEST: Duration = Duration::from_secs(600);
+
+/// Where the code of a package is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stand {
+    /// In the folder for all sites.
+    ForAll,
+    /// Nowhere: each version compiles it for itself.
+    ForNone,
+}
+
+/// The packages that this runner has compiled, by the line that did it.
+#[derive(Debug, Default)]
+pub struct Compiled {
+    packages: Mutex<HashMap<Vec<String>, Arc<OnceLock<Stand>>>>,
+}
+
+/// The folder with the code of the packages, in the one that `--cache` names. No app ever wrote into it.
+#[must_use]
+pub fn store(cache: &Path) -> PathBuf {
+    cache.join("tools")
+}
+
+impl Compiled {
+    /// Puts the code of the package that `line` compiles into the folder `own` of a version. The first one that needs a package waits until it is
+    /// compiled, and so does whoever needs the same one meanwhile.
+    pub(crate) fn give(&self, ctx: &Context, line: &Line, store: &Path, own: &Path, logs: &Logs) {
+        let package = Arc::clone(self.packages.lock().unwrap_or_else(PoisonError::into_inner).entry(line.argv.clone()).or_default());
+        match package.get_or_init(|| compile(ctx, line, store, logs)) {
+            Stand::ForAll => {
+                if let Err(error) = link(store, own) {
+                    logs.line("runner", &format!("the compiled code of the runtime cannot be linked into {}, so the app compiles it for itself: {error}", own.display()));
+                }
+            }
+            Stand::ForNone => {}
+        }
+    }
+}
+
+fn compile(ctx: &Context, line: &Line, store: &Path, logs: &Logs) -> Stand {
+    let began = Instant::now();
+    // What the program says belongs to no site; it is told when something went wrong.
+    let said = Logs::open(None, &ctx.limits);
+    let ended = make_private_dir(&store.join("tmp")).and_then(|()| child::spawn(line, &said, &[], ctx.limits.log_line_bytes, Place::NoCaps, &ctx.caps)).map_err(|error| error.to_string()).and_then(|mut process| match process.wait_for(LONGEST, Duration::from_secs(1)) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{status}: {}", said.tail(3).join(" "))),
+        Err(_) => Err(format!("not ready after {} seconds", LONGEST.as_secs())),
+    });
+    match ended {
+        Ok(()) => {
+            logs.line("runner", &format!("the runtime is compiled for all sites after {:.1} seconds", began.elapsed().as_secs_f32()));
+            Stand::ForAll
+        }
+        Err(why) => {
+            logs.line("runner", &format!("the runtime cannot be compiled for all sites, so each app does it for itself: {why}"));
+            Stand::ForNone
+        }
+    }
+}
+
+/// Links every file of code in `store` into `own`, a folder that no process of the app has seen yet.
+fn link(store: &Path, own: &Path) -> io::Result<()> {
+    for kind in fs::read_dir(store.join("compiled"))? {
+        let kind = kind?;
+        let to = own.join("compiled").join(kind.file_name());
+        make_private_dir(&to)?;
+        for file in fs::read_dir(kind.path())? {
+            let file = file?.path();
+            // The engine writes under another name until a file is whole.
+            let Some(name) = file.file_name().filter(|_| file.extension().is_some_and(|ending| ending == "bin")) else { continue };
+            symlink(&file, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "compiled_test.rs"]
+mod tests;

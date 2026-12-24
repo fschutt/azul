@@ -148,12 +148,12 @@ fn the_walls_of_an_app_name_its_own_folders_and_ports_only() {
     let plan = plan_in(scratch.path(), "");
     let mut folders = mounts(&plan);
     folders[1].persist = Some(crate::mounts::Persist { name: "db".to_string(), quota_mb: 8, exclusive: true, everywhere: false, live: true, behind: Some("/live/of/the/site".into()) });
-    let walls = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), Some(18_000));
+    let walls = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), &plan, &folders, Path::new("/run/v1"), Some(18_000));
     assert_eq!((walls.run, walls.bind, walls.connect), (vec![PathBuf::from("/opt/wasmer")], vec![18_000], vec![]));
-    assert_eq!(walls.write, [Path::new("/run/v1").to_path_buf(), "/cache".into(), plan.dir.join("db")]);
+    assert_eq!(walls.write, [Path::new("/run/v1").to_path_buf(), plan.dir.join("db")]);
     assert!(walls.read.contains(&plan.tree) && walls.read.iter().chain(&walls.write).all(|path| path != Path::new("/live/of/the/site") && path != Path::new("/tools")), "{:?}", walls.read);
     // A job has no port of its own.
-    let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), None);
+    let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), &plan, &folders, Path::new("/run/v1"), None);
     assert!(job.bind.is_empty() && job.connect.is_empty());
 }
 
@@ -197,8 +197,29 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!(env_file(&run, &[("A".to_string(), "2".to_string())], None).unwrap(), job);
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(&run).unwrap().count(), 2, "nothing else is left");
-    forget_env(&run);
+    std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
+    forget(&run);
     assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+}
+
+#[test]
+fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
+    let scratch = Scratch::new("engine-clear");
+    let (run, other) = (scratch.path().join("run"), scratch.path().join("other"));
+    let own = code_folder(&run);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("AB.bin"), "of another site").unwrap();
+    clear_code(&run).unwrap();
+    std::fs::write(&own, "a file").unwrap();
+    clear_code(&run).unwrap();
+    std::os::unix::fs::symlink(&other, &own).unwrap();
+    clear_code(&run).unwrap();
+    std::fs::create_dir_all(own.join("compiled")).unwrap();
+    std::os::unix::fs::symlink(&other, own.join("compiled/cranelift-v26")).unwrap();
+    clear_code(&run).unwrap();
+    assert!(std::fs::symlink_metadata(&own).is_err());
+    assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }
 
 #[test]
@@ -227,15 +248,26 @@ fn code_outside_of_the_sandbox_needs_the_walls_of_the_kernel() {
     }
 }
 
+/// The engine believes a package what hash its program has: only a process without anything of a site writes where all sites read.
 #[test]
-fn a_preview_of_node_shares_no_compiled_code_with_the_live_version() {
-    let scratch = Scratch::new("engine-code");
-    let (cache, run_dir) = (scratch.path().join("cache"), scratch.path().join("run/site/v2"));
-    let folder = |needs, mode| code_folder(&cache, needs, mode, &run_dir).unwrap();
-    assert_eq!(folder(Needs::Nothing, Mode::Preview), cache);
-    assert_eq!(folder(Needs::Napi, Mode::Live), scratch.path().join("run/site/node-code"));
-    assert_eq!(folder(Needs::Napi, Mode::Candidate), folder(Needs::Napi, Mode::Live), "it becomes the live one without a new start");
-    assert_eq!(folder(Needs::Napi, Mode::Preview), run_dir.join("node-code"));
+fn a_runtime_is_compiled_for_all_sites_by_a_process_that_has_nothing_of_one() {
+    let scratch = Scratch::new("engine-compile");
+    let mut plan = plan_in(scratch.path(), "");
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), compiler: "cranelift".to_string(), cache: PathBuf::from("/cache") };
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
+    plan.run.command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string()];
+    let (made, store) = compile_line(&engine, &plan).unwrap();
+    assert_eq!(store, Path::new("/cache/tools"));
+    assert_eq!(made.argv.join(" "), format!("/opt/wasmer run --cranelift --offline --net=dns:allow=localhost:0 /tools/{} --entrypoint php -- --version", "ab".repeat(32)));
+    assert!(made.env.contains(&("WASMER_CACHE_DIR".to_string(), "/cache/tools".to_string())) && made.env.iter().all(|(_, value)| !value.contains(scratch.path().to_str().unwrap())), "{:?}", made.env);
+    assert_eq!(made.walls.unwrap(), Walls { run: vec!["/opt/wasmer".into()], read: vec![package_file(Path::new("/tools"), &"ab".repeat(32))], write: vec![store], bind: vec![], connect: vec![] });
+    // A name that the engine could take for a flag, a program that the site brings, and no engine: nothing is compiled for all.
+    plan.run.command[0] = "--volume=/:/x".to_string();
+    assert!(compile_line(&engine, &plan).is_none());
+    plan.run.command[0] = "php".to_string();
+    assert!(compile_line(&Engine::Direct, &plan).is_none());
+    plan.run.program = Program::Module("files/app.wasm".to_string());
+    assert!(compile_line(&engine, &plan).is_none());
 }
 
 #[test]
@@ -260,9 +292,9 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
         assert!(made("node").unwrap_err().to_string().contains("Landlock"));
     } else {
         let started = made("node").unwrap();
-        let (shared, own) = (scratch.path().join("cache"), scratch.path().join("node-code"));
-        let written = started.walls.unwrap().write;
-        assert!(written.contains(&own) && !written.contains(&shared) && own.is_dir(), "{written:?}: no compiled code of others");
+        let (shared, own) = (scratch.path().join("cache/tools"), scratch.path().join("r/code"));
+        let walls = started.walls.unwrap();
+        assert!(!walls.write.contains(&own) && !walls.write.iter().any(|one| shared.starts_with(one)) && walls.read.contains(&shared) && own.is_dir(), "{walls:?}: no app writes the code of others");
         assert!(started.env.contains(&("WASMER_CACHE_DIR".to_string(), own.display().to_string())));
         let argv = started.argv;
         // A flag of the engine stands before the package; behind it, it would be a word of the app.

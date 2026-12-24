@@ -3,15 +3,13 @@
 //! one of the runner leads to the files of every site).
 //!
 //! - **Starts:** the engine, once. No other program of the machine.
-//! - **Reads:** its version, its runtime and the libraries of the system.
-//! - **Writes:** the folders that it keeps, the one of its process, and the compiled code of the engine, which all apps share
-//!   (JavaScript in V8 has a folder of its own for each site).
+//! - **Reads:** its version, its runtime with the compiled code of it, and the libraries of the system.
+//! - **Writes:** the folders that it keeps, and the one of its process, where the code is that it compiles ([`crate::compiled`]).
 //! - **Unix sockets:** none with a name. A pair of joined ones is given.
 //! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to the doors that the proxy has for it. The engine asks the same
 //!   on every kernel ([`crate::ways`]).
 //!
-//! What stays open: the compiled code is one folder for all apps, so what a broken engine writes there another app may run; and before Linux 6.12
-//! a process may send signals to others of the same user.
+//! What stays open: before Linux 6.12 a process may send signals to others of the same user.
 //!
 //! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
 //! folder to another: the app gets the error of another disk and copies, as every program has to.
@@ -61,12 +59,13 @@ pub static SYSTEM_WRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/random", "/
 
 /// The walls of the engine `program` that runs `plan`. `port` is `None` for a job.
 #[must_use]
-pub fn of(program: &Path, tools: &Path, cache: &Path, plan: &Plan, mounts: &[MountPath], run_dir: &Path, port: Option<u16>) -> Walls {
+pub fn of(program: &Path, tools: &Path, plan: &Plan, mounts: &[MountPath], run_dir: &Path, port: Option<u16>) -> Walls {
     let mut read = vec![plan.tree.clone()];
     if let Program::Package { sha256, .. } = &plan.run.program {
         read.push(package_file(tools, sha256));
     }
-    let mut write = vec![run_dir.to_path_buf(), cache.to_path_buf()];
+    // Nothing inside of `run_dir` has a rule of its own: the app may put a link in its place, and the rule would be for the folder it leads to.
+    let mut write = vec![run_dir.to_path_buf()];
     for mount in mounts {
         if mount.persist.is_some() { write.push(mount.host.clone()) } else { read.push(mount.host.clone()) }
     }

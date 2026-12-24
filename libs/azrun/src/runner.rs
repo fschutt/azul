@@ -766,7 +766,7 @@ impl Runner {
             let ended: Vec<u64> = site.versions.iter().filter(|(number, instance)| instance.state() == State::Stopped && Some(**number) != live).map(|(number, _)| *number).collect();
             for number in ended {
                 if let Some(instance) = site.versions.remove(&number) {
-                    crate::engine::forget_env(instance.run_dir());
+                    crate::engine::forget(instance.run_dir());
                     if instance.plan.mode == Mode::Preview {
                         mounts::drop_preview(&self.ctx.home, name, number);
                     }
