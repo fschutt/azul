@@ -14,6 +14,9 @@
 //!   Any other thread goes on to the hook that was there before, and the program ends as ever.
 //! - In a build that unwinds, `catch_unwind` does the work and no thread stays behind.
 //!
+//! A server that is built to unwind has a second form of the wall for each of its visitors, [`on_this_thread`], and ends itself when a panic
+//! comes from anywhere else ([`others_end_the_program`]).
+//!
 //! **What it costs.** A thread that sleeps keeps its stack and whatever the work had reserved, the
 //! plain text included, until the program ends. So the memory that is lost this way is counted: a work
 //! says how much it is about to reserve ([`will_hold`]), and past [`MOST_KEPT`] a work that needs more
@@ -156,6 +159,19 @@ impl Memory {
     }
 }
 
+/// Whether a panic outside of every wall ends the program ([`others_end_the_program`]).
+static OTHERS_END: AtomicBool = AtomicBool::new(false);
+
+/// From now on a panic on a thread that is not contained ends the whole program, also in a build that unwinds.
+///
+/// For a server that is built to unwind so that one visitor costs one answer ([`on_this_thread`]). Without this a panic in the thread that
+/// takes the connections would end that thread alone, and a program that does half of its work goes on. As it is, who watches the program
+/// starts it again. Called first thing in `main`.
+pub fn others_end_the_program() {
+    OTHERS_END.store(true, Ordering::SeqCst);
+    install();
+}
+
 /// Whether the engine has set its own hooks ([`engine_hooks_are_set`]); asked only where [`WAITS`].
 static ENGINE_HOOKS: AtomicBool = AtomicBool::new(false);
 
@@ -193,7 +209,12 @@ fn install() {
                 .flatten();
             match watch {
                 Some(watch) => contained(&watch, info),
-                None => before(info),
+                None => {
+                    before(info);
+                    if OTHERS_END.load(Ordering::SeqCst) {
+                        std::process::abort();
+                    }
+                }
             }
         }));
     });
@@ -278,6 +299,74 @@ where
         most: MOST_KEPT,
     };
     run_as(AFTER, memory, work, take)
+}
+
+/// A wall for works on the calling thread, one after the other. For the many small works of a server, one for each visitor: it costs no thread,
+/// and a thread that has thousands of works a second makes the wall once. A thread that a work starts is outside of the wall unless it is
+/// started with [`spawn`].
+///
+/// Only a build that unwinds has this wall. In one that aborts a panic ends the program as before: the thread would have to sleep for ever
+/// ([`run`]), and it is the caller's.
+#[derive(Clone)]
+pub struct Wall(Arc<Watch>);
+
+impl Wall {
+    #[must_use]
+    pub fn new() -> Wall {
+        Wall(Arc::new(Watch {
+            after: AFTER,
+            memory: Memory {
+                kept: &KEPT,
+                most: MOST_KEPT,
+            },
+            holds: AtomicU64::new(0),
+            place: Mutex::new(None),
+            asleep: AtomicBool::new(false),
+            tell: Box::new(drop),
+        }))
+    }
+
+    /// Does `work` and returns its result, or where it panicked. What the work was changing then is as the panic left it: the caller drops it
+    /// or makes it anew.
+    ///
+    /// # Errors
+    /// [`Fault::Panicked`].
+    pub fn hold<T>(&self, work: impl FnOnce() -> T) -> Result<T, Fault> {
+        match AFTER {
+            After::Sleep => Ok(work()),
+            After::Unwind => {
+                install();
+                let outer = WATCH.replace(Some(Arc::clone(&self.0)));
+                let done = panic::catch_unwind(AssertUnwindSafe(work));
+                WATCH.set(outer);
+                done.map_err(|_| {
+                    let place = place_of(&self.0);
+                    *self.0.place.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    Fault::Panicked(place)
+                })
+            }
+        }
+    }
+}
+
+impl Default for Wall {
+    fn default() -> Wall {
+        Wall::new()
+    }
+}
+
+impl fmt::Debug for Wall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Wall")
+    }
+}
+
+/// [`Wall::hold`] for one work.
+///
+/// # Errors
+/// [`Fault::Panicked`].
+pub fn on_this_thread<T>(work: impl FnOnce() -> T) -> Result<T, Fault> {
+    Wall::new().hold(work)
 }
 
 /// The work on this thread is about to hold `bytes` in all, in place of what it said before. `false`:
