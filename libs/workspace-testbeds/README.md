@@ -11,11 +11,7 @@ Azlin Workspace writes DNS records, signs in to servers and installs a mail serv
 | Domain Connect providers | Cloudflare, GoDaddy, any other provider | [docs/domain-connect-provider.md](docs/domain-connect-provider.md) |
 | Network, loopback, local stack | the HTTP calls of the app, with and without sockets | [docs/local-stack.md](docs/local-stack.md) |
 | Real server | a computer with sshd, systemd and Stalwart | [docs/real-server.md](docs/real-server.md) |
-| Hetzner Cloud API | catalog, stock, keys, servers, the billing ledger | [docs/hetzner-cloud-vm.md](docs/hetzner-cloud-vm.md) |
-| Vultr API | plans per place, keys, instances, reverse name | [docs/vultr-vm.md](docs/vultr-vm.md) |
-| DigitalOcean API | sizes per region, tagged Droplets, rename as reverse name | [docs/digitalocean-vm.md](docs/digitalocean-vm.md) |
-| Linode API | types, regions, one create call with the key inside | [docs/linode-vm.md](docs/linode-vm.md) |
-| BuyVM order pages | the public page of plans and their stock | [docs/buyvm-stock.md](docs/buyvm-stock.md) |
+| APIs of Hetzner Cloud, Vultr, DigitalOcean and Linode | the call that deletes a server, and the one that deletes its key | [docs/server-delete.md](docs/server-delete.md) |
 
 The signing service is a real program, not a simulator. It has its own [README](../../apps/workspace-signer/README.md). The testbeds start it with a throw-away key.
 
@@ -48,27 +44,17 @@ The tests of the whole flow start a stack of their own: `cargo test -p azlin-wor
 - It does not prove anything about mail delivery from a real network: reverse names, blocked port 25 and reputation are outside every test here.
 - The simulated pages have no design and no sign-in. They show that a link is accepted or refused, not what the provider's page looks like.
 
-## What the server-ordering simulators prove and do not prove
+## What the simulator of the server providers proves and does not prove
 
-The four simulators of the provider APIs (`vm_sim`) and the BuyVM shop (`buyvm_sim`) are written from the public documentation of each provider. Every document has a section "Known deviations from the real service". The tests are in `vm_sim_test.rs` (the questions every provider gets, run once for each dialect) and in one file per provider.
+The app orders no server. An earlier version did, and the app can still delete such a server. The simulator (`vm_sim`) has that one call, in the form of Hetzner Cloud, Vultr, DigitalOcean and Linode. The tests are in `vm_sim_test.rs` and run once for each provider.
 
-They prove that the code of the app does what the documented calls say:
+They prove that the code of the app does what the documented call says:
 
-- One order makes one server, at the price that was shown, and one receipt. A second press while an order is open makes no second server.
-- A call that bills is sent once and never again. A lost answer is found again by the name of the server, never ordered twice.
-- A cap of the user, a price that changed and stock that ran out are refused before anything is sent.
-- A delete has its own confirmation, ends the bill, takes back the key of the app, and never touches a server the app did not make.
-- The token only travels in the header. No password is asked for.
-- The watcher of BuyVM looks at most once in five minutes, only at the public page of plans, and never puts a plan into a cart.
+- A delete has its own confirmation, takes the key that was registered with the server, and never touches a server that is not in the list of the app.
+- Nothing but a delete is ever sent.
+- An answer that was lost, a refusal and a token of another account never count as deleted.
 
-They do not prove what a provider really does. A simulator proves our code against the documented behaviour, not against the provider:
-
-- The error bodies of Vultr, the text for an unavailable size at DigitalOcean and the body for no capacity at Linode are not documented. The simulators invent them in the shape the documents suggest. The app reads the words and falls back to the status.
-- Whether DigitalOcean takes the rename of a Droplet as the reverse name, and whether it knows the image `debian-12-x64`, is not settled by any page.
-- Real provisioning times, stock, quotas, fraud checks and the checks of a new account are not simulated.
-- The page of BuyVM is one page read on 2026-12-09. The shop can change it. The reader says "layout changed" and stops. It does not guess.
-
-The first real order of each provider, with a real token of the owner, settles these points. The list is in the brief `azworkspace_vm_ordering_2026-12-09.md`.
+They do not prove how a real provider answers. The error bodies of Vultr are not documented. The simulator has them in the shape the documents suggest, and the app falls back to the status.
 
 ## Test it on your own server
 
