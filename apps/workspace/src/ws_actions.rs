@@ -140,6 +140,8 @@ pub(crate) enum Act {
     RemoveDomain(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
+    /// The password of a mailbox that is on the screen, on the clipboard.
+    CopyPassword,
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
@@ -300,6 +302,10 @@ pub(crate) enum Effect {
     /// Write the workspace.
     Save,
     Copy(String),
+    /// A secret on the clipboard: its history does not keep it, and it goes from there after a minute, with "Sign out" and with the window.
+    CopySecret(azworkspace_core::secret_stores::Zeroizing<String>),
+    /// The secrets that were copied go from the clipboard now.
+    ForgetCopied,
     OpenUrl(String),
     /// The folder dialog of the system, for the folder of an azproxy command line.
     PickFolder,
@@ -326,7 +332,7 @@ impl Effect {
     const fn is_system_dialog(&self) -> bool {
         match self {
             Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::HandOn(_) => true,
-            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
+            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::CopySecret(_) | Effect::ForgetCopied | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
         }
     }
 }
@@ -1185,6 +1191,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
+        Act::CopyPassword => {
+            if let Sheet::Password { password, .. } = &ws.sheet {
+                out.push(Effect::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(password.clone())));
+            }
+        }
         Act::Next => next_page(ws, &mut out),
         Act::Back => ws.workspace.onboarding.back(),
         Act::Stop => {
@@ -1643,14 +1654,17 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     let save = if changes { guard.ws.take_save() } else { None };
     drop(guard);
     let opens_dialog = effects.iter().any(Effect::is_system_dialog);
+    let opened = std::time::SystemTime::now();
     for effect in effects {
         match effect {
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
             Effect::Copy(text) => ws_look::copy_text(info, &text),
+            Effect::CopySecret(text) => ws_look::copy_secret(info, &text),
+            Effect::ForgetCopied => azul_appkit::secret_clipboard::forget_copied(info),
             Effect::HandOn(text) => match info.share(azul::dialog::ShareRequest::text(text.as_str())) {
                 azul::dialog::ShareStatus::Shown => {}
-                azul::dialog::ShareStatus::Unsupported(_) | azul::dialog::ShareStatus::Failed(_) | azul::dialog::ShareStatus::Refused(_) => ws_look::copy_text(info, &text),
+                azul::dialog::ShareStatus::Unsupported(_) | azul::dialog::ShareStatus::Failed(_) | azul::dialog::ShareStatus::Refused(_) => ws_look::copy_secret(info, &text),
             },
             Effect::OpenUrl(url) => open_url(&handle, &url),
             Effect::PickSdt => {
@@ -1691,6 +1705,14 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         if let Some(mut m) = app.downcast_mut::<Manager>() {
             // Where the dialog holds the program until it is answered, no step of the timer came in that time. That is no sleep.
             m.ws.watch = crate::ws_suspend::Watch::default();
+            // But nobody sat before one that stood there for so long, and whoever closed it shows who he is.
+            if opened.elapsed().is_ok_and(|stood| stood > crate::ws_person::PATIENCE) && m.ws.person_left(Why::Away) {
+                let (untold, limits) = (crate::ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
+                drop(m);
+                if let Some(job) = untold {
+                    ws_jobs::spawn(info, &handle, job, limits);
+                }
+            }
         }
     }
     Update::RefreshDom

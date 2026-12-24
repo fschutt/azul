@@ -43,7 +43,7 @@ fn press(stage: &Stage, st: &mut NewUi, model: &mut Workspace, seen: &mut Seen, 
                     seen.sheet = None;
                     st.closed();
                 }
-                Cmd::Copy(text) => seen.copied.push(text),
+                Cmd::CopySecret(text) => seen.copied.push(text.to_string()),
                 Cmd::Log(_, words) => seen.log.push(words),
                 Cmd::Out(Out::From { page, folder }) => seen.from.push((page, folder)),
                 Cmd::Out(Out::Job { job, .. }) => {

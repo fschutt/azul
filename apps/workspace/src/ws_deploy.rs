@@ -1383,7 +1383,7 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
         },
         DeployAct::CopyLink(index) => {
             if let Some(link) = st.shown.get(index) {
-                cmds.push(Cmd::Copy(link.url.to_string()));
+                cmds.push(Cmd::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(link.url.to_string())));
             }
         }
     }

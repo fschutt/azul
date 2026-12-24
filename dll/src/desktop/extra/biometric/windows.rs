@@ -74,7 +74,9 @@ fn run(message: HSTRING) -> windows::core::Result<BiometricResult> {
         UserConsentVerificationResult::DeviceBusy => BiometricResult::Error,
         // Windows Hello is there but the user has not set it up (no PIN, no face / finger).
         UserConsentVerificationResult::NotConfiguredForUser => BiometricResult::NotEnrolled,
-        // DeviceNotPresent / DisabledByPolicy
-        _ => BiometricResult::Unavailable,
+        UserConsentVerificationResult::DeviceNotPresent
+        | UserConsentVerificationResult::DisabledByPolicy => BiometricResult::Unavailable,
+        // an answer that this version does not know: an app may take "Unavailable" as "nobody can be asked here"
+        _ => BiometricResult::Error,
     })
 }

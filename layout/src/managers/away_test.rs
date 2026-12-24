@@ -139,6 +139,27 @@ fn who_goes_away_while_the_question_is_open_is_away_from_its_end() {
     assert_eq!(watch.length(clock.at(26)), Duration::from_secs(6));
 }
 
+/// A question or a dialog that nobody answers: after two minutes the person is away, since the moment he went.
+#[test]
+fn a_question_that_is_left_open_holds_for_two_minutes() {
+    let clock = Clock::new();
+    for dialog in [ForeignDialog::None, ForeignDialog::Open] {
+        let mut watch = at_work(&clock, InFront::ThisProgram);
+        if dialog == ForeignDialog::None {
+            watch.question_opens();
+        }
+        let gone = Look { dialog, ..look(PAGE, false, InFront::AnotherProgram) };
+        watch.look(gone, clock.at(1));
+        // he comes back in between: the time begins anew
+        watch.look(Look { dialog, ..look(PAGE, true, InFront::ThisProgram) }, clock.at(60));
+        watch.look(gone, clock.at(61));
+        watch.look(gone, clock.at(181));
+        assert_eq!(watch.length(clock.at(181)), Duration::ZERO, "{dialog:?}");
+        watch.look(gone, clock.at(182));
+        assert_eq!(watch.length(clock.at(182)), Duration::from_secs(121), "{dialog:?}");
+    }
+}
+
 /// Work that runs by itself reads the keyring: that keeps nobody at the app who left it.
 #[test]
 fn a_question_does_not_end_an_absence_that_runs() {

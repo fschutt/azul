@@ -6,7 +6,8 @@ fn a_finger_or_the_password_is_a_yes_and_everything_else_is_not() {
         assert_eq!(meaning(yes), Ok(()));
     }
     assert_eq!(meaning(BiometricResult::Cancelled), Err(CheckError::Cancelled));
-    for no in [BiometricResult::Failed, BiometricResult::Error, BiometricResult::LockedOut] {
+    assert_eq!(meaning(BiometricResult::Error), Err(CheckError::NotNow));
+    for no in [BiometricResult::Failed, BiometricResult::LockedOut] {
         assert_eq!(meaning(no), Err(CheckError::Denied), "{no:?}");
     }
     for none in [BiometricResult::Unavailable, BiometricResult::NotEnrolled] {
@@ -57,6 +58,26 @@ fn a_yes_counts_for_its_own_question_only() {
     system.answered(BiometricResult::Authenticated);
     assert_eq!(system.wait(first.number, Duration::ZERO), Err(CheckError::Cancelled), "and this one is for the second");
     assert_eq!(system.wait(second.number, Duration::ZERO), Ok(()));
+}
+
+/// Somebody can break the question (he holds the reader for a finger with another program): nobody comes in by that.
+#[test]
+fn a_question_that_did_not_work_is_no_yes() {
+    let _english = crate::l10n::in_english();
+    let system = Arc::new(SystemCheck::default());
+    for (result, said) in [
+        (BiometricResult::Error, Said::No(Refusal::NotAsked)),
+        (BiometricResult::Failed, Said::No(Refusal::WrongPassword)),
+        (BiometricResult::LockedOut, Said::No(Refusal::WrongPassword)),
+        (BiometricResult::Cancelled, Said::No(Refusal::Closed)),
+        (BiometricResult::Unavailable, Said::CannotAsk),
+        (BiometricResult::Authenticated, Said::Yes),
+    ] {
+        let question = Question::InDialog(Arc::new(ask_one(&system)));
+        system.answered(result);
+        assert_eq!(question.wait(), said, "{result:?}");
+    }
+    assert!(!ws_look::say(&Refusal::NotAsked.words()).contains("azworkspace-"));
 }
 
 #[test]

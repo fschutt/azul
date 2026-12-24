@@ -100,8 +100,10 @@ public final class AzulBiometric {
      */
     public static void authenticate(Activity activity, long handle, String reason,
                                     String cancelLabel, boolean allowFallback) {
+        // RESULT_UNAVAILABLE and RESULT_NOT_ENROLLED say that this device has nothing to ask with, and an app may go on then. What
+        // does not work now is RESULT_ERROR.
         if (activity == null) {
-            nativeOnBiometricResult(handle, RESULT_UNAVAILABLE);
+            nativeOnBiometricResult(handle, RESULT_ERROR);
             return;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -158,7 +160,7 @@ public final class AzulBiometric {
                             }
                         });
             } catch (Throwable t) {
-                nativeOnBiometricResult(handle, RESULT_UNAVAILABLE);
+                nativeOnBiometricResult(handle, RESULT_ERROR);
             }
         });
     }
@@ -182,8 +184,8 @@ public final class AzulBiometric {
             case ERR_NO_DEVICE_CREDENTIAL:
                 return RESULT_NOT_ENROLLED;
             case ERR_HW_NOT_PRESENT:
-            case ERR_HW_UNAVAILABLE:
                 return RESULT_UNAVAILABLE;
+            case ERR_HW_UNAVAILABLE:
             default:
                 return RESULT_ERROR;
         }

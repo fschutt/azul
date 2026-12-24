@@ -205,6 +205,17 @@ fn a_system_that_ignores_the_service_keeps_its_entries() {
     assert_eq!(keyring.get(ACCOUNT), Ok(None));
 }
 
+/// A rebuild that is cut off leaves a copy of the key: it is as good as the key.
+#[test]
+fn a_copy_of_the_key_of_an_account_is_one() {
+    for key in [String::from(ACCOUNT), format!("{ACCOUNT}.copy"), format!("{ACCOUNT}-2f55"), format!("{ACCOUNT}-2f55.copy")] {
+        assert!(is_account_key(&key), "{key}");
+    }
+    for other in ["azlin-workspace-accounts", "azlin-workspace-ssh-vps1-00", "azworkspace.recovery.newest-2f55"] {
+        assert!(!is_account_key(other), "{other}");
+    }
+}
+
 #[test]
 fn only_what_never_changes_is_remembered() {
     assert!(is_steady(ACCOUNT) && is_steady("azlin-workspace-ssh-vps1-00"));

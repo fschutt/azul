@@ -93,7 +93,7 @@ fn a_key_to_show_is_there_until_its_sheet_is_closed() {
     let (model, stage) = world();
     let Step::Copy(text) = update(&mut st, &model, &stage.facts(), 1, KeysAct::CopyShown) else { panic!() };
     assert!(text.starts_with("azlin-deploy-1:shop.example.net:3:"));
-    assert!(!format!("{st:?}").contains(&text));
+    assert!(!format!("{st:?}").contains(text.as_str()));
     st.closed();
     assert_eq!(update(&mut st, &model, &stage.facts(), 1, KeysAct::CopyShown), Step::Nothing);
 }

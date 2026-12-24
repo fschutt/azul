@@ -444,7 +444,8 @@ impl KeysUi {
 pub(crate) enum Step {
     Nothing,
     Open(KeySheet),
-    Copy(String),
+    /// The secret half of a key.
+    Copy(Zeroizing<String>),
     Call(KeysCall),
     /// It cannot be done, and why.
     Refused(Words),
@@ -513,7 +514,7 @@ fn step(st: &mut KeysUi, model: &Workspace, f: &Facts<'_>, act: KeysAct) -> Step
             };
             Step::Call(KeysCall::Make { wish: Wish { name, may: st.form.may, days: st.form.days, by: model.person(f.actor).and_then(|person| person.account.clone()).unwrap_or_default() }, into })
         }
-        KeysAct::CopyShown => st.shown.as_ref().map_or(Step::Nothing, |made| Step::Copy(made.key.to_string())),
+        KeysAct::CopyShown => st.shown.as_ref().map_or(Step::Nothing, |made| Step::Copy(made.key.clone())),
         KeysAct::Stop { id, name } => Step::Call(KeysCall::Stop { id, name }),
         KeysAct::Let(yes) => Step::Call(KeysCall::Let(yes)),
     }

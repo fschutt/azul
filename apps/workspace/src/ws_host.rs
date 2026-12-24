@@ -74,6 +74,7 @@ pub(crate) fn carry<S, X>(
             Cmd::Notice(words) => ws.notice = words,
             Cmd::Save => out.push(Effect::Save),
             Cmd::Copy(text) => out.push(Effect::Copy(text)),
+            Cmd::CopySecret(text) => out.push(Effect::CopySecret(text)),
             Cmd::Log(at, words) => ws.log(at, words),
             Cmd::Notify(notice) if crate::ws_notify::is_wanted(&ws.workspace, notice.about) => ws.outbox.push(notice),
             Cmd::Notify(_) => {}
@@ -93,8 +94,17 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::OpenUrl(url) => next.open_urls.push(url),
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
-            // only a button opens a dialog, or the system's sheet to hand something on
-            Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::AskPerson(_) | Effect::HandOn(_) => {}
+            // only a button opens a dialog, or the system's sheet to hand something on, or copies a secret
+            Effect::PickFolder
+            | Effect::PickSdt
+            | Effect::PickRepository
+            | Effect::PickWorkflow
+            | Effect::Browse(_)
+            | Effect::SaveAs { .. }
+            | Effect::AskPerson(_)
+            | Effect::HandOn(_)
+            | Effect::CopySecret(_)
+            | Effect::ForgetCopied => {}
         }
     }
     next

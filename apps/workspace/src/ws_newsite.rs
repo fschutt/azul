@@ -410,7 +410,7 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
         }
         NewAct::Copy => {
             if let Some(password) = st.made.as_ref().and_then(|made| made.password.as_ref()) {
-                cmds.push(Cmd::Copy(password.expose().to_string()));
+                cmds.push(Cmd::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(password.expose().to_string())));
             }
         }
         // The sheet of the password is closed first: no password outlives it.

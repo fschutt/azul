@@ -23,7 +23,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notice(None) => "quiet",
             Cmd::Notice(Some(_)) => "notice",
             Cmd::Save => "save",
-            Cmd::Copy(_) => "copy",
+            Cmd::Copy(_) | Cmd::CopySecret(_) => "copy",
             Cmd::Log(..) => "log",
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",

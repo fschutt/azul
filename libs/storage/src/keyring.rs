@@ -509,6 +509,11 @@ impl<K> GatedKeyring<K> {
         }
     }
 
+    /// The session whose memory an operation of this keyring uses: its own, else the one that runs now.
+    fn own_session(&self) -> GateSession {
+        self.session.unwrap_or_else(|| self.gate.session())
+    }
+
     fn open_first(&self) {
         if let Some(why) = self.opens {
             self.gate.open_unless_ended(why);
@@ -548,7 +553,7 @@ impl<K> fmt::Debug for GatedKeyring<K> {
 
 impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        let session = self.gate.session();
+        let session = self.own_session();
         match self.admit("get", key)? {
             Pass::Person => {
                 if let Some(known) = self.gate.known_entries().get(key) {
@@ -564,20 +569,24 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        let session = self.gate.session();
+        let session = self.own_session();
         let _pass = self.admit("set", key)?;
         // what a write that fails leaves in the system is asked for again
-        self.gate.know(session, key, None);
-        self.inner.set(key, secret)?;
+        self.gate.forget(key);
+        let kept = self.inner.set(key, secret);
+        // also by the session that runs now, when this is the work of one before: it may have read the old value meanwhile
+        self.gate.forget(key);
+        kept?;
         self.gate.know(session, key, Some(secret));
         Ok(())
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        let session = self.gate.session();
         let _pass = self.admit("delete", key)?;
-        self.gate.know(session, key, None);
-        self.inner.delete(key)
+        self.gate.forget(key);
+        let gone = self.inner.delete(key);
+        self.gate.forget(key);
+        gone
     }
 
     fn called(&self, key: &str, name: &str, reason: &str) {

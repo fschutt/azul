@@ -83,7 +83,6 @@ fn map_la_error(code: isize) -> BiometricResult {
         GateOutcome::Authenticated => BiometricResult::Authenticated,
         GateOutcome::Failed => BiometricResult::Failed,
         GateOutcome::Cancelled => BiometricResult::Cancelled,
-        GateOutcome::FellBackToPasscode => BiometricResult::FellBackToPasscode,
         GateOutcome::LockedOut => BiometricResult::LockedOut,
         GateOutcome::NotEnrolled => BiometricResult::NotEnrolled,
         GateOutcome::Unavailable => BiometricResult::Unavailable,

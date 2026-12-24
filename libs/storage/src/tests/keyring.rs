@@ -335,6 +335,24 @@ fn work_of_somebody_who_left_goes_on_without_the_key_of_the_account() {
     assert!(next.get(SSH).is_ok());
 }
 
+/// What the work of somebody who left reads is not remembered for whoever signs in next, and what it writes is not hidden from him.
+#[test]
+fn work_of_somebody_who_left_puts_nothing_into_the_memory_of_the_next_one() {
+    let gate = KeyringGate::opened_for("log in");
+    let inner = Arc::new(MemoryKeyring::new());
+    let his = of_a_person(&gate, &inner);
+    assert!(gate.leave());
+    let next = of_a_person(&gate, &inner);
+    gate.open("log in");
+    assert!(his.get(SSH).is_ok());
+    inner.set(SSH, "asked anew").unwrap();
+    assert_eq!(next.get(SSH).unwrap().as_deref(), Some("asked anew"), "the keyring is asked, and not the memory");
+    his.set(SSH, "made by the work").unwrap();
+    assert_eq!(next.get(SSH).unwrap().as_deref(), Some("made by the work"));
+    his.delete(SSH).unwrap();
+    assert_eq!(next.get(SSH), Ok(None));
+}
+
 /// A sign-out leaves no work, and neither does a gate that nobody had opened.
 #[test]
 fn only_an_open_session_leaves_work_behind() {

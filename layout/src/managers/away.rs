@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use super::suspend::Moment;
 
+/// The longest a question or a dialog keeps an absence from beginning. Nobody sits before one that is open for longer.
+pub const MOST_HELD: Duration = Duration::from_secs(120);
+
 /// Which program the person is at, as far as the system says it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InFront {
@@ -56,6 +59,8 @@ pub struct AwayWatch {
     was_here: bool,
     /// Since when he is at something else.
     since: Option<Moment>,
+    /// Since when he would be, without the question or the dialog that is open.
+    held: Option<Moment>,
     /// The length of the last absence, once it is over. None is left when the focus goes the next time.
     last: Duration,
 }
@@ -106,21 +111,33 @@ impl AwayWatch {
         }
     }
 
-    /// A question or a dialog keeps an absence from beginning. It does not end one: who left before it
-    /// opened is still away.
+    /// A question or a dialog keeps an absence from beginning, for [`MOST_HELD`]: then it counts from
+    /// where it would have begun. It does not end one: who left before it opened is still away.
     fn settle(&mut self, now: Moment) {
         if self.is_at_the_app() {
             self.was_here = true;
+            self.held = None;
             if let Some(since) = self.since.take() {
                 self.last = since.until(&now);
             }
             return;
         }
         let is_held = self.questions > 0 || self.dialog == ForeignDialog::Open;
-        if self.was_here && !is_held && self.since.is_none() {
-            self.since = Some(now);
-            self.last = Duration::ZERO;
+        if !self.was_here || self.since.is_some() {
+            return;
         }
+        let began = if is_held {
+            let held = *self.held.get_or_insert(now);
+            if held.until(&now) <= MOST_HELD {
+                return;
+            }
+            held
+        } else {
+            now
+        };
+        self.held = None;
+        self.since = Some(began);
+        self.last = Duration::ZERO;
     }
 
     /// How long the person has been away by now; when he is back, how long he was the last time.

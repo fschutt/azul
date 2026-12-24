@@ -251,7 +251,7 @@ fn a_preview_link_is_shown_once_held_in_memory_and_gone_with_its_sheet() {
     assert!(!serde_json::to_string(&ws.workspace).expect("the file").contains("azp-preview"), "no file holds the link");
     assert!(machines.calls().iter().all(|c| !c.contains("azp-preview")), "no call line holds it");
     let effects = reduce_act(&mut ws, deploy(DeployAct::CopyLink(0)));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Copy(text) if *text == url)));
+    assert!(effects.iter().any(|e| matches!(e, Effect::CopySecret(text) if text.as_str() == url)));
     assert!(reduce_act(&mut ws, deploy(DeployAct::CopyLink(7))).is_empty(), "a number that is no link copies nothing");
     ws.close_sheet();
     assert!(ws.deploy_ui.shown.is_empty());
