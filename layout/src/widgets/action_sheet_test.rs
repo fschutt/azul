@@ -175,6 +175,10 @@ fn a_row_that_cannot_run_reports_nothing_and_says_why() {
         a11y.description.as_ref().map(|d| d.as_str()),
         Some("This file has no versions")
     );
+    // a phone has no tooltip and most people no screen reader: the reason stands there
+    let reason = first(last, SHEET_REASON_CLASS).expect("a line with the reason");
+    assert_eq!(text_of(reason), "This file has no versions");
+    assert!(rows[..4].iter().all(|row| first(row, SHEET_REASON_CLASS).is_none()));
 }
 
 #[test]
