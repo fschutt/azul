@@ -128,6 +128,14 @@ pub struct Telling {
 const MOST_UNSAID: u32 = 3;
 
 impl State {
+    /// How the server is told from this look on, or that nobody asks for it.
+    fn tells(&mut self, telling: Option<Telling>) {
+        if telling.is_none() {
+            self.book.keep_told();
+        }
+        self.telling = telling;
+    }
+
     pub fn to_text(&self) -> String {
         let mut out = String::from("azci-watch 1\n");
         if let Some(seen) = &self.seen {
@@ -1516,20 +1524,35 @@ fn own_secret(name: &str, repository: Option<&str>) -> Result<Zeroizing<String>,
     values.remove(name).filter(|value| !value.is_empty()).ok_or_else(|| format!("there is no secret {name}"))
 }
 
+/// Whether the remote that is followed is the repository that azci.json and the switch of AzWorkspace speak for: that is `origin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follows {
+    Origin,
+    Another,
+}
+
 /// The server of the remote and the way to it.
 struct Server {
     place: Place,
+    follows: Follows,
     /// The token for the statuses, or why there is none.
     token: Result<Zeroizing<String>, String>,
 }
 
 impl Server {
     fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<Server, String> {
-        let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
+        let git = RealGit::new(repo.to_path_buf(), watch_folder(store));
+        let address = git.git(&["remote", "get-url", "--", &arguments.remote])?;
         let settings = crate::mesh::settings::text_in(&store.root)?.unwrap_or_default();
         let place = Place::of(&address, &settings)?;
+        let follows = match git.git(&["remote", "get-url", "--", "origin"]) {
+            Ok(origin) if origin == address || Place::of(&origin, &settings).is_ok_and(|there| (&there.host, &there.path) == (&place.host, &place.path)) => Follows::Origin,
+            Ok(_) => Follows::Another,
+            // without an origin the folder itself is what the wish is kept for
+            Err(_) => Follows::Origin,
+        };
         let token = own_secret(STATUS_TOKEN, Some(&place.path));
-        Ok(Server { place, token })
+        Ok(Server { place, follows, token })
     }
 
     /// Whether there is a way to tell it: with a token, and on GitHub through the sign-in of `gh`.
@@ -1563,11 +1586,13 @@ impl Server {
 }
 
 /// Whether the server is told of the runs that start now, and how. Asked at every look: the switch of AzWorkspace counts from the next commit on. A
-/// commit that was told as pending is told its end all the same. `said` is the line about it that the log has.
+/// commit that was told as pending is told its end all the same ([`State::tells`]). `said` is the line about it that the log has.
 fn telling(store: &Store, comment: bool, repo: &Path, server: &Server, said: &mut String) -> Option<Telling> {
-    let (asked, line) = match crate::azci_approve::load(&store.root, repo, None) {
-        Ok(loaded) => (loaded.commit_status, server.line(loaded.commit_status)),
-        Err(why) => (CommitStatus::NotAsked, format!("the commits on {} get no status: {why}", server.place.host)),
+    let (asked, line) = match (crate::azci_approve::load(&store.root, repo, None), server.follows) {
+        (Ok(loaded), Follows::Origin) => (loaded.commit_status, server.line(loaded.commit_status)),
+        (Ok(loaded), Follows::Another) if !loaded.commit_status.is_on() => (CommitStatus::NotAsked, String::new()),
+        (Ok(_), Follows::Another) => (CommitStatus::NotAsked, format!("the commits on {} get no status: {} is not the origin of this folder", server.place.host, server.place.path)),
+        (Err(why), Follows::Origin | Follows::Another) => (CommitStatus::NotAsked, format!("the commits on {} get no status: {why}", server.place.host)),
     };
     if line != *said {
         if line.is_empty() {
@@ -1628,7 +1653,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     }
     let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
     let mut state = State::load(&file);
-    state.telling = server.as_ref().and_then(|server| telling(store, arguments.comment, repo, server, &mut String::new()));
+    state.tells(server.as_ref().and_then(|server| telling(store, arguments.comment, repo, server, &mut String::new())));
     let mut done = round(&watch, &mut state, &file)?;
     if let Some(host) = &host {
         // a run that goes on is told as pending now, and its verdict at the next look
@@ -1702,7 +1727,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             accept = again;
         }
         let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
-        state.telling = server.as_ref().and_then(|server| telling(store, arguments.comment, &repo, server, &mut told));
+        state.tells(server.as_ref().and_then(|server| telling(store, arguments.comment, &repo, server, &mut told)));
         // asked at every look: a repository that was taken off the list starts nothing more
         match may_run(store, &arguments, &repo).and_then(|()| round(&watch, &mut state, &file)) {
             Ok(done) => {

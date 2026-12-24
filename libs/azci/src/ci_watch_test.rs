@@ -1429,7 +1429,7 @@ fn a_server_is_told_only_when_somebody_asked_for_it_whatever_token_or_sign_in_th
     [&store.root, &work].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
     let init = std::process::Command::new("git").arg("-C").arg(&work).args(["init", "-q", "-b", "main"]).status().unwrap();
     assert!(init.success());
-    let server = |address: &str, token: Result<&str, &str>| Server { place: Place::of(address, "").unwrap(), token: token.map(|text| Zeroizing::new(text.to_string())).map_err(str::to_string) };
+    let server = |address: &str, token: Result<&str, &str>| Server { place: Place::of(address, "").unwrap(), follows: Follows::Origin, token: token.map(|text| Zeroizing::new(text.to_string())).map_err(str::to_string) };
     let (with_gh, with_token) = (server("https://github.com/acme/site", Err("there is no token")), server("https://github.com/acme/site", Ok("t0ken")));
     let no_way = server("https://gitlab.com/acme/site", Err("there is no token"));
     let mut said = String::new();
@@ -1447,6 +1447,10 @@ fn a_server_is_told_only_when_somebody_asked_for_it_whatever_token_or_sign_in_th
     assert_eq!(telling(&store, false, &work, &with_token, &mut said), Some(Telling { comment: false }));
     assert_eq!(telling(&store, false, &work, &no_way, &mut said), None);
     assert!(said.ends_with("get no status: there is no token"), "{said}");
+    // the wish is for the origin of the folder, not for another remote that is followed
+    let elsewhere = Server { follows: Follows::Another, ..server("https://github.com/else/site", Ok("t0ken")) };
+    assert_eq!(telling(&store, false, &work, &elsewhere, &mut said), None);
+    assert!(said.contains("else/site is not the origin"), "{said}");
     // the next look after the switch: off again
     switch(Switch::Off);
     assert_eq!(telling(&store, true, &work, &with_gh, &mut said), None);

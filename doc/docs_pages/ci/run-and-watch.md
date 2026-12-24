@@ -88,7 +88,11 @@ The service can tell the server of the repository about each run. Ask for it wit
 { "version": 1, "commit_status": true }
 ```
 
-Or open the repository in AzWorkspace under CI jobs, and switch the results on there. This switch goes before the line.
+The service reads the file in the folder where you installed it: pull there after a change. With an azci.json, the hosts of the jobs come from that file and no longer from the workflows, and the jobs run on the machine that starts the run.
+
+Or open the repository in AzWorkspace under CI jobs, and switch the results on there. This switch goes before the line, and changes nothing else.
+
+Both count for the `origin` of the folder. A service that follows another repository with `--remote` tells it nothing.
 
 A commit then gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
 
@@ -99,6 +103,8 @@ Store a token once. It needs the right to set a commit status and nothing more:
 ```bash
 azci secret set AZCI_STATUS_TOKEN
 ```
+
+On a Linux server without a keyring, the service reads the token from the credentials of its systemd unit: `LoadCredentialEncrypted=AZCI_STATUS_TOKEN:FILE`, with a file that `systemd-creds encrypt` made.
 
 - GitHub: a fine-grained token for the repository with "Commit statuses: Read and write", and "Pull requests: Read and write" for `--comment`. When there is no token, azci uses the sign-in of `gh`.
 - GitLab: a project token with the role Developer and the scope `api`.

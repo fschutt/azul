@@ -381,6 +381,27 @@ fn a_pull_request_that_waits_says_so_until_it_is_accepted() {
 }
 
 #[test]
+fn what_was_not_told_is_let_go_when_nobody_asks_any_more_and_a_pending_line_gets_its_end() {
+    let bed = Bed::start();
+    let world = World::new(&bed, "one");
+    let files = [("ci.yml".to_string(), "CI".to_string())];
+    let mut book = Book::default();
+    world.set(c(1), Seen::Going);
+    book.note(Open::new(SHA, "refs/pull/7/head", Story::Run(c(1)), &files, "pull_request", true, 1_000));
+    world.settle(&mut book);
+    let other = "b".repeat(40);
+    world.set(c(2), Seen::Going);
+    book.note(open(&other, Story::Run(c(2)), &["ci.yml"]));
+    book.keep_told();
+    assert_eq!(book.open.iter().map(|open| open.sha.as_str()).collect::<Vec<_>>(), [SHA], "the server never heard of the other commit");
+    world.set(c(1), Seen::Done(run(&[("ci.yml", "a", failed("no"))])));
+    *world.now.borrow_mut() += 100;
+    world.settle(&mut book);
+    assert!(book.is_empty());
+    assert_eq!(bed.with(|inside| inside.comments.len()), 0, "a comment is a new text");
+}
+
+#[test]
 fn a_red_pull_request_gets_one_comment_when_it_is_wanted() {
     let bed = Bed::start();
     let world = World::new(&bed, "one");

@@ -402,6 +402,15 @@ impl Book {
         }
     }
 
+    /// Nobody asks for the lines any more. What the server has not seen is let go, and what it was told as pending still gets its end.
+    pub fn keep_told(&mut self) {
+        for open in &mut self.open {
+            open.lines.retain(|line| line.sent.is_some());
+            open.commented = true;
+        }
+        self.open.retain(|open| !open.lines.is_empty());
+    }
+
     /// Whether there is something to tell, now or when a run ends.
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
