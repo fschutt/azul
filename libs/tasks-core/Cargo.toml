@@ -17,6 +17,8 @@ default = ["space"]
 # The drive and the log of a group (azlin-space-kit) as the places of a project. Without it the crate has only serde:
 # the simulated test of many devices runs like that.
 space = ["dep:azlin-storage", "dep:azlin-space-kit"]
+# The tests of `space`: they need the temporary folder of azlin-storage.
+test-space = ["space", "azlin-storage/testing"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

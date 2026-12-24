@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     file::{self, Read, Slot},
-    ground::{Etag, Shelf, ShelfTrouble, When},
+    ground::{Care, Etag, Shelf, ShelfTrouble, When},
     ids::{Address, Dice, Key, ProjectId, Tag, Uid},
     numbers::{Desk, Given},
     project::{ColumnCell, Project, ProjectCell, SprintCell, NAME},
@@ -358,6 +358,13 @@ impl Book {
         std::mem::take(&mut self.events)
     }
 
+    /// Every number with what lies under it, as the drive should have it.
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> BTreeMap<u64, Slot> {
+        let slot = |here: &Number| Slot { task: here.holder.map(|uid| self.tasks[&uid].clone()), also: here.also.clone() };
+        self.numbers.iter().map(|(number, here)| (*number, slot(here))).collect()
+    }
+
     // ---- changes of this device
 
     /// Makes a task. It gets a number at once when one is in hand.
@@ -377,34 +384,63 @@ impl Book {
         Made::Task { uid, number: self.give(uid, shelf, dice) }
     }
 
-    /// Takes in a task that comes from another project, with the same uid.
+    /// Takes in a task that comes from another project, with the same uid. Without a number for it nothing happens.
     pub(crate) fn receive(&mut self, task: Task, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Given {
         let uid = task.uid;
-        let _: Merged = self.join(task);
-        if let Some(home) = self.homes.get(&uid).and_then(|homes| homes.first().copied()) {
-            self.ahead(uid);
-            return Given::Number(home);
+        let given = match self.homes.get(&uid).and_then(|homes| homes.first()) {
+            // It comes back to the number that it had here.
+            Some(home) => Given::Number(*home),
+            None => self.draw(shelf, dice),
+        };
+        if let Given::Number(number) = given {
+            let _: Merged = self.join(task);
+            self.settle_at(uid, number);
         }
-        self.loose.entry(uid).or_insert(None);
-        self.unsaved.loose.insert(uid);
-        self.give(uid, shelf, dice)
+        given
     }
 
     /// Gives a number to a task that has none.
     pub(crate) fn give(&mut self, uid: Uid, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Given {
-        let given = Desk::new(self.id, shelf).give(dice, |number| self.numbers.contains_key(&number));
+        let given = self.draw(shelf, dice);
         if let Given::Number(number) = given {
-            let mut here = Number { holder: Some(uid), ..Number::default() };
-            here.known.ahead();
-            self.numbers.insert(number, here);
-            self.homes.entry(uid).or_default().insert(number);
-            self.unsaved.numbers.insert(number);
+            self.settle_at(uid, number);
+        }
+        given
+    }
+
+    /// The next number that no task is known to have.
+    fn draw(&self, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Given {
+        Desk::new(self.id, shelf).give(dice, |number| self.numbers.contains_key(&number))
+    }
+
+    /// A task of this device lives at a number from now on.
+    fn settle_at(&mut self, uid: Uid, number: u64) {
+        let here = self.numbers.entry(number).or_default();
+        here.holder = Some(uid);
+        self.homes.entry(uid).or_default().insert(number);
+        if let Some(was) = self.loose.remove(&uid) {
             self.unsaved.loose.insert(uid);
-            if let Some(Some(from)) = self.loose.remove(&uid) {
+            if let Some(from) = was {
                 self.events.push(Event::Renumbered { task: uid, from, to: number });
             }
         }
-        given
+        self.ahead(uid);
+    }
+
+    /// Joins what the copy of a task in another project has. Its changes come before everything that is done here from now on.
+    pub(crate) fn join_copy(&mut self, task: Task) -> Merged {
+        let uid = task.uid;
+        let merged = self.join(task);
+        if merged.got {
+            self.ahead(uid);
+        }
+        merged
+    }
+
+    /// Everything that is done here from now on comes after what is in `task`.
+    pub(crate) fn know(&mut self, task: &Task) {
+        self.saw(&task.sheet);
+        self.clock.saw(task.born.at);
     }
 
     /// The tasks that have no number yet.
@@ -425,7 +461,8 @@ impl Book {
         }
     }
 
-    fn put(&mut self, uid: Uid, cell: TaskCell, now: u64) {
+    /// Changes a field without asking whether that changes anything.
+    pub(crate) fn put(&mut self, uid: Uid, cell: TaskCell, now: u64) {
         if let Some(task) = self.tasks.get_mut(&uid) {
             task.sheet.add(change(&mut self.clock, &self.me, &task.sheet, cell, now));
             self.ahead(uid);
@@ -482,8 +519,7 @@ impl Book {
 
     /// Joins what another copy of a task has to this one.
     fn join(&mut self, task: Task) -> Merged {
-        self.saw(&task.sheet);
-        self.clock.saw(task.born.at);
+        self.know(&task);
         match self.tasks.get_mut(&task.uid) {
             Some(ours) => {
                 // The beginning is the same in every copy; if two should differ, everybody takes the same one.
@@ -747,7 +783,7 @@ impl Book {
                         got = kept.is.sheet.merge(&old.is.sheet).got;
                         kept.is_ahead |= got;
                     }
-                    Ok(file::write(&name, &kept))
+                    Ok((file::write(&name, &kept), care(kept.is_ahead)))
                 })?;
                 if got {
                     self.saw(&kept.is.sheet);
@@ -786,7 +822,7 @@ impl Book {
             if let Some(old) = parse::<Loose>(&name, old) {
                 let _: Merged = loose.task.sheet.merge(&old.task.sheet);
             }
-            Ok(file::write(&name, &loose))
+            Ok((file::write(&name, &loose), Care::OnlyCopy))
         })
     }
 
@@ -823,7 +859,7 @@ impl Book {
                     kept.is_ahead |= got;
                 }
             }
-            Ok(file::write(&name, &kept))
+            Ok((file::write(&name, &kept), care(kept.is_ahead)))
         })?;
         if let Some(task) = kept.is.task.filter(|_| got) {
             let _: Merged = self.join(task);
@@ -915,6 +951,11 @@ pub(crate) struct Outgoing {
     pub(crate) bytes: Vec<u8>,
     pub(crate) when: When,
     pub(crate) turn: u64,
+}
+
+/// How well a file of the drive has to be kept here.
+fn care(is_ahead: bool) -> Care {
+    if is_ahead { Care::OnlyCopy } else { Care::OnTheDrive }
 }
 
 /// A file of the folder, if it can be read. One that cannot is written anew.

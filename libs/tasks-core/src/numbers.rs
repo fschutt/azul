@@ -4,13 +4,13 @@
 //! who reads the lines in their order counts the same way: the first line has 1 to 20, the second one 21 to 40. So a device knows
 //! which numbers are its own as soon as it has read its line, and can give them to tasks later, without a connection.
 //!
-//! What this device was given lies in one file of its folder, and a number is crossed out in it before anybody sees it. The file also says
-//! which folder it was written in: numbers that came along with a copy, or from a backup, are thrown away, because the original has them too.
+//! What this device was given lies in one file of its folder, and a number is crossed out in it before anybody sees it. Numbers that came along
+//! with a copy of the folder, or from a backup, are thrown away: the original has them too, or has used them since.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ground::{Ground, Line, Noted, Shelf, ShelfTrouble, Trouble},
+    ground::{Ground, Line, Noted, Own, Shelf, ShelfTrouble, Trouble},
     ids::{DeviceTag, Dice, ProjectId, Uid, MAX_NUMBER},
 };
 
@@ -55,8 +55,6 @@ struct Block {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Numbers {
     version: u32,
-    /// The folder that this was written in.
-    place: String,
     /// This device in the stamps.
     device: DeviceTag,
     /// The last line of the log that was counted: its number and its mark.
@@ -103,17 +101,18 @@ impl<'a> Desk<'a> {
         Desk { name: format!("{project}/numbers.json"), log: crate::file::log_name(project), shelf }
     }
 
-    /// Changes the file. What comes from another folder (a copy, a backup) is thrown away first.
+    /// Changes the file. What comes from a copy or a backup is thrown away first.
     fn change<T>(&self, dice: &mut dyn Dice, change: impl FnOnce(&mut Numbers) -> T) -> Result<T, ShelfTrouble> {
-        let place = self.shelf.place()?;
         let mut change = Some(change);
         let mut answer = None;
-        self.shelf.change(&self.name, &mut |bytes| {
-            // Numbers that cannot be read are lost numbers, and nothing worse: new ones are asked for.
-            let old = bytes.and_then(|bytes| serde_json::from_slice::<Numbers>(&bytes).ok());
-            let mut numbers = old.filter(|old| old.version == VERSION && old.place == place).unwrap_or_else(|| Numbers {
+        self.shelf.change_own(&self.name, &mut |own| {
+            let old = match own {
+                // Numbers that cannot be read are lost numbers, and nothing worse: new ones are asked for.
+                Own::Ours(bytes) => serde_json::from_slice::<Numbers>(&bytes).ok().filter(|old| old.version == VERSION),
+                Own::Foreign(_) | Own::Nothing => None,
+            };
+            let mut numbers = old.unwrap_or_else(|| Numbers {
                 version: VERSION,
-                place: place.clone(),
                 device: DeviceTag::draw(dice),
                 read: None,
                 next: 1,

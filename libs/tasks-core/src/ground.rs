@@ -15,8 +15,6 @@ pub enum Trouble {
     NoRight(String),
     /// The drive is full.
     DriveFull(String),
-    /// The drive shows an older state than this computer has seen.
-    OlderState(String),
     /// The drive says something else.
     Drive(String),
     /// The folder of this computer.
@@ -50,7 +48,6 @@ impl fmt::Display for Trouble {
             Trouble::NotReached(why) => write!(f, "the drive was not reached: {why}"),
             Trouble::NoRight(why) => write!(f, "this account cannot do that on the drive: {why}"),
             Trouble::DriveFull(why) => write!(f, "the drive is full: {why}"),
-            Trouble::OlderState(why) => write!(f, "the drive shows an older state than this computer has seen: {why}"),
             Trouble::Drive(why) => write!(f, "the drive: {why}"),
             Trouble::Shelf(why) => why.fmt(f),
         }
@@ -170,18 +167,33 @@ pub trait Ground: Send + Sync {
     fn lines(&self, log: &str, from: u64) -> Result<Page, Trouble>;
 }
 
+/// How well a file has to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Care {
+    /// Nobody else has what is in it: when the call answers, the file is on the disk, and after a power cut there is the old one or the new one.
+    OnlyCopy,
+    /// The drive has it too. A power cut may cost it.
+    OnTheDrive,
+}
+
+/// What is in a file that must not come back from the past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Own {
+    /// There is no file.
+    Nothing,
+    /// The one that was written here last.
+    Ours(Vec<u8>),
+    /// One that came from somewhere else, or from an earlier time.
+    Foreign(Vec<u8>),
+}
+
 /// What is to be in a file, from what is in it.
-pub type Changing<'a> = dyn FnMut(Option<Vec<u8>>) -> Result<Vec<u8>, ShelfTrouble> + 'a;
+pub type Changing<'a> = dyn FnMut(Option<Vec<u8>>) -> Result<(Vec<u8>, Care), ShelfTrouble> + 'a;
+/// The same for a file that must not come back from the past. It is kept as [`Care::OnlyCopy`].
+pub type ChangingOwn<'a> = dyn FnMut(Own) -> Result<Vec<u8>, ShelfTrouble> + 'a;
 
 /// The folder of this computer that keeps a copy of the projects.
 pub trait Shelf: Send + Sync {
-    /// Which folder it is, so that a copy of it on another disk, or one that came back from a backup, is another one.
-    ///
-    /// # Errors
-    ///
-    /// The folder does not say.
-    fn place(&self) -> Result<String, ShelfTrouble>;
-
     /// A file. `None`: there is none.
     ///
     /// # Errors
@@ -190,12 +202,20 @@ pub trait Shelf: Send + Sync {
     fn load(&self, name: &str) -> Result<Option<Vec<u8>>, ShelfTrouble>;
 
     /// Changes a file as a whole: `change` gets what is in it (`None`: there is no file) and answers what is to be in it. No other process
-    /// changes the file in between. After a power cut there is the old one or the new one; when this answers, the new one is on the disk.
+    /// changes the file in between.
     ///
     /// # Errors
     ///
     /// The old file is still there, or `change` said so.
     fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<(), ShelfTrouble>;
+
+    /// As [`Shelf::change`], for a file that must not come back from the past: `change` is told when the file is not the one that was written
+    /// here last, because the folder was copied or restored from a backup.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shelf::change`].
+    fn change_own(&self, name: &str, change: &mut ChangingOwn<'_>) -> Result<(), ShelfTrouble>;
 
     /// Takes a file away.
     ///

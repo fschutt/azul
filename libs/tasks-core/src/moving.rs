@@ -6,10 +6,10 @@
 
 use crate::{
     book::{Book, Edit},
-    ground::Shelf,
+    ground::{Shelf, ShelfTrouble},
     ids::{Dice, Far, Uid},
     numbers::Given,
-    sheet::Merged,
+    sheet::{Cell, Sheet},
     stamp::Stamp,
     task::{Fate, Reach, Task, TaskCell, TaskField},
 };
@@ -24,9 +24,11 @@ pub enum Moved {
     NotThere,
     /// The other project has no number in hand: the drive has to be reached first. Nothing was moved.
     NoNumber(Given),
+    /// The disk did not take it. The task is in both projects until [`carry`] has finished the move.
+    Unsaved(ShelfTrouble),
 }
 
-/// Moves a task from one project to another one. `cells`: its column, its place and its sprint there.
+/// Moves a task from one project to another one. `cells`: its column, its place and its sprint there. Both projects are saved.
 pub fn relocate(
     (from, to): (&mut Book, &mut Book),
     uid: Uid,
@@ -38,26 +40,28 @@ pub fn relocate(
     let (Some(task), Some(old), true) = (from.task(uid).cloned(), whereabouts(from, uid), to.project().is_some()) else {
         return Moved::NotThere;
     };
-    to.know(&task);
-    // It comes back when it was in that project before, to the number that it had there.
-    let copy = everywhere(&task);
-    match to.receive(copy, shelf, dice) {
+    match to.receive(everywhere(&task), shelf, dice) {
         Given::Number(_) => {}
-        given @ (Given::NoneLeft | Given::NotSaved(_)) => {
-            to.send_back(uid);
-            return Moved::NoNumber(given);
-        }
+        given @ (Given::NoneLeft | Given::NotSaved(_)) => return Moved::NoNumber(given),
     }
     let Some(new) = whereabouts(to, uid) else { return Moved::NotThere };
-    // The new one first: if everything ends in between, the task is in both projects, and `carry` finishes the move.
+    // What the old project says about where the task is comes before the move.
+    to.know(&task);
     for cell in cells.into_iter().chain([TaskCell::From(old), TaskCell::Fate(Fate::Here)]) {
-        to.write(uid, cell, now);
+        to.put(uid, cell, now);
     }
-    if let Some(task) = to.task(uid).cloned() {
-        from.know(&task);
+    // The new one is on the disk before the old one says that the task has gone.
+    if let Err(why) = to.save(shelf) {
+        return Moved::Unsaved(why);
     }
-    from.write(uid, TaskCell::Fate(Fate::Moved(new.clone())), now);
-    Moved::To(new)
+    if let Some(task) = to.task(uid) {
+        from.know(task);
+    }
+    from.put(uid, TaskCell::Fate(Fate::Moved(new.clone())), now);
+    match from.save(shelf) {
+        Ok(()) => Moved::To(new),
+        Err(why) => Moved::Unsaved(why),
+    }
 }
 
 /// Where a task is in this project.
@@ -67,23 +71,20 @@ fn whereabouts(book: &Book, uid: Uid) -> Option<Far> {
 
 /// The part of a task that goes along to another project.
 fn everywhere(task: &Task) -> Task {
-    let mut copy = Task { uid: task.uid, born: task.born.clone(), sheet: Default::default() };
+    let mut sheet = Sheet::default();
     for change in task.sheet.changes() {
-        use crate::sheet::Cell;
         match change.set.field().reach() {
-            Reach::Everywhere => copy.sheet.add(change.clone()),
+            Reach::Everywhere => sheet.add(change.clone()),
             Reach::ThisProject => {}
         }
     }
-    copy
+    Task { uid: task.uid, born: task.born.clone(), sheet }
 }
 
 /// What a copy says about where the task is, and since when.
 fn fate(task: &Task) -> Option<(Stamp, Fate)> {
-    task.sheet.newest(&TaskField::Fate).and_then(|change| match &change.set {
-        TaskCell::Fate(fate) => Some((change.at, fate.clone())),
-        _other_fields => None,
-    })
+    let change = task.sheet.newest(&TaskField::Fate)?;
+    if let TaskCell::Fate(fate) = &change.set { Some((change.at, fate.clone())) } else { None }
 }
 
 /// Keeps the two copies of the tasks together that were moved between two projects: both have every change, and the last move counts, also
@@ -95,44 +96,33 @@ pub fn carry(a: &mut Book, b: &mut Book, now: u64) -> usize {
 
 fn carry_one(a: &mut Book, b: &mut Book, uid: Uid, now: u64) -> bool {
     let (Some(in_a), Some(in_b)) = (a.task(uid).cloned(), b.task(uid).cloned()) else { return false };
-    let to_a = a.join_in(everywhere(&in_b));
-    let to_b = b.join_in(everywhere(&in_a));
+    let to_a = a.join_copy(everywhere(&in_b));
+    let to_b = b.join_copy(everywhere(&in_a));
     let mut is_changed = to_a.got || to_b.got;
     a.know(&in_b);
     b.know(&in_a);
-    // Where the newest word about it says that it is.
+    // The newest word about it says where it is.
     let (fate_a, fate_b) = (fate(&in_a), fate(&in_b));
     let is_a_newer = fate_a.as_ref().map(|(at, _)| *at) > fate_b.as_ref().map(|(at, _)| *at);
     let (newest, own) = if is_a_newer { (fate_a, whereabouts(a, uid)) } else { (fate_b, whereabouts(b, uid)) };
-    let place = match newest {
-        Some((_, Fate::Moved(far))) => Some(far),
-        Some((_, Fate::Here | Fate::Deleted)) | None => own,
+    let place = match newest.map(|(_, fate)| fate) {
+        Some(Fate::Moved(far)) => Some(far),
+        Some(Fate::Here | Fate::Deleted) | None => own,
     };
     let Some(place) = place else { return is_changed };
     for book in [a, b] {
-        let says = book.task(uid).and_then(fate).map(|(_, fate)| fate);
         let is_here = place.project == book.id();
-        match says {
-            Some(Fate::Moved(far)) if !is_here && far == place => {}
-            Some(Fate::Here | Fate::Deleted) | None if is_here => {}
-            Some(Fate::Moved(_)) if is_here => {
-                is_changed |= matches!(book.set(uid, TaskCell::Fate(Fate::Here), now), Edit::Done);
-            }
-            Some(Fate::Moved(_) | Fate::Here | Fate::Deleted) | None => {
-                is_changed |= matches!(book.set(uid, TaskCell::Fate(Fate::Moved(place.clone())), now), Edit::Done);
-            }
+        let set = match book.task(uid).and_then(fate).map(|(_, fate)| fate) {
+            Some(Fate::Moved(far)) if !is_here && far == place => None,
+            Some(Fate::Here | Fate::Deleted) | None if is_here => None,
+            Some(Fate::Moved(_)) if is_here => Some(Fate::Here),
+            Some(Fate::Moved(_) | Fate::Here | Fate::Deleted) | None => Some(Fate::Moved(place.clone())),
+        };
+        if let Some(fate) = set {
+            is_changed |= book.set(uid, TaskCell::Fate(fate), now) == Edit::Done;
         }
     }
     is_changed
-}
-
-/// Nothing is lost when nobody looks at this: it is only what a merge says of itself.
-impl Merged {
-    /// Whether the two copies were the same.
-    #[must_use]
-    pub fn is_same(self) -> bool {
-        !self.got && !self.lacks
-    }
 }
 
 #[cfg(test)]

@@ -42,4 +42,6 @@ pub mod stamp;
 pub mod task;
 
 #[cfg(test)]
+mod fakes_test;
+#[cfg(test)]
 mod sim_test;
