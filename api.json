@@ -196587,7 +196587,11 @@
                                 "doc": [
                                     "Creates an `AzString` by copying `len` bytes starting at byte offset `start` from `ptr`.",
                                     "",
-                                    "- Replaces invalid UTF-8 sequences with `U+FFFD` to preserve the UTF-8 invariant required by `as_str()`."
+                                    "- Replaces invalid UTF-8 sequences with `U+FFFD` to preserve the UTF-8 invariant required by `as_str()`.",
+                                    "",
+                                    "# Safety",
+                                    "- The same as `U8Vec::copy_from_bytes`: unless `ptr` is null or `len` is 0, `ptr` must be valid",
+                                    "  for reading `start + len` bytes inside one allocation"
                                 ],
                                 "priority": 90.0,
                                 "fn_args": [
@@ -196618,7 +196622,7 @@
                                         "A new `AzString` containing the copied UTF-8 data."
                                     ]
                                 },
-                                "fn_body": "azul_css::corety::AzString::copy_from_bytes(ptr, start, len)"
+                                "fn_body": "unsafe { azul_css::corety::AzString::copy_from_bytes(ptr, start, len) }"
                             },
                             "from_c_str": {
                                 "doc": [
@@ -202346,7 +202350,7 @@
                                         "len": "usize"
                                     }
                                 ],
-                                "fn_body": "azul_css::corety::U8Vec::copy_from_bytes(ptr, start, len)"
+                                "fn_body": "unsafe { azul_css::corety::U8Vec::copy_from_bytes(ptr, start, len) }"
                             }
                         },
                         "functions": {
