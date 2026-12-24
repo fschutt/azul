@@ -1551,12 +1551,9 @@ azworkspace-reg-account-invalid = This Cloudflare account number does not look r
 azworkspace-reg-already = You already bought { $name }.
 azworkspace-reg-answer-unreadable = Cloudflare sent an answer that Azlin cannot read.
 azworkspace-reg-buy-button = Buy { $name } for { $price } { $currency }
-azworkspace-reg-cap-changed = The limit was { $was }. It is now { $now }.
-azworkspace-reg-cap-currency = “{ $currency }” is not a currency. The limits use USD.
 azworkspace-reg-confirm-mismatch = What is on the screen is not what you would buy. No purchase was made. Look at { $name } again.
 azworkspace-reg-confirm = This charges your Cloudflare account { $price } { $currency } for one year. You cannot undo it. Cloudflare does not refund it.
 azworkspace-reg-confirm-premium = { $name } is a premium name. This charges your Cloudflare account { $price } { $currency } for one year. The price is high. You cannot undo it. Cloudflare does not refund it.
-azworkspace-reg-currency = Cloudflare quotes the price in { $currency }. Your limit is in { $cap_currency }. No purchase was made.
 azworkspace-reg-expired = { $name } ran out on { $date }. Renew it at Cloudflare now.
 azworkspace-reg-expires-red = { $name } runs out on { $date }, in { $days } days. Renew it at Cloudflare.
 azworkspace-reg-expires-yellow = { $name } runs out on { $date }. Renew it at Cloudflare.
@@ -1568,8 +1565,6 @@ azworkspace-reg-no-contact = Your Cloudflare account has no contact for the owne
 azworkspace-reg-no-funds = Your Cloudflare account cannot pay this. No purchase was made.
 azworkspace-reg-no-payment = Your Cloudflare account has no payment method. Add one at Cloudflare. No purchase was made.
 azworkspace-reg-no-price = Cloudflare gave no price for { $name }. No purchase was made.
-azworkspace-reg-over-cap = { $price } { $currency } is more than your limit of { $cap } { $currency } per domain. No purchase was made. You can raise the limit under Domains, in the card Spending limits.
-azworkspace-reg-over-day = After the { $spent } { $currency } of the last day, { $price } { $currency } is more than your limit of { $cap } { $currency } per day. No purchase was made.
 azworkspace-reg-pending = A purchase of { $name } is still open. Look at your Cloudflare account first.
 azworkspace-reg-poll-timeout = Cloudflare is still working on { $name }. Azlin looks again when you open it.
 azworkspace-reg-premium-off = { $name } is a premium name. Azlin does not sell those. Open the page of Cloudflare.
@@ -1976,7 +1971,6 @@ azworkspace-epik-confirm = This takes { $price } { $currency } from the balance 
 azworkspace-epik-balance-low = The balance of your Epik account is { $balance } { $currency }, and { $name } costs { $price } { $currency }. No purchase was made. Add money in your Epik account first. Azlin does not take payments.
 azworkspace-epik-balance-unreadable = Azlin cannot read the balance of your Epik account. No purchase was made.
 azworkspace-epik-premium-api = { $name } is a premium name. Epik does not sell premium names through its API. Open the Epik page.
-azworkspace-epik-currency = Epik quotes the price in { $currency }, but your limit is in { $cap_currency }. No purchase was made.
 azworkspace-epik-pending = A purchase of { $name } is still open. Look at your Epik account first.
 azworkspace-epik-unknown = We do not know yet if the purchase of { $name } went through. Look at your Epik account.
 azworkspace-epik-refused = Epik did not take the order for { $name }: { $message } No purchase was made.
@@ -2029,7 +2023,6 @@ azworkspace-buy-confirm-title = Confirm purchase
 azworkspace-buy-charged-cloudflare = Payment method of your Cloudflare account
 azworkspace-buy-charged-epik = Balance of your Epik account
 azworkspace-buy-premium-line = This is a premium name. It costs far more than a normal name.
-azworkspace-buy-caps = Azlin stops a purchase of more than { $one } { $currency }, and of more than { $day } { $currency } in one day.
 azworkspace-buy-period = { $years ->
     [one] { $years } year
    *[other] { $years } years
@@ -2066,16 +2059,6 @@ azworkspace-buy-expires-red = { $days ->
    *[other] { $name } runs out in { $days } days, on { $date }. Renew it now at { $seller }.
 }
 azworkspace-buy-expired = { $name } ran out on { $date }. Someone else may take it. Renew it at { $seller }.
-azworkspace-buy-limits-title = Spending limits ({ $currency })
-azworkspace-buy-limit-one = Maximum per domain
-azworkspace-buy-limit-day = Maximum per day
-azworkspace-buy-limit-placeholder = 50.00
-azworkspace-buy-limits-save = Save limits
-azworkspace-buy-limits-saved = The limits are saved.
-azworkspace-buy-limits-unreadable = The file of your limits cannot be read. The standard limits are in force.
-azworkspace-buy-limits-write = The limits cannot be saved. They stay as they were.
-azworkspace-buy-limit-shape = A limit is a number, like 50 or 49.90.
-azworkspace-buy-busy-limits = Saving limits
 
 # Follow-up lane: the slips of the checklist path, named under a row (WS-27)
 azworkspace-adv-hint-doubled-name = A DNS record of this type is at { $found }. Your provider added the domain to the name. Enter only { $name } in the name field.

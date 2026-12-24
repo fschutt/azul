@@ -180,7 +180,7 @@ fn vm(act: &VmAct) -> Need {
 
 fn buy(act: &BuyAct) -> Need {
     match act {
-        BuyAct::Buy(_) | BuyAct::KeySave | BuyAct::KeyForget(_) | BuyAct::LimitsSave | BuyAct::UseName(_) | BuyAct::Dismiss(..) => servers("azworkspace-buy-not-allowed"),
+        BuyAct::Buy(_) | BuyAct::KeySave | BuyAct::KeyForget(_) | BuyAct::UseName(_) | BuyAct::Dismiss(..) => servers("azworkspace-buy-not-allowed"),
         BuyAct::Load | BuyAct::ReadKeys | BuyAct::Seller(_) | BuyAct::Pick(_) | BuyAct::Review | BuyAct::Cancel | BuyAct::Poll | BuyAct::LookAgain | BuyAct::OpenSeller(_) | BuyAct::CloseReceipt | BuyAct::LookExpiry => Need::Person,
     }
 }

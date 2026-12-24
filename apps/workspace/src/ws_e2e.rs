@@ -281,8 +281,6 @@ pub(crate) static SCENES: &[&str] = &[
     "buy-unknown",
     "buy-unknown-restart",
     "buy-dismissed",
-    "buy-limits",
-    "buy-over-limit",
     "buy-expiry",
     "mail-relay",
     "mail-relay-on",

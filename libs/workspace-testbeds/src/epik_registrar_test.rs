@@ -9,7 +9,7 @@ use azul_storage::transport::Transport;
 use azworkspace_core::{
     limits::Limits,
     providers::SavedKey,
-    registrar::{Buy, BuySettings, Confirmed, Followed, IntentState, Journal, Looked, MemoryJournal, Money, Order, RegState, Verdict},
+    registrar::{Buy, Confirmed, Followed, IntentState, Journal, Looked, MemoryJournal, Money, Order, Premium, RegState, Verdict},
     registrar_epik::{registrar as epik_registrar, EpikRegistrar, EPIK_CURRENCY},
     timing::CountingPace,
 };
@@ -40,13 +40,13 @@ fn world() -> World {
     World { net, sim, pace: CountingPace::at(NOW), key: SavedKey::new(ProviderId::Epik, &[("api_key", KEY)]).unwrap() }
 }
 
-fn registrar_on<'a>(w: &'a World, transport: &'a dyn Transport, settings: BuySettings) -> EpikRegistrar<'a> {
-    epik_registrar(&w.key, &w.sim.site(), transport, &w.pace, Limits::default(), settings).unwrap()
+fn registrar_on<'a>(w: &'a World, transport: &'a dyn Transport, premium: Premium) -> EpikRegistrar<'a> {
+    epik_registrar(&w.key, &w.sim.site(), transport, &w.pace, Limits::default(), premium).unwrap()
 }
 
 fn confirm(registrar: &EpikRegistrar<'_>, name: &str) -> Confirmed {
     let quote = registrar.check(&[name.to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
+    let order = Order::from_quote(&quote, registrar.premium()).unwrap();
     Confirmed::press(&order, &order.shown()).unwrap()
 }
 
@@ -55,7 +55,7 @@ fn a_check_says_what_each_name_is_and_what_it_costs() {
     let w = world();
     w.sim.epik_offer(EpikOffer { available: false, reason: "in use".to_string(), ..offer("taken-name.invalid", 1299) });
     w.sim.epik_offer(EpikOffer { premium: true, ..offer("premium-name.invalid", 250_000) });
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let names: Vec<String> = [NAME, "taken-name.invalid", "premium-name.invalid", "nobody-sells.invalid"].iter().map(|n| (*n).to_string()).collect();
     let quotes = registrar.check(&names).unwrap();
     assert_eq!(quotes.iter().map(|q| q.verdict.clone()).collect::<Vec<_>>(), vec![Verdict::CanBuy, Verdict::Taken, Verdict::Premium, Verdict::NotSupported]);
@@ -67,7 +67,7 @@ fn a_check_says_what_each_name_is_and_what_it_costs() {
 #[test]
 fn a_purchase_is_charged_once_and_the_name_is_then_the_users() {
     let w = world();
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -93,7 +93,7 @@ fn a_purchase_is_charged_once_and_the_name_is_then_the_users() {
 fn a_registration_in_the_queue_is_followed_and_never_bought_twice() {
     let w = world();
     w.sim.epik_queue_polls(3);
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -110,7 +110,7 @@ fn a_registration_in_the_queue_is_followed_and_never_bought_twice() {
 fn a_balance_that_is_too_low_buys_nothing_and_says_so() {
     let w = world();
     w.sim.epik_balance("5.00");
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -124,7 +124,7 @@ fn a_balance_that_is_too_low_buys_nothing_and_says_so() {
 #[test]
 fn a_price_that_changed_or_a_name_that_was_taken_since_the_order_buys_nothing() {
     let w = world();
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let confirmed = confirm(&registrar, NAME);
     w.sim.epik_offer(offer(NAME, 1599));
@@ -136,24 +136,10 @@ fn a_price_that_changed_or_a_name_that_was_taken_since_the_order_buys_nothing() 
 }
 
 #[test]
-fn the_caps_stop_an_order_before_any_call() {
-    let w = world();
-    w.sim.epik_offer(offer("pricey-name.invalid", 6000));
-    let settings = BuySettings { per_purchase: Money::from_units(10), ..BuySettings::default() };
-    let registrar = registrar_on(&w, &w.net, settings);
-    let store = MemoryJournal::new();
-    let confirmed = confirm(&registrar, NAME);
-    let Buy::Refused(words) = registrar.buy(&confirmed, &Journal::new(&store), NOW) else { panic!("expected a refusal") };
-    assert_eq!(words.key, "azworkspace-reg-over-cap");
-    assert!(w.sim.epik_create_calls().is_empty());
-}
-
-#[test]
 fn a_premium_name_is_not_bought_even_when_the_user_allowed_premium_names() {
     let w = world();
     w.sim.epik_offer(EpikOffer { premium: true, ..offer("premium-name.invalid", 2500) });
-    let settings = BuySettings { premium: true, ..BuySettings::default() };
-    let registrar = registrar_on(&w, &w.net, settings);
+    let registrar = registrar_on(&w, &w.net, Premium::Allowed);
     let store = MemoryJournal::new();
     let confirmed = confirm(&registrar, "premium-name.invalid");
     let Buy::Refused(words) = registrar.buy(&confirmed, &Journal::new(&store), NOW) else { panic!("expected a refusal") };
@@ -167,7 +153,7 @@ fn an_answer_lost_after_epik_handled_the_call_is_never_sent_again() {
     w.sim.epik_queue_polls(2);
     let flaky = FlakyNet::new(&w.net);
     flaky.lose(Method::Post, "/create", Lose::After, 1);
-    let registrar = registrar_on(&w, &flaky, BuySettings::default());
+    let registrar = registrar_on(&w, &flaky, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -193,7 +179,7 @@ fn an_answer_lost_after_epik_handled_the_call_is_never_sent_again() {
 fn a_server_error_is_not_retried_and_a_look_that_finds_nothing_says_it_does_not_know() {
     let w = world();
     w.sim.fail_writes_after(0);
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -212,7 +198,7 @@ fn a_server_error_is_not_retried_and_a_look_that_finds_nothing_says_it_does_not_
 fn a_rate_limit_on_the_create_call_is_not_waited_for_and_not_repeated() {
     let w = world();
     w.sim.epik_limit_next_create(3);
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -228,7 +214,7 @@ fn a_rate_limit_on_the_create_call_is_not_waited_for_and_not_repeated() {
 fn a_key_that_is_refused_buys_nothing() {
     let w = world();
     w.sim.deny_key(true);
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     assert_eq!(registrar.check(&[NAME.to_string()]).unwrap_err().key, "azworkspace-prov-key-denied");
     assert!(w.sim.epik_create_calls().is_empty());
 }
@@ -237,7 +223,7 @@ fn a_key_that_is_refused_buys_nothing() {
 fn a_bought_name_can_be_written_to_at_once() {
     use azworkspace_core::{dns_writer::{DnsWriter, Wanted}, providers::{connect, ProviderWriter}};
     let w = world();
-    let registrar = registrar_on(&w, &w.net, BuySettings::default());
+    let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
     let confirmed = confirm(&registrar, NAME);
     assert!(matches!(registrar.buy(&confirmed, &Journal::new(&store), NOW), Buy::Registered(_)));
