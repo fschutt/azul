@@ -110,9 +110,9 @@ pub(crate) static SCENES: &[&str] = &[
     "updates-installed",
     "install-card",
     "install-open",
+    "settings-general",
     "settings-storage",
     "settings-services",
-    "settings-language",
     "sheet-add-server",
     "sheet-key",
     "sheet-host-key",
@@ -620,8 +620,7 @@ fn account_forget_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
     login_signed_in_scene(ws);
     ws.notice = None;
-    ws.open_section(Section::Settings);
-    ws.tab = 1;
+    ws.open_view(Section::Settings, View::Services);
     if let Some(id) = ws.login.signed_in_id().map(str::to_string) {
         press(ws, Act::Login(LoginAct::Forget(id)));
     }
@@ -1323,14 +1322,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.workspace.onboarding.finished = true;
         }
-        "settings-storage" | "settings-services" | "settings-language" => {
+        "settings-general" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Settings);
-            ws.tab = match name {
-                "settings-storage" => 0,
-                "settings-services" => 1,
-                _ => 2,
-            };
+            ws.open_view(Section::Settings, View::General);
+        }
+        "settings-storage" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Storage);
+        }
+        "settings-services" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Services);
         }
         "sheet-add-server" => {
             reset(ws, admin_model::sample());

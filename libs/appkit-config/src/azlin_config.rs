@@ -19,6 +19,8 @@
 //!   flora, AzSheets flora:green, AzShow flora:red) neither reads nor writes
 //!   it.
 //! - `mode`: `system`, `light` or `dark` - shared by every app, pinned or not.
+//! - `language`: `system`, `en` or `de`, the language of the apps' words; `textSize`: `system` or the size of the text in
+//!   percent ([`TextSize`]). Both stay on this computer.
 //! - `endpoints`: where the Azlin services are ([`EndpointsSection`]): a
 //!   `profile` (`local`, `trial`, `production`; [`Profile`]) whose built-in
 //!   addresses are the defaults, and `token`, `s3`, `meet`, `relay` to
@@ -50,9 +52,10 @@
 //!   shared preference, and an older app must not drop a newer one's key
 //!   (inside `endpoints` too).
 //!
-//! Every app reads it once, at its start (`ui::create_kit`, over its own
-//! `settings.json`), and writes it whenever its theme or mode changes
-//! (`ui::save_settings`). `AZLIN_CONFIG` names another file (a test's);
+//! Every app reads it at its start (`ui::create_kit`, over its own
+//! `settings.json`) and again when another app wrote it (`shared_look`), and writes the ONE thing
+//! a person chose, when it is chosen ([`AzlinConfig::choose`]): an app that saves
+//! something else never puts its own older look back. `AZLIN_CONFIG` names another file (a test's);
 //! `AZLIN_CONFIG=off` (or empty) means no shared config at all, and a
 //! `--shot` run (a screenshot regression fixture) never reads one. `AZ_THEME`
 //! still outranks it for a run: azul resolves the environment over the app's
@@ -84,7 +87,7 @@ use azul_storage::{
 };
 use serde_json::{Map, Value};
 
-use crate::args::{ModePref, Theme};
+use crate::args::{Choice, LanguagePref, ModePref, TextSize, Theme};
 
 // Where the file is, and its `trust` section: a crate of its own, which the programs with a TLS client and without the
 // app kit read too.
@@ -96,6 +99,10 @@ pub use azlin_trust::{
 pub const THEME_KEY: &str = "currentTheme";
 /// The key of the light / dark mode.
 pub const MODE_KEY: &str = "mode";
+/// The key of the language of the apps' words.
+pub const LANGUAGE_KEY: &str = "language";
+/// The key of the size of the text.
+pub const TEXT_SIZE_KEY: &str = "textSize";
 
 /// The shared config.
 ///
@@ -107,6 +114,10 @@ pub struct AzlinConfig {
     pub theme: Option<Theme>,
     /// `mode`; `None` = no opinion.
     pub mode: Option<ModePref>,
+    /// `language`; `None` = no opinion.
+    pub language: Option<LanguagePref>,
+    /// `textSize`; `None` = no opinion.
+    pub text_size: Option<TextSize>,
     /// `endpoints`; empty = no opinion (every endpoint from the profile).
     pub endpoints: EndpointsSection,
     /// `updates`; empty = every app updates itself on the stable channel.
@@ -122,6 +133,8 @@ impl fmt::Debug for AzlinConfig {
         f.debug_struct("AzlinConfig")
             .field("theme", &self.theme)
             .field("mode", &self.mode)
+            .field("language", &self.language)
+            .field("text_size", &self.text_size)
             .field("endpoints", &self.endpoints)
             .field("updates", &self.updates)
             .field("trust", &self.trust)
@@ -206,28 +219,10 @@ impl AzlinConfig {
             Err(why) => return ConfigState::Broken { why },
         };
         let mut problems = Vec::new();
-        let theme = match rest.remove(THEME_KEY) {
-            Some(Value::String(name)) => Theme::parse(&name).or_else(|| {
-                problems.push(format!("unknown theme {name:?}"));
-                None
-            }),
-            Some(other) => {
-                problems.push(format!("{THEME_KEY} is not a name: {other}"));
-                None
-            }
-            None => None,
-        };
-        let mode = match rest.remove(MODE_KEY) {
-            Some(Value::String(name)) => ModePref::parse(&name).or_else(|| {
-                problems.push(format!("unknown mode {name:?}"));
-                None
-            }),
-            Some(other) => {
-                problems.push(format!("{MODE_KEY} is not a name: {other}"));
-                None
-            }
-            None => None,
-        };
+        let theme = named(&mut rest, THEME_KEY, "theme", Theme::parse, &mut problems);
+        let mode = named(&mut rest, MODE_KEY, "mode", ModePref::parse, &mut problems);
+        let language = named(&mut rest, LANGUAGE_KEY, "language", LanguagePref::parse, &mut problems);
+        let text_size = named(&mut rest, TEXT_SIZE_KEY, "text size", TextSize::parse, &mut problems);
         let endpoints = match rest.remove(ENDPOINTS_KEY) {
             Some(Value::Object(map)) => EndpointsSection::parse(map, &mut problems),
             Some(other) => {
@@ -253,6 +248,8 @@ impl AzlinConfig {
             config: AzlinConfig {
                 theme,
                 mode,
+                language,
+                text_size,
                 endpoints,
                 updates,
                 trust,
@@ -272,6 +269,12 @@ impl AzlinConfig {
         }
         if let Some(mode) = self.mode {
             map.insert(MODE_KEY.to_string(), Value::String(mode.name().to_string()));
+        }
+        if let Some(language) = self.language {
+            map.insert(LANGUAGE_KEY.to_string(), Value::String(language.name().to_string()));
+        }
+        if let Some(size) = self.text_size {
+            map.insert(TEXT_SIZE_KEY.to_string(), Value::String(size.name().to_string()));
         }
         if let Some(endpoints) = self.endpoints.to_value() {
             map.insert(ENDPOINTS_KEY.to_string(), endpoints);
@@ -393,24 +396,40 @@ impl AzlinConfig {
         }
     }
 
-    /// The config at `path` with `theme` (unless `None`: a pinned app leaves the theme as it is)
-    /// and `mode` written into it, every other key kept - what an app does when the look changes
-    /// ([`AzlinConfig::edit`]).
+    /// The config at `path` with `choices` written into it, the later one over an earlier one of its kind, every other key kept:
+    /// what an app does when a person chose something on the page General ([`AzlinConfig::edit`]).
     ///
     /// # Errors
     ///
     /// As [`AzlinConfig::edit`].
-    pub fn set_look(
-        path: &Path,
-        theme: Option<Theme>,
-        mode: ModePref,
-    ) -> std::io::Result<AzlinConfig> {
+    pub fn choose(path: &Path, choices: &[Choice]) -> std::io::Result<AzlinConfig> {
         AzlinConfig::edit(path, |config| {
-            if theme.is_some() {
-                config.theme = theme;
+            for choice in choices {
+                match *choice {
+                    Choice::Theme(theme) => config.theme = Some(theme),
+                    Choice::Mode(mode) => config.mode = Some(mode),
+                    Choice::Language(language) => config.language = Some(language),
+                    Choice::TextSize(size) => config.text_size = Some(size),
+                }
             }
-            config.mode = Some(mode);
         })
+    }
+}
+
+/// The value of `key`, taken out of `rest`: one of the names that `parse` knows. Another value is no opinion and is said.
+fn named<T>(rest: &mut Map<String, Value>, key: &str, what: &str, parse: impl Fn(&str) -> Option<T>, problems: &mut Vec<String>) -> Option<T> {
+    match rest.remove(key)? {
+        Value::String(name) => {
+            let known = parse(&name);
+            if known.is_none() {
+                problems.push(format!("unknown {what} {name:?}"));
+            }
+            known
+        }
+        other => {
+            problems.push(format!("{key} is not a name: {other}"));
+            None
+        }
     }
 }
 
@@ -1545,16 +1564,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, r#"{"locale": "de"}"#).unwrap();
-        AzlinConfig::set_look(&path, Some(Theme::FloraRed), ModePref::Light).unwrap();
+        AzlinConfig::choose(&path, &[Choice::Theme(Theme::FloraRed), Choice::Mode(ModePref::Light)]).unwrap();
         let (c, _) = AzlinConfig::load(&path);
         assert_eq!(c.theme, Some(Theme::FloraRed));
         assert_eq!(c.mode, Some(ModePref::Light));
         assert!(c.to_json().contains("locale"));
-        // A pinned app writes the mode only.
-        AzlinConfig::set_look(&path, None, ModePref::Dark).unwrap();
+        // Only what was chosen is written.
+        AzlinConfig::choose(&path, &[Choice::Mode(ModePref::Dark)]).unwrap();
         let (c, _) = AzlinConfig::load(&path);
-        assert_eq!(c.theme, Some(Theme::FloraRed), "the pinned app left the theme");
+        assert_eq!(c.theme, Some(Theme::FloraRed), "the theme is as it was");
         assert_eq!(c.mode, Some(ModePref::Dark));
+        AzlinConfig::choose(&path, &[Choice::Language(LanguagePref::German), Choice::TextSize(TextSize::Large), Choice::TextSize(TextSize::Larger)])
+            .unwrap();
+        let (c, problem) = AzlinConfig::load(&path);
+        assert_eq!(problem, None);
+        assert_eq!((c.language, c.text_size), (Some(LanguagePref::German), Some(TextSize::Larger)));
+        assert_eq!((c.theme, c.mode), (Some(Theme::FloraRed), Some(ModePref::Dark)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1858,7 +1883,7 @@ mod tests {
             r#"{"endpoints": {"profile": "trial", "s3": "http://127.0.0.1:9000"}}"#,
         )
         .unwrap();
-        AzlinConfig::set_look(&path, Some(Theme::Flat), ModePref::Dark).unwrap();
+        AzlinConfig::choose(&path, &[Choice::Theme(Theme::Flat), Choice::Mode(ModePref::Dark)]).unwrap();
         let (c, problem) = AzlinConfig::load(&path);
         assert_eq!(problem, None);
         assert_eq!(c.theme, Some(Theme::Flat));
@@ -2280,8 +2305,8 @@ mod tests {
         assert_eq!(config.trust.pems(None, None), Ok(TrustPems::default()));
     }
 
-    /// What the apps do when the look changes - `AzlinConfig::set_look`, the call `save_settings`
-    /// makes on its file thread - never replaces a broken file: AzMaps saves after every pan, so
+    /// What the apps do when a person chose a look - `AzlinConfig::choose`, on a file thread - never
+    /// replaces a broken file: AzMaps saved after every pan, so
     /// the next pan after a typo wrote `{"mode": ..}` over the client secret, the pins and the
     /// update policy (`update()` started from the default). The bytes are as they were.
     #[test]
@@ -2290,7 +2315,7 @@ mod tests {
         let path = dir.path().join(CONFIG_DIR).join(CONFIG_FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, TYPO).unwrap();
-        let error = AzlinConfig::set_look(&path, Some(Theme::Flat), ModePref::Light)
+        let error = AzlinConfig::choose(&path, &[Choice::Theme(Theme::Flat), Choice::Mode(ModePref::Light)])
             .expect_err("a broken file is not written over");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("left as it is"), "{error}");
@@ -2330,7 +2355,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        AzlinConfig::set_look(&path, Some(Theme::Flat), ModePref::Dark).unwrap();
+        AzlinConfig::choose(&path, &[Choice::Theme(Theme::Flat), Choice::Mode(ModePref::Dark)]).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode, 0o600,
@@ -2350,7 +2375,7 @@ mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
         // A new config in a new folder: the folder is private too.
         let fresh = dir.path().join("fresh").join(CONFIG_DIR).join(CONFIG_FILE);
-        AzlinConfig::set_look(&fresh, None, ModePref::Light).unwrap();
+        AzlinConfig::choose(&fresh, &[Choice::Mode(ModePref::Light)]).unwrap();
         let folder = std::fs::metadata(fresh.parent().unwrap())
             .unwrap()
             .permissions()

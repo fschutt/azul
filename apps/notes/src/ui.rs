@@ -17,7 +17,7 @@ use azul::{
     css::{DarkLightMode, EventFilter},
     dialog::{FileDialog, FileOpenResult},
     dom::{AttributeType, Dom, VirtualKeyCode},
-    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
+    option::{OptionFileTypeList, OptionString},
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     vec::StringVec,
@@ -969,29 +969,14 @@ fn sheet_ok(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) -> Update {
     }
 }
 
-/// Applies the app theme / mode and keeps it in the settings.
+/// A theme or a mode was chosen: the kit's own way.
 pub(crate) fn set_look(info: &mut CallbackInfo, _app: &RefAny, s: &mut AppState, theme: Option<&str>, mode: Option<&str>) {
-    {
-        let mut kit_ref = s.kit.clone();
-        let Some(mut k) = kit_ref.downcast_mut::<kit::Kit>() else {
-            return;
-        };
-        if let Some(theme) = theme.and_then(Theme::parse) {
-            k.settings.theme = theme;
-            k.args.theme = None;
-            info.set_theme(theme.name());
-        }
-        if let Some(mode) = mode.and_then(ModePref::parse) {
-            k.settings.mode = mode;
-            k.args.mode = None;
-            info.set_mode(match mode {
-                ModePref::Light => OptionDarkLightMode::Some(DarkLightMode::Light),
-                ModePref::Dark => OptionDarkLightMode::Some(DarkLightMode::Dark),
-                ModePref::System => OptionDarkLightMode::None,
-            });
-        }
+    if let Some(theme) = theme.and_then(Theme::parse) {
+        kit::choose_theme(&s.kit, info, theme);
     }
-    kit::save_settings(&s.kit, info);
+    if let Some(mode) = mode.and_then(ModePref::parse) {
+        kit::choose_mode(&s.kit, info, mode);
+    }
 }
 
 /// Writes AzNotes' values into the kit's settings file (on a Thread).

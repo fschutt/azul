@@ -295,6 +295,82 @@ impl LanguagePref {
     }
 }
 
+/// The size of the text of the Azlin apps: the system's own size, or one that the person chose for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextSize {
+    /// As large as the system says.
+    #[default]
+    System,
+    Normal,
+    Large,
+    Larger,
+    Largest,
+}
+
+impl TextSize {
+    /// Every choice, in the order the settings page lists them.
+    pub const ALL: [TextSize; 5] =
+        [TextSize::System, TextSize::Normal, TextSize::Large, TextSize::Larger, TextSize::Largest];
+
+    /// The name in the shared config: `system`, or the size in percent.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            TextSize::System => "system",
+            TextSize::Normal => "100",
+            TextSize::Large => "115",
+            TextSize::Larger => "130",
+            TextSize::Largest => "150",
+        }
+    }
+
+    /// How large the text is against the designed size; `None`: what the system says.
+    #[must_use]
+    pub const fn factor(self) -> Option<f32> {
+        match self {
+            TextSize::System => None,
+            TextSize::Normal => Some(1.0),
+            TextSize::Large => Some(1.15),
+            TextSize::Larger => Some(1.3),
+            TextSize::Largest => Some(1.5),
+        }
+    }
+
+    /// Its name on the settings page, a key of appkit's resources.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            TextSize::System => "kit-text-size-system",
+            TextSize::Normal => "kit-text-size-100",
+            TextSize::Large => "kit-text-size-115",
+            TextSize::Larger => "kit-text-size-130",
+            TextSize::Largest => "kit-text-size-150",
+        }
+    }
+
+    /// A choice by name, any case, surrounding blanks ignored.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<TextSize> {
+        let name = name.trim();
+        TextSize::ALL.into_iter().find(|size| size.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The position in [`TextSize::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        TextSize::ALL.iter().position(|size| *size == self).unwrap_or(0)
+    }
+}
+
+/// One thing a person chose for all Azlin apps on the page General: what one press changes in the shared config, and nothing beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Theme(Theme),
+    Mode(ModePref),
+    Language(LanguagePref),
+    TextSize(TextSize),
+}
+
 /// What an app tells the parser about itself.
 #[derive(Clone, Copy, Debug)]
 pub struct AppSpec {
@@ -379,6 +455,17 @@ pub fn help(spec: &AppSpec) -> String {
 }
 
 impl AppArgs {
+    /// A person chose this in the window: a switch of the command line no longer wins over it.
+    pub fn forget(&mut self, choice: Choice) {
+        match choice {
+            Choice::Theme(_) => self.theme = None,
+            Choice::Mode(_) => self.mode = None,
+            Choice::Language(_) => self.language = None,
+            // there is no switch for it
+            Choice::TextSize(_) => {}
+        }
+    }
+
     /// Parses `argv` WITHOUT the program name. `Err` carries the message to
     /// print: the usage for `-h` / `--help`, otherwise what was wrong.
     pub fn parse<I, S>(spec: &AppSpec, argv: I) -> Result<AppArgs, String>

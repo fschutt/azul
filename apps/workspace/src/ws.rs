@@ -1324,6 +1324,12 @@ impl Ws {
         self.drafts.whose = None;
     }
 
+    /// Opens `section` at `view`; at its first one while it does not have that one.
+    pub(crate) fn open_view(&mut self, section: Section, view: View) {
+        self.open_section(section);
+        self.tab = self.views().iter().position(|one| *one == view).unwrap_or(0);
+    }
+
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
     /// store, and the person has not opened the keyring yet.
     pub(crate) fn servers_wait_for_keys(&self) -> bool {

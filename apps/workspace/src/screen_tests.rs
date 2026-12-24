@@ -57,7 +57,8 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
     for applying in [false, true] {
         assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 1));
-        assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 2));
+        assert_eq!(start_place(Some("settings"), applying), (Section::Settings, 0));
+        assert_eq!(start_place(Some("channel"), applying), (Section::Updates, 2));
         let (section, tab) = start_place(Some("requests"), applying);
         assert_eq!((section, section.view_at(tab)), (Section::Pages, crate::ws_nav::View::Requests));
     }
@@ -68,7 +69,7 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
     assert_eq!(start_place(None, true), (Section::Updates, 1), "an app that asked for its update");
     for name in SCREENS {
         let (section, _) = start_place(Some(name), false);
-        assert!(matches!(section, Section::Overview | Section::Updates), "{name}");
+        assert!(matches!(section, Section::Overview | Section::Updates | Section::Settings), "{name}");
     }
 }
 
@@ -81,8 +82,10 @@ fn updates_shows_the_servers_first_and_an_apps_line_opens_the_apps() {
     assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Fleet, "workspace"));
     begin(&mut m, Some("apps"), false);
     assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Apps, "apps"));
+    begin(&mut m, Some("channel"), false);
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Channel, "channel"));
     begin(&mut m, Some("settings"), false);
-    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Channel, "settings"));
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::General, "settings"));
 }
 
 #[test]

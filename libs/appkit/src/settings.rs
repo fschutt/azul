@@ -9,17 +9,23 @@
 //! start; writing is stable (sorted keys, pretty-printed) so the file diffs
 //! cleanly under version control or a sync.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::args::{AppArgs, LanguagePref, ModePref, Theme};
+use crate::args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme};
 
 /// The settings file's name in the app's folder.
 pub const SETTINGS_FILE: &str = "settings.json";
 
 /// The value of the language of the app's words ([`AppSettings::language`]).
 pub const LANGUAGE_KEY: &str = "language";
+
+/// The value of the size of the text ([`AppSettings::text_size`]).
+pub const TEXT_SIZE_KEY: &str = "text_size";
 
 /// The file as stored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +70,37 @@ impl AppSettings {
                     .insert(LANGUAGE_KEY.to_string(), other.name().to_string());
             }
         }
+    }
+
+    /// The size of the text (`values["text_size"]`; the system's when absent).
+    #[must_use]
+    pub fn text_size(&self) -> TextSize {
+        self.values.get(TEXT_SIZE_KEY).and_then(|name| TextSize::parse(name)).unwrap_or(TextSize::System)
+    }
+
+    /// Takes over what a person chose.
+    pub fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Theme(theme) => self.theme = theme,
+            Choice::Mode(mode) => self.mode = mode,
+            Choice::Language(language) => self.set_language(language),
+            Choice::TextSize(TextSize::System) => {
+                self.values.remove(TEXT_SIZE_KEY);
+            }
+            Choice::TextSize(size) => self.set(TEXT_SIZE_KEY, size.name()),
+        }
+    }
+
+    /// The choices that lead from `before` to these settings: what Cancel puts back into the shared config.
+    #[must_use]
+    pub fn choices_since(&self, before: &AppSettings) -> Vec<Choice> {
+        let changed = [
+            (self.theme != before.theme).then_some(Choice::Theme(self.theme)),
+            (self.mode != before.mode).then_some(Choice::Mode(self.mode)),
+            (self.language() != before.language()).then_some(Choice::Language(self.language())),
+            (self.text_size() != before.text_size()).then_some(Choice::TextSize(self.text_size())),
+        ];
+        changed.into_iter().flatten().collect()
     }
 
     /// Reads a settings file. Never fails: what cannot be read is the default,
@@ -158,6 +195,29 @@ impl AppSettings {
     }
 }
 
+/// The settings file on its way to the disk. Two saves shortly after each other run on two threads: the one that writes later writes the
+/// newest settings, never the older ones it was started with.
+#[derive(Debug, Default)]
+pub struct Outbox {
+    newest: Mutex<Option<Vec<u8>>>,
+    /// Held while the file is written.
+    writer: Mutex<()>,
+}
+
+impl Outbox {
+    /// `bytes` are what the file has to hold now.
+    pub fn put(&self, bytes: Vec<u8>) {
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+    }
+
+    /// Hands the newest settings to `write`; `None`: another thread has written them already.
+    pub fn send<T>(&self, write: impl FnOnce(Vec<u8>) -> T) -> Option<T> {
+        let _one_at_a_time = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner).take();
+        newest.map(write)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +281,35 @@ mod tests {
         assert!(s.get_bool("grouping", true) && !s.get_bool("grouping", false));
         s.set_bool("grouping", false);
         assert_eq!(s.get("grouping"), Some("false"));
+    }
+
+    #[test]
+    fn two_saves_write_the_newest_settings_once() {
+        let outbox = Outbox::default();
+        outbox.put(b"old".to_vec());
+        outbox.put(b"new".to_vec());
+        assert_eq!(outbox.send(|bytes| bytes), Some(b"new".to_vec()));
+        assert_eq!(outbox.send(|bytes| bytes), None, "nothing is written twice");
+    }
+
+    #[test]
+    fn a_choice_changes_one_thing_and_the_way_back_names_the_same_things() {
+        let before = AppSettings::default();
+        let mut now = before.clone();
+        assert_eq!(now.choices_since(&before), vec![]);
+        now.choose(Choice::Mode(ModePref::Dark));
+        assert_eq!(now.choices_since(&before), vec![Choice::Mode(ModePref::Dark)]);
+        now.choose(Choice::Language(LanguagePref::German));
+        now.choose(Choice::TextSize(TextSize::Larger));
+        assert_eq!((now.theme, now.language(), now.text_size()), (before.theme, LanguagePref::German, TextSize::Larger));
+        assert_eq!(
+            before.choices_since(&now),
+            vec![Choice::Mode(ModePref::System), Choice::Language(LanguagePref::System), Choice::TextSize(TextSize::System)]
+        );
+        for choice in before.choices_since(&now) {
+            now.choose(choice);
+        }
+        assert_eq!(now, before);
     }
 
     #[test]

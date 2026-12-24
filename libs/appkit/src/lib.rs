@@ -266,6 +266,8 @@ pub mod text_ribbon;
 #[cfg(feature = "azul")]
 pub mod share;
 #[cfg(feature = "azul")]
+pub(crate) mod shared_look;
+#[cfg(feature = "azul")]
 pub mod shell;
 #[cfg(feature = "azul")]
 pub mod sidebar;

@@ -63,7 +63,7 @@ fn the_config_file_is_written_by_edit_and_by_nothing_else() {
         "the write that puts the config in place is no longer private to the type"
     );
     // ... and `edit` is the only caller.
-    let edit = between(code, "    pub fn edit(", "    pub fn set_look(");
+    let edit = between(code, "    pub fn edit(", "    pub fn choose(");
     assert_eq!(
         edit.matches("config.write(path)").count(),
         1,

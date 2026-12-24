@@ -76,13 +76,13 @@ The Mail section on a desktop window (1280 x 800, flora): the people with their 
 
 ## workspace_desktop_updates_and_settings
 
-Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
+Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
 
 1. Updates: the installed apps and their versions
 2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-4. Settings, Services: what the app talks to, and why
-5. Settings, Language
+3. Settings, General: the language, light or dark, the design
+4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+5. Settings, Services: what the app talks to, and why
 
 ## workspace_desktop_sheets
 
@@ -452,13 +452,13 @@ The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people w
 
 ## workspace_phone_updates_and_settings
 
-Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
 
 1. Updates: the installed apps and their versions
 2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-4. Settings, Services: what the app talks to, and why
-5. Settings, Language
+3. Settings, General: the language, light or dark, the design
+4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+5. Settings, Services: what the app talks to, and why
 
 ## workspace_phone_sheets
 

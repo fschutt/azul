@@ -14,10 +14,9 @@ use azul_appkit::{
 };
 
 use azul::{
-    css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
     image::{RawImageData, TextRasterStyle},
-    option::{OptionDarkLightMode, OptionFileTypeList},
+    option::OptionFileTypeList,
     prelude::*,
     widgets::{
         CheckBoxState, ColorInputState, DialogState, NumberInputState, OnTextInputReturn, SegmentedState,
@@ -132,14 +131,6 @@ pub enum Command {
     TextCancel,
     /// azlin-appkit's settings page (Appearance, Data, Shortcuts, About).
     Settings,
-}
-
-/// `f` on the kit (its settings, its switches).
-fn with_kit(app: &PhotoApp, f: impl FnOnce(&mut kit::Kit)) {
-    let mut handle = app.kit.clone();
-    if let Some(mut k) = handle.downcast_mut::<kit::Kit>() {
-        f(&mut k);
-    };
 }
 
 /// A button's payload: the app and its command.
@@ -600,29 +591,14 @@ fn run_now(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
         Command::Fit => app.s.fit(),
         Command::ActualPixels => app.s.actual_pixels(),
         Command::Mode(dark) => {
-            // Remembered in photo/settings.json, like the settings page's choice.
-            let mode = if dark { ModePref::Dark } else { ModePref::Light };
-            with_kit(app, |k| {
-                k.settings.mode = mode;
-                k.args.mode = None;
-            });
-            info.set_mode(OptionDarkLightMode::Some(if dark {
-                DarkLightMode::Dark
-            } else {
-                DarkLightMode::Light
-            }));
-            kit::save_settings(&app.kit, info);
+            // The settings page's own choice.
+            kit::choose_mode(&app.kit, info, if dark { ModePref::Dark } else { ModePref::Light });
             return Update::DoNothing;
         }
         Command::Theme(name) => {
             let theme = Theme::parse(name).unwrap_or_default();
-            with_kit(app, |k| {
-                k.settings.theme = theme;
-                k.args.theme = None;
-            });
             app.theme = theme.name().to_string();
-            info.set_theme(theme.name());
-            kit::save_settings(&app.kit, info);
+            kit::choose_theme(&app.kit, info, theme);
             return Update::DoNothing;
         }
         Command::Settings => {

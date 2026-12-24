@@ -1,12 +1,10 @@
-//! Settings: the storage question (where the storage is, two optional fields), the services the
-//! workspace talks to, and the language. The storage fields are the ones of the first install
+//! Settings: what every Azlin app's settings begin with (the kit's General: the language, light or
+//! dark, the design), the storage question (where the storage is, two optional fields) and the
+//! services the workspace talks to. The storage fields are the ones of the first install
 //! page (`storage`): one answer, kept in the shared config.
 
 use azul::prelude::*;
-use azul_appkit::{
-    l10n::t,
-    ui::{language_switch, Kit},
-};
+use azul_appkit::{l10n::t, ui::general};
 
 use crate::{
     storage,
@@ -19,8 +17,8 @@ use crate::{
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match m.ws.view() {
         View::Services => services(m, app),
-        View::Language => language(m),
-        _ => page_of("workspace-page-storage", vec![storage::section(m, app)]),
+        View::Storage => page_of("workspace-page-storage", vec![storage::section(m, app)]),
+        _ => page_of("workspace-page-general", vec![general(&m.kit)]),
     }
 }
 
@@ -54,11 +52,4 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
         rows.push(card("workspace-services-account", account));
     }
     frame_page("workspace-page-services", rows)
-}
-
-/// The language of the window: the kit's switch, which keeps the choice in the settings of the app.
-fn language(m: &Manager) -> Dom {
-    let mut kit = m.kit.clone();
-    let now = kit.downcast_ref::<Kit>().map(|k| k.language()).unwrap_or_default();
-    frame_page("workspace-page-language", vec![language_switch(&m.kit, now)])
 }
