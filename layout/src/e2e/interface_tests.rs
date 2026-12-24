@@ -73,6 +73,16 @@ fn everything_that_is_selected_stands_there() {
     assert!(words.iter().all(|(_, can)| *can != "no"), "Select All leaves the interface alone: {lines:#?}");
 }
 
+/// Whatever window the runner has: a strip is measured, or the window has none and no line speaks of one.
+#[test]
+fn the_top_of_the_window_is_measured_where_it_has_a_strip() {
+    let lines = report("top", &[]);
+    for line in lines.iter().filter(|line| line["is"] == "top") {
+        assert!(line["free"].as_u64() <= line["of"].as_u64(), "{line}");
+    }
+    assert!(lines.iter().any(|line| line["is"] == "top") || !lines.iter().any(|line| line["is"] == "dead" || line["is"] == "covered"), "{lines:#?}");
+}
+
 #[test]
 fn a_run_without_the_setting_writes_nothing() {
     let test: E2eTest = serde_json::from_value(json!({ "name": "none", "steps": [{ "op": "mount", "html": [PAGE] }] })).expect("a test");
