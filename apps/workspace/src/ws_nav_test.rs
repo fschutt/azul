@@ -41,7 +41,7 @@ fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
-    for word in ["versions", "keys", "names", "mailboxes", "setup", "groups", "permissions", "secrets", "links", "apps", "channel", "storage", "services", "language"] {
+    for word in ["versions", "keys", "names", "mailboxes", "setup", "groups", "permissions", "secrets", "links", "apps", "channel", "general", "storage", "services"] {
         assert!(labels.contains(&word), "{word} has a row");
     }
 }
@@ -77,7 +77,7 @@ fn a_row_says_which_section_and_view_it_opens() {
     let mail = rows.iter().find(|row| row.label == "mail").map(|row| of_tag(row.tag));
     assert_eq!(mail, Some(Some((Section::Mail, None))));
     let services = rows.iter().find(|row| row.label == "services").map(|row| (of_tag(row.tag), row.dom_id.clone()));
-    assert_eq!(services, Some((Some((Section::Settings, Some(1))), "workspace-nav-settings-1".to_string())));
+    assert_eq!(services, Some((Some((Section::Settings, Some(2))), "workspace-nav-settings-2".to_string())));
 }
 
 #[test]

@@ -356,6 +356,8 @@ pub fn start() {
         }
     };
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.clone());
+    // Dark until the user picks a mode (like Spotify).
+    kit::mode_until_chosen(&kit_ref, ModePref::Dark);
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
@@ -365,7 +367,6 @@ pub fn start() {
     let _language = language
         .filter(|l| *l != azul_appkit::args::LanguagePref::System)
         .map(|language| azul_appkit::l10n::set_locale(language.tag()));
-    dark_by_default(&kit_ref);
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
@@ -381,19 +382,6 @@ pub fn start() {
         on_window_created,
     );
     azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
-}
-
-/// AzMusic is dark until the user picks a mode (like Spotify): with no `--mode` and no settings
-/// file yet, the mode is Dark (kept in the file with the first save); a mode the user picked -
-/// light, dark or the system's - is followed.
-fn dark_by_default(kit_ref: &RefAny) {
-    let mut kit = kit_ref.clone();
-    if let Some(mut k) = kit.downcast_mut::<kit::Kit>() {
-        let saved = azul_appkit::data::local_path(&k.data_root, &k.settings_key()).exists();
-        if k.args.mode.is_none() && !saved {
-            k.settings.mode = ModePref::Dark;
-        }
-    };
 }
 
 // ==== The data: library.json and the playlists, through the Drive on a Thread ====

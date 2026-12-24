@@ -44,9 +44,10 @@ pub(crate) enum View {
     Channel,
     /// The servers of every network with the versions they run: the last tab of the Updates section.
     Fleet,
+    /// What every Azlin app's settings begin with (the kit's General): the language, light or dark, the design.
+    General,
     Storage,
     Services,
-    Language,
     People,
     Groups,
     Permissions,
@@ -175,7 +176,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-settings",
         icon: "settings",
         id: "workspace-nav-settings",
-        views: &[View::Storage, View::Services, View::Language],
+        views: &[View::General, View::Storage, View::Services],
     },
 ];
 
@@ -245,9 +246,9 @@ impl View {
             View::Apps => "azworkspace-view-apps",
             View::Channel => "azworkspace-view-channel",
             View::Fleet => "azworkspace-view-fleet",
+            View::General => "azworkspace-view-general",
             View::Storage => "azworkspace-view-storage",
             View::Services => "azworkspace-view-services",
-            View::Language => "azworkspace-view-language",
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",

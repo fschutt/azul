@@ -275,7 +275,7 @@ use crate::{
 /// The names `--screen` takes. Every start opens the frame of the workspace; the names of the old screens open
 /// the section that took their place (`apps` and `settings`: Updates; `wizard`: the Overview, whose card starts the
 /// install).
-pub const SCREENS: [&str; 6] = ["auto", "workspace", "wizard", "apps", "settings", "updates"];
+pub const SCREENS: [&str; 7] = ["auto", "workspace", "wizard", "apps", "channel", "settings", "updates"];
 
 /// What azlin-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
@@ -319,7 +319,8 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     let updates = |view| (Section::Updates, ws_monitor::tab_of(Section::Updates, view).unwrap_or(0));
     match name {
         Some("apps" | "updates") => updates(View::Apps),
-        Some("settings") => updates(View::Channel),
+        Some("channel") => updates(View::Channel),
+        Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
         _ => (Section::Overview, 0),
@@ -389,7 +390,8 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
         return "wizard";
     }
     match (m.ws.section, m.ws.view()) {
-        (ws_nav::Section::Updates, ws_nav::View::Channel) => "settings",
+        (ws_nav::Section::Updates, ws_nav::View::Channel) => "channel",
+        (ws_nav::Section::Settings, ws_nav::View::General) => "settings",
         (ws_nav::Section::Updates, ws_nav::View::Apps) => "apps",
         _ => "workspace",
     }
@@ -900,6 +902,12 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return if leaves { Update::RefreshDom } else { ws_flow::press(&mut data, &mut info, button) };
     }
     match key {
+        // the settings, as in every Azlin app
+        Some(VirtualKeyCode::Comma) if info.get_key_modifiers().primary_down() && nothing_over => {
+            drop(guard);
+            info.prevent_default();
+            return ws_actions::run(&mut data, &mut info, ws_actions::Act::Open(ws_nav::Section::Settings));
+        }
         Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
         Some(VirtualKeyCode::Escape) if m.about_open || m.confirm_uninstall.is_some() => {
             m.about_open = false;

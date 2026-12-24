@@ -26,9 +26,52 @@ use crate::{
     ui::{save_with, Kit},
 };
 
+/// What the shared config says of the look; `None`: nobody chose it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub(crate) theme: Option<Theme>,
+    pub(crate) mode: Option<ModePref>,
+    pub(crate) language: Option<LanguagePref>,
+    pub(crate) text_size: Option<TextSize>,
+}
+
+/// `now`, when it is another one than `before`.
+fn changed<T: PartialEq>(now: Option<T>, before: Option<T>) -> Option<T> {
+    now.filter(|now| before.as_ref() != Some(now))
+}
+
+impl Look {
+    pub(crate) fn of(config: &AzlinConfig) -> Look {
+        Look { theme: config.theme, mode: config.mode, language: config.language, text_size: config.text_size }
+    }
+
+    pub(crate) fn choices(self) -> Vec<Choice> {
+        let said = [
+            self.theme.map(Choice::Theme),
+            self.mode.map(Choice::Mode),
+            self.language.map(Choice::Language),
+            self.text_size.map(Choice::TextSize),
+        ];
+        said.into_iter().flatten().collect()
+    }
+
+    /// What was chosen since the file said `before`. Not the rest: an app may show another mode than the file says until a person
+    /// chooses one (`ui::mode_until_chosen`), and a new language does not change that.
+    pub(crate) fn since(self, before: Look) -> Look {
+        Look {
+            theme: changed(self.theme, before.theme),
+            mode: changed(self.mode, before.mode),
+            language: changed(self.language, before.language),
+            text_size: changed(self.text_size, before.text_size),
+        }
+    }
+}
+
 /// The choices on their way into the shared config.
 pub(crate) struct SharedLook {
     path: PathBuf,
+    /// What the file said when the app started.
+    at_start: Look,
     /// In the order in which they were made; one leaves the list when it was written, or when it could not be.
     waiting: Mutex<Vec<Choice>>,
     /// Held while the file is written, so that a later choice is never written before an earlier one.
@@ -40,12 +83,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SharedLook {
-    pub(crate) fn new(path: PathBuf) -> SharedLook {
-        SharedLook { path, waiting: Mutex::new(Vec::new()), writer: Mutex::new(()) }
+    pub(crate) fn new(path: PathBuf, at_start: Look) -> SharedLook {
+        SharedLook { path, at_start, waiting: Mutex::new(Vec::new()), writer: Mutex::new(()) }
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn at_start(&self) -> Look {
+        self.at_start
     }
 
     /// Remembers `choices` for the next [`SharedLook::write`].
@@ -96,7 +143,7 @@ fn show_text_size(info: &mut CallbackInfo, size: TextSize) {
 }
 
 /// Whether `choice` is one that this app takes: a pinned app has a design of its own.
-fn takes(kit: &Kit, choice: Choice) -> bool {
+pub(crate) fn takes(kit: &Kit, choice: Choice) -> bool {
     match choice {
         Choice::Theme(_) => kit.pinned_theme.is_none(),
         Choice::Mode(_) | Choice::Language(_) | Choice::TextSize(_) => true,
@@ -150,31 +197,33 @@ impl Stamp {
 
 struct Watch {
     kit: RefAny,
-    seen: Stamp,
+    /// The file as it was last looked at; `None`: not yet.
+    seen: Option<Stamp>,
+    /// What it said then.
+    said: Look,
 }
 
 /// Looks every second whether another app wrote the shared config, and shows what was chosen there. An app without a shared config
 /// (`AZLIN_CONFIG=off`, a `--shot` run) has nothing to look at.
 pub(crate) fn watch(kit_ref: &RefAny, info: &mut CallbackInfo) {
     let mut kit = kit_ref.clone();
-    let Some(seen) = kit.downcast_ref::<Kit>().and_then(|k| k.shared.as_ref().map(|shared| Stamp::of(shared.path()))) else {
+    let Some(said) = kit.downcast_ref::<Kit>().and_then(|k| k.shared.as_ref().map(|shared| shared.at_start())) else {
         return;
     };
-    let timer = Timer::create(RefAny::new(Watch { kit: kit_ref.clone(), seen }), on_look, info.get_system_time_fn())
+    let timer = Timer::create(RefAny::new(Watch { kit: kit_ref.clone(), seen: None, said }), on_look, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(LOOK_EVERY_MS)));
     info.add_timer(TimerId::unique(), timer);
 }
 
-/// What `config` says that `kit` does not show yet, and may take: a switch of the command line wins for its run.
-pub(crate) fn news(kit: &Kit, config: &AzlinConfig) -> Vec<Choice> {
-    let switched = &kit.args;
-    let said = [
-        config.theme.filter(|theme| switched.theme.is_none() && *theme != kit.settings.theme).map(Choice::Theme),
-        config.mode.filter(|mode| switched.mode.is_none() && *mode != kit.settings.mode).map(Choice::Mode),
-        config.language.filter(|language| switched.language.is_none() && *language != kit.settings.language()).map(Choice::Language),
-        config.text_size.filter(|size| *size != kit.settings.text_size()).map(Choice::TextSize),
-    ];
-    said.into_iter().flatten().filter(|choice| takes(kit, *choice)).collect()
+/// What of `chosen` this app takes and does not show yet: a switch of the command line wins for its run.
+pub(crate) fn news(kit: &Kit, chosen: Look) -> Vec<Choice> {
+    let shows = |choice: Choice| match choice {
+        Choice::Theme(theme) => kit.args.theme.is_some() || kit.settings.theme == theme,
+        Choice::Mode(mode) => kit.args.mode.is_some() || kit.settings.mode == mode,
+        Choice::Language(language) => kit.args.language.is_some() || kit.settings.language() == language,
+        Choice::TextSize(size) => kit.settings.text_size() == size,
+    };
+    chosen.choices().into_iter().filter(|choice| takes(kit, *choice) && !shows(*choice)).collect()
 }
 
 extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -192,7 +241,7 @@ extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     if shared.is_ahead() {
         return TimerCallbackReturn::continue_unchanged();
     }
-    let now = Stamp::of(shared.path());
+    let now = Some(Stamp::of(shared.path()));
     if now == watch.seen {
         return TimerCallbackReturn::continue_unchanged();
     }
@@ -202,7 +251,9 @@ extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         // no file, or one that is no config: the windows stay as they are
         ConfigState::Absent | ConfigState::Broken { .. } => return TimerCallbackReturn::continue_unchanged(),
     };
-    let news = news(&k, &config);
+    let look = Look::of(&config);
+    let news = news(&k, look.since(watch.said));
+    watch.said = look;
     if news.is_empty() {
         return TimerCallbackReturn::continue_unchanged();
     }

@@ -23,8 +23,7 @@ pub(crate) fn open(ws: &mut Ws) {
 
 /// Shows a view of the updates: the servers, the apps of this computer, or their channel.
 pub(crate) fn open_view(ws: &mut Ws, view: View) {
-    ws.open_section(Section::Updates);
-    ws.tab = ws.views().iter().position(|v| *v == view).unwrap_or(0);
+    ws.open_view(Section::Updates, view);
 }
 
 fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {

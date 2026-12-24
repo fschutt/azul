@@ -440,10 +440,11 @@ fn with_remembered(
     settings
 }
 
-/// Keeps the values in effect in settings.json (one write, on a Thread):
+/// Keeps the values in effect in settings.json (on a Thread):
 /// the appearance as the kit's theme and mode (the next start opens in
 /// them), every other setting under `setting.<id>`.
 fn remember(st: &Setup, info: &mut CallbackInfo) {
+    let (mut chosen_theme, mut chosen_mode) = (None, None);
     {
         let mut kit_ref = st.kit.clone();
         let Some(mut k) = kit_ref.downcast_mut::<kit::Kit>() else {
@@ -454,20 +455,20 @@ fn remember(st: &Setup, info: &mut CallbackInfo) {
             match id {
                 "appearance.theme" => {
                     // Flora keeps the stone the user chose (a spin, `flora:green`).
-                    k.settings.theme = match (setting.applied.as_index(), k.settings.theme) {
+                    let theme = match (setting.applied.as_index(), k.settings.theme) {
                         (1, current) if current.is_flora() => current,
                         (1, _) => Theme::Flora,
                         _ => Theme::Flat,
                     };
-                    k.args.theme = None;
+                    chosen_theme = (theme != k.settings.theme).then_some(theme);
                 }
                 "appearance.mode" => {
-                    k.settings.mode = match setting.applied.as_index() {
+                    let mode = match setting.applied.as_index() {
                         0 => ModePref::Light,
                         1 => ModePref::Dark,
                         _ => ModePref::System,
                     };
-                    k.args.mode = None;
+                    chosen_mode = (mode != k.settings.mode).then_some(mode);
                 }
                 _ => {
                     if let Some(text) = stored(&setting.applied) {
@@ -478,6 +479,12 @@ fn remember(st: &Setup, info: &mut CallbackInfo) {
         }
     }
     kit::save_settings(&st.kit, info);
+    if let Some(theme) = chosen_theme {
+        kit::choose_theme(&st.kit, info, theme);
+    }
+    if let Some(mode) = chosen_mode {
+        kit::choose_mode(&st.kit, info, mode);
+    }
 }
 
 /// The settings window's table: every kind of setting.

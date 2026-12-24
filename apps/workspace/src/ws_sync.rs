@@ -546,7 +546,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
                 ws.notice = Some(Words::new("azworkspace-sync-exported"));
             }
         }
-        SyncAct::AddStorage => ws.open_section(Section::Settings),
+        SyncAct::AddStorage => ws.open_view(Section::Settings, View::Storage),
     }
 }
 

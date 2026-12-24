@@ -200,7 +200,7 @@ pub fn start() {
     // TERM / COLORTERM for the terminal panel's shells (before any thread exists).
     azul_termkit::pane::setup_env();
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.kit.clone());
-    dark_by_default(&kit_ref, &args.kit);
+    dark_by_default(&kit_ref);
     let data_root = {
         let mut k = kit_ref.clone();
         let root = k.downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
@@ -264,37 +264,12 @@ pub fn start() {
     azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
-/// VSCode's default: dark until the user picks a mode - a `--mode` switch,
-/// or the settings page's Mode, which the settings file keeps. (The kit's
-/// own default follows the OS, which is what a phone keeps.) The settings
-/// page shows Dark then, and a save of the settings keeps it.
-fn dark_by_default(kit_ref: &RefAny, args: &AppArgs) {
-    if args.mode.is_some() {
-        return;
+/// VSCode's default: dark until the user picks a mode. A phone follows the system's light or dark (the way every phone app does, and
+/// what the system's own switch is for): the dark default is the desktop editor's.
+fn dark_by_default(kit_ref: &RefAny) {
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
+        kit::mode_until_chosen(kit_ref, ModePref::Dark);
     }
-    // A phone follows the system's light or dark (the way every phone app does, and what the system's own switch
-    // is for); the dark default is the desktop editor's, as VSCode's.
-    if cfg!(any(target_os = "android", target_os = "ios")) {
-        return;
-    }
-    let mut kit_ref = kit_ref.clone();
-    let Some(mut k) = kit_ref.downcast_mut::<kit::Kit>() else {
-        return;
-    };
-    let file = azul_appkit::data::local_path(&k.data_root, &k.settings_key());
-    if !names_a_mode(&file) {
-        k.settings.mode = ModePref::Dark;
-    }
-}
-
-/// Whether the settings file at `path` names a mode (no file, a file that
-/// is not JSON or an empty `mode`: no).
-fn names_a_mode(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|file| file.get("mode").and_then(|m| m.as_str()).map(|m| !m.trim().is_empty()))
-        .unwrap_or(false)
 }
 
 /// The recent folders the settings keep.

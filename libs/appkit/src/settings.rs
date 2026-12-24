@@ -9,7 +9,10 @@
 //! start; writing is stable (sorted keys, pretty-printed) so the file diffs
 //! cleanly under version control or a sync.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +75,7 @@ impl AppSettings {
     /// The size of the text (`values["text_size"]`; the system's when absent).
     #[must_use]
     pub fn text_size(&self) -> TextSize {
-        self.values.get(TEXT_SIZE_KEY).and_then(|name| TextSize::parse(name)).unwrap_or_default()
+        self.values.get(TEXT_SIZE_KEY).and_then(|name| TextSize::parse(name)).unwrap_or(TextSize::System)
     }
 
     /// Takes over what a person chose.
@@ -192,6 +195,29 @@ impl AppSettings {
     }
 }
 
+/// The settings file on its way to the disk. Two saves shortly after each other run on two threads: the one that writes later writes the
+/// newest settings, never the older ones it was started with.
+#[derive(Debug, Default)]
+pub struct Outbox {
+    newest: Mutex<Option<Vec<u8>>>,
+    /// Held while the file is written.
+    writer: Mutex<()>,
+}
+
+impl Outbox {
+    /// `bytes` are what the file has to hold now.
+    pub fn put(&self, bytes: Vec<u8>) {
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+    }
+
+    /// Hands the newest settings to `write`; `None`: another thread has written them already.
+    pub fn send<T>(&self, write: impl FnOnce(Vec<u8>) -> T) -> Option<T> {
+        let _one_at_a_time = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner).take();
+        newest.map(write)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +281,15 @@ mod tests {
         assert!(s.get_bool("grouping", true) && !s.get_bool("grouping", false));
         s.set_bool("grouping", false);
         assert_eq!(s.get("grouping"), Some("false"));
+    }
+
+    #[test]
+    fn two_saves_write_the_newest_settings_once() {
+        let outbox = Outbox::default();
+        outbox.put(b"old".to_vec());
+        outbox.put(b"new".to_vec());
+        assert_eq!(outbox.send(|bytes| bytes), Some(b"new".to_vec()));
+        assert_eq!(outbox.send(|bytes| bytes), None, "nothing is written twice");
     }
 
     #[test]

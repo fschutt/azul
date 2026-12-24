@@ -83,10 +83,10 @@ kit-category-shortcuts = Tastenkombinationen
 kit-category-about = Info
 
 ## Allgemein: Darstellung und Sprache
-kit-section-appearance = Darstellung
+kit-section-appearance = Sprache und Darstellung
 kit-general-theme = Design
-kit-general-stone = Stein
-kit-general-mode = Modus
+kit-general-stone = Farbe
+kit-general-mode = Erscheinungsbild
 kit-general-language = Sprache
 kit-general-switch-overrides = Ein Schalter --theme, --mode oder --language setzt diese Einstellungen bis zum Neustart der App außer Kraft.
 kit-general-az-theme = AZ_THEME={ $value } legt das Design jeder App fest, die damit gestartet wird.
