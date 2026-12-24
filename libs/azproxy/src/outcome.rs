@@ -61,6 +61,14 @@ pub enum Cause {
     NotHeldBack,
     /// The next step of the command was not for this server.
     NotForIt,
+    /// The app of the version is not started: these secrets of it are not set on the server.
+    SecretUnset(Vec<String>),
+    /// The app of the version is starting.
+    AppStarts,
+    /// The app of the version does not answer.
+    AppDown,
+    /// The site is closed until its setup has run, or until its database says that it has.
+    NotSetUp,
     /// The site has no database on the server.
     NoDatabase,
     /// The database does not answer the server, or refuses it.
@@ -105,6 +113,10 @@ impl Cause {
             "site-needs-database" => Cause::NeedsDatabase,
             "server-busy" => Cause::Busy,
             "no-site" => Cause::NoSite,
+            "secret-unset" => Cause::SecretUnset(Vec::new()),
+            "app-starts" => Cause::AppStarts,
+            "app-down" => Cause::AppDown,
+            "not-set-up" => Cause::NotSetUp,
             NO_DATABASE => Cause::NoDatabase,
             DATABASE_CHECK => Cause::DatabaseCheck,
             "statements-fail" => Cause::StatementsFail,
@@ -145,6 +157,10 @@ impl answer::Cause for Cause {
             Cause::NotSeen => "not-seen",
             Cause::NotHeldBack => "not-held-back",
             Cause::NotForIt => "not-for-it",
+            Cause::SecretUnset(_) => "secret-unset",
+            Cause::AppStarts => "app-starts",
+            Cause::AppDown => "app-down",
+            Cause::NotSetUp => "not-set-up",
             Cause::NoDatabase => NO_DATABASE,
             Cause::DatabaseCheck => DATABASE_CHECK,
             Cause::StatementsFail => "statements-fail",

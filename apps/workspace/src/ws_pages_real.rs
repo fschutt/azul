@@ -348,7 +348,7 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                     Cause::AccessUnsure => refused = Some("azworkspace-pages-backend-access-unsure"),
                     Cause::AccessMissing => refused = Some("azworkspace-pages-backend-access-missing"),
                     // Every other cause has its sentence, and no words of its own in this window.
-                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
+                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::SecretUnset(_) | Cause::AppStarts | Cause::AppDown | Cause::NotSetUp | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
                 delivery.missed.push(server.clone());
             }
@@ -526,7 +526,7 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
 
 /// What does not work at a site on one server, as that server says it.
 fn troubles_of(services: &Services) -> Vec<PageTrouble> {
-    let failed = |state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| state.note.clone());
+    let failed = |state: &Option<ServiceState>| state.as_ref().filter(|state| matches!(state.word, Word::Failed | Word::NoSecret)).map(ServiceState::said);
     let mut troubles = Vec::new();
     troubles.extend(failed(&services.app).map(|note| PageTrouble::App { note }));
     troubles.extend(failed(&services.relay).map(|note| PageTrouble::Database { note }));

@@ -13,7 +13,7 @@ fn all() -> Vec<Cause> {
     let rest = [
         Cause::PinBudget, Cause::MemoryFull, Cause::Unsupported, Cause::NeedsDatabase, Cause::NoSite, Cause::VersionMissing, Cause::NoServer, Cause::Preparing, Cause::NotYet, Cause::NotSeen, Cause::NotHeldBack,
         Cause::NotForIt, Cause::NoDatabase, Cause::DatabaseCheck, Cause::StatementsFail, Cause::StatementsUnasked, Cause::SecretsStay, Cause::LogBroken, Cause::TooOld, Cause::Busy, Cause::AccessUnsure,
-        Cause::AccessMissing, Cause::MailRefused, Cause::Stranger,
+        Cause::AccessMissing, Cause::MailRefused, Cause::Stranger, Cause::SecretUnset(vec!["DB_PASSWORD".to_string()]), Cause::AppStarts, Cause::AppDown, Cause::NotSetUp,
     ];
     net.into_iter().chain(rest).collect()
 }

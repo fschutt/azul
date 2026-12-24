@@ -145,6 +145,8 @@ pub struct Outcome {
     pub secret_ok: Vec<String>,
     /// Each SQL site, with its place.
     pub sites: Vec<(String, Site)>,
+    /// Whether the code opens a database.
+    pub uses_database: bool,
     pub planner: Planner,
     pub sql: SqlMode,
     pub refusals: Vec<Refusal>,
@@ -434,6 +436,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     }
     let mut old_php = OldPhp::default();
     let mut sites: Vec<(String, Site)> = Vec::new();
+    let mut uses_database = false;
     let mut planner = Planner::new(request.site_key, "main", request.engine);
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let served = format!("{app_prefix}{}", if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) });
@@ -557,11 +560,14 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         for note in &rules.refused {
             refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text.replace("sdt.toml", "azproxy.json")), fix: "package with --overlay DIR, a folder beside the repository with a copy of that .htaccess without this line, and write what it did into .azproxy/azproxy.json; the old server must not get the copy".to_string() });
         }
+        uses_database = detect::requires_a_database(&tree, &detection.app_root)
+            || overlay.as_ref().is_some_and(|laid| laid.files.iter().filter(|file| detect::is_php_code(&file.path)).filter_map(|file| laid.read(&file.path)).any(|bytes| detect::opens_a_database(&bytes, &phpscan::lex(&bytes, true))));
         for relative in &detection.php_files {
             let path = format!("{app_prefix}{relative}");
             let Some(bytes) = tree.read(&path) else { continue };
             let lexed = phpscan::lex(&bytes, true);
             let found = phpscan::sites(&bytes, &lexed);
+            uses_database |= !found.is_empty() || detect::opens_a_database(&bytes, &lexed);
             planner.add_file(&path, &lexed.tokens, &found);
             sites.extend(found.into_iter().map(|site| (format!("{path}:{}", site.line), site)));
         }
@@ -641,6 +647,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         secrets: secrets_found,
         secret_ok: request.secret_ok.to_vec(),
         sites,
+        uses_database,
         planner,
         sql: request.sql,
         refusals,
@@ -696,6 +703,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         health,
         allow: frameworks::allowed_names(tree, detection, &outcome.marks_only),
         set_up,
+        uses_database: outcome.uses_database,
     };
     if let Some((dir, _)) = detection.inner.as_ref().filter(|(_, framework)| *framework == Framework::WordPress) {
         outcome.warnings.push(format!("the package has no setup step for the WordPress in {dir}/, and its installer is left out: it needs its wp-config.php and a database that is set up"));

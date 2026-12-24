@@ -64,7 +64,7 @@ fn a_failure_that_is_not_listed_keeps_its_word_and_its_kind() {
     assert!(matches!(row(99, "of-tomorrow"), Answer::Failed(_)));
     assert!(matches!(row(exit::TRY_LATER, "acme-timeout"), Answer::NotKnown(_)));
     assert!(matches!(row(exit::TRY_LATER, "server-busy"), Answer::Refused(_)), "another command has the server, and this one changed nothing");
-    for code in [SSH_UNREACHABLE, SSH_LOST, "pin-budget-exceeded", "memory-full", "server-busy", "access-unsure", "access-missing", HALF_APPLIED, "of-tomorrow"] {
+    for code in [SSH_UNREACHABLE, SSH_LOST, "pin-budget-exceeded", "memory-full", "server-busy", "access-unsure", "access-missing", "secret-unset", "app-starts", "app-down", "not-set-up", HALF_APPLIED, "of-tomorrow"] {
         assert_eq!(Cause::of_code(code).word(), code, "a word that is read and written again stays the same");
     }
 }

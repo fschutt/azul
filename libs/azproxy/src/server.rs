@@ -69,6 +69,8 @@ pub struct Shared {
     pinned: AtomicBool,
     /// The name the runner knows the app of the site by, once the loop of the site has checked it ([`crate::app::name_for`]).
     app_name: RwLock<Option<String>>,
+    /// How the app stands, as the last look at it found it.
+    app_state: RwLock<Option<crate::service_state::ServiceState>>,
     /// The requests, errors and times of this site ([`crate::traffic`]).
     pub traffic: Arc<crate::traffic::SiteTraffic>,
     /// The visitors, requests and pages of each hour and day ([`crate::numbers`]).
@@ -153,6 +155,7 @@ impl Shared {
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
+            app_state: RwLock::new(None),
             traffic: Arc::default(),
             numbers: Arc::default(),
             table: OnceLock::new(),
@@ -311,6 +314,15 @@ impl Shared {
 
     pub fn set_app_name(&self, name: Option<String>) {
         *self.app_name.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+    }
+
+    /// How the app stands ([`crate::app::sync`]).
+    pub(crate) fn app_state(&self) -> Option<crate::service_state::ServiceState> {
+        self.app_state.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn set_app_state(&self, state: Option<crate::service_state::ServiceState>) {
+        *self.app_state.write().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
     }
 
     /// Whose app answers for this site.

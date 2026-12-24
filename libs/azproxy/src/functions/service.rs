@@ -211,7 +211,7 @@ impl Service {
                 self.laid.insert(site.version, site.root);
             }
             let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-            let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
+            let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)).map_err(|why| why.words(host))?;
             let set = set_of(site, host, is_live, secrets, relay.clone(), self.door.as_ref().map(Door::socket))?;
             let told = (set.id(), is_live);
             if self.told.get(&site.version) != Some(&told) {

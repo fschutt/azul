@@ -280,7 +280,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {
         if let Some(state) = state {
             let version = if state.version > 0 { format!(", version {}", state.version) } else { String::new() };
-            let note = if state.note.is_empty() { String::new() } else { format!(": {}", state.note) };
+            let note = if state.note.is_empty() { String::new() } else { format!(": {}", state.said()) };
             say(out, &format!("{name}         {}{version}, since {}{note}", state.word.text(), ago(now, state.since)))?;
         }
     }

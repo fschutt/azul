@@ -258,6 +258,9 @@ impl Runner<'_> {
                 holder.tell(crate::serving::Gives::of(shared));
             }
         };
+        // Its app may need a while: that is written before anybody reads that the version is live.
+        let mut begun = None;
+        crate::app::begins(self.store, self.shared, clock(), &mut begun);
         tell(self.shared);
         let mut repeated = 0u32;
         while !stop.load(Ordering::SeqCst) {
@@ -279,6 +282,7 @@ impl Runner<'_> {
                 last_plan = planned;
             }
             let pass = self.step(clock());
+            crate::app::begins(self.store, self.shared, clock(), &mut begun);
             tell(self.shared);
             let _ = self.refill(clock());
             refresh.look(self.store.root(), self.shared, log);

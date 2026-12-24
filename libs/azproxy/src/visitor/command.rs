@@ -251,11 +251,13 @@ fn access_change(home: &Home, env: &Env, names: &[String], site: &str, change: &
 fn strangers(home: &Home, env: &Env, names: &[String], site: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<End, Failure> {
     let answers = owner::strangers_on(&CliSsh::of(env), home, names, site)?;
     let mut end = answers.end();
+    let is_open = answers.rows().iter().any(|(_, answer)| matches!(answer, Answer::Done(asked) | Answer::Partly { did: asked, .. } if asked.iter().any(super::stranger::Asked::is_open)));
     for (name, answer) in answers.rows() {
         match answer {
             Answer::Done(asked) | Answer::Partly { did: asked, .. } => {
                 for one in asked {
-                    if matches!(one.gets, super::stranger::Gets::Unsaid(_)) {
+                    // An open path is what the owner has to hear, not that he may try again.
+                    if !is_open && matches!(one.gets, super::stranger::Gets::Unsaid(_)) {
                         end = end.and(End::NotKnown);
                     }
                     if one.is_open() {

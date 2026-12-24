@@ -32,11 +32,14 @@ fn since_stays_while_the_state_is_the_same_and_moves_when_it_changes() {
 fn a_failed_service_is_a_problem_of_the_site_and_a_starting_one_is_not() {
     let failed = ServiceState::new(1, Word::Failed, 2, "no socket");
     let services = Services { app: Some(failed), relay: Some(ServiceState::new(1, Word::Starting, 0, "")), access: Some(ServiceState::new(1, Word::Ready, 4, "team")), functions: None, setup: None, jobs: Vec::new(), site: vec!["the certificate status is damaged".to_string()], database: crate::app_database::Need::Writes, databases: crate::app_database::Kinds::These(vec![azlin_sdt::sitemeta_web::DatabaseKind::MySql]) };
-    assert_eq!(services.problems(), vec!["the app does not answer: no socket".to_string()]);
+    assert_eq!(services.problems("a.test"), vec!["the app does not answer: no socket".to_string()]);
     // A site whose database is off is not called one that nobody has set up.
-    let closed = |word: Word| Services { app: Some(ServiceState::new(1, word, 2, "no answer")), ..Services::default() }.problems();
+    let closed = |word: Word| Services { app: Some(ServiceState::new(1, word, 2, "no answer")), ..Services::default() }.problems("a.test");
     assert_eq!((closed(Word::Unset), closed(Word::NotSaid)), (vec!["not set up, and closed until it is: no answer".to_string()], vec!["closed, since its database does not say whether it is set up: no answer".to_string()]));
-    assert!([Word::Ready, Word::Starting, Word::Unset, Word::NotSaid, Word::Failed].iter().all(|word| Word::from_text(word.text()) == Some(*word)));
+    assert!([Word::Ready, Word::Starting, Word::Unset, Word::NotSaid, Word::NoSecret, Word::Failed].iter().all(|word| Word::from_text(word.text()) == Some(*word)));
+    let lacks = |names: &str| Services { app: Some(ServiceState::new(1, Word::NoSecret, 2, names)), ..Services::default() }.problems("a.test");
+    assert_eq!(lacks("DB_PASSWORD"), ["the app is not started: DB_PASSWORD is not set (azproxy set --site a.test --secret DB_PASSWORD)"]);
+    assert_eq!(lacks("DB_PASSWORD, DB_URL"), ["the app is not started: DB_PASSWORD, DB_URL are not set (azproxy set --site a.test --secret DB_PASSWORD; azproxy set --site a.test --secret DB_URL)"]);
     assert_eq!(Services::from_json(Some(&services.to_json())), services);
     assert_eq!(Services::from_json(None), Services::default());
 }

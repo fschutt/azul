@@ -154,22 +154,47 @@ pub(crate) fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
 
+/// Why an app does not get its secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoSecrets {
+    /// The owner has to set these.
+    Unset(Vec<String>),
+    /// Anything else, in words: a file that cannot be read, another server that has them.
+    Why(String),
+}
+
+impl NoSecrets {
+    /// The sentence for the log of the site `host`.
+    pub(crate) fn words(&self, host: &str) -> String {
+        match self {
+            NoSecrets::Unset(names) => names.iter().map(|name| format!("the secret {name} is not set for {host}: azproxy set --site {host} --secret {name} --network NAME")).collect::<Vec<_>>().join("; "),
+            NoSecrets::Why(why) => why.clone(),
+        }
+    }
+}
+
+impl From<String> for NoSecrets {
+    fn from(why: String) -> NoSecrets {
+        NoSecrets::Why(why)
+    }
+}
+
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, NoSecrets> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
     let held = Store::new(root).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
-    let mut out = Vec::new();
+    let (mut out, mut unset) = (Vec::new(), Vec::new());
     for name in names {
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
-            return Err(format!("the secret {name:?} is no name of a file"));
+            return Err(NoSecrets::Why(format!("the secret {name:?} is no name of a file")));
         }
         // The password for the relay is the app's own; the key of the doors and the login of the mail server are not.
         if crate::relay::command::is_own(name) && name != crate::relay::command::APP_SECRET {
-            return Err(format!("the secret {name} is one of the proxy itself: give the app another name"));
+            return Err(NoSecrets::Why(format!("the secret {name} is one of the proxy itself: give the app another name")));
         }
         // The password of the database is for the relay alone. An app that asks for it by the usual name, or by the one the relay reads,
         // gets the password for the relay; one whose database is not reached through it gets none.
@@ -179,25 +204,26 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
                 out.push((name.clone(), link.password.clone()));
                 continue;
             }
-            None if of_the_relay => return Err(format!("the secret {name} is the one of the database of {host}, which only its relay reads: give the app another name")),
+            None if of_the_relay => return Err(NoSecrets::Why(format!("the secret {name} is the one of the database of {host}, which only its relay reads: give the app another name"))),
             _ => {}
         }
         let file = folder.join(name);
         let kept = match fs::read_to_string(&file) {
             Ok(text) => text.trim().to_string(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("{}: {error}", file.display())),
+            Err(error) => return Err(NoSecrets::Why(format!("{}: {error}", file.display()))),
         };
         // What the proxy made itself is no password of a database. Of everything else that cannot be told while the configuration is damaged.
         if held.unsure && !kept.is_empty() && !(kept.len() == 64 && kept.bytes().all(|byte| byte.is_ascii_hexdigit())) {
-            return Err(format!("the configuration of the database of {host} is damaged, and {name} may be its password: the app does not get it (azproxy relay bind or unbind)"));
+            return Err(NoSecrets::Why(format!("the configuration of the database of {host} is damaged, and {name} may be its password: the app does not get it (azproxy relay bind or unbind)")));
         }
         if !kept.is_empty() {
             out.push((name.clone(), kept));
             continue;
         }
         if is_external_db_secret(name) {
-            return Err(format!("the secret {name} is not set for {host}: azproxy set --site {host} --secret {name} --network NAME"));
+            unset.push(name.clone());
+            continue;
         }
         // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
         // the server.
@@ -208,8 +234,8 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
                     out.push((name.clone(), value.trim().to_string()));
                     continue;
                 }
-                Missing::Set(server) => return Err(format!("the secret {name} of {host} was set on {server} and is not here: azproxy set --site {host} --secret {name} --network NETWORK; until then {server} runs the app")),
-                Missing::Wait => return Err(format!("the app of {host} waits for its secrets from another server of the network")),
+                Missing::Set(server) => return Err(NoSecrets::Why(format!("the secret {name} of {host} was set on {server} and is not here: azproxy set --site {host} --secret {name} --network NETWORK; until then {server} runs the app"))),
+                Missing::Wait => return Err(NoSecrets::Why(format!("the app of {host} waits for its secrets from another server of the network"))),
                 Missing::Make => {}
             }
         }
@@ -221,7 +247,7 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         crate::peers::secrets::mark_made(root, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
-    Ok(out)
+    if unset.is_empty() { Ok(out) } else { Err(NoSecrets::Unset(unset)) }
 }
 
 /// How the line starts that says that `state/app.txt` could not be written.
@@ -374,6 +400,8 @@ struct Done {
     failed: Option<(u64, String)>,
     /// The live version that is closed, why, and what its setup step says.
     unset: Option<(u64, Word, String)>,
+    /// The versions that are not started, how each was to be, and the secrets that are not set for it.
+    unset_secrets: Vec<(u64, AppMode, Vec<String>)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
     /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
@@ -382,7 +410,7 @@ struct Done {
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, unset: None, started: Vec::new(), jobs: None }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, unset: None, unset_secrets: Vec::new(), started: Vec::new(), jobs: None }
     }
 }
 
@@ -521,7 +549,15 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
+        let secrets = match secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)) {
+            Ok(secrets) => secrets,
+            // It waits for its owner, and the other versions go on.
+            Err(NoSecrets::Unset(names)) => {
+                done.unset_secrets.push((version, *mode, names));
+                continue;
+            }
+            Err(NoSecrets::Why(why)) => return Err(why),
+        };
         if let Err(why) = &outside {
             done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
         }
@@ -567,6 +603,34 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     Ok(done)
 }
 
+/// What an app that is starting waits for: a slow page there keeps the site away from its visitors.
+fn waits_for(site: &Site) -> String {
+    let health = site.meta.as_ref().and_then(|meta| meta.health.as_ref());
+    let expect = health.map_or_else(|| "200".to_string(), |health| health.expect.iter().map(u16::to_string).collect::<Vec<_>>().join(" or "));
+    format!("visitors get it when {} answers with {expect} (health in azproxy.json)", health.map_or("/", |health| health.path.as_str()))
+}
+
+/// Notes that the app of a version that goes live is not there yet, before anybody can read that the version is live ([`crate::serving`]): the state
+/// of the version before says nothing of it. `begun` is the version that was noted last.
+pub(crate) fn begins(store: &Store, shared: &Shared, now: u64, begun: &mut Option<u64>) {
+    let Some(live) = shared.get().filter(|live| *begun != Some(live.version)) else { return };
+    *begun = Some(live.version);
+    if has_app(&live) && ServiceState::load(&store.app_state_file()).is_none_or(|state| state.version != live.version) {
+        // drop: the look at the app that comes next writes the state and says when it cannot
+        let _ = ServiceState::new(now, Word::Starting, live.version, &waits_for(&live)).note_in(&store.app_state_file());
+    }
+}
+
+/// Why visitors get no answer of the app of `site`, for the owner; `None` while it answers or starts.
+fn trouble_of(shared: &Shared, site: &Site) -> Option<String> {
+    // While a new version does not start, the one before goes on answering.
+    let state = shared.app_state().filter(|state| state.version == site.version && shared.answering.load(Ordering::Relaxed) == 0)?;
+    match state.word {
+        Word::NoSecret | Word::Failed => Some(format!("the app is not there: {}", state.said())),
+        Word::Ready | Word::Starting | Word::Unset | Word::NotSaid => None,
+    }
+}
+
 /// One look of the loop of a site at its apps: lays out, announces, switches and stops what the picture of the site asks for. A failure
 /// is said once in the log (`last` holds the sentence that was said), stands in `state/app.txt` for `azproxy status`, and is tried again.
 /// Returns whether the loop is to look again soon: a version is still starting, or the look failed (the runner may come up after the
@@ -608,14 +672,19 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     if let Some(line) = firstrun::expire(store, now) {
         log(&line);
     }
+    let lacks = result.as_ref().map_or(&[][..], |done| &done.unset_secrets[..]);
+    // What the owner has to do comes first, also for a version that waits behind the live one.
+    let lacking = lacks.iter().find(|(_, mode, _)| *mode != AppMode::Preview);
     let state = match &result {
         Ok(_) if list.is_empty() => None,
+        Ok(_) if lacking.is_some() => lacking.map(|(version, _, names)| ServiceState::new(now, Word::NoSecret, *version, &names.join(", "))),
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
         Ok(Done { unset: Some((version, word, said)), .. }) => Some(ServiceState::new(now, *word, *version, said)),
         Ok(Done { live_ready: Some(version), .. }) => Some(ServiceState::new(now, Word::Ready, *version, "")),
-        Ok(_) => Some(ServiceState::new(now, Word::Starting, live, "")),
+        Ok(_) => Some(ServiceState::new(now, Word::Starting, live, &list.first().map(|(site, _)| waits_for(site)).unwrap_or_default())),
         Err(why) => Some(ServiceState::new(now, Word::Failed, live, why)),
     };
+    shared.set_app_state(state.clone());
     let written = match &state {
         Some(state) => state.note_in(&store.app_state_file()).map_err(|failure| failure.message),
         // A site that is still loading has no live version: what was written before stands until it has one.
@@ -628,8 +697,16 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     let written = written.and(note_jobs(store, &result, list.is_empty(), live, now));
     let starting = match result {
         Ok(done) => {
+            let host = list.first().and_then(|(site, _)| host_of(site)).unwrap_or_default();
+            let lacks: Vec<String> = done.unset_secrets.iter().map(|(version, _, names)| format!("app: version {version} is not started: {}", NoSecrets::Unset(names.clone()).words(&host))).collect();
+            let lacks = lacks.join("; ");
+            if !lacks.is_empty() {
+                if *last != lacks {
+                    log(&lacks);
+                    last.clone_from(&lacks);
+                }
             // A state that still cannot be written was said; everything else is over.
-            if written.is_ok() || !last.starts_with(STATE_UNWRITTEN) {
+            } else if written.is_ok() || !last.starts_with(STATE_UNWRITTEN) {
                 last.clear();
             }
             for line in done.lines {
@@ -638,7 +715,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             for version in &done.started {
                 shared.traffic.starts(*version);
             }
-            done.starting
+            done.starting || !lacks.is_empty()
         }
         Err(note) => {
             if *last != note {
@@ -1216,6 +1293,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     match ask_limits(At::Door) {
         May::Pass(_) => {}
         May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),
+    }
+    // Who holds the owner's link to a preview reads what is wrong. Everybody else gets the usual answer.
+    if let Some(why) = trouble_of(&claim.shared, &site).filter(|_| crate::rollout::has_open_preview(&claim.shared, claim.probe.query.as_deref(), claim.extras.cookie.as_deref(), now)) {
+        return refuse(http::plain(503, &why, now), Way::File, wire);
     }
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);

@@ -139,6 +139,9 @@ fn serve_one(mut stream: TcpStream) {
     let number = |key: &str| query.split('&').find_map(|pair| pair.strip_prefix(&format!("{key}="))).and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
     match path {
         "/health" => {
+            if let Some(ms) = std::env::var("AZRUN_FAKE_APP_HEALTH_MS").ok().and_then(|text| text.parse().ok()) {
+                thread::sleep(Duration::from_millis(ms));
+            }
             let flags = std::env::var("AZRUN_FAKE_APP_FLAGS").unwrap_or_default();
             if !flags.is_empty() && Path::new(&flags).join("unhealthy").exists() {
                 respond(&mut stream, "500 Internal Server Error", &[], b"unhealthy", true);

@@ -254,6 +254,33 @@ fn the_probe_returns_the_status_and_an_error_for_a_port_nobody_listens_on() {
     assert!(probe(&rig.ctx.callers, port, "x", "/ok", Duration::from_millis(300)).is_err());
 }
 
+/// A page of ten seconds was asked for again every five, and the app never came up.
+#[test]
+fn an_app_with_a_slow_health_page_comes_up_and_stays_up() {
+    let rig = rig(test_limits());
+    let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", "AZRUN_FAKE_APP_HEALTH_MS = \"6000\""));
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!((instance.view()["restarts"].as_u64(), instance.state()), (Some(0), State::Ready));
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+    let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
+    assert_eq!(patience_after(second, minute), PROBE, "a quick app is found out as soon as before");
+    assert_eq!(patience_after(second * 9, minute), second * 18);
+    assert_eq!(patience_after(second * 50, minute), minute);
+    assert_eq!(patience_after(second * 4, second * 5), PROBE);
+}
+
+#[test]
+fn an_app_that_is_waited_for_can_be_stopped() {
+    let rig = rig(test_limits());
+    let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", "AZRUN_FAKE_APP_HEALTH_MS = \"60000\""));
+    thread::sleep(Duration::from_millis(1500));
+    let began = Instant::now();
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+    assert!(began.elapsed() < Duration::from_secs(20) && instance.state() == State::Stopped);
+}
+
 #[test]
 fn the_job_line_has_no_port_and_the_same_environment() {
     let rig = rig(test_limits());

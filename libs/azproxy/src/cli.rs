@@ -801,7 +801,9 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     }
     let idle = idle_folder(scoped, host)?;
     let numbers = [(job.version, job.build)];
-    let everybody = wanted(host, 100, job.build, None, &numbers);
+    // The setup is asked about when the version is there.
+    let app = if matches!(job.setup, SetupOf::NoStep) { shows::AppIs::Open } else { shows::AppIs::OpenOrNotSetUp };
+    let everybody = shows::Want { app, ..wanted(host, 100, job.build, None, &numbers) };
     let settled = |answers: Answers<()>, want: &shows::Want<'_>| if idle.is_some() { (answers, Door::Open) } else { look(scoped, job.env, job.home, answers, want) };
     aims.retain(|aim| took.contains(&aim.label));
     let stage = |err: &mut dyn Write| match &keys {
@@ -906,7 +908,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let sent = send_rollout(scoped, job.env, &aims, job.home, host, job.build, old, live_root, share, out, err)?;
             let ordered = shows::joined(pushed, &sent.answers);
             let numbers: Vec<(u64, [u8; 32])> = numbers.into_iter().chain(old_number.zip(old)).collect();
-            let (seen, door) = settled(ordered, &wanted(host, share, job.build, old, &numbers));
+            let (seen, door) = settled(ordered, &shows::Want { app, ..wanted(host, share, job.build, old, &numbers) });
             let (new_name, old_name) = (format!("v{}", job.version), version_word(old_number));
             let not_all = idle.is_none() && seen.all_done().is_none();
             if share > 0 && !not_all {
@@ -942,6 +944,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             seen
         }
     };
+    // The app starts by itself when they are set.
+    let unset = shows::unset_secrets(&seen);
+    for name in &unset {
+        next_line(out, &format!("azproxy set --site {host} --secret {name}{scope} < FILE"))?;
+    }
+    if unset.iter().any(|name| name == "DB_PASSWORD") {
+        next_line(out, &crate::app_database::advice(host, &scope))?;
+    }
     job.env.heard.note(&seen);
     remember(job, target, standing, err);
     if !took.is_empty() {
@@ -956,7 +966,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         }
     }
     // The certificate is for the name of the site: one that is closed until its setup has run gets it too.
-    let status = if seen.all_done().is_some() && job.parsed.has("acme") { order_certificate(job, target, out, err)? } else { seen.end().code() };
+    let status = if shows::is_out(&seen) && job.parsed.has("acme") { order_certificate(job, target, out, err)?.max(seen.end().code()) } else { seen.end().code() };
     Ok(opens.status(status))
 }
 
@@ -3570,7 +3580,9 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         return Ok(sent.answers.end().code());
     }
     let numbers: Vec<(u64, [u8; 32])> = new_number.map(|number| (number, new)).into_iter().chain(old_number.zip(old)).collect();
-    let (seen, door) = look(parsed, env, &home, sent.answers, &wanted(&host, percent, new, old, &numbers));
+    let sets_up = percent > 0 && has_setup_step(parsed, env, &host, new_number)?;
+    let want = shows::Want { app: if sets_up { shows::AppIs::OpenOrNotSetUp } else { shows::AppIs::Open }, ..wanted(&host, percent, new, old, &numbers) };
+    let (seen, door) = look(parsed, env, &home, sent.answers, &want);
     env.heard.note(&seen);
     let Some(proof) = seen.all_done() else {
         let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
@@ -3578,7 +3590,7 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         return Ok(seen.end().code());
     };
     // A version that sets its site up is live for visitors when its app answers, and not before.
-    if percent > 0 && has_setup_step(parsed, env, &host, new_number)? {
+    if sets_up {
         let number = new_number.unwrap_or_default();
         if parsed.has("setup-later") {
             say(out, &format!("{host}: version {number} is for everybody. Nobody reaches the site before its setup has run\n"))?;

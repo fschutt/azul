@@ -30,6 +30,8 @@ pub enum Word {
     Unset,
     /// It is closed, since its database does not say now whether it is set up.
     NotSaid,
+    /// It is not started: the secrets that the note names are not set. It starts by itself when they are.
+    NoSecret,
     /// It does not answer; the note says why, and the proxy tries again by itself.
     Failed,
 }
@@ -42,12 +44,13 @@ impl Word {
             Word::Starting => "starting",
             Word::Unset => "unset",
             Word::NotSaid => "not-said",
+            Word::NoSecret => "no-secret",
             Word::Failed => "failed",
         }
     }
 
     pub(crate) fn from_text(text: &str) -> Option<Word> {
-        [Word::Ready, Word::Starting, Word::Unset, Word::NotSaid, Word::Failed].into_iter().find(|word| word.text() == text)
+        [Word::Ready, Word::Starting, Word::Unset, Word::NotSaid, Word::NoSecret, Word::Failed].into_iter().find(|word| word.text() == text)
     }
 }
 
@@ -59,7 +62,7 @@ pub struct ServiceState {
     pub word: Word,
     /// The version of the site it belongs to; 0 for a service that has none.
     pub version: u64,
-    /// One sentence without a secret.
+    /// One sentence without a secret; for [`Word::NoSecret`] the names of the secrets, with a comma between two.
     pub note: String,
 }
 
@@ -68,6 +71,25 @@ impl ServiceState {
     pub fn new(since: u64, word: Word, version: u64, note: &str) -> ServiceState {
         let clean: String = note.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MOST_NOTE).collect();
         ServiceState { since, word, version, note: clean.trim().to_string() }
+    }
+
+    /// The names of the secrets that are not set.
+    #[must_use]
+    pub fn unset_secrets(&self) -> Vec<String> {
+        match self.word {
+            Word::NoSecret => self.note.split(", ").map(str::to_string).collect(),
+            Word::Ready | Word::Starting | Word::Unset | Word::NotSaid | Word::Failed => Vec::new(),
+        }
+    }
+
+    /// The note as a sentence.
+    #[must_use]
+    pub fn said(&self) -> String {
+        match self.unset_secrets().len() {
+            0 => self.note.clone(),
+            1 => format!("{} is not set", self.note),
+            _ => format!("{} are not set", self.note),
+        }
     }
 
     #[must_use]
@@ -171,13 +193,17 @@ impl Services {
         self.jobs.iter().filter(|job| job.end.weight() == Weight::Trouble)
     }
 
-    /// Each service and each job that failed, as a sentence for the problem of the site.
+    /// Each service and each job that failed, as a sentence for the problem of the site `host`.
     #[must_use]
-    pub fn problems(&self) -> Vec<String> {
+    pub fn problems(&self, host: &str) -> Vec<String> {
         let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
         let closed = self.app.as_ref().and_then(|state| match state.word {
             Word::Unset => Some(format!("not set up, and closed until it is: {}", state.note)),
             Word::NotSaid => Some(format!("closed, since its database does not say whether it is set up: {}", state.note)),
+            Word::NoSecret => {
+                let set: Vec<String> = state.unset_secrets().iter().map(|name| format!("azproxy set --site {host} --secret {name}")).collect();
+                Some(format!("the app is not started: {} ({})", state.said(), set.join("; ")))
+            }
             Word::Ready | Word::Starting | Word::Failed => None,
         });
         closed.into_iter().chain(say("the app does not answer", &self.app)).chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()

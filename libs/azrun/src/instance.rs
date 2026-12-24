@@ -16,6 +16,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
         Arc, Condvar, Mutex, PoisonError, Weak,
     },
     thread,
@@ -45,7 +46,7 @@ use crate::{
     setup::Desk,
     stands::Stands,
     words::LastRun,
-    workers::{Closed, Crews, Hold, Workers},
+    workers::{Closed, Crews, Hold, WhileItStays, Workers},
 };
 
 /// What every instance of a runner shares.
@@ -265,12 +266,17 @@ pub struct Probed {
 ///
 /// A sentence when the app does not answer in `timeout` or answers something that is no HTTP.
 pub fn probe(callers: &Callers, port: u16, host: &str, path: &str, timeout: Duration) -> Result<Probed, String> {
+    probe_while(callers, port, host, path, timeout, &|| true)
+}
+
+/// [`probe`] that ends as soon as `stays` says no.
+pub(crate) fn probe_while(callers: &Callers, port: u16, host: &str, path: &str, timeout: Duration, stays: &dyn Fn() -> bool) -> Result<Probed, String> {
+    let until = Instant::now() + timeout;
     let mut stream = callers.call(port, timeout).map_err(|error| format!("connect: {error}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nAccept: */*\r\n{PROBE_HEADER}: 1\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|error| format!("write: {error}"))?;
-    let mut reader = std::io::BufReader::new(stream);
+    let mut reader = std::io::BufReader::new(WhileItStays { stream, until, stays });
     let answer = http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("read: {error:?}"))?;
     let cache_full = answer.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case(FULL_HEADER) && value == "full");
     Ok(Probed { status: answer.status, cache_full })
@@ -997,6 +1003,18 @@ impl Instance {
         self.finish(State::Failed(why));
     }
 
+    /// Asks for the health page in a thread of its own, which ends with the answer, with the process or after `limit`.
+    fn ask_beside(&self, port: u16, limit: Duration) -> Receiver<Result<Probed, String>> {
+        let (tell, answer) = mpsc::channel();
+        let (ctx, host, path) = (Arc::clone(&self.ctx), self.plan.host.clone(), self.plan.health.path.clone());
+        // drop: without a thread nobody tells, and `watch` takes that for no answer
+        let _ = thread::Builder::new().name("azrun-health".to_string()).spawn(move || {
+            // drop: nobody listens any more when the process was ended first
+            let _ = tell.send(probe(&ctx.callers, port, &host, &path, limit));
+        });
+        answer
+    }
+
     /// Watches the process until it must end.
     fn watch(self: &Arc<Instance>, spawned: &mut Spawned, port: u16) -> Outcome {
         let plan = &self.plan;
@@ -1004,6 +1022,9 @@ impl Instance {
         let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
         let interval = Duration::from_secs(plan.health.interval_seconds);
         let mut ready = false;
+        // The page that says that the app is up may be the slowest that it ever makes: it gets the time of a request, and the watch goes on beside it.
+        let mut asked: Option<(Instant, Receiver<Result<Probed, String>>)> = None;
+        let mut patience = PROBE;
         let mut next_probe = Instant::now();
         let mut misses = 0u64;
         let mut over_since: Option<Instant> = None;
@@ -1029,10 +1050,20 @@ impl Instance {
             }
             let now = Instant::now();
             if !ready {
-                if now >= next_probe {
-                    match probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
+                if asked.is_none() && now >= next_probe {
+                    asked = Some((now, self.ask_beside(port, start_by.saturating_duration_since(now).min(Duration::from_secs(plan.run.limits.request_seconds)))));
+                }
+                let answer = asked.as_ref().and_then(|(since, answer)| match answer.recv_timeout(Duration::from_millis(50)) {
+                    Ok(said) => Some((*since, said)),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => Some((*since, Err("the health check ended without an answer".to_string()))),
+                });
+                if let Some((since, answer)) = answer {
+                    asked = None;
+                    match answer {
                         Ok(said) if plan.health.expect.contains(&said.status) => {
                             ready = true;
+                            patience = patience_after(since.elapsed(), Duration::from_secs(plan.run.limits.request_seconds));
                             // The other workers answered while this one started.
                             self.workers.renew_below(cache_mb);
                             self.note(&format!("healthy after {:.1} seconds", began.elapsed().as_secs_f32()));
@@ -1054,7 +1085,7 @@ impl Instance {
                     if self.lock().restart_wanted.is_some() {
                         continue;
                     }
-                    let answer = probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(10));
+                    let answer = probe(&self.ctx.callers, port, &plan.host, &plan.health.path, patience);
                     drop((first, permit));
                     match answer {
                         Ok(said) if plan.health.expect.contains(&said.status) => {
@@ -1075,7 +1106,7 @@ impl Instance {
                         return Outcome::Restart(Wish::Broken(format!("the health check failed {misses} times in a row")));
                     }
                 }
-                // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
+                // From the start of this check: one without an answer takes ten seconds or more, and three of them are to tell soon that the app hangs.
                 next_probe = now + interval;
             }
             if ready && self.state() == State::Ready {
@@ -1116,11 +1147,20 @@ impl Instance {
                     _ => over_since = None,
                 }
             }
-            if self.pause(Duration::from_millis(50)) {
+            // The answer of an app that starts is waited for above.
+            if self.pause(Duration::from_millis(if asked.is_some() { 1 } else { 50 })) {
                 return Outcome::Stop;
             }
         }
     }
+}
+
+/// How long an app that is up may take for its health page.
+static PROBE: Duration = Duration::from_secs(10);
+
+/// [`PROBE`], and twice the time of the first answer where that one was slow, at most the time of a request.
+fn patience_after(first: Duration, request: Duration) -> Duration {
+    (first * 2).min(request).max(PROBE)
 }
 
 /// Why another process is wanted.

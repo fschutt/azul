@@ -15,11 +15,22 @@ use azlin_sdt::text::hex;
 
 use crate::{
     outcome::{Answer, Answers, Cause, Left, Reason},
+    service_state::{ServiceState, Word},
     sitelist::{Listing, Runs, SiteInfo},
 };
 
 /// How long the pages of a version may take before it goes live without the rest, and how long its app may take to start.
 pub const MOST_WAIT: Duration = Duration::from_secs(180);
+
+/// How far the app of the version has to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppIs {
+    /// Visitors get answers of it.
+    #[default]
+    Open,
+    /// It may be closed until its setup has run: the command asks about that next.
+    OpenOrNotSetUp,
+}
 
 /// What the visitors of a site are to get.
 #[derive(Clone, Copy, Debug, Default)]
@@ -33,6 +44,7 @@ pub struct Want<'a> {
     pub kept: Option<[u8; 32]>,
     /// The numbers of these versions, as far as the command knows them: a server that lacks one cannot say its number.
     pub numbers: &'a [(u64, [u8; 32])],
+    pub app: AppIs,
 }
 
 /// How long a server is asked again.
@@ -40,7 +52,7 @@ pub struct Want<'a> {
 pub struct Patience {
     /// A server that does not give it yet, or does not answer.
     pub soon: Duration,
-    /// One that says that it makes the pages of the version first.
+    /// One that says that it makes the pages of the version first, or that its app is starting.
     pub ready: Duration,
     /// Between two looks.
     pub pause: Duration,
@@ -60,6 +72,8 @@ enum Look {
     AtWork(Reason),
     /// It may still come.
     Waits(Reason),
+    /// It does not work now, and the server tries again by itself.
+    Fails(Reason),
     /// It does not come by itself.
     Never(Reason),
     /// The server does not say it, however often it is asked.
@@ -75,6 +89,25 @@ fn name_of(row: &SiteInfo, want: &Want<'_>, root: &[u8; 32]) -> String {
     let named = row.live.iter().chain(&row.staged).chain(&row.older).map(|one| (one.version, one.root.as_str())).chain(of_rollout);
     let given = row.monitor.gives.gives().into_iter().flat_map(|gives| gives.live.iter().chain(&gives.next)).find(|(_, have)| have == root).map(|(version, _)| *version);
     told.or(given).or_else(|| named.into_iter().find(|(_, have)| *have == digits).map(|(version, _)| version)).map_or_else(|| format!("the version {}", &digits[..12]), |version| format!("v{version}"))
+}
+
+/// What the app of the version that the server gives says. A site without one, and one whose app runs on another server, has no state here.
+fn look_at_app(row: &SiteInfo, want: &Want<'_>, live: Option<u64>) -> Look {
+    let Some(app) = row.services.app.as_ref().filter(|app| want.share.is_some() || live == Some(app.version)) else { return Look::There };
+    match app.word {
+        Word::Ready => Look::There,
+        Word::Starting => Look::AtWork(Reason::new(Cause::AppStarts, format!("not live yet: its app is starting; {}", app.said()))),
+        Word::NoSecret => lacks_a_secret(app),
+        Word::Failed => Look::Fails(Reason::new(Cause::AppDown, format!("not live yet: its app does not answer: {}", app.said()))),
+        Word::Unset | Word::NotSaid => match want.app {
+            AppIs::OpenOrNotSetUp => Look::There,
+            AppIs::Open => Look::Never(Reason::new(Cause::NotSetUp, format!("not live yet: the site is closed until it is set up: {}", app.said()))),
+        },
+    }
+}
+
+fn lacks_a_secret(app: &ServiceState) -> Look {
+    Look::Never(Reason::new(Cause::SecretUnset(app.unset_secrets()), format!("not live yet: {}", app.said())))
 }
 
 fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
@@ -96,15 +129,18 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
         (None, share) => gives.share == *share,
     };
     if fits && missing.is_empty() {
-        return Look::There;
+        return look_at_app(row, want, gives.live.as_ref().map(|(version, _)| *version));
     }
     let now = live.map_or_else(|| "nothing".to_string(), |root| name_of(row, want, root));
     if !missing.is_empty() {
         return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server, so it goes on with {now}", missing.join(", "))));
     }
     // The server says itself what comes next. That counts before what its list lets one think.
-    if let (Some((_, next)), Some(root)) = (&gives.next, &want.everybody) {
+    if let (Some((version, next)), Some(root)) = (&gives.next, &want.everybody) {
         if next == root {
+            if let Some(app) = row.services.app.as_ref().filter(|app| app.version == *version && app.word == Word::NoSecret) {
+                return lacks_a_secret(app);
+            }
             return Look::AtWork(Reason::new(Cause::Preparing, format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root))));
         }
     }
@@ -141,6 +177,7 @@ pub fn settle(answers: Answers<()>, want: &Want<'_>, patience: &Patience, ask: &
                 Ok(Look::Never(reason)) => found.push((server, Answer::Partly { did: (), left: vec![Left::Undone(reason)] })),
                 Ok(Look::Unsaid(reason)) => found.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] })),
                 Ok(Look::Waits(reason)) => late.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] })),
+                Ok(Look::Fails(reason)) => late.push((server, Answer::Partly { did: (), left: vec![Left::Undone(reason)] })),
                 Ok(Look::AtWork(reason)) => {
                     most = patience.ready;
                     late.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] }));
@@ -184,6 +221,33 @@ pub fn words_of(host: &str, answers: &Answers<()>) -> String {
 pub fn not_held_back(host: &str, staged: &Answers<()>) -> String {
     let rows: String = staged.rows().iter().filter_map(|(server, answer)| Some(format!("  {server}: {}\n", answer.trouble()?))).collect();
     if rows.is_empty() { rows } else { format!("{host}: the next version goes live at once on some servers:\n{rows}") }
+}
+
+/// The secrets that keep the app of the version from its visitors, on any of the servers.
+#[must_use]
+pub fn unset_secrets(answers: &Answers<()>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for reason in reasons_of(answers) {
+        if let Cause::SecretUnset(unset) = &reason.why {
+            names.extend(unset.iter().filter(|name| !names.contains(name)).cloned().collect::<Vec<_>>());
+        }
+    }
+    names
+}
+
+/// What is left on the servers that did a part.
+fn reasons_of(answers: &Answers<()>) -> impl Iterator<Item = &Reason> {
+    answers.rows().iter().flat_map(|(_, answer)| match answer {
+        Answer::Partly { left, .. } => left.iter().map(Left::reason).collect(),
+        Answer::Done(()) | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => Vec::new(),
+    })
+}
+
+/// Whether every server gives the version, and at most its app is not there yet.
+#[must_use]
+pub fn is_out(answers: &Answers<()>) -> bool {
+    let of_the_app = |reason: &Reason| matches!(reason.why, Cause::SecretUnset(_) | Cause::AppStarts | Cause::AppDown | Cause::NotSetUp);
+    answers.rows().iter().all(|(_, answer)| matches!(answer, Answer::Done(()) | Answer::Partly { .. })) && reasons_of(answers).all(of_the_app)
 }
 
 /// The status of a site that is only in a folder of this computer where no server runs: it is in place, and nobody gets it yet.

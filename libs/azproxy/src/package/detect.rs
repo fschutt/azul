@@ -102,6 +102,25 @@ pub static RUNNER_EXTENSIONS: [&str; 25] = [
     "soap",
 ];
 
+/// Whether the PHP in `bytes` opens a database: it calls `mysqli`, `PDO`, `mysql_*` or `pg_*`, or names the password that the site gets for it.
+#[must_use]
+pub fn opens_a_database(bytes: &[u8], lexed: &phpscan::Lexed) -> bool {
+    let (functions, classes) = phpscan::called(lexed);
+    let is_one = |name: &str| ["mysqli", "mysql_", "pdo", "pg_"].iter().any(|start| name.to_ascii_lowercase().starts_with(start));
+    functions.iter().chain(&classes).any(|(name, _)| is_one(name)) || bytes.windows(PASSWORD_NAME.len()).any(|part| part == PASSWORD_NAME.as_bytes())
+}
+
+/// The secret with the password of the database.
+pub const PASSWORD_NAME: &str = "DB_PASSWORD";
+
+/// Whether `composer.json` of the app asks for a package or an extension that opens a database: its own code may say nothing of it.
+#[must_use]
+pub fn requires_a_database(tree: &Tree, app_root: &str) -> bool {
+    static PARTS: [&str; 10] = ["database", "dbal", "/orm", "doctrine-", "pdo", "mysql", "medoo", "redbean", "idiorm", "propel"];
+    let Some(composer) = json_of(tree, &under(app_root, "composer.json")) else { return false };
+    composer.get("require").and_then(Json::as_object).is_some_and(|table| table.keys().any(|name| PARTS.iter().any(|part| name.to_ascii_lowercase().contains(part))))
+}
+
 /// Whether a file is PHP by its name: `.php` and the endings that old sites and Drupal give to included code.
 #[must_use]
 pub fn is_php_path(path: &str) -> bool {

@@ -60,6 +60,59 @@ fn a_server_that_does_not_run_gives_nobody_anything() {
     assert!(words_of(HOST, &answers).contains("azproxy does not run there"));
 }
 
+/// The same server, whose app says this of the version.
+fn with_app(row: SiteInfo, version: u64, word: Word, note: &str) -> SiteInfo {
+    SiteInfo { services: crate::service_state::Services { app: Some(ServiceState::new(1, word, version, note)), ..Default::default() }, ..row }
+}
+
+/// "live for everybody", and visitors got 503: nobody had set the password that the app waits for.
+#[test]
+fn a_version_whose_app_lacks_a_secret_is_not_live() {
+    let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
+    let (answers, asked) = after(&["a", "b"], &want, |_, name| Ok(vec![with_app(row(Some(live(5)), 5, &[]), 5, Word::NoSecret, if name == "a" { "DB_PASSWORD" } else { "DB_PASSWORD, DB_URL" })]));
+    assert_eq!((answers.end(), asked.len()), (End::NotDone, 1), "it does not come by itself");
+    assert!(words_of(HOST, &answers).contains("a: not done: not live yet: DB_PASSWORD is not set"), "{}", words_of(HOST, &answers));
+    assert_eq!(unset_secrets(&answers), ["DB_PASSWORD", "DB_URL"]);
+    assert!(is_out(&answers), "the certificate and the rest go on");
+    // The server holds it back and goes on with the version before.
+    let held = Gives { next: Some((5, root(5))), ..live(4) };
+    let (answers, _) = after(&["a"], &want, |_, _| Ok(vec![with_app(row(Some(held), 4, &[5]), 5, Word::NoSecret, "DB_PASSWORD")]));
+    assert_eq!((answers.end(), unset_secrets(&answers)), (End::NotDone, vec!["DB_PASSWORD".to_string()]));
+}
+
+#[test]
+fn an_app_that_starts_gets_time_and_one_that_does_not_answer_is_not_live() {
+    let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
+    let app = |word: Word, note: &str| Ok(vec![with_app(row(Some(live(5)), 5, &[]), 5, word, note)]);
+    // The look 12 comes after the time that a server without a word gets.
+    let (answers, asked) = after(&["a"], &want, |number, _| app(if number < 12 { Word::Starting } else { Word::Ready }, "x"));
+    assert!(answers.all_done().is_some() && asked.len() == 12);
+    let (answers, _) = after(&["a"], &want, |_, _| app(Word::Starting, "visitors get it when / answers with 200"));
+    assert_eq!((answers.end(), unset_secrets(&answers).len(), is_out(&answers)), (End::NotKnown, 0, true));
+    assert!(words_of(HOST, &answers).contains("its app is starting; visitors get it when / answers with 200"), "{}", words_of(HOST, &answers));
+    let (answers, _) = after(&["a"], &want, |number, _| app(if number < 3 { Word::Failed } else { Word::Ready }, "ended"));
+    assert!(answers.all_done().is_some(), "the server starts it again by itself");
+    let (answers, _) = after(&["a"], &want, |_, _| app(Word::Failed, "ended with 255"));
+    assert!(answers.end() == End::NotDone && words_of(HOST, &answers).contains("its app does not answer: ended with 255"));
+}
+
+#[test]
+fn a_site_that_is_closed_until_its_setup_is_live_only_when_the_setup_comes_next() {
+    for (app, end) in [(AppIs::Open, End::NotDone), (AppIs::OpenOrNotSetUp, End::Done)] {
+        let want = Want { host: HOST, everybody: Some(root(5)), app, ..Want::default() };
+        for word in [Word::Unset, Word::NotSaid] {
+            assert_eq!(after(&["a"], &want, |_, _| Ok(vec![with_app(row(Some(live(5)), 5, &[]), 5, word, "x")])).0.end(), end);
+        }
+    }
+}
+
+#[test]
+fn what_the_app_of_another_version_says_is_not_about_this_one() {
+    let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };
+    let (answers, _) = after(&["a", "b"], &want, |_, name| Ok(vec![if name == "a" { row(Some(live(5)), 5, &[]) } else { with_app(row(Some(live(5)), 5, &[]), 4, Word::Failed, "ended") }]));
+    assert!(answers.all_done().is_some());
+}
+
 #[test]
 fn a_server_is_asked_until_it_gives_the_version_and_the_ones_that_do_are_not_asked_again() {
     let want = Want { host: HOST, everybody: Some(root(5)), ..Want::default() };

@@ -11,7 +11,7 @@ use crate::sqlgate::allowlist::toml_string;
 
 use super::{
     compat::php_string,
-    detect::Detection,
+    detect::{Detection, PASSWORD_NAME},
     frameworks,
     htaccess::{ttl_text, Effect, Rules},
     quotes::Escaping,
@@ -49,6 +49,8 @@ pub struct Spec<'a> {
     pub allow: Vec<String>,
     /// The site has its database settings: its installer is closed.
     pub set_up: bool,
+    /// Its code opens a database.
+    pub uses_database: bool,
 }
 
 fn list(items: &[String]) -> String {
@@ -169,12 +171,18 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     command.push(format!("{docroot}/{ROUTER_NAME}"));
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
     text.push_str(&frameworks::of_template(detection).run);
-    let secrets = own(platform.map_or(&["DB_PASSWORD"], |platform| platform.secrets));
-    text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n# DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD get their values by themselves once the site has its database: azproxy relay bind\nsecrets = {}\n", list(&secrets)));
+    // An app waits until each secret that it names is set, so it names the password of a database only when it has one.
+    let has_database = spec.uses_database || platform.is_some_and(|platform| !platform.database_by_code);
+    let secrets: Vec<String> = own(platform.map_or(&[PASSWORD_NAME], |platform| platform.secrets)).into_iter().filter(|name| has_database || name != PASSWORD_NAME).collect();
+    text.push_str(&format!(
+        "# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n{}secrets = {}\n",
+        if has_database { "# DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD get their values by themselves once the site has its database: azproxy relay bind\n" } else { "" },
+        list(&secrets)
+    ));
     let (memory, seconds) = platform.map_or((768, 30), |platform| (platform.memory_mb, platform.request_seconds));
     text.push_str(&format!("\n[run.limits]\nmemory_mb = {memory}\nrequest_seconds = {seconds}\n"));
     text.push_str("\n[run.env]\nTZ = \"UTC\"\n");
-    let mut env: Vec<(&str, String)> = platform.iter().flat_map(|platform| platform.env.iter().chain(platform.database)).map(|(name, value)| (*name, (*value).to_string())).collect();
+    let mut env: Vec<(&str, String)> = platform.iter().flat_map(|platform| platform.env.iter().chain(platform.database.iter().filter(|_| has_database))).map(|(name, value)| (*name, (*value).to_string())).collect();
     for name in &secrets {
         if !env.iter().any(|(known, _)| known == name) {
             env.push((name, format!("${{secret:{name}}}")));

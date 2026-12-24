@@ -173,7 +173,7 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
     left.sort();
     assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
-    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()], None, None).unwrap_err().contains("no name of a file"));
+    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()], None, None).unwrap_err().words("").contains("no name of a file"));
 }
 
 #[test]
@@ -489,6 +489,92 @@ fn the_deployment_says_at_every_moment_which_version_is_a_preview() {
     assert_eq!(now(100), [Some(Stands::Preview), Some(Stands::OnSite), None], "at once, without a look");
     shared.set_picture(crate::rollout::Picture { split: Some(crate::rollout::Split { new: three, old: two, percent: 10 }), ..picture(Vec::new()) });
     assert_eq!(now(100), [None, Some(Stands::OnSite), Some(Stands::OnSite)], "both versions of a share have visitors of the site");
+}
+
+/// The same app, with a database that somebody else runs.
+fn with_database(dir: &TempDir, number: u64) -> Site {
+    let text = wasix_text().replace("secrets = [\"WP_SECRET\"]", "secrets = [\"WP_SECRET\", \"DB_PASSWORD\", \"DB_URL\"]").replace("[run.env]\n", "[run.env]\nDB_PASSWORD = \"${secret:DB_PASSWORD}\"\nDB_URL = \"${secret:DB_URL}\"\n");
+    version_of(dir, number, &text)
+}
+
+/// A deploy said "live for everybody", and visitors got 503 until somebody set the password that the app waited for.
+#[test]
+fn an_app_without_its_secrets_says_which_ones_and_starts_when_they_are_there() {
+    use crate::relay::store as relay_store;
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(with_database(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(store.proxy_root()));
+    fake.says(200, r#"{"sites":{}}"#);
+    let (mut last, mut said) = (String::new(), Vec::new());
+    let mut look = |now: u64| {
+        let again = sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+        (again, ServiceState::load(&store.app_state_file()).unwrap(), fake.seen().iter().filter(|line| line.starts_with("POST /v1/version")).count(), said.len())
+    };
+    let (again, state, started, lines) = look(100);
+    assert_eq!((again, state.word, state.version, started, lines), (true, Word::NoSecret, 1, 0, 1));
+    assert_eq!((state.unset_secrets(), state.said()), (vec!["DB_PASSWORD".to_string(), "DB_URL".to_string()], "DB_PASSWORD, DB_URL are not set".to_string()));
+    assert_eq!(look(101).3, 1, "it is said once");
+    let set = |name: &str| relay_store::secret_write(&store.proxy_root().join("secrets"), HOST, name, b"x").unwrap();
+    set("DB_PASSWORD");
+    assert_eq!(look(102).1.said(), "DB_URL is not set");
+    set("DB_URL");
+    let (_, state, started, _) = look(103);
+    assert_eq!((state.word, started), (Word::Starting, 1));
+    assert_eq!(state.note, "visitors get it when / answers with 200 (health in azproxy.json)");
+    assert!(said[0].contains("the secret DB_PASSWORD is not set for") && said[0].contains("--secret DB_URL"), "{}", said[0]);
+}
+
+#[test]
+fn a_preview_without_its_secrets_leaves_the_live_version_alone() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(with_database(&dir, 2)), of_key: false };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    let mut said = Vec::new();
+    sync(&store, &shared, 100, &mut String::new(), &mut |line| said.push(line.to_string()));
+    let state = ServiceState::load(&store.app_state_file()).unwrap();
+    assert_eq!((state.word, state.version), (Word::Ready, 1), "{said:?}");
+    assert!(said.iter().any(|line| line.contains("version 2 is not started: the secret DB_PASSWORD is not set")), "{said:?}");
+}
+
+#[test]
+fn a_version_that_goes_live_is_starting_before_anybody_reads_that_it_is_live() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    ServiceState::new(50, Word::Ready, 1, "").note_in(&store.app_state_file()).unwrap();
+    let state = || ServiceState::load(&store.app_state_file()).map(|state| (state.word, state.version));
+    let mut begun = None;
+    begins(&store, &shared, 60, &mut begun);
+    assert_eq!(state(), Some((Word::Ready, 1)), "a proxy that starts again takes nothing back");
+    shared.set_arc(Arc::new(version(&dir, 2)));
+    begins(&store, &shared, 70, &mut begun);
+    assert_eq!(state(), Some((Word::Starting, 2)));
+    ServiceState::new(80, Word::Failed, 2, "no answer").note_in(&store.app_state_file()).unwrap();
+    begins(&store, &shared, 90, &mut begun);
+    assert_eq!(state(), Some((Word::Failed, 2)), "once for each version");
+}
+
+/// The visitor needs no reason, and whoever holds the link of the owner reads it.
+#[test]
+fn a_503_names_the_reason_to_the_owner_alone() {
+    let dir = TempDir::new("app");
+    let site = Arc::new(with_database(&dir, 1));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&site));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site, of_key: false };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    shared.set_app_state(Some(ServiceState::new(1, Word::NoSecret, 1, "DB_PASSWORD")));
+    with_server(&dir, shared, |ask, _| {
+        let get = |more: &str| ask(&format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\n{more}Connection: close\r\n\r\n"));
+        let owner = get("Cookie: azp-preview=tok1\r\n");
+        assert!(owner.starts_with("HTTP/1.1 503") && owner.contains("DB_PASSWORD is not set"), "{owner}");
+        assert!(!get("").contains("DB_PASSWORD"));
+    });
 }
 
 /// The key of the doors could not be written at the first start (a full disk): the app has no mail until it starts again with it.
@@ -1390,12 +1476,12 @@ fn an_app_never_gets_the_password_of_the_database() {
     }
     // A name that cannot be read: nothing that may be it is handed out, and what the proxy made itself is.
     fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", "secret_name = \"SHOP DB\"")).unwrap();
-    let error = secrets_of(proxy.root(), HOST, &names[..1], Some(&link), None).unwrap_err();
+    let error = secrets_of(proxy.root(), HOST, &names[..1], Some(&link), None).unwrap_err().words(HOST);
     assert!(error.contains("damaged") && !error.contains("the real one"), "{error}");
     assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 64);
     assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 64, "and a second time");
     fs::write(&path, &text).unwrap();
-    let error = secrets_of(proxy.root(), HOST, &names[..1], None, None).unwrap_err();
+    let error = secrets_of(proxy.root(), HOST, &names[..1], None, None).unwrap_err().words(HOST);
     assert!(error.contains("SHOP_DB") && !error.contains("the real one"), "{error}");
     assert_eq!(secrets_of(proxy.root(), HOST, &names[1..], None, None).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
 }

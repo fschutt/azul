@@ -388,6 +388,32 @@ fn the_rules_of_the_overlay_count() {
     assert!(outcome.rules.deny.contains(&"/up/*".to_string()) && outcome.rules.deny.contains(&"/new/*".to_string()), "{:?}", outcome.rules);
 }
 
+/// An app waits until every secret that it names is set, so one without a database was closed for good.
+#[test]
+fn only_a_site_that_opens_a_database_is_asked_for_its_password() {
+    let slim = r#"{"require": {"slim/slim": "4.*", "monolog/monolog": "*"}}"#;
+    let doctrine = r#"{"require": {"slim/slim": "4.*", "doctrine/dbal": "3.*"}}"#;
+    let vendor = ("vendor/autoload.php", "<?php\nfunction db() { return new PDO('x'); }\n");
+    for (files, laid, asks) in [
+        (vec![("index.php", "<h1>Ohne Datenbank</h1><?php echo date(\"Y\"); ?>")], None, false),
+        (vec![("index.php", "<?php // the old one used mysqli and PDO\nmail('a@b.test', 'x', 'y');")], None, false),
+        (vec![("index.php", "<?php\n"), ("composer.json", slim), vendor], None, false),
+        (vec![("index.php", "<?php\n"), ("composer.json", doctrine), vendor], None, true),
+        (vec![("index.php", "<?php\n$db = new mysqli('localhost');")], None, true),
+        (vec![("index.php", "<?php\nmysql_connect('localhost');")], None, true),
+        (vec![("index.php", "<?php\n$db = new \\PDO($dsn);")], None, true),
+        (vec![("index.php", "<?php\n$p = getenv('DB_PASSWORD');")], None, true),
+        (vec![("index.php", "<?php\n$u = $db->query('SELECT * FROM users WHERE id = ?', [1]);")], None, true),
+        (vec![("index.php", "<?php\nrequire 'db.php';")], Some("<?php\n$db = new PDO($dsn);"), true),
+    ] {
+        let repo = fixture("pkg-database", &files);
+        let overlay = laid.map(|text| fixture("pkg-database-over", &[("db.php", text)]));
+        let outcome = prepare(&Request { history: false, ..request(repo.path(), overlay.as_ref().map(|dir| dir.path()), &[], SqlMode::Text) }).unwrap();
+        let run = sitefile::parse(&fs::read_to_string(outcome.out_dir.join("azproxy.json")).unwrap(), env!("CARGO_PKG_VERSION")).unwrap().meta.run.unwrap();
+        assert_eq!((outcome.uses_database, run.secrets.contains(&"DB_PASSWORD".to_string()), run.env.iter().any(|(name, _)| name == "DB_PASSWORD")), (asks, asks, asks), "{files:?}");
+    }
+}
+
 const PASSWORD: &str = "AuthType Basic\nAuthUserFile /home/anna/.htpasswd\nRequire valid-user\n";
 
 /// The rule is in the package itself, so the first version is closed as well.

@@ -88,8 +88,8 @@ fn the_runtime_is_held_whatever_its_size_and_once_for_all_sites() {
 #[test]
 fn what_the_version_closes_is_not_in_memory() {
     let dir = TempDir::new("kept");
-    let closes = "[access]\nmode = \"passkeys\"\nrequire = [\"/members/*\"]\n";
-    let site = version(&dir, 1, &text("static", closes), &[("index.html", b"front"), ("members/index.html", b"members"), ("members/report.0123456789abcdef.pdf", b"report")]);
+    let closes = "[access]\nmode = \"passkeys\"\nrequire = [\"/members/*\", \"/team/index.html\"]\n";
+    let site = version(&dir, 1, &text("static", closes), &[("index.html", b"front"), ("members/index.html", b"members"), ("team/index.html", b"team"), ("members/report.0123456789abcdef.pdf", b"report")]);
     let files = files_of(&site, &BTreeSet::new(), &Pins::default());
     let mut names: Vec<&str> = files.keys().map(|name| &**name).collect();
     names.sort_unstable();

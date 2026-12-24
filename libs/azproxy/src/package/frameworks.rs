@@ -86,6 +86,8 @@ pub struct Platform {
     pub deny: &'static [&'static str],
     pub writable: &'static [Writable],
     pub env: &'static [(&'static str, &'static str)],
+    /// A site of it may have no database: it is asked for one only when its code opens one.
+    pub database_by_code: bool,
     /// The variables of the database besides the password, which is the secret `DB_PASSWORD`.
     pub database: &'static [(&'static str, &'static str)],
     /// Variables that the framework reads from `$_SERVER`, which the PHP server does not fill from the environment.
@@ -126,6 +128,7 @@ const NOTHING: Platform = Platform {
     deny: &[],
     writable: &[],
     env: &[],
+    database_by_code: false,
     database: &DB_ENV,
     server_vars: &[],
     start: "",
@@ -382,6 +385,7 @@ pub static SYMFONY: Platform = Platform {
     deny: &["/app_dev.php", "/config.php"],
     writable: &[Writable { path: "var", in_app: true, name: "var", quota_mb: 1024, moved: true }],
     env: &[("APP_ENV", "prod"), ("APP_DEBUG", "0"), ("APP_SECRET", "${secret:APP_SECRET}"), ("APP_CACHE_DIR", "/data/var/cache"), ("APP_LOG_DIR", "/data/var/log"), ("MAILER_DSN", "smtp://127.0.0.1:25"), ("MAILER_URL", "smtp://127.0.0.1:25")],
+    database_by_code: true,
     database: &[("DATABASE_URL", "mysql://site:${secret:DB_PASSWORD}@127.0.0.1:3306/site")],
     server_vars: &["APP_ENV", "APP_DEBUG", "APP_CACHE_DIR", "APP_LOG_DIR"],
     // The file .env is not in the package: its values come from [run.env].

@@ -39,7 +39,7 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
     rules.read("php/.htaccess", "/php/", "Require local\n");
     rules.finish();
     let found = detection(Framework::RawPhp, "", 3);
-    let spec = Spec { name: "maps4print-old", host: "m4p-old.example.test", detection: &found, rules: &rules, statics: vec!["css".into(), "img".into()], health: "/index.php".into(), allow: Vec::new(), set_up: false };
+    let spec = Spec { name: "maps4print-old", host: "m4p-old.example.test", detection: &found, rules: &rules, statics: vec!["css".into(), "img".into()], health: "/index.php".into(), allow: Vec::new(), set_up: false, uses_database: true };
     let text = sdt_toml(&spec);
     parses(&text);
     assert!(text.contains("command = [\"php\", \"-c\", \"/app/azrun.ini\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\", \"/app/azrun-router.php\"]"), "{text}");
@@ -52,7 +52,7 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
 
 #[test]
 fn an_installer_in_a_folder_of_the_site_is_reached_by_no_visitor() {
-    let spec = |found: &Detection| sdt_toml(&Spec { name: "shop", host: "shop.example.test", detection: found, rules: &Rules::default(), statics: Vec::new(), health: "/index.php".into(), allow: Vec::new(), set_up: false });
+    let spec = |found: &Detection| sdt_toml(&Spec { name: "shop", host: "shop.example.test", detection: found, rules: &Rules::default(), statics: Vec::new(), health: "/index.php".into(), allow: Vec::new(), set_up: false, uses_database: true });
     let line = |text: &str, key: &str| text.lines().find(|line| line.starts_with(key)).unwrap_or_default().to_string();
     let mut found = detection(Framework::RawPhp, "", 0);
     let plain = spec(&found);
@@ -70,7 +70,7 @@ fn an_installer_in_a_folder_of_the_site_is_reached_by_no_visitor() {
 #[test]
 fn a_laravel_app_uses_the_router_of_the_build_and_its_public_folder() {
     let mut found = detection(Framework::Laravel { version: Some("5.4.36".into()) }, "public", 0);
-    let spec = Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: vec!["/public/cacert.pem".into()], set_up: false };
+    let spec = Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: vec!["/public/cacert.pem".into()], set_up: false, uses_database: true };
     let text = sdt_toml(&spec);
     parses(&text);
     assert!(text.contains("\"-t\", \"/app/public\", \"/app/public/azrun-router.php\"]"), "{text}");
@@ -78,9 +78,24 @@ fn a_laravel_app_uses_the_router_of_the_build_and_its_public_folder() {
     assert!(!text.contains("\"/vendor/*\""), "vendor/ is outside the public folder");
     assert!(!text.contains("[run.setup]"), "without migrations the step has nothing to make");
     found.php_files.push("database/migrations/2014_10_12_000000_create_users_table.php".to_string());
-    let text = sdt_toml(&Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: Vec::new(), set_up: false });
+    let text = sdt_toml(&Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: Vec::new(), set_up: false, uses_database: true });
     parses(&text);
     assert!(text.contains("\n[run.setup]\n"), "{text}");
+}
+
+/// A framework that runs without a database is asked for one by its code; a CMS always has one.
+#[test]
+fn a_framework_without_a_database_names_none() {
+    let text = |framework: Framework, uses_database: bool| {
+        let found = detection(framework, "public", 0);
+        let text = sdt_toml(&Spec { name: "x", host: "x.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: Vec::new(), set_up: false, uses_database });
+        parses(&text);
+        text
+    };
+    for (framework, uses_database, has_one) in [(Framework::Symfony, false, false), (Framework::Symfony, true, true), (Framework::WordPress, false, true)] {
+        let text = text(framework, uses_database);
+        assert_eq!((line(&text, "secrets = ").contains("DB_PASSWORD"), text.contains("${secret:DB_PASSWORD}")), (has_one, has_one), "{text}");
+    }
 }
 
 #[test]

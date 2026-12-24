@@ -432,10 +432,10 @@ impl Workers {
 }
 
 /// Reads the answer of a worker until a moment that holds for all of it, and only while the worker stays.
-struct WhileItStays<'a> {
-    stream: TcpStream,
-    until: Instant,
-    stays: &'a dyn Fn() -> bool,
+pub(crate) struct WhileItStays<'a> {
+    pub(crate) stream: TcpStream,
+    pub(crate) until: Instant,
+    pub(crate) stays: &'a dyn Fn() -> bool,
 }
 
 impl Read for WhileItStays<'_> {
@@ -591,7 +591,8 @@ impl Instance {
             if let Some((why, _)) = leaves() {
                 break Some(why);
             }
-            if crate::instance::probe(&self.ctx.callers, port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
+            let limit = start_by.saturating_duration_since(Instant::now()).min(Duration::from_secs(plan.run.limits.request_seconds));
+            if crate::instance::probe_while(&self.ctx.callers, port, &plan.host, &plan.health.path, limit, &|| leaves().is_none()).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
                 let warmed = warm(&self.ctx.callers, port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
                 let told = leaves().map(|(why, _)| why);
                 if let (Err(error), None) = (warmed, told) {

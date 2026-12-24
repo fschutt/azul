@@ -447,7 +447,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     services.site.clone_from(&problems);
     services.database = crate::app_database::Need::of_site(store, now);
     services.databases = crate::app_database::Kinds::of_site(store, now);
-    problems.extend(services.problems());
+    problems.extend(services.problems(host));
     SiteInfo {
         host: host.to_string(),
         mode: match plan.mode {
@@ -1311,7 +1311,7 @@ const MOST_REASONS: usize = 3;
 
 /// `web1 needs a look: pages.example.org certificate 12 days: renew it.` for the sites of one server that need a look.
 fn look_sentence(server: &str, sites: &[SiteInfo]) -> String {
-    let reasons: Vec<String> = sites.iter().filter_map(|info| look_reason(info).map(|reason| format!("{} {}", info.host, cut(&reason, 100)))).collect();
+    let reasons: Vec<String> = sites.iter().filter_map(|info| look_reason(info).map(|reason| format!("{} {}", info.host, cut(&reason, 240)))).collect();
     let more = reasons.len().saturating_sub(MOST_REASONS);
     let tail = if more > 0 { format!("; {more} more") } else { String::new() };
     format!("{server} needs a look: {}{tail}.", reasons.into_iter().take(MOST_REASONS).collect::<Vec<_>>().join("; "))
