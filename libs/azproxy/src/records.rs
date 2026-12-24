@@ -193,6 +193,17 @@ pub struct Record {
     pub body: Body,
 }
 
+/// Bytes as hexadecimal digits in a record: a text of a record has at most [`json::MAX_STRING_BYTES`] bytes, so more digits are more texts.
+fn pieces_of(bytes: &[u8]) -> Vec<Json> {
+    bytes.chunks(json::MAX_STRING_BYTES / 2).map(|piece| Json::Str(hex(piece))).collect()
+}
+
+/// The bytes that [`pieces_of`] wrote.
+fn joined(pieces: &[Json]) -> Option<Vec<u8>> {
+    let read: Option<Vec<Vec<u8>>> = pieces.iter().map(|piece| piece.as_str().and_then(unhex_vec)).collect();
+    read.map(|parts| parts.concat())
+}
+
 impl Record {
     /// The name of the kind.
     #[must_use]
@@ -282,7 +293,7 @@ impl Record {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 members.push(("do".to_string(), Json::Str(order.what.word().to_string())));
                 members.push(("id".to_string(), Json::Str(hex(&order.id))));
-                members.push(("sealed".to_string(), Json::Str(hex(&order.bytes))));
+                members.push(("sealed".to_string(), Json::Arr(pieces_of(&order.bytes))));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -422,7 +433,7 @@ impl Record {
                 let host = host_of(text("host")?)?;
                 let what = Do::from_word(text("do")?).ok_or_else(|| Refusal::malformed("the member \"do\" of a setup record is setup or password"))?;
                 let id = unhex::<16>(text("id")?).ok_or_else(|| Refusal::malformed("the number of a setup record is 32 hexadecimal digits"))?;
-                let bytes = unhex_vec(text("sealed")?).ok_or_else(|| Refusal::malformed("the sealed order of a setup record is hexadecimal digits"))?;
+                let bytes = value.get("sealed").and_then(Json::as_arr).and_then(joined).ok_or_else(|| Refusal::malformed("the sealed order of a setup record is a list of hexadecimal digits"))?;
                 Body::Setup { host, order: Sealed { what, id, bytes } }
             }
             other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval, client, ask-again and setup"))),
