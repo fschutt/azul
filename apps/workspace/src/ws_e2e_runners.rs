@@ -45,7 +45,6 @@ static SCENES: &[&str] = &[
     "ci-jobs-file",
     "ci-jobs-none",
     "ci-jobs-last",
-    "ci-jobs-here",
     "secrets",
     "agents",
     "times",
@@ -274,12 +273,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Ci(CiAct::Open(repository.clone())));
             press(ws, Act::Ci(CiAct::Open(repository.join(".github/workflows/nightly.yml"))));
             press(ws, Act::Ci(CiAct::Close));
-        }
-        "ci-jobs-here" => {
-            // the repository that the program was started in, with whatever workflows it has
-            start(ws, ci_tab());
-            let here = std::env::current_dir().map_err(|error| error.to_string())?;
-            press(ws, Act::Ci(CiAct::Open(here)));
         }
         "secrets" => start(ws, 2),
         "agents" => {
