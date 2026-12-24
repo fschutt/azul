@@ -11,7 +11,7 @@ walk the source list, go Back / Forward / Up.
     3. through AzDrive's debug server: This PC's "Add drive" on the ribbon's Computer tab,
        the dialog's Connect data source > S3-compatible storage, types name, endpoint, region,
        bucket, access key and secret key into the form, clicks "Test connection" (asserts it
-       says "Connection OK" after exactly one ListObjectsV2 call) and "Add drive";
+       says "Connection works" after exactly one ListObjectsV2 call) and "Add drive";
     4. asserts the drives file names the drive and holds neither key, and the source list shows
        the drive in CLOUD (its row selected, its eject button);
     5. double-clicks the "mail" and "inbox" folders (the view shows 0001.eml), and asserts that
@@ -440,7 +440,7 @@ def run(args, logs):
         if tested[-1] != "ok":
             problem = [t for t in app.texts(dom) if t.startswith("The connection failed")]
             raise Failure("the connection test failed: %s" % (problem or tested))
-        app.until('"Connection OK" in the form', lambda: app.shows("Connection OK", dom_id=dom))
+        app.until('"Connection works" in the form', lambda: app.shows("Connection works", dom_id=dom))
         calls = [(r["method"], r["op"], r["query"].get("max-keys")) for r in server.requests()]
         if calls != [("GET", "ListObjectsV2", "1")]:
             raise Failure("Test connection made %r, not one ListObjectsV2 with max-keys=1" % calls)

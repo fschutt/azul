@@ -666,7 +666,7 @@ fn a_token_answer_without_a_refresh_token_cannot_keep_a_drive_signed_in() {
     let _words = crate::l10n::in_english();
     let plan = sign_in::plan("gdrive", &settings(&[("AZDRIVE_GOOGLE_CLIENT_ID", "id")])).unwrap();
     let why = sign_in::form_settings(&plan, &tokens(None)).unwrap_err();
-    assert!(why.contains("refresh token"), "{why}");
+    assert!(why.contains("lasting sign-in"), "{why}");
     assert!(why.contains("Google Drive"), "{why}");
     let filled = sign_in::form_settings(&plan, &tokens(Some("1//R"))).unwrap();
     assert!(filled.contains(&("refresh_token", String::from("1//R"))));
@@ -1425,12 +1425,11 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     // before the end that month made
     assert_eq!(
         said(1, Takes::AtTheNextLook),
-        "1 month is bought for “Photos”. It is added at the next look at the drive, within a few \
-         hours."
+        "1 month is bought for “Photos”. It is added within a few hours."
     );
     let soon = said(12, Takes::AtTheNextLook);
     assert!(
-        soon.contains("The first is added at the next look at the drive, within a few hours"),
+        soon.contains("The first is added within a few hours"),
         "{soon}"
     );
     assert!(
@@ -1458,7 +1457,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     }
     let _language = azul_appkit::l10n::set_locale("de-DE");
     let german = said(12, Takes::AtTheNextLook);
-    assert!(german.contains("nächsten Blick"), "{german}");
+    assert!(german.contains("innerhalb weniger Stunden"), "{german}");
     assert!(
         german.contains("jeder weitere eine Woche vor dem Ende"),
         "{german}"

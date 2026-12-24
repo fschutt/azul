@@ -179,7 +179,7 @@ fn the_waiting_line_says_postal_cash_takes_a_while_and_azdrive_looks_daily() {
     let _words = crate::l10n::in_english();
     assert_eq!(
         azul_appkit::l10n::t(WAITING_TEXT),
-        "Waiting for your letter: postal cash takes a while, AzDrive checks once a day."
+        "Waiting for your letter. AzDrive checks once a day."
     );
     let text = ended_text("the payment did not go through: the envelope held less");
     assert!(text.contains("the envelope held less"), "{text}");
