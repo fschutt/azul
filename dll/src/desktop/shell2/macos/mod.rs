@@ -146,6 +146,17 @@ const BASE_DPI: f32 = 96.0;
 /// Minimum cursor height for IME candidate window positioning.
 const MIN_IME_CURSOR_HEIGHT: f32 = 16.0;
 
+/// The shadow of a borderless dialog: the system casts it from the painted content, once.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DialogShadow {
+    /// Any other window: its shadow is the system's own business.
+    NoDialog,
+    /// A dialog that has not shown its content yet.
+    Stale,
+    /// Cast for a window of this size.
+    CastFor { width: f64, height: f64 },
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RenderBackend {
     OpenGL,
@@ -5386,6 +5397,8 @@ pub struct MacOSWindow {
     webviews: Option<webview::MacWebViews>,
     /// True while the window is kept transparent until `reveal_after_first_frame` reveals its first drawn document.
     awaiting_first_frame: bool,
+    /// What the shadow of a borderless dialog was last cast for (`refresh_dialog_shadow`).
+    dialog_shadow: DialogShadow,
     /// The draws since the window was ordered in that did not show its
     /// document yet (WebRender builds a frame after the pass that sent it).
     blank_first_draws: u32,
@@ -6432,10 +6445,15 @@ impl MacOSWindow {
             LogCategory::Window,
             "[MacOSWindow::new] Creating window with style mask..."
         );
-        // Parent-owned dialogs keep a titlebar and close box without minimize or resize controls.
+        // A parent-owned dialog with a titlebar has a close box, and no minimize or resize controls.
         let is_dialog_child = options.window_state.flags.window_type
             == azul_core::window::WindowType::Dialog
             && options.parent_window_id != 0;
+        // A dialog that hangs on its parent has none of it: its content is the whole window.
+        let is_attached_dialog = is_dialog_child
+            && crate::desktop::shell2::common::transient::is_attached_dialog(
+                &options.window_state,
+            );
         // An owned top-level window (`WindowCreateOptions::owned`): a full window,
         // ordered with its owner like a dialog - above it, minimised with it.
         let is_owned_window = options.owned && options.parent_window_id != 0;
@@ -6476,7 +6494,8 @@ impl MacOSWindow {
                 Retained::into_super(popup.ok_or_else(|| {
                     WindowError::PlatformError("AzulListPopupWindow init failed".into())
                 })?)
-            } else if is_popup_child {
+            } else if is_popup_child || is_attached_dialog {
+                // A plain borderless window is never the key window, and a dialog has fields.
                 let popup: Option<Retained<PopupWindow>> = unsafe {
                     msg_send_id![
                         mtm.alloc::<PopupWindow>(),
@@ -7070,6 +7089,11 @@ impl MacOSWindow {
             applied_chrome_mode: None, // a fresh NSWindow inherits its appearance
             webviews: None,            // made (and WebKit loaded) at the first web view
             awaiting_first_frame: false,
+            dialog_shadow: if is_attached_dialog {
+                DialogShadow::Stale
+            } else {
+                DialogShadow::NoDialog
+            },
             blank_first_draws: 0,
             frame_waiting: false,
             frame_schedule: crate::desktop::shell2::common::frame_schedule::FrameSchedule::new(),
@@ -9211,6 +9235,9 @@ impl MacOSWindow {
     /// Reveals an initially transparent window (`awaiting_first_frame`) once a frame renders its
     /// document or after [`BLANK_DRAWS_BEFORE_SHOWN`] draws.
     pub(super) fn reveal_after_first_frame(&mut self, shows_document: bool) {
+        if shows_document {
+            self.refresh_dialog_shadow();
+        }
         if !self.awaiting_first_frame {
             return;
         }
@@ -9226,6 +9253,23 @@ impl MacOSWindow {
             self.blank_first_draws += 1;
             self.request_redraw();
         }
+    }
+
+    /// Lets the window server cast the shadow of a borderless dialog again when what it was cast for is
+    /// gone: it follows the painted content, rounded corners and all, and is kept from the first size the
+    /// window had.
+    fn refresh_dialog_shadow(&mut self) {
+        let size = self.window.frame().size;
+        let now = DialogShadow::CastFor {
+            width: size.width,
+            height: size.height,
+        };
+        if self.dialog_shadow == DialogShadow::NoDialog || self.dialog_shadow == now {
+            return;
+        }
+        self.dialog_shadow = now;
+        self.window.setHasShadow(true);
+        unsafe { self.window.invalidateShadow() };
     }
 
     /// Exits with code 0 after the first presented frame when `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` is set.

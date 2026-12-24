@@ -1502,8 +1502,8 @@ pub enum AttributeType {
     /// Element is hidden (`hidden`)
     Hidden,
     /// Whether the window a `<transient-window>` opens has a title bar
-    /// (`titlebar="true"` / `"false"`). Without it a popover has none and a
-    /// dialog window (`anchor="dialog"`) has one.
+    /// (`titlebar="true"` / `"false"`). Without it the window has none: a
+    /// popover and a dialog (`anchor="dialog"`) are what their content draws.
     Titlebar(bool),
 
     /// Generic data attribute (`data-*="..."`)

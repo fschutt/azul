@@ -29,9 +29,9 @@ pub enum TransientAnchor {
     Cursor,
     /// Covers the parent window's entire viewport at `(0, 0)` and resizes with it, serving as the top layer for modal dialogs whose `::backdrop` blocks parent pointer input.
     Viewport,
-    /// Centered over the parent window in a separate system-decorated modal window sized to its content.
+    /// Centered over the parent window in a borderless modal window sized to its content.
     ///
-    /// - Remains above its parent (`WM_TRANSIENT_FOR` / owned window) without covering unrelated apps, moves via its title bar, and blocks parent input while open.
+    /// - Belongs to its parent: remains above it (`WM_TRANSIENT_FOR` / owned window) without covering unrelated apps, moves with it, and blocks its input while open. Only `titlebar="true"` gives it the system's title bar.
     Dialog,
 }
 
@@ -843,9 +843,11 @@ fn bake_resolved_style(
 }
 
 /// Clamps the root box of a transient window's content to `cap` along any axis where the root
-/// is its own scroll container (`overflow: auto | scroll`).
+/// scrolls or cuts what does not fit (`overflow: auto | scroll | hidden`): the first scrolls
+/// itself, the last leaves it to what is in it (a dialog's panel, whose content scrolls between
+/// its title and its buttons).
 ///
-/// Respects smaller `max-width`/`max-height` values while leaving non-scrolling roots content-sized.
+/// Respects smaller `max-width`/`max-height` values while leaving every other root content-sized.
 pub fn fit_root_to(dom: &mut crate::dom::Dom, cap: LogicalSize) {
     use azul_css::props::{
         basic::pixel::PixelValue,
@@ -861,7 +863,10 @@ pub fn fit_root_to(dom: &mut crate::dom::Dom, cap: LogicalSize) {
     let mut frame = (0.0f32, 0.0f32);
     let px = |v: &PixelValue| v.to_pixels_absolute().into_option().unwrap_or(0.0).max(0.0);
     let is_scroll_container = |o: Option<&LayoutOverflow>| {
-        matches!(o, Some(LayoutOverflow::Auto | LayoutOverflow::Scroll))
+        matches!(
+            o,
+            Some(LayoutOverflow::Auto | LayoutOverflow::Scroll | LayoutOverflow::Hidden)
+        )
     };
     for (p, conditions) in root.style.iter_inline_properties() {
         if !conditions.as_ref().is_empty() {

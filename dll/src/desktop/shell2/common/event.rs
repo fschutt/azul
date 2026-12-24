@@ -2771,16 +2771,21 @@ impl CommonWindowState {
 
     /// The window background material a window gets when `requested` is what the app asked for: the
     /// requested one, and `Opaque` while the user has the transparency effects off (Mica, acrylic,
-    /// vibrancy and the like are exactly those). The shells apply it where they apply the material.
+    /// vibrancy and the like are exactly those). `Transparent` is no effect but the shape of the
+    /// window - the rounded corners of a popover, of a dialog - and stays. The shells apply it where
+    /// they apply the material.
     #[must_use]
     pub fn effective_background_material(
         &self,
         requested: azul_core::window::WindowBackgroundMaterial,
     ) -> azul_core::window::WindowBackgroundMaterial {
-        if self.system_style.preferences.reduced_transparency.is_on() {
-            azul_core::window::WindowBackgroundMaterial::Opaque
-        } else {
-            requested
+        use azul_core::window::WindowBackgroundMaterial;
+        match requested {
+            WindowBackgroundMaterial::Transparent => requested,
+            _ if self.system_style.preferences.reduced_transparency.is_on() => {
+                WindowBackgroundMaterial::Opaque
+            }
+            _ => requested,
         }
     }
 
@@ -4755,6 +4760,7 @@ pub trait PlatformWindow {
                         }
                         ws.size.dimensions = size;
                     });
+                super::transient::mark_placed(self.get_current_window_state());
                 self.sync_window_state();
             }
             PopupAction::Nothing => {}

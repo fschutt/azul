@@ -3925,6 +3925,40 @@ impl X11Window {
         }
     }
 
+    /// Takes the dialogs that hang on this window along when it moved to `origin` (root space): a
+    /// window manager keeps a transient window above the one it is for, but leaves it where it is.
+    fn move_attached_dialogs(&self, origin: (i32, i32)) {
+        for id in super::registry::get_all_window_ids() {
+            if id == self.window as u64 {
+                continue;
+            }
+            let Some(window) = (unsafe { super::registry::get_window(id) }) else {
+                continue;
+            };
+            // SAFETY: a window in the registry lives until it is taken out of it, on this thread.
+            let super::LinuxWindow::X11(dialog) = (unsafe { &*window }) else {
+                continue;
+            };
+            if dialog.parent_window_id != self.window as u64 {
+                continue;
+            }
+            let place = crate::desktop::shell2::common::transient::attached_dialog_position(
+                dialog.common.current_window_state(),
+            );
+            if let Some(azul_core::window::WindowPosition::RelativeToParentWindow(offset)) = place {
+                unsafe {
+                    (self.xlib.XMoveWindow)(
+                        dialog.display,
+                        dialog.window,
+                        origin.0 + offset.x,
+                        origin.1 + offset.y,
+                    );
+                    (self.xlib.XFlush)(dialog.display);
+                }
+            }
+        }
+    }
+
     /// Position window on requested monitor, or center on primary monitor
     fn position_window_on_monitor(
         &mut self,
@@ -4965,6 +4999,10 @@ impl X11Window {
                             self.request_redraw();
                         }
                     }
+                }
+
+                if position_changed {
+                    self.move_attached_dialogs((abs_x, abs_y));
                 }
 
                 // Dispatch Resized / Moved / DpiChanged callbacks.

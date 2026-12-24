@@ -16,7 +16,7 @@
 //! | `cancel` event (cancelable)            | [`Dialog::with_on_cancel`]; `info.prevent_default()` keeps it open |
 //! | `close` event                          | [`Dialog::with_on_close`]                               |
 //! | `closedby="any\|closerequest\|none"`    | [`DialogClosedBy`]                                      |
-//! | `::backdrop`                           | none: a modal dialog is a window of its own beside an inert parent |
+//! | `::backdrop`                           | none: a modal dialog lies over an inert parent                     |
 //! | `role=dialog` + name                   | the panel: `AccessibilityRole::Dialog`, named by the title |
 //!
 //! ## How the pieces map onto the transient-window machinery
@@ -27,11 +27,14 @@
 //!   ([`CallbackInfo::is_transient_window_open`]). A private flag in a callback payload is what
 //!   made the old popover impossible to close - the app's rebuild re-minted it as "closed" while
 //!   the panel stayed visible.
-//! - **Modal.** `anchor="dialog"`: a window of its own, as every desktop shows a modal dialog -
-//!   the system's title bar (the dialog's title) and close box, sized to the panel, centred over
-//!   the parent and kept above it. The panel draws no title row and no "x" then. The parent is
-//!   inert: the shell drops a press in it while the dialog is open, and the dialog's window
-//!   holds the keyboard (it is the key window; X11 forwards the parent's keys to it).
+//! - **Modal.** `anchor="dialog"`: a borderless window that belongs to its parent - centred over
+//!   it, above it, moving with it, sized to the panel (so it may be bigger than the parent). The
+//!   panel is the whole of it: it draws the title row and the "x", the system draws nothing. The
+//!   parent is inert: the shell drops a press in it while the dialog is open, and the dialog's
+//!   window holds the keyboard (it is the key window; X11 forwards the parent's keys to it).
+//! - **Too tall for the screen.** The window is never taller than the screen's work area. The
+//!   title row stays at the top and a last row of buttons at the bottom ([`keep_buttons_in_sight`]);
+//!   what is between them scrolls.
 //! - **Non-modal.** A popup below the invoker (or at `with_anchor`).
 //! - **Escape (close request).** The engine leaves Escape to the dialog (`TransientDismiss::None`
 //!   / `OutsideOnly`). The dialog's window root answers it: `cancel` runs first, and unless the
@@ -68,6 +71,7 @@ use azul_core::{
     window::VirtualKeyCode,
 };
 use azul_css::{
+    css::{CssDeclaration, CssPathSelector},
     dynamic_selector::{
         CssPropertyWithConditions, CssPropertyWithConditionsVec, OptionCssPropertyWithConditionsVec,
     },
@@ -78,8 +82,9 @@ use azul_css::{
             PixelValue, StyleFontSize,
         },
         layout::{
-            LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutHeight,
-            LayoutJustifyContent, LayoutLeft, LayoutMaxWidth, LayoutMinHeight, LayoutMinWidth,
+            LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutFlexShrink, LayoutHeight, LayoutJustifyContent, LayoutLeft, LayoutMarginLeft,
+            LayoutMarginRight, LayoutMaxWidth, LayoutMinHeight, LayoutMinWidth, LayoutOverflow,
             LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
             LayoutPosition, LayoutRight, LayoutTop, LayoutWidth,
         },
@@ -111,8 +116,12 @@ const DIALOG_CLASS: &str = "__azul-native-dialog";
 const DIALOG_INVOKER_CLASS: &str = "__azul-native-dialog-invoker";
 const DIALOG_WINDOW_CLASS: &str = "__azul-native-dialog-window";
 const DIALOG_PANEL_CLASS: &str = "__azul-native-dialog-panel";
-const DIALOG_TITLE_CLASS: &str = "__azul-native-dialog-title";
-const DIALOG_CONTENT_CLASS: &str = "__azul-native-dialog-content";
+pub(crate) const DIALOG_TITLE_CLASS: &str = "__azul-native-dialog-title";
+/// The row that stands in for the title of a dialog without one.
+pub(crate) const DIALOG_CLOSE_ROW_CLASS: &str = "__azul-native-dialog-close-row";
+pub(crate) const DIALOG_CONTENT_CLASS: &str = "__azul-native-dialog-content";
+/// The last row of buttons, which stays in sight while the content scrolls.
+const DIALOG_BUTTONS_CLASS: &str = "__azul-native-dialog-buttons";
 /// The inline CSS a paragraph that is the whole content gets: no margin above or below it, the panel's padding is the room round it.
 pub(crate) const DIALOG_CONTENT_EDGES_CSS: &str = "margin-top: 0px; margin-bottom: 0px;";
 
@@ -124,7 +133,224 @@ pub(crate) fn content_without_edge_margins(mut content: Dom) -> Dom {
     }
     content
 }
-const DIALOG_CLOSE_CLASS: &str = "__azul-native-dialog-close";
+pub(crate) const DIALOG_CLOSE_CLASS: &str = "__azul-native-dialog-close";
+
+/// How the content of a dialog says what the dialog is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnHeading {
+    /// It does not: the panel's title row does.
+    Missing,
+    /// It is a message named by a heading of its own ([`AccessibilityRole::Alert`]): a title row
+    /// over it would be a second heading.
+    Message,
+}
+
+fn own_heading(content: &Dom) -> OwnHeading {
+    let named_alert = content.root.get_accessibility_info().is_some_and(|info| {
+        info.role == AccessibilityRole::Alert && info.accessibility_name.is_some()
+    });
+    if named_alert {
+        OwnHeading::Message
+    } else {
+        OwnHeading::Missing
+    }
+}
+
+/// What a part of a dialog's content holds, as far as the row of its buttons goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// Nothing to see or press: a spacer.
+    Nothing,
+    /// Buttons, and spacers between them.
+    Buttons,
+    /// Anything else.
+    Content,
+}
+
+fn what_it_holds(dom: &mut Dom) -> Holds {
+    match dom.root.get_node_type() {
+        NodeType::Button => return Holds::Buttons,
+        NodeType::Div | NodeType::Section | NodeType::Footer | NodeType::Span => {}
+        _ => return Holds::Content,
+    }
+    if dom
+        .root
+        .get_accessibility_info()
+        .is_some_and(|info| info.role == AccessibilityRole::PushButton)
+    {
+        return Holds::Buttons;
+    }
+    dom.expand_flat();
+    let mut holds = Holds::Nothing;
+    for child in dom.children.as_mut() {
+        match what_it_holds(child) {
+            Holds::Nothing => {}
+            Holds::Buttons => holds = Holds::Buttons,
+            Holds::Content => return Holds::Content,
+        }
+    }
+    holds
+}
+
+/// The style of the box around the last row of buttons: it stays at the bottom edge of what
+/// scrolls. The paddings (taken back by the margins, so nothing moves) are the room for the
+/// buttons' focus ring and between the row and the text that goes by under it.
+const DIALOG_BUTTONS_CSS: &str = "position: sticky; bottom: 0px; display: flex; \
+     flex-direction: column; flex-shrink: 0; padding-top: 6px; margin-top: -6px; \
+     padding-bottom: 4px; margin-bottom: -4px;";
+
+/// Keeps the last row of buttons of `content` in sight when the content is taller than the dialog:
+/// the row is put in a box that sticks to the bottom edge, painted in `background` (the panel's).
+/// The row is the last thing of the content that holds buttons and nothing else; content that ends
+/// in something else, or that is nothing but buttons, scrolls as a whole.
+fn keep_buttons_in_sight(content: &mut Dom, background: &[CssPropertyWithConditions]) {
+    /// Deeper than any dialog nests its buttons.
+    const DEEPEST: usize = 32;
+
+    fn last_row(dom: &mut Dom, depth: usize) -> Option<&mut Dom> {
+        if depth > DEEPEST {
+            return None;
+        }
+        dom.expand_flat();
+        let side_by_side = lays_its_children_side_by_side(dom);
+        for last in dom.children.as_mut().iter_mut().rev() {
+            match what_it_holds(last) {
+                Holds::Nothing => {}
+                // A button beside a text or a tick box is part of that line.
+                Holds::Buttons => return (!side_by_side).then_some(last),
+                Holds::Content => return last_row(last, depth + 1),
+            }
+        }
+        None
+    }
+
+    if what_it_holds(content) != Holds::Content {
+        return;
+    }
+    let Some(row) = last_row(content, 0) else {
+        return;
+    };
+    let buttons = core::mem::replace(row, Dom::create_div());
+    let mut style = CssPropertyWithConditionsVec::parse(DIALOG_BUTTONS_CSS).into_library_owned_vec();
+    style.extend(background.iter().cloned());
+    *row = Dom::create_div()
+        .with_ids_and_classes(classes(DIALOG_BUTTONS_CLASS, &[]))
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
+        .with_child(buttons);
+    content.fixup_children_estimated();
+}
+
+/// What `dom` declares for its own box outside of any condition: its inline style, then what
+/// `Dom::with_css` gave it (the bare declarations of a scoped sheet).
+fn own_declarations(dom: &Dom) -> Vec<&CssProperty> {
+    let inline = dom
+        .root
+        .style
+        .iter_inline_properties()
+        .filter(|(_, conditions)| conditions.as_ref().is_empty())
+        .map(|(property, _)| property);
+    let scoped = dom
+        .css
+        .as_ref()
+        .iter()
+        .flat_map(|css| css.rules.as_ref().iter())
+        .filter(|rule| {
+            rule.conditions.as_ref().is_empty()
+                && matches!(rule.path.selectors.as_ref(), [CssPathSelector::Global])
+        })
+        .flat_map(|rule| rule.declarations.as_ref().iter())
+        .filter_map(|declaration| match declaration {
+            CssDeclaration::Static(property) => Some(property),
+            CssDeclaration::Dynamic(_) | CssDeclaration::CustomProperty(_) => None,
+        });
+    inline.chain(scoped).collect()
+}
+
+/// Whether `dom` is a flex row.
+fn lays_its_children_side_by_side(dom: &Dom) -> bool {
+    let mut display = LayoutDisplay::Block;
+    let mut direction = LayoutFlexDirection::Row;
+    for property in own_declarations(dom) {
+        match property {
+            CssProperty::Display(v) => display = v.get_property().copied().unwrap_or(display),
+            CssProperty::FlexDirection(v) => {
+                direction = v.get_property().copied().unwrap_or(direction);
+            }
+            _ => {}
+        }
+    }
+    matches!(display, LayoutDisplay::Flex | LayoutDisplay::InlineFlex)
+        && matches!(
+            direction,
+            LayoutFlexDirection::Row | LayoutFlexDirection::RowReverse
+        )
+}
+
+/// How wide `content` asks to be in px: the `width` or `min-width` its root names, with its frame. 0
+/// for content that takes the width it gets.
+fn width_asked_by(content: &Dom) -> f32 {
+    let px = |v: &PixelValue| v.to_pixels_absolute().into_option().unwrap_or(0.0).max(0.0);
+    let mut width = 0.0_f32;
+    let mut min_width = 0.0_f32;
+    let mut frame = 0.0_f32;
+    let mut sizing = LayoutBoxSizing::ContentBox;
+    for property in own_declarations(content) {
+        match property {
+            CssProperty::Width(v) => {
+                if let Some(LayoutWidth::Px(w)) = v.get_property() {
+                    width = px(w);
+                }
+            }
+            CssProperty::MinWidth(v) => min_width = v.get_property().map_or(0.0, |w| px(&w.inner)),
+            CssProperty::BoxSizing(v) => sizing = v.get_property().copied().unwrap_or_default(),
+            CssProperty::PaddingLeft(v) => frame += v.get_property().map_or(0.0, |p| px(&p.inner)),
+            CssProperty::PaddingRight(v) => {
+                frame += v.get_property().map_or(0.0, |p| px(&p.inner));
+            }
+            _ => {}
+        }
+    }
+    let asked = width.max(min_width);
+    match sizing {
+        LayoutBoxSizing::ContentBox if asked > 0.0 => asked + frame,
+        LayoutBoxSizing::ContentBox | LayoutBoxSizing::BorderBox => asked,
+    }
+}
+
+/// The panel's style with room for content of `asked` px: a theme's widest panel is a limit for
+/// text, not for content that names a width of its own - that would stand out of the panel.
+fn with_room_for(
+    panel: CssPropertyWithConditionsVec,
+    asked: f32,
+) -> CssPropertyWithConditionsVec {
+    let limit = panel
+        .as_ref()
+        .iter()
+        .filter(|p| p.apply_if.as_ref().is_empty())
+        .filter_map(|p| match &p.property {
+            CssProperty::MaxWidth(v) => v.get_property()?.inner.to_pixels_absolute().into_option(),
+            _ => None,
+        })
+        .last();
+    if limit.is_none_or(|limit| asked <= limit) {
+        return panel;
+    }
+    let mut style = panel.into_library_owned_vec();
+    style.push(CssPropertyWithConditions::simple(CssProperty::const_max_width(LayoutMaxWidth {
+        inner: PixelValue::px(asked),
+    })));
+    style.into()
+}
+
+/// What `style` paints behind a box, in every state and theme it names.
+fn background_of(style: &CssPropertyWithConditionsVec) -> Vec<CssPropertyWithConditions> {
+    style
+        .as_ref()
+        .iter()
+        .filter(|p| matches!(p.property, CssProperty::BackgroundContent(_)))
+        .cloned()
+        .collect()
+}
 
 const SYSTEM_UI_STR: AzString = AzString::from_const_str("system:ui");
 static SYSTEM_UI_FAMILIES: &[StyleFontFamily] = &[StyleFontFamily::System(SYSTEM_UI_STR)];
@@ -137,6 +363,8 @@ const PANEL_MAX_WIDTH: isize = 520;
 const PANEL_RADIUS: isize = 8;
 /// Room for the close button when the dialog has no title row.
 const CLOSE_ROW_HEIGHT: isize = 24;
+/// The room at the sides of the scrolling content for a focus ring.
+const CONTENT_RING_ROOM: isize = 6;
 
 // ---- colours ----
 /// The `::backdrop`: semi-transparent black (rgba(0,0,0,0.5)).
@@ -977,6 +1205,10 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         backdrop: _,
     } = skin;
 
+    // A popover, and a panel the front-end styles itself, keep to their own size; any other panel
+    // gives way to the window's, and its content scrolls.
+    let fits_the_window = panel_style.is_none() && !matches!(compat, DialogCompat::Popover(_));
+
     let data = RefAny::new(DialogData {
         modal,
         return_value,
@@ -993,13 +1225,19 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
     } else {
         title.clone()
     };
-    // A modal dialog is a window of its own (`anchor="dialog"`): the system's title bar shows
-    // its title and its close box closes it, so the panel draws neither.
-    let in_own_window = modal;
+    // The panel is the whole of its window: the system draws no title bar, so the title and the
+    // close box are the panel's, whether the dialog is modal or not.
+    let title_row = match own_heading(&content) {
+        OwnHeading::Missing => !title.as_str().is_empty(),
+        OwnHeading::Message => false,
+    };
+    let width_asked_by_content = width_asked_by(&content);
+    let mut content = content_without_edge_margins(content);
+    if fits_the_window {
+        keep_buttons_in_sight(&mut content, &background_of(&skin_panel));
+    }
     let mut panel_children = Vec::new();
-    if in_own_window {
-        // The window's title bar says it.
-    } else if !title.as_str().is_empty() {
+    if title_row {
         panel_children.push(
             crate::widgets::widget_p_with_text(title.clone())
                 .with_ids_and_classes(classes(DIALOG_TITLE_CLASS, extra.title))
@@ -1007,15 +1245,23 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         );
     } else if show_close_button {
         // No title row: keep the close button's corner clear of the content.
-        panel_children.push(Dom::create_div().with_css_props(skin_close_row));
+        panel_children.push(
+            Dom::create_div()
+                .with_ids_and_classes(classes(DIALOG_CLOSE_ROW_CLASS, &[]))
+                .with_css_props(skin_close_row),
+        );
+    }
+    let mut content_style = skin_content.into_library_owned_vec();
+    if fits_the_window {
+        content_style.extend_from_slice(DIALOG_CONTENT_SCROLLS);
     }
     panel_children.push(
         Dom::create_div()
             .with_ids_and_classes(classes(DIALOG_CONTENT_CLASS, extra.content))
-            .with_css_props(skin_content)
-            .with_children(DomVec::from_vec(alloc::vec![content_without_edge_margins(content)])),
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(content_style))
+            .with_children(DomVec::from_vec(alloc::vec![content])),
     );
-    if show_close_button && !in_own_window {
+    if show_close_button {
         // LAST in tree order: the dialog autofocuses its first tab stop, and
         // that should be the content's first control, not "close".
         panel_children.push(
@@ -1039,7 +1285,9 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
     }
     let panel = Dom::create_div()
         .with_ids_and_classes(classes(DIALOG_PANEL_CLASS, extra.panel))
-        .with_css_props(panel_style.unwrap_or(skin_panel))
+        .with_css_props(
+            panel_style.unwrap_or_else(|| with_room_for(skin_panel, width_asked_by_content)),
+        )
         // `Dialog::close_from` finds the dialog's state here, from a control
         // inside it, in the dialog's own window.
         .with_dataset(OptionRefAny::Some(data.clone()))
@@ -1062,13 +1310,8 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         anchor
     })
     .with_dismiss(closed_by.transient_dismiss(modal))
-    // Per-pixel alpha for a popup panel, so its rounded corners are real
-    // corners; a dialog window is an opaque framed window.
-    .with_material(if modal {
-        azul_core::window::WindowBackgroundMaterial::Opaque
-    } else {
-        azul_core::window::WindowBackgroundMaterial::Transparent
-    });
+    // Per-pixel alpha, so the panel's rounded corners are the window's corners.
+    .with_material(azul_core::window::WindowBackgroundMaterial::Transparent);
     let mut window = NodeData::create_node(NodeType::TransientWindow(config));
     // HTML `<dialog>` is focusable (its focusing steps fall back to the dialog
     // itself) but never a SEQUENTIAL stop: tabindex=-1. Without it the
@@ -1106,8 +1349,16 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         Dom::create_from_data(window).with_ids_and_classes(classes(DIALOG_WINDOW_CLASS, extra.window));
     // The dialog window's root, behind the panel: what an app asked for, else nothing - there
     // is no backdrop, the parent stays as it is beside the dialog's window.
+    let mut window_style = if fits_the_window {
+        DIALOG_WINDOW_BASE.to_vec()
+    } else {
+        Vec::new()
+    };
     if let Some(style) = backdrop_style.filter(|_| modal) {
-        window = window.with_css_props(style);
+        window_style.extend(style.into_library_owned_vec());
+    }
+    if !window_style.is_empty() {
+        window = window.with_css_props(CssPropertyWithConditionsVec::from_vec(window_style));
     }
     let window = window.with_child(panel);
 
@@ -1411,8 +1662,40 @@ pub(crate) fn backdrop_style(color: ColorU) -> CssPropertyWithConditionsVec {
 // `themes::flora::dialog_skin`) comes AFTER its base. The close row, the content and the backdrop are one
 // style for every theme already (below, and `backdrop_style`).
 
-/// The panel's structure: a column that never grows, and the containing
-/// block the "×" is placed in.
+/// The window's structure: a column the panel gives way in. It does not scroll itself, so it is
+/// held to the room the screen has (`azul_core::transient::fit_root_to`) and the panel's content
+/// scrolls.
+static DIALOG_WINDOW_BASE: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_direction(
+        LayoutFlexDirection::Column,
+    )),
+    CssPropertyWithConditions::simple(CssProperty::const_overflow_x(LayoutOverflow::Hidden)),
+    CssPropertyWithConditions::simple(CssProperty::const_overflow_y(LayoutOverflow::Hidden)),
+];
+
+/// The content between the title row and the panel's edge scrolls what does not fit. The side
+/// paddings (taken back by the margins) are the room for the focus ring of a field at its edge.
+static DIALOG_CONTENT_SCROLLS: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(0))),
+    CssPropertyWithConditions::simple(CssProperty::const_overflow_x(LayoutOverflow::Auto)),
+    CssPropertyWithConditions::simple(CssProperty::const_overflow_y(LayoutOverflow::Auto)),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_left(
+        LayoutPaddingLeft::const_px(CONTENT_RING_ROOM),
+    )),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
+        LayoutPaddingRight::const_px(CONTENT_RING_ROOM),
+    )),
+    CssPropertyWithConditions::simple(CssProperty::const_margin_left(LayoutMarginLeft::const_px(
+        -CONTENT_RING_ROOM,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_margin_right(
+        LayoutMarginRight::const_px(-CONTENT_RING_ROOM),
+    )),
+];
+
+/// The panel's structure: a column that never grows but gives way to the window, and the
+/// containing block the "×" is placed in.
 pub(crate) static DIALOG_PANEL_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_position(LayoutPosition::Relative)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
@@ -1420,12 +1703,19 @@ pub(crate) static DIALOG_PANEL_BASE: &[CssPropertyWithConditions] = &[
         LayoutFlexDirection::Column,
     )),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink::const_new(
+        1,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(0))),
 ];
 
 /// The title row's structure: it keeps its height, and its text is not
 /// selectable.
 pub(crate) static DIALOG_TITLE_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink::const_new(
+        0,
+    ))),
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 
@@ -1556,6 +1846,9 @@ pub(crate) static DIALOG_TITLE_STYLE: &[CssPropertyWithConditions] = &[
 /// never covers the content.
 pub(crate) static DIALOG_CLOSE_ROW_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink::const_new(
+        0,
+    ))),
     CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
         CLOSE_ROW_HEIGHT,
     ))),
@@ -1599,6 +1892,7 @@ mod tests {
     use rust_fontconfig::FcFontCache;
 
     use super::*;
+    use crate::widgets::themes::theme_checks as tc;
     #[cfg(feature = "icu")]
     use crate::icu::IcuLocalizerHandle;
     use crate::{
@@ -1887,10 +2181,10 @@ mod tests {
     // ------------------------------------------------------------------
 
     /// `show_modal()`: the `<transient-window>` is a dialog window of its own
-    /// (`anchor="dialog"`), open, opaque, leaving Escape to the dialog. Its
-    /// root answers Escape and reports the close; there is no backdrop, and
-    /// the panel draws no title row and no "x" - the window's title bar and
-    /// close box are the system's.
+    /// (`anchor="dialog"`), open, leaving Escape to the dialog. Its root
+    /// answers Escape and reports the close; there is no backdrop, and the
+    /// panel is the whole of it: it draws the title row and the "x", and the
+    /// window is transparent round its corners.
     #[test]
     fn a_modal_dialog_is_a_dialog_window_of_its_own_without_a_backdrop() {
         let dom = Dialog::create(body())
@@ -1906,7 +2200,7 @@ mod tests {
         assert_eq!(cfg.dismiss, TransientDismiss::None);
         assert_eq!(
             cfg.material,
-            azul_core::window::WindowBackgroundMaterial::Opaque
+            azul_core::window::WindowBackgroundMaterial::Transparent
         );
         let events: Vec<EventFilter> = window
             .root
@@ -1929,11 +2223,69 @@ mod tests {
             "no backdrop: the parent stays as it is beside the dialog's window"
         );
         let panel = &window.children.as_ref()[0];
-        assert_eq!(
-            panel.children.as_ref().len(),
-            1,
-            "the panel holds the content alone: the title and the close box are the window's"
+        let kids = panel.children.as_ref();
+        assert_eq!(kids.len(), 3, "the title, the content and the close box");
+        for (kid, class) in kids.iter().zip([
+            DIALOG_TITLE_CLASS,
+            DIALOG_CONTENT_CLASS,
+            DIALOG_CLOSE_CLASS,
+        ]) {
+            assert!(tc::has_class(kid, class), "{class}");
+        }
+    }
+
+    /// A message says what it is about itself: the panel draws no title over
+    /// its heading, only the row the close box stands in.
+    #[test]
+    fn a_message_is_not_titled_twice() {
+        use crate::widgets::standard_dialogs::{MessageBox, MessageBoxKind};
+        let message = MessageBox::create(
+            MessageBoxKind::Question,
+            "Delete the file?".into(),
+            "It is gone then.".into(),
         );
+        let dom = Dialog::create(message.dom())
+            .with_title("AzNotes".into())
+            .show_modal()
+            .dom();
+        let panel = &dom.children.as_ref()[0].children.as_ref()[0];
+        assert!(tc::find(panel, DIALOG_TITLE_CLASS).is_none());
+        assert!(tc::find(panel, DIALOG_CLOSE_ROW_CLASS).is_some());
+        assert!(tc::find(panel, DIALOG_CLOSE_CLASS).is_some());
+    }
+
+    /// The last thing of the content that holds buttons and nothing else is
+    /// the row that stays in sight; content that ends in a text keeps its
+    /// own order and scrolls as a whole.
+    #[test]
+    fn the_last_row_of_buttons_is_the_one_that_stays_in_sight() {
+        use crate::widgets::button::Button;
+        let buttons = || {
+            Dom::create_div()
+                .with_child(Button::create("Cancel".into()).dom())
+                .with_child(Dom::create_div())
+                .with_child(Button::create("Connect".into()).dom())
+        };
+        let text = || Dom::create_p_with_text("A sentence.");
+        let sticky = |content: Dom| {
+            let dom = Dialog::create(content).show_modal().dom();
+            tc::find(&dom, DIALOG_BUTTONS_CLASS).map(|b| b.children.as_ref().len())
+        };
+        let column = Dom::create_div().with_child(text()).with_child(buttons());
+        assert_eq!(sticky(column.clone()), Some(1));
+        assert_eq!(sticky(Dom::create_div().with_child(column)), Some(1), "deeper down");
+        assert_eq!(
+            sticky(Dom::create_div().with_child(buttons()).with_child(text())),
+            None,
+            "a text comes last"
+        );
+        assert_eq!(sticky(text()), None);
+        assert_eq!(sticky(buttons()), None, "nothing over them that could scroll");
+        let line = Dom::create_div()
+            .with_css("display: flex; flex-direction: row;")
+            .with_child(text())
+            .with_child(Button::create("Close".into()).dom());
+        assert_eq!(sticky(Dom::create_div().with_child(text()).with_child(line)), None);
     }
 
     /// `show()` with an invoker: a popup below the invoker, light-dismissed
@@ -2291,9 +2643,7 @@ mod theme_tests {
         }
     }
 
-    /// [`titled`] shown NON-modally: only such a dialog draws its own title
-    /// row and "x". A modal one is a window whose title bar and close box are
-    /// the system's.
+    /// [`titled`] shown NON-modally.
     fn titled_popup(theme: Option<UiTheme>) -> Dialog {
         titled(theme).show()
     }

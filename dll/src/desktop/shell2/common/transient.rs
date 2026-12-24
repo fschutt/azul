@@ -69,6 +69,10 @@ pub struct TransientWindowData {
     /// Window top-left in parent logical coordinates (resolved placement for popups, drop origin
     /// for torn-off toplevels), updated live during tear-off drags.
     pub origin: LogicalPosition,
+    /// Popup -> popup: the `origin` a dialog's window was last put at. The system reports the place
+    /// of a window it manages back in screen coordinates, so the window's own state does not say
+    /// whether the parent asked for another place since.
+    pub placed_at: LogicalPosition,
     /// This window is a torn-off toplevel, not a popup on its anchor.
     pub torn: bool,
     /// Inherited `:focus-visible` bit of the opener element (`true` for keyboard activation,
@@ -371,6 +375,7 @@ pub fn popup_create_options(
         closed: false,
         dismissed: false,
         origin,
+        placed_at: origin,
         torn: false,
         focus_visible,
         drag: None,
@@ -454,6 +459,7 @@ pub fn toplevel_create_options(
         closed: false,
         dismissed: false,
         origin,
+        placed_at: origin,
         torn: true,
         focus_visible,
         drag: None,
@@ -567,14 +573,12 @@ pub fn popup_window_state(
     window_state
 }
 
-/// Configures a popup as an opaque, titled `Dialog` window ordered above its parent (X11 skips
-/// override-redirect so the window manager provides a draggable title bar).
-pub fn as_dialog_window(window_state: &mut FullWindowState, title: &str) {
+/// Configures a popup as a `Dialog` window ordered above its parent (X11 skips override-redirect, so
+/// the window manager gives it the keyboard and keeps it above the window it belongs to).
+fn as_dialog_window(window_state: &mut FullWindowState, title: &str) {
     window_state.flags.window_type = WindowType::Dialog;
-    window_state.flags.decorations = WindowDecorations::Normal;
     window_state.flags.is_always_on_top = false;
     window_state.flags.is_resizable = false;
-    window_state.flags.background_material = WindowBackgroundMaterial::Opaque;
     window_state.title = title.into();
     window_state
         .platform_specific_options
@@ -582,7 +586,8 @@ pub fn as_dialog_window(window_state: &mut FullWindowState, title: &str) {
         .x11_override_redirect = false;
 }
 
-/// Converts a newly opened transient window into a `Dialog` when titled (or when `anchor == Dialog`).
+/// Converts a newly opened transient window into a `Dialog` when its anchor says so, or when it asks
+/// for a title bar.
 fn style_transient_window(
     window_state: &mut FullWindowState,
     anchor: TransientAnchor,
@@ -590,14 +595,69 @@ fn style_transient_window(
     title: &str,
 ) {
     if titled {
+        // An opaque framed window of its own, which the user moves by its title bar.
         as_dialog_window(window_state, title);
+        window_state.flags.decorations = WindowDecorations::Normal;
+        window_state.flags.background_material = WindowBackgroundMaterial::Opaque;
     } else if anchor == TransientAnchor::Dialog {
-        // A dialog window without its title bar: still the dialog kind (it
-        // orders with its parent, the content is its whole window), only
-        // borderless, as a popover is.
+        // The dialog of its parent: borderless, its content is the whole window (the material is
+        // the node's, so rounded corners are the window's), and it stays where it was put over the
+        // parent ([`attached_dialog_position`]).
         as_dialog_window(window_state, title);
         window_state.flags.decorations = WindowDecorations::None;
     }
+}
+
+/// Where the window behind `state` belongs, if it is a dialog that hangs on its parent: at the same
+/// place over the parent, wherever that goes. `None` for every other window - a popup is closed or
+/// placed again by its parent, a dialog with a title bar is where the user moved it. A shell whose
+/// system does not move owned windows along (Windows, X11) puts the dialog there when the parent
+/// moved.
+#[must_use]
+pub fn attached_dialog_position(state: &FullWindowState) -> Option<WindowPosition> {
+    let mailbox = mailbox_of(state)?;
+    let (origin, scale, closed) = read(&mailbox, |d| (d.origin, d.screen_scale, d.closed))?;
+    (is_attached_dialog(state) && !closed).then(|| relative_position(origin, scale))
+}
+
+/// Whether the window behind `state` is a dialog that hangs on its parent: a dialog without the
+/// system's title bar, so nothing but its parent moves it.
+#[must_use]
+pub fn is_attached_dialog(state: &FullWindowState) -> bool {
+    state.flags.window_type == WindowType::Dialog
+        && state.flags.decorations == WindowDecorations::None
+        && mailbox_of(state)
+            .and_then(|m| read(&m, |d| !d.torn && d.placement.anchor == TransientAnchor::Dialog))
+            .unwrap_or(false)
+}
+
+/// Popup side: the window was put at the place the parent last wrote ([`PopupAction::Place`]).
+pub fn mark_placed(state: &FullWindowState) {
+    if let Some(m) = mailbox_of(state) {
+        write(&m, |d| d.placed_at = d.origin);
+    }
+}
+
+/// Where a dialog goes that is open already and changed: `resolved` is the middle of the parent.
+///
+/// It is centred again when the parent changed (`anchor` against `was_at`, the parent's own rect).
+/// When its content did, its top edge stays where it is, so the title and the fields do not jump under
+/// the pointer, and it moves up only as far as its last row of buttons needs to stay on the screen
+/// (`bounds`).
+fn dialog_origin(
+    size: LogicalSize,
+    resolved: LogicalPosition,
+    was_at: (LogicalPosition, LogicalRect),
+    anchor: LogicalRect,
+    bounds: LogicalRect,
+) -> LogicalPosition {
+    let (origin, old_anchor) = was_at;
+    if old_anchor != anchor {
+        return resolved;
+    }
+    let lowest = bounds.origin.y + bounds.size.height - POPUP_SCREEN_MARGIN - size.height;
+    let highest = bounds.origin.y + POPUP_SCREEN_MARGIN;
+    LogicalPosition::new(resolved.x, origin.y.min(lowest.max(highest)))
 }
 
 /// What the parent's sync step wants the shell to do afterwards.
@@ -800,8 +860,7 @@ pub fn sync_parent(
                 };
                 options.window_state.title = title.as_str().into();
                 if w.torn.is_none() {
-                    let titled =
-                        transient_has_titlebar(styled, w.source_node, w.placement.anchor);
+                    let titled = transient_has_titlebar(styled, w.source_node);
                     style_transient_window(
                         &mut options.window_state,
                         w.placement.anchor,
@@ -859,15 +918,24 @@ pub fn sync_parent(
                     let origin = if w.torn.is_some() {
                         None
                     } else {
-                        Some(w.placement.resolve_within(
-                            w.content_size,
-                            cursor,
-                            popup_bounds(
-                                screens.get_or_insert_with(|| screens_seen_from(window)),
-                                parent_state.size.dimensions,
-                                floating.anchor,
+                        let bounds = popup_bounds(
+                            screens.get_or_insert_with(|| screens_seen_from(window)),
+                            parent_state.size.dimensions,
+                            floating.anchor,
+                        );
+                        let resolved =
+                            w.placement.resolve_within(w.content_size, cursor, bounds);
+                        let was_at = read(m, |d| (d.origin, d.placement.anchor_rect));
+                        Some(match (w.placement.anchor, was_at) {
+                            (TransientAnchor::Dialog, Some(was_at)) => dialog_origin(
+                                w.content_size,
+                                resolved,
+                                was_at,
+                                w.placement.anchor_rect,
+                                bounds,
                             ),
-                        ))
+                            _ => resolved,
+                        })
                     };
                     write(m, |d| {
                         d.content = content;
@@ -928,20 +996,21 @@ pub fn poll_popup(state: &FullWindowState) -> PopupAction {
     let Some(m) = mailbox_of(state) else {
         return PopupAction::Nothing;
     };
-    let Some((closed, generation, origin, size, torn, dragging, following, scale)) = read(&m, |d| {
-        (
-            d.closed,
-            d.generation,
-            d.origin,
-            d.content_size,
-            // A dialog window, like a torn-off one, stays where the user moved it by its
-            // title bar: only its size follows the content.
-            d.torn || d.placement.anchor == TransientAnchor::Dialog,
-            d.drag.is_some(),
-            d.following,
-            d.screen_scale,
-        )
-    }) else {
+    let Some((closed, generation, origin, placed_at, size, torn, dragging, following, scale)) =
+        read(&m, |d| {
+            (
+                d.closed,
+                d.generation,
+                d.origin,
+                d.placed_at,
+                d.content_size,
+                d.torn,
+                d.drag.is_some(),
+                d.following,
+                d.screen_scale,
+            )
+        })
+    else {
         return PopupAction::Nothing;
     };
     if closed {
@@ -964,9 +1033,18 @@ pub fn poll_popup(state: &FullWindowState) -> PopupAction {
         }
         return PopupAction::Nothing;
     }
-    let want_pos = (!torn).then(|| relative_position(origin, scale));
-    let pos_differs = want_pos.is_some_and(|p| state.position != p);
     let size_differs = state.size.dimensions != size;
+    let (want_pos, pos_differs) = if state.flags.window_type == WindowType::Dialog {
+        // A dialog's window is the system's to manage: it reports its place in screen coordinates,
+        // so a new place is one the parent wrote since. With a title bar it stays where the user
+        // moved it, and only its size follows the content.
+        let pos_differs = is_attached_dialog(state) && placed_at != origin;
+        let place = is_attached_dialog(state) && (pos_differs || size_differs);
+        (place.then(|| relative_position(origin, scale)), pos_differs)
+    } else {
+        let want_pos = (!torn).then(|| relative_position(origin, scale));
+        (want_pos, want_pos.is_some_and(|p| state.position != p))
+    };
     if pos_differs || size_differs {
         PopupAction::Place {
             position: want_pos,
@@ -1670,9 +1748,9 @@ mod tests {
         );
     }
 
-    /// Whether a transient window has a title bar is its node's `titlebar`
-    /// attribute: a popover has none unless it asks, a dialog window one
-    /// unless it says `titlebar="false"` (AzDrive's Add drive is a popover).
+    /// Whether a transient window has the system's title bar is its node's
+    /// `titlebar` attribute: neither a popover nor a dialog has one unless it
+    /// asks.
     #[test]
     fn a_transient_windows_title_bar_is_its_nodes_choice() {
         use azul_core::{dom::AttributeType, styled_dom::StyledDom};
@@ -1687,23 +1765,107 @@ mod tests {
         };
         let decorations = |anchor: TransientAnchor, titlebar: Option<bool>| {
             let styled = page(titlebar);
-            let titled = transient_has_titlebar(&styled, NodeId::new(1), anchor);
+            let titled = transient_has_titlebar(&styled, NodeId::new(1));
             let mut st = popup_window_state("AzDrive", "azul-transient", LogicalSize::new(200.0, 100.0), relative_position(LogicalPosition::zero(), 1.0));
             style_transient_window(&mut st, anchor, titled, "Add drive");
             st.flags.decorations
         };
         assert_eq!(decorations(TransientAnchor::Bottom, None), WindowDecorations::None, "a popover has no title bar");
-        assert_eq!(decorations(TransientAnchor::Dialog, None), WindowDecorations::Normal, "a dialog window has one");
+        for asked in [None, Some(false)] {
+            assert_eq!(decorations(TransientAnchor::Dialog, asked), WindowDecorations::None, "a dialog neither");
+        }
         assert_eq!(
-            decorations(TransientAnchor::Dialog, Some(false)),
-            WindowDecorations::None,
-            "titlebar=\"false\" takes the dialog window's title bar away"
+            decorations(TransientAnchor::Dialog, Some(true)),
+            WindowDecorations::Normal,
+            "titlebar=\"true\" gives a dialog one"
         );
         assert_eq!(
             decorations(TransientAnchor::Bottom, Some(true)),
             WindowDecorations::Normal,
             "titlebar=\"true\" gives a popover one"
         );
+    }
+
+    /// The window of a dialog, as [`sync_parent`] makes it: `titlebar` is the node's attribute.
+    fn dialog_window(titlebar: bool) -> (FullWindowState, RefAny) {
+        let mut w = open_window(0);
+        w.placement.anchor = TransientAnchor::Dialog;
+        w.placement.anchor_rect =
+            LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(800.0, 600.0));
+        w.placement.material = WindowBackgroundMaterial::Transparent;
+        let (mut opts, mailbox) = popup_create_options(
+            1,
+            &FullWindowState::default(),
+            &w,
+            Dom::create_div(),
+            None,
+            false,
+            None,
+            &[],
+        );
+        style_transient_window(&mut opts.window_state, w.placement.anchor, titlebar, "Add server");
+        (opts.window_state, mailbox)
+    }
+
+    /// A dialog hangs on its parent: a borderless window of the dialog kind that keeps the round
+    /// corners of its content, whose place is always the one over the parent - also after the system
+    /// reported it in screen coordinates.
+    #[test]
+    fn a_dialog_hangs_on_its_parent() {
+        let (mut window, _mailbox) = dialog_window(false);
+        assert_eq!(window.flags.window_type, WindowType::Dialog);
+        assert_eq!(window.flags.background_material, WindowBackgroundMaterial::Transparent);
+        assert!(!window.flags.is_always_on_top, "above its parent, not above other apps");
+        // 240 x 160 in the middle of 800 x 600
+        let over_the_parent =
+            WindowPosition::RelativeToParentWindow(PhysicalPosition::new(280, 220));
+        assert_eq!(window.position, over_the_parent);
+        window.position = WindowPosition::Initialized(PhysicalPosition::new(1280, 720));
+        assert_eq!(attached_dialog_position(&window), Some(over_the_parent));
+        assert_eq!(
+            poll_popup(&window),
+            PopupAction::Nothing,
+            "the system's word for the place it was put at is no reason to put it there again"
+        );
+
+        let (titled, _mailbox) = dialog_window(true);
+        assert_eq!(attached_dialog_position(&titled), None, "the user moves it by its title bar");
+        assert_eq!(titled.flags.background_material, WindowBackgroundMaterial::Opaque);
+    }
+
+    /// When the parent writes another place the dialog goes there, once.
+    #[test]
+    fn a_dialog_follows_the_place_its_parent_writes() {
+        let (mut window, mailbox) = dialog_window(false);
+        window.position = WindowPosition::Initialized(PhysicalPosition::new(1280, 720));
+        write(&mailbox, |d| d.origin = LogicalPosition::new(280.0, 100.0));
+        assert_eq!(
+            poll_popup(&window),
+            PopupAction::Place {
+                position: Some(WindowPosition::RelativeToParentWindow(PhysicalPosition::new(280, 100))),
+                size: LogicalSize::new(240.0, 160.0),
+            }
+        );
+        mark_placed(&window);
+        assert_eq!(poll_popup(&window), PopupAction::Nothing);
+    }
+
+    /// Content that grows leaves the top edge of a dialog where it is, until its bottom would leave the
+    /// screen; a parent that changed gets its dialog in the middle again.
+    #[test]
+    fn a_dialog_that_grows_keeps_its_top_edge_and_stays_on_the_screen() {
+        let parent = LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(1280.0, 700.0));
+        let screen = LogicalRect::new(LogicalPosition::new(0.0, -50.0), LogicalSize::new(1280.0, 800.0));
+        let was = (LogicalPosition::new(400.0, 250.0), parent);
+        let origin = |height: f32, parent: LogicalRect| {
+            let middle = LogicalPosition::new(390.0, (700.0 - height) / 2.0);
+            dialog_origin(LogicalSize::new(500.0, height), middle, was, parent, screen)
+        };
+        assert_eq!(origin(400.0, parent), LogicalPosition::new(390.0, 250.0), "room below: the top stays");
+        assert_eq!(origin(600.0, parent), LogicalPosition::new(390.0, 142.0), "up, as far as it has to");
+        assert_eq!(origin(784.0, parent), LogicalPosition::new(390.0, -42.0), "as high as the screen");
+        let wider = LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(1300.0, 700.0));
+        assert_eq!(origin(400.0, wider), LogicalPosition::new(390.0, 150.0), "the middle of the new parent");
     }
 
     /// The popup window is a Menu-type, borderless, always-on-top child of

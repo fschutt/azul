@@ -8,11 +8,11 @@
 //! This pass is what is left of the OS's part:
 //!
 //! - every popup: the layer style (`position: fixed`, over the page, scrolls what does not fit);
-//! - a window with a title bar (`anchor="dialog"`, or the node's `titlebar` attribute): the
-//!   chrome of a SHEET. The node becomes the scrim, a modal's dimmed top layer; its content sits on
-//!   a card that is a bottom sheet under 600 px of width and a centred card from there up, with the
-//!   header the title bar was - the title, and a close box (a press on it is the user dismissing
-//!   the window, `Dismissed` and focus back to the invoker, exactly as the OS's close box was).
+//! - a dialog (`anchor="dialog"`): the chrome of a SHEET. The node becomes the scrim, a modal's
+//!   dimmed top layer; its content sits on a card that is a bottom sheet under 600 px of width and a
+//!   centred card from there up, with a header - the title, and a close box (a press on it is the
+//!   user dismissing the window, `Dismissed` and focus back to the invoker). The title row and the
+//!   close box a dialog's panel draws in a window of its own go: the header is them.
 //!
 //! The pass is a pure function of the DOM, the presentation and the live theme, run where the app's
 //! DOM is made (before the DOM is fingerprinted, like the resolution of raw form controls), so the
@@ -118,6 +118,9 @@ const UNFRAME_STYLE: &str = "background: transparent; border: none; border-radiu
      box-shadow: none; min-width: 0px; max-width: 100%; width: 100%; margin: 0px; \
      box-sizing: border-box;";
 
+/// The content of a dialog's panel on a sheet: the sheet's content scrolls, not this.
+const UNSCROLLED_STYLE: &str = "overflow: visible;";
+
 fn parsed(style: &str) -> CssPropertyWithConditionsVec {
     CssPropertyWithConditionsVec::parse(style)
 }
@@ -161,10 +164,10 @@ fn title_of(node: &azul_core::dom::NodeData) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the window of the `<transient-window>` node has a title bar: its `titlebar` attribute,
-/// else a dialog window (`anchor="dialog"`) has one and a popover none - the rule the shells apply
-/// to an OS window ([`crate::transient_reconcile::transient_has_titlebar`], over a styled DOM).
-fn has_titlebar(node: &azul_core::dom::NodeData, anchor: TransientAnchor) -> bool {
+/// Whether the sheet of the `<transient-window>` node has a header: its `titlebar` attribute, else a
+/// dialog (`anchor="dialog"`) has one and a popover none. (A window of its own has the system's
+/// title bar only when the attribute says so: [`crate::transient_reconcile::transient_has_titlebar`].)
+fn has_header(node: &azul_core::dom::NodeData, anchor: TransientAnchor) -> bool {
     node.attributes()
         .as_ref()
         .iter()
@@ -267,6 +270,31 @@ fn present_in(dom: &mut Dom, skin: &DialogSkin, depth: usize, too_deep: &mut boo
     presented
 }
 
+/// The parts of a dialog's panel that the card is now: the title row and the close box, when the
+/// card has a header of its own (`titled`), and the content's own scrolling - the card's content
+/// scrolls, and a second scroller in it would hold the panel's sticky row of buttons.
+fn unframe_panel(panel: &mut Dom, titled: bool) {
+    use crate::widgets::dialog::{
+        DIALOG_CLOSE_CLASS, DIALOG_CLOSE_ROW_CLASS, DIALOG_CONTENT_CLASS, DIALOG_TITLE_CLASS,
+    };
+
+    panel.expand_flat();
+    let mut parts = core::mem::take(&mut panel.children).into_library_owned_vec();
+    if titled {
+        parts.retain(|part| {
+            ![DIALOG_TITLE_CLASS, DIALOG_CLOSE_ROW_CLASS, DIALOG_CLOSE_CLASS]
+                .iter()
+                .any(|class| has_class(part, class))
+        });
+    }
+    for part in &mut parts {
+        if has_class(part, DIALOG_CONTENT_CLASS) {
+            append_style(&mut part.root, &parsed(UNSCROLLED_STYLE));
+        }
+    }
+    panel.children = DomVec::from_vec(parts);
+}
+
 /// One popup: the layer, and for a window the OS would have framed, the sheet.
 fn present_one(dom: &mut Dom, anchor: TransientAnchor, skin: &DialogSkin) {
     // Presented already (the shell runs the pass where the DOM is made, and the styling runs it
@@ -300,7 +328,7 @@ fn present_one(dom: &mut Dom, anchor: TransientAnchor, skin: &DialogSkin) {
     append_style(node, &CssPropertyWithConditionsVec::from_vec(backdrop_of(skin)));
     append_sheet(node, COVER_STYLE);
 
-    let titled = has_titlebar(&dom.root, anchor);
+    let titled = has_header(&dom.root, anchor);
     let title = title_of(&dom.root);
     let mut content = core::mem::take(&mut dom.children);
     // A panel a widget made for a window of its own (the dialog's) is plain content of the card now.
@@ -313,6 +341,7 @@ fn present_one(dom: &mut Dom, anchor: TransientAnchor, skin: &DialogSkin) {
         if is_dialog {
             has_own_dialog = true;
             append_style(&mut child.root, &parsed(UNFRAME_STYLE));
+            unframe_panel(child, titled);
         }
     }
 

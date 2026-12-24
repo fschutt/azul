@@ -575,8 +575,8 @@ mod tests {
 
     /// The modal is a modal dialog: a dialog window of its own, centred over
     /// its parent, with no dimmed backdrop. Its panel is named by the title
-    /// and holds only the content: the title is in the window's title bar
-    /// and the close box is the system's.
+    /// and is the whole of the window: the title row, the content, the close
+    /// box.
     #[test]
     fn the_modal_is_a_dialog_window_with_a_named_panel() {
         for open in [false, true] {
@@ -613,8 +613,10 @@ mod tests {
                 Some("Example dialog")
             );
             let kids = panel.children.as_ref();
-            assert_eq!(kids.len(), 1, "no title row and no close button in the panel");
-            assert!(has_class(&kids[0], "__azul-native-modal-content"));
+            assert_eq!(kids.len(), 3);
+            assert!(has_class(&kids[0], "__azul-native-modal-title"));
+            assert!(has_class(&kids[1], "__azul-native-modal-content"));
+            assert!(has_class(&kids[2], "__azul-native-modal-close"));
         }
     }
 

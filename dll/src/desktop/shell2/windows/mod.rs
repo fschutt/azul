@@ -4337,6 +4337,7 @@ unsafe extern "system" fn window_proc(
             window.set_previous_window_state(prev_snapshot);
             let r = window.process_window_events(0);
             window.route_main_window_result(hwnd, r);
+            move_attached_dialogs(hwnd);
 
             0
         }
@@ -7116,6 +7117,48 @@ fn resolve_windows_parent_origin(parent_window_id: u64) -> Option<(i32, i32)> {
         (*wptr).screen_mapping().content_origin
     };
     Some((origin.x.round() as i32, origin.y.round() as i32))
+}
+
+/// Takes the dialogs that hang on `owner` along when it moved: Windows keeps an owned window above
+/// its owner, but leaves it where it is.
+fn move_attached_dialogs(owner: HWND) {
+    use dlopen::constants::{SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+
+    let owner_id = owner as usize as u64;
+    for handle in registry::get_all_window_handles() {
+        let Some(dialog) = registry::get_window(handle) else {
+            continue;
+        };
+        // SAFETY: a window in the registry lives until it is taken out of it, on this thread.
+        let (hangs_here, place, set_window_pos) = unsafe {
+            (
+                (*dialog).owner_id == owner_id,
+                crate::desktop::shell2::common::transient::attached_dialog_position(
+                    (*dialog).common.current_window_state(),
+                ),
+                (*dialog).win32.user32.SetWindowPos,
+            )
+        };
+        if !hangs_here {
+            continue;
+        }
+        let Some(azul_core::window::WindowPosition::RelativeToParentWindow(offset)) = place else {
+            continue;
+        };
+        if let Some((x, y)) = resolve_windows_parent_origin(owner_id) {
+            unsafe {
+                set_window_pos(
+                    handle,
+                    ptr::null_mut(),
+                    x + offset.x,
+                    y + offset.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
 }
 
 fn position_window_on_monitor(
