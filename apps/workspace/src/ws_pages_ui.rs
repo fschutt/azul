@@ -73,7 +73,7 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
     let place = match row.mode {
         PageMode::Link => muted(&t("azworkspace-pages-served-by-link")),
         PageMode::Proxy if row.address.is_empty() => muted(&t("azworkspace-pages-no-address-short")),
-        PageMode::Proxy => pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(row.address.as_str())),
+        PageMode::Proxy => pieces::address(row.address.as_str()),
     };
     let lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())), place];
     let cells = vec![
@@ -330,7 +330,7 @@ fn vm_row(app: &RefAny, row: &PagesVmRow, index: usize) -> Dom {
     let serves = t_args("azworkspace-pages-vm-serves", &[("count", Arg::from(row.pages))]);
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(row.host.as_str())),
+        pieces::selectable(pieces::address(row.host.as_str())),
     ];
     let cells = vec![
         dot(row.level),

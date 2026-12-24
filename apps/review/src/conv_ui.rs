@@ -234,7 +234,7 @@ fn live_lines(s: &AppState, note: &Note) -> Dom {
     let lines = last_lines(&note.talk.said, &partial, LIVE_LINES);
     let mut block = Dom::create_div()
         .with_id(format!("__azreview_conv-live-{}", note.id).as_str())
-        .with_css("display: flex; flex-direction: column; gap: 2px;");
+        .with_css("display: flex; flex-direction: column; gap: 2px; user-select: text;");
     if lines.is_empty() {
         block.add_child(Dom::create_p_with_text(t("azreview-note-waiting").as_str()).with_css(
             "margin: 0px; font-size: 13px; line-height: 1.35; color: system:secondary-text;",
@@ -279,7 +279,7 @@ fn status_row(note: &Note) -> Option<Dom> {
             Some(
                 Dom::create_p_with_text(why.as_str())
                     .with_id(format!("__azreview_conv-problem-{}", note.id).as_str())
-                    .with_css("margin: 0px; font-size: 12px; line-height: 1.35; color: #d62d20; overflow-wrap: anywhere;"),
+                    .with_css("margin: 0px; font-size: 12px; line-height: 1.35; color: #d62d20; overflow-wrap: anywhere; user-select: text;"),
             )
         }
         Phase::Suggested => Some(
@@ -458,7 +458,7 @@ pub fn popover(s: &AppState, data: &RefAny, page: usize, visible_right: f32, vis
         body.add_child(
             Dom::create_p_with_text(t_args("azreview-conv-heard-as", &[("words", Arg::from(heard.to_string()))]).as_str())
                 .with_id(format!("__azreview_conv-heard-{id}").as_str())
-                .with_css("margin: 0px; font-size: 11px; line-height: 1.35; color: system:secondary-text; overflow-wrap: anywhere;"),
+                .with_css("margin: 0px; font-size: 11px; line-height: 1.35; color: system:secondary-text; overflow-wrap: anywhere; user-select: text;"),
         );
     }
     // What the names of the workspace make of the words: beside them, never in their place.
@@ -466,7 +466,7 @@ pub fn popover(s: &AppState, data: &RefAny, page: usize, visible_right: f32, vis
         body.add_child(
             Dom::create_p_with_text(t_args("azreview-conv-understood", &[("words", Arg::from(understood))]).as_str())
                 .with_id(format!("__azreview_conv-understood-{id}").as_str())
-                .with_css("margin: 0px; font-size: 11px; line-height: 1.35; color: system:secondary-text; overflow-wrap: anywhere;"),
+                .with_css("margin: 0px; font-size: 11px; line-height: 1.35; color: system:secondary-text; overflow-wrap: anywhere; user-select: text;"),
         );
     }
     let from = note.talk.turns.len().saturating_sub(SHOW_TURNS);
@@ -494,7 +494,7 @@ pub fn popover(s: &AppState, data: &RefAny, page: usize, visible_right: f32, vis
                 )
                 .with_child(
                     Dom::create_p_with_text(shown(&turn.text).as_str())
-                        .with_css("margin: 0px; font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;"),
+                        .with_css("margin: 0px; font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;"),
                 ),
         );
     }
@@ -621,14 +621,14 @@ fn proposal_card(id: u64, k: usize, proposal: &Proposal, data: &RefAny) -> Dom {
     let ink = if proposal.decision == Decision::Rejected { "system:secondary-text" } else { "system:text" };
     card.add_child(
         Dom::create_span_with_text(summary(&proposal.suggestion).as_str())
-            .with_css(format!("font-size: 11px; color: {ink}; overflow-wrap: anywhere;").as_str()),
+            .with_css(format!("font-size: 11px; color: {ink}; overflow-wrap: anywhere; user-select: text;").as_str()),
     );
     if let Suggestion::InsertLines { lines, .. } = &proposal.suggestion {
         for row in lines.iter().take(SHOW_INSERT_LINES) {
             card.add_child(
                 Dom::create_p_with_text(row.as_str()).with_css(
                     format!(
-                        "margin: 0px; font-family: monospace; font-size: 10px; line-height: 1.35; white-space: pre; overflow: hidden; \
+                        "margin: 0px; font-family: monospace; font-size: 10px; line-height: 1.35; white-space: pre; overflow: hidden; user-select: text; \
                          color: {ink};{}",
                         if proposal.decision == Decision::Rejected { " text-decoration: line-through;" } else { "" }
                     )
@@ -640,7 +640,7 @@ fn proposal_card(id: u64, k: usize, proposal: &Proposal, data: &RefAny) -> Dom {
     if let Suggestion::ReplaceRange { text, .. } = &proposal.suggestion {
         card.add_child(
             Dom::create_p_with_text(chips::short_title(text, 80).as_str())
-                .with_css("margin: 0px; font-family: monospace; font-size: 10px; color: #2fa84f;"),
+                .with_css("margin: 0px; font-family: monospace; font-size: 10px; color: #2fa84f; user-select: text;"),
         );
     }
     let mut keys = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; gap: 6px; justify-content: flex-end;");

@@ -1093,12 +1093,12 @@ fn details(ws: &Ws) -> String {
 
 /// The sentence about what went wrong, with its "Details".
 pub(crate) fn problem(ws: &Ws, app: &RefAny, words: &Words) -> Vec<Dom> {
-    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem")];
+    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), pieces::selectable(plain(&say(words)))]).with_id("workspace-login-problem")];
     if reason(ws).is_none() {
         return rows;
     }
     if ws.accounts_ui.details {
-        rows.push(pieces::column("gap: 2px; min-width: 0px;", details(ws).lines().map(muted).collect()).with_id("workspace-login-letters"));
+        rows.push(pieces::column("gap: 2px; min-width: 0px; user-select: text;", details(ws).lines().map(muted).collect()).with_id("workspace-login-letters"));
     }
     let mut buttons = vec![button(app, "azworkspace-login-details", "workspace-login-details", Act::Login(LoginAct::Details))];
     if ws.accounts_ui.details {

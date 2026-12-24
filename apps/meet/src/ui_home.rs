@@ -578,7 +578,7 @@ fn facts(w: &WaitingView, data: &RefAny, actions: &Actions, share: bool) -> Dom 
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 10px; min-width: 0px;")
         .with_child(
-            ui::text(code, "font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;")
+            ui::text(code, "font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px; user-select: text;")
                 .with_id(ids::MEETING_CODE),
         )
         .with_child(pill(&PAGE_GROUND, ids::COPY_LINK, Some(icon), &name, false, "height: 38px; border-radius: 19px; padding: 0px 16px;", data, actions.copy_link))

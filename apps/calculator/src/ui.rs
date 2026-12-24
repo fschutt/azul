@@ -780,7 +780,7 @@ fn display(s: &CalcApp, view: View) -> Dom {
         look::text_div(AzString::from(result))
             .with_id(ids::RESULT)
             .with_css(format!(
-                "{} font-size: {px}px; min-height: {}px; line-height: 1.2;",
+                "{} font-size: {px}px; min-height: {}px; line-height: 1.2; user-select: text;",
                 look::RESULT_LINE,
                 px + 10
             )),
@@ -1337,7 +1337,7 @@ fn date_view(s: &CalcApp, app: &RefAny) -> Dom {
     );
     let mut result = Dom::create_div()
         .with_id(ids::DATE_RESULT)
-        .with_css("display: flex; flex-direction: column; padding-top: 8px;");
+        .with_css("display: flex; flex-direction: column; padding-top: 8px; user-select: text;");
     for (i, text) in date_result(d).into_iter().enumerate() {
         let css = if i == 0 { "font-size: 22px; font-weight: 600;" } else { "font-size: 14px; opacity: 0.8;" };
         result.add_child(

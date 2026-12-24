@@ -63,7 +63,7 @@ pub(crate) fn switch(app: &RefAny, id: &str, text: &str, on: bool, press: Act, e
 fn runner_row(row: &RunnerRow, index: usize) -> Dom {
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(row.host.as_str())),
+        pieces::selectable(pieces::address(row.host.as_str())),
     ];
     pieces::flex_row(ROW, vec![dot(row.level), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), muted(&ws_look::say(&row.state))]).with_id(format!("workspace-runner-row-{index}").as_str())
 }

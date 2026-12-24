@@ -97,7 +97,7 @@ pub fn strip(segments: Vec<StatusBarSegment>) -> Dom {
             .with_accessibility_info(AccessibilityInfo::named(only.label.clone(), AccessibilityRole::StatusBar))
             .with_child(
                 Dom::create_p_with_text(only.label.clone())
-                    .with_css("margin: 0px; min-width: 0px; font-size: 16px; line-height: 22px; color: system:text; overflow-wrap: anywhere;"),
+                    .with_css("margin: 0px; min-width: 0px; font-size: 16px; line-height: 22px; color: system:text; overflow-wrap: anywhere; user-select: text;"),
             ),
         _ => StatusBar::create(segments).dom(),
     }

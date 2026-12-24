@@ -878,7 +878,7 @@ fn output_pane(app: &RefAny, run: &Run, home: Option<&std::path::Path>) -> Dom {
 fn notice_row(app: &RefAny, notice: &Notice) -> Dom {
     let mut row = Dom::create_div().with_css(NOTICE).with_child(
         Dom::create_div()
-            .with_css("flex-grow: 1; min-width: 0px;")
+            .with_css("flex-grow: 1; min-width: 0px; user-select: text;")
             .with_child(Dom::create_span_with_text(AzString::from(t_text(&notice.text)))),
     );
     if notice.open_terminal {

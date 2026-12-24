@@ -186,7 +186,7 @@ pub(crate) fn body(s: &AppState, look: &Look) -> Option<Dom> {
     if let Some(diff) = model::line_diff(then.as_str(), now.as_str()) {
         let mut changes = Dom::create_div().with_id(ids::HISTORY_CHANGES).with_css(format!(
             "display: flex; flex-direction: column; margin-top: 18px; padding-top: 8px; border-top: 1px solid {}; \
-             font-family: monospace; font-size: 12px;",
+             font-family: monospace; font-size: 12px; user-select: text;",
             look.line
         ));
         // The heading over the (monospace) diff, in the theme's hand.

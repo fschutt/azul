@@ -344,7 +344,7 @@ fn notice(app: &RefAny, text: &str) -> Dom {
     pieces::flex_row(
         "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
         vec![
-            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(text)),
+            pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(text)),
             crate::ws_look::button(app, "azworkspace-dismiss", "workspace-dismiss", Act::Dismiss),
         ],
     )
@@ -357,7 +357,7 @@ fn not_saved(ws: &Ws, again: Option<Dom>) -> Option<Dom> {
         LastSave::Failed { why, .. } => why,
         LastSave::Kept => return None,
     };
-    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(crate::ws_look::say(why).as_str()))];
+    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(why).as_str()))];
     row.extend(again);
     Some(pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-not-saved")))
 }

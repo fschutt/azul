@@ -269,8 +269,8 @@ fn list_of(st: &ZoneUi, app: &RefAny, list: &[ZoneRecord], may: bool) -> Vec<Dom
 fn record_row(st: &ZoneUi, app: &RefAny, at: usize, record: &ZoneRecord, may: bool) -> Dom {
     let value = record.priority().map(|p| format!("{p} ")).unwrap_or_default() + &record.value();
     let mut words = vec![
-        pieces::block("font-size: 13px; font-weight: bold; min-width: 0px; word-break: break-all;", pieces::text(record.record.name.as_str())),
-        pieces::block("font-family: monospace; font-size: 12px; min-width: 0px; word-break: break-all;", pieces::text(value)),
+        pieces::block("font-size: 13px; font-weight: bold; min-width: 0px; word-break: break-all; user-select: text;", pieces::text(record.record.name.as_str())),
+        pieces::block("font-family: monospace; font-size: 12px; min-width: 0px; word-break: break-all; user-select: text;", pieces::text(value)),
     ];
     if record.record.proxied {
         words.push(muted(&t("azworkspace-zone-proxied")));

@@ -806,7 +806,7 @@ pub(crate) fn code_field(ws: &Ws, app: &RefAny) -> Dom {
 }
 
 pub(crate) fn problem(words: &Words) -> Dom {
-    pieces::flex_row("gap: 8px; align-items: center;", vec![dot(azworkspace_core::checks::Level::Warn), plain(&say(words))]).with_id("workspace-recovery-problem")
+    pieces::flex_row("gap: 8px; align-items: center;", vec![dot(azworkspace_core::checks::Level::Warn), pieces::selectable(plain(&say(words)))]).with_id("workspace-recovery-problem")
 }
 
 /// The title (a key) and the content of the sheet.
@@ -817,7 +817,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
     let code = ws.recovery.code.as_ref().map(|code| code.to_string()).unwrap_or_default();
     // Four lines that a person can copy by hand.
     let groups: Vec<&str> = code.split('-').collect();
-    let lines: Vec<Dom> = groups.chunks(4).map(|line| pieces::block("font-family: monospace; font-size: 18px;", pieces::text(line.join("-")))).collect();
+    let lines: Vec<Dom> = groups.chunks(4).map(|line| pieces::block("font-family: monospace; font-size: 18px; user-select: text;", pieces::text(line.join("-")))).collect();
     let mut rows = vec![
         plain(&t("azworkspace-recovery-what")),
         crate::ws_look::code(&ws.dir.display().to_string()).with_id("workspace-recovery-folder"),

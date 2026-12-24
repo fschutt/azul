@@ -667,7 +667,7 @@ fn copied(app: &RefAny, text: &str, copy: ButtonOnClickCallbackType) -> Dom {
         .with_css("display: flex; flex-direction: column; margin-top: 6px;")
         .with_child(
             Dom::create_div()
-                .with_css("font-family: monospace; font-size: 12px; padding: 8px; white-space: pre-wrap; border: 1px solid system:separator;")
+                .with_css("font-family: monospace; font-size: 12px; user-select: text; padding: 8px; white-space: pre-wrap; border: 1px solid system:separator;")
                 .with_child(Dom::create_div_with_text(AzString::from(text))),
         )
         .with_child(

@@ -456,7 +456,7 @@ pub(crate) const PREVIEW_INFO: &str =
 /// The item's name: 17 px, semibold.
 pub(crate) const PREVIEW_NAME: &str =
     "font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; \
-     white-space: nowrap;";
+     white-space: nowrap; user-select: text;";
 
 /// The item's kind under its name.
 pub(crate) const PREVIEW_KIND: &str = themed!(
@@ -481,7 +481,7 @@ pub(crate) const PREVIEW_ROW_KEY: &str = themed!(
 
 pub(crate) const PREVIEW_ROW_VALUE: &str =
     "flex-grow: 1; min-width: 0px; overflow: hidden; text-overflow: ellipsis; \
-     white-space: nowrap; font-variant-numeric: tabular-nums;";
+     white-space: nowrap; font-variant-numeric: tabular-nums; user-select: text;";
 
 /// Open and Copy link at the foot.
 pub(crate) const PREVIEW_ACTIONS: &str =

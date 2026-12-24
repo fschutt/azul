@@ -681,7 +681,7 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
     let mut bar = Dom::create_div()
         .with_id(ids::NOTICE_BAR)
         .with_css(TOP_BAR)
-        .with_child(text(notice, NOTICE));
+        .with_child(text(notice, &format!("{NOTICE} user-select: text;")));
     if let Some(callback) = open {
         bar = bar.with_child(
             Button::create(label("azmeet-open-settings"))
@@ -885,7 +885,7 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
                     .with_child(text(&line.when, &format!("font-size: 0.75rem; color: {}; white-space: nowrap; flex-shrink: 0;", g.quiet))),
             );
         }
-        messages = messages.with_child(row.with_child(text(&line.text, "font-size: 0.9375rem; overflow-wrap: anywhere;")));
+        messages = messages.with_child(row.with_child(text(&line.text, "font-size: 0.9375rem; overflow-wrap: anywhere; user-select: text;")));
         before = Some(line);
     }
     let field = crate::ui_parts::round_field(g, TextInput::create(), 42)
@@ -915,7 +915,7 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
 /// The statistics: one titled section per subject, every line wrapping inside the panel.
 pub(crate) fn statistics(g: &Ground, view: &CallView) -> Dom {
     let mut panel = Dom::create_div()
-        .with_css(format!("{PANEL_SCROLL} {}", g.bars).as_str())
+        .with_css(format!("{PANEL_SCROLL} {} user-select: text;", g.bars).as_str())
         .with_id(ids::STATISTICS);
     for section in &view.stats {
         panel = panel.with_child(text(&section.title, &g.heading()));
@@ -944,7 +944,7 @@ pub(crate) fn link_row_with(
         .with_child(text(
             link,
             "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
-             nowrap; text-overflow: ellipsis;",
+             nowrap; text-overflow: ellipsis; user-select: text;",
         ))
         .with_child(
             Button::create(label(crate::share::link_button_key(copied, share)))
@@ -1006,12 +1006,12 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
         facts = facts.with_child(text(&page.notes.sent, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_SENT));
     }
     if !page.notes.problem.is_empty() {
-        facts = facts.with_child(text(&page.notes.problem, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_PROBLEM));
+        facts = facts.with_child(text(&page.notes.problem, "font-size: 0.8125rem; overflow-wrap: anywhere; user-select: text;").with_id(ids::NOTES_PROBLEM));
     }
     if !page.notes.excerpt.is_empty() {
         let mut excerpt = Dom::create_div()
             .with_id(ids::NOTES_EXCERPT)
-            .with_css("display: flex; flex-direction: column; gap: 2px; padding-top: 4px;");
+            .with_css("display: flex; flex-direction: column; gap: 2px; padding-top: 4px; user-select: text;");
         for line in &page.notes.excerpt {
             let (words, look) = crate::write_notes::shown(line);
             excerpt = excerpt.with_child(text(&words, &format!("font-size: 0.8125rem; overflow-wrap: anywhere; {look}")));

@@ -103,7 +103,7 @@ pub(crate) fn preview_pane(s: &DriveState, app: &RefAny, _dark: bool) -> Dom {
                     Dom::create_div()
                         .with_id(ids::PREVIEW_TEXT)
                         .with_css(
-                            "padding: 8px 12px; font-family: monospace; font-size: 12px; \
+                            "padding: 8px 12px; font-family: monospace; font-size: 12px; user-select: text; \
                              white-space: pre-wrap; overflow-y: auto; flex-grow: 1; \
                              min-height: 0px; align-self: stretch;",
                         )

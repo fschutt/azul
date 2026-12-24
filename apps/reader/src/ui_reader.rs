@@ -127,7 +127,7 @@ fn paper(content: Dom, geometry: &PageGeometry, colors: &PaperColors, index: usi
         .with_css(format!(
             "display: flex; flex-direction: column; flex-shrink: 0; box-sizing: content-box; \
              width: {}px; height: {}px; padding: {}px; margin: 0px {gutter}px; background: {}; \
-             color: {}; overflow: hidden; border: 1px solid system:separator;",
+             color: {}; overflow: hidden; border: 1px solid system:separator; user-select: text;",
             geometry.text_width, geometry.text_height, geometry.margin, colors.background, colors.text
         ))
         .with_child(content)
@@ -329,7 +329,7 @@ fn notice_line(notice: &str) -> Dom {
     Dom::create_div()
         .with_id(ids::NOTICE)
         .with_css(
-            "position: absolute; left: 0px; right: 0px; bottom: 0px; padding: 8px 16px; font-size: 13px; overflow-wrap: anywhere; \
+            "position: absolute; left: 0px; right: 0px; bottom: 0px; padding: 8px 16px; font-size: 13px; overflow-wrap: anywhere; user-select: text; \
              background: system:background; border-top: 1px solid system:separator; color: system:secondary-text;",
         )
         .with_child(Dom::create_span_with_text(notice))

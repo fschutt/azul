@@ -72,7 +72,7 @@ pub(crate) const PROBLEM_INK: &str = "color: system:danger;";
 /// A line that reports a problem: a key said, plain words as they are.
 pub(crate) fn problem(content: &str, id: AzString) -> Dom {
     block(
-        &format!("font-size: 12px; padding: 4px 0px; {PROBLEM_INK}"),
+        &format!("font-size: 12px; padding: 4px 0px; user-select: text; {PROBLEM_INK}"),
         text(label(content)),
     )
     .with_id(id)

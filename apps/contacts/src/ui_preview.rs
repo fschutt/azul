@@ -175,7 +175,7 @@ fn identity(s: &ContactsApp, c: &Contact) -> Dom {
     }
     flex_row(
         "padding: 0.25rem 0px;",
-        vec![ui::avatar(s, c, size).with_css("align-self: center;"), column("padding-left: 0.75rem; min-width: 0px; flex-grow: 1;", name)],
+        vec![ui::avatar(s, c, size).with_css("align-self: center;"), column("padding-left: 0.75rem; min-width: 0px; flex-grow: 1; user-select: text;", name)],
     )
 }
 
@@ -187,7 +187,7 @@ fn reach_row(label_text: &str, value: &str, icon: &str, name: &str, id: AzString
             "min-width: 4.5rem; flex-shrink: 0; font-size: 0.75rem; opacity: 0.7;",
             text(ui::label_word(label_text)),
         ),
-        block("flex-grow: 1; min-width: 0px; font-size: 0.8125rem; overflow-wrap: anywhere;", text(value)),
+        block("flex-grow: 1; min-width: 0px; font-size: 0.8125rem; overflow-wrap: anywhere; user-select: text;", text(value)),
     ];
     if let Some(data) = action {
         children.push(icon_button(icon, name, id, data));
@@ -201,7 +201,7 @@ fn detail_row(label_text: &str, value: Dom) -> Dom {
         "align-items: flex-start; gap: 0.5rem; padding: 0.125rem 0px;",
         vec![
             block("min-width: 4.5rem; flex-shrink: 0; font-size: 0.75rem; opacity: 0.7;", text(ui::label_word(label_text))),
-            block("flex-grow: 1; min-width: 0px; font-size: 0.8125rem;", value),
+            block("flex-grow: 1; min-width: 0px; font-size: 0.8125rem; user-select: text;", value),
         ],
     )
 }
@@ -249,7 +249,7 @@ fn details(s: &ContactsApp, c: &Contact) -> Vec<PreviewDetail> {
     if !c.notes.trim().is_empty() {
         let notes = c.notes.lines().map(str::to_string).collect();
         out.push(
-            PreviewDetail::create(label("azcontacts-notes"), popover(vec![ui::lines(notes)])).with_icon("notes"),
+            PreviewDetail::create(label("azcontacts-notes"), popover(vec![ui::lines(notes).with_css("user-select: text;")])).with_icon("notes"),
         );
     }
     let file = t_args("azcontacts-file", &[("file", Arg::from(store::contact_key(&c.uid)))]);
@@ -257,7 +257,7 @@ fn details(s: &ContactsApp, c: &Contact) -> Vec<PreviewDetail> {
     out.push(
         PreviewDetail::create(
             label("azcontacts-file-detail"),
-            popover(vec![block("font-size: 0.75rem; overflow-wrap: anywhere;", text(file)), block("font-size: 0.75rem; opacity: 0.7;", text(version))]),
+            popover(vec![block("font-size: 0.75rem; overflow-wrap: anywhere; user-select: text;", text(file)), block("font-size: 0.75rem; opacity: 0.7;", text(version))]),
         )
         .with_icon("description"),
     );

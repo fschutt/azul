@@ -629,7 +629,7 @@ fn new_parts(d: &Dialog, form: &Form, app: &RefAny) -> Parts {
     if let Some(made) = &form.made {
         rows.push(line("azdrive-weblink-copied").with_id(ids::LINKS_COPIED));
         rows.push(text_line(&Text::from(made.url.as_str())).with_css(
-            "font-family: monospace; font-size: 12px; padding: 8px; max-height: 96px; overflow-y: auto; word-break: break-all; border: 1px solid system:separator; user-select: none;",
+            "font-family: monospace; font-size: 12px; padding: 8px; max-height: 96px; overflow-y: auto; word-break: break-all; border: 1px solid system:separator; user-select: text;",
         ).with_id(ids::LINKS_URL));
         rows.push(text_line(&facts(made)).with_css(SMALL));
         last.push(button("azdrive-weblink-mine", app, on_mine).with_id(ids::LINKS_MINE));

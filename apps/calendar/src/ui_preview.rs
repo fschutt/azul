@@ -160,7 +160,7 @@ fn fact(icon: &str, text: &str) -> Dom {
         ))
         .with_child(
             Dom::create_span_with_text(text)
-                .with_css("font-size: 0.875rem; flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"),
+                .with_css("font-size: 0.875rem; flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; user-select: text;"),
         )
 }
 
@@ -191,7 +191,7 @@ fn pane(s: &CalState, app: &RefAny, selected: Option<(&Event, chrono::NaiveDate)
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; min-width: 0px;")
         .with_child(
-            Dom::create_span_with_text(title(event).as_str()).with_css("font-size: 1.125rem; margin-bottom: 2px; overflow-wrap: anywhere;"),
+            Dom::create_span_with_text(title(event).as_str()).with_css("font-size: 1.125rem; margin-bottom: 2px; overflow-wrap: anywhere; user-select: text;"),
         )
         .with_child(fact("schedule", &when_text(event, day)));
     if !event.location.trim().is_empty() {
@@ -217,7 +217,7 @@ fn pane(s: &CalState, app: &RefAny, selected: Option<(&Event, chrono::NaiveDate)
 
 /// A row of a popover: a name and what it says.
 fn row(text: &str) -> Dom {
-    Dom::create_span_with_text(text).with_css("font-size: 0.875rem; overflow-wrap: anywhere;")
+    Dom::create_span_with_text(text).with_css("font-size: 0.875rem; overflow-wrap: anywhere; user-select: text;")
 }
 
 /// Behind the attendees' (?): their addresses, one to a line.

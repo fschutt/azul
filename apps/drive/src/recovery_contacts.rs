@@ -529,7 +529,7 @@ fn copy_row(app: &RefAny, text: &str, id: AzString) -> Dom {
         .with_child(
             Dom::create_span_with_text(AzString::from(shown(text)))
                 .with_css(
-                    "font-family: monospace; font-size: 11px; flex-grow: 1; flex-shrink: 1; \
+                    "font-family: monospace; user-select: text; font-size: 11px; flex-grow: 1; flex-shrink: 1; \
                      flex-basis: 0px; min-width: 0px; overflow-wrap: anywhere;",
                 )
                 .with_id(id),
@@ -766,7 +766,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                     // The share itself too: to write down for them, or to check the paper.
                     body.add_child(
                         Dom::create_span_with_text(AzString::from(printed.as_str()))
-                            .with_css("font-family: monospace; font-size: 13px; margin-top: 4px;")
+                            .with_css("font-family: monospace; user-select: text; font-size: 13px; margin-top: 4px;")
                             .with_id(ids::contacts_share(row)),
                     );
                     body.add_child(paper_buttons(app, Which::Share(row)));
@@ -850,7 +850,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
             let mut body = column(vec![
                 line("azdrive-contacts-answer-what"),
                 Dom::create_span_with_text(AzString::from(safety.as_str()))
-                    .with_css("font-family: monospace; font-size: 22px; margin-top: 10px;")
+                    .with_css("font-family: monospace; user-select: text; font-size: 22px; margin-top: 10px;")
                     .with_id(ids::SAFETY_NUMBER),
                 small("azdrive-contacts-answer-safe"),
             ]);
@@ -919,7 +919,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 }),
                 copy_row(app, request, ids::CONTACTS_REQUEST),
                 Dom::create_span_with_text(AzString::from(safety.as_str()))
-                    .with_css("font-family: monospace; font-size: 22px; margin-top: 10px;")
+                    .with_css("font-family: monospace; user-select: text; font-size: 22px; margin-top: 10px;")
                     .with_id(ids::SAFETY_NUMBER),
             ]);
             if !*test {
@@ -984,7 +984,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 )),
                 Dom::create_span_with_text(AzString::from(code.as_str()))
                     .with_css(
-                        "font-family: monospace; font-size: 20px; margin-top: 14px; \
+                        "font-family: monospace; user-select: text; font-size: 20px; margin-top: 14px; \
                          margin-bottom: 8px; letter-spacing: 1px;",
                     )
                     .with_id(ids::REBUILT_CODE),

@@ -108,7 +108,7 @@ pub(crate) fn band(s: &MailApp, app: &RefAny, phone: bool, width: f32) -> Dom {
 pub(crate) fn notice(s: &MailApp) -> Option<Dom> {
     (!s.notice.is_empty()).then(|| {
         Dom::create_span_with_text(s.notice.as_str())
-            .with_css("padding: 4px 12px; font-size: 0.75rem; color: system:secondary-text; flex-shrink: 0;")
+            .with_css("padding: 4px 12px; font-size: 0.75rem; color: system:secondary-text; flex-shrink: 0; user-select: text;")
     })
 }
 

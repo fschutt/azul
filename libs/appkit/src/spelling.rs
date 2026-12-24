@@ -885,7 +885,7 @@ fn licence_dom(s: &Spelling, spec: &'static DictSpec) -> Dom {
     let mut children = vec![small(text(spec.authors)), small(text(spec.home))];
     for (name, words) in papers {
         children.push(Dom::create_div().with_css("font-size: 12px; font-weight: 600; padding-top: 8px;").with_child(text(name)));
-        children.push(Dom::create_div().with_css("font-size: 12px; font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere;").with_child(text(words)));
+        children.push(Dom::create_div().with_css("font-size: 12px; font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;").with_child(text(words)));
     }
     column("max-height: 260px; overflow-y: auto; padding-top: 6px; min-width: 0px;", children)
 }

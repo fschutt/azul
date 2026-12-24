@@ -165,7 +165,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                 vec![
                     pieces::block("font-weight: bold; font-size: 16px;", pieces::text(server.name.as_str())),
                     // the code of a server is longer than a phone is wide
-                    pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all; min-width: 0px;", pieces::text(sign_in.as_str())),
+                    pieces::selectable(pieces::address(sign_in.as_str())),
                 ],
             ),
             controls(vec![
