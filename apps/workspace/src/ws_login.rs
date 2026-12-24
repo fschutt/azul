@@ -273,7 +273,7 @@ impl Refusal {
     #[must_use]
     pub(crate) const fn has_details(&self) -> bool {
         match self {
-            Refusal::NoAccount | Refusal::Exists | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
+            Refusal::NoAccount | Refusal::Exists | Refusal::NobodyAsks | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
             Refusal::Closed
             | Refusal::WrongPassword
             | Refusal::LockedOut

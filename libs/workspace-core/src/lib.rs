@@ -139,6 +139,7 @@ pub mod databases_backend;
 pub mod databases_backend_fake;
 pub mod limits;
 pub mod local_account;
+pub mod local_account_terminal;
 pub mod move_dns;
 pub mod page_link;
 pub mod cli_line;

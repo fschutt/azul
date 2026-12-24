@@ -4,9 +4,7 @@
 //! not wait for an answer. Linux asks for the password there, and the other systems open their own dialog.
 
 use std::{
-    fs::File,
-    io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    io::Write,
     time::{Duration, Instant},
 };
 
@@ -17,13 +15,13 @@ use azul::{
 };
 use azworkspace_core::{
     local_account::{Checked, OfTheSystem, Passwords, Way},
-    secret_stores::Zeroizing,
+    local_account_terminal::{Terminal, Typed},
     words::Words,
 };
 
 use crate::ws_look;
 
-/// The dialog of the system waits this long.
+/// The question waits this long.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// So many wrong passwords.
 const MOST_TRIES: usize = 3;
@@ -75,14 +73,8 @@ impl End {
 /// What is done after the yes.
 pub(crate) type Then = Box<dyn FnOnce() -> End>;
 
-/// The terminal of the run. A pipe in front of this program is none.
-pub(crate) fn terminal() -> Option<File> {
-    let name = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
-    File::options().read(true).write(true).open(name).ok()
-}
-
 /// Does `then` once the person has shown himself. Where the system opens the dialog, the program ends with the answer.
-pub(crate) fn first(terminal: Option<File>, names: &[String], then: Then) -> End {
+pub(crate) fn first(terminal: Option<Terminal>, names: &[String], then: Then) -> End {
     #[cfg(feature = "test-hooks")]
     if let Some(person) = Stand::of_the_test() {
         return match person {
@@ -90,9 +82,9 @@ pub(crate) fn first(terminal: Option<File>, names: &[String], then: Then) -> End
             Stand::IsAway => End::Nobody,
         };
     }
-    let Some(terminal) = terminal else { return End::Nobody };
+    let Some(mut terminal) = terminal else { return End::Nobody };
     match OfTheSystem.way() {
-        Way::Pam => match by_password(terminal, names, &OfTheSystem) {
+        Way::Pam => match by_password(&mut terminal, names, &OfTheSystem) {
             End::Given => then(),
             no => no,
         },
@@ -119,41 +111,16 @@ impl Stand {
     }
 }
 
-/// The terminal shows nothing of what is typed, as long as this is there.
-struct Hidden(File);
-
-impl Hidden {
-    fn set(terminal: &File, to: &str) -> bool {
-        terminal.try_clone().is_ok_and(|tty| Command::new("stty").arg(to).stdin(Stdio::from(tty)).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success()))
-    }
-
-    fn of(terminal: &File) -> Option<Hidden> {
-        let kept = terminal.try_clone().ok()?;
-        Hidden::set(terminal, "-echo").then_some(Hidden(kept))
-    }
-}
-
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        let _shown = Hidden::set(&self.0, "echo");
-    }
-}
-
 /// [`End::Given`]: the password of the local account was right.
-fn by_password(mut terminal: File, names: &[String], passwords: &dyn Passwords) -> End {
-    let (Some(_hidden), Ok(typed)) = (Hidden::of(&terminal), terminal.try_clone()) else { return End::CannotAsk };
-    let mut typed = BufReader::new(typed);
+fn by_password(terminal: &mut Terminal, names: &[String], passwords: &dyn Passwords) -> End {
+    let question = format!("{}a CI job asks for {}. Password of this computer: ", azci::keeper::SAYS, names.join(", "));
     for _ in 0..MOST_TRIES {
-        if write!(terminal, "{}a CI job asks for {}. Password of this computer: ", azci::keeper::SAYS, names.join(", ")).is_err() {
-            return End::CannotAsk;
-        }
-        let mut line = Zeroizing::new(String::new());
-        let read = typed.read_line(&mut line);
-        let _next_line = writeln!(terminal);
-        let password = Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string());
-        if read.is_err() || password.is_empty() {
-            return End::SaidNo;
-        }
+        let password = match terminal.ask_hidden(&question, PATIENCE) {
+            Typed::Password(password) => password,
+            Typed::Closed => return End::SaidNo,
+            Typed::NoAnswer => return End::NoAnswer,
+            Typed::Broken => return End::CannotAsk,
+        };
         match passwords.check(&password) {
             Checked::Right => return End::Given,
             Checked::Wrong => {}

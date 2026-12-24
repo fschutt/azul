@@ -3,7 +3,9 @@
 //!
 //! The question is the one of the sign-in ([`crate::ws_person`]), and it is asked in one place: before an action is carried out ([`pass`], from
 //! [`crate::ws_actions::reduce`]). The action waits, and after a yes it is done. The proof holds for [`HOLDS`], from the moment it was given,
-//! and it goes with every lock and every sign-out. [`wants`] is the table: a new action has to say there whether it touches a secret.
+//! and it goes with every lock and every sign-out. [`wants`] is the table: a new action has to say there whether it touches a
+//! secret. The groups that it lets through as a whole (`Act::Runners`, `Act::Pages`, `Act::Vm` and others) show, hand out and change no value today:
+//! whoever adds an action that does names its group there.
 
 use std::{
     sync::Arc,
@@ -212,7 +214,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::Site(act) => of_site(act),
         Act::Databases(act) => of_databases(ws, act),
         Act::Zone(act) => of_zone(act),
-        Act::PageConnect(act) => of_connect(act),
+        Act::PageConnect(act) => of_connect(ws, act),
         Act::Buy(act) => of_buy(act),
         Act::Move(act) => of_move(ws, act),
         Act::Drive(act) => of_drive(act),
@@ -490,10 +492,12 @@ fn of_zone(act: &ZoneAct) -> Wants {
     }
 }
 
-fn of_connect(act: &ConnectAct) -> Wants {
+fn of_connect(ws: &Ws, act: &ConnectAct) -> Wants {
     match act {
-        // the last one leaves the token with the servers
-        ConnectAct::SaveKey | ConnectAct::ImportKey | ConnectAct::SendToken => touches(),
+        // the servers get the token, or delete it
+        ConnectAct::SaveKey | ConnectAct::ImportKey | ConnectAct::SendToken | ConnectAct::StopRenewal { .. } => touches(),
+        // a typed token takes the place of the one that is kept
+        ConnectAct::Start | ConnectAct::Enter if !ws.connect_ui.drafts.token.trim().is_empty() => touches(),
         ConnectAct::Open { .. }
         | ConnectAct::Find
         | ConnectAct::Choose(_)
@@ -507,7 +511,6 @@ fn of_connect(act: &ConnectAct) -> Wants {
         | ConnectAct::Again(_)
         | ConnectAct::Replace
         | ConnectAct::ReplaceCertificate
-        | ConnectAct::StopRenewal { .. }
         | ConnectAct::OpenUpdates
         | ConnectAct::Look { .. }
         | ConnectAct::CopyRows

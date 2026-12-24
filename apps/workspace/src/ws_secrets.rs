@@ -468,7 +468,7 @@ pub(crate) fn answer_azci() -> i32 {
     };
     let names = question.told();
     let then = move || give_to_azci(&question);
-    let end = if names.is_empty() { then() } else { crate::ws_ci_ask::first(crate::ws_ci_ask::terminal(), &names, Box::new(then)) };
+    let end = if names.is_empty() { then() } else { crate::ws_ci_ask::first(azworkspace_core::local_account_terminal::Terminal::of_this_run(), &names, Box::new(then)) };
     end.code()
 }
 

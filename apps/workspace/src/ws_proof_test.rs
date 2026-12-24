@@ -180,6 +180,7 @@ fn no_secret_is_touched_without_a_proof() {
     ws.services.sample_dns = None;
     ws.services.secrets.system = None;
     ws.databases_ui.drafts.secret_value = Secret::new("typed");
+    ws.connect_ui.drafts.token.push_str("typed");
     ws.mover.key_kept = true;
     ws.drafts.move_key.0 = "typed".to_string();
     let id = || "one".to_string();
@@ -212,6 +213,9 @@ fn no_secret_is_touched_without_a_proof() {
         Act::PageConnect(ConnectAct::SaveKey),
         Act::PageConnect(ConnectAct::ImportKey),
         Act::PageConnect(ConnectAct::SendToken),
+        Act::PageConnect(ConnectAct::StopRenewal { page: id() }),
+        Act::PageConnect(ConnectAct::Start),
+        Act::PageConnect(ConnectAct::Enter),
         Act::Buy(BuyAct::KeySave),
         Act::Move(MoveAct::SaveKey),
         Act::Move(MoveAct::Start),
