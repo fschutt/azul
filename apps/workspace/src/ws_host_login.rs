@@ -17,7 +17,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
-    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Step, Way},
+    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Refusal, Step, Way},
     ws_person::{Guard, How, Question, SystemCheck},
 };
 
@@ -118,10 +118,27 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy && ws.saving {
         return;
     }
+    if let Some(refusal) = missing(ws) {
+        ws.login.step = Step::Refused(refusal);
+        ws.close_keyring();
+        return;
+    }
     ws.login.step = Step::Working(Doing::LogIn);
     ws.login.is_by_code = true;
     let job = recovery_job(ws, Question::NotYet);
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
+}
+
+/// The field that is empty still.
+fn missing(ws: &Ws) -> Option<Refusal> {
+    let has_no_file = match ws.recovery.asks {
+        crate::ws_recovery::Asks::Copy => ws.drafts.recovery_path.trim().is_empty(),
+        crate::ws_recovery::Asks::Code | crate::ws_recovery::Asks::Nothing => false,
+    };
+    if has_no_file {
+        return Some(Refusal::NoFileChosen);
+    }
+    ws.drafts.recovery_code.trim().is_empty().then_some(Refusal::NoCodeTyped)
 }
 
 /// The work with the code that was typed. The code is the proof: nobody asks but the system, when a key is read or written.
@@ -150,6 +167,15 @@ pub(crate) fn cancel(ws: &mut Ws) {
         leave_work(ws);
         ws.close_keyring();
         crate::ws_login_log::note(&ws.home, "sign-in", ws.login.file.as_ref().map(AccountFile::key_id).unwrap_or_default(), "cancelled");
+    }
+}
+
+/// "Cancel" below the fields for the code and the backup, while nothing runs: the page is the one without them.
+fn close_fields(ws: &mut Ws) {
+    ws.recovery.asks = crate::ws_recovery::Asks::Nothing;
+    ws.drafts.recovery_path.clear();
+    if ws.login.refusal().is_some() {
+        ws.login.step = Step::Idle;
     }
 }
 
@@ -229,7 +255,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
     }
     let act = match act {
         LoginAct::Cancel => {
-            cancel(ws);
+            if ws.login.is_busy() {
+                cancel(ws);
+            } else {
+                close_fields(ws);
+            }
             ws.drafts.recovery_code.clear();
             return;
         }

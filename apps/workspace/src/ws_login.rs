@@ -201,6 +201,10 @@ pub(crate) enum Refusal {
     NotWritten(Words),
     /// The recovery code brought nothing back: the sentence about it.
     Code(Words),
+    /// "Get everything back" without a file.
+    NoFileChosen,
+    /// "Get everything back" without a code.
+    NoCodeTyped,
 }
 
 impl Refusal {
@@ -249,6 +253,32 @@ impl Refusal {
             Refusal::NotKept(_) | Refusal::NotGivenBack => Words::new("azworkspace-login-not-kept"),
             Refusal::Unusable(code) => Fault::Unusable(code).words(),
             Refusal::NotWritten(words) | Refusal::Code(words) => words.clone(),
+            Refusal::NoFileChosen => Words::new("azworkspace-copy-no-file"),
+            Refusal::NoCodeTyped => Words::new("azworkspace-recovery-not-typed"),
+        }
+    }
+
+    /// Whether something failed, so that whoever helps wants its details. The others tell the person what to do next, and that is all there is.
+    #[must_use]
+    pub(crate) const fn has_details(&self) -> bool {
+        match self {
+            Refusal::NoAccount | Refusal::Exists | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
+            Refusal::Closed
+            | Refusal::WrongPassword
+            | Refusal::LockedOut
+            | Refusal::Denied
+            | Refusal::NotAsked
+            | Refusal::StillOpen
+            | Refusal::NoKeyring
+            | Refusal::Broken(_)
+            | Refusal::KeyGone
+            | Refusal::KeyDamaged
+            | Refusal::OtherKey
+            | Refusal::NotKept(_)
+            | Refusal::NotGivenBack
+            | Refusal::Unusable(_)
+            | Refusal::NotWritten(_)
+            | Refusal::Code(_) => true,
         }
     }
 
