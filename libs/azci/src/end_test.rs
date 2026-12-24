@@ -300,8 +300,8 @@ fn what_was_used_up_goes_through_a_file_and_a_word_that_is_not_known_is_none() {
 /// The files of azci that may write a result word of their own, with the reason. A word in any other file is a second opinion about an end.
 const MAY_SAY: [(&str, &str); 8] = [
     ("job.rs", "the state of a job of the store, from which `Verdict::status` comes"),
-    ("client.rs", "the state of a job of the store on another machine"),
-    ("talk.rs", "the same state as it goes over the wire, with an answer for a word that is not known"),
+    ("talk.rs", "the state of a job of the store on another machine, as it goes over the wire"),
+    ("ci_remote.rs", "the note beside a job about the line to its machine"),
     ("lost.rs", "why a machine stopped to answer"),
     ("jobhook.rs", "the name of an event for a hook"),
     ("plan.rs", "the key of a list of numbers"),
