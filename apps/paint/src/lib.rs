@@ -1117,7 +1117,7 @@ extern "C" fn merge_cache(mut new_data: RefAny, mut old_data: RefAny) -> RefAny 
 /// under flora a leaf under flora's window chrome, in its ink and its hand.
 const HEADER: &str = "display: flex; background: #2b2b2b; color: white; padding: 12px 20px; \
                       flex-direction: row; align-items: center; font-family: sans-serif; \
-                      font-size: 16px; user-select: none; @theme(flora) { background: \
+                      font-size: 16px; @theme(flora) { background: \
                       system:window-background; color: system:text; font-family: system:ui; \
                       border-bottom: 1px solid system:separator; }";
 const CANVAS: &str = "flex-grow: 1; position: relative; overflow: hidden;";

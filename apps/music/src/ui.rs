@@ -67,10 +67,8 @@ const COLUMN: &str = "display: flex; flex-direction: column; min-height: 0px; mi
 /// styled on its own and inherits nothing from the window, so the page's tables, which set no
 /// family, fell to the engine's default serif. The platform's UI sans (`system:ui`: SF on macOS,
 /// Segoe UI on Windows, the desktop's font on Linux) at the tables' 12px, in every theme - a
-/// theme's chrome hand (flora sets its scopes in Garamond) stops here. And the player is chrome,
-/// not text: `user-select` inherits, so no label, cell or title is selectable (the search field
-/// says `text` again), and the pointer stays an arrow over the words.
-const HAND: &str = "font-family: system:ui; font-size: 12px; user-select: none; cursor: default;";
+/// theme's chrome hand (flora sets its scopes in Garamond) stops here. The pointer stays an arrow over the words.
+const HAND: &str = "font-family: system:ui; font-size: 12px; cursor: default;";
 /// A control in the tool bar - the window's title bar - keeps its press: the framework's walk up
 /// to the bar's `drag` stops at it.
 const NO_DRAG: &str = "-azul-app-region: no-drag;";
