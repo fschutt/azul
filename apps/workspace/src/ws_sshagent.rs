@@ -294,6 +294,10 @@ pub(crate) enum Kept {
     NotMoved(String),
 }
 
+/// Whether the key agent runs on this system: it serves a Unix socket. A key is moved into the keyring for the agent, so where there is
+/// none the window offers no move and says where the agent runs.
+pub(crate) const RUNS_HERE: bool = cfg!(unix);
+
 fn home() -> Option<PathBuf> {
     azul::file::FilePath::get_home_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()))
 }
