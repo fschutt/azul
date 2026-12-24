@@ -32339,7 +32339,7 @@
                             },
                             "set_accessibility_override": {
                                 "doc": [
-                                    "Tells this window which accessibility settings the system reports, whatever the platform says, and restyles it at once (a text scale changes every size of text).",
+                                    "Tells every window of the app which accessibility settings the system reports, whatever the platform says, and restyles them at once (a text scale changes every size of text).",
                                     "",
                                     "Every field of `preferences` that is not `Unknown` replaces what the system reported; the others keep the system's value. A later change of an overridden setting in the system does not show until the override is dropped (`reset` with empty `preferences`). It is the hook of the `set_system_accessibility` e2e op and of an app that offers its own large-text or high-contrast mode; a text scale outside `MIN_TEXT_SCALE` and `MAX_TEXT_SCALE` (`azul_css::accessibility`) is read as the nearest end of the range."
                                 ],
