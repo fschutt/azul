@@ -74,6 +74,11 @@ used_in = "apps/workspace/src/ws_monitor.rs:463"   # from code: the first use in
 # effect: POST_NOTIFICATIONS
 purpose = { en = "Alerts about your servers and updates appear as notifications.", de = "Hinweise zu Servern und Updates erscheinen als Benachrichtigungen." }   # new
 
+# azlin://join/<invitation>: the page "Join team" (apps/workspace/src/ws_invite.rs)
+[links]
+schemes = ["azlin"]
+hosts = ["join"]
+
 # The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
 # "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
 [store.pictures]

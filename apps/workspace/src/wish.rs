@@ -20,6 +20,8 @@ pub enum Wish {
     RollOut(String),
     /// The CI jobs of this folder (`--ci`).
     Jobs(String),
+    /// The invitation in this link (`azlin://join/...`): its page, not the joining.
+    Join(String),
 }
 
 impl Wish {
@@ -31,6 +33,7 @@ impl Wish {
             Wish::Screen(name) => format!("screen\n{name}"),
             Wish::Update(key) => format!("update\n{key}"),
             Wish::Deploy(folder) => format!("deploy\n{folder}"),
+            Wish::Join(link) => format!("join\n{link}"),
             Wish::RollOut(folder) => format!("rollout\n{folder}"),
             Wish::Jobs(folder) => format!("ci\n{folder}"),
         }
@@ -43,12 +46,22 @@ impl Wish {
             Some(("screen", name)) if !name.is_empty() => Some(Wish::Screen(name.to_string())),
             Some(("update", key)) if !key.is_empty() => Some(Wish::Update(key.to_string())),
             Some(("deploy", folder)) if !folder.is_empty() => Some(Wish::Deploy(folder.to_string())),
+            Some(("join", link)) => join_link(&[link.to_string()]).map(Wish::Join),
             Some(("rollout", folder)) if !folder.is_empty() => Some(Wish::RollOut(folder.to_string())),
             Some(("ci", folder)) if !folder.is_empty() => Some(Wish::Jobs(folder.to_string())),
             None if text.is_empty() => Some(Wish::Window),
             Some(_) | None => None,
         }
     }
+}
+
+/// The longest link that is looked at, and the last one of an invitation among `links`.
+const LINK_MAX: usize = 8 << 10;
+
+#[must_use]
+pub fn join_link(links: &[String]) -> Option<String> {
+    let begins = |link: &str| link.get(..azworkspace_core::invitation::LINK.len()).is_some_and(|start| start.eq_ignore_ascii_case(azworkspace_core::invitation::LINK));
+    links.iter().rev().map(|link| link.trim()).find(|link| link.len() <= LINK_MAX && begins(link)).map(str::to_string)
 }
 
 #[cfg(test)]

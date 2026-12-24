@@ -17,7 +17,7 @@ use crate::{
     ws_actions::{Act, PathKind},
     ws_groups::person_name,
     ws_groups_ui::chip,
-    ws_look::{button, card, code, controls, dot, field, heading, idle_button, muted, path_field, plain, primary, say},
+    ws_look::{button, card, controls, dot, heading, idle_button, muted, path_field, plain, primary, say},
     ws_team::{TeamAct, TeamSheet},
 };
 
@@ -46,7 +46,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     let Some(file) = &ws.team.file else {
         let mut buttons = vec![button(app, "azworkspace-team-share", "workspace-team-share", act(TeamAct::OpenShare))];
         if ws.workspace.is_empty() {
-            buttons.push(button(app, "azworkspace-team-join", "workspace-team-join", act(TeamAct::OpenJoin)));
+            buttons.push(button(app, "azworkspace-guide-join", "workspace-team-join", act(TeamAct::OpenJoin)));
         }
         return card("workspace-team", vec![heading(&t("azworkspace-team-title")), plain(&t("azworkspace-team-alone")), controls(buttons)]);
     };
@@ -54,7 +54,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     let read = t_args("azworkspace-team-read", &[("place", Arg::from(place_words(ws, &file.place))), ("ago", Arg::from(crate::ws_domains::ago(file.read_at)))]);
     rows.push(pieces::flex_row(
         "gap: 10px; align-items: center; flex-wrap: wrap;",
-        vec![dot(if ws.team.problem.is_some() || ws.team.door.words().is_some() { Level::Warn } else { Level::Ok }), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(read)), press(ws, app, "azworkspace-team-look", "workspace-team-look", TeamAct::Look)],
+        vec![dot(if ws.team.problem.is_some() || door_words(ws).is_some() { Level::Warn } else { Level::Ok }), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(read)), press(ws, app, "azworkspace-team-look", "workspace-team-look", TeamAct::Look)],
     ));
     rows.extend(door(ws));
     if ws.team.door.may_stay_shut() && ws.actor_role().is_some_and(|role| role.allows(Action::ManageOwners)) {
@@ -64,31 +64,154 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
         rows.push(plain(&say(words)).with_id("workspace-team-problem"));
     }
     if ws.actor_role().is_some_and(|role| role.allows(Action::ManagePeople)) {
+        rows.extend(tried(ws, app));
         rows.extend(arrivals(ws, app));
+        rows.extend(came(ws, app));
         rows.extend(strangers(ws, app));
         rows.extend(open_codes(ws, app));
     }
     card("workspace-team", rows)
 }
 
-/// Why the list cannot be read, when the space is there.
-fn door(ws: &Ws) -> Option<Dom> {
-    ws.team.door.words().map(|words| plain(&say(&words)).with_id("workspace-team-door"))
+fn door_words(ws: &Ws) -> Option<azworkspace_core::words::Words> {
+    ws.team.door.words(&|person| person_name(ws, person))
 }
 
-fn arrivals(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let row = |(at, one): (usize, &crate::ws_team_work::Arrival)| {
-        let words = t_args("azworkspace-team-wants-in", &[("address", Arg::from(person_name(ws, &one.person))), ("code", Arg::from(short_id(&one.member)))]);
-        let let_in = TeamAct::LetIn { address: one.person.clone(), member: one.member.clone() };
-        pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", vec![dot(Level::Warn), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(words)), press(ws, app, "azworkspace-team-let-in", &format!("workspace-team-let-in-{at}"), let_in)])
+/// Why the list cannot be read, when the space is there.
+fn door(ws: &Ws) -> Option<Dom> {
+    door_words(ws).map(|words| plain(&say(&words)).with_id("workspace-team-door"))
+}
+
+/// A row of the card: a mark, a sentence, and what can be done about it.
+fn row(id: &str, level: Level, words: String, buttons: Vec<Dom>) -> Dom {
+    let mut cells = vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px; min-width: 180px;", pieces::text(words))];
+    cells.extend(buttons);
+    pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", cells).with_id(id)
+}
+
+/// Who came with an invitation and is not let in without a press ([`crate::ws_team_work::Vouched`]).
+pub(crate) fn arrivals(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let one = |(at, one): (usize, &crate::ws_team_work::Newcomer)| {
+        let words = t_args("azworkspace-team-wants-in", &[("name", Arg::from(person_name(ws, &one.person))), ("code", Arg::from(short_id(&one.member)))]);
+        let let_in = TeamAct::LetIn { person: one.person.clone(), member: one.member.clone() };
+        row(&format!("workspace-team-arrival-{at}"), Level::Warn, words, vec![press(ws, app, "azworkspace-team-let-in", &format!("workspace-team-let-in-{at}"), let_in)])
     };
-    ws.team.arrivals.iter().enumerate().map(row).collect()
+    ws.team.arrivals.iter().enumerate().map(one).collect()
+}
+
+/// How long the card shows who came in.
+const NEW_FOR_SECS: u64 = 7 * 86_400;
+
+fn remove(app: &RefAny, id: &str, person: &str) -> Dom {
+    let sheet = crate::ws_groups::GroupSheet::Offboard { person: person.to_string() };
+    button(app, "azworkspace-people-remove", id, Act::People(crate::ws_groups::PeopleAct::Sheet(sheet)))
+}
+
+/// Who came in lately, with the way to take them out again: an invitation lets its bearer in, and whoever sent it sees who that was.
+fn came(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let now = crate::ws_actions::now();
+    let is_other = |person: &&Person| ws.team.file.as_ref().is_some_and(|file| person.member.as_deref() != Some(file.member.as_str()));
+    let since = |person: &Person| match standing(ws, person) {
+        Standing::In { since: Some(since) } if now.saturating_sub(since) < NEW_FOR_SECS => Some(since),
+        Standing::In { .. } | Standing::NotInvited | Standing::Waiting { .. } | Standing::Ended | Standing::Arrived => None,
+    };
+    let new = ws.workspace.people.iter().filter(is_other).filter_map(|person| Some((person, since(person)?)));
+    let one = |(at, (person, since)): (usize, (&Person, u64))| {
+        let words = t_args("azworkspace-team-came", &[("name", Arg::from(person_name(ws, &person.id))), ("ago", Arg::from(crate::ws_domains::ago(since)))]);
+        row(&format!("workspace-team-came-{at}"), Level::Ok, words, vec![remove(app, &format!("workspace-team-came-remove-{at}"), &person.id)])
+    };
+    new.enumerate().map(one).collect()
+}
+
+/// The invitations that were used a second time: somebody else may have had them.
+fn tried(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let one = |(at, one): (usize, &crate::ws_team_work::Tried)| {
+        let words = t_args("azworkspace-team-tried", &[("name", Arg::from(person_name(ws, &one.person))), ("ago", Arg::from(crate::ws_domains::ago(one.at)))]);
+        let mut buttons = vec![press(ws, app, "azworkspace-team-tried-read", &format!("workspace-team-tried-read-{at}"), TeamAct::ForgetTried(one.id.clone()))];
+        if one.person != ws.actor() && ws.workspace.person(&one.person).is_some() {
+            buttons.push(remove(app, &format!("workspace-team-tried-remove-{at}"), &one.person));
+        }
+        row(&format!("workspace-team-tried-{at}"), Level::Warn, words, buttons)
+    };
+    ws.team.tried.iter().enumerate().map(one).collect()
+}
+
+/// How a person stands to the shared workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    NotInvited,
+    /// Invited, and not there yet.
+    Waiting { until: u64 },
+    /// The last invitation ended by itself.
+    Ended,
+    /// There, and somebody has to let them in.
+    Arrived,
+    /// With the day of the first computer that they have in it, when it is known.
+    In { since: Option<u64> },
+}
+
+pub(crate) fn standing(ws: &Ws, person: &Person) -> Standing {
+    let id = person.id.as_str();
+    if person.member.is_some() {
+        Standing::In { since: ws.team.computers.iter().filter(|computer| computer.person == id).map(|computer| computer.joined).min() }
+    } else if ws.team.arrivals.iter().any(|one| one.person == id) {
+        Standing::Arrived
+    } else if let Some(code) = ws.team.codes.iter().find(|code| code.person == id) {
+        Standing::Waiting { until: code.until }
+    } else if ws.team.ran_out.iter().any(|one| one == id) {
+        Standing::Ended
+    } else {
+        Standing::NotInvited
+    }
+}
+
+/// The words for it.
+pub(crate) fn standing_words(standing: Standing) -> String {
+    match standing {
+        Standing::NotInvited => t("azworkspace-team-not-in"),
+        Standing::Waiting { until } => t_args("azworkspace-standing-waits", &[("until", Arg::from(crate::ws_groups::date_words(azworkspace_core::groups::day_of(until))))]),
+        Standing::Ended => t("azworkspace-standing-ended"),
+        Standing::Arrived => t("azworkspace-standing-arrived"),
+        Standing::In { .. } => t("azworkspace-standing-in"),
+    }
+}
+
+/// How somebody who is not in stands, and the buttons of the invitation.
+fn invitation_of(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
+    let standing = standing(ws, person);
+    let mut rows = vec![muted(&standing_words(standing)).with_id("workspace-person-standing")];
+    if !ws.actor_role().is_some_and(|role| role.allows(Action::ManagePeople)) {
+        return rows;
+    }
+    let invite = |label: &str| press(ws, app, label, "workspace-person-invite", TeamAct::Invite(person.id.clone()));
+    let mut buttons = Vec::new();
+    match standing {
+        Standing::NotInvited => buttons.push(invite("azworkspace-team-invite")),
+        Standing::Ended => buttons.push(invite("azworkspace-team-invite-again")),
+        Standing::Waiting { .. } => {
+            buttons.push(invite("azworkspace-team-invite-again"));
+            let open = ws.team.codes.iter().find(|code| code.person == person.id);
+            buttons.extend(open.map(|code| press(ws, app, "azworkspace-team-withdraw", "workspace-person-withdraw", TeamAct::Withdraw(code.id.clone()))));
+        }
+        // the card above the list has the button
+        Standing::Arrived | Standing::In { .. } => {}
+    }
+    if !buttons.is_empty() {
+        rows.push(controls(buttons));
+    }
+    rows
+}
+
+/// What somebody is called whom the list does not have: the name of before, else the letters that their screen shows.
+fn stranger_name(ws: &Ws, one: &crate::ws_team_work::Arrival) -> String {
+    let name = person_name(ws, &one.person);
+    if name == one.person { short_id(&one.member) } else { name }
 }
 
 /// Whom the list does not have: this computer cannot tell whether the list is not whole yet, or whether somebody let them in past it.
 fn strangers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let row = |(at, one): (usize, &crate::ws_team_work::Arrival)| {
-        let words = t_args("azworkspace-team-stranger", &[("address", Arg::from(person_name(ws, &one.person)))]);
+        let words = t_args("azworkspace-team-stranger", &[("name", Arg::from(stranger_name(ws, one)))]);
         let take_out = press(ws, app, "azworkspace-team-remove-computer", &format!("workspace-team-stranger-{at}"), TeamAct::TakeOut(one.member.clone()));
         pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", vec![dot(Level::Warn), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(words)), take_out])
     };
@@ -98,7 +221,7 @@ fn strangers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 fn open_codes(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let row = |(at, one): (usize, &crate::ws_team_work::OpenCode)| {
         let until = crate::ws_groups::date_words(azworkspace_core::groups::day_of(one.until));
-        let words = t_args("azworkspace-team-code-open", &[("address", Arg::from(person_name(ws, &one.person))), ("until", Arg::from(until))]);
+        let words = t_args("azworkspace-team-code-open", &[("name", Arg::from(person_name(ws, &one.person))), ("until", Arg::from(until))]);
         pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(words)), press(ws, app, "azworkspace-team-withdraw", &format!("workspace-team-withdraw-{at}"), TeamAct::Withdraw(one.id.clone()))])
     };
     ws.team.codes.iter().enumerate().map(row).collect()
@@ -106,13 +229,9 @@ fn open_codes(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 
 /// What the card of a person says of the shared workspace: how he comes in, or his computers.
 pub(crate) fn of_person(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
-    let Some(file) = &ws.team.file else { return Vec::new() };
-    let Some(member) = &person.member else {
-        let mut rows = vec![muted(&t("azworkspace-team-not-in"))];
-        if ws.actor_role().is_some_and(|role| role.allows(Action::ManagePeople)) {
-            rows.push(controls(vec![press(ws, app, "azworkspace-team-invite", "workspace-person-invite", TeamAct::Invite(person.id.clone()))]));
-        }
-        return rows;
+    let (Some(file), Some(member)) = (&ws.team.file, &person.member) else {
+        // whoever is here is here
+        return if crate::ws_people::is_mine(ws, person) { Vec::new() } else { invitation_of(ws, app, person) };
     };
     let mut rows = vec![muted(&t("azworkspace-team-computers"))];
     if let Some(held) = file.state.entry(azworkspace_core::team::Kind::Person, &person.id) {
@@ -160,7 +279,7 @@ pub(crate) fn outside(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
 }
 
 /// Where the workspace is: a folder, or one of the drives of AzDrive.
-fn place(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+pub(crate) fn place(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = Vec::new();
     if !ws.team.drives.is_empty() {
         let mut chips = vec![chip(app, &t("azworkspace-team-in-folder"), "workspace-team-in-folder", act(TeamAct::PickDrive(None)), ws.team.drive.is_none())];
@@ -182,33 +301,17 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: TeamSheet) -> (&'static str, D
         TeamSheet::Share => {
             rows.push(plain(&t("azworkspace-team-share-what")));
             // the list says who may say the rest: the owner stands in it first
-            if crate::ws_people::is_unlisted(ws) {
-                rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-team-yourself-first"))]).with_id("workspace-team-yourself-first"));
-                rows.push(controls(vec![primary(app, "azworkspace-people-your-address", "workspace-team-your-address", Act::AddMyself)]));
-            } else {
-                rows.push(plain(&t_args("azworkspace-team-share-as", &[("name", Arg::from(crate::ws_groups::person_name(ws, &ws.actor())))])).with_id("workspace-team-share-as"));
-                rows.extend(place(ws, app));
-                rows.extend(problem);
-                rows.push(controls(vec![go("azworkspace-team-share", "workspace-team-share-go", TeamAct::Share)]));
-            }
-            "azworkspace-team-share"
-        }
-        TeamSheet::Join => {
-            rows.push(field(app, Field::TeamCode, &ws.drafts.team_code, "azworkspace-team-code", "azworkspace-team-code-placeholder", "workspace-team-code", "gap: 3px; align-items: stretch;"));
+            let as_whom = || plain(&t_args("azworkspace-team-share-as", &[("name", Arg::from(person_name(ws, &ws.actor())))])).with_id("workspace-team-share-as");
+            rows.push(crate::ws_invite::own_name(ws, app).unwrap_or_else(as_whom));
             rows.extend(place(ws, app));
             rows.extend(problem);
-            rows.push(controls(vec![go("azworkspace-team-join", "workspace-team-join-go", TeamAct::Join)]));
-            "azworkspace-team-join"
+            rows.push(controls(vec![go("azworkspace-team-share", "workspace-team-share-go", TeamAct::Share)]));
+            "azworkspace-team-share"
         }
         TeamSheet::Code => {
-            if let Some((person, text)) = &ws.team.code {
-                let words = if person.is_empty() { t("azworkspace-team-code-own") } else { t_args("azworkspace-team-code-for", &[("address", Arg::from(person_name(ws, person)))]) };
-                rows.push(plain(&words));
-                if let Some(file) = &ws.team.file {
-                    rows.push(muted(&t_args("azworkspace-team-code-place", &[("place", Arg::from(place_words(ws, &file.place)))])));
-                }
-                rows.push(code(text).with_id("workspace-team-code-shown"));
-                rows.push(controls(vec![primary(app, "azworkspace-copy", "workspace-team-code-copy", act(TeamAct::CopyCode))]));
+            if let Some(made) = &ws.team.code {
+                rows.push(plain(&t("azworkspace-team-code-own")));
+                rows.extend(crate::ws_invite::code_rows(ws, app, made));
             }
             "azworkspace-team-code"
         }

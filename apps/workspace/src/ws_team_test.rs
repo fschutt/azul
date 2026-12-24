@@ -18,17 +18,17 @@ use crate::{
     ws_login::LoginAct,
 };
 
-struct Desk {
+pub(crate) struct Desk {
     keys: Arc<MemoryKeyring>,
     dir: TempDir,
 }
 
 impl Desk {
-    fn new(name: &str) -> Desk {
+    pub(crate) fn new(name: &str) -> Desk {
         Desk { keys: Arc::new(MemoryKeyring::new()), dir: TempDir::new(name) }
     }
 
-    fn start(&self) -> Ws {
+    pub(crate) fn start(&self) -> Ws {
         let mut services = Services::sample();
         services.sample_dns = None;
         services.keyring = self.keys.clone();
@@ -44,16 +44,16 @@ impl Desk {
     }
 }
 
-fn act(ws: &mut Ws, act: TeamAct) {
+pub(crate) fn act(ws: &mut Ws, act: TeamAct) {
     press(ws, Act::Team(act));
 }
 
-fn look(ws: &mut Ws) {
+pub(crate) fn look(ws: &mut Ws) {
     act(ws, TeamAct::Look);
     assert_eq!(ws.team.problem, None);
 }
 
-fn is_told(ws: &Ws, key: &str) -> bool {
+pub(crate) fn is_told(ws: &Ws, key: &str) -> bool {
     ws.team.told.iter().any(|words| words.key == key)
 }
 
@@ -84,30 +84,52 @@ fn id(ws: &Ws, local: &str) -> String {
     ws.workspace.key_of(&format!("{local}@example.org"))
 }
 
-/// Ben joins with a code of Anna's, and she lets him in.
+/// Ben joins with an invitation of Anna's.
 fn ben(desk: &Desk, folder: &TempDir, anna: &mut Ws) -> Ws {
     let ben = id(anna, "ben");
     joins(desk, folder, anna, &ben)
 }
 
-fn joins(desk: &Desk, folder: &TempDir, anna: &mut Ws, who: &str) -> Ws {
-    act(anna, TeamAct::Invite(who.to_string()));
-    let (person, code) = anna.team.code.clone().unwrap();
-    assert_eq!((person.as_str(), &anna.sheet), (who, &Sheet::Team(TeamSheet::Code)));
+/// What is copied when an invitation is shown: the whole message.
+pub(crate) fn message(ws: &Ws) -> String {
+    code_text(ws).unwrap().to_string()
+}
+
+/// The connection of the last look.
+pub(crate) fn service_of(ws: &Ws) -> Service {
+    ws.team.service.clone().unwrap()
+}
+
+/// Somebody signs in on an empty computer, pastes the message and says yes.
+pub(crate) fn comes_with(desk: &Desk, message: &str) -> Ws {
     let mut ws = desk.start();
     press(&mut ws, Act::Login(LoginAct::Create));
-    act(&mut ws, TeamAct::OpenJoin);
-    ws.drafts.team_folder = folder.path().display().to_string();
-    ws.drafts.team_code = code.to_string();
-    act(&mut ws, TeamAct::Join);
-    assert_eq!(ws.team.problem, None);
+    says_yes(&mut ws, message);
+    ws
+}
+
+fn says_yes(ws: &mut Ws, message: &str) {
+    act(ws, TeamAct::OpenJoin);
+    ws.drafts.team_code = message.to_string();
+    act(ws, TeamAct::JoinNext);
+    assert!(ws.team.file.is_none(), "it is only looked at");
+    act(ws, TeamAct::JoinNext);
+}
+
+fn joins(desk: &Desk, folder: &TempDir, anna: &mut Ws, who: &str) -> Ws {
+    act(anna, TeamAct::Invite(who.to_string()));
+    assert_eq!((&anna.team.code.as_ref().unwrap().for_whom, anna.flows.shown(), &anna.sheet), (&ForWhom::Person(who.to_string()), Some(Flow::Invite), &Sheet::None));
+    let mut ws = comes_with(desk, &message(anna));
+    assert_eq!((ws.team.problem.clone(), ws.flows.shown()), (None, None));
+    assert_eq!(ws.team.file.as_ref().unwrap().place, Place::Folder(folder.path().display().to_string()));
     assert!(ws.team.waits && ws.is_stranger() && ws.actor_role().is_none());
     look(&mut ws);
     assert!(ws.is_stranger() && ws.workspace.servers.is_empty(), "nobody let him in yet");
+    // she sees him, and signs with the next look that he is in: nobody has to press
     look(anna);
-    let one = anna.team.arrivals.first().cloned().unwrap();
-    assert_eq!((one.person.as_str(), Some(&one.member)), (who, ws.team.file.as_ref().map(|file| &file.member)));
-    act(anna, TeamAct::LetIn { address: one.person, member: one.member });
+    assert!(anna.team.arrivals.is_empty() && anna.team.changed);
+    look(anna);
+    assert!(is_told(anna, "azworkspace-invite-came"), "{:?}", anna.team.told);
     look(&mut ws);
     look(&mut ws);
     assert_eq!((ws.actor(), ws.actor_role(), ws.is_stranger()), (who.to_string(), Some(Role::Member), false));
@@ -238,20 +260,14 @@ fn a_new_address_of_a_server_is_confirmed_on_every_computer() {
     assert!(is_told(&anna, "azworkspace-team-moved"), "{:?}", anna.team.told);
 }
 
-/// Another computer of Anna: she is the same person there, and nobody has to let her in.
+/// Another computer of Anna's: she is the same person there, and nobody has to let her in.
 #[test]
 fn a_second_computer_of_the_same_person() {
     let (at_anna, laptop, folder) = (Desk::new("team-anna"), Desk::new("team-laptop"), TempDir::new("team-folder"));
     let mut anna = anna(&at_anna, &folder);
     act(&mut anna, TeamAct::AddComputer);
-    let (address, code) = anna.team.code.clone().unwrap();
-    assert!(address.is_empty());
-    let mut ws = laptop.start();
-    press(&mut ws, Act::Login(LoginAct::Create));
-    act(&mut ws, TeamAct::OpenJoin);
-    ws.drafts.team_folder = folder.path().display().to_string();
-    ws.drafts.team_code = code.to_string();
-    act(&mut ws, TeamAct::Join);
+    assert_eq!((&anna.team.code.as_ref().unwrap().for_whom, &anna.sheet), (&ForWhom::OwnComputer, &Sheet::Team(TeamSheet::Code)));
+    let mut ws = comes_with(&laptop, &message(&anna));
     assert_eq!((ws.actor(), ws.actor_role(), ws.workspace.servers.len()), (id(&anna, "anna"), Some(Role::Owner), 1));
     look(&mut anna);
     let other = anna.team.computers.iter().find(|computer| !computer.own).unwrap().id.clone();
@@ -272,7 +288,7 @@ fn a_workspace_of_one_person_stays_as_it_is() {
     assert!(!ws.team.busy);
     act(&mut ws, TeamAct::OpenShare);
     act(&mut ws, TeamAct::Share);
-    assert_eq!(ws.team.problem.as_ref().map(|words| words.key.as_str()), Some("azworkspace-team-yourself-first"));
+    assert_eq!(ws.team.problem.as_ref().map(|words| words.key.as_str()), Some("azworkspace-invite-own-name-missing"), "the list has the owner first");
     // the file of a shared one that cannot be read: nobody decides alone then
     std::fs::write(desk.dir.path().join(team_file::FILE), "{").unwrap();
     let ws = desk.start();
@@ -633,13 +649,7 @@ fn a_look_without_a_change_writes_nothing() {
     let mut ben = ben(&at_ben, &folder, &mut anna);
     anna.workspace.people[1].mail.as_mut().unwrap().mailbox = azworkspace_core::admin_model::Mailbox::Yes;
     act(&mut anna, TeamAct::AddComputer);
-    let (_, code) = anna.team.code.clone().unwrap();
-    let mut second = laptop.start();
-    press(&mut second, Act::Login(LoginAct::Create));
-    act(&mut second, TeamAct::OpenJoin);
-    second.drafts.team_folder = folder.path().display().to_string();
-    second.drafts.team_code = code.to_string();
-    act(&mut second, TeamAct::Join);
+    let mut second = comes_with(&laptop, &message(&anna));
     let mut all = [&mut anna, &mut ben, &mut second];
     for _ in 0..2 {
         all.iter_mut().for_each(|ws| look(ws));
@@ -757,15 +767,9 @@ fn a_list_that_is_not_whole_takes_nobody_out() {
     let ben = ben(&at_ben, &folder, &mut anna);
     let his = ben.team.file.as_ref().unwrap().member.clone();
     act(&mut anna, TeamAct::AddComputer);
-    let (_, code) = anna.team.code.clone().unwrap();
     let (log, last) = list_of(&folder);
     (2..=last).for_each(|number| std::fs::remove_file(line_in(&log, number)).unwrap());
-    let mut ws = laptop.start();
-    press(&mut ws, Act::Login(LoginAct::Create));
-    act(&mut ws, TeamAct::OpenJoin);
-    ws.drafts.team_folder = folder.path().display().to_string();
-    ws.drafts.team_code = code.to_string();
-    act(&mut ws, TeamAct::Join);
+    let mut ws = comes_with(&laptop, &message(&anna));
     assert_eq!((ws.actor_role(), ws.workspace.people.len()), (Some(Role::Owner), 1));
     let count = |ws: &Ws| ws.team.service.clone().unwrap().members().unwrap().len();
     assert_eq!((count(&ws), ws.team.strangers.clone()), (2, vec![Arrival { person: id(&anna, "ben"), member: his.clone() }]));
@@ -786,17 +790,11 @@ fn an_administrator_whose_line_comes_late_takes_nothing_away() {
     look(&mut anna);
     let ben = id(&anna, "ben");
     act(&mut anna, TeamAct::Invite(ben));
-    let (_, code) = anna.team.code.clone().unwrap();
-    let mut ben = at_ben.start();
-    press(&mut ben, Act::Login(LoginAct::Create));
-    act(&mut ben, TeamAct::OpenJoin);
-    ben.drafts.team_folder = folder.path().display().to_string();
-    ben.drafts.team_code = code.to_string();
-    act(&mut ben, TeamAct::Join);
+    let mut ben = comes_with(&at_ben, &message(&anna));
     look(&mut anna);
     let (log, last) = list_of(&folder);
     let one = anna.team.arrivals.first().cloned().unwrap();
-    act(&mut anna, TeamAct::LetIn { address: one.person, member: one.member });
+    act(&mut anna, TeamAct::LetIn { person: one.person, member: one.member });
     // the lines that let him in are not there yet
     let aside = TempDir::new("team-late");
     let late: Vec<(PathBuf, PathBuf)> = (last + 1..=list_of(&folder).1).map(|number| line_in(&log, number)).map(|line| (aside.path().join(line.file_name().unwrap()), line)).collect();
@@ -923,20 +921,16 @@ fn whoever_joins_brings_no_name_and_no_rules_along() {
     anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
     let ben = id(&anna, "ben");
     act(&mut anna, TeamAct::Invite(ben));
-    let (_, code) = anna.team.code.clone().unwrap();
     let was = team::shared(&anna.workspace);
     let mut ben = at_ben.start();
     press(&mut ben, Act::Login(LoginAct::Create));
     ben.workspace.name = "Mine".to_string();
     ben.workspace.groups.guest_membership_goes_up = false;
-    act(&mut ben, TeamAct::OpenJoin);
-    ben.drafts.team_folder = folder.path().display().to_string();
-    ben.drafts.team_code = code.to_string();
-    act(&mut ben, TeamAct::Join);
+    says_yes(&mut ben, &message(&anna));
     assert_eq!((ben.team.problem.clone(), ben.workspace.name.as_str()), (None, ""));
     look(&mut anna);
     let one = anna.team.arrivals.first().cloned().unwrap();
-    act(&mut anna, TeamAct::LetIn { address: one.person, member: one.member });
+    act(&mut anna, TeamAct::LetIn { person: one.person, member: one.member });
     look(&mut ben);
     look(&mut ben);
     look(&mut anna);
@@ -956,7 +950,6 @@ fn a_computer_with_something_of_its_own_does_not_join() {
     press(&mut ws, Act::Login(LoginAct::Create));
     ws.workspace.runners.secrets.push(azworkspace_core::runners::SecretRef { id: "sec-1".to_string(), name: "DEPLOY".to_string() });
     act(&mut ws, TeamAct::OpenJoin);
-    act(&mut ws, TeamAct::Join);
-    assert_eq!(ws.team.problem, Some(Words::new("azworkspace-team-not-empty")));
+    assert_eq!((ws.notice.clone(), ws.flows.shown()), (Some(Words::new("azworkspace-team-not-empty")), None));
     assert!(ws.team.file.is_none());
 }

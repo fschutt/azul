@@ -113,6 +113,7 @@ mod ws_groups_file;
 mod ws_groups_ui;
 mod ws_guide;
 mod ws_half;
+mod ws_invite;
 mod ws_graphs;
 mod ws_host;
 mod ws_host_connect;
@@ -359,7 +360,7 @@ fn take_wish(m: &mut Manager, wish: Wish) {
         Wish::Window => begin(m, None, false),
         Wish::Screen(name) => begin(m, Some(&name), false),
         Wish::Update(_) => begin(m, None, true),
-        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => {
+        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) | Wish::Join(_) => {
             begin(m, None, false);
             ws_waiting::add(&mut m.ws, wish);
         }
@@ -377,6 +378,21 @@ fn on_wish(app: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update {
         None => return Update::DoNothing,
     }
     let _update = ws_waiting::go_on(app, info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
+    Update::RefreshDom
+}
+
+/// A link was opened for this app (`azlin://join/...`), also the one that started it: it waits like every order until nothing is open that would be
+/// lost, and then its page says what it is. Nobody joins by a click on a link.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(link) = wish::join_link(&azul_appkit::arrive::opened(&info).links) else {
+        eprintln!("[azworkspace] not opened: no link of an invitation");
+        return Update::DoNothing;
+    };
+    match data.downcast_mut::<Manager>() {
+        Some(mut m) => ws_waiting::add(&mut m.ws, Wish::Join(link)),
+        None => return Update::DoNothing,
+    }
+    let _update = ws_waiting::go_on(&mut data, &mut info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
     Update::RefreshDom
 }
 
@@ -955,8 +971,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let kit_ref = m.kit.clone();
     let place = place_name(&m);
     let holder = m.holder.take();
+    m.ws.can_share = azul_appkit::handover::can_share(&info);
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
+    info.set_open_handler(app.clone(), on_open);
     at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     if let Some(holder) = holder {
         one_program::watch_wishes(holder, &mut info, app.clone(), on_wish);

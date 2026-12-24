@@ -79,7 +79,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
         Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
         Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow | Act::SkipStorage => servers(ANY),
-        Act::AddPerson | Act::MakeMailbox(_) | Act::Password(_) => people(),
+        Act::AddPerson | Act::GiveAddress(_) | Act::MakeMailbox(_) | Act::Password(_) => people(),
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),
         Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder) => Need::Person,
@@ -168,10 +168,12 @@ fn team(act: &TeamAct) -> Need {
     match act {
         // somebody who waits, or was taken out, looks too
         TeamAct::Look => Need::Nothing,
-        TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::Join | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
-        TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) => people(),
+        TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinNext | TeamAct::JoinBack | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
+        // only an owner shares a workspace: the first invitation asks for that right once more ([`crate::ws_team::share`])
+        TeamAct::AddPerson | TeamAct::InviteNext | TeamAct::InviteBack | TeamAct::InviteLater => people(),
+        TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) | TeamAct::ForgetTried(_) => people(),
         // the own ones; whose else he may take out the space says
-        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode => Need::Person,
+        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
     }
 }
 
@@ -297,7 +299,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
         Act::Deploy(act) if only_fills_in(act) => true,
         Act::NewSite(NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_)) => true,
         // the keys of the space are in the keyring
-        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
+        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinBack | TeamAct::AddPerson | TeamAct::InviteBack | TeamAct::PickDrive(_) | TeamAct::CopyCode | TeamAct::ShareCode),
         act => !matches!(need(ws, act), Need::Right(..)),
     };
     !looks && ws.has_sign_in() && ws.login.step == ws_login::Step::Remembered

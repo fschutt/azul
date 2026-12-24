@@ -142,6 +142,8 @@ pub(crate) enum Act {
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
+    /// The typed address becomes the one of this person, who has none.
+    GiveAddress(String),
     /// The domain of the new person.
     PickPersonDomain(String),
     /// Whom the new address is for.
@@ -310,6 +312,8 @@ pub(crate) enum Effect {
     SaveAs { name: String, text: String },
     /// The question of the system to the person at this computer (Touch ID, the password), with the reason it shows.
     AskPerson(Words),
+    /// The share sheet of the system for a text that is a secret; where none comes up it is copied.
+    HandOn(azworkspace_core::secret_stores::Zeroizing<String>),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -581,6 +585,21 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
     }
     if before != crate::ws_cloudflare::company_of(ws, domain) {
         crate::ws_cloudflare::company_changed(ws, domain);
+    }
+}
+
+/// The two parts of a typed address. A whole one says its domain itself; without a domain it waits for one (`ws_half`).
+fn address_of<'a>(ws: &Ws, typed: &'a str) -> (&'a str, MailDomain) {
+    match MailDomain::typed(typed) {
+        (local, MailDomain::NotChosen) => (local, person_domain(ws).map_or(MailDomain::NotChosen, MailDomain::Of)),
+        whole => whole,
+    }
+}
+
+/// The press asked for a mailbox: where all is ready for one, it is made.
+fn mailbox_if_ready(ws: &mut Ws, person: String, out: &mut Vec<Effect>) {
+    if let Some(Stand::Asks(half::Press::MakeMailbox(person))) = ws.workspace.stand(&Thing::Address(person)) {
+        mailbox_of(ws, &person, out);
     }
 }
 
@@ -1311,11 +1330,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::AddPerson => {
             let (name, typed) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
-            // a whole address says its domain itself; without a domain it waits for one (`ws_half`)
-            let (local, domain) = match MailDomain::typed(&typed) {
-                (local, MailDomain::NotChosen) => (local, person_domain(ws).map_or(MailDomain::NotChosen, MailDomain::Of)),
-                whole => whole,
-            };
+            let (local, domain) = address_of(ws, &typed);
             match add_whose(ws, Whose::SomebodyElse, &name, local, domain) {
                 Ok(added) => {
                     ws.drafts.person_name.clear();
@@ -1323,10 +1338,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     ws.drafts.whose = None;
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
-                    // the press asked for a mailbox: where all is ready for one, it is made
-                    if let Some(Stand::Asks(half::Press::MakeMailbox(person))) = ws.workspace.stand(&Thing::Address(added.id)) {
-                        mailbox_of(ws, &person, &mut out);
-                    }
+                    mailbox_if_ready(ws, added.id, &mut out);
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+        }
+        Act::GiveAddress(person) => {
+            let typed = ws.drafts.person_local.clone();
+            let (local, domain) = address_of(ws, &typed);
+            match ws.workspace.give_mail(&person, local, domain, &ws.limits) {
+                Ok(()) => {
+                    ws.drafts.person_local.clear();
+                    out.push(Effect::Save);
+                    mailbox_if_ready(ws, person, &mut out);
                 }
                 Err(words) => ws.notice = Some(words),
             }
@@ -1451,16 +1475,20 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
             Act::SubmitServer
         }),
         Field::FirstAddress => Some(Act::Next),
+        // the card of a person has the same field for the address
+        Field::PersonLocal if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.section == crate::ws_nav::Section::People) => app.downcast_ref::<Manager>().and_then(|m| crate::ws_people::open_person(&m.ws)).map(Act::GiveAddress),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
         Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
         Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
-        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::Join)),
-        Field::TeamFolder => match app.downcast_ref::<Manager>().map(|m| m.ws.sheet.clone()) {
-            Some(Sheet::Team(crate::ws_team::TeamSheet::Share)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
-            Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
+        Field::InviteName => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+        Field::TeamFolder | Field::OwnName => match app.downcast_ref::<Manager>().map(|m| (m.ws.sheet.clone(), m.ws.flows.shown())) {
+            Some((Sheet::Team(crate::ws_team::TeamSheet::Share), _)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
+            Some((Sheet::None, Some(crate::ws_flow::Flow::Invite))) => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+            Some((Sheet::None, Some(crate::ws_flow::Flow::Join))) => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
             _ => None,
         },
         Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
@@ -1611,6 +1639,10 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
             Effect::Copy(text) => ws_look::copy_text(info, &text),
+            Effect::HandOn(text) => match info.share(azul::dialog::ShareRequest::text(text.as_str())) {
+                azul::dialog::ShareStatus::Shown => {}
+                azul::dialog::ShareStatus::Unsupported(_) | azul::dialog::ShareStatus::Failed(_) | azul::dialog::ShareStatus::Refused(_) => ws_look::copy_text(info, &text),
+            },
             Effect::OpenUrl(url) => open_url(&handle, &url),
             Effect::PickSdt => {
                 let title = azul_appkit::l10n::label("azworkspace-file-open");

@@ -26,9 +26,9 @@ impl Computer {
 /// The example workspace, shared by Anna, its owner.
 fn shared(computer: &Computer, place: &TempDir) -> (Workspace, Found) {
     let mut workspace = admin_model::sample();
-    let name = workspace.people[0].id.clone();
+    let person = workspace.people[0].id.clone();
     let send = Team::default().changes(&workspace);
-    let job = computer.job(place, Call::Share { name, account: "anna-key".to_string() }, None, send.clone(), 1_000);
+    let job = computer.job(place, Call::Share { person, account: "anna-key".to_string() }, None, send.clone(), 1_000);
     let found = work(&job).unwrap();
     assert!(found.undone.is_empty() && found.problem.is_none(), "{:?} {:?}", found.undone, found.problem);
     Team::default().merge(&found.file.state, &send, &mut workspace);
@@ -47,7 +47,7 @@ fn the_one_who_shares_is_in_the_list_first() {
     assert_eq!((again.file.state.read, again.computers.len()), (found.file.state.read, 1));
     // another computer finds the place taken
     let other = Computer::new();
-    let job = other.job(&place, Call::Share { name: "carla@example.org".to_string(), account: String::new() }, None, Vec::new(), 1_002);
+    let job = other.job(&place, Call::Share { person: "carla@example.org".to_string(), account: String::new() }, None, Vec::new(), 1_002);
     assert_eq!(work(&job).map(|_| ()).unwrap_err(), Stop::Taken);
     let gone = Job { place: Place::Folder("/azworkspace-test-no-such-folder".to_string()), ..job };
     assert_eq!(work(&gone).map(|_| ()).unwrap_err(), Stop::NoFolder("/azworkspace-test-no-such-folder".to_string()));
@@ -61,8 +61,8 @@ fn the_one_who_shares_is_in_the_list_first() {
 fn two_accounts_of_one_computer_are_two_members() {
     let (computer, place, second) = (Computer::new(), TempDir::new("team-place"), TempDir::new("team-second-account"));
     let (workspace, found) = shared(&computer, &place);
-    let invite = Call::Invite { address: workspace.people[1].id.clone() };
-    let code = work(&computer.job(&place, invite, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap();
+    let invite = Call::Invite { person: workspace.people[1].id.clone() };
+    let code = work(&computer.job(&place, invite, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap().code;
     let join = computer.job(&place, Call::Join { code, account: "ben-key".to_string() }, None, Vec::new(), 1_002);
     let his = work(&Job { dir: second.path().to_path_buf(), ..join }).unwrap();
     assert!(his.waits && his.file.member != found.file.member);
@@ -96,17 +96,17 @@ fn a_code_is_for_a_person_of_the_list() {
     let (computer, place) = (Computer::new(), TempDir::new("team-place"));
     let (workspace, found) = shared(&computer, &place);
     let ben = workspace.people[1].id.clone();
-    let invite = |address: &str| work(&computer.job(&place, Call::Invite { address: address.to_string() }, Some(found.file.clone()), Vec::new(), 1_001)).unwrap();
+    let invite = |person: &str| work(&computer.job(&place, Call::Invite { person: person.to_string() }, Some(found.file.clone()), Vec::new(), 1_001)).unwrap();
     let first = invite(&ben);
     assert!(first.code.is_some() && first.codes.len() == 1);
     let second = invite(&ben);
     assert_eq!((second.codes.len(), second.problem.clone()), (1, None));
-    let join = |code: &Zeroizing<String>| Computer::new().job(&place, Call::Join { code: code.clone(), account: "ben-key".to_string() }, None, Vec::new(), 1_002);
+    let join = |made: &Made| Computer::new().job(&place, Call::Join { code: made.code.clone(), account: "ben-key".to_string() }, None, Vec::new(), 1_002);
     let why = work(&join(&first.code.unwrap())).map(|_| ()).unwrap_err();
-    assert!(matches!(&why, Stop::Said(words) if words.key == "azworkspace-team-code-bad"), "{why:?}");
+    assert!(matches!(&why, Stop::Code { state: CodeState::TakenBack, .. }), "{why:?}");
     assert!(work(&join(&second.code.unwrap())).unwrap().waits);
-    for address in ["person-90", workspace.people[0].id.as_str()] {
-        assert_eq!(invite(address).problem.map(|words| words.key).as_deref(), Some("azworkspace-team-not-expected"), "{address}");
+    for person in ["person-90", workspace.people[0].id.as_str()] {
+        assert_eq!(invite(person).problem, Some(Stop::NotExpected(person.to_string())));
     }
     let third = invite(&ben);
     assert_eq!(third.arrivals.len(), 1);

@@ -59,7 +59,7 @@ pub(crate) fn add(ws: &mut Ws, wish: Wish) {
     let is_new = match &wish {
         Wish::Window => false,
         Wish::Deploy(folder) | Wish::RollOut(folder) if has_form(ws, folder) => false,
-        Wish::Screen(_) | Wish::Update(_) | Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => !ws.waiting.iter().any(|order| order.wish == wish),
+        Wish::Screen(_) | Wish::Update(_) | Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) | Wish::Join(_) => !ws.waiting.iter().any(|order| order.wish == wish),
     };
     if is_new && ws.waiting.len() < MOST {
         let account = account_of(ws);
@@ -149,6 +149,10 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
         Wish::Deploy(path) if takes_folder(&m.ws) == TakesFolder::NoWebServer => Due::Act(Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::Everybody }))),
         Wish::RollOut(path) if takes_folder(&m.ws) == TakesFolder::NoWebServer => Due::Act(Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::AFew }))),
         Wish::Deploy(folder) => Due::Act(Act::Deploy(DeployAct::Folder(folder))),
+        Wish::Join(link) => {
+            crate::ws_invite::link_came(&mut m.ws, &link);
+            Due::Shown
+        }
         Wish::RollOut(folder) => Due::Act(Act::Deploy(DeployAct::RollOutFolder(folder))),
         Wish::Jobs(folder) => {
             m.ws.open_section(Section::Runners);
@@ -207,6 +211,7 @@ pub(crate) fn line(ws: &Ws) -> Option<Dom> {
         Wish::Window => return None,
         Wish::Screen(name) => Section::all().find(|section| section.name() == name).map_or_else(|| name.clone(), |section| t(section.def().name)),
         Wish::Update(_) => t(Section::Updates.def().name),
+        Wish::Join(_) => t("azworkspace-guide-join"),
         Wish::Deploy(folder) | Wish::RollOut(folder) | Wish::Jobs(folder) => Path::new(folder).file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned()),
     };
     Some(ws_look::muted(&t_args("azworkspace-waiting", &[("what", Arg::from(what))])).with_id("workspace-waiting"))

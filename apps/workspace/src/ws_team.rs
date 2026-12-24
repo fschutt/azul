@@ -23,11 +23,14 @@ use crate::{
     ws_jobs::{Next, WsJob},
     ws_login::Step,
     ws_look::say,
-    ws_team_work::{Answer, Arrival, Call, Computer, Door, First, History, Job, OpenCode, Undone},
+    ws_flow::Flow,
+    ws_team_work::{Answer, Arrival, Call, Computer, Door, First, ForWhom, History, Job, Made, Newcomer, OpenCode, Tried, Undone, Vouched},
 };
 
 /// How long the timer waits before it looks at the list again, and after a change of the person here.
 const LOOK_EVERY_SECS: u64 = 60;
+/// The same while somebody waits at this window: for a person who was invited, or to be let in.
+const LOOK_SOON_SECS: u64 = 5;
 const AFTER_CHANGE_SECS: u64 = 2;
 /// The most sentences that wait for the person here. The oldest go first.
 const MOST_NEWS: usize = 20;
@@ -40,16 +43,13 @@ const OTHER_STATE: &str = "azworkspace-team-other-state";
 pub(crate) enum TeamSheet {
     /// Where the workspace is shared.
     Share,
-    /// The code of somebody else's workspace, and where it is.
-    Join,
-    /// A code that was made, shown once.
+    /// The code for one more computer of the person here, shown once.
     Code,
 }
 
 pub(crate) fn name(sheet: &TeamSheet) -> &'static str {
     match sheet {
         TeamSheet::Share => "team-share",
-        TeamSheet::Join => "team-join",
         TeamSheet::Code => "team-code",
     }
 }
@@ -57,19 +57,32 @@ pub(crate) fn name(sheet: &TeamSheet) -> &'static str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TeamAct {
     OpenShare,
+    /// "Join team", and its main button and the way back.
     OpenJoin,
+    JoinNext,
+    JoinBack,
+    /// "Add person".
+    AddPerson,
+    /// The invitation of this person, whom the list has and who has not come.
+    Invite(Id),
+    /// The main button of "Add person", and the way back.
+    InviteNext,
+    InviteBack,
+    /// The person stands in the list, and is invited another day.
+    InviteLater,
     /// A drive of AzDrive's list, or with `None` the folder that is typed.
     PickDrive(Option<String>),
     Share,
-    Join,
     Look,
-    /// Makes a code for the person with this address.
-    Invite(String),
+    /// Copies the invitation that is shown, or hands it to the share sheet of the system.
     CopyCode,
+    ShareCode,
+    /// Somebody has read that an invitation was used twice; the id of the code.
+    ForgetTried(String),
     /// Takes the code with this id back.
     Withdraw(String),
-    /// Whoever used the code is the person: the address and the id of the member.
-    LetIn { address: String, member: String },
+    /// Whoever used the code is the person: the id of the person, and the one of the member.
+    LetIn { person: Id, member: String },
     /// Takes the member with this id out of the space: the list does not have him.
     TakeOut(String),
     AddComputer,
@@ -103,13 +116,17 @@ pub(crate) struct TeamUi {
     /// The person here changed something since the last look began.
     pub(crate) changed: bool,
     pub(crate) waits: bool,
-    pub(crate) arrivals: Vec<Arrival>,
+    pub(crate) arrivals: Vec<Newcomer>,
     /// Members of the space whom the list does not have. The person here says whether they go.
     pub(crate) strangers: Vec<Arrival>,
     pub(crate) codes: Vec<OpenCode>,
+    /// The invitations that somebody came with a second time.
+    pub(crate) tried: Vec<Tried>,
+    /// Whose last invitation ended by itself.
+    pub(crate) ran_out: Vec<Id>,
     pub(crate) computers: Vec<Computer>,
-    /// The code of the open sheet, and the address it is for (empty: another computer of the person here).
-    pub(crate) code: Option<(String, Zeroizing<String>)>,
+    /// The code that is shown now.
+    pub(crate) code: Option<Made>,
     pub(crate) problem: Option<Words>,
     /// What the notice says of the changes of the others.
     pub(crate) told: Vec<Words>,
@@ -194,32 +211,53 @@ fn look(ws: &mut Ws, call: Call, out: &mut Vec<Effect>) {
     }
 }
 
-fn open_sheet(ws: &mut Ws, sheet: TeamSheet) {
-    ws.team.problem = None;
+/// What was typed and picked for a place, the code that was shown and what was wrong with it: a form begins without them.
+pub(crate) fn forget_form(ws: &mut Ws) {
+    closed(ws);
     ws.team.drive = None;
     ws.team.drives = crate::ws_team_work::drives(drives_file().as_deref());
-    ws.drafts.team_code.clear();
+    ws.drafts.team_folder.clear();
+}
+
+fn open_sheet(ws: &mut Ws, sheet: TeamSheet) {
+    forget_form(ws);
     ws.sheet = Sheet::Team(sheet);
+}
+
+/// The text of the code that is shown, to copy and to hand on.
+fn code_text(ws: &Ws) -> Option<Zeroizing<String>> {
+    let made = ws.team.code.as_ref()?;
+    crate::ws_invite::invitation(ws, made).map(|invitation| crate::ws_invite::text(&invitation))
+}
+
+/// Asks for an invitation of `person`.
+pub(crate) fn invite(ws: &mut Ws, person: Id, out: &mut Vec<Effect>) {
+    look(ws, Call::Invite { person }, out);
 }
 
 /// What the buttons do.
 pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
     match act {
         TeamAct::OpenShare if ws.team.file.is_none() => open_sheet(ws, TeamSheet::Share),
-        TeamAct::OpenJoin if ws.team.file.is_none() => open_sheet(ws, TeamSheet::Join),
-        TeamAct::OpenShare | TeamAct::OpenJoin => {}
+        TeamAct::OpenShare => {}
+        TeamAct::OpenJoin => crate::ws_invite::open_join(ws),
+        TeamAct::JoinNext => crate::ws_invite::join_next(ws, out),
+        TeamAct::JoinBack => crate::ws_invite::join_back(ws),
+        TeamAct::AddPerson => crate::ws_invite::open(ws, None, out),
+        TeamAct::Invite(person) => crate::ws_invite::open(ws, Some(person), out),
+        TeamAct::InviteNext => crate::ws_invite::next(ws, out),
+        TeamAct::InviteBack => crate::ws_invite::back(ws),
+        TeamAct::InviteLater => crate::ws_invite::later(ws, out),
         TeamAct::PickDrive(drive) => ws.team.drive = drive,
         TeamAct::Share => share(ws, out),
-        TeamAct::Join => join(ws, out),
         TeamAct::Look => look(ws, Call::Look, out),
-        TeamAct::Invite(address) => look(ws, Call::Invite { address }, out),
-        TeamAct::CopyCode => out.extend(ws.team.code.as_ref().map(|(_, code)| Effect::Copy(code.to_string()))),
+        TeamAct::CopyCode => out.extend(code_text(ws).map(|text| Effect::Copy(text.to_string()))),
+        TeamAct::ShareCode => out.extend(code_text(ws).map(Effect::HandOn)),
+        TeamAct::ForgetTried(id) => look(ws, Call::ForgetTried { id }, out),
         TeamAct::Withdraw(id) => look(ws, Call::Withdraw { id }, out),
-        TeamAct::LetIn { address, member } => {
-            let is_there = ws.team.arrivals.iter().any(|one| one.person == address && one.member == member);
-            if let Some(person) = ws.workspace.people.iter_mut().find(|person| is_there && person.member.is_none() && person.id == address) {
-                person.member = Some(member);
-                ws.team.arrivals.retain(|one| one.person != address);
+        TeamAct::LetIn { person, member } => {
+            let is_there = ws.team.arrivals.iter().any(|one| one.person == person && one.member == member);
+            if is_there && comes_in(ws, &person, &member, &[Role::Owner, Role::Admin, Role::Member, Role::Guest]) {
                 out.push(Effect::Save);
                 look(ws, Call::Look, out);
             }
@@ -229,6 +267,28 @@ pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
         TeamAct::RemoveComputer(device) => look(ws, Call::RemoveComputer { device }, out),
         TeamAct::StartAnew if ws.team.door.may_stay_shut() => start_anew(ws, out),
         TeamAct::StartAnew => {}
+    }
+}
+
+/// `person` is `member` from now on, when nobody is yet and the role is one of `roles`. The next look signs it.
+#[must_use]
+fn comes_in(ws: &mut Ws, person: &str, member: &str, roles: &[Role]) -> bool {
+    let Some(one) = ws.workspace.people.iter_mut().find(|one| one.id == person && one.member.is_none() && roles.contains(&one.role)) else { return false };
+    one.member = Some(member.to_string());
+    ws.team.arrivals.retain(|one| one.person != person);
+    ws.team.changed = true;
+    true
+}
+
+/// Whoever came with a code that is the answer already comes in without a press, as a member or a guest: an administrator of now made the code for this
+/// person, and nobody else came with one. The role is the one of this window: it can be a higher one since.
+fn let_in_vouched(ws: &mut Ws) {
+    for one in ws.team.arrivals.clone() {
+        match one.vouched {
+            // whether they came in now shows in the list that is signed next
+            Vouched::Yes => drop(comes_in(ws, &one.person, &one.member, &[Role::Member, Role::Guest])),
+            Vouched::No => {}
+        }
     }
 }
 
@@ -248,11 +308,15 @@ fn start_anew(ws: &mut Ws, out: &mut Vec<Effect>) {
 }
 
 /// The workspace of one person becomes one that others can be let into.
-fn share(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let account = ws.login.signed_in_id().unwrap_or_default().to_string();
+pub(crate) fn share(ws: &mut Ws, out: &mut Vec<Effect>) {
     // He is in the list first: it says who may say the rest.
+    if let Err(why) = crate::ws_invite::add_myself(ws, out) {
+        ws.team.problem = Some(why);
+        return;
+    }
+    let account = ws.login.signed_in_id().unwrap_or_default().to_string();
     let me = ws.workspace.people.iter().find(|person| person.account.as_deref() == Some(account.as_str()) && person.role == Role::Owner).map(|person| person.id.clone());
-    let Some(name) = me else {
+    let Some(person) = me else {
         ws.team.problem = Some(Words::new("azworkspace-team-yourself-first"));
         return;
     };
@@ -261,14 +325,14 @@ fn share(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.team.problem = None;
             own_numbers(ws);
             let send = Team::default().changes(&ws.workspace);
-            start(ws, Call::Share { name, account }, place, send, out);
+            start(ws, Call::Share { person, account }, place, send, out);
         }
         Err(words) => ws.team.problem = Some(words),
     }
 }
 
 /// Somebody else's workspace becomes the one of this computer. Only one with nothing in it is given up for it.
-fn join(ws: &mut Ws, out: &mut Vec<Effect>) {
+pub(crate) fn join(ws: &mut Ws, code: Zeroizing<String>, out: &mut Vec<Effect>) {
     if !team::has_nothing(&ws.workspace) {
         ws.team.problem = Some(Words::new("azworkspace-team-not-empty"));
         return;
@@ -276,7 +340,6 @@ fn join(ws: &mut Ws, out: &mut Vec<Effect>) {
     match place_of(ws) {
         Ok(place) => {
             ws.team.problem = None;
-            let code = Zeroizing::new(ws.drafts.team_code.trim().to_string());
             let account = ws.login.signed_in_id().unwrap_or_default().to_string();
             start(ws, Call::Join { code, account }, place, Vec::new(), out);
         }
@@ -303,10 +366,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut found = match answer.result {
         Ok(found) => *found,
         Err(why) => {
-            ws.team.problem = Some(why.words()).filter(|_| !is_signed_out);
+            let words = why.words(&|person| crate::ws_groups::person_name(ws, person));
+            ws.team.problem = Some(words).filter(|_| !is_signed_out);
             // The next look opens the space anew.
             ws.team.service = None;
-            return Next::nothing();
+            return Next { act: crate::ws_invite::still_to_ask(ws).filter(|_| !is_signed_out), ..Next::nothing() };
         }
     };
     let before = ws.team.file.as_ref().filter(|_| !answer.first.begins()).map(|file| file.state.clone()).unwrap_or_default();
@@ -321,7 +385,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.team.service = Some(found.service);
         ws.team.door = found.door;
         (ws.team.waits, ws.team.arrivals, ws.team.strangers) = (found.waits, found.arrivals, found.strangers);
-        (ws.team.codes, ws.team.computers, ws.team.problem) = (found.codes, found.computers, found.problem);
+        (ws.team.codes, ws.team.computers) = (found.codes, found.computers);
+        (ws.team.tried, ws.team.ran_out) = (found.tried, found.ran_out);
+        // a look that did not see everything ends nothing
+        if found.problem.is_none() {
+            forget_ended_code(ws);
+        }
     }
     let Some(file) = ws.team.file.clone() else { return Next::nothing() };
     match answer.first {
@@ -329,8 +398,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         First::Joins => Team::default().undo(&[(team::Kind::About, String::new()), (team::Kind::GroupRules, String::new())], &mut ws.workspace),
         First::Shares | First::No => {}
     }
-    if answer.first.begins() {
-        news.push(Words::new(if found.waits { JOINED } else { "azworkspace-team-shared" }));
+    match answer.first {
+        First::Joins => news.push(Words::new(if found.waits { JOINED } else { "azworkspace-team-shared" })),
+        // the page of the invitation goes on by itself
+        First::Shares if ws.flows.is_begun(Flow::Invite) => {}
+        First::Shares => news.push(Words::new("azworkspace-team-shared")),
+        First::No => {}
     }
     if file.me().is_some() {
         // This computer sees the workspace for the first time.
@@ -364,6 +437,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         // What the person here did and what does not hold comes first: nobody else tells it.
         add_new(&mut news, taken_back(&found.undone));
         add_new(&mut news, what_to_say(ws, &file.state, &merged));
+        add_new(&mut news, who_came(ws, &before, &file));
         match found.history {
             History::GoesOn => {}
             History::Another => add_new(&mut news, vec![Words::new("azworkspace-team-put-back")]),
@@ -376,15 +450,42 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         return Next::save();
     }
+    // The people have their names now.
+    ws.team.problem = found.problem.map(|why| why.words(&|person| crate::ws_groups::person_name(ws, person)));
+    let_in_vouched(ws);
     tell(ws, news);
-    if answer.first.begins() {
-        ws.close_sheet();
+    match answer.first {
+        First::Shares => {
+            ws.close_sheet();
+            crate::ws_invite::is_shared_now(ws);
+        }
+        First::Joins => {
+            ws.close_sheet();
+            ws.flows.end(Flow::Join);
+            crate::ws_invite::closed(ws, Flow::Join);
+        }
+        First::No => {}
     }
-    if let Some(code) = found.code {
-        ws.team.code = Some((found.code_for, code));
-        ws.sheet = Sheet::Team(TeamSheet::Code);
+    if let Some(made) = found.code {
+        match made.for_whom {
+            ForWhom::OwnComputer => ws.sheet = Sheet::Team(TeamSheet::Code),
+            // the page of the flow shows it
+            ForWhom::Person(_) => {}
+        }
+        ws.team.code = Some(made);
     }
-    Next::save()
+    Next { act: crate::ws_invite::still_to_ask(ws), ..Next::save() }
+}
+
+/// An invitation that was used, taken back or replaced is not shown any more. One that was made with this look comes after it.
+fn forget_ended_code(ws: &mut Ws) {
+    let is_open = |made: &Made| match &made.for_whom {
+        ForWhom::OwnComputer => true,
+        ForWhom::Person(id) => ws.team.codes.iter().any(|code| code.person == *id),
+    };
+    if !ws.team.code.as_ref().is_some_and(is_open) {
+        ws.team.code = None;
+    }
 }
 
 /// Nobody has to let him in any more: it is not told, and not shown.
@@ -433,6 +534,7 @@ fn one_of(all: &[Words]) -> Option<Words> {
 /// The window is locked: the list stays, and no connection, no code and nothing that was asked for. A look that runs is still waited for:
 /// a second one beside it would put an older list over a newer one.
 pub(crate) fn locked(ws: &mut Ws) {
+    crate::ws_invite::locked(ws);
     keep_untold(ws);
     ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, busy: ws.team.busy, ..TeamUi::default() };
 }
@@ -486,6 +588,17 @@ fn what_to_say(ws: &Ws, state: &Team, merged: &Merged) -> Vec<Words> {
     all.into_iter().flatten().collect()
 }
 
+/// The people who came in since `before`, for those who can take them out again. The first list that a computer reads tells nothing new.
+fn who_came(ws: &Ws, before: &Team, file: &TeamFile) -> Vec<Words> {
+    let may_take_out = file.me().is_some_and(|(_, role)| role >= Role::Admin);
+    if before.read == 0 || !may_take_out {
+        return Vec::new();
+    }
+    let is_new = |member: &str| member != file.member && before.person_of(member).is_none();
+    let came = file.state.members().into_iter().filter(|(_, _, member)| is_new(member));
+    came.map(|(person, _, _)| Words::new("azworkspace-invite-came").arg("name", crate::ws_groups::person_name(ws, &person))).collect()
+}
+
 /// The person here says which account he has: nobody else may. Of several computers the first one says it, or they would take turns for ever.
 fn say_my_account(ws: &mut Ws, file: &TeamFile) {
     if !ws.is_of_the_team() || ws.workspace.people.iter().any(|person| person.member.as_deref() != Some(file.member.as_str()) && person.account.as_deref() == Some(file.account.as_str())) {
@@ -535,7 +648,8 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
         return false;
     }
     let rested = now.saturating_sub(ws.team.asked_at);
-    rested >= LOOK_EVERY_SECS || (ws.team.changed && rested >= AFTER_CHANGE_SECS)
+    let every = if ws.team.waits || crate::ws_invite::is_waiting(ws) { LOOK_SOON_SECS } else { LOOK_EVERY_SECS };
+    rested >= every || (ws.team.changed && rested >= AFTER_CHANGE_SECS)
 }
 
 /// The sheet closes.
@@ -547,4 +661,4 @@ pub(crate) fn closed(ws: &mut Ws) {
 
 #[cfg(test)]
 #[path = "ws_team_test.rs"]
-mod ws_team_test;
+pub(crate) mod ws_team_test;

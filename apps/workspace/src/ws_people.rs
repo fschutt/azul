@@ -1,8 +1,9 @@
 //! The People section: the people of the workspace with their role and their groups, what a role
 //! may do, and the tables of who may do what. The Groups tab is `ws_groups_ui`'s.
 //!
-//! A person is added on the Mail page (one person, one mailbox); this page is where the role is
-//! changed, the groups of a person are read, and a person is removed with everything it takes.
+//! "Add person" is a flow of its own (`ws_invite`): a name, and an invitation. This page is where the role is
+//! changed, the groups of a person are read, and a person is removed with everything it takes. A mailbox is
+//! something that a person can have, and is given on the Mail page.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -17,13 +18,15 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::Ws,
+    ws::{Field, Ws},
     ws_actions::Act,
     ws_groups::{group_name, person_name, removal_refused, role_refused, GroupSheet, PeopleAct},
     ws_groups_ui::{act, chip, icon_in, pill, tag, GREEN, GREY, PICKED},
     ws_look::{self, card, code, controls, dot, frame_page, heading, muted, plain, pressable, primary},
     ws_mail::role_words,
-    ws_nav::{Section, View},
+    ws_nav::View,
+    ws_team::TeamAct,
+    ws_team_ui::{standing, standing_words, Standing},
     Manager,
 };
 
@@ -165,10 +168,21 @@ fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
     }
 }
 
+/// The field that gives somebody an address who has none. Nobody needs one to be in the workspace.
+fn give_address(ws: &Ws, app: &RefAny, person: &Person) -> Option<Dom> {
+    let may = ws.actor_role().is_some_and(|role| role.allows(Action::ManagePeople));
+    (may && person.mail.is_none()).then(|| {
+        controls(vec![
+            ws_look::field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-address-label", "azworkspace-address-placeholder", "workspace-person-address", "gap: 3px; flex-grow: 1; min-width: 160px;"),
+            ws_look::button(app, "azworkspace-address-add", "workspace-person-address-add", Act::GiveAddress(person.id.clone())),
+        ])
+    })
+}
+
 // ---- the people ----
 
 /// The person the page shows: the one chosen, else the one who made the workspace and has no entry, else the first.
-fn open_person(ws: &Ws) -> Option<String> {
+pub(crate) fn open_person(ws: &Ws) -> Option<String> {
     let maker = unlisted(ws);
     ws.groups_ui
         .person
@@ -214,6 +228,11 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
     let name = person_name(ws, &person.id);
     let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(name.as_str()))];
     lines.extend(person.address().map(pieces::address));
+    // who was invited and is not there yet
+    match standing(ws, person) {
+        now @ (Standing::Waiting { .. } | Standing::Ended | Standing::Arrived) => lines.push(muted(&standing_words(now))),
+        Standing::NotInvited | Standing::In { .. } => {}
+    }
     let mut row = vec![dot(level), pieces::column("gap: 1px; flex-grow: 1; min-width: 160px;", lines), role_label(person.role), muted(&group_names(ws, &person.id))];
     if ws.phone {
         row.extend((!mailbox.is_empty()).then(|| muted(&mailbox)));
@@ -226,7 +245,7 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
 fn people(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let mut children = vec![controls(vec![
-        primary(app, "azworkspace-person-add-title", "workspace-people-add", crate::ws_half::page_act(ws, Section::Mail, crate::ws_nav::View::Mailboxes)),
+        primary(app, "azworkspace-person-add-title", "workspace-people-add", Act::Team(TeamAct::AddPerson)),
         ws_look::button(app, "azworkspace-access-check", "workspace-access-check", Act::Access(crate::ws_access::AccessAct::Look)),
         ws_look::button(app, "azworkspace-access-sheet-log", "workspace-access-log", Act::Access(crate::ws_access::AccessAct::ShowLog)),
     ])];
@@ -302,6 +321,7 @@ pub(crate) fn person_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     let mut rows = vec![pieces::block("font-weight: bold; font-size: 18px;", pieces::text(person_name(ws, id)))];
     rows.extend(person.address().map(|address| code(&address)));
     rows.extend(me_or_not(ws, app, person));
+    rows.extend(give_address(ws, app, person));
     rows.push(muted(&t("azworkspace-people-role")));
     // why a button is off stands under the buttons as well: a phone has no pointer that could rest on one
     let mut whys: Vec<String> = Vec::new();

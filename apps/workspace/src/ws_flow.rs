@@ -52,6 +52,10 @@ pub(crate) enum Flow {
     Apps,
     /// A server of one's own: where from, its key, its address, its code.
     Server,
+    /// "Add person": who, and the invitation.
+    Invite,
+    /// "Join team": the invitation of somebody else.
+    Join,
 }
 
 impl Flow {
@@ -60,6 +64,8 @@ impl Flow {
         match self {
             Flow::Apps => "apps",
             Flow::Server => "server",
+            Flow::Invite => "invite",
+            Flow::Join => "join",
         }
     }
 
@@ -68,6 +74,8 @@ impl Flow {
         match self {
             Flow::Apps => "azworkspace-install-title",
             Flow::Server => "azworkspace-server-add",
+            Flow::Invite => "azworkspace-person-add-title",
+            Flow::Join => "azworkspace-guide-join",
         }
     }
 }
@@ -188,7 +196,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             }
         }
         FlowAct::Discard(Flow::Server) => crate::ws_vm_picker::left(ws, out),
-        FlowAct::Discard(flow) => ws.flows.end(flow),
+        FlowAct::Discard(flow) => {
+            ws.flows.end(flow);
+            crate::ws_invite::closed(ws, flow);
+        }
     }
     out.push(Effect::Say(format!("AZWORKSPACE_FLOW {}", ws.flows.shown().map_or("none", Flow::name))));
 }
@@ -204,6 +215,7 @@ pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
         Flow::Server => crate::ws_vm_page::flow_page(m, app),
+        Flow::Invite | Flow::Join => crate::ws_invite::flow_page(&m.ws, app, flow),
     }
 }
 

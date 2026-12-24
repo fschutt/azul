@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use azlin_space_kit::{Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
+use azlin_space_kit::{CodeState, Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
 use azul_storage::{
     config::{keyring_key, DriveAuth, DriveEntry, DriveLocation, DrivesFile},
     keyring::KeyringStore,
@@ -15,7 +15,7 @@ use azul_storage::{
 };
 use azul_storage_azul::azul_transport::AzulTransport;
 use azworkspace_core::{
-    admin_model::Role,
+    admin_model::{Id, Role},
     secret_stores::Zeroizing,
     team::{self, Change, Key, Said, Team},
     team_file::{Place, TeamFile},
@@ -36,14 +36,14 @@ const RECHECK: Duration = Duration::from_secs(5);
 /// What the work does before it reads the list.
 #[derive(Clone)]
 pub(crate) enum Call {
-    /// Makes the space. The person here, `name`, is in it first, with the id of the own account.
-    Share { name: String, account: String },
+    /// Makes the space. The person here is in it first, with the id of the own account.
+    Share { person: Id, account: String },
     /// With the id of the own account.
     Join { code: Zeroizing<String>, account: String },
     /// Reads, and writes what the person here changed.
     Look,
-    /// A code for the person with this address.
-    Invite { address: String },
+    /// A code for this person.
+    Invite { person: Id },
     /// Takes the code `id` back.
     Withdraw { id: String },
     /// A code for one more computer of the person here.
@@ -51,6 +51,8 @@ pub(crate) enum Call {
     RemoveComputer { device: String },
     /// Takes a member out whom the list does not have ([`Found::strangers`]).
     TakeOut { member: String },
+    /// Somebody has read that the code `id` was used a second time ([`Found::tried`]).
+    ForgetTried { id: String },
 }
 
 /// What a call is for a computer that has no list yet.
@@ -79,7 +81,7 @@ impl Call {
         match self {
             Call::Share { .. } => First::Shares,
             Call::Join { .. } => First::Joins,
-            Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => First::No,
+            Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } => First::No,
         }
     }
 }
@@ -108,25 +110,72 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
             Call::Look => Kind::Looks,
-            Call::Share { .. } | Call::Join { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => Kind::Changes,
+            Call::Share { .. } | Call::Join { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } => Kind::Changes,
         }
     }
 }
 
-/// Somebody who used the code of a person and waits.
+/// Somebody of the space, with the name there: the id of a person, whom the list may not have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Arrival {
-    /// [`azworkspace_core::admin_model::Person::id`], or how the drive calls a member that the list does not have.
-    pub(crate) person: String,
+    pub(crate) person: Id,
     pub(crate) member: String,
+}
+
+/// Somebody who used the code of a person and is not that person in the list yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Newcomer {
+    pub(crate) person: Id,
+    pub(crate) member: String,
+    pub(crate) vouched: Vouched,
+}
+
+/// Whether the code that a newcomer came with is the answer already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Vouched {
+    /// Somebody made it who may let this person in, and may do so now: the newcomer comes in without a press.
+    Yes,
+    /// Somebody has to press: the person gets more than a member has, whoever made the code has lost that right, or several came for one person.
+    No,
+}
+
+/// Somebody came with a code that was used already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tried {
+    /// The id of the code.
+    pub(crate) id: String,
+    pub(crate) person: Id,
+    pub(crate) at: u64,
+}
+
+/// Whom a code is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ForWhom {
+    /// One more computer of the person here.
+    OwnComputer,
+    Person(Id),
+}
+
+/// A code that was made now. It is a secret until somebody has used it.
+#[derive(Clone)]
+pub(crate) struct Made {
+    pub(crate) for_whom: ForWhom,
+    pub(crate) code: Zeroizing<String>,
+    /// The last second in which it works, since 1970.
+    pub(crate) until: u64,
+}
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Made").field("for_whom", &self.for_whom).field("until", &self.until).finish_non_exhaustive()
+    }
 }
 
 /// A code that nobody has used yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenCode {
     pub(crate) id: String,
-    /// As in [`Arrival::person`].
-    pub(crate) person: String,
+    pub(crate) person: Id,
     pub(crate) until: u64,
 }
 
@@ -134,8 +183,7 @@ pub(crate) struct OpenCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Computer {
     pub(crate) id: String,
-    /// As in [`Arrival::person`].
-    pub(crate) person: String,
+    pub(crate) person: Id,
     pub(crate) joined: u64,
     pub(crate) own: bool,
 }
@@ -147,8 +195,8 @@ pub(crate) enum Door {
     Open,
     /// An administrator closed the space for an owner of the account. It is hers again when that person is out.
     ClosedToOwner,
-    /// Nobody but the person with this address has the key of the list: when he goes, nobody reads it any more.
-    OnlyKeyOf(String),
+    /// Nobody but this person has the key of the list: when he goes, nobody reads it any more.
+    OnlyKeyOf(Id),
     /// The person here may read, and no computer that has the key was there since to hand it on.
     NoKeyYet,
     /// Something is missing or was exchanged in the list, or somebody pretends it: `by` is whose line shows it, when that can be told. A computer that has
@@ -157,13 +205,14 @@ pub(crate) enum Door {
 }
 
 impl Door {
-    pub(crate) fn words(&self) -> Option<Words> {
+    /// `name` says what a person is called.
+    pub(crate) fn words(&self, name: &dyn Fn(&str) -> String) -> Option<Words> {
         match self {
             Door::Open => None,
             Door::ClosedToOwner => Some(Words::new("azworkspace-team-shut-out")),
-            Door::OnlyKeyOf(address) => Some(Words::new("azworkspace-team-only-key").arg("address", address)),
+            Door::OnlyKeyOf(person) => Some(Words::new("azworkspace-team-only-key").arg("name", name(person))),
             Door::NoKeyYet => Some(Words::new("azworkspace-team-no-key-yet")),
-            Door::Damaged { by: Some(one), why } => Some(Words::new("azworkspace-team-held-up").arg("name", &one.person).arg("why", short(why))),
+            Door::Damaged { by: Some(one), why } => Some(Words::new("azworkspace-team-held-up").arg("name", name(&one.person)).arg("why", short(why))),
             Door::Damaged { by: None, why } => Some(Words::new("azworkspace-team-damaged").arg("why", short(why))),
         }
     }
@@ -196,6 +245,12 @@ pub(crate) enum Stop {
     LastKey,
     /// Work of the space that is still to be done.
     Unfinished(Unfinished),
+    /// Only an owner takes this person out of the space for good. It is closed for him already.
+    OwnerFinishes(Id),
+    /// The list has no such person who is still to come.
+    NotExpected(Id),
+    /// Nobody joins with this code: what became of it, and what the space said.
+    Code { state: CodeState, why: DriveError },
     /// It cannot be, and the words say why.
     Said(Words),
 }
@@ -213,7 +268,8 @@ impl From<Words> for Stop {
 }
 
 impl Stop {
-    pub(crate) fn words(&self) -> Words {
+    /// `name` says what a person is called.
+    pub(crate) fn words(&self, name: &dyn Fn(&str) -> String) -> Words {
         let with = |key: &str, why: &DriveError| Words::new(key).arg("why", short(why));
         match self {
             Stop::Drive(why) => drive_words(why),
@@ -235,6 +291,15 @@ impl Stop {
                 },
                 &left.why,
             ),
+            Stop::OwnerFinishes(person) => Words::new("azworkspace-team-owner-finishes").arg("name", name(person)),
+            Stop::NotExpected(person) => Words::new("azworkspace-team-not-expected").arg("name", name(person)),
+            Stop::Code { state, why } => match state {
+                CodeState::Used => Words::new("azworkspace-team-code-used"),
+                CodeState::TakenBack => Words::new("azworkspace-team-code-back"),
+                CodeState::Ended => Words::new("azworkspace-team-code-ended"),
+                CodeState::NotOfThisAccount => Words::new("azworkspace-team-code-other"),
+                CodeState::Open => with("azworkspace-team-code-bad", why),
+            },
             Stop::Said(words) => words.clone(),
         }
     }
@@ -263,11 +328,15 @@ pub(crate) struct Found {
     pub(crate) service: Service,
     /// The person here joined, and nobody let him in yet.
     pub(crate) waits: bool,
-    pub(crate) arrivals: Vec<Arrival>,
+    pub(crate) arrivals: Vec<Newcomer>,
     /// Members of the space whom the list does not have and never had: it may not be whole yet, or somebody let them in past it. When the list is held up
     /// or the space is closed, whoever can have done it and is no person of the list.
     pub(crate) strangers: Vec<Arrival>,
     pub(crate) codes: Vec<OpenCode>,
+    /// The codes that somebody came with a second time.
+    pub(crate) tried: Vec<Tried>,
+    /// Who never came, and whose last code is over by its last day.
+    pub(crate) ran_out: Vec<Id>,
     pub(crate) computers: Vec<Computer>,
     /// What the person here changed and may not, or what somebody else made impossible meanwhile.
     pub(crate) undone: Vec<Undone>,
@@ -281,11 +350,10 @@ pub(crate) struct Found {
     pub(crate) overtaken: Vec<Key>,
     pub(crate) history: History,
     pub(crate) door: Door,
-    /// The code that was asked for, and the address it is for (empty: another computer of the person here).
-    pub(crate) code: Option<Zeroizing<String>>,
-    pub(crate) code_for: String,
+    /// The code that was asked for.
+    pub(crate) code: Option<Made>,
     /// Something did not work after the list was read.
-    pub(crate) problem: Option<Words>,
+    pub(crate) problem: Option<Stop>,
 }
 
 impl std::fmt::Debug for Found {
@@ -363,7 +431,7 @@ fn service_name(job: &Job) -> String {
     let account = match (&job.file, &job.call) {
         (Some(file), _) => file.account.as_str(),
         (None, Call::Share { account, .. } | Call::Join { account, .. }) => account.as_str(),
-        (None, Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. }) => "",
+        (None, Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. }) => "",
     };
     match &job.place {
         Place::Folder(path) => format!("azworkspace:{account}:folder:{}", std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).display()),
@@ -394,17 +462,29 @@ pub(crate) fn run(job: Job) -> Answer {
     Answer { first: job.call.first(), of: job.file.as_ref().map(|file| file.member.clone()), result: work(&job).map(Box::new) }
 }
 
+/// Why nobody joins with `code`: what became of it, as the members of the space say.
+fn refused(job: &Job, code: &str, why: DriveError) -> Stop {
+    match why {
+        DriveError::Denied { .. } | DriveError::InvalidConfig(_) => {
+            // drop: a place that cannot say what became of the code leaves what the space said
+            let state = host(job).ok().and_then(|host| Service::code_state(&host, code).ok());
+            match state {
+                Some(state) => Stop::Code { state, why },
+                None => Stop::Said(Words::new("azworkspace-team-code-bad").arg("why", short(&why))),
+            }
+        }
+        why => Stop::Drive(why),
+    }
+}
+
 fn work(job: &Job) -> Result<Found, Stop> {
     let is_share = matches!(job.call, Call::Share { .. });
     let service = match (&job.call, &job.service) {
-        (Call::Share { name, .. }, _) => Service::connect(host(job)?, name).map_err(|e| match e {
+        (Call::Share { person, .. }, _) => Service::connect(host(job)?, person).map_err(|e| match e {
             DriveError::Locked { .. } => Stop::Taken,
             e => Stop::Drive(e),
         })?,
-        (Call::Join { code, .. }, _) => Service::join(host(job)?, code).map_err(|e| match e {
-            DriveError::Denied { .. } | DriveError::InvalidConfig(_) => Stop::Said(Words::new("azworkspace-team-code-bad").arg("why", e.to_string())),
-            e => Stop::Drive(e),
-        })?,
+        (Call::Join { code, .. }, _) => Service::join(host(job)?, code).map_err(|why| refused(job, code, why))?,
         (_, Some(service)) => service.clone(),
         _ => Service::open(host(job)?).map_err(|e| match e {
             DriveError::Locked { .. } => Stop::NoKeys,
@@ -433,6 +513,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
         arrivals: Vec::new(),
         strangers: Vec::new(),
         codes: Vec::new(),
+        tried: Vec::new(),
+        ran_out: Vec::new(),
         computers: Vec::new(),
         undone: Vec::new(),
         sent: Vec::new(),
@@ -442,7 +524,6 @@ fn work(job: &Job) -> Result<Found, Stop> {
         history: History::GoesOn,
         door: Door::Open,
         code: None,
-        code_for: String::new(),
         problem: None,
     };
     if found.file.ended {
@@ -465,7 +546,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. } | DriveError::Locked { .. }) if is_share => return Err(Stop::Taken),
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) if is_owner && !is_new => {
             let (door, why) = match taken {
-                TakenOut::OnlyKeyOf(address) => (Door::OnlyKeyOf(address), None),
+                TakenOut::OnlyKeyOf(person) => (Door::OnlyKeyOf(person), None),
                 TakenOut::Failed(why) => (Door::ClosedToOwner, Some(why)),
                 TakenOut::Nobody | TakenOut::Somebody => (Door::ClosedToOwner, None),
             };
@@ -493,8 +574,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
         history = match take_out(job, &service, &found.file) {
             TakenOut::Nobody => Err(why),
             TakenOut::Somebody => read(&space, &mut found.file),
-            TakenOut::OnlyKeyOf(address) => {
-                door = Door::OnlyKeyOf(address);
+            TakenOut::OnlyKeyOf(person) => {
+                door = Door::OnlyKeyOf(person);
                 Err(why)
             }
             TakenOut::Failed(why) => Err(why),
@@ -533,7 +614,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
     // From here on nothing takes back what this look has read and written.
     let ended = tend(job, &service, &space, &mut found, &mut trouble);
     trouble.of(ended);
-    found.problem = trouble.0.or_else(|| service.unfinished().into_iter().next().map(Stop::Unfinished)).map(|why| why.words());
+    found.problem = trouble.0.or_else(|| service.unfinished().into_iter().next().map(Stop::Unfinished));
     Ok(found)
 }
 
@@ -555,6 +636,7 @@ fn is_undecided(work: &Work) -> bool {
 fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble: &mut Trouble) -> Result<(), Stop> {
     // Whoever is among the members has a person in a list that is read after them: an invitation is made for a person that the list has.
     let members = service.members()?;
+    let invited = trouble.of(service.invitations()).unwrap_or_default();
     read_again(space, found)?;
     if found.file.me().is_some_and(|(_, role)| role >= Role::Admin) {
         trouble.of(settle(service, space, &found.file, &members, &mut found.strangers));
@@ -562,17 +644,29 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
         if let Some(OldState::EndsNow) = trouble.of(end_the_old_state(space, is_behind)) {
             read_again(space, found)?;
         }
-        found.arrivals = arrivals(&found.file.state, &members);
+        found.arrivals = newcomers(service, &found.file.state, &members, trouble);
+        // Two histories that contradict each other end no code: the right one can have the person.
+        if undecided(service).is_none() {
+            end_vain_codes(service, &found.file.state, &invited, trouble);
+        }
         found.codes = trouble.of(open_codes(service)).unwrap_or_default();
+        found.tried = trouble.of(tried(service, &members)).unwrap_or_default();
+        found.ran_out = trouble.of(service.ran_out()).unwrap_or_default();
+        found.ran_out.retain(|person| found.file.state.expects(person));
     }
     let removed = match &job.call {
-        Call::Invite { address } => {
-            found.code = trouble.of(invite(service, found, address));
-            found.code_for.clone_from(address);
+        Call::Invite { person } => {
+            found.code = trouble.of(invite(service, found, person));
             None
         }
         Call::AddComputer => {
-            found.code = trouble.of(service.invite_device());
+            found.code = trouble.of(invite_computer(service, &members, &found.file.member));
+            None
+        }
+        Call::ForgetTried { id } => {
+            if trouble.of(service.forget_second_use(id)).is_some() {
+                found.tried.retain(|one| one.id != *id);
+            }
             None
         }
         Call::Withdraw { id } => {
@@ -609,7 +703,7 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
 fn shut(mut found: Found, door: Door, why: Option<DriveError>) -> Found {
     let mut trouble = Trouble(why.map(Stop::Drive));
     found.computers = trouble.of(computers(&found.service, &found.file.state)).unwrap_or_default();
-    (found.door, found.problem) = (door, trouble.0.map(|why| why.words()));
+    (found.door, found.problem) = (door, trouble.0);
     show_who_holds_it_up(&mut found);
     found
 }
@@ -643,7 +737,7 @@ enum TakenOut {
     Nobody,
     Somebody,
     /// He stays: nobody else has the key of the list.
-    OnlyKeyOf(String),
+    OnlyKeyOf(Id),
     Failed(DriveError),
 }
 
@@ -655,10 +749,10 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
     let goes = |change: &&Change| change.kind == team::Kind::Person && change.value.is_none();
     let mut taken = TakenOut::Nobody;
     for change in job.send.iter().filter(goes) {
-        let Some((address, _, member)) = people.iter().find(|(address, role, member)| *address == change.id && *role <= mine && *member != file.member) else { continue };
+        let Some((person, _, member)) = people.iter().find(|(person, role, member)| *person == change.id && *role <= mine && *member != file.member) else { continue };
         // Whoever is not in the account any more was taken out by somebody else.
         match service.closed_without_member(member) {
-            Ok(closed) if !closed.is_empty() => return TakenOut::OnlyKeyOf(address.clone()),
+            Ok(closed) if !closed.is_empty() => return TakenOut::OnlyKeyOf(person.clone()),
             Ok(_) | Err(DriveError::NotFound { .. }) => {}
             Err(why) => return TakenOut::Failed(why),
         }
@@ -676,7 +770,7 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
             let of_whom = service.members().ok().and_then(|all| all.into_iter().find(|one| one.id == *member)).map(|one| one.name);
             (of_whom, remove_person(service, member))
         }
-        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } => return taken,
+        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } | Call::ForgetTried { .. } => return taken,
     };
     match removed {
         Ok(Removed::Gone) => TakenOut::Somebody,
@@ -790,7 +884,7 @@ fn key_of(change: &Change) -> Key {
 fn write_open(job: &Job, space: &Space, before: &Team, found: &mut Found, open: &mut Vec<Change>) -> Result<(), Stop> {
     let me = found.file.member.clone();
     // Whoever shares the workspace is in the list before anything else is: the rest is his to say.
-    let is_own = |change: &Change| matches!(&job.call, Call::Share { name, .. } if change.kind == team::Kind::Person && change.id == *name);
+    let is_own = |change: &Change| matches!(&job.call, Call::Share { person, .. } if change.kind == team::Kind::Person && change.id == *person);
     if let Call::Share { account, .. } = &job.call {
         for value in open.iter_mut().filter(|change| is_own(change)).filter_map(|change| change.value.as_mut()) {
             value["member"] = me.as_str().into();
@@ -877,7 +971,7 @@ fn settle(service: &Service, space: &Space, file: &TeamFile, members: &[MemberIn
                 // Only an owner takes an administrator out. The space is closed for him at once all the same.
                 let closed = here.iter().any(|member| member.id == info.id).then(|| space.revoke(&info.id));
                 let why = match (&e, closed) {
-                    (DriveError::Denied { .. }, None | Some(Ok(_))) => Stop::Said(Words::new("azworkspace-team-owner-finishes").arg("address", &info.name)),
+                    (DriveError::Denied { .. }, None | Some(Ok(_))) => Stop::OwnerFinishes(info.name.clone()),
                     _ => Stop::Drive(e.clone()),
                 };
                 trouble.of::<(), Stop>(Err(why));
@@ -925,12 +1019,35 @@ fn end_the_old_state(space: &Space, is_behind: bool) -> Result<OldState, Stop> {
 }
 
 /// The members who used the code of a person and are not that person yet.
-fn arrivals(state: &Team, members: &[MemberInfo]) -> Vec<Arrival> {
-    members
-        .iter()
-        .filter(|info| !info.devices.is_empty() && state.expects(&info.name) && state.person_of(&info.id).is_none())
-        .map(|info| Arrival { person: info.name.clone(), member: info.id.clone() })
-        .collect()
+fn newcomers(service: &Service, state: &Team, members: &[MemberInfo], trouble: &mut Trouble) -> Vec<Newcomer> {
+    let is_waiting = |info: &&MemberInfo| !info.devices.is_empty() && state.expects(&info.name) && state.person_of(&info.id).is_none();
+    let waiting: Vec<&MemberInfo> = members.iter().filter(is_waiting).collect();
+    let mut all = Vec::new();
+    for info in &waiting {
+        let is_alone = waiting.iter().filter(|other| other.name == info.name).count() == 1;
+        // Who made the code is in the signed members of the space, and what he may do is in the signed list.
+        let by = trouble.of(service.let_in_by(&info.id)).flatten().and_then(|member| state.person_of(&member)).map(|(_, role)| role);
+        let vouched = if is_alone { vouched(by, state.expected_role(&info.name)) } else { Vouched::No };
+        all.push(Newcomer { person: info.name.clone(), member: info.id.clone(), vouched });
+    }
+    all
+}
+
+/// Whether somebody with the role `by` answers for a newcomer who gets the role `gets`. `None`: it is nobody of the list.
+fn vouched(by: Option<Role>, gets: Option<Role>) -> Vouched {
+    match (by, gets) {
+        (Some(Role::Owner | Role::Admin), Some(Role::Member | Role::Guest)) => Vouched::Yes,
+        (Some(Role::Owner | Role::Admin), Some(Role::Owner | Role::Admin) | None) => Vouched::No,
+        (Some(Role::Member | Role::Guest) | None, _) => Vouched::No,
+    }
+}
+
+/// Takes back the codes of `invited` for whom the list does not expect any more: he was taken out before he came, or he is in. They were read before the
+/// list was: a code is made for a person that the list has. A code for one more computer of whoever made it stays.
+fn end_vain_codes(service: &Service, state: &Team, invited: &[azlin_space_kit::Invitation], trouble: &mut Trouble) {
+    for code in invited.iter().filter(|code| code.member != code.by && !state.expects(&code.member)) {
+        trouble.of(service.withdraw(&code.id));
+    }
 }
 
 fn open_codes(service: &Service) -> Result<Vec<OpenCode>, DriveError> {
@@ -938,18 +1055,39 @@ fn open_codes(service: &Service) -> Result<Vec<OpenCode>, DriveError> {
     Ok(codes.into_iter().map(|code| OpenCode { id: code.id, person: code.member, until: code.until }).collect())
 }
 
-/// A code for the person `address`. The one of before ends: one code, one person.
-fn invite(service: &Service, found: &Found, address: &str) -> Result<Zeroizing<String>, Stop> {
-    if !found.file.state.expects(address) {
-        return Err(Stop::Said(Words::new("azworkspace-team-not-expected").arg("address", address)));
-    }
-    for code in found.codes.iter().filter(|code| code.person == address) {
-        service.withdraw(&code.id)?;
-    }
-    Ok(service.invite_member(address)?)
+/// The codes that were used a second time, by the person each was for.
+fn tried(service: &Service, members: &[MemberInfo]) -> Result<Vec<Tried>, DriveError> {
+    let named = |member: &str| members.iter().find(|info| info.id == member).map(|info| info.name.clone());
+    Ok(service.second_uses()?.into_iter().filter_map(|one| Some(Tried { person: named(&one.member)?, id: one.id, at: one.at })).collect())
 }
 
-/// The computers of the people, by the id of each.
+/// A code for `person`. The one of before ends: one code, one person.
+fn invite(service: &Service, found: &Found, person: &str) -> Result<Made, Stop> {
+    if !found.file.state.expects(person) {
+        return Err(Stop::NotExpected(person.to_string()));
+    }
+    for code in found.codes.iter().filter(|code| code.person == person) {
+        service.withdraw(&code.id)?;
+    }
+    let code = service.invite_member(person)?;
+    made(service, ForWhom::Person(person.to_string()), person, code)
+}
+
+/// A code for one more computer of the person here, `me` in the space.
+fn invite_computer(service: &Service, members: &[MemberInfo], me: &str) -> Result<Made, Stop> {
+    let name = members.iter().find(|info| info.id == me).map(|info| info.name.clone()).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
+    let code = service.invite_device()?;
+    made(service, ForWhom::OwnComputer, &name, code)
+}
+
+/// `code`, which was made now for the member `name`, with its last day.
+fn made(service: &Service, for_whom: ForWhom, name: &str, code: Zeroizing<String>) -> Result<Made, Stop> {
+    let newest = service.invitations()?.into_iter().filter(|one| one.member == name).max_by_key(|one| one.made);
+    let until = newest.ok_or_else(|| Words::new("azworkspace-team-code-back"))?.until;
+    Ok(Made { for_whom, code, until })
+}
+
+/// The computers of the people.
 fn computers(service: &Service, state: &Team) -> Result<Vec<Computer>, DriveError> {
     let members = service.members()?;
     let person = |device: &str| {

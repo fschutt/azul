@@ -336,6 +336,9 @@ pub(crate) enum Field {
     TeamFolder,
     /// The code of somebody else's workspace. In memory only.
     TeamCode,
+    /// The name of the person who is invited, and the one of whoever invites and stands in no list yet.
+    InviteName,
+    OwnName,
     /// The folder or the file of a copy of the workspace.
     RecoveryPath,
     /// A text of the form of a new site.
@@ -408,6 +411,8 @@ pub(crate) struct Drafts {
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
     pub(crate) team_code: String,
+    pub(crate) invite_name: String,
+    pub(crate) own_name: String,
     /// The folder a copy of the workspace goes to, or the file one comes from.
     pub(crate) recovery_path: String,
     pub(crate) person_local: String,
@@ -453,6 +458,8 @@ impl Drafts {
             Field::AccountName => &self.account_name,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
+            Field::InviteName => &self.invite_name,
+            Field::OwnName => &self.own_name,
             Field::RecoveryPath => &self.recovery_path,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
@@ -502,6 +509,8 @@ impl Drafts {
             Field::AccountName => &mut self.account_name,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
+            Field::InviteName => &mut self.invite_name,
+            Field::OwnName => &mut self.own_name,
             Field::RecoveryPath => &mut self.recovery_path,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
@@ -876,6 +885,11 @@ pub(crate) struct Ws {
     pub(crate) flows: crate::ws_flow::Flows,
     /// The way to something that a half done thing needs.
     pub(crate) errand: Option<crate::ws_half::Errand>,
+    /// "Add person" and "Join team", as long as each is begun.
+    pub(crate) invite: crate::ws_invite::InviteUi,
+    pub(crate) join: crate::ws_invite::JoinUi,
+    /// Whether the system has a share sheet for this window.
+    pub(crate) can_share: bool,
     pub(crate) onboard: crate::ws_onboard::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
@@ -1204,6 +1218,9 @@ impl Ws {
             wanting: Wants::default(),
             flows: crate::ws_flow::Flows::default(),
             errand: None,
+            invite: crate::ws_invite::InviteUi::default(),
+            join: crate::ws_invite::JoinUi::default(),
+            can_share: false,
             workspace,
             limits,
             services,
