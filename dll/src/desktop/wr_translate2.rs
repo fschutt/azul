@@ -1591,8 +1591,11 @@ fn register_font_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransac
 fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) {
     let follow_up = layout_window.gpu_state_manager.halos_owed;
     // --- Images ---
-    let (image_updates, live_image_hashes, halos) =
+    let (image_updates, mut live_image_hashes, halos) =
         collect_image_resource_updates_and_halos(layout_window, &layout_window.renderer_resources);
+    // The frame of a canvas nobody sees (`display: none`) is in no list, and has its key: deleted,
+    // it would come back under a new one with every frame, and all lists with it.
+    live_image_hashes.extend(overlay_frames(layout_window).into_values());
     {
         let state = &mut layout_window.gpu_state_manager;
         state.halo_follow_ups = if follow_up { state.halo_follow_ups + 1 } else { 0 };
@@ -5188,6 +5191,78 @@ mod gl_texture_lifetime_tests {
         );
         let _ = send_frame_with_overlay(&mut lw);
         one_of_two_gets_another_picture(&mut lw, 1);
+    }
+
+    /// A picture in memory of one colour.
+    fn pixels(fill: u8) -> ImageRef {
+        use azul_core::resources::{RawImage, RawImageData};
+
+        ImageRef::new_rawimage(RawImage {
+            pixels: RawImageData::U8(vec![fill; 8 * 8 * 4].into()),
+            width: 8,
+            height: 8,
+            premultiplied_alpha: true,
+            data_format: RawImageFormat::RGBA8,
+            tag: Vec::new().into(),
+        })
+        .expect("a picture in memory")
+    }
+
+    /// One frame of the light path, without a GL context: whether it changes anything.
+    fn light_frame(lw: &mut LayoutWindow) -> bool {
+        let mut txn = WrTransaction::new();
+        super::build_lightweight_transaction(&mut txn, lw, &azul_core::gl::OptionGlContextPtr::None)
+            .expect("the light transaction")
+            .changed
+    }
+
+    #[test]
+    fn two_canvases_that_showed_the_same_pixels_show_their_own_after_it() {
+        let two = || Dom::create_body().with_child(canvas()).with_child(canvas());
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, two());
+        let shared = pixels(1);
+        draw(&mut lw, 1, &shared);
+        draw(&mut lw, 2, &shared);
+        assert!(light_frame(&mut lw));
+        draw(&mut lw, 1, &pixels(2));
+        let mut txn = WrTransaction::new();
+        let before = overlay_name(&lw, 1);
+        assert!(super::upload_overlay_images(&mut lw, &mut txn).new_slot, "the lists say so");
+        assert_ne!(overlay_name(&lw, 1), before, "the canvas is named by its own key");
+        assert_ne!(overlay_name(&lw, 1), overlay_name(&lw, 2));
+    }
+
+    /// The key the picture of the canvas at `node` is named by.
+    fn overlay_name(lw: &LayoutWindow, node: usize) -> ImageKey {
+        let slot = ImageSlot::Node(DomId::ROOT_ID, NodeId::new(node));
+        let rr = &lw.renderer_resources;
+        let shown = rr.image_slots.get(&slot).and_then(|key| rr.image_key_map.get(key));
+        super::named_by(rr, shown.expect("the canvas has a picture")).expect("and it is registered")
+    }
+
+    #[test]
+    fn a_canvas_nobody_sees_keeps_its_key_and_the_window_comes_to_rest() {
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(
+            &mut lw,
+            Dom::create_body()
+                .with_child(canvas())
+                .with_child(
+                    Dom::create_image(ImageRef::null_image(8, 8, RawImageFormat::RGBA8, Vec::new()))
+                        .with_css("width: 8px; height: 8px; display: none;"),
+                ),
+        );
+        draw(&mut lw, 1, &pixels(1));
+        draw(&mut lw, 2, &pixels(2));
+        for _ in 0..3 {
+            let _ = light_frame(&mut lw);
+        }
+        let hidden = overlay_name(&lw, 2);
+        for _ in 0..4 {
+            assert!(!light_frame(&mut lw), "nothing changed: nothing is sent");
+            assert_eq!(overlay_name(&lw, 2), hidden);
+        }
     }
 
     #[test]
