@@ -22,7 +22,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
+    },
 };
 
 /// The request and answer format this engine speaks.
@@ -336,6 +339,34 @@ pub fn registered_file() -> Option<PathBuf> {
 pub struct PendingPick {
     answer: Mutex<mpsc::Receiver<PickAnswer>>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Counted while it is open ([`is_open`]).
+    _open: OpenPick,
+}
+
+/// The pickers of other programs that this process has open. They are its child processes, so the count is the process's as well.
+static OPEN_PICKS: AtomicUsize = AtomicUsize::new(0);
+
+/// One of [`OPEN_PICKS`].
+#[derive(Debug)]
+struct OpenPick;
+
+impl OpenPick {
+    fn new() -> Self {
+        let _before = OPEN_PICKS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for OpenPick {
+    fn drop(&mut self) {
+        let _before = OPEN_PICKS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether a file dialog of another program is open for this one.
+#[must_use]
+pub fn is_open() -> bool {
+    OPEN_PICKS.load(Ordering::SeqCst) > 0
 }
 
 impl PendingPick {
@@ -423,6 +454,7 @@ pub fn ask(registration: &Registration, request: &PickRequest) -> PendingPick {
                         "no worker thread for the picker: {e}"
                     )))),
                     child: child_slot,
+                    _open: OpenPick::new(),
                 };
             }
         }
@@ -430,6 +462,7 @@ pub fn ask(registration: &Registration, request: &PickRequest) -> PendingPick {
     PendingPick {
         answer: Mutex::new(rx),
         child: child_slot,
+        _open: OpenPick::new(),
     }
 }
 

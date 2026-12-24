@@ -155,6 +155,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         changed = true;
     }
     for prompt in &bio_requests {
+        // the sheet can be a window of another program: the person who answers it is at this app
+        lw.app_services.session.question_opens();
         crate::desktop::extra::biometric::request(
             prompt,
             &lw.app_services.biometric.results,
@@ -163,6 +165,7 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     }
     for result in lw.app_services.biometric.results.drain() {
         lw.biometric_manager.set_last_result(result);
+        lw.app_services.session.question_closes();
         changed = true;
     }
 

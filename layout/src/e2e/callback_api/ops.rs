@@ -1574,6 +1574,12 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_suspended_ms"}`
     GetSuspendedMs,
+    /// Returns how long the person has been at something else than this app (another app in front, the windows hidden or minimised), in milliseconds.
+    ///
+    /// The app's own windows, popups and menus, a file dialog, and a question the system asks for the app (fingerprint, password, keyring) do not count. When the person is back, this is the length of the last absence, until the focus leaves the app's window the next time; `0` before the first. Where the system does not say which app is in front (Linux), the focus of the app's windows counts.
+    ///
+    /// JSON: `{"op": "get_away_ms"}`
+    GetAwayMs,
     /// Returns unbounded raw pointer motion deltas in device units since the previous frame while pointer lock is active, or `None`.
     ///
     /// JSON: `{"op": "get_raw_mouse_motion"}`
@@ -2580,6 +2586,7 @@ impl CallbackApiOp {
             Self::IsSystemAudioActive => "is_system_audio_active",
             Self::GetSessionChange => "get_session_change",
             Self::GetSuspendedMs => "get_suspended_ms",
+            Self::GetAwayMs => "get_away_ms",
             Self::GetRawMouseMotion => "get_raw_mouse_motion",
             Self::GetValidityState => "get_validity_state",
             Self::GetValidityStateOf { .. } => "get_validity_state_of",
@@ -4162,6 +4169,10 @@ pub(crate) fn dispatch(
             let out = info.get_suspended_ms();
             Ok((&Out(&out)).api_json())
         }
+        CallbackApiOp::GetAwayMs => {
+            let out = info.get_away_ms();
+            Ok((&Out(&out)).api_json())
+        }
         CallbackApiOp::GetRawMouseMotion => {
             let out = info.get_raw_mouse_motion();
             Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
@@ -5197,6 +5208,7 @@ pub const OP_NAMES: &[&str] = &[
     "is_system_audio_active",
     "get_session_change",
     "get_suspended_ms",
+    "get_away_ms",
     "get_raw_mouse_motion",
     "get_validity_state",
     "get_validity_state_of",
