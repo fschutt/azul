@@ -51,40 +51,87 @@ fn the_default_state_is_the_rail() {
 // ---- the left column ----
 
 #[test]
-fn the_rail_is_18_wide_on_a_desktop_and_48_on_a_phone() {
+fn the_rail_is_18_wide_on_a_desktop_and_a_phone_has_none() {
     assert!(near(column_width(SidebarState::Rail, FormFactor::Desktop, 0.0, 0.0).px, 18.0));
-    assert!(near(column_width(SidebarState::Rail, FormFactor::Phone, 0.0, 0.0).px, 48.0));
-    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_PHONE, 48.0));
+    for state in [SidebarState::Rail, SidebarState::Handle] {
+        let phone = column_width(state, FormFactor::Phone, 0.0, 0.0);
+        assert!(near(phone.px, 0.0) && near(phone.percent, 0.0), "{state:?}: the closed sidebar is a bar at the foot");
+    }
+    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_TOUCH, 48.0));
     assert!(near(rail_width(false), 18.0) && near(rail_width(true), 48.0));
 }
 
 #[test]
-fn a_phone_s_rail_has_the_proportions_of_the_wireframe_a_little_enlarged() {
-    // the wireframe draws a phone 252 px wide with an 18 px rail, 12 px glyphs and 11 px pies; a phone is 412 pt wide.
-    // The rail is as wide as the tab row is tall (48 dp), wider than the drawing's share of the width; the glyphs are
-    // up to a fifth larger than the drawing's.
-    const DRAWING: f32 = 252.0;
-    const PHONE: f32 = 412.0;
-    let share = |px: f32, whole: f32| px / whole;
-    assert!(near(PHONE_SCALE, PHONE / DRAWING));
-    let drawn_rail = share(18.0, DRAWING);
-    let rail = share(RAIL_WIDTH_PHONE, PHONE);
-    assert!(rail > drawn_rail && near(RAIL_WIDTH_PHONE, 48.0), "the rail");
-    let drawn_glyph = share(12.0, DRAWING);
-    let glyph = share(RAIL_ICON_PX_PHONE, PHONE);
-    assert!(glyph > drawn_glyph && glyph <= drawn_glyph * 1.2, "the glyphs");
-    assert!((share(RAIL_STATUS_PX_PHONE, PHONE) - share(11.0, DRAWING)).abs() < 0.003, "the pies");
-    assert!(near(rail_icon_px(true), RAIL_ICON_PX_PHONE) && near(rail_icon_px(false), RAIL_ICON_PX));
-    assert!(near(rail_status_px(true), RAIL_STATUS_PX_PHONE) && near(rail_status_px(false), RAIL_STATUS_PX));
+fn the_rail_of_a_tablet_has_room_for_a_finger() {
+    assert!(near(rail_icon_px(true), RAIL_ICON_PX_TOUCH) && near(rail_icon_px(false), RAIL_ICON_PX));
+    assert!(near(rail_status_px(true), RAIL_STATUS_PX_TOUCH) && near(rail_status_px(false), RAIL_STATUS_PX));
+    assert!(near(PHONE_SCALE, 412.0 / 252.0));
 }
+
+// ---- the bar of a phone ----
+
+#[test]
+fn a_phone_has_the_bar_in_every_position_and_a_desktop_never_does() {
+    assert_eq!(ClosedSidebar::for_window(true, false), ClosedSidebar::Bar, "upright");
+    assert_eq!(ClosedSidebar::for_window(false, true), ClosedSidebar::LowBar, "sideways");
+    assert_eq!(ClosedSidebar::for_window(true, true), ClosedSidebar::Bar, "a narrow half of a split screen");
+    assert_eq!(ClosedSidebar::for_window(false, false), ClosedSidebar::Strip, "a desktop, a tablet");
+    assert_eq!(ClosedSidebar::of(FormFactor::Phone), ClosedSidebar::Bar);
+    assert_eq!(ClosedSidebar::of(FormFactor::Desktop), ClosedSidebar::Strip);
+    assert!(ClosedSidebar::Bar.is_bar() && ClosedSidebar::LowBar.is_bar() && !ClosedSidebar::Strip.is_bar());
+}
+
+#[test]
+fn the_slots_of_the_bar_are_shared_by_halves_and_what_one_kind_leaves_is_the_others() {
+    let split = |pages, tools| {
+        let split = bar_split(pages, tools);
+        (split.pages, split.tools)
+    };
+    assert_eq!(split(8, 8), (2, 2));
+    assert_eq!(split(8, 1), (3, 1));
+    assert_eq!(split(8, 0), (4, 0));
+    assert_eq!(split(1, 8), (1, 3));
+    assert_eq!(split(0, 8), (0, 4));
+    assert_eq!(split(2, 1), (2, 1), "nothing is made up for a free slot");
+    assert_eq!(split(0, 0), (0, 0));
+    for pages in 0..8 {
+        for tools in 0..8 {
+            let (shown_pages, shown_tools) = split(pages, tools);
+            assert!(shown_pages <= pages && shown_tools <= tools);
+            assert_eq!(shown_pages + shown_tools, BAR_SLOTS.min(pages + tools), "{pages} {tools}: no slot stays empty");
+        }
+    }
+}
+
+#[test]
+fn the_bar_shows_the_first_pages_and_the_open_one_in_the_last_slot() {
+    assert_eq!(bar_pages(6, None, 4), [0, 1, 2, 3]);
+    assert_eq!(bar_pages(6, Some(2), 4), [0, 1, 2, 3], "it stands there already");
+    assert_eq!(bar_pages(6, Some(5), 4), [0, 1, 2, 5]);
+    assert_eq!(bar_pages(2, Some(1), 4), [0, 1]);
+    assert_eq!(bar_pages(6, Some(9), 4), [0, 1, 2, 3], "no such page");
+    assert!(bar_pages(6, Some(3), 0).is_empty());
+}
+
+#[test]
+fn a_swipe_that_opens_the_drawer_begins_at_the_edge_it_comes_from() {
+    assert!(press_at_edge(Edge::Left, 0.0, 412.0) && press_at_edge(Edge::Left, 20.0, 412.0));
+    assert!(!press_at_edge(Edge::Left, 21.0, 412.0) && !press_at_edge(Edge::Left, 400.0, 412.0));
+    assert!(press_at_edge(Edge::Right, 400.0, 412.0) && !press_at_edge(Edge::Right, 5.0, 412.0));
+    assert!(!press_at_edge(Edge::Left, f32::NAN, 412.0) && !press_at_edge(Edge::Right, 10.0, f32::INFINITY));
+}
+
+// five slots of the least width fit the narrowest phone (320 pt), each a finger's size; an icon and a word fit the bar at the
+// largest text size it follows
+const _: () = assert!((BAR_SLOTS as f32 + 1.0) * BAR_SLOT_MIN <= 320.0);
+const _: () = assert!(BAR_SLOT_MIN >= 44.0 && BAR_HEIGHT >= 44.0 && BAR_HEIGHT_LOW >= 44.0);
+const _: () = assert!((BAR_ICON_PX + BAR_WORD_PX * 1.2) * CHROME_TEXT_SCALE_MAX <= BAR_HEIGHT);
 
 #[test]
 fn the_window_controls_overhang_the_rail_they_do_not_widen_it() {
     // the macOS traffic lights are 78 px of room: the rail keeps its width and the tab row clears the rest
-    for (form, width) in [(FormFactor::Desktop, 18.0), (FormFactor::Phone, 48.0)] {
-        for lights in [78.0, f32::NAN, -30.0, 0.0] {
-            assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, width), "{form:?} {lights}");
-        }
+    for lights in [78.0, f32::NAN, -30.0, 0.0] {
+        assert!(near(column_width(SidebarState::Rail, FormFactor::Desktop, 0.0, lights).px, 18.0), "{lights}");
     }
     assert!(near(header_left_pad(78.0, RAIL_WIDTH), 60.0));
 }
@@ -99,23 +146,20 @@ fn a_drag_inward_of_24_px_that_is_mostly_horizontal_opens_the_drawer() {
     assert!(!swipe_opens(f32::NAN, 0.0) && !swipe_opens(40.0, f32::INFINITY));
 }
 
-// what is drawn is 18 px with 13 px icons on a desktop and 48 pt with 22 pt icons on a phone; what is hit reaches 18 px
-// further inward, and a drag inward of 24 px opens the drawer: checked when this compiles
+// what is drawn is 18 px with 13 px icons on a desktop and 48 pt with 22 pt icons on a tablet; what is hit reaches 18 px
+// further inward, and a drag inward of 24 px opens the sidebar: checked when this compiles
 const _: () = assert!(RAIL_ICON_PX >= 12.0 && RAIL_ICON_PX <= 14.0);
-const _: () = assert!(RAIL_ICON_PX_PHONE >= 18.0 && RAIL_ICON_PX_PHONE <= 22.0);
+const _: () = assert!(RAIL_ICON_PX_TOUCH >= 18.0 && RAIL_ICON_PX_TOUCH <= 22.0);
 const _: () = assert!(RAIL_SLOP >= 16.0 && RAIL_SLOP <= 20.0);
-const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH && RAIL_ICON_PX_PHONE < RAIL_WIDTH_PHONE);
-// the slot of a finger is 48 wide: the drawn rail and its slop reach it
-const _: () = assert!(RAIL_WIDTH_PHONE + RAIL_SLOP >= 44.0);
+const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH && RAIL_ICON_PX_TOUCH < RAIL_WIDTH_TOUCH);
+const _: () = assert!(RAIL_WIDTH_TOUCH >= 44.0, "a finger's slot");
 const _: () = assert!(EDGE_SWIPE_PX > 8.0 && EDGE_SWIPE_PX < 64.0);
-const _: () = assert!(RAIL_BUTTON_PHONE >= 48.0, "a finger needs 48 pt along the rail");
+const _: () = assert!(RAIL_BUTTON_TOUCH >= 48.0, "a finger needs 48 pt along the rail");
 const _: () = assert!(ROW_HEIGHT_PHONE >= 44.0, "a row of the drawer is a finger's 44 pt");
 
 #[test]
-fn the_handle_is_16_wide_in_both() {
-    for form in [FormFactor::Desktop, FormFactor::Phone] {
-        assert!(near(column_width(SidebarState::Handle, form, 0.0, 78.0).px, 16.0));
-    }
+fn the_handle_is_16_wide() {
+    assert!(near(column_width(SidebarState::Handle, FormFactor::Desktop, 0.0, 78.0).px, 16.0));
 }
 
 #[test]

@@ -442,8 +442,6 @@ pub struct AppState {
     pub export_note: String,
     /// The sidebar: the 18 px rail, or the open drawer.
     pub sidebar: SidebarState,
-    /// How many quick buttons the phone's rail left out the last time (said once per change).
-    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// The form (phone or not) the sidebar's state was last decided for (`shell::follow_form_factor`).
     pub form_seen: Option<bool>,
     /// The system's text size as the last layout read it (1.0 is the normal size): the grid is a px grid and pins the system's size, so the
@@ -563,7 +561,6 @@ impl AppState {
             seen: Arc::new(Seen::default()),
             export_note: String::new(),
             sidebar: SidebarState::Rail,
-            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             form_seen: None,
             text_scale: 1.0,
             phone: false,

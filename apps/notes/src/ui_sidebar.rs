@@ -8,12 +8,13 @@
 //! `azul_appkit::flow` (undo, heading, list, bold) and AzNotes' own, search and, last, nearest the
 //! thumb, New page - then the status slot (a pie for the save state) and the toggle. A tap on a
 //! navigation icon of the rail shows that section's pages in the open sidebar; on a phone the open
-//! sidebar is a drawer that pushes the page aside, and choosing a PAGE closes it.
+//! sidebar is a drawer that pushes the page aside, and choosing a PAGE closes it. A phone's closed
+//! sidebar is the bar at the foot: while a page is open it holds what the page is written with.
 
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarState, SidebarSurface},
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarState, SidebarSurface, SidebarToolPlace},
 };
 use azul_appkit::{
     flow::{self, Quick},
@@ -34,6 +35,13 @@ use crate::{
 
 /// The formatting buttons of the rail, top to bottom (flow's: the most used last).
 static FORMAT_QUICK: [Quick; 5] = [Quick::Undo, Quick::Heading, Quick::Checklist, Quick::Bullets, Quick::Bold];
+
+/// Whether the tool with this tag stands in a phone's bar while a page is open, one for each of its four slots; the others stand in the
+/// drawer.
+fn in_the_bar(tag: usize) -> bool {
+    matches!(Quick::of_tag(tag), Some(Quick::Undo | Quick::Checklist | Quick::Bold))
+        || matches!(nav::own_quick_of(tag), Some(OwnQuick::NewPage))
+}
 
 /// Every notebook, depth first, as the plan reads it: what a click on notebook `i` names.
 #[must_use]
@@ -154,7 +162,7 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
     let plan = Plan {
         label: "aznotes-notebooks-pages".to_string(),
         dom_id: ids::SIDEBAR.as_str().to_string(),
-        sections: sections_of(s).iter().map(section).collect(),
+        sections: sections_of(s).iter().map(|plan| section(plan, !writes_on_a_phone(s))).collect(),
         // the page's formatting buttons are the flow editor's own widgets (`flow::quick_access`), which a plan cannot say: all the
         // rail's buttons are added below
         tools: Vec::new(),
@@ -167,10 +175,16 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
     kit_sidebar::build(&plan, &place, app, on_sidebar as SidebarOnEventCallbackType).with_quick_access(quick_actions(s))
 }
 
-/// A section of the app's plan as a section of the sidebar's.
-fn section(plan: &nav::NavSection) -> Section {
+/// Whether a page is open on a phone: the bar at its foot then holds what the page is written with, and the library stands in the drawer.
+fn writes_on_a_phone(s: &AppState) -> bool {
+    s.phone && s.open.is_some()
+}
+
+/// A section of the app's plan as a section of the sidebar's. `closed`: its rows stand in the closed sidebar too, where the plan says so.
+fn section(plan: &nav::NavSection, closed: bool) -> Section {
+    let rows = plan.rows.iter().map(|plan| Row { in_rail: plan.in_rail && closed, ..row(plan) }).collect();
     // a title row opens and closes its section; the library has none (`open` is `None`)
-    Section { title: plan.title.clone(), rows: plan.rows.iter().map(row).collect(), open: plan.open }
+    Section { title: plan.title.clone(), rows, open: plan.open }
 }
 
 /// A row of the app's plan as a row of the sidebar's.
@@ -266,6 +280,11 @@ fn quick_actions(s: &AppState) -> Vec<SidebarQuickAction> {
     let editor = s.open.as_ref().map(|_| &s.editor);
     let mut out = flow::quick_access(editor, &flow::with_redo(&FORMAT_QUICK, flow::quick_state(Quick::Redo, editor)));
     out.extend(kit_sidebar::tools(&own_tools()));
+    if writes_on_a_phone(s) {
+        for tool in &mut out {
+            tool.place = if in_the_bar(tool.tag) { SidebarToolPlace::Rail } else { SidebarToolPlace::Zone };
+        }
+    }
     out
 }
 

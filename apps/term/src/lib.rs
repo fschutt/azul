@@ -757,7 +757,7 @@ fn strip_css(chrome: TabsInTitlebar) -> String {
          box-sizing: border-box; height: {height}px; padding-top: {top}px; \
          padding-left: {left}px; padding-right: {right}px; \
          background: system:under-page-background; border-bottom: 1px solid system:separator; \
-         font-size: 12px; cursor: default; user-select: none; -azul-app-region: drag;",
+         font-size: 12px; cursor: default; -azul-app-region: drag;",
         height = css_px(TAB_ROW_PX + chrome.top) + 1.0,
         top = css_px(chrome.top),
         left = css_px(chrome.left),

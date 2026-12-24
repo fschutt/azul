@@ -296,8 +296,7 @@ fn redraw_surface(info: &mut CallbackInfo) {
 fn page_dom(demo: &Demo, app: &RefAny) -> Dom {
     let mut column = Dom::create_div().with_css(
         format!(
-            "position: absolute; left: {PAGE_PAD}px; top: {PAGE_PAD}px; width: 708px; display: flex; flex-direction: column; \
-             user-select: none;"
+            "position: absolute; left: {PAGE_PAD}px; top: {PAGE_PAD}px; width: 708px; display: flex; flex-direction: column;"
         )
         .as_str(),
     );

@@ -906,6 +906,10 @@ mod frame_index_tests;
 #[cfg(test)]
 mod hover_text_tests;
 
+// The `user-select` an app chooses for its windows, and the colour of a selection with and without the keyboard.
+#[cfg(test)]
+mod user_select_test;
+
 // A scrolled container goes idle after its scrollbar has faded: the time left counts down by the
 // clock, not by frames.
 #[cfg(test)]

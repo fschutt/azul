@@ -128,7 +128,7 @@ fn question(p: &OperatorsPage, app: &RefAny, busy: Option<&str>) -> Option<Dom> 
     let mut lines = vec![
         words(AzString::from(name_of(card.name(), card.is_test())), "font-weight: bold; margin-top: 8px;"),
         words(AzString::from(card.token_server()), SMALL),
-        words(AzString::from(card.fingerprint()), "font-family: monospace; font-size: 15px; margin-top: 6px;"),
+        words(AzString::from(card.fingerprint()), "font-family: monospace; font-size: 15px; margin-top: 6px; user-select: text;"),
         words(AzString::from(card.contact()), SMALL),
         words(l10n::label(ask), "margin-top: 8px;"),
     ];

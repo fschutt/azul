@@ -125,7 +125,20 @@ impl CursorTypeHitTest {
 
                 // If this node has an explicit cursor property, use it
                 if let Some(cursor_prop) = cursor_prop {
-                    let css_cursor = cursor_prop.get_property().copied().unwrap_or_default();
+                    let mut css_cursor = cursor_prop.get_property().copied().unwrap_or_default();
+                    if matches!(node_data.node_type, azul_core::dom::NodeType::Text(_)) {
+                        let said = css_cursor;
+                        css_cursor = crate::solver3::getters::text_cursor_or_arrow(
+                            styled_dom,
+                            *node_id,
+                            &styled_node.styled_node_state,
+                            said,
+                        );
+                        // As with a run's own area above: what lies behind the letters shows its cursor.
+                        if css_cursor != said {
+                            continue;
+                        }
+                    }
                     cursor_node = Some((*dom_id, *node_id));
                     cursor_icon = translate_cursor(css_cursor);
                     best_depth = node_depth;

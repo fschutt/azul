@@ -425,7 +425,7 @@ pub(crate) fn area(app: &RefAny, which: Field, value: &str, label: &str, placeho
 #[must_use]
 pub(crate) fn code(text: &str) -> Dom {
     pieces::block(
-        "font-family: monospace; font-size: 12px; word-break: break-all; min-width: 0px;",
+        "font-family: monospace; font-size: 12px; word-break: break-all; min-width: 0px; user-select: text;",
         pieces::text(text),
     )
 }
@@ -435,7 +435,7 @@ pub(crate) fn code(text: &str) -> Dom {
 pub(crate) fn code_block(id: &str, text: &str) -> Dom {
     let lines: Vec<Dom> = text.lines().map(|line| pieces::block("white-space: pre; min-height: 15px;", pieces::text(line))).collect();
     pieces::column(
-        "font-family: monospace; font-size: 12px; padding: 10px; border: 1px solid system:separator; border-radius: 6px; background: system:control-background; overflow: auto; max-height: 320px; min-width: 0px; @theme(flora) { border-radius: 3px; background: system:under-page-background; }",
+        "font-family: monospace; font-size: 12px; user-select: text; padding: 10px; border: 1px solid system:separator; border-radius: 6px; background: system:control-background; overflow: auto; max-height: 320px; min-width: 0px; @theme(flora) { border-radius: 3px; background: system:under-page-background; }",
         lines,
     )
     .with_id(s(id))

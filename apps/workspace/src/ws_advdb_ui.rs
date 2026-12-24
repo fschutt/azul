@@ -46,7 +46,7 @@ fn settings(st: &AdvUi, held: &Held, app: &RefAny, may: bool) -> Vec<Dom> {
     fields.push(field(app, Field::Adv(AdvField::Columns), st.text(AdvField::Columns), "azworkspace-advdb-columns", "azworkspace-advdb-columns-ph", "workspace-advdb-columns", FIELD));
     vec![
         heading(&t("azworkspace-advdb-defaults")),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(held.address.as_str())).with_id("workspace-advdb-address"),
+        pieces::selectable(pieces::address(held.address.as_str())).with_id("workspace-advdb-address"),
         pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", fields).with_id("workspace-advdb-settings"),
         switch(app, "workspace-advdb-only-ours", &t("azworkspace-advdb-only-ours"), st.only_ours, act(AdvAct::OnlyOurs), may),
         controls(vec![gbutton(app, "azworkspace-advdb-save", "workspace-advdb-save-settings", act(AdvAct::SaveSettings), may, "azworkspace-databases-not-allowed")]),

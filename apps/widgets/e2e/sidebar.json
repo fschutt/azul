@@ -375,7 +375,7 @@
   },
   {
     "name": "azul_widgets_on_a_phone_the_drawer_pushes_the_main_view_and_a_tap_on_it_closes_the_drawer",
-    "description": "The Sidebar section with the phone layout (Window: Phone): the sidebar is the rail (48 pt wide with 46 pt faces on a phone, the desktop's is 18 px), its toggle opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), the toggle in the drawer's foot closes it, and the Preview is the bottom pane: it has no right dock on a phone. A tap on what is left of the pushed view closes the drawer too: that is proved with exact coordinates in layout/src/e2e/sidebar_family_ops_tests.rs (a_tap_on_what_is_left_of_the_pushed_view_closes_the_drawer), a click by text or selector aims at the middle of a node that lies outside the window here.",
+    "description": "The Sidebar section with the phone layout (Window: Phone): the closed sidebar is the bar at the foot (56 pt high, an icon over a word in each slot; the desktop's is the 18 px rail), its first button opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), the toggle in the drawer's foot closes it, and the Preview is the bottom pane: it has no right dock on a phone. A tap on what is left of the pushed view closes the drawer too: that is proved with exact coordinates in layout/src/e2e/sidebar_family_ops_tests.rs (a_tap_on_what_is_left_of_the_pushed_view_closes_the_drawer), a click by text or selector aims at the middle of a node that lies outside the window here.",
     "only_on": [
       "linux",
       "windows",
@@ -446,24 +446,21 @@
       },
       {
         "op": "assert_layout",
-        "selector": ".__azul-native-sidebar-rail",
-        "property": "width",
-        "expected": 48,
-        "tolerance": 0.5
+        "selector": ".__azul-native-sidebar-bar",
+        "property": "height",
+        "expected": 56,
+        "tolerance": 4
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-button",
-        "property": "width",
-        "expected": 46,
-        "tolerance": 0.5
+        "property": "height",
+        "expected": 55,
+        "tolerance": 4
       },
       {
-        "op": "assert_layout",
-        "selector": ".__azul-native-sidebar-slop",
-        "property": "width",
-        "expected": 66,
-        "tolerance": 0.5
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-slop"
       },
       {
         "op": "assert_not_exists",

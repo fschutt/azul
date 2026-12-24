@@ -479,13 +479,13 @@ extern "C" fn on_tab_drop(mut data: RefAny, _: CallbackInfo) -> Update {
 const TAB_ACTIVE_CSS: &str =
     "display: flex; align-items: center; padding: 8px 16px; cursor: grab; background-color: \
      system:window-background; color: system:text; font-weight: bold; border-radius: 6px 6px \
-     0px 0px; -azul-user-select: none; @theme(flora) { border-radius: 3px 3px 0px 0px; \
+     0px 0px; @theme(flora) { border-radius: 3px 3px 0px 0px; \
      text-transform: uppercase; letter-spacing: 0.07em; font-size: 12px; }";
 /// A document tab in the background: recessed between the strip and the pane.
 const TAB_IDLE_CSS: &str =
     "display: flex; align-items: center; padding: 8px 16px; cursor: grab; background-color: \
      system:under-page-background; color: system:secondary-text; font-weight: normal; \
-     border-radius: 6px 6px 0px 0px; -azul-user-select: none; @theme(flora) { border-radius: \
+     border-radius: 6px 6px 0px 0px; @theme(flora) { border-radius: \
      3px 3px 0px 0px; text-transform: uppercase; letter-spacing: 0.07em; font-size: 12px; \
      font-weight: bold; }";
 

@@ -91,7 +91,7 @@ fn plan(s: &AppState) -> Plan {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(s, app), 0, s.phone, "AzSheets", &s.rail_note, info);
+    let sidebar = build(s, app);
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 

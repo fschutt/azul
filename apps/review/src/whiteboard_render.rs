@@ -81,7 +81,7 @@ fn region_dom(req: &RenderRequest) -> Dom {
     let mut column = Dom::create_div().with_css(
         format!(
             "position: absolute; left: {}px; top: {}px; width: {COLUMN_W}px; display: flex; \
-             flex-direction: column; user-select: none;",
+             flex-direction: column;",
             PAGE_PAD - r.x,
             PAGE_PAD - r.y
         )

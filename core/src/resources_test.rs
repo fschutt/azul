@@ -670,6 +670,7 @@ mod autotest_generated {
             mode,
             light,
             node_identity,
+            user_select,
             log_level,
             natural_scroll,
             termination_behavior,
@@ -705,6 +706,7 @@ mod autotest_generated {
             + size_of_field(mode)
             + size_of_field(light)
             + size_of_field(node_identity)
+            + size_of_field(user_select)
             + size_of_field(log_level)
             + size_of_field(natural_scroll)
             + size_of_field(termination_behavior)
@@ -714,9 +716,10 @@ mod autotest_generated {
             + size_of_field(synthesize_pinch_from_ctrl_wheel)
             + size_of_field(expose_system_media_controls)
             + size_of_field(text_antialiasing);
+        // Nothing between two fields; the end rounds up to the alignment.
         assert_eq!(
             core::mem::size_of::<AppConfig>(),
-            fields,
+            fields.next_multiple_of(core::mem::align_of::<AppConfig>()),
             "AppConfig carries {} bytes of padding",
             core::mem::size_of::<AppConfig>().saturating_sub(fields)
         );

@@ -328,8 +328,7 @@ impl Shell {
         let strip = Strip {
             left: frame::tab_row_left_pad(&sidebar),
             right: title.right,
-            // the ribbon spans the window: the phone's rail stands under it
-            width: main_width + sidebar.phone_content_inset(),
+            width: main_width,
             phone,
             content_inset: 0.0,
             band,
