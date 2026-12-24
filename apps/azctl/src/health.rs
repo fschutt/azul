@@ -515,11 +515,13 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     if let Some(Body::Health(b)) = slot(s, app, CHECK_KEY, "azctl-health-check-slot", &mut body).map(|d| &d.body) {
         if let HealthDoc::Check(d) = &**b {
-            body.add_child(verdict_badge(&d.verdict));
+            // In a row: alone in the column the badge is stretched across the page.
+            let mut verdict = vec![verdict_badge(&d.verdict)];
             // the verdict has its own time: a refresh does not run the check again (A1-7)
             if let Some(when) = crate::view::checked_words(s, CHECK_KEY) {
-                body.add_child(quiet(when));
+                verdict.push(quiet(when));
             }
+            body.add_child(hrow("gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px;", verdict));
             let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
             body.add_child(hrow(
                 "gap: 18px; flex-wrap: wrap; padding: 4px 0px;",
