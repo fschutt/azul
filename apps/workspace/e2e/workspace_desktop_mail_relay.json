@@ -65,7 +65,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-setup-0"
+        "selector": ".offers-workspace-relay-setup-0"
       },
       {
         "op": "assert_not_exists",
@@ -73,7 +73,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-relay-test-0"
+        "selector": ".offers-workspace-relay-test-0"
       },
       {
         "op": "assert_not_exists",
@@ -161,19 +161,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-copy-0"
+        "selector": ".offers-workspace-relay-copy-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-test-0"
+        "selector": ".offers-workspace-relay-test-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-change-0"
+        "selector": ".offers-workspace-relay-change-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-off-0"
+        "selector": ".offers-workspace-relay-off-0"
       },
       {
         "op": "assert_not_exists",
@@ -181,7 +181,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-relay-setup-0"
+        "selector": ".offers-workspace-relay-setup-0"
       },
       {
         "op": "find_node_by_text",

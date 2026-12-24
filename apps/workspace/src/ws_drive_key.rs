@@ -8,6 +8,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -24,9 +25,9 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Services, Ws},
     ws_actions::{work, Effect},
+    ws_commands::{card_bar, BUSY},
     ws_drive::{act, all_done, close_sheet, mail_server_id, refused, DriveAct, DriveField, DriveSheet, Job},
     ws_group_sheets::said,
-    ws_groups_ui::gbutton,
     ws_jobs::{Next, WsJob},
     ws_look::{self, button, controls, danger, dot, field, heading, muted, plain, primary, secret_field},
 };
@@ -172,19 +173,14 @@ pub(crate) fn rows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if note.is_none() && !all_done(ws) {
         return Vec::new();
     }
-    let (may, not_allowed) = (ws.may_change_drive(), "azworkspace-drive-not-allowed");
-    let busy = ws.running > 0;
-    let press = |label: &str, id: &str, sheet: DriveSheet| {
-        if busy {
-            ws_look::idle_button(app, label, id, act(DriveAct::Sheet(sheet)), "azworkspace-busy")
-        } else {
-            gbutton(app, label, id, act(DriveAct::Sheet(sheet)), may, not_allowed)
-        }
+    let press = |label: &str, id: &str, icon: &'static str, sheet: DriveSheet| {
+        Command::new(id, label, icon, act(DriveAct::Sheet(sheet))).held_while(!ws.may_change_drive(), "azworkspace-drive-not-allowed").held_while(ws.running > 0, BUSY)
     };
+    let list = Commands::of("workspace-drive-key", t("azworkspace-drive-sheet-upload-key"));
     let Some(note) = note else {
         return vec![
             pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-drive-key-missing"))]).with_id("workspace-drive-key-missing"),
-            controls(vec![press("azworkspace-drive-key-add", "workspace-drive-key-add", DriveSheet::UploadKey)]),
+            card_bar(app, &list.main(press("azworkspace-drive-key-add", "workspace-drive-key-add", "key", DriveSheet::UploadKey))),
         ];
     };
     let now = azul_appkit::update::unix_now();
@@ -196,7 +192,8 @@ pub(crate) fn rows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             vec![dot(if ended { Level::Fail } else { Level::Ok }), plain(&t_args("azworkspace-drive-key-there", &[("key", Arg::from(note.tail.as_str())), ("ago", Arg::from(ago.as_str()))]))],
         )
         .with_id("workspace-drive-key-there"),
-        controls(vec![press("azworkspace-drive-key-change", "workspace-drive-key-change", DriveSheet::UploadKey), press("azworkspace-drive-key-take", "workspace-drive-key-take", DriveSheet::TakeKey)]),
+        // the sheet asks before the key is taken away
+        card_bar(app, &list.main(press("azworkspace-drive-key-change", "workspace-drive-key-change", "key", DriveSheet::UploadKey)).danger(press("azworkspace-drive-key-take", "workspace-drive-key-take", "delete", DriveSheet::TakeKey))),
     ]
 }
 

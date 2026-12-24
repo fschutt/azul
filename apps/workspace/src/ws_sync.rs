@@ -25,6 +25,7 @@ use azlin_deliver::{
 };
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Choice, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -42,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ws::{Services, Ws},
     ws_actions::{work, Act, Effect},
+    ws_commands::{card_bar, choice, switch},
     ws_jobs::{self, Next, WsJob},
     ws_lines::{Line, Place},
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, idle_button, muted, plain, primary},
@@ -798,13 +800,21 @@ fn delay_words(seconds: u64) -> &'static str {
     }
 }
 
-/// A button of a choice: the main look when it is the one chosen.
-fn choice(app: &RefAny, label: &str, id: &str, act: SyncAct, chosen: bool) -> Dom {
-    if chosen {
-        primary(app, label, id, Act::Sync(act))
+/// `act`, after a question: mail is deleted on the server.
+fn asked(act: SyncAct) -> Act {
+    Act::Ask(Box::new(Act::Sync(act)))
+}
+
+/// What can be done with the backup of one mailbox.
+fn mailbox_commands(ws: &Ws, id: &str, address: &str, own: &MailboxStatus) -> Commands<Act> {
+    let hold = |on: bool| Act::Sync(SyncAct::Hold(address.to_string(), on));
+    let list = Commands::of(id, address);
+    let list = if own.held {
+        list.main(Command::new(format!("{id}-go-on"), "azworkspace-sync-go-on", "play_arrow", hold(false)))
     } else {
-        button(app, label, id, Act::Sync(act))
-    }
+        list.with_some(setting_of(ws, address).delete_after_sync.then(|| Command::new(format!("{id}-stop"), "azworkspace-sync-stop", "pause", hold(true))))
+    };
+    list.with(crate::ws_mail_back::ask(ws, address, &format!("{id}-back")))
 }
 
 /// The setting of one mailbox: delete the copy on the server once it is safe, how long to wait,
@@ -813,34 +823,27 @@ fn setting_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: Option<
     let setting = setting_of(ws, address);
     // the id holds the place of the mailbox in the list: an address has characters an id cannot take
     let id = format!("workspace-sync-{index}");
-    let mut rows = vec![pieces::block("font-size: 12px; opacity: 0.75;", pieces::text(address)), heading(&t("azworkspace-sync-setting-title"))];
+    let turn = SyncAct::Delete(address.to_string(), !setting.delete_after_sync);
+    let turn = if setting.delete_after_sync { Act::Sync(turn) } else { asked(turn) };
+    let mut rows = vec![heading(address), switch(app, &format!("{id}-on"), "azworkspace-sync-setting-title", setting.delete_after_sync, turn)];
     // the same words once: the cards of the other mailboxes hold only their own choice
     if index == 0 {
-        rows.push(plain(&t("azworkspace-sync-setting-lead")));
+        rows.push(muted(&t("azworkspace-sync-setting-lead")));
     }
-    rows.push(controls(vec![
-        choice(app, "azworkspace-sync-on", &format!("{id}-on"), SyncAct::Delete(address.to_string(), true), setting.delete_after_sync),
-        choice(app, "azworkspace-sync-off", &format!("{id}-off"), SyncAct::Delete(address.to_string(), false), !setting.delete_after_sync),
-    ]));
     if setting.delete_after_sync {
         rows.push(muted(&t("azworkspace-sync-wait-label")));
-        let waits = DELAYS
-            .iter()
-            .map(|seconds| choice(app, delay_words(*seconds), &format!("{id}-wait-{seconds}"), SyncAct::Delay(address.to_string(), *seconds), setting.delay_seconds == *seconds))
-            .collect();
-        rows.push(controls(waits));
+        let waits: Vec<Choice<Act>> = DELAYS.iter().map(|seconds| Choice::new(format!("{id}-wait-{seconds}"), delay_words(*seconds), Act::Sync(SyncAct::Delay(address.to_string(), *seconds)))).collect();
+        let at = DELAYS.iter().position(|seconds| setting.delay_seconds == *seconds);
+        rows.push(controls(vec![choice(app, &format!("{id}-wait"), "azworkspace-sync-wait-label", &waits, at)]));
     }
     if let Some(own) = own {
         if own.held {
             rows.push(muted(&t("azworkspace-sync-held")));
-            rows.push(controls(vec![primary(app, "azworkspace-sync-go-on", &format!("{id}-go-on"), Act::Sync(SyncAct::Hold(address.to_string(), false)))]));
-        } else if setting.delete_after_sync {
-            rows.push(controls(vec![button(app, "azworkspace-sync-stop", &format!("{id}-stop"), Act::Sync(SyncAct::Hold(address.to_string(), true)))]));
         }
         if let Some(code) = own.last_error.as_deref() {
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), muted(&ws_look::say(&code_words(code)))]));
         }
-        rows.push(controls(vec![crate::ws_mail_back::ask_button(ws, app, address, &format!("{id}-back"))]));
+        rows.push(card_bar(app, &mailbox_commands(ws, &id, address, own)));
     } else {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), muted(&t("azworkspace-sync-not-yet"))]).with_id(format!("{id}-not-yet").as_str()));
     }
@@ -863,16 +866,16 @@ fn backlog_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: &Mailbo
             rows.push(controls(vec![
                 primary(app, "azworkspace-sync-old-keep", &format!("{id}-keep"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::Copy))),
                 if setting.delete_after_sync {
-                    button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))
+                    button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))
                 } else {
-                    idle_button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)), "azworkspace-sync-old-needs-delete")
+                    idle_button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)), "azworkspace-sync-old-needs-delete")
                 },
             ]));
         }
         Backlog::Copy => {
             rows.push(plain(&t_args("azworkspace-sync-old-kept", &[("count", count)])));
             if setting.delete_after_sync {
-                rows.push(controls(vec![button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))]));
+                rows.push(controls(vec![button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))]));
             }
         }
         Backlog::CopyDelete => {

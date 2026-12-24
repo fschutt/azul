@@ -609,11 +609,14 @@ fn the_card_of_a_domain_that_sends_directly_offers_a_relay() {
 }
 
 #[test]
-fn the_card_of_a_domain_with_a_relay_has_its_checks_and_four_buttons() {
+fn the_card_of_a_domain_with_a_relay_has_its_checks_and_four_commands_and_sending_directly_asks() {
     let _words = crate::l10n::in_english();
     let (mut ws, _) = window();
     fill(&mut ws, "example.org", Some("mailgun"));
     press(&mut ws, RelayAct::SwitchOn);
+    let list = domain_commands(&ws, 0, "example.org");
+    let dangers: Vec<_> = list.all().filter(|(weight, _)| *weight == commands::Weight::Danger).collect();
+    assert!(matches!(dangers.as_slice(), [(_, off)] if off.id == "workspace-relay-off-0" && matches!(&off.act, Act::Ask(_))));
     let dom = cards_dom(&manager(ws));
     has(&dom, &["workspace-relay-through-0", "workspace-relay-look-0", "workspace-relay-check-0-0", "workspace-relay-check-0-1", "workspace-relay-copy-0", "workspace-relay-test-0", "workspace-relay-change-0", "workspace-relay-off-0"]);
     has_not(&dom, &["workspace-relay-direct-0", "workspace-relay-setup-0"]);
@@ -637,13 +640,15 @@ fn said_or_notice(ws: &Ws) -> String {
 }
 
 #[test]
-fn a_domain_without_a_ready_mail_server_says_so_and_has_no_button() {
+fn a_domain_without_a_ready_mail_server_says_so_and_its_button_is_held_with_the_same_reason() {
     let _words = crate::l10n::in_english();
     let (mut ws, _) = window();
     ws.workspace.servers[0].host_key = None;
+    let list = domain_commands(&ws, 0, "example.org");
+    assert_eq!(list.find("workspace-relay-setup-0").map(|command| &command.held), Some(&commands::Held::Because("azworkspace-relay-need-server".to_string())));
     let dom = cards_dom(&manager(ws));
     has(&dom, &["workspace-relay-direct-0", "workspace-relay-need-server-0"]);
-    has_not(&dom, &["workspace-relay-setup-0", "workspace-relay-test-0"]);
+    has_not(&dom, &["workspace-relay-test-0"]);
 }
 
 #[test]

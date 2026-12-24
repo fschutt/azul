@@ -6,6 +6,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -13,10 +14,10 @@ use azworkspace_core::checks::Level;
 
 use crate::{
     ws::{Field, Ws},
-    ws_actions::PathKind,
+    ws_actions::{Act, PathKind},
+    ws_commands::{card_bar, BUSY},
     ws_drive::{act, all_done, steps_of, DriveAct, DriveField, DriveSheet},
     ws_group_sheets::said,
-    ws_groups_ui::gbutton,
     ws_look::{self, area, button, card, controls, danger, dot, field, heading, muted, path_field, plain, primary},
     ws_servers::step_row,
 };
@@ -60,13 +61,26 @@ fn remove(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
+/// What can be done with the copy to the drive.
+fn commands(ws: &Ws) -> Commands<Act> {
+    let allowed = |command: Command<Act>| command.held_while(!ws.may_change_drive(), "azworkspace-drive-not-allowed");
+    let list = Commands::of("workspace-drive", t("azworkspace-drive-title"));
+    if !ws.workspace.drive.is_complete() {
+        return list.main(allowed(Command::new("workspace-drive-open", "azworkspace-drive-enter", "edit", act(DriveAct::Sheet(DriveSheet::Form)))));
+    }
+    let run = if all_done(ws) { "azworkspace-drive-run-again" } else { "azworkspace-drive-run" };
+    let names = ws.drive_ui.waiting.then(|| Command::new("workspace-drive-open-names", "azworkspace-drive-open-names", "dns", act(DriveAct::OpenNames)));
+    list.main(allowed(Command::new("workspace-drive-run", run, "play_arrow", act(DriveAct::Run))).held_while(ws.running > 0, BUSY))
+        .with_some(names)
+        .with(allowed(Command::new("workspace-drive-change", "azworkspace-drive-change", "edit", act(DriveAct::Sheet(DriveSheet::Form)))))
+        // the sheet asks
+        .danger(allowed(Command::new("workspace-drive-remove", "azworkspace-drive-remove", "delete", act(DriveAct::Sheet(DriveSheet::Remove)))))
+}
+
 /// The card of the Sync tab: what to give, or what was given and how far the steps got.
 pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
-    let busy = ws.running > 0;
-    let may = ws.may_change_drive();
     let setup = &ws.workspace.drive;
     let mut rows = vec![ws_look::heading_help(&t("azworkspace-drive-title"), &t("azworkspace-drive-info")).with_id("workspace-drive-title")];
-    let not_allowed = "azworkspace-drive-not-allowed";
     if setup.is_complete() {
         let key = setup.key_short().unwrap_or_default();
         rows.push(plain(&t_args("azworkspace-drive-summary", &[("bucket", Arg::from(setup.bucket.as_str())), ("region", Arg::from(setup.region.as_str())), ("key", Arg::from(key.as_str()))])).with_id("workspace-drive-summary"));
@@ -78,24 +92,10 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
         if ws.drive_ui.waiting {
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-drive-waiting"))]).with_id("workspace-drive-waiting"));
         }
-        let run_label = if all_done(ws) { "azworkspace-drive-run-again" } else { "azworkspace-drive-run" };
-        let run = if busy {
-            ws_look::idle_button(app, run_label, "workspace-drive-run", act(DriveAct::Run), "azworkspace-busy")
-        } else {
-            gbutton(app, run_label, "workspace-drive-run", act(DriveAct::Run), may, not_allowed)
-        };
-        let mut buttons = vec![run];
-        if ws.drive_ui.waiting {
-            buttons.push(button(app, "azworkspace-drive-open-names", "workspace-drive-open-names", act(DriveAct::OpenNames)));
-        }
-        buttons.push(gbutton(app, "azworkspace-drive-change", "workspace-drive-change", act(DriveAct::Sheet(DriveSheet::Form)), may, not_allowed));
-        buttons.push(gbutton(app, "azworkspace-drive-remove", "workspace-drive-remove", act(DriveAct::Sheet(DriveSheet::Remove)), may, not_allowed));
-        rows.push(controls(buttons));
-    } else {
-        rows.push(controls(vec![gbutton(app, "azworkspace-drive-enter", "workspace-drive-open", act(DriveAct::Sheet(DriveSheet::Form)), may, not_allowed)]));
     }
-    if !may {
-        rows.push(muted(&t(not_allowed)).with_id("workspace-drive-not-allowed"));
+    rows.push(card_bar(app, &commands(ws)));
+    if !ws.may_change_drive() {
+        rows.push(muted(&t("azworkspace-drive-not-allowed")).with_id("workspace-drive-not-allowed"));
     }
     rows.extend(crate::ws_drive_key::rows(ws, app));
     card("workspace-drive", rows)

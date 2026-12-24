@@ -69,7 +69,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_not_exists",
@@ -133,7 +133,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-use-relay"
+        "selector": ".offers-workspace-port25-use-relay"
       },
       {
         "op": "assert_exists",
@@ -145,7 +145,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_not_exists",
@@ -193,7 +193,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-use-relay"
+        "selector": ".offers-workspace-port25-use-relay"
       },
       {
         "op": "assert_exists",
@@ -201,15 +201,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-pick-hetzner"
+        "selector": ".offers-workspace-port25-pick-hetzner"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-pick-ovhcloud"
+        "selector": ".offers-workspace-port25-pick-ovhcloud"
       },
       {
         "op": "assert_not_exists",
@@ -277,7 +277,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_not_exists",
@@ -333,7 +333,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_not_exists",
@@ -381,7 +381,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-use-relay"
+        "selector": ".offers-workspace-port25-use-relay"
       },
       {
         "op": "assert_exists",
@@ -389,11 +389,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-change"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-support"
+        "selector": ".offers-workspace-port25-support"
       },
       {
         "op": "assert_exists",
@@ -421,7 +421,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-send"
+        "selector": ".offers-workspace-port25-send"
       },
       {
         "op": "assert_exists",
@@ -429,7 +429,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-pick-linode"
+        "selector": ".offers-workspace-port25-pick-linode"
       },
       {
         "op": "assert_not_exists",
@@ -501,7 +501,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-use-relay"
+        "selector": ".offers-workspace-port25-use-relay"
       },
       {
         "op": "assert_exists",
@@ -509,7 +509,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-port25-support"
+        "selector": ".offers-workspace-port25-support"
       },
       {
         "op": "assert_exists",
@@ -517,7 +517,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-port25-send"
+        "selector": ".offers-workspace-port25-send"
       },
       {
         "op": "find_node_by_text",

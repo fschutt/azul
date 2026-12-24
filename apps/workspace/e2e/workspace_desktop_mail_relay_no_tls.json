@@ -69,7 +69,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-port-587"
+        "selector": ".offers-workspace-relay-port-587"
       },
       {
         "op": "assert_not_exists",

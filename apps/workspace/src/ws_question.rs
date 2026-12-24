@@ -14,11 +14,14 @@ use crate::{
     ws_flow::FlowAct,
     ws_groups::PeopleAct,
     ws_look::{self, button, controls, danger, plain},
+    ws_mail_relay::RelayAct,
+    ws_mail_work::MailAct,
     ws_monitor::MonitorAct,
     ws_outside::OutAct,
     ws_pages::PagesAct,
     ws_site::SiteAct,
     ws_site_keys::KeysAct,
+    ws_sync::SyncAct,
     ws_team::TeamAct,
 };
 
@@ -56,6 +59,9 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let name = crate::ws_monitor::open_dashboard(ws).and_then(|dashboard| dashboard.panel(id).map(|panel| crate::ws_monitor::title_text(&panel.title))).unwrap_or_default();
             ("azworkspace-ask-panel-title", Words::new("azworkspace-ask-panel").arg("name", name), "azworkspace-graphs-remove")
         }
+        Act::Mail(MailAct::Relay(RelayAct::SwitchOff(domain))) => ("azworkspace-ask-relay-title", Words::new("azworkspace-ask-relay").arg("domain", domain), "azworkspace-relay-off"),
+        Act::Sync(SyncAct::Delete(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync").arg("address", address), "azworkspace-ask-sync-go"),
+        Act::Sync(SyncAct::Backlog(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync-old").arg("address", address), "azworkspace-sync-old-delete"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }
