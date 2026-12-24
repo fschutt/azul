@@ -406,6 +406,8 @@ pub struct Facts {
     pub kind: Kind,
     /// The column of the board, if the task has one.
     pub column: Option<Uid>,
+    /// When it came into that column, by the clock of whoever moved it: milliseconds since 1970.
+    pub moved: Option<u64>,
     /// Who does it.
     pub assignee: Option<Person>,
     /// Who asked for it.
@@ -449,6 +451,7 @@ impl Task {
             text: String::new(),
             kind: Kind::default(),
             column: None,
+            moved: None,
             assignee: None,
             reporter: None,
             priority: Priority::default(),
@@ -473,7 +476,10 @@ impl Task {
                 TaskCell::Title(title) => facts.title = title,
                 TaskCell::Text(text) => facts.text = text,
                 TaskCell::Kind(kind) => facts.kind = kind,
-                TaskCell::Column(column) => facts.column = Some(column),
+                TaskCell::Column(column) => {
+                    facts.column = Some(column);
+                    facts.moved = Some(change.when());
+                }
                 TaskCell::Assignee(person) => facts.assignee = person,
                 TaskCell::Reporter(person) => facts.reporter = person,
                 TaskCell::Priority(priority) => facts.priority = priority,

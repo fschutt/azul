@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::fakes_test::{fine, locked, Bucket, Disk, Files, Link, Roll, Way};
+use crate::fakes_test::{fine, locked, Bucket, Disk, Link, Roll, Way};
 
 const WEB: ProjectId = ProjectId(0xa);
 
@@ -72,7 +72,7 @@ fn a_number_that_cannot_be_crossed_out_is_not_given() {
     locked(&disk.0).is_full = true;
     let desk = Desk::new(WEB, &disk);
     assert_eq!(desk.give(&mut Roll(1), |_| false), Given::NotSaved(ShelfTrouble::Full));
-    *locked(&disk.0) = Files { is_full: false, ..locked(&disk.0).clone() };
+    locked(&disk.0).is_full = false;
     assert_eq!(take(&disk, 1), [1]);
 }
 

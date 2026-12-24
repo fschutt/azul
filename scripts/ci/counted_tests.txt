@@ -31,4 +31,4 @@ mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 # (counted in the sources, like the ones above.)
 together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
-tasks-core  | 64 | -       | -p azlin-tasks-core --features test-space
+tasks-core  | 66 | -       | -p azlin-tasks-core --features test-space
