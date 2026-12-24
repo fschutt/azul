@@ -717,7 +717,7 @@ pub(crate) fn build(pane: ReadingPane, look: &ReadingPaneLook) -> Dom {
         .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
         .with_css_props(part(READING_PANE_BLOCK_BASE, &look.header))
         .with_children(DomVec::from_vec(alloc::vec![
-            crate::widgets::widget_p_with_text(subject.clone())
+            crate::widgets::widget_p_content_with_text(subject.clone())
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(SUBJECT_CLASS))
                 .with_css_props(part(&[], &look.subject)),
             sender_line,
@@ -764,7 +764,7 @@ pub(crate) fn build(pane: ReadingPane, look: &ReadingPaneLook) -> Dom {
                         )))
                         .with_ids_and_classes(IdOrClassVec::from_const_slice(FIELD_KEY_CLASS))
                         .with_css_props(part(PANE_KEY_BASE, &look.field_key)),
-                        crate::widgets::widget_p_with_text(pair.value.clone())
+                        crate::widgets::widget_p_content_with_text(pair.value.clone())
                             .with_ids_and_classes(IdOrClassVec::from_const_slice(FIELD_VALUE_CLASS))
                             .with_css_props(part(PANE_VALUE_BASE, &look.field_value)),
                     ]))
