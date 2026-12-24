@@ -14,13 +14,14 @@
 use std::{net::IpAddr, time::Instant};
 
 use crate::{
-    edge::{Most, Rules},
+    address::{address_key, address_text},
+    edge::{At, Most, Rate, Rules},
     http,
     line::{
-        counts::{network_of, Charged, Counts, Rate, Who},
+        counts::{network_of, Charged, Counts, Who},
         NETWORK,
     },
-    server::{address_key, address_text, Shared},
+    server::Shared,
     site::Site,
 };
 
@@ -30,15 +31,6 @@ const MINUTE_S: u64 = 60;
 /// What all visitors who find no place of their own may do together, in times of what one may. With the rate of one, whoever fills the places
 /// would lock out everybody who comes after him.
 const REST: u64 = 100;
-
-/// Where a request is counted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum At {
-    /// Every request, before anything is looked for.
-    Door,
-    /// One that the app is to answer, before it is asked.
-    App,
-}
 
 /// What the limits say of a request.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1098,6 +1098,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-optimize",
  "azlin-sdt",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
@@ -2662,6 +2663,16 @@ dependencies = [
  "azul-dll",
  "chrono",
  "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-tasks-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-space-kit",
+ "azlin-storage",
  "serde",
  "serde_json",
 ]

@@ -2,7 +2,7 @@
 # `install --ssh`, `package`, `connect`, `follow`, `deploy`, `cert`, `serve`, and the signed records (`control-key`, `set`, `site remove`) against the sshd of a CI runner: it edits
 # ~/.ssh, adds a user and a service, and opens a port. Runners only. The proxy serves the site smoke.test; a second
 # site, two.test, joins at the end.
-#   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
+#   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features --features server)> <link_sim example>
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
 azproxy="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"

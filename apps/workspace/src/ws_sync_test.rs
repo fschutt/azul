@@ -428,3 +428,21 @@ fn a_failed_change_or_a_cut_status_takes_no_mailbox_out_of_the_rules() {
         assert_eq!(rules_of(&ws, &[]).mailboxes.len(), 2, "{state} {error:?}");
     }
 }
+
+#[test]
+fn turning_the_deleting_on_asks_and_turning_it_off_does_not() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let address = addresses(&ws)[0].clone();
+    assert!(matches!(asked(SyncAct::Delete(address.clone(), true)), Act::Ask(_)));
+    assert_ne!(crate::ws_question::words(&ws, &Act::Sync(SyncAct::Delete(address.clone(), true))).0, "azworkspace-ask-title", "the question says what is deleted");
+    press(&mut ws, SyncAct::Look);
+    let own = match &look(&ws).program {
+        Program::Running(status) => MailboxStatus { held: false, ..status.mailboxes[0].clone() },
+        Program::Missing | Program::Idle => panic!("the sample runs"),
+    };
+    let list = mailbox_commands(&ws, "workspace-sync-0", &address, &own);
+    assert!(list.find("workspace-sync-0-stop").is_some() && list.find("workspace-sync-0-back").is_some() && list.find("workspace-sync-0-go-on").is_none());
+    let list = mailbox_commands(&ws, "workspace-sync-0", &address, &MailboxStatus { held: true, ..own });
+    assert_eq!(list.main_command().map(|command| command.id.as_str()), Some("workspace-sync-0-go-on"));
+}

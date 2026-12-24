@@ -1473,14 +1473,14 @@ jobs:
 
       # azproxy twice. The first run is the program as the owner installs it, with `install` and `connect`
       # (the ssh layer of AzWorkspace, scripted in the tests). The second run is the program that runs ON the
-      # server, `--no-default-features`: serve, sync, status, keygen. The simulator of the public link is in the
+      # server, `--no-default-features --features server`: serve, sync, status, keygen. The simulator of the public link is in the
       # tests of both. The `link-sim` feature only adds an example, so no test needs it.
       - name: Run azlin-azproxy tests (with install, and the server side alone)
         run: |
           set -o pipefail
           cargo test -p azlin-azproxy --no-fail-fast 2>&1 | tee azlin-azproxy-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azproxy-tests.txt
-          cargo test -p azlin-azproxy --no-default-features --no-fail-fast 2>&1 | tee azlin-azproxy-server-tests.txt
+          cargo test -p azlin-azproxy --no-default-features --features server --no-fail-fast 2>&1 | tee azlin-azproxy-server-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azproxy-server-tests.txt
 
       # AzCI as a node runs it: the command line only, without azul (`--no-default-features`), with the database of

@@ -2,7 +2,11 @@
 //! screens open the section that took their place; and the app starts in Flora with no settings file.
 
 use super::*;
-use crate::ws_nav::Section;
+use crate::{
+    ws_actions::Act,
+    ws_flow::{Flow, FlowAct},
+    ws_nav::Section,
+};
 
 fn manager() -> Manager {
     Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
@@ -38,7 +42,7 @@ fn every_start_opens_the_frame_and_never_the_install_by_itself() {
         m.ws.set_phone(case.phone);
         begin(&mut m, None, case.applying);
         assert_eq!(shows(&m), Shows::Frame, "{}: the frame", case.name);
-        assert!(!m.install_open, "{}: the install waits for the card's button", case.name);
+        assert_eq!(m.ws.flows.shown(), None, "{}: the install waits for the card's button", case.name);
         assert_eq!(m.ws.section, case.section, "{}", case.name);
         if case.section == Section::Overview {
             let page = crate::ws_overview::page(&m, &app, &m.ws.lines());
@@ -53,7 +57,8 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
     for applying in [false, true] {
         assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 1));
-        assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 2));
+        assert_eq!(start_place(Some("settings"), applying), (Section::Settings, 0));
+        assert_eq!(start_place(Some("channel"), applying), (Section::Updates, 2));
         let (section, tab) = start_place(Some("requests"), applying);
         assert_eq!((section, section.view_at(tab)), (Section::Pages, crate::ws_nav::View::Requests));
     }
@@ -64,21 +69,23 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
     assert_eq!(start_place(None, true), (Section::Updates, 1), "an app that asked for its update");
     for name in SCREENS {
         let (section, _) = start_place(Some(name), false);
-        assert!(matches!(section, Section::Overview | Section::Updates), "{name}");
+        assert!(matches!(section, Section::Overview | Section::Updates | Section::Settings), "{name}");
     }
 }
 
-/// On a phone the views of a section are folded away, so Updates shows the servers first; what is about the apps still opens them.
+/// The name of the area opens its own page; what is about the apps opens them.
 #[test]
-fn updates_shows_the_servers_first_and_an_apps_line_opens_the_apps() {
+fn updates_opens_its_own_page_and_an_apps_line_opens_the_apps() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
     m.ws.open_section(Section::Updates);
-    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Fleet, "workspace"));
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Updates, "workspace"));
     begin(&mut m, Some("apps"), false);
     assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Apps, "apps"));
+    begin(&mut m, Some("channel"), false);
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Channel, "channel"));
     begin(&mut m, Some("settings"), false);
-    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Channel, "settings"));
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::General, "settings"));
 }
 
 #[test]
@@ -86,14 +93,22 @@ fn the_card_opens_the_install_on_a_computer_and_finish_lands_in_updates() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
     wizard::open(&mut m);
-    assert!(m.install_open);
+    assert_eq!(m.ws.flows.shown(), Some(Flow::Apps));
     assert_eq!(place_name(&m), "wizard");
-    wizard::cancel(&mut m);
-    assert!(!m.install_open, "Cancel on the first step closes it");
+    let app = RefAny::new(0u8);
+    let discard = Act::Flow(FlowAct::Discard(Flow::Apps));
+    let cancel = |m: &Manager| ws_flow::press_of(m, &app, ws_flow::Button::Cancel);
+    assert_eq!(cancel(&m), Some(ws_flow::Press::Act(Box::new(discard.clone()))), "nothing was picked on the first step");
+    m.wizard.step = model::Step::Components;
+    assert_eq!(cancel(&m), Some(ws_flow::Press::Act(Box::new(Act::Ask(Box::new(discard.clone()))))), "what was picked is asked about");
+    m.wizard.step = model::Step::Installing;
+    assert_eq!(cancel(&m), None, "an install that runs is not cut");
+    ws_actions::reduce(&mut m.ws, discard);
+    assert!(m.ws.flows.shown().is_none() && !m.ws.flows.is_begun(Flow::Apps));
     let mut phone = manager();
     phone.ws.set_phone(true);
     wizard::open(&mut phone);
-    assert!(!phone.install_open, "a phone installs no apps");
+    assert_eq!(phone.ws.flows.shown(), None, "a phone installs no apps");
 }
 
 #[test]

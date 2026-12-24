@@ -1,22 +1,23 @@
+//! What stands on the pages of "Add server", on a desktop and on a phone. The ids are the ones of the scenes.
+
 use std::path::PathBuf;
 
 use azul_appkit::azlin_config::AzlinConfig;
-use azworkspace_core::{admin_model::Workspace, limits::Limits};
+use azworkspace_core::{admin_model::Workspace, limits::Limits, vm::{model::ProviderId, vendors::{PageLanguage, VENDORS}}};
 
 use super::*;
 use crate::{
     has_id,
     ws::Services,
-    ws_e2e::press,
-    ws_e2e_vm::{confirmation_of, offers_of, order_only, start},
-    ws_vm_fakes::Lose,
+    ws_e2e::press as push,
+    ws_e2e_vm::{earlier, server_at, start},
 };
 
 fn app() -> RefAny {
     RefAny::new(())
 }
 
-/// A window on "Order server" (the scene's own folder, named by the test).
+/// A window on "Add server" (the scene's own folder, named by the test).
 fn manager(name: &str, role: Role) -> Manager {
     let (config, _) = AzlinConfig::parse("{}");
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
@@ -26,161 +27,158 @@ fn manager(name: &str, role: Role) -> Manager {
     m
 }
 
+/// The flow as it stands in the window, with its frame.
+fn drawn(m: &Manager) -> Dom {
+    ws_flow::on_show(m, &app()).expect("the flow is shown")
+}
+
 #[test]
-fn the_list_has_every_provider_with_two_lights_and_a_question_mark_for_each() {
+fn every_vendor_has_a_price_two_lights_and_one_button_and_the_sort_order_is_on_the_page() {
     let _words = crate::l10n::in_english();
-    for role in [Role::Mail, Role::Pages, Role::Runner] {
-        let m = manager("list", role);
-        let dom = page(&m, &app());
-        assert!(has_id(&dom, "workspace-page-order"));
-        for id in ["workspace-order-role-mail", "workspace-order-role-pages", "workspace-order-role-runner"] {
-            assert!(has_id(&dom, id), "{id}");
-        }
-        for line in list::lines(role, &m.ws.vm.offers) {
-            let entry = line.entry.id;
-            for id in [format!("workspace-order-provider-{entry}"), format!("workspace-order-help-{entry}-in"), format!("workspace-order-help-{entry}-out")] {
-                assert!(has_id(&dom, &id), "{role:?}: {id}");
+    for phone in [false, true] {
+        for role in [Role::Mail, Role::Pages, Role::Runner] {
+            let mut m = manager("list", role);
+            m.ws.phone = phone;
+            let dom = drawn(&m);
+            assert_eq!(has_id(&dom, "workspace-vendor-role"), m.ws.vm.asks_role == AsksRole::Yes);
+            for id in ["workspace-flow-server", "workspace-vendor-role", "workspace-vendor-sort", "workspace-vendor-you-pay", "workspace-vendor-read-on", "workspace-vendor-own", "workspace-flow-cancel", "workspace-flow-main"] {
+                assert!(has_id(&dom, id), "{role:?}, phone {phone}: {id}");
             }
-            // only a provider the app orders from has a button to go on
-            assert_eq!(has_id(&dom, &format!("workspace-order-pick-{entry}")), line.can_order(), "{role:?}: {entry}");
+            assert!(!has_id(&dom, "workspace-flow-back"), "nothing is before the list");
+            for vendor in &VENDORS {
+                for id in [format!("workspace-vendor-{}", vendor.id), format!("workspace-vendor-open-{}", vendor.id), format!("workspace-vendor-help-{}-in", vendor.id), format!("workspace-vendor-help-{}-out", vendor.id)] {
+                    assert!(has_id(&dom, &id), "{role:?}: {id}");
+                }
+            }
         }
     }
 }
 
 #[test]
-fn a_provider_that_is_only_compared_has_no_button_to_order() {
+fn the_list_stands_in_the_order_the_person_chose() {
     let _words = crate::l10n::in_english();
-    let m = manager("facts", Role::Mail);
-    let lines = list::lines(Role::Mail, &m.ws.vm.offers);
-    assert!(lines.iter().any(|line| !line.can_order()), "the list keeps providers the app does not order from, to compare");
-    assert!(lines.iter().any(|line| line.can_order()));
+    let mut m = manager("sort", Role::Mail);
+    let ids = |m: &Manager| list::lines(m.ws.vm.role, m.ws.vm.sort, &|id| crate::ws_vm_measured::probe_of(&m.ws, id)).iter().map(|line| line.vendor.id).collect::<Vec<_>>();
+    let by_price = ids(&m);
+    push(&mut m.ws, act(VmAct::SortBy(Sort::Name)));
+    let by_name = ids(&m);
+    assert_ne!(by_price, by_name);
+    let mut sorted = by_name.clone();
+    sorted.sort_by_key(|id| azworkspace_core::vm::vendors::vendor(id).map(|vendor| vendor.name.to_lowercase()));
+    assert_eq!(by_name, sorted);
 }
 
 #[test]
-fn the_offers_of_one_provider_have_a_choose_button_each_and_the_way_back() {
+fn next_waits_until_a_vendor_was_opened_and_the_page_has_its_steps_and_the_key() {
     let _words = crate::l10n::in_english();
-    let mut m = manager("offers", Role::Mail);
-    offers_of(&mut m.ws, ProviderId::Hetzner);
-    let dom = page(&m, &app());
-    for id in ["workspace-order-back", "workspace-order-forget", "workspace-order-reload", "workspace-order-hide-out", "workspace-order-europe", "workspace-order-sort-cheapest", "workspace-order-sort-place", "workspace-order-choose-0", "workspace-order-offer-0"] {
+    for vendor in &VENDORS {
+        let mut m = manager(&format!("make-{}", vendor.id), Role::Mail);
+        assert!(matches!(flow_page(&m, &app()).main, Main::Held { .. }), "nothing was chosen");
+        push(&mut m.ws, act(VmAct::Open(vendor.id)));
+        let dom = drawn(&m);
+        for id in ["workspace-vendor-steps", "workspace-key-copy", "workspace-flow-back", "workspace-flow-main"] {
+            assert!(has_id(&dom, id), "{}: {id}", vendor.id);
+        }
+        let steps = steps_of(vendor);
+        assert_eq!(steps.len(), vendor.steps.len());
+        for step in &steps {
+            assert!(!step.contains("azworkspace-") && !step.contains("{$"), "{}: {step}", vendor.id);
+        }
+        assert!(steps.iter().any(|step| step.contains(vendor.button(PageLanguage::English)) || vendor.first == FirstWay::NotSaid), "{}: the button that orders is named", vendor.id);
+        push(&mut m.ws, act(VmAct::Next));
+        assert!(has_id(&drawn(&m), "workspace-server-host"));
+        assert_eq!(has_id(&drawn(&m), "workspace-vendor-password"), vendor.first != FirstWay::Key, "{}", vendor.id);
+    }
+}
+
+#[test]
+fn every_text_of_a_vendor_has_words() {
+    let _words = crate::l10n::in_english();
+    for vendor in &VENDORS {
+        for text in country_names(vendor).into_iter().chain([size_of(&vendor.plan), terms(&vendor.plan)]) {
+            assert!(!text.contains("azworkspace-"), "{}: {text}", vendor.id);
+        }
+    }
+    assert!(!read_on().contains("azworkspace-"));
+}
+
+#[test]
+fn a_key_that_was_not_made_says_why_and_can_be_made_again() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("no-key", Role::Mail);
+    push(&mut m.ws, act(VmAct::Own));
+    m.ws.vm.key = KeyState::Failed(azworkspace_core::words::Words::new("azworkspace-vmp-no-key"));
+    let dom = drawn(&m);
+    assert!(has_id(&dom, "workspace-vendor-key-failed") && has_id(&dom, "workspace-vendor-key-again") && !has_id(&dom, "workspace-key-copy"));
+    m.ws.vm.key = KeyState::Making;
+    assert!(has_id(&drawn(&m), "workspace-vendor-key-wait"));
+}
+
+#[test]
+fn a_server_of_ones_own_may_take_a_key_of_ones_own() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("own", Role::Mail);
+    push(&mut m.ws, act(VmAct::Own));
+    assert!(has_id(&drawn(&m), "workspace-key-paste"));
+    m.ws.vm.pasted = Some(KeyRef { generated: false, ..crate::ws_e2e::made_key() });
+    let dom = drawn(&m);
+    assert!(has_id(&dom, "workspace-key-make") && !has_id(&dom, "workspace-key-paste"));
+}
+
+#[test]
+fn the_user_and_the_port_are_out_of_sight_until_somebody_wants_them() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("more", Role::Mail);
+    push(&mut m.ws, act(VmAct::Own));
+    push(&mut m.ws, act(VmAct::Next));
+    let dom = drawn(&m);
+    assert!(has_id(&dom, "workspace-server-advanced") && !has_id(&dom, "workspace-server-port"));
+    push(&mut m.ws, act(VmAct::More));
+    let dom = drawn(&m);
+    assert!(has_id(&dom, "workspace-server-port") && has_id(&dom, "workspace-server-user"));
+}
+
+#[test]
+fn the_code_of_the_server_stands_on_the_page_and_the_main_button_waits_for_the_answer() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("code", Role::Mail);
+    server_at(&mut m.ws, "hetzner", "203.0.113.20");
+    assert!(asks_code(&m.ws) && !crate::ws_sheet::is_open(&m.ws), "no sheet lies over the flow");
+    let dom = drawn(&m);
+    for id in ["workspace-hostkey", "workspace-hostkey-yes", "workspace-hostkey-no", "workspace-flow-back"] {
         assert!(has_id(&dom, id), "{id}");
     }
-    assert!(!has_id(&dom, "workspace-order-no-offers"));
-    assert!(!has_id(&dom, "workspace-order-sending"));
+    assert!(!has_id(&dom, "workspace-flow-cancel"), "the server is in the list");
+    assert!(matches!(flow_page(&m, &app()).main, Main::Held { .. }));
+    push(&mut m.ws, Act::ConfirmHostKey);
+    let page = flow_page(&m, &app());
+    assert!(matches!(page.main, Main::Go { .. }) && page.back.is_none(), "it is the right server");
+    assert!(!has_id(&drawn(&m), "workspace-hostkey"));
 }
 
 #[test]
-fn a_filter_that_leaves_nothing_says_there_are_no_offers() {
+fn a_server_that_left_the_list_meanwhile_leaves_a_page_with_a_way_out() {
     let _words = crate::l10n::in_english();
-    let mut m = manager("no-offers", Role::Mail);
-    offers_of(&mut m.ws, ProviderId::Hetzner);
-    m.ws.vm.wish.min_memory_mb = u32::MAX;
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-order-no-offers"));
-    assert!(!has_id(&dom, "workspace-order-choose-0"));
+    let mut m = manager("gone", Role::Mail);
+    server_at(&mut m.ws, "hetzner", "203.0.113.20");
+    let id = m.ws.vm.added.clone().expect("a server");
+    push(&mut m.ws, Act::RemoveServer(id));
+    m.ws.sheet = Sheet::None;
+    assert!(has_id(&drawn(&m), "workspace-server-gone"));
+    assert!(matches!(flow_page(&m, &app()).main, Main::Go { .. }));
 }
 
 #[test]
-fn the_token_step_has_one_field_for_the_token_and_one_button() {
+fn the_servers_of_an_earlier_version_can_be_ended_on_the_page_of_the_servers() {
     let _words = crate::l10n::in_english();
-    let mut m = manager("token", Role::Mail);
-    press(&mut m.ws, Act::Vm(VmAct::Provider(ProviderId::Hetzner)));
-    let dom = page(&m, &app());
-    for id in ["workspace-order-token", "workspace-order-token-go", "workspace-order-back"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-    assert!(!has_id(&dom, "workspace-order-choose-0"));
-}
-
-#[test]
-fn the_guided_path_has_the_places_the_plans_of_one_place_the_key_the_address_and_the_watch() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("guided", Role::Mail);
-    press(&mut m.ws, Act::Vm(VmAct::Provider(ProviderId::BuyVm)));
-    let dom = page(&m, &app());
-    for region in guided::BUYVM_REGIONS.iter() {
-        assert!(has_id(&dom, &format!("workspace-order-region-{}", region.id)), "{}", region.id);
-    }
-    for plan in guided::BUYVM_PLANS.iter() {
-        assert_eq!(has_id(&dom, &format!("workspace-order-shop-{}", plan.pid)), plan.region == m.ws.vm.region, "plan {}", plan.pid);
-    }
-    for id in ["workspace-order-public-key", "workspace-order-copy-key", "workspace-order-address", "workspace-order-address-go", "workspace-order-watch", "workspace-order-back"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-}
-
-#[test]
-fn the_guided_path_waits_for_the_key_and_shows_no_key_before_it_is_made() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("guided-wait", Role::Mail);
-    m.ws.vm.step = Step::Guided;
-    let dom = page(&m, &app());
-    assert!(!has_id(&dom, "workspace-order-public-key"));
-    assert!(has_id(&dom, "workspace-order-address-go"));
-}
-
-#[test]
-fn an_order_that_is_sent_is_a_card_at_the_top_and_the_confirmation_is_not_on_the_page() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("sending", Role::Mail);
-    m.ws.vm.sending = true;
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-order-sending"));
-    assert!(!has_id(&dom, "workspace-order-confirm"), "the one button that orders is on the sheet, not on the page");
-}
-
-#[test]
-fn an_order_that_waits_says_it_is_waiting_and_has_no_button_to_dismiss_or_look() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("waiting", Role::Mail);
-    confirmation_of(&mut m.ws, ProviderId::Hetzner);
-    let _left = order_only(&mut m.ws);
-    let seq = m.ws.vm.made[0].seq;
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, &format!("workspace-order-made-{seq}")));
-    assert!(!has_id(&dom, "workspace-order-look"));
-    assert!(!has_id(&dom, "workspace-order-dismiss"));
-    assert!(!has_id(&dom, "workspace-order-confirm"));
-}
-
-#[test]
-fn an_order_with_an_unknown_end_can_be_looked_at_again_and_dismissed() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("unknown", Role::Mail);
-    confirmation_of(&mut m.ws, ProviderId::Hetzner);
-    m.ws.services.vm.world.as_ref().expect("a sample web").lose_next_create(Lose::Before);
-    let _left = order_only(&mut m.ws);
-    let seq = m.ws.vm.made[0].seq;
-    let dom = page(&m, &app());
-    for id in [format!("workspace-order-made-{seq}"), "workspace-order-look".to_string(), "workspace-order-dismiss".to_string()] {
-        assert!(has_id(&dom, &id), "{id}");
-    }
-}
-
-#[test]
-fn a_server_that_is_ready_has_a_button_to_open_it_among_the_servers() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("ready", Role::Mail);
-    confirmation_of(&mut m.ws, ProviderId::Hetzner);
-    let words = m.ws.vm.confirm.as_ref().expect("an order").shown();
-    press(&mut m.ws, Act::Vm(VmAct::Order(words)));
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-order-open-server"));
-    assert!(!has_id(&dom, "workspace-order-set-up"));
-    // it costs money until it is ended: the way is on its card
-    let seq = m.ws.vm.made.last().expect("an order").seq;
-    assert!(has_id(&dom, &format!("workspace-order-end-{seq}")));
-    assert!(!has_id(&dom, "workspace-order-cancel-at"));
-}
-
-#[test]
-fn on_a_phone_the_page_has_the_same_buttons() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager("phone", Role::Mail);
-    m.ws.phone = true;
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-page-order"));
-    for line in list::lines(Role::Mail, &m.ws.vm.offers) {
-        assert!(has_id(&dom, &format!("workspace-order-help-{}-in", line.entry.id)));
-    }
+    let mut m = manager("earlier", Role::Pages);
+    // one with a row, one whose answer was lost, and one that costs nothing any more
+    let mine = earlier(&mut m.ws, ProviderId::Hetzner, 1, VmState::Ready).expect("a server");
+    earlier(&mut m.ws, ProviderId::Linode, 2, VmState::Unknown).expect("a server");
+    earlier(&mut m.ws, ProviderId::Vultr, 3, VmState::Deleted).expect("a server");
+    m.ws.server_open = server_of(&m.ws, &mine).map(|server| server.id.clone());
+    let dom = crate::ws_servers::page(&m, &app(), &[]);
+    assert!(azul_appkit::commands::offered(&dom).iter().any(|id| id == "workspace-order-end-1") && !has_id(&dom, "workspace-order-made-1"), "on its row");
+    assert!(has_id(&dom, "workspace-order-made-2") && has_id(&dom, "workspace-order-end-2"));
+    assert!(!has_id(&dom, "workspace-order-made-3") && !has_id(&dom, "workspace-order-end-3"));
 }

@@ -208,6 +208,7 @@ fn a_letter_in_a_line_with_room_lays_nothing_out() {
 fn a_letter_in_a_box_as_wide_as_its_text_lays_the_page_out() {
     for (name, css) in [
         ("beside", ".around { display: flex; flex-direction: row; }"),
+        ("centred in a column", ".around { display: flex; flex-direction: column; align-items: center; }"),
         ("on a line", ".edit { display: inline-block; }"),
         ("in a row that wraps, as wide as its text", ".around { display: flex; flex-direction: row; flex-wrap: wrap; }"),
         ("floating", ".edit { float: left; white-space: nowrap; }"),

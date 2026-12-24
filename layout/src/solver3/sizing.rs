@@ -33,11 +33,12 @@ use crate::{
         StyleProperties, UnifiedConstraints,
     },
     solver3::{
+        calc::UnitSizes,
         fc::split_text_for_whitespace,
         geometry::{BoxProps, IntrinsicSizes, WritingModeContext},
         getters::{
             get_css_box_sizing, get_css_height, get_css_width, get_direction_property,
-            get_display_property, get_element_font_size, get_flex_direction, get_float,
+            get_display_property, get_flex_direction, get_float,
             get_style_properties, get_style_properties_with, get_text_orientation_property,
             get_writing_mode, MultiValue,
         },
@@ -55,7 +56,7 @@ const FALLBACK_MAX_CONTENT_HEIGHT: f32 = 20.0;
 
 /// Resolves a min/max sizing `PixelValue`, falling back to percentage-against-
 /// containing-block resolution (with box-model adjustment) when the value is a
-/// percentage rather than an absolute length.
+/// percentage. `units` are those of the box.
 ///
 /// `is_horizontal` selects which axis of `box_props` (left/right vs top/bottom)
 /// is subtracted during percentage resolution.
@@ -64,10 +65,9 @@ fn resolve_px_with_box_model(
     containing: f32,
     box_props: &BoxProps,
     is_horizontal: bool,
-    em: f32,
-    rem: f32,
+    units: &UnitSizes,
 ) -> Option<f32> {
-    if let Some(v) = super::calc::resolve_pixel_value_no_percent(px, em, rem) {
+    if let Some(v) = units.px(px) {
         return Some(v);
     }
 
@@ -697,9 +697,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
             let node_state =
                 &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
 
-            // Resolve em against the element's OWN font-size and rem against the root.
-            let em = get_element_font_size(self.ctx.styled_dom, dom_id, node_state);
-            let rem = super::getters::get_root_font_size(self.ctx.styled_dom, node_state);
+            let units = UnitSizes::of(self.ctx.styled_dom, dom_id, self.ctx.viewport_size);
 
             // css-sizing-3 §5.2.1: a box with a DEFINITE preferred size
             // contributes exactly that size — its min- and max-content are
@@ -738,12 +736,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 if let MultiValue::Exact(LayoutWidth::Px(px)) =
                     get_css_width(self.ctx.styled_dom, dom_id, node_state)
                 {
-                    if let Some(mut w) = super::calc::resolve_pixel_value_no_percent(&px, em, rem)
-                        .map(|v| {
-                            super::getters::zoomed_length(self.ctx.styled_dom, dom_id, px.metric, v)
-                        })
-                        .filter(|_| !is_table_cell)
-                    {
+                    if let Some(mut w) = units.px(&px).filter(|_| !is_table_cell) {
                         if box_sizing == LayoutBoxSizing::BorderBox {
                             w = (w
                                 - bp.border.left
@@ -762,11 +755,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 if let MultiValue::Exact(LayoutHeight::Px(px)) =
                     get_css_height(self.ctx.styled_dom, dom_id, node_state)
                 {
-                    if let Some(mut h) = super::calc::resolve_pixel_value_no_percent(&px, em, rem)
-                        .map(|v| {
-                            super::getters::zoomed_length(self.ctx.styled_dom, dom_id, px.metric, v)
-                        })
-                    {
+                    if let Some(mut h) = units.px(&px) {
                         if box_sizing == LayoutBoxSizing::BorderBox {
                             h = (h
                                 - bp.border.top
@@ -795,16 +784,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                         node_state,
                     ) {
                         if let Some(mut cap) =
-                            super::calc::resolve_pixel_value_no_percent(&mw.inner, em, rem)
-                                .map(|v| {
-                                    super::getters::zoomed_length(
-                                        self.ctx.styled_dom,
-                                        dom_id,
-                                        mw.inner.metric,
-                                        v,
-                                    )
-                                })
-                                .filter(|v| v.is_finite() && *v < f32::MAX / 2.0)
+                            units.px(&mw.inner).filter(|v| v.is_finite() && *v < f32::MAX / 2.0)
                         {
                             if box_sizing == LayoutBoxSizing::BorderBox {
                                 cap = (cap
@@ -824,16 +804,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
             if let MultiValue::Exact(mw) =
                 get_css_min_width(self.ctx.styled_dom, dom_id, node_state)
             {
-                if let Some(mut min_w) =
-                    super::calc::resolve_pixel_value_no_percent(&mw.inner, em, rem).map(|v| {
-                        super::getters::zoomed_length(
-                            self.ctx.styled_dom,
-                            dom_id,
-                            mw.inner.metric,
-                            v,
-                        )
-                    })
-                {
+                if let Some(mut min_w) = units.px(&mw.inner) {
                     // Intrinsics are CONTENT sizes: a border-box min-width
                     // sheds its border and padding, as `width` and
                     // `max-width` do above (a `min-width: 300px` border box
@@ -860,16 +831,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
             if let MultiValue::Exact(mh) =
                 get_css_min_height(self.ctx.styled_dom, dom_id, node_state)
             {
-                if let Some(min_h) = super::calc::resolve_pixel_value_no_percent(&mh.inner, em, rem)
-                    .map(|v| {
-                        super::getters::zoomed_length(
-                            self.ctx.styled_dom,
-                            dom_id,
-                            mh.inner.metric,
-                            v,
-                        )
-                    })
-                {
+                if let Some(min_h) = units.px(&mh.inner) {
                     intrinsic.min_content_height = intrinsic.min_content_height.max(min_h);
                     intrinsic.max_content_height = intrinsic.max_content_height.max(min_h);
                 }
@@ -1898,7 +1860,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 if let Some(column) = columns.get_mut(cell.column) {
                     let width = cell_node.and_then(|cn| cn.dom_node_id).map_or(
                         SpecifiedWidth::Auto,
-                        |dom| specified_width(self.ctx.styled_dom, dom, h_extras),
+                        |dom| specified_width(self.ctx.styled_dom, dom, h_extras, self.ctx.viewport_size),
                     );
                     column.add_cell(cell_min, cell_max, width);
                 }
@@ -1922,6 +1884,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 tree,
                 &grid.column_boxes,
                 grid.columns.len(),
+                self.ctx.viewport_size,
             ))
         {
             accumulator.add_width(width);
@@ -1940,7 +1903,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                     let bp = cn.box_props.unpack();
                     let h_extras =
                         bp.padding.left + bp.padding.right + bp.border.left + bp.border.right;
-                    Some(specified_width(self.ctx.styled_dom, dom_id, h_extras))
+                    Some(specified_width(self.ctx.styled_dom, dom_id, h_extras, self.ctx.viewport_size))
                 })
                 .unwrap_or(SpecifiedWidth::Auto);
             super::table_width::distribute_spanning_cell(
@@ -2382,18 +2345,9 @@ fn process_layout_children<T: ParsedFontTrait>(
                     // block height is auto (cyclic percentage contribution)
                     // +spec:height-calculation:7d807b - css-sizing-3 §5.2.1: percentage heights
                     // behave as auto during intrinsic sizing (cyclic percentage contribution)
-                    // Resolve em/rem against the element's own + root font-size (see width above).
-                    let em = get_element_font_size(ctx.styled_dom, child_dom_id, node_state);
-                    let rem = super::getters::get_root_font_size(ctx.styled_dom, node_state);
-                    super::calc::resolve_pixel_value_no_percent(&px, em, rem)
-                        .map_or(intrinsic_sizes.max_content_height, |v| {
-                            super::getters::zoomed_length(
-                                ctx.styled_dom,
-                                child_dom_id,
-                                px.metric,
-                                v,
-                            )
-                        })
+                    UnitSizes::of(ctx.styled_dom, child_dom_id, ctx.viewport_size)
+                        .px(&px)
+                        .unwrap_or(intrinsic_sizes.max_content_height)
                 }
                 // is equivalent to automatic size
                 MultiValue::Exact(LayoutHeight::MinContent) => intrinsic_sizes.max_content_height,
@@ -3268,6 +3222,7 @@ pub fn calculate_used_size_for_node(
     };
 
     let node_state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
+    let units = UnitSizes::of(styled_dom, id, *viewport_size);
     let css_width = get_css_width(styled_dom, id, node_state);
     let css_height = get_css_height(styled_dom, id, node_state);
     let writing_mode = get_writing_mode(styled_dom, id, node_state);
@@ -3562,19 +3517,7 @@ pub fn calculate_used_size_for_node(
             }
         }
         LayoutWidth::Px(px) => {
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let rem = super::getters::get_root_font_size(styled_dom, node_state);
-            // CSS `zoom` scales an absolute length (LAYOUT7).
-            let pixels_opt = super::calc::resolve_pixel_value_no_percent_with_viewport(
-                &px,
-                em,
-                rem,
-                viewport_size.width,
-                viewport_size.height,
-            )
-            .map(|v| super::getters::zoomed_length(styled_dom, id, px.metric, v));
-
-            pixels_opt.unwrap_or_else(|| {
+            units.px(&px).unwrap_or_else(|| {
                 px.to_percent().map_or(intrinsic.max_content_width, |p| {
                     // css-sizing-3 §5.2.1: a percentage against an indefinite
                     // size behaves as auto — the contribution of the pass's
@@ -3603,8 +3546,6 @@ pub fn calculate_used_size_for_node(
         // fit-content() sizing values css-sizing-3 §3.2: fit-content(<length-percentage>) =
         // min(max-content, max(min-content, <length-percentage>))
         LayoutWidth::FitContent(px) => {
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let rem = super::getters::get_root_font_size(styled_dom, node_state);
             // An indefinite basis travels as NaN: a percent argument then
             // resolves to NaN, the fit-content formula propagates it, and the
             // non-finite net below lands on the content contribution — the
@@ -3612,12 +3553,12 @@ pub fn calculate_used_size_for_node(
             let arg = super::calc::resolve_pixel_value_with_viewport(
                 &px,
                 cbw_unresolvable_nan,
-                em,
-                rem,
+                units.em,
+                units.rem,
                 viewport_size.width,
                 viewport_size.height,
             );
-            let arg = super::getters::zoomed_length(styled_dom, id, px.metric, arg);
+            let arg = units.zoomed(px.metric, arg);
             // The argument takes the place of the AVAILABLE space (css-sizing-3
             // 3.2): the content box gets its stretch-fit size, the argument
             // less this box's margins, borders and padding. So the
@@ -3648,13 +3589,7 @@ pub fn calculate_used_size_for_node(
             }
         }
         LayoutWidth::Calc(items) => {
-            use azul_css::props::basic::pixel::DEFAULT_FONT_SIZE;
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let calc_ctx = super::calc::CalcResolveContext {
-                items,
-                em_size: em,
-                rem_size: DEFAULT_FONT_SIZE,
-            };
+            let calc_ctx = super::calc::CalcResolveContext { items, units };
             // A calc() with percent terms against an indefinite basis behaves
             // as auto, like the plain percentage above.
             match cb_w {
@@ -3766,21 +3701,9 @@ pub fn calculate_used_size_for_node(
             }
         }
         LayoutHeight::Px(px) => {
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let rem = super::getters::get_root_font_size(styled_dom, node_state);
-            // CSS `zoom` scales an absolute length (LAYOUT7).
-            let pixels_opt = super::calc::resolve_pixel_value_no_percent_with_viewport(
-                &px,
-                em,
-                rem,
-                viewport_size.width,
-                viewport_size.height,
-            )
-            .map(|v| super::getters::zoomed_length(styled_dom, id, px.metric, v));
-
             // +spec:height-calculation:37bc8c - percentage heights resolve against definite
             // containing block height
-            pixels_opt.unwrap_or_else(|| {
+            units.px(&px).unwrap_or_else(|| {
                 px.to_percent().map_or(intrinsic.max_content_height, |p| {
                     // Percentage against an indefinite block size behaves as
                     // auto = the content height. (Both measurement kinds map
@@ -3807,29 +3730,21 @@ pub fn calculate_used_size_for_node(
         // <length-percentage>)) For block axis, both min-content and max-content equal auto
         // height
         LayoutHeight::FitContent(px) => {
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let rem = super::getters::get_root_font_size(styled_dom, node_state);
             // NaN routing as in the width fit-content arm.
             let arg = super::calc::resolve_pixel_value_with_viewport(
                 &px,
                 cbh_unresolvable_nan,
-                em,
-                rem,
+                units.em,
+                units.rem,
                 viewport_size.width,
                 viewport_size.height,
             );
-            let arg = super::getters::zoomed_length(styled_dom, id, px.metric, arg);
+            let arg = units.zoomed(px.metric, arg);
             let auto_height = intrinsic.max_content_height;
             auto_height.min(auto_height.max(arg))
         }
         LayoutHeight::Calc(items) => {
-            use azul_css::props::basic::pixel::DEFAULT_FONT_SIZE;
-            let em = get_element_font_size(styled_dom, id, node_state);
-            let calc_ctx = super::calc::CalcResolveContext {
-                items,
-                em_size: em,
-                rem_size: DEFAULT_FONT_SIZE,
-            };
+            let calc_ctx = super::calc::CalcResolveContext { items, units };
             // Same indefinite-basis rule as the width calc arm.
             cb_h.definite().map_or(intrinsic.max_content_height, |h| {
                 super::calc::evaluate_calc(&calc_ctx, h)
@@ -3995,6 +3910,7 @@ pub fn calculate_used_size_for_node(
             cbw_unresolvable_nan,
             cbh_unresolvable_nan,
             box_props,
+            &units,
         )
     } else {
         // Non-replaced element: apply width and height constraints independently.
@@ -4025,6 +3941,7 @@ pub fn calculate_used_size_for_node(
                 resolved_width + pb_w,
                 cbw_unresolvable_nan,
                 box_props,
+                &units,
             ) - pb_w)
                 .max(0.0)
         } else {
@@ -4035,6 +3952,7 @@ pub fn calculate_used_size_for_node(
                 resolved_width,
                 cbw_unresolvable_nan,
                 box_props,
+                &units,
             )
         };
 
@@ -4045,6 +3963,7 @@ pub fn calculate_used_size_for_node(
             resolved_height,
             cbh_unresolvable_nan,
             box_props,
+            &units,
         );
         (cw, ch)
     };
@@ -4195,15 +4114,11 @@ fn apply_constraint_violation_table(
     containing_block_width: f32,
     containing_block_height: f32,
     box_props: &BoxProps,
+    units: &UnitSizes,
 ) -> (f32, f32) {
     use crate::solver3::getters::{
         get_css_max_height, get_css_max_width, get_css_min_height, get_css_min_width, MultiValue,
     };
-
-    // Resolve em against the element's OWN font-size and rem against the root
-    // font-size, NOT a hard-coded 16px.
-    let em = get_element_font_size(styled_dom, id, node_state);
-    let rem = super::getters::get_root_font_size(styled_dom, node_state);
 
     // +spec:min-max-sizing:92ab8d - constraint violation table for replaced elements with intrinsic
     // ratio (cyclic percentage contributions use auto fallback) +spec:min-max-sizing:ad8605 -
@@ -4214,8 +4129,7 @@ fn apply_constraint_violation_table(
     // Resolve min-width (default 0)
     let min_w = match get_css_min_width(styled_dom, id, node_state) {
         MultiValue::Exact(mw) => {
-            resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, em, rem)
-                .map_or(0.0, |v| super::getters::zoomed_length(styled_dom, id, mw.inner.metric, v))
+            resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, units).unwrap_or(0.0)
         }
         _ => 0.0,
     };
@@ -4226,15 +4140,8 @@ fn apply_constraint_violation_table(
             if mw.inner.number.get() >= core::f32::MAX - 1.0 {
                 f32::MAX
             } else {
-                resolve_px_with_box_model(
-                    &mw.inner,
-                    containing_block_width,
-                    box_props,
-                    true,
-                    em,
-                    rem,
-                )
-                .map_or(f32::MAX, |v| super::getters::zoomed_length(styled_dom, id, mw.inner.metric, v))
+                resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, units)
+                    .unwrap_or(f32::MAX)
             }
         }
         _ => f32::MAX,
@@ -4242,15 +4149,9 @@ fn apply_constraint_violation_table(
 
     // Resolve min-height (default 0)
     let min_h = match get_css_min_height(styled_dom, id, node_state) {
-        MultiValue::Exact(mh) => resolve_px_with_box_model(
-            &mh.inner,
-            containing_block_height,
-            box_props,
-            false,
-            em,
-            rem,
-        )
-        .map_or(0.0, |v| super::getters::zoomed_length(styled_dom, id, mh.inner.metric, v)),
+        MultiValue::Exact(mh) => {
+            resolve_px_with_box_model(&mh.inner, containing_block_height, box_props, false, units).unwrap_or(0.0)
+        }
         _ => 0.0,
     };
 
@@ -4260,15 +4161,8 @@ fn apply_constraint_violation_table(
             if mh.inner.number.get() >= core::f32::MAX - 1.0 {
                 f32::MAX
             } else {
-                resolve_px_with_box_model(
-                    &mh.inner,
-                    containing_block_height,
-                    box_props,
-                    false,
-                    em,
-                    rem,
-                )
-                .map_or(f32::MAX, |v| super::getters::zoomed_length(styled_dom, id, mh.inner.metric, v))
+                resolve_px_with_box_model(&mh.inner, containing_block_height, box_props, false, units)
+                    .unwrap_or(f32::MAX)
             }
         }
         _ => f32::MAX,
@@ -4353,19 +4247,15 @@ fn apply_width_constraints(
     tentative_width: f32,
     containing_block_width: f32,
     box_props: &BoxProps,
+    units: &UnitSizes,
 ) -> f32 {
     use crate::solver3::getters::{get_css_max_width, get_css_min_width, MultiValue};
-
-    // Resolve em against the element's OWN font-size and rem against the root.
-    let em = get_element_font_size(styled_dom, id, node_state);
-    let rem = super::getters::get_root_font_size(styled_dom, node_state);
 
     // +spec:display-property:0c55e5 - auto min-width resolves to 0 for CSS2 display types
     // Resolve min-width (default is 0)
     let min_width = match get_css_min_width(styled_dom, id, node_state) {
         MultiValue::Exact(mw) => {
-            resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, em, rem)
-                .map_or(0.0, |v| super::getters::zoomed_length(styled_dom, id, mw.inner.metric, v))
+            resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, units).unwrap_or(0.0)
         }
         _ => 0.0,
     };
@@ -4376,15 +4266,7 @@ fn apply_width_constraints(
             if mw.inner.number.get() >= core::f32::MAX - 1.0 {
                 None
             } else {
-                resolve_px_with_box_model(
-                    &mw.inner,
-                    containing_block_width,
-                    box_props,
-                    true,
-                    em,
-                    rem,
-                )
-                .map(|v| super::getters::zoomed_length(styled_dom, id, mw.inner.metric, v))
+                resolve_px_with_box_model(&mw.inner, containing_block_width, box_props, true, units)
             }
         }
         _ => None,
@@ -4413,25 +4295,16 @@ fn apply_height_constraints(
     tentative_height: f32,
     containing_block_height: f32,
     box_props: &BoxProps,
+    units: &UnitSizes,
 ) -> f32 {
     use crate::solver3::getters::{get_css_max_height, get_css_min_height, MultiValue};
-
-    // Resolve em against the element's OWN font-size and rem against the root.
-    let em = get_element_font_size(styled_dom, id, node_state);
-    let rem = super::getters::get_root_font_size(styled_dom, node_state);
 
     // for backwards-compat with CSS2 display types (block, inline, inline-block, table)
     // Resolve min-height (default is 0)
     let min_height = match get_css_min_height(styled_dom, id, node_state) {
-        MultiValue::Exact(mh) => resolve_px_with_box_model(
-            &mh.inner,
-            containing_block_height,
-            box_props,
-            false,
-            em,
-            rem,
-        )
-        .map_or(0.0, |v| super::getters::zoomed_length(styled_dom, id, mh.inner.metric, v)),
+        MultiValue::Exact(mh) => {
+            resolve_px_with_box_model(&mh.inner, containing_block_height, box_props, false, units).unwrap_or(0.0)
+        }
         _ => 0.0,
     };
 
@@ -4441,15 +4314,7 @@ fn apply_height_constraints(
             if mh.inner.number.get() >= core::f32::MAX - 1.0 {
                 None
             } else {
-                resolve_px_with_box_model(
-                    &mh.inner,
-                    containing_block_height,
-                    box_props,
-                    false,
-                    em,
-                    rem,
-                )
-                .map(|v| super::getters::zoomed_length(styled_dom, id, mh.inner.metric, v))
+                resolve_px_with_box_model(&mh.inner, containing_block_height, box_props, false, units)
             }
         }
         _ => None,
@@ -4478,7 +4343,7 @@ fn apply_height_constraints(
 /// block axis is the physical height (`min-height` / `max-height`), in a
 /// vertical one the physical width (`min-width` / `max-width`).
 /// `containing_block_extent` is that axis of the containing block, NaN when
-/// it is indefinite (a percentage limit then does not apply).
+/// it is indefinite (a percentage limit then does not apply). `viewport` is what a limit in `vw` or `vh` is of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn clamp_auto_block_size(
     styled_dom: &StyledDom,
@@ -4488,7 +4353,9 @@ pub(crate) fn clamp_auto_block_size(
     containing_block_extent: f32,
     box_props: &BoxProps,
     horizontal: bool,
+    viewport: LogicalSize,
 ) -> f32 {
+    let units = UnitSizes::of(styled_dom, id, viewport);
     let extras = if horizontal {
         box_props.padding.top
             + box_props.padding.bottom
@@ -4509,6 +4376,7 @@ pub(crate) fn clamp_auto_block_size(
                 tentative,
                 containing_block_extent,
                 box_props,
+                &units,
             )
         } else {
             apply_width_constraints(
@@ -4518,6 +4386,7 @@ pub(crate) fn clamp_auto_block_size(
                 tentative,
                 containing_block_extent,
                 box_props,
+                &units,
             )
         }
     };
@@ -4826,17 +4695,22 @@ mod autotest_generated {
     // resolve_px_with_box_model  (numeric)
     // ==================================================================
 
+    /// A box with fonts of `em` and `rem` px in a window of 1,000 by 500 px.
+    const fn units(em: f32, rem: f32) -> UnitSizes {
+        UnitSizes { em, rem, viewport: LogicalSize { width: 1_000.0, height: 500.0 }, zoom: 1.0, root_zoom: 1.0 }
+    }
+
     #[test]
     fn resolve_px_absolute_length_ignores_the_containing_block() {
         let bp = props(7.0, 3.0, 11.0);
         let px = PixelValue::const_px(50);
         assert_eq!(
-            resolve_px_with_box_model(&px, 800.0, &bp, true, 16.0, 16.0),
+            resolve_px_with_box_model(&px, 800.0, &bp, true, &units(16.0, 16.0)),
             Some(50.0)
         );
         // A wildly different containing block cannot move an absolute length.
         assert_eq!(
-            resolve_px_with_box_model(&px, -1.0e30, &bp, false, 16.0, 16.0),
+            resolve_px_with_box_model(&px, -1.0e30, &bp, false, &units(16.0, 16.0)),
             Some(50.0)
         );
     }
@@ -4845,8 +4719,8 @@ mod autotest_generated {
     fn resolve_px_percentage_resolves_against_the_containing_block_on_either_axis() {
         let bp = props(10.0, 2.0, 5.0);
         let px = PixelValue::const_percent(50);
-        let horizontal = resolve_px_with_box_model(&px, 800.0, &bp, true, 16.0, 16.0);
-        let vertical = resolve_px_with_box_model(&px, 800.0, &bp, false, 16.0, 16.0);
+        let horizontal = resolve_px_with_box_model(&px, 800.0, &bp, true, &units(16.0, 16.0));
+        let vertical = resolve_px_with_box_model(&px, 800.0, &bp, false, &units(16.0, 16.0));
         assert_eq!(horizontal, Some(400.0));
         // `is_horizontal` picks which box-model edges are passed down, but the
         // resolver discards them — so both axes agree for the same CB extent.
@@ -4864,7 +4738,7 @@ mod autotest_generated {
         let px = PixelValue::const_percent(50);
         for cb in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
             assert_eq!(
-                resolve_px_with_box_model(&px, cb, &bp, true, 16.0, 16.0),
+                resolve_px_with_box_model(&px, cb, &bp, true, &units(16.0, 16.0)),
                 None,
                 "cb={cb} is indefinite and must not resolve"
             );
@@ -4872,7 +4746,7 @@ mod autotest_generated {
         // A negative but FINITE containing block is still definite — it
         // resolves, floored to zero.
         assert_eq!(
-            resolve_px_with_box_model(&px, -800.0, &bp, true, 16.0, 16.0),
+            resolve_px_with_box_model(&px, -800.0, &bp, true, &units(16.0, 16.0)),
             Some(0.0)
         );
     }
@@ -4881,7 +4755,7 @@ mod autotest_generated {
     fn resolve_px_em_and_rem_resolve_against_the_supplied_font_sizes() {
         let bp = zero_props();
         assert_eq!(
-            resolve_px_with_box_model(&PixelValue::const_em(3), 800.0, &bp, true, 20.0, 16.0),
+            resolve_px_with_box_model(&PixelValue::const_em(3), 800.0, &bp, true, &units(20.0, 16.0)),
             Some(60.0)
         );
         assert_eq!(
@@ -4890,37 +4764,34 @@ mod autotest_generated {
                 800.0,
                 &bp,
                 true,
-                20.0,
-                16.0
+                &units(20.0, 16.0)
             ),
             Some(32.0)
         );
         // A zero font-size collapses em to 0 rather than producing NaN.
         assert_eq!(
-            resolve_px_with_box_model(&PixelValue::const_em(3), 800.0, &bp, true, 0.0, 0.0),
+            resolve_px_with_box_model(&PixelValue::const_em(3), 800.0, &bp, true, &units(0.0, 0.0)),
             Some(0.0)
         );
     }
 
+    /// `min-width: 10vw` was dropped without a word: no viewport reached this function.
     #[test]
-    fn resolve_px_returns_none_for_viewport_units() {
-        // Viewport units are neither absolute (no viewport is threaded in here)
-        // nor percentages, so this resolver reports "cannot resolve". Every
-        // caller (`apply_width_constraints`, `apply_height_constraints`,
-        // `apply_constraint_violation_table`) turns that into the *default*
-        // (0 / none), i.e. a `min-width: 10vw` constraint is silently dropped.
+    fn resolve_px_resolves_viewport_units_against_the_viewport() {
         let bp = zero_props();
-        for metric in [
-            SizeMetric::Vw,
-            SizeMetric::Vh,
-            SizeMetric::Vmin,
-            SizeMetric::Vmax,
-        ] {
-            let px = PixelValue::from_metric(metric, 10.0);
+        for (metric, px) in
+            [(SizeMetric::Vw, 100.0), (SizeMetric::Vh, 50.0), (SizeMetric::Vmin, 50.0), (SizeMetric::Vmax, 100.0)]
+        {
             assert_eq!(
-                resolve_px_with_box_model(&px, 800.0, &bp, true, 16.0, 16.0),
-                None,
-                "{metric:?} unexpectedly resolved"
+                resolve_px_with_box_model(
+                    &PixelValue::from_metric(metric, 10.0),
+                    800.0,
+                    &bp,
+                    true,
+                    &units(16.0, 16.0)
+                ),
+                Some(px),
+                "{metric:?}"
             );
         }
     }
@@ -4939,7 +4810,7 @@ mod autotest_generated {
             f32::NAN,
         ] {
             let px = PixelValue::px(raw);
-            let r = resolve_px_with_box_model(&px, 800.0, &bp, true, 16.0, 16.0)
+            let r = resolve_px_with_box_model(&px, 800.0, &bp, true, &units(16.0, 16.0))
                 .expect("px metric always resolves to Some");
             assert!(
                 r.is_finite(),
@@ -4947,7 +4818,7 @@ mod autotest_generated {
             );
         }
         assert_eq!(
-            resolve_px_with_box_model(&PixelValue::px(f32::NAN), 800.0, &bp, true, 16.0, 16.0),
+            resolve_px_with_box_model(&PixelValue::px(f32::NAN), 800.0, &bp, true, &units(16.0, 16.0)),
             Some(0.0),
             "NaN saturates to 0 in the fixed-point encoding"
         );
@@ -6139,14 +6010,19 @@ mod autotest_generated {
     // apply_width_constraints / apply_height_constraints  (numeric)
     // ==================================================================
 
+    /// The units of `id` in a window of 800 by 600 px.
+    fn units_of(dom: &StyledDom, id: NodeId) -> UnitSizes {
+        UnitSizes::of(dom, id, size(800.0, 600.0))
+    }
+
     fn width_constrained(dom: &StyledDom, id: NodeId, tentative: f32, cb_width: f32) -> f32 {
         let state = node_state(dom, id);
-        apply_width_constraints(dom, id, &state, tentative, cb_width, &zero_props())
+        apply_width_constraints(dom, id, &state, tentative, cb_width, &zero_props(), &units_of(dom, id))
     }
 
     fn height_constrained(dom: &StyledDom, id: NodeId, tentative: f32, cb_height: f32) -> f32 {
         let state = node_state(dom, id);
-        apply_height_constraints(dom, id, &state, tentative, cb_height, &zero_props())
+        apply_height_constraints(dom, id, &state, tentative, cb_height, &zero_props(), &units_of(dom, id))
     }
 
     #[test]
@@ -6270,7 +6146,7 @@ mod autotest_generated {
 
     fn cvt(dom: &StyledDom, id: NodeId, w: f32, h: f32) -> (f32, f32) {
         let state = node_state(dom, id);
-        apply_constraint_violation_table(dom, id, &state, w, h, 800.0, 600.0, &zero_props())
+        apply_constraint_violation_table(dom, id, &state, w, h, 800.0, 600.0, &zero_props(), &units_of(dom, id))
     }
 
     #[test]

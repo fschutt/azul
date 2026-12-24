@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::webclient::tests::{app_files, load, php_site, APP, PHP};
+use crate::webclient::desk::tests::{app_files, load, php_site, APP, PHP};
 
 fn read(site: &Site) -> Value {
     serde_json::from_str(&of(site).expect("a list")).unwrap()

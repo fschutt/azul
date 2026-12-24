@@ -152,7 +152,7 @@ pub(crate) static COMMANDS: [Command; 44] = [
     Command::new("index drive", 41).keywords(&["full text"]).icon("manage_search").title("azdrive-ribbon-index-drive"),
     // pages
     Command::new("deploy", 42).keywords(&["page", "publish", "azproxy"]).icon("publish").title("azdrive-bar-deploy").args(Args::Optional("[proxy]")),
-    Command::new("new website", 43).keywords(&["site", "framework", "wordpress", "create"]).icon("language").title("azdrive-ribbon-new-website"),
+    Command::new("new website", 43).keywords(&["site", "template", "framework", "wordpress", "create"]).icon("dashboard_customize").title("azdrive-menu-new-template"),
 ];
 
 /// What each command runs, by the number of the command.

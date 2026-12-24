@@ -292,7 +292,7 @@ fn member_row(ws: &Ws, app: &RefAny, group: &Group, member: &azworkspace_core::g
     let direct = member.via.is_none();
     let mut lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &member.person))),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(member.person.as_str())),
+        pieces::selectable(pieces::address(member.person.as_str())),
     ];
     if let Some(via) = member.via.as_deref().and_then(|v| ws.workspace.groups.get(v)) {
         lines.push(muted(&t_args("azworkspace-groups-via", &[("group", Arg::from(group_name(via)))])));

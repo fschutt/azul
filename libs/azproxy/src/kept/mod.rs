@@ -719,7 +719,7 @@ impl Kept {
     /// Lets the files of the version before go, but for the ones that the browser needs to run it: the memory is wanted elsewhere.
     pub fn drop_older(&self) {
         let mut inner = self.lock();
-        let stays = |address: &str| fixed::is_runtime(address.trim_start_matches('/'));
+        let stays = |address: &str| crate::webclient::is_runtime(address.trim_start_matches('/'));
         if inner.older.keys().any(|address| !stays(address)) {
             inner.older = Arc::new(inner.older.iter().filter(|(address, _)| stays(address)).map(|(address, file)| (Arc::clone(address), Arc::clone(file))).collect());
             self.publish(&inner);
@@ -896,7 +896,7 @@ impl Kept {
 
     /// The app ran this statement while it answered nobody.
     pub fn ran_by_itself(&self, sql: &str) {
-        if marks::shows(sql) {
+        if crate::sqlgate::effect::shows(sql) {
             self.by_itself.store(true, Ordering::SeqCst);
         }
     }
@@ -1120,6 +1120,12 @@ impl Kept {
         if let Some(budget) = budget {
             budget.release(&host, freed as u64);
         }
+    }
+
+    /// The app can be asked again, on this server or on another one: what failed meanwhile does not wait for the end of its pause. A page
+    /// that may have been cut does: its tries say how the page is only with the pauses between them ([`MOST_DOUBTS`]).
+    pub(crate) fn tries_again(&self) {
+        self.lock().sets.iter_mut().flat_map(|set| set.states.values_mut()).filter(|state| state.doubts == 0).for_each(|state| state.not_before_ms = 0);
     }
 
     /// Remembers that a page may have been cut. Returns whether it came like that so often that this is how it is.

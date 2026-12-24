@@ -1,359 +1,209 @@
-//! The jobs of "Order server" against the simulators: what each one sends, what it keeps, and that
-//! the call that makes a server is sent once. No test reaches a real provider.
+//! The jobs of "Add server": the note about the key, the tokens that nothing needs, and the delete of a server that an earlier version
+//! ordered. No test reaches a real provider.
 
-use std::path::PathBuf;
-
-use azul_storage::transport::Method;
+use azul_storage::{keyring::KeyringError, testing::TempDir, transport::Method};
 use azworkspace_core::{
-    admin_model::ServerRole,
-    limits::Limits,
+    registrar::{JournalStore, Money},
     vm::{
-        model::ImageWish,
-        order::{Looked, OrderSettings},
-        token::TokenVault,
+        ordered::{VmIntent, VmState},
+        token::entry_name,
     },
 };
-use azworkspace_testbeds::vm_sim::{Dialect, VmSim};
+use azworkspace_testbeds::vm_sim::{Trouble, VmSim, TOKEN};
 
 use super::*;
-use crate::{
-    ws::Services,
-    ws_vm_fakes::{Lose, SAMPLE_VM_TOKEN},
-};
+use crate::ws::Services;
 
-/// A folder of the test's own under the temporary folder.
-fn folder(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("azworkspace-vm-jobs-{}-{name}", std::process::id()))
-}
-
-fn env_in(services: &Services, name: &str) -> Env {
-    Env {
-        http: services.http.clone(),
-        reach: services.reach.clone(),
-        vm: services.vm.clone(),
-        keyring: services.keyring.clone(),
-        dir: folder(name),
-        settings: OrderSettings::default(),
-        session: None,
-    }
+fn env_in(services: &Services, dir: &TempDir) -> Env {
+    Env { http: services.http.clone(), vm: services.vm.clone(), keyring: services.keyring.clone(), dir: dir.path().to_path_buf(), home: dir.path().to_path_buf() }
 }
 
 fn limits() -> Limits {
     Limits::default()
 }
 
-fn token() -> Secret {
-    typed_token(SAMPLE_VM_TOKEN).expect("the made-up token of the simulators is the shape of a token")
-}
-
-fn hetzner(services: &Services) -> VmSim {
+fn sim(services: &Services) -> VmSim {
     services.vm.world.as_ref().and_then(|world| world.sim(ProviderId::Hetzner)).cloned().expect("a simulator")
 }
 
-fn creates(sim: &VmSim) -> usize {
-    sim.calls().iter().filter(|(method, path)| *method == Method::Post && path.ends_with(Dialect::Hetzner.create_path())).count()
+/// A server at Hetzner in the list, and in the account of the simulator.
+fn ordered(services: &Services, env: &Env, state: VmState) -> VmIntent {
+    let id = sim(services).place("azlin-1");
+    let intent = VmIntent {
+        seq: 1,
+        provider: ProviderId::Hetzner,
+        name: "azlin-1".to_string(),
+        region: "nbg1".to_string(),
+        size: "cx23".to_string(),
+        price: Money::parse("5.99").expect("a price"),
+        currency: "EUR".to_string(),
+        at: 1_796_000_000,
+        state,
+        server_id: (state != VmState::Unknown).then_some(id),
+        key_id: None,
+        ipv4: Some("203.0.113.41".to_string()),
+        delete_lost: false,
+    };
+    let list = VmJournalFile { intents: vec![intent.clone()], ..VmJournalFile::new() };
+    services.vm.journal_in(&env.dir).save(&serde_json::to_vec(&list).expect("JSON")).expect("saved");
+    intent
 }
 
-/// The token is checked and kept, and the offers of Hetzner are read: what an order starts from.
-fn offers(env: &Env) -> Vec<azworkspace_core::vm::model::Offer> {
-    match run(Job::Token { env: env.clone(), provider: ProviderId::Hetzner, token: token() }, &limits()) {
-        Answer::Token { result: Ok(list), .. } => list,
-        other => panic!("the token was not taken: {other:?}"),
+fn shown(intent: &VmIntent) -> ShownDelete {
+    DeleteOrder::from_intent(intent).expect("a server").shown()
+}
+
+fn end_it(env: &Env, intent: &VmIntent) -> (Deletion, VmJournalFile, Sweep) {
+    match run(Job::End { env: env.clone(), seq: intent.seq, shown: shown(intent) }, &limits()) {
+        Answer::Ended { deletion, file, sweep, .. } => (deletion, file.expect("the list"), sweep),
+        other => panic!("not the end: {other:?}"),
     }
 }
 
-/// The offer a user would choose for a mail server, as an order, with a key made for it.
-fn order_of(env: &Env, offers: &[azworkspace_core::vm::model::Offer]) -> (Order, Shown, String) {
-    let offer = offers.iter().find(|o| o.stock != azworkspace_core::vm::model::Stock::OutOfStock && o.size.memory_mb >= 2048).expect("an offer with stock");
-    let order = Order::from_offer(offer, ImageWish::Debian12, &env.settings).expect("an order");
-    let shown = order.shown();
-    let Answer::Key(Ok(pending)) = run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: "test".to_string() }, &limits()) else { panic!("no key") };
-    (order, shown, pending.key.public_line.expect("a public half"))
+fn swept(sweep: &Sweep, provider: ProviderId) -> &Swept {
+    match sweep {
+        Sweep::Looked(all) => &all.iter().find(|(id, _)| *id == provider).expect("one for each").1,
+        Sweep::ListUnreadable => panic!("the list can be read"),
+    }
 }
 
-// ---- the token ----
+/// A key store that cannot be read now: the person did not open it, or it is broken.
+struct Shut;
 
-#[test]
-fn a_provider_with_no_token_asks_for_one_and_sends_nothing() {
-    let services = Services::sample();
-    let env = env_in(&services, "no-token");
-    let answer = run(Job::Open { env, provider: ProviderId::Hetzner }, &limits());
-    assert!(matches!(answer, Answer::Opened { result: Ok(Opened::NeedToken), .. }));
-    assert_eq!(hetzner(&services).calls().len(), 0);
-}
-
-#[test]
-fn a_good_token_is_kept_in_the_key_store_and_never_printed() {
-    let services = Services::sample();
-    let env = env_in(&services, "keep");
-    let answer = run(Job::Token { env: env.clone(), provider: ProviderId::Hetzner, token: token() }, &limits());
-    let Answer::Token { result, keep, .. } = &answer else { panic!("{answer:?}") };
-    assert!(result.as_ref().is_ok_and(|list| !list.is_empty()));
-    assert_eq!(*keep, Keep::Kept);
-    assert!(!format!("{answer:?}").contains(SAMPLE_VM_TOKEN), "a secret prints as stars");
-    let kept = TokenVault::new(services.keyring.as_ref()).load(ProviderId::Hetzner).expect("answers");
-    assert_eq!(kept.as_ref().map(Secret::expose), Some(SAMPLE_VM_TOKEN));
-    // the next open uses it, without asking
-    let answer = run(Job::Open { env, provider: ProviderId::Hetzner }, &limits());
-    assert!(matches!(answer, Answer::Opened { result: Ok(Opened::Offers(ref list)), .. } if !list.is_empty()));
-}
-
-#[test]
-fn a_token_that_only_reads_is_refused_and_nothing_is_kept() {
-    let services = Services::sample();
-    hetzner(&services).add_read_only_token("read-only-token-0123456789abcdef");
-    let env = env_in(&services, "read-only");
-    let pasted = typed_token("read-only-token-0123456789abcdef").expect("a token");
-    let answer = run(Job::Token { env, provider: ProviderId::Hetzner, token: pasted }, &limits());
-    let Answer::Token { result, keep, .. } = answer else { panic!("not a token answer") };
-    assert_eq!(result.expect_err("refused").key, "azworkspace-vmp-token-read-only");
-    assert_eq!(keep, Keep::Nothing);
-    assert!(TokenVault::new(services.keyring.as_ref()).load(ProviderId::Hetzner).expect("answers").is_none());
-}
-
-#[test]
-fn a_provider_with_no_interface_is_no_client() {
-    let services = Services::sample();
-    assert!(provider_for(ProviderId::BuyVm, services.http.as_ref(), token(), &limits()).is_none());
-    for id in [ProviderId::Hetzner, ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode] {
-        assert!(provider_for(id, services.http.as_ref(), token(), &limits()).is_some(), "{id:?}");
+impl KeyringStore for Shut {
+    fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+        Err(KeyringError::Failed("locked".to_string()))
+    }
+    fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+        Ok(())
+    }
+    fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+        Err(KeyringError::Failed("locked".to_string()))
     }
 }
 
 #[test]
-fn forgetting_removes_the_token_from_the_key_store() {
-    let services = Services::sample();
-    let env = env_in(&services, "forget");
-    offers(&env);
-    let answer = run(Job::Forget { env, provider: ProviderId::Hetzner }, &limits());
-    assert!(matches!(answer, Answer::Forgotten { result: Ok(()), .. }));
-    assert!(TokenVault::new(services.keyring.as_ref()).load(ProviderId::Hetzner).expect("answers").is_none());
+fn a_token_that_no_server_needs_is_taken_out_and_one_that_a_server_needs_stays() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-sweep"));
+    let env = env_in(&services, &dir);
+    for provider in [ProviderId::Hetzner, ProviderId::Vultr] {
+        services.keyring.set(&entry_name(provider), TOKEN).expect("kept");
+    }
+    ordered(&services, &env, VmState::Ready);
+    let Answer::Looked { file, sweep, pending } = run(Job::Look { env: env.clone() }, &limits()) else { panic!("not the look") };
+    assert_eq!((file.expect("the list").intents.len(), pending), (1, Ok(None)));
+    assert_eq!((swept(&sweep, ProviderId::Hetzner), swept(&sweep, ProviderId::Vultr), swept(&sweep, ProviderId::Linode)), (&Swept::InUse, &Swept::Removed, &Swept::Absent));
+    assert_eq!(services.keyring.get(&entry_name(ProviderId::Vultr)), Ok(None));
+    assert_eq!(services.keyring.get(&entry_name(ProviderId::Hetzner)), Ok(Some(TOKEN.to_string())));
+    assert!(sim(&services).calls().is_empty(), "nobody asked the provider");
 }
 
 #[test]
-fn a_token_the_key_store_would_not_keep_is_held_for_the_run_and_the_words_say_so() {
-    // a key store that refuses to write
-    struct Refusing;
-    impl azul_storage::keyring::KeyringStore for Refusing {
-        fn get(&self, _key: &str) -> Result<Option<String>, azul_storage::keyring::KeyringError> {
-            Ok(None)
-        }
-        fn set(&self, _key: &str, _secret: &str) -> Result<(), azul_storage::keyring::KeyringError> {
-            Err(azul_storage::keyring::KeyringError::Failed("locked".to_string()))
-        }
-        fn delete(&self, _key: &str) -> Result<(), azul_storage::keyring::KeyringError> {
-            Ok(())
-        }
-    }
-    let services = Services::sample();
-    let mut env = env_in(&services, "refusing");
-    env.keyring = Arc::new(Refusing);
-    let answer = run(Job::Token { env: env.clone(), provider: ProviderId::Hetzner, token: token() }, &limits());
-    let Answer::Token { result, keep, .. } = answer else { panic!("not a token answer") };
-    assert!(result.is_ok(), "the offers are read with it");
-    let Keep::NotKept(words, secret) = keep else { panic!("the token was kept") };
-    assert!(!words.key.is_empty());
-    // the window holds it for this run: the next open finds it there
-    env.session = Some((ProviderId::Hetzner, secret));
-    assert!(matches!(run(Job::Open { env, provider: ProviderId::Hetzner }, &limits()), Answer::Opened { result: Ok(Opened::Offers(_)), .. }));
+fn a_list_that_cannot_be_read_keeps_every_token() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-unreadable"));
+    let env = env_in(&services, &dir);
+    services.keyring.set(&entry_name(ProviderId::Hetzner), TOKEN).expect("kept");
+    services.vm.journal_in(&env.dir).save(b"{ half of a").expect("saved");
+    let Answer::Looked { file, sweep, .. } = run(Job::Look { env }, &limits()) else { panic!("not the look") };
+    assert!(file.is_err());
+    assert_eq!(sweep, Sweep::ListUnreadable);
+    assert_eq!(services.keyring.get(&entry_name(ProviderId::Hetzner)), Ok(Some(TOKEN.to_string())));
+}
+
+#[test]
+fn the_server_is_deleted_with_the_kept_token_which_goes_with_the_last_server() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-end"));
+    let env = env_in(&services, &dir);
+    let intent = ordered(&services, &env, VmState::Ready);
+    services.keyring.set(&entry_name(ProviderId::Hetzner), TOKEN).expect("kept");
+    let (deletion, list, sweep) = end_it(&env, &intent);
+    assert_eq!((deletion, list.intents[0].state), (Deletion::Deleted, VmState::Deleted));
+    assert_eq!(swept(&sweep, ProviderId::Hetzner), &Swept::Removed);
+    assert_eq!(sim(&services).calls().iter().filter(|(method, _)| *method == Method::Delete).count(), 1);
+    assert!(sim(&services).servers().is_empty());
+}
+
+#[test]
+fn a_server_without_a_token_or_without_a_number_is_ended_by_the_person_and_nothing_is_sent() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-by-hand"));
+    let env = env_in(&services, &dir);
+    let intent = ordered(&services, &env, VmState::Ready);
+    let (deletion, list, _) = end_it(&env, &intent);
+    assert!(matches!(deletion, Deletion::ByHand(_)), "no token: {deletion:?}");
+    assert_eq!(list.intents[0].state, VmState::Ready);
+    services.keyring.set(&entry_name(ProviderId::Hetzner), TOKEN).expect("kept");
+    let intent = ordered(&services, &env, VmState::Unknown);
+    let (deletion, list, _) = end_it(&env, &intent);
+    assert!(matches!(deletion, Deletion::ByHand(_)), "no number: {deletion:?}");
+    assert_eq!(list.intents[0].state, VmState::Unknown);
+    assert!(sim(&services).calls().is_empty());
+    // the person looked and it is gone
+    let Answer::Ended { deletion, file, .. } = run(Job::Gone { env, seq: intent.seq }, &limits()) else { panic!("not the end") };
+    assert_eq!((deletion, file.expect("the list").intents[0].state), (Deletion::Deleted, VmState::Deleted));
+}
+
+#[test]
+fn a_provider_that_refuses_leaves_the_server_and_its_token() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-refused"));
+    let env = env_in(&services, &dir);
+    let intent = ordered(&services, &env, VmState::Ready);
+    services.keyring.set(&entry_name(ProviderId::Hetzner), TOKEN).expect("kept");
+    sim(&services).trouble_next(Trouble::Refuses(423));
+    let (deletion, list, sweep) = end_it(&env, &intent);
+    assert!(matches!(deletion, Deletion::Failed(_)), "{deletion:?}");
+    assert_eq!((list.intents[0].state, swept(&sweep, ProviderId::Hetzner)), (VmState::Ready, &Swept::InUse));
+}
+
+#[test]
+fn a_sheet_that_showed_something_else_deletes_nothing() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-mismatch"));
+    let env = env_in(&services, &dir);
+    let intent = ordered(&services, &env, VmState::Ready);
+    services.keyring.set(&entry_name(ProviderId::Hetzner), TOKEN).expect("kept");
+    let other = ShownDelete { address: "192.0.2.9".to_string(), ..shown(&intent) };
+    let Answer::Ended { deletion, .. } = run(Job::End { env, seq: intent.seq, shown: other }, &limits()) else { panic!("not the end") };
+    assert!(matches!(deletion, Deletion::Refused(_)), "{deletion:?}");
+    assert!(sim(&services).calls().is_empty());
 }
 
 // ---- the key ----
 
-#[test]
-fn the_key_of_an_order_that_did_not_finish_is_found_again_and_holds_no_private_half() {
-    let services = Services::sample();
-    let env = env_in(&services, "pending");
-    let Answer::Key(Ok(first)) = run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: "first".to_string() }, &limits()) else { panic!("no key") };
-    let Answer::Key(Ok(again)) = run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: "second".to_string() }, &limits()) else { panic!("no key") };
-    assert_eq!(first.key, again.key, "the same key, not a second one");
-    assert_eq!(read_pending(&env.dir), Some(first.clone()));
-    let text = std::fs::read_to_string(env.dir.join(PENDING_FILE)).expect("the sidecar");
-    assert!(!text.contains("PRIVATE KEY"));
-    assert!(text.contains("ssh-ed25519") || text.contains("ssh-"), "the public half is in it");
-    // the server is set up: the key is no longer pending
-    run(Job::ForgetKey { dir: env.dir.clone() }, &limits());
-    assert_eq!(read_pending(&env.dir), None);
-}
-
-// ---- the order ----
-
-#[test]
-fn the_order_is_sent_once_and_the_token_is_in_no_file() {
-    let services = Services::sample();
-    let env = env_in(&services, "place");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    let answer = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits());
-    let Answer::Placed { placed, file, .. } = answer else { panic!("not a placed answer") };
-    assert!(matches!(placed, Placed::Accepted(_)), "{placed:?}");
-    assert_eq!(hetzner(&services).servers_made(), 1);
-    assert_eq!(creates(&hetzner(&services)), 1);
-    let file = file.expect("the journal was read after");
-    assert_eq!(file.intents.len(), 1);
-    assert!(file.intents[0].state.open());
-    // the journal is the one of the sample run, in memory; the folder of the test holds only the key
-    for entry in std::fs::read_dir(&env.dir).expect("the folder").flatten() {
-        if entry.path().is_file() {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            assert!(!text.contains(SAMPLE_VM_TOKEN), "{}", entry.path().display());
-        }
+fn make(env: &Env, at: MadeAt) -> Result<Pending, Words> {
+    match run(Job::Key { env: env.clone(), role: ServerRole::Mail, at }, &limits()) {
+        Answer::Key(made) => made,
+        other => panic!("not a key: {other:?}"),
     }
 }
 
 #[test]
-fn an_order_with_other_words_than_the_ones_shown_sends_nothing() {
-    let services = Services::sample();
-    let env = env_in(&services, "mismatch");
-    let list = offers(&env);
-    let (order, mut shown, public_key) = order_of(&env, &list);
-    shown.price = "0.01".to_string();
-    let calls_before = hetzner(&services).calls().len();
-    let answer = run(Job::Place { env, order: Box::new(order), shown, public_key }, &limits());
-    let Answer::Placed { placed, .. } = answer else { panic!("not a placed answer") };
-    assert!(matches!(&placed, Placed::Refused(words) if words.key == "azworkspace-vm-confirm-mismatch"), "{placed:?}");
-    assert_eq!(hetzner(&services).calls().len(), calls_before, "not a single call");
-    assert_eq!(hetzner(&services).servers_made(), 0);
+fn the_same_key_waits_for_whatever_vendor_is_opened_next() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-key"));
+    let env = env_in(&services, &dir);
+    let first = make(&env, MadeAt::Vendor("hetzner".to_string())).expect("a key");
+    let second = make(&env, MadeAt::Vendor("vultr".to_string())).expect("a key");
+    assert_eq!(first.key, second.key, "it may be at the first vendor already");
+    assert_eq!(read_pending(dir.path()).map(|pending| pending.at), Some(MadeAt::Vendor("vultr".to_string())));
+    // the flow was left: the key stays, and nothing goes on by itself
+    assert!(matches!(run(Job::Leave { dir: dir.path().to_path_buf() }, &limits()), Answer::Noted));
+    assert_eq!(read_pending(dir.path()), Some(Pending { at: MadeAt::Nowhere, ..second }));
+    // it belongs to a server now
+    assert!(matches!(run(Job::ForgetKey { dir: dir.path().to_path_buf() }, &limits()), Answer::Noted));
+    assert_eq!(read_pending(dir.path()), None);
+    assert!(matches!(run(Job::ForgetKey { dir: dir.path().to_path_buf() }, &limits()), Answer::Noted), "there is no note, as it should be");
+    assert_ne!(make(&env, MadeAt::Own).expect("a key").key.key_id, first.key.key_id, "each server has a key of its own");
 }
 
+/// The public half may be at the vendor. A second key would be made without a word, and the server would take neither.
 #[test]
-fn a_second_order_while_the_first_is_open_is_refused_and_sends_nothing() {
-    let services = Services::sample();
-    let env = env_in(&services, "second");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    let first = run(Job::Place { env: env.clone(), order: Box::new(order.clone()), shown: shown.clone(), public_key: public_key.clone() }, &limits());
-    assert!(matches!(first, Answer::Placed { placed: Placed::Accepted(_), .. }));
-    let second = run(Job::Place { env, order: Box::new(order), shown, public_key }, &limits());
-    let Answer::Placed { placed, .. } = second else { panic!("not a placed answer") };
-    assert!(matches!(&placed, Placed::Refused(words) if words.key == "azworkspace-vm-order-open"), "{placed:?}");
-    assert_eq!(creates(&hetzner(&services)), 1);
-}
-
-#[test]
-fn without_a_token_nothing_is_ordered() {
-    let services = Services::sample();
-    let env = env_in(&services, "no-token-order");
-    let list = {
-        let with_token = env_in(&services, "no-token-order-read");
-        offers(&with_token)
-    };
-    let (order, shown, public_key) = order_of(&env, &list);
-    TokenVault::new(services.keyring.as_ref()).forget(ProviderId::Hetzner).expect("forgotten");
-    let answer = run(Job::Place { env, order: Box::new(order), shown, public_key }, &limits());
-    let Answer::Placed { placed, .. } = answer else { panic!("not a placed answer") };
-    assert!(matches!(&placed, Placed::Refused(words) if words.key == "azworkspace-vmp-no-token"), "{placed:?}");
-    assert_eq!(creates(&hetzner(&services)), 0);
-}
-
-// ---- a lost answer ----
-
-#[test]
-fn a_lost_answer_is_unknown_and_the_look_finds_the_server_by_its_name() {
-    let services = Services::sample();
-    let env = env_in(&services, "lost");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    services.vm.world.as_ref().expect("a sample web").lose_next_create(Lose::After);
-    let answer = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits());
-    let Answer::Placed { placed, .. } = answer else { panic!("not a placed answer") };
-    assert!(matches!(placed, Placed::Unknown(_)), "{placed:?}");
-    assert_eq!(creates(&hetzner(&services)), 1, "the call was sent once");
-    let Answer::Looked { looked, file, .. } = run(Job::Look { env: env.clone() }, &limits()) else { panic!("not a look") };
-    assert_eq!(looked.len(), 1);
-    assert!(matches!(looked[0].1, Looked::Found(_)), "the server is found by its name");
-    assert_eq!(file.expect("the journal").intents.len(), 1);
-    assert_eq!(creates(&hetzner(&services)), 1, "the look sends no second order");
-}
-
-#[test]
-fn when_the_call_never_arrived_the_look_does_not_know_and_orders_nothing() {
-    let services = Services::sample();
-    let env = env_in(&services, "never");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    services.vm.world.as_ref().expect("a sample web").lose_next_create(Lose::Before);
-    let answer = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits());
-    assert!(matches!(answer, Answer::Placed { placed: Placed::Unknown(_), .. }));
-    let Answer::Looked { looked, .. } = run(Job::Look { env }, &limits()) else { panic!("not a look") };
-    assert!(matches!(looked.as_slice(), [(_, Looked::DoNotKnow(_))]), "{looked:?}");
-    assert_eq!(creates(&hetzner(&services)), 0);
-    assert_eq!(hetzner(&services).servers_made(), 0);
-}
-
-#[test]
-fn a_look_with_no_token_says_it_cannot_ask_and_does_not_guess() {
-    let services = Services::sample();
-    let env = env_in(&services, "look-no-token");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    services.vm.world.as_ref().expect("a sample web").lose_next_create(Lose::After);
-    run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits());
-    TokenVault::new(services.keyring.as_ref()).forget(ProviderId::Hetzner).expect("forgotten");
-    let Answer::Looked { looked, .. } = run(Job::Look { env }, &limits()) else { panic!("not a look") };
-    assert!(matches!(looked.as_slice(), [(_, Looked::Unreachable(words))] if words.key == "azworkspace-vmp-no-token"), "{looked:?}");
-}
-
-// ---- the waiting ----
-
-#[test]
-fn the_waiting_ends_with_the_address_and_asks_with_reading_calls_only() {
-    let services = Services::sample();
-    // a server needs three polls before it says it is up (set before it is made)
-    hetzner(&services).slow_provisioning(3);
-    let env = env_in(&services, "follow");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    let Answer::Placed { placed: Placed::Accepted(seq), .. } = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits()) else { panic!("not accepted") };
-    let sim = hetzner(&services);
-    let posts_before = sim.calls().iter().filter(|(method, _)| *method == Method::Post).count();
-    let Answer::Followed { followed, file, .. } = run(Job::Follow { env, seq, mail_host: None }, &limits()) else { panic!("not a follow") };
-    let Followed::Ready { receipt, .. } = followed else { panic!("not ready: {followed:?}") };
-    assert!(!receipt.ipv4.is_empty());
-    assert!(file.expect("the journal").intents[0].ipv4.is_some());
-    let posts_after = sim.calls().iter().filter(|(method, _)| *method == Method::Post).count();
-    assert_eq!(posts_after, posts_before, "waiting sends no writing call");
-}
-
-#[test]
-fn a_server_that_is_slow_makes_the_waiting_end_in_a_time_out_and_not_in_a_second_order() {
-    let services = Services::sample();
-    hetzner(&services).slow_provisioning(100_000);
-    let env = env_in(&services, "slow");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    let Answer::Placed { placed: Placed::Accepted(seq), .. } = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits()) else { panic!("not accepted") };
-    let Answer::Followed { followed, .. } = run(Job::Follow { env, seq, mail_host: None }, &limits()) else { panic!("not a follow") };
-    assert!(matches!(followed, Followed::TimedOut(_)), "{followed:?}");
-    assert_eq!(creates(&hetzner(&services)), 1);
-}
-
-#[test]
-fn the_user_closes_an_order_for_which_the_provider_has_no_server() {
-    let services = Services::sample();
-    let env = env_in(&services, "dismiss");
-    let list = offers(&env);
-    let (order, shown, public_key) = order_of(&env, &list);
-    services.vm.world.as_ref().expect("a sample web").lose_next_create(Lose::Before);
-    let Answer::Placed { file: Some(file), .. } = run(Job::Place { env: env.clone(), order: Box::new(order), shown, public_key }, &limits()) else { panic!("no journal") };
-    let seq = file.intents[0].seq;
-    let Answer::Dismissed { result, file } = run(Job::Dismiss { env, seq }, &limits()) else { panic!("not a dismissal") };
-    assert_eq!(result, Ok(true));
-    assert!(file.expect("the journal").intents.iter().all(|i| !i.state.open()));
-}
-
-// ---- the watch of BuyVM ----
-
-#[test]
-fn a_watch_tick_asks_the_order_page_and_nothing_else() {
-    let services = Services::sample();
-    let env = env_in(&services, "watch");
-    let watcher = azworkspace_core::vm::stock::Watcher::new(&["new-york"], azworkspace_core::vm::stock::Wants::default(), azworkspace_core::vm::stock::MIN_INTERVAL_SECS, limits());
-    let Answer::Watched { events, .. } = run(Job::Watch { env, watcher: Box::new(watcher) }, &limits()) else { panic!("not a watch") };
-    assert!(!events.is_empty());
-    let shop = services.vm.world.as_ref().expect("a sample web").shop().clone();
-    assert_eq!(shop.cart_adds(), 0);
-    assert!(shop.requests().iter().all(|r| r.path == "/cart.php"));
+fn a_key_store_that_cannot_be_read_is_no_reason_for_another_key() {
+    let (services, dir) = (Services::sample(), TempDir::new("vm-key-shut"));
+    let mut env = env_in(&services, &dir);
+    let first = make(&env, MadeAt::Own).expect("a key");
+    env.keyring = Arc::new(Shut);
+    make(&env, MadeAt::Own).expect_err("the key store cannot be read");
+    assert_eq!(read_pending(dir.path()), Some(first), "the note still names the first key");
+    let Answer::Looked { pending, .. } = run(Job::Look { env }, &limits()) else { panic!("not the look") };
+    assert!(pending.is_err(), "not known is not none");
 }
 
 #[cfg(unix)]
@@ -361,16 +211,11 @@ fn a_watch_tick_asks_the_order_page_and_nothing_else() {
 fn the_pending_key_file_is_0600_in_a_folder_of_0700_under_umask_002() {
     use azul_storage::testing::{mode_bits, under_umask_002};
 
-    under_umask_002(
-        module_path!(),
-        "the_pending_key_file_is_0600_in_a_folder_of_0700_under_umask_002",
-        |base| {
-            let services = Services::sample();
-            let mut env = env_in(&services, "umask");
-            env.dir = base.join("workspace");
-            let Answer::Key(Ok(_)) = run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: "test".to_string() }, &limits()) else { panic!("the job answers with a key") };
-            assert_eq!(mode_bits(&env.dir.join(PENDING_FILE)), 0o600, "the pending key file");
-            assert_eq!(mode_bits(&env.dir), 0o700, "the workspace folder");
-        },
-    );
+    under_umask_002(module_path!(), "the_pending_key_file_is_0600_in_a_folder_of_0700_under_umask_002", |base| {
+        let (services, dir) = (Services::sample(), TempDir::new("vm-umask"));
+        let env = Env { dir: base.join("workspace"), ..env_in(&services, &dir) };
+        make(&env, MadeAt::Own).expect("a key");
+        assert_eq!(mode_bits(&env.dir.join(PENDING_FILE)), 0o600, "the pending key file");
+        assert_eq!(mode_bits(&env.dir), 0o700, "the workspace folder");
+    });
 }

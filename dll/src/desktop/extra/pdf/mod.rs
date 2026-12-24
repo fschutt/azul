@@ -314,6 +314,11 @@ impl Pdf {
             };
             let empty_images = azul_core::resources::ImageCache::default();
             let images = image_cache.as_image_cache().unwrap_or(&empty_images);
+            let mut styled_dom = styled_dom;
+            styled_dom.set_document_size(azul_core::geom::LogicalSize::new(
+                page_width_px,
+                page_height_px,
+            ));
             engine::styled_dom_pagination_with_policy(
                 &styled_dom,
                 page_width_px,
@@ -397,6 +402,8 @@ impl Pdf {
             // A page picture is saved, scaled and printed: no subpixel layout.
             text_aa: azul_layout::cpurender::TextAaSettings::grayscale(),
         };
+        let mut styled_dom = styled_dom;
+        styled_dom.set_document_size(azul_core::geom::LogicalSize::new(page_width_px, page_height_px));
         match azul_layout::cpurender::render_pages(
             &styled_dom,
             &mut font_manager,
@@ -786,7 +793,7 @@ mod engine {
     }
 
     pub fn styled_dom_to_bytes_with(
-        styled_dom: azul_core::styled_dom::StyledDom,
+        mut styled_dom: azul_core::styled_dom::StyledDom,
         page_w_px: f32,
         page_h_px: f32,
         font_manager: &mut azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
@@ -809,6 +816,7 @@ mod engine {
         };
 
         let content_size = LogicalSize::new(page_w_px, page_h_px);
+        styled_dom.set_document_size(content_size);
         let mut layout_cache = azul_layout::Solver3LayoutCache::default();
         let mut text_cache = TextLayoutCache::new();
         let fragmentation_context = FragmentationContext::new_paged(content_size);

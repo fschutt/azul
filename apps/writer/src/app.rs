@@ -174,8 +174,6 @@ pub struct AppState {
     pub view_applied: bool,
     /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
     pub sidebar: SidebarState,
-    /// How many quick buttons the phone's rail left out the last time (said once per change).
-    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// Whether the last layout was a phone's (an event handler asks what the layout decided).
     pub phone: bool,
     /// The form (phone or not) the sidebar's state was last decided for: the rail on a phone, open on a desktop (`shell::follow_form_factor`).
@@ -310,7 +308,6 @@ impl AppState {
             view: View::Flow,
             view_applied: false,
             sidebar: SidebarState::Rail,
-            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             phone: false,
             form_seen: None,
             sheet_doc: None,
@@ -451,8 +448,12 @@ impl AppState {
     /// The write of `markdown` as document `id` failed. A document that was closed while it was written is open again: the text is in no file.
     /// Not when a newer text waits (its own write answers for it), not for a document that was deleted, and not when the file has the text.
     pub fn keep_unwritten(&mut self, id: &str, markdown: &str) {
-        let waits = self.queued_saves.iter().any(|(i, ..)| i == id);
-        if waits || self.index_of(id).is_some() || self.deleted.iter().any(|gone| gone == id) {
+        let queued = self.queued_text(id).map(str::to_string);
+        // The text that waits is the one the file had. This one may have reached the file all the same, so that the other one is new for it.
+        if let Some(known) = self.closed_files.get_mut(id).filter(|known| queued.as_ref() == Some(&known.text) && known.text != markdown) {
+            known.text.clear();
+        }
+        if queued.is_some() || self.index_of(id).is_some() || self.deleted.iter().any(|gone| gone == id) {
             return;
         }
         if self.had_nothing_new(id, markdown) {
@@ -637,7 +638,7 @@ impl AppState {
 /// The file of a document that was closed while its text was on its way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedFile {
-    /// The text that the file has.
+    /// The text that the file has. (Empty: there is none, or nobody knows.)
     pub text: String,
     /// Who wrote the text that is on its way.
     pub by: Writers,

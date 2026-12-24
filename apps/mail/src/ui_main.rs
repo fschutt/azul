@@ -2110,6 +2110,7 @@ pub(crate) fn todo_bar(s: &MailApp, app: &RefAny) -> Dom {
         .collect();
     ToDoBar::create(s.calendar.0, s.calendar.1, s.calendar.2)
         .with_today(s.today.0, s.today.1, s.today.2)
+        .with_week_start(azul_appkit::l10n::week_start())
         .with_appointments_empty(label("azmail-todo-no-appointments"))
         .with_task_line(label("azmail-todo-new-task"), s.task_text.as_str())
         .with_tasks(tasks)
@@ -2546,7 +2547,7 @@ const SIDEWAYS: &str = "overflow-x: auto; -azul-scrollbar-visibility: always;";
 
 /// One document on its paper: its sanitized HTML, else its text.
 pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {
-    match html {
+    azul_appkit::pieces::selectable(match html {
             // A mail wider than the pane (its paper grows with it, `html.rs`) scrolls sideways
             // here, and its bar stays: with a bar that shows only while something scrolls, a
             // newsletter of 600 px looked cut off. The zoom scales what the mail leaves to the paper (an `em` of the pane's
@@ -2561,7 +2562,7 @@ pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) 
                 Dom::create_div().with_class(ids::MAIL_SCROLL).with_css(css).with_child(html_body(sanitized))
             }
             None => plain_body(text, s.zoom),
-    }
+    })
 }
 
 /// Plain text on paper at `zoom` percent: every line a row, quoted lines indented behind a bar

@@ -7,6 +7,7 @@
 use azci::workflows_view::{Cause, FileRow, Flow, JobRow, Left, NotOpened, Os, Place, Read, Start, Why};
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -16,6 +17,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_ci::{self, Check, CiAct, Last, NoStart, Run, Shown},
+    ws_commands::{again, page_bar},
     ws_groups_ui::PICKED,
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, muted, plain, pressable, say},
     Manager,
@@ -258,20 +260,19 @@ fn last(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
 
 /// The buttons over the page.
 fn buttons(app: &RefAny, ui: &ws_ci::CiUi) -> Dom {
-    let folder = act(CiAct::PickFolder);
-    let mut row = vec![match ui.shown {
-        Shown::Nothing | Shown::Not(..) => ws_look::primary(app, "azworkspace-ci-open-repository-button", "workspace-ci-open-repository", folder),
-        Shown::Opening(_) | Shown::Repository { .. } | Shown::File(_) => button(app, "azworkspace-ci-open-repository-button", "workspace-ci-open-repository", folder),
-    }];
-    row.push(button(app, "azworkspace-ci-open-file-button", "workspace-ci-open-file", act(CiAct::PickFile)));
-    match ui.shown {
-        Shown::Repository { .. } | Shown::File(_) | Shown::Not(..) => row.push(button(app, "azworkspace-ci-again-button", "workspace-ci-again", act(CiAct::Again))),
-        Shown::Nothing | Shown::Opening(_) => {}
-    }
-    if ui.shown != Shown::Nothing {
-        row.push(button(app, "azworkspace-ci-close-button", "workspace-ci-close", act(CiAct::Close)));
-    }
-    controls(row)
+    let repository = Command::new("workspace-ci-open-repository", "azworkspace-ci-open-repository-button", "folder_open", act(CiAct::PickFolder));
+    let file = Command::new("workspace-ci-open-file", "azworkspace-ci-open-file-button", "description", act(CiAct::PickFile));
+    let reload = || again("workspace-ci-again", "azworkspace-ci-again-button", act(CiAct::Again));
+    let close = || Command::new("workspace-ci-close", "azworkspace-ci-close-button", "close", act(CiAct::Close));
+    let list = Commands::of("workspace-ci", t("azworkspace-view-ci-jobs"));
+    // while a repository is open its workflows are the page, and another one is opened from the menu
+    let list = match ui.shown {
+        Shown::Nothing => list.main(repository).with(file),
+        Shown::Not(..) => list.main(repository).with(file).sign(reload()).with(close()),
+        Shown::Opening(_) => list.with(repository).with(file).with(close()),
+        Shown::Repository { .. } | Shown::File(_) => list.sign(reload()).with(repository).with(file).with(close()),
+    };
+    page_bar(app, &list)
 }
 
 /// The workflows of a repository and the open one.

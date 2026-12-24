@@ -97,7 +97,7 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.ll
 
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for arch in x86_64 aarch64; do
-  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azproxy --no-default-features --bin azproxy < /dev/null
+  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azproxy --no-default-features --features server --bin azproxy < /dev/null
   nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azrun --features sandbox --bin azrun < /dev/null
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azproxy" "$OUT/azproxy-server-$arch-linux"
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azrun" "$OUT/azproxy-runner-$arch-linux"
@@ -126,7 +126,7 @@ WASMER="$WORK/wasmer"
 git -C "$WASMER" fetch -q --depth 1 origin "$engine" < /dev/null || die "the engine $engine is not on GitHub"
 git -C "$WASMER" checkout -q -f --detach "$engine"
 git -C "$WASMER" submodule update -q --init --depth 1 lib/napi < /dev/null || die "the engine has no lib/napi"
-RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.py" engine php "crates:$SRC/Cargo.toml:azlin-azproxy:x86_64-unknown-linux-musl:" \
+RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.py" engine php "crates:$SRC/Cargo.toml:azlin-azproxy:x86_64-unknown-linux-musl:server" \
   "crates:$SRC/Cargo.toml:azlin-azrun:x86_64-unknown-linux-musl:sandbox" "crates:$WASMER/lib/cli/Cargo.toml:wasmer-cli:x86_64-unknown-linux-gnu:$features" \
   > "$OUT/azproxy-licences" < /dev/null || die "the notice of the licences cannot be made"
 version="$("$OUT/azproxy-server-x86_64-linux" version | awk '$1 == "azproxy" { print $2 }')"

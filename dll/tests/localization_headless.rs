@@ -15,7 +15,7 @@ use std::{
 };
 
 use azul::desktop::shell2::{
-    common::{event::SharedUndoManager, PlatformWindow},
+    common::{app_shared::AppShared, event::SharedUndoManager, PlatformWindow},
     headless::HeadlessWindow,
 };
 use azul_core::{
@@ -90,6 +90,11 @@ fn make_window(model: Model) -> HeadlessWindow {
 }
 
 fn make_window_with(data: RefAny, layout: LayoutCallbackType) -> HeadlessWindow {
+    make_window_of(&Arc::new(AppShared::new(&AppConfig::default())), data, layout)
+}
+
+/// A window of the app that owns `app`.
+fn make_window_of(app: &Arc<AppShared>, data: RefAny, layout: LayoutCallbackType) -> HeadlessWindow {
     let mut config = AppConfig::default();
     config.fluent_locales = StringPairVec::from_vec(vec![
         AzStringPair {
@@ -110,10 +115,11 @@ fn make_window_with(data: RefAny, layout: LayoutCallbackType) -> HeadlessWindow 
         ctx: OptionRefAny::None,
     };
 
-    HeadlessWindow::new(
+    HeadlessWindow::with_app_shared(
         options,
         Arc::new(RefCell::new(data)),
         SharedUndoManager::new(),
+        Arc::clone(app),
         config,
         SharedIconProvider::from_handle(IconProviderHandle::default()),
         Arc::new(FcFontCache::default()),
@@ -608,4 +614,48 @@ fn a_report_of_the_language_and_of_the_settings_together_is_one_change_and_one_e
     larger.set_from_text("text_scale", "2.0").expect("a text scale");
     assert!(window.adopt_reported_and_tell(larger, None).is_some());
     assert_eq!(window.common.system_style.language.id.as_str(), "de-DE");
+}
+
+// ---- what the app chose reaches its other windows ----
+
+fn text_scale(window: &HeadlessWindow) -> f32 {
+    window.common.system_style.preferences.effective_text_scale()
+}
+
+#[test]
+fn the_language_and_the_text_size_that_a_person_chose_in_one_window_reach_the_others() {
+    let app = Arc::new(AppShared::new(&AppConfig::default()));
+    let mut settings = make_window_of(&app, RefAny::new(Model::new(1)), layout_cb);
+    let mut other = make_window_of(&app, RefAny::new(Model::new(1)), layout_cb);
+    for window in [&mut settings, &mut other] {
+        window.regenerate_layout().expect("first layout");
+    }
+    assert!(!other.adopt_app_mode(), "nothing was chosen yet");
+
+    let mut larger = AccessibilityPreferences::default();
+    larger.set_from_text("text_scale", "1.3").expect("a text scale");
+    let _ = settings.apply_user_change(&CallbackChange::SetLocale { locale: "de-DE".into() });
+    let _ = settings.apply_user_change(&CallbackChange::SetAccessibilityOverride { preferences: larger, reset: true });
+    // what the walk over the windows of a platform calls for each of them
+    assert!(other.adopt_app_mode());
+    other.regenerate_layout().expect("the rebuild");
+    assert!(has(&laid_out_texts(&other), "Hallo"), "got {:?}", laid_out_texts(&other));
+    assert!((text_scale(&other) - 1.3).abs() < 0.001);
+    assert!(!other.adopt_app_mode(), "it shows it already");
+
+    // a window that opens now starts with both
+    let mut later = make_window_of(&app, RefAny::new(Model::new(1)), layout_cb);
+    later.regenerate_layout().expect("first layout");
+    assert!(has(&laid_out_texts(&later), "Hallo"), "got {:?}", laid_out_texts(&later));
+    assert!((text_scale(&later) - 1.3).abs() < 0.001);
+
+    // "System" for both: every window follows the system again, one that cannot run an event pass now too
+    let _ = settings.apply_user_change(&CallbackChange::SetLocale { locale: "".into() });
+    let _ = settings.apply_user_change(&CallbackChange::SetAccessibilityOverride { preferences: AccessibilityPreferences::default(), reset: true });
+    assert!(other.adopt_app_mode() && later.adopt_app_mode_deferred());
+    for window in [&mut other, &mut later] {
+        window.regenerate_layout().expect("the rebuild");
+        assert!(has(&laid_out_texts(window), "Hello"), "got {:?}", laid_out_texts(window));
+        assert!((text_scale(window) - 1.0).abs() < 0.001);
+    }
 }

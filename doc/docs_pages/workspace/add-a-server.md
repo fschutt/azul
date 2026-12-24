@@ -1,7 +1,7 @@
 # Add a server
 
 ## What it is
-A server is a small computer that is always on and that Workspace looks after over SSH: your mail server, a Pages VM that serves web pages, or a runner that builds and tests. You add it with its address and a key. Workspace keeps only the public half of the key and the code of the server, and shows how the server stands.
+A server is a small computer that is always on and that Workspace looks after over SSH: your mail server, a web server that serves websites, or a runner that builds and tests. You add it with its address and a key. Workspace keeps only the public half of the key and the code of the server, and shows how the server stands.
 
 ## How it works
 An SSH key is like a house key that fits only your server. Workspace makes the pair, shows you the public half to give to the server, and keeps the other half on this computer. The first time it connects, the server shows a code, its host key. You compare that code with the one in your server company's dashboard and confirm it. Workspace remembers the code. When it changes, Workspace stops and warns you.
@@ -9,7 +9,7 @@ An SSH key is like a house key that fits only your server. Workspace makes the p
 ## Set up
 1. Open Servers, sub-page Servers, and press "Add a server". On a phone the form opens as a bottom sheet.
 2. Fill in Name, for example `mail1`, Its address, for example `203.0.113.10`, User name, for example `root`, and Port, `22` by default. For a computer in the same network that runs azci, press "Find in this network" and Use: name, address and port are filled in.
-3. Under "What is it for?" pick Mail, Web pages or Runner.
+3. Under "What is it for?" pick Mail, Websites or Runner.
 4. Choose the key. "Make a key for me" makes a new pair. "Use my own key" opens a field for the private key; it stays on this computer, outside the workspace file. A key with a passphrase, a PuTTY key and a public key are refused with a sentence that says what to do.
 5. After "The key is ready", press Copy key and put it in the form where your server company asks for a key, or in the authorized keys of the user.
 6. Press Connect. The sheet "Is this your server?" shows the code. Compare it with the code in your server company's dashboard. Press "Yes, it is mine" when they are the same, and "No, stop" when they differ.
@@ -32,7 +32,7 @@ To upgrade the mail server, open Versions. The card "Upgrade the mail server" na
 Press "Remove from the list" to take a server out of Workspace. The server itself is not changed.
 
 ## Reference
-Roles of a server: Mail, Web pages, Runner.
+Roles of a server: Mail, Websites, Runner.
 Findings: Fine, Needs a look, Needs a change.
 Mail server needs: Linux, systemd, an administrator user, at least 2 GB of free disk, x86_64 or aarch64.
 Messages when a connection fails say which case it is: key not accepted, connection refused, no answer, host does not exist, code of the server changed.

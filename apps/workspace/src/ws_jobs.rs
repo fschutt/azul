@@ -33,7 +33,6 @@ use azworkspace_core::{
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
-    vm::cloud_init,
     ssh_keys::{self, KeyRef},
     stalwart_approved::Approved,
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
@@ -98,12 +97,6 @@ pub(crate) enum WsJob {
     ScanHostKey { server: String, host: String, port: u16, known_hosts: PathBuf, services: Services },
     /// Remember the key the user confirmed.
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
-    /// The first connection to a server the app ordered: it has to show the host key of the
-    /// order (`expected`, a public line), which is pinned then without a question.
-    FirstContact { server: String, host: String, port: u16, known_hosts: PathBuf, expected: String, services: Services },
-    /// The first session of a server the app ordered: the server makes its own host key in place
-    /// of the order's, which the provider has seen.
-    RotateHostKey { server: String, target: Target, services: Services },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
     /// Put the mail program on the server: what is not there yet is done, what is there is left.
@@ -137,7 +130,7 @@ pub(crate) enum WsJob {
     Drive(Box<crate::ws_drive::Job>),
     /// The signing and writing of the groups file, or the reading of it.
     GroupsFile(Box<crate::ws_groups_file::Job>),
-    /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
+    /// Work of "Add server": the key for the next one, the tokens that an earlier version left, the delete of a server it ordered.
     Vm(Box<crate::ws_vm_jobs::Job>),
     /// Work of the upgrade of the mail server: the look at the server, the steps.
     Upgrade(Box<crate::ws_upgrade::Job>),
@@ -208,8 +201,6 @@ impl WsJob {
             WsJob::MakeKey { .. } => "make-key",
             WsJob::ScanHostKey { .. } => "scan-host-key",
             WsJob::PinHostKey { .. } => "pin-host-key",
-            WsJob::FirstContact { .. } => "first-contact",
-            WsJob::RotateHostKey { .. } => "rotate-host-key",
             WsJob::HostCheck { .. } => "host-check",
             WsJob::Install { .. } => "install",
             WsJob::Health { .. } => "health",
@@ -290,8 +281,6 @@ pub(crate) enum WsResult {
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
-    /// The server of an order made its own host key: the new key, pinned.
-    HostRotated { server: String, result: Result<HostKey, Words> },
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
     /// The look at the running server ended.
     Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
@@ -315,7 +304,7 @@ pub(crate) enum WsResult {
     Drive(Box<crate::ws_drive::Answer>),
     /// What the groups file work wrote or read.
     GroupsFile(Box<crate::ws_groups_file::Answer>),
-    /// What the work of "Get a server" found.
+    /// What the work of "Add server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
     /// What the work of the upgrade found, or a step of it that began or ended.
     Upgrade(Box<crate::ws_upgrade::Answer>),
@@ -539,7 +528,7 @@ fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limi
         Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
         // the authority writes to this address about the certificate; postmaster is the one every domain has
         Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
-        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain => Err(Words::new("azworkspace-fix-not-here")),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain | Fix::SaveBackup => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
 
@@ -705,14 +694,6 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = ssh::pin(&known_hosts, &key);
             WsResult::HostPinned { server, fingerprint: key.fingerprint, result }
         }
-        WsJob::FirstContact { server, host, port, known_hosts, expected, services } => {
-            let result = cloud_init::first_contact(services.ssh.as_ref(), &known_hosts, &host, port, &expected);
-            WsResult::HostScanned { server, result }
-        }
-        WsJob::RotateHostKey { server, target, services } => {
-            let result = cloud_init::rotate(services.ssh.as_ref(), &target, limits, &std::thread::sleep);
-            WsResult::HostRotated { server, result }
-        }
         WsJob::HostCheck { server, target, services } => {
             let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
             WsResult::HostChecked { server, result, at: now() }
@@ -792,7 +773,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
-        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
@@ -944,21 +925,32 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::KeyReady(result) => {
             // the pasted text is let go whatever came of it
             ws.drafts.key_text.clear();
+            ws.key_work = crate::ws_servers::KeyWork::Idle;
             match result {
                 Ok(key) => {
+                    if key.generated {
+                        ws.workspace.ssh.note_made(&key, now());
+                    }
+                    ws.key_more = crate::ws_servers::KeyMore::Shut;
+                    // a pasted key goes back to the page that asked; a key that was made while something else opened changes nothing there
+                    if ws.sheet == Sheet::Key {
+                        ws.notice = None;
+                        ws.sheet = Sheet::None;
+                    }
+                    // one of the person's own, for "Add server"; one that was made belongs to the first setup, also when that was closed meanwhile
+                    if !key.generated && !ws.onboarding_open {
+                        ws.vm.pasted = Some(key);
+                        return Next::nothing();
+                    }
                     ws.pending_key = Some(key);
-                    ws.notice = None;
-                    // the first setup shows the key on its own page
-                    ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
                     // its public half may be at the provider before the server is in the list
-                    return if ws.onboarding_open { Next::save() } else { Next::nothing() };
+                    return Next::save();
                 }
                 Err(words) => ws.notice = Some(words),
             }
             Next::nothing()
         }
         WsResult::HostScanned { server, result } => host_scanned(ws, &server, result),
-        WsResult::HostRotated { server, result } => host_rotated(ws, &server, result),
         WsResult::HostPinned { server, fingerprint, result } => match result {
             Ok(()) => {
                 ws.sheet = Sheet::None;
@@ -970,7 +962,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 if let Some(entry) = ws.workspace.server_mut(&server) {
                     entry.host_key = Some(fingerprint);
                 }
-                next.jobs.extend(rotate_or_check_job(ws, &server));
+                next.jobs.extend(host_check_job(ws, &server));
                 next
             }
             Err(words) => {
@@ -1169,6 +1161,11 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 return Next::nothing();
             };
             entry.checked_at = at;
+            let takes_key = match &result {
+                Ok(_) => TakesKey::Yes,
+                Err(words) if refused_key(words) => TakesKey::No,
+                Err(_) => TakesKey::NotReached,
+            };
             match result {
                 Ok(found) => {
                     let moved = !found.report.ipv4.is_empty() && entry.ipv4.as_deref() != Some(found.report.ipv4.as_str());
@@ -1183,18 +1180,25 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let mut next = Next::save();
                     next.jobs.extend(crate::ws_sshkeys::after_look(ws, &server, &found.report.openssh));
                     next.jobs.extend(crate::ws_host_fleet::find_job(ws, &server));
+                    crate::ws_vm_picker::looked_at(ws, &server, takes_key);
                     return next;
                 }
                 Err(words) => entry.checks = vec![no_connection(words)],
             }
+            crate::ws_vm_picker::looked_at(ws, &server, takes_key);
             Next::save()
         }
     }
 }
 
+/// Whether the server answered and did not take the key.
+fn refused_key(words: &Words) -> bool {
+    words.key == "azworkspace-ssh-auth-failed"
+}
+
 /// Why a server could not be looked at. One that refused the key gets the button that puts the key there with the password.
 pub(crate) fn no_connection(words: Words) -> Check {
-    let refused = words.key == "azworkspace-ssh-auth-failed";
+    let refused = refused_key(&words);
     let check = Check::new("connect", Level::Fail, words);
     if refused { check.fixed_by(Fix::AddKey) } else { check }
 }
@@ -1265,7 +1269,7 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
             if let Some(entry) = ws.workspace.server_mut(server) {
                 entry.host_key = Some(fingerprint);
             }
-            next.jobs.extend(rotate_or_check_job(ws, server));
+            next.jobs.extend(host_check_job(ws, server));
             next
         }
         Err(words) => {
@@ -1279,42 +1283,6 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
 }
 
 /// The job that looks at `server`, when it has a key to sign in with.
-/// The server's own host key in place of the order's, then the look at the server: the first
-/// session of a server the app ordered. Any other server goes on to the look at once.
-fn rotate_or_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
-    let from_order = ws.workspace.server(server).is_some_and(|s| s.host_key_from_order);
-    match host_check_job(ws, server)? {
-        WsJob::HostCheck { server, target, services } if from_order => Some(WsJob::RotateHostKey { server, target, services }),
-        job => Some(job),
-    }
-}
-
-/// The server of an order made its own host key: it is the pinned one now, and the look at the
-/// server follows. When it did not, the order's key stays pinned, the server says so, and the
-/// next session tries again.
-fn host_rotated(ws: &mut Ws, server: &str, result: Result<HostKey, Words>) -> Next {
-    let mut next = Next::save();
-    match result {
-        Ok(key) => {
-            if let Err(words) = ws.workspace.pin_host_key(server, &key) {
-                ws.notice = Some(words);
-                return next;
-            }
-            if let Some(entry) = ws.workspace.server_mut(server) {
-                entry.host_key_from_order = false;
-            }
-        }
-        Err(words) => {
-            if let Some(entry) = ws.workspace.server_mut(server) {
-                entry.checks = vec![Check::new("host-key", Level::Warn, words.clone())];
-            }
-            ws.notice = Some(words);
-        }
-    }
-    next.jobs.extend(host_check_job(ws, server));
-    next
-}
-
 pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
     let entry = ws.workspace.server(server)?;
     let key = entry.key.as_ref()?;
@@ -1354,16 +1322,13 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, job: WsJob, limits: L
 }
 
 extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some(JobInit { job, limits, turn, mut claim }) = init.downcast_mut::<Option<JobInit>>().and_then(|mut init| init.take()) else {
+    let Some(JobInit { job, limits, turn, claim }) = init.downcast_mut::<Option<JobInit>>().and_then(|mut init| init.take()) else {
         return;
     };
     let mut say = |result: WsResult, word: Word| {
         let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Some(Said { turn, result, word })))));
     };
-    let result = run_with(job, &limits, &mut |said| {
-        let word = ws_claims::on_the_way(&said, &mut claim);
-        say(said, word);
-    });
+    let result = run_with(job, &limits, &mut |said| say(said, Word::Step));
     say(result, ws_claims::at_the_end(claim));
 }
 

@@ -83,11 +83,19 @@ kit-category-shortcuts = Shortcuts
 kit-category-about = About
 
 ## General: the appearance and the language
-kit-section-appearance = Appearance
-kit-general-theme = Theme
-kit-general-stone = Stone
-kit-general-mode = Mode
+kit-section-appearance = Language and appearance
+kit-general-theme = Design
+kit-general-stone = Color
+kit-general-mode = Appearance
 kit-general-language = Language
+kit-section-start = Start
+kit-general-at-login = Start with the computer
+kit-general-text-size = Text size
+kit-text-size-system = System
+kit-text-size-100 = 100%
+kit-text-size-115 = 115%
+kit-text-size-130 = 130%
+kit-text-size-150 = 150%
 kit-general-switch-overrides = A --theme, --mode or --language switch overrides these settings until the app restarts.
 kit-general-az-theme = AZ_THEME={ $value } overrides the theme of every app it runs.
 kit-mode-system = System
@@ -513,6 +521,8 @@ kit-bar-announce-results = { $count ->
    *[other] { $count } results
  }
 kit-help = Help
+kit-commands-more = More
+kit-commands-more-of = More: { $name }
 kit-this-mac = This Mac
 kit-this-pc = This PC
 kit-this-device = This device

@@ -67,27 +67,27 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-table"
+        "selector": ".offers-workspace-adv-table"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-zone"
+        "selector": ".offers-workspace-adv-zone"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-copy-all"
+        "selector": ".offers-workspace-copy-all"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-copy-zone"
+        "selector": ".offers-workspace-copy-zone"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-save-zone"
+        "selector": ".offers-workspace-save-zone"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-check-names"
+        "selector": ".offers-workspace-check-names"
       },
       {
         "op": "print",
@@ -119,7 +119,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-zone"
+        "selector": ".offers-workspace-adv-zone"
       },
       {
         "op": "print",
@@ -151,7 +151,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-sheet-copy"
+        "selector": ".offers-workspace-sheet-copy"
       },
       {
         "op": "azworkspace_state"
@@ -191,7 +191,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-sheet-save"
+        "selector": ".offers-workspace-sheet-save"
       },
       {
         "op": "azworkspace_state"

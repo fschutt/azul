@@ -77,7 +77,7 @@ fn the_state_op_answers_json_with_the_keys_a_scenario_reads() {
 
 #[test]
 fn the_pictures_have_every_server_page_and_every_sheet() {
-    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "activity", "sheet-add-server", "sheet-key", "sheet-host-key", "sheet-password"] {
+    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "activity", "order", "sheet-key", "sheet-host-key", "sheet-password"] {
         assert!(SCENES.contains(&needed), "{needed}");
     }
 }
@@ -156,7 +156,7 @@ fn the_people_scenes_open_the_tab_and_the_thing_their_names_say() {
         assert_eq!(ws.workspace.groups.groups.len(), 7, "{name}: everyone and six groups");
     }
     scene(&mut ws, "people-role-ask").expect("a scene");
-    assert_eq!(ws.groups_ui.role_ask, Some(azworkspace_core::admin_model::Role::Admin), "Ben is a member: the question is about the next role up");
+    assert_eq!(ws.groups_ui.role_ask.as_ref().map(|(_, role)| *role), Some(azworkspace_core::admin_model::Role::Admin), "Ben is a member: the question is about the next role up");
     scene(&mut ws, "groups").expect("a scene");
     let open = ws.groups_ui.group.clone();
     let owner = ws.allowed(open.as_deref());

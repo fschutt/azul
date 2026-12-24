@@ -14,10 +14,14 @@ description = """
 """
 publish = false
 
+# What a build is for. The program on the own computer has the default features; the one of a server is built with
+# `--no-default-features --features server`; on Windows it is `--no-default-features --features desktop`. AzWorkspace and every other app of a
+# desktop or a phone take the library with `default-features = false, features = ["install"]`, on every system.
 [features]
-default = ["install"]
-# `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
-# that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
+default = ["install", "server"]
+# Serving sites and running their apps: `serve`, `sync` and all that they need. It is for Linux and macOS; without it these commands say so.
+server = ["azlin-azrun/runner", "dep:azlin-webauthn", "dep:mio", "dep:rustix"]
+# Reaching servers over ssh: `install`, `connect`, `package`, `deploy` and the others that run on the computer of the owner.
 install = ["dep:azlin-workspace-core", "smaller"]
 # The pictures of a site in smaller forms when it is packed. The program of a server gives them and never makes them.
 smaller = ["dep:azlin-optimize"]
@@ -31,7 +35,7 @@ keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
 keyring-static = ["dep:azlin-storage-azul", "azlin-storage-azul/azul", "dep:azul"]
 # The release build of the command line for a desktop (macOS, Windows, a Linux desktop): `install` and the owner's keys in the
 # system keyring, the entry that AzWorkspace and AzDrive read. The keyring is asked when a command needs a key, never at start.
-# The program of a server (`--no-default-features`, musl) has no keyring: its keys are files.
+# The program of a server (musl) has no keyring: its keys are files.
 desktop = ["install", "keyring-static"]
 # `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
 # `smoke-acme.sh`. The program of a server and the release builds never have it.
@@ -41,15 +45,16 @@ real-relay-database = []
 # `real-network`: the test that looks at the certificate of a server on the net (`certlook_test.rs`, `AZPROXY_LOOK`) runs; off, it is ignored.
 real-network = []
 # The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
-link-sim = []
+link-sim = ["server"]
 # `loopback-bench`: the test `edge_bench` (`server_bench_test.rs`) runs. It is a measurement of requests a second on this machine, so a normal run skips it.
-loopback-bench = []
+loopback-bench = ["server"]
 
 [dependencies]
 # The format: writer and reader of the .sdt container, the key files, the limits. Every primitive is behind it.
 azlin-sdt = { path = "../sdt" }
-# The runner of the apps of a site of the kind wasix: the calls on its socket and the files of a version laid out for it (src/app.rs).
-azlin-azrun = { path = "../azrun" }
+# The runner of the apps of a site of the kind wasix: its words, its paths and its messages, and with the feature `server` the calls on its socket
+# and the files of a version laid out for it (src/app.rs).
+azlin-azrun = { path = "../azrun", default-features = false }
 # The drive: the Drive trait (list, head, get_range, put), the folder drive of the tests.
 azlin-storage = { path = "../storage" }
 # The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file
@@ -70,7 +75,7 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # Who may visit a site (src/visitor/): the check of a passkey's answer and of the ID token of the owner's identity provider.
-azlin-webauthn = { path = "../webauthn" }
+azlin-webauthn = { path = "../webauthn", optional = true }
 azlin-idtoken = { path = "../idtoken" }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
 # pinned before the first command, a script on the standard input of `sh -s`. Not written a second time.
@@ -79,6 +84,8 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 azlin-mesh = { path = "../mesh" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
+# A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
+azlin-start-mode = { path = "../start-mode" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with
@@ -95,13 +102,13 @@ webpki-roots = "1.0"
 serde_json = "1"
 # The WebSockets of the pages (`src/line/hand.rs`): one thread waits for all of them (epoll, kqueue) instead of one thread for each. It was in the lock file
 # before; the program itself has no `unsafe`.
-mio = { version = "1.2", default-features = false, features = ["os-poll", "os-ext"] }
+mio = { version = "1.2", default-features = false, features = ["os-poll", "os-ext"], optional = true }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 # The calls of Linux that wait for many connections at once (epoll, eventfd), with the unsafe part inside: this crate forbids it, and the tree
 # has rustix already.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "event", "process", "thread"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "thread"], optional = true }
 
 # The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
 [target.'cfg(target_env = "musl")'.dependencies]

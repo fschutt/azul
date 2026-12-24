@@ -780,7 +780,7 @@ fn display(s: &CalcApp, view: View) -> Dom {
         look::text_div(AzString::from(result))
             .with_id(ids::RESULT)
             .with_css(format!(
-                "{} font-size: {px}px; min-height: {}px; line-height: 1.2;",
+                "{} font-size: {px}px; min-height: {}px; line-height: 1.2; user-select: text;",
                 look::RESULT_LINE,
                 px + 10
             )),
@@ -1337,7 +1337,7 @@ fn date_view(s: &CalcApp, app: &RefAny) -> Dom {
     );
     let mut result = Dom::create_div()
         .with_id(ids::DATE_RESULT)
-        .with_css("display: flex; flex-direction: column; padding-top: 8px;");
+        .with_css("display: flex; flex-direction: column; padding-top: 8px; user-select: text;");
     for (i, text) in date_result(d).into_iter().enumerate() {
         let css = if i == 0 { "font-size: 22px; font-weight: 600;" } else { "font-size: 14px; opacity: 0.8;" };
         result.add_child(
@@ -1496,7 +1496,7 @@ fn modes_row(
         .with_on_click(app.clone(), on_mode_tab as TabOnClickCallbackType)
         .dom()
         .with_id(ids::VIEW);
-    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0; -azul-app-region: no-drag;");
+    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0;");
     if matches!(view, View::Micro | View::Programmer) {
         buttons.add_child(icon_button(app, "history", "azcalculator-history", ids::TOGGLE_PANEL, on_toggle_panel));
     }
@@ -1516,7 +1516,7 @@ fn modes_row(
             )
             .with_child(
                 Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; min-width: 0px; overflow: hidden; padding: 0px 8px 4px 8px; -azul-app-region: no-drag;")
+                    .with_css("display: flex; flex-direction: row; min-width: 0px; overflow: hidden; padding: 0px 8px 4px 8px;")
                     .with_child(tabs),
             );
     }
@@ -1527,7 +1527,7 @@ fn modes_row(
         ))
         .with_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; flex-grow: 1; min-width: 0px; overflow: hidden; -azul-app-region: no-drag;")
+                .with_css("display: flex; flex-direction: row; flex-grow: 1; min-width: 0px; overflow: hidden;")
                 .with_child(tabs),
         )
         .with_child(buttons)

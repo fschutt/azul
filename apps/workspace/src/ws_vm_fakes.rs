@@ -1,47 +1,38 @@
-//! The outside world of "Get a server": the file the journal of the orders is kept in, the clock,
-//! and, in a sample run, the simulators of the hosting companies. The key store the token is kept in
-//! is the one of the services of the window (`Services::keyring`).
+//! The outside world of "Add server": the list of the servers that an earlier version ordered, and, in a sample run, the simulators of
+//! the companies they are at. The key store is the one of the services of the window (`Services::keyring`).
 //!
-//! A run for users has the journal in the folder of the workspace and the real clock. A `--sample`
-//! run and the scenes have a journal in memory, a clock that only counts, and the web of the
-//! testbeds: four simulators with the programming interfaces of Hetzner, Vultr, DigitalOcean and
-//! Linode and the public order pages of BuyVM. Only the ledger of a simulator "bills". Nothing here
-//! reaches a real provider.
+//! A run for users has the list in the folder of the workspace. A `--sample` run and the scenes have one in memory and the web of the
+//! testbeds: four simulators that know the servers of an account and delete them. Nothing here reaches a real provider.
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 
-use azul_storage::transport::{HttpCall, HttpReply, Method, Transport};
+use azul_storage::transport::{HttpCall, HttpReply, Transport};
 use azworkspace_core::{
     registrar::{FileJournal, JournalStore, MemoryJournal},
-    timing::{CountingPace, Pace, SystemPace},
-    vm::model::ProviderId,
+    vm::{
+        model::ProviderId,
+        ordered::{self, VmJournal, VmJournalFile, JOURNAL_FILE},
+    },
+    words::Outcome,
 };
 use azworkspace_testbeds::{
-    buyvm_sim::{self, BuyVmSim},
     net::VirtualNet,
     vm_sim::{Dialect, VmSim},
 };
 
-/// The token every simulator accepts: what a scene types into the field of the token.
-pub(crate) const SAMPLE_VM_TOKEN: &str = azworkspace_testbeds::vm_sim::TOKEN;
-
-/// The name of the file the journal of the orders is kept in, in the folder of the workspace.
-pub(crate) const JOURNAL_FILE: &str = "vm-orders.json";
-
 /// Where a lost call is lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lose {
-    /// The call never reaches the provider: no server is made.
+    /// The call never reaches the other side: nothing happens.
     Before,
-    /// The provider handles the call and the answer never comes back: the server is made.
+    /// The other side handles the call and the answer never comes back.
     After,
 }
 
-/// The web of a sample run for the hosting companies: the simulators at the real host names, and a
-/// way to lose the next create call.
+/// The web of a sample run for the companies: the simulators at the real host names.
 #[derive(Clone)]
 pub(crate) struct VmWorld {
     net: VirtualNet,
@@ -49,8 +40,6 @@ pub(crate) struct VmWorld {
     vultr: VmSim,
     digitalocean: VmSim,
     linode: VmSim,
-    buyvm: BuyVmSim,
-    lose: Arc<Mutex<Option<Lose>>>,
 }
 
 impl Default for VmWorld {
@@ -60,7 +49,7 @@ impl Default for VmWorld {
 }
 
 impl VmWorld {
-    /// Four accounts with the sample catalog and the shop of BuyVM with everything out of stock.
+    /// Four accounts with no server.
     pub(crate) fn new() -> VmWorld {
         let net = VirtualNet::new();
         let make = |dialect: Dialect| {
@@ -72,9 +61,7 @@ impl VmWorld {
         let vultr = make(Dialect::Vultr);
         let digitalocean = make(Dialect::DigitalOcean);
         let linode = make(Dialect::Linode);
-        let buyvm = BuyVmSim::new();
-        net.add(buyvm_sim::HOST, Arc::new(buyvm.clone()));
-        VmWorld { net, hetzner, vultr, digitalocean, linode, buyvm, lose: Arc::new(Mutex::new(None)) }
+        VmWorld { net, hetzner, vultr, digitalocean, linode }
     }
 
     /// The account simulator of `provider` (none for BuyVM, which has no programming interface).
@@ -88,80 +75,71 @@ impl VmWorld {
         }
     }
 
-    /// The host key the order's cloud-config gave the server at `host`, at any of the four
-    /// simulators. `None`: no such server, or its order carried no user data.
-    pub(crate) fn host_key_at(&self, host: &str) -> Option<String> {
-        [&self.hetzner, &self.vultr, &self.digitalocean, &self.linode].into_iter().find_map(|sim| sim.servers().into_iter().find(|s| s.ipv4 == host).and_then(|s| s.host_key))
-    }
-
-    /// The shop of BuyVM.
-    pub(crate) fn shop(&self) -> &BuyVmSim {
-        &self.buyvm
-    }
-
-    /// The next call that creates a server is lost, one way or the other.
-    pub(crate) fn lose_next_create(&self, lose: Lose) {
-        *self.lose.lock().unwrap_or_else(PoisonError::into_inner) = Some(lose);
-    }
-
     /// Whether `url` is at one of the hosts of the simulators.
     pub(crate) fn serves(url: &str) -> bool {
         let Some((_, host, _, _)) = azworkspace_testbeds::net::split_url(url) else { return false };
-        host == buyvm_sim::HOST || Dialect::all().iter().any(|d| d.host() == host)
-    }
-
-    /// Whether the call is the one that makes a server: a POST to the path of the dialect.
-    fn is_create(call: &HttpCall) -> bool {
-        let path = call.url.split('?').next().unwrap_or_default();
-        call.method == Method::Post && Dialect::all().iter().any(|d| path.ends_with(d.create_path()) && path.contains(d.host()))
+        Dialect::all().iter().any(|dialect| dialect.host() == host)
     }
 }
 
 impl Transport for VmWorld {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        if VmWorld::is_create(call) {
-            let lose = self.lose.lock().unwrap_or_else(PoisonError::into_inner).take();
-            match lose {
-                Some(Lose::Before) => return Err("connection refused".to_string()),
-                Some(Lose::After) => {
-                    let _handled = self.net.send(call);
-                    return Err("connection reset by peer".to_string());
-                }
-                None => {}
-            }
-        }
         self.net.send(call)
     }
 }
 
-/// What the ordering of a server touches besides the web: copied into each job.
+/// Where the lists of the servers are.
+#[derive(Clone)]
+enum Lists {
+    /// A file in the folder of each workspace of this computer.
+    Files,
+    /// The one of a sample run.
+    Memory(Arc<dyn JournalStore>),
+}
+
+/// What the servers of an earlier version touch besides the web: copied into each job.
 #[derive(Clone)]
 pub(crate) struct VmServices {
-    /// `None`: the journal is the file in the folder of the workspace.
-    pub(crate) journal: Option<Arc<dyn JournalStore>>,
-    /// Held while a worker changes the journal.
+    lists: Lists,
+    /// Held while a worker changes the list.
     pub(crate) lock: Arc<Mutex<()>>,
-    /// The clock and the waiting: a sample run only counts.
-    pub(crate) pace: Arc<dyn Pace>,
     /// The simulators of a sample run; `None` in a run for users.
     pub(crate) world: Option<VmWorld>,
 }
 
 impl VmServices {
-    /// The real world: the file and the real clock.
+    /// The real world: the files.
     pub(crate) fn real() -> VmServices {
-        VmServices { journal: None, lock: Arc::default(), pace: Arc::new(SystemPace), world: None }
+        VmServices { lists: Lists::Files, lock: Arc::default(), world: None }
     }
 
-    /// The stand-ins: a journal in memory, a clock that only counts, and `world`.
+    /// The stand-ins: a list in memory, and `world`.
     pub(crate) fn sample(world: VmWorld) -> VmServices {
-        let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0);
-        VmServices { journal: Some(Arc::new(MemoryJournal::new())), lock: Arc::default(), pace: Arc::new(CountingPace::at(now)), world: Some(world) }
+        VmServices { lists: Lists::Memory(Arc::new(MemoryJournal::new())), lock: Arc::default(), world: Some(world) }
     }
 
-    /// The journal of the orders: the file in `dir`, or the one in memory of a sample run.
+    /// The list of the workspace in `dir`, or the one in memory of a sample run.
     pub(crate) fn journal_in(&self, dir: &Path) -> Arc<dyn JournalStore> {
-        self.journal.clone().unwrap_or_else(|| Arc::new(FileJournal::new(&dir.join(JOURNAL_FILE))))
+        match &self.lists {
+            Lists::Files => Arc::new(FileJournal::new(&dir.join(JOURNAL_FILE))),
+            Lists::Memory(list) => list.clone(),
+        }
+    }
+
+    /// The lists of every account of this computer, whose folders are in `home`, with the one of the workspace in `dir`: a token of the
+    /// key store is shared by all of them.
+    ///
+    /// # Errors
+    ///
+    /// One of them cannot be read.
+    pub(crate) fn lists_of(&self, home: &Path, dir: &Path) -> Outcome<Vec<VmJournalFile>> {
+        let own = VmJournal::new(self.journal_in(dir).as_ref()).read()?;
+        let mut all = match self.lists {
+            Lists::Files => ordered::lists_in(home)?,
+            Lists::Memory(_) => Vec::new(),
+        };
+        all.push(own);
+        Ok(all)
     }
 }
 

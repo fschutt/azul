@@ -62,7 +62,7 @@ pub(crate) const CLIP: &str =
 /// A row: a place, a drive, a folder, "Add S3 drive".
 pub(crate) const ROW: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; min-height: 24px; \
-     margin: 0px 6px 1px 6px; padding-right: 4px; border-radius: 5px; cursor: default;",
+     margin: 0px 6px 1px 6px; padding-right: 4px; border-radius: 5px; cursor: pointer;",
     ":hover { background: #F2F5F9; }",
     ":hover { background: #3A3D43; }",
     ":hover { background: #F6F5F1; }",
@@ -210,7 +210,7 @@ pub(crate) const DETAILS_HEADER: &str = themed!(
 /// A column header (a click sorts by it).
 pub(crate) const COLUMN: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; \
-     padding: 0px 0px 0px 8px; cursor: default;",
+     padding: 0px 0px 0px 8px; cursor: pointer;",
     ":hover { background: #E3F1FB; }",
     ":hover { background: #4C4C4C; }",
     ":hover { background: #F7F5F0; }",
@@ -287,7 +287,7 @@ pub(crate) const FIND_BAR_SEPARATOR: &str = themed!(
 pub(crate) const CHIP: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; min-height: 24px; \
      box-sizing: border-box; padding: 0px 10px; border-radius: 12px; font-size: 12.5px; \
-     white-space: nowrap; cursor: default;",
+     white-space: nowrap; cursor: pointer;",
     "border: 1px solid #C2C9D2; background: linear-gradient(to bottom, #FFFFFF, #EDF1F5); \
      color: #3D4A5C; :hover { border-color: #8E9BAD; color: #1E1E1E; }",
     "border: 1px solid #4D4D4D; background: linear-gradient(to bottom, #3C3C3C, #313131); \
@@ -342,7 +342,7 @@ pub(crate) const FIND_STATUS: &str = themed!(
 /// A quiet text button (Save search): its words in the accent, a face only under the pointer.
 pub(crate) const QUIET_BUTTON: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; min-height: 24px; padding: 0px 8px; \
-     border-radius: 3px; font-size: 12.5px; cursor: default;",
+     border-radius: 3px; font-size: 12.5px; cursor: pointer;",
     "color: #2B579A; :hover { background: #DDE4EC; }",
     "color: #7AA7E0; :hover { background: #3A3A3A; }",
     "color: #2F4A85; :hover { background: #E4E1DA; }",
@@ -440,6 +440,15 @@ pub(crate) const PREVIEW_STAGE: &str = themed!(
     "background: linear-gradient(to bottom, #242424, #1D1D1D); border-bottom: 1px solid #2E2E2E;",
 );
 
+/// The handle at the edge that brings the pane back.
+pub(crate) const PANE_HANDLE: &str = themed!(
+    "display: flex; align-items: center; justify-content: center; cursor: pointer; box-sizing: border-box; user-select: none;",
+    "background: #EEF1F5; color: #4A5260; border: 1px solid #D5DAE1; :hover { background: #E2E7EE; }",
+    "background: #333333; color: #D0D0D0; border: 1px solid #454545; :hover { background: #404040; }",
+    "background: #F3EFE4; color: #55534B; border: 1px solid #D9D4C6; :hover { background: #E9E3D3; }",
+    "background: #2E2E2E; color: #C8C8C8; border: 1px solid #434343; :hover { background: #3A3A3A; }",
+);
+
 /// The item's facts under the preview.
 pub(crate) const PREVIEW_INFO: &str =
     "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 14px 16px;";
@@ -447,7 +456,7 @@ pub(crate) const PREVIEW_INFO: &str =
 /// The item's name: 17 px, semibold.
 pub(crate) const PREVIEW_NAME: &str =
     "font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; \
-     white-space: nowrap;";
+     white-space: nowrap; user-select: text;";
 
 /// The item's kind under its name.
 pub(crate) const PREVIEW_KIND: &str = themed!(
@@ -472,7 +481,7 @@ pub(crate) const PREVIEW_ROW_KEY: &str = themed!(
 
 pub(crate) const PREVIEW_ROW_VALUE: &str =
     "flex-grow: 1; min-width: 0px; overflow: hidden; text-overflow: ellipsis; \
-     white-space: nowrap; font-variant-numeric: tabular-nums;";
+     white-space: nowrap; font-variant-numeric: tabular-nums; user-select: text;";
 
 /// Open and Copy link at the foot.
 pub(crate) const PREVIEW_ACTIONS: &str =
@@ -490,6 +499,31 @@ pub(crate) const SCRIM: &str = themed!(
     "background: rgba(40, 38, 34, 0.32);",
     "background: rgba(0, 0, 0, 0.5);",
 );
+
+/// Where the offer of a folder stands: at the foot, in the middle, over the files.
+pub(crate) const OFFER_PLACE: &str = "position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);";
+/// The same on a phone, over the bar at the foot.
+pub(crate) const OFFER_PLACE_PHONE: &str = "position: absolute; left: 12px; right: 12px; bottom: 76px;";
+
+/// The offer: its title and its buttons in a row.
+pub(crate) const OFFER: &str = themed!(
+    "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; padding: 10px 12px 10px 18px; border-radius: 8px;",
+    "background: #FFFFFF; color: #1E1E1E; border: 1px solid #D5DAE1; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), 0px 9px 32px rgba(48, 45, 38, 0.18);",
+    "background: #2B2B2B; color: #F2F2F2; border: 1px solid #454545; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), 0px 10px 36px rgba(0, 0, 0, 0.55);",
+    "background: #FBFAF6; color: #262521; border: 1px solid #D9D4C6; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), 0px 9px 32px rgba(48, 45, 38, 0.18);",
+    "background: #262626; color: #E7E7E7; border: 1px solid #434343; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), 0px 10px 36px rgba(0, 0, 0, 0.55);",
+);
+/// The same on a phone: the buttons below the title.
+pub(crate) const OFFER_PHONE: &str = themed!(
+    "display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 14px 12px 16px; border-radius: 12px;",
+    "background: #FFFFFF; color: #1E1E1E; border: 1px solid #D5DAE1;",
+    "background: #2B2B2B; color: #F2F2F2; border: 1px solid #454545;",
+    "background: #FBFAF6; color: #262521; border: 1px solid #D9D4C6;",
+    "background: #262626; color: #E7E7E7; border: 1px solid #434343;",
+);
+pub(crate) const OFFER_TITLE: &str = "font-weight: 600; white-space: nowrap; user-select: none; cursor: default;";
+pub(crate) const OFFER_BUTTONS: &str = "display: flex; flex-direction: row; align-items: center; margin-left: 28px;";
+pub(crate) const OFFER_BUTTONS_PHONE: &str = "display: flex; flex-direction: row; align-items: center; justify-content: flex-end; margin-top: 12px;";
 
 /// Quick Look's panel: most of the window, the preview filling it.
 pub(crate) const QUICK_LOOK: &str = themed!(
@@ -541,7 +575,7 @@ pub(crate) const PALETTE_SECTION: &str = themed!(
 /// A row of the switcher.
 pub(crate) const PALETTE_ROW: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; min-height: 30px; \
-     padding: 0px 14px; cursor: default;",
+     padding: 0px 14px; cursor: pointer;",
     ":hover { background: #EEF3F9; }",
     ":hover { background: #333333; }",
     ":hover { background: #EDEFF4; }",
@@ -579,7 +613,7 @@ pub(crate) const PALETTE_FOOT: &str = themed!(
 
 /// An item at rest: a hairline kept free for the focus, a wash under the pointer.
 pub(crate) const ITEM: &str = themed!(
-    "border: 1px solid transparent; cursor: default;",
+    "border: 1px solid transparent; cursor: pointer;",
     ":hover { background: #E8F2FD; }",
     ":hover { background: #323A46; }",
     ":hover { background: #EDEFF4; }",

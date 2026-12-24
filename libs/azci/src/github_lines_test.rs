@@ -102,7 +102,7 @@ fn full_bed(name: &str, line: &Value) -> (Bed, Vec<(&'static str, String)>) {
     for side in ["base", "head"] {
         pull[side]["repo"] = json!({"full_name": "Acme/Site", "name": "Site", "owner": {"login": "Acme"}, "default_branch": "main", "fork": false});
     }
-    let run = bed.run("change", "passed", "dist").value().to_string();
+    let run = bed.run("change", crate::end::Final::Passed, "dist").value().to_string();
     let first = |path: &str, list: &str| bed.get(path)[list][0]["id"].to_string();
     let release = bed.call("POST", "/releases", &json!({"tag_name": "v1.0.0", "name": "One"})).json()["id"].to_string();
     let asset = bed.ask("POST", &format!("https://uploads.github.com/repos/acme/site/releases/{release}/assets?name=app.bin"), &[("Authorization", "token ghs_run")], b"app").unwrap().json()["id"].to_string();

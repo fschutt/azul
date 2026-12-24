@@ -396,7 +396,6 @@ fn a_mailbox_with_no_password_given_gets_one_that_the_server_makes_and_prints_on
     let apply = script.find("cli apply --file").unwrap();
     let print = script.find("echo \"AZ-SECRET=$PASSWORD\"").unwrap();
     assert!(print > apply, "the password is printed only after the tool took the plan");
-    assert_valid_shell("generated mailbox", &script);
     // a password the user typed is not made again and not printed
     let given = mailbox_script(&mailbox_plan("anna", "b", Some(&Secret::new("typed-by-the-user")))).unwrap();
     assert!(!given.contains("make_secret") && !given.contains("AZ-SECRET"));
@@ -405,7 +404,6 @@ fn a_mailbox_with_no_password_given_gets_one_that_the_server_makes_and_prints_on
 #[test]
 fn the_reveal_script_prints_one_line_and_the_reader_finds_the_secret_in_it() {
     let script = reveal_script();
-    assert_valid_shell("reveal", &script);
     assert!(script.contains("/etc/stalwart/cli.env"));
     let limits = Limits::default();
     let found = parse_secret("noise\nAZ-SECRET=0123abcd\n", &limits).unwrap();
@@ -483,6 +481,8 @@ fn every_script_is_valid_shell() {
     assert_valid_shell("health+keys", &health_script(&spec(), true));
     assert_valid_shell("domains", &domains_script());
     assert_valid_shell("undo", &undo_script());
+    assert_valid_shell("reveal", &reveal_script());
+    assert_valid_shell("generated mailbox", &mailbox_script(&mailbox_plan("anna", "b", None)).unwrap());
     assert_valid_shell("mailbox", &mailbox_script(&mailbox_plan("anna", "b", Some(&Secret::new("pw")))).unwrap());
 }
 

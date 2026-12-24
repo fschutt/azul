@@ -1111,80 +1111,67 @@ mod autotest_generated {
 
     // font-size resolution
 
-    #[test]
-    fn resolve_font_size_to_pixels_converts_absolute_units() {
-        let px =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::px(20.0)), 10.0);
-        let (metric, n) = font_size_parts(&px).unwrap();
+    /// The units under a parent of `parent_px`, in a document of 1000 x 500.
+    fn under(parent_px: f32) -> FontSizeUnits {
+        FontSizeUnits {
+            parent_px,
+            root_px: 16.0,
+            document_size: Some(crate::geom::LogicalSize::new(1000.0, 500.0)),
+        }
+    }
+
+    fn px_under(parent_px: f32, size: PixelValue) -> f32 {
+        let (metric, px) = font_size_parts(&under(parent_px).computed(&font_size(size))).unwrap();
         assert_eq!(metric, SizeMetric::Px);
-        assert!(close(n, 20.0));
-
-        let pt =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::pt(12.0)), 10.0);
-        assert!(close(font_size_parts(&pt).unwrap().1, 12.0 * PT_TO_PX));
+        px
     }
 
     #[test]
-    fn resolve_font_size_to_pixels_em_scales_by_reference_but_rem_does_not() {
-        let em =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::em(2.0)), 10.0);
-        assert!(close(font_size_parts(&em).unwrap().1, 20.0));
-
-        // rem deliberately ignores the reference and uses DEFAULT_FONT_SIZE (16).
-        let rem =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::rem(2.0)), 10.0);
-        assert!(close(font_size_parts(&rem).unwrap().1, 32.0));
-
-        let pct = CssPropertyCache::resolve_font_size_to_pixels(
-            &font_size(PixelValue::percent(50.0)),
-            10.0,
-        );
-        assert!(close(font_size_parts(&pct).unwrap().1, 5.0));
+    fn a_font_size_is_computed_from_the_parent_the_root_and_the_document() {
+        assert!(close(px_under(10.0, PixelValue::px(20.0)), 20.0));
+        assert!(close(px_under(10.0, PixelValue::pt(12.0)), 12.0 * PT_TO_PX));
+        assert!(close(px_under(10.0, PixelValue::em(2.0)), 20.0));
+        assert!(close(px_under(10.0, PixelValue::percent(50.0)), 5.0));
+        assert!(close(px_under(10.0, PixelValue::rem(2.0)), 32.0), "rem counts the root's size");
+        for (metric, px) in [
+            (SizeMetric::Vw, 50.0),
+            (SizeMetric::Vh, 25.0),
+            (SizeMetric::Vmin, 25.0),
+            (SizeMetric::Vmax, 50.0),
+        ] {
+            assert!(close(px_under(10.0, PixelValue::from_metric(metric, 5.0)), px), "{metric:?}");
+        }
     }
 
     #[test]
-    fn resolve_font_size_to_pixels_with_nan_and_infinite_references() {
+    fn a_font_size_under_a_nan_or_infinite_parent_stays_a_number() {
         // NaN * anything => NaN => saturates to 0 in the fixed-point encoding.
-        let nan = CssPropertyCache::resolve_font_size_to_pixels(
-            &font_size(PixelValue::em(2.0)),
-            f32::NAN,
+        assert_eq!(
+            px_under(f32::NAN, PixelValue::em(2.0)),
+            0.0,
+            "NaN must not escape into the cascade"
         );
-        let (metric, n) = font_size_parts(&nan).unwrap();
-        assert_eq!(metric, SizeMetric::Px);
-        assert_eq!(n, 0.0, "NaN must not escape into the cascade");
-
-        let inf = CssPropertyCache::resolve_font_size_to_pixels(
-            &font_size(PixelValue::em(2.0)),
-            f32::INFINITY,
-        );
-        let n = font_size_parts(&inf).unwrap().1;
+        let n = px_under(f32::INFINITY, PixelValue::em(2.0));
         assert!(n.is_finite() && n > 0.0, "saturated, got {n}");
-
-        let zero =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::em(2.0)), 0.0);
-        assert_eq!(font_size_parts(&zero).unwrap().1, 0.0);
-
-        let neg =
-            CssPropertyCache::resolve_font_size_to_pixels(&font_size(PixelValue::em(2.0)), -10.0);
-        assert!(close(font_size_parts(&neg).unwrap().1, -20.0));
+        assert_eq!(px_under(0.0, PixelValue::em(2.0)), 0.0);
+        assert!(close(px_under(-10.0, PixelValue::em(2.0)), -20.0));
     }
 
     #[test]
-    fn resolve_font_size_to_pixels_passes_through_unresolvable_inputs() {
-        // viewport units need a viewport => returned unchanged
+    fn a_font_size_nothing_is_known_about_stays_as_declared() {
+        // a share of the document's size, before the document has one
         let vw = font_size(PixelValue::from_metric(SizeMetric::Vw, 10.0));
-        assert_eq!(CssPropertyCache::resolve_font_size_to_pixels(&vw, 16.0), vw);
+        let unsized_document = FontSizeUnits {
+            document_size: None,
+            ..under(16.0)
+        };
+        assert_eq!(unsized_document.computed(&vw), vw);
 
-        // a non-font-size property is returned verbatim
+        // a property that is no font size, and a keyword
         let w = width_px(10.0);
-        assert_eq!(CssPropertyCache::resolve_font_size_to_pixels(&w, 16.0), w);
-
-        // a keyword (non-Exact) font-size has no PixelValue to convert
+        assert_eq!(under(16.0).computed(&w), w);
         let inherit = CssProperty::FontSize(CssPropertyValue::Inherit);
-        assert_eq!(
-            CssPropertyCache::resolve_font_size_to_pixels(&inherit, 16.0),
-            inherit
-        );
+        assert_eq!(under(16.0).computed(&inherit), inherit);
     }
 
     #[test]

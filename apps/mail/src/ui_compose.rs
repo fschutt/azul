@@ -61,6 +61,7 @@ use azul_appkit::{
     l10n::{label, t, t_args, t_label, t_phrase, t_text, Arg, Phrase, Text},
     ribbon::RibbonCommand,
     text_ribbon::{with_groups, TextTools},
+    typeface::{bullet_of, with_bold_words, TextFace},
 };
 
 use crate::{
@@ -835,7 +836,7 @@ fn compose_id_of(info: &LayoutCallbackInfo) -> Option<u64> {
 
 /// The desktop's message window: the title row over the ribbon (Basic Text, Include, Save), the
 /// header block with Send beside the fields, the text and the status line.
-fn desktop_column(s: &MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
+fn desktop_column(s: &MailApp, c: &Compose, app: &RefAny, azlin: bool, face: TextFace<'_>) -> Dom {
     let mut document = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
     if c.is_local() {
@@ -856,7 +857,7 @@ fn desktop_column(s: &MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
     if !c.attachments.is_empty() {
         document.add_child(attachments_row(c, app, DESKTOP_ROW_INSET));
     }
-    document.add_child(editor_dom(c, app));
+    document.add_child(editor_dom(c, app, face));
     let shell = DocumentShell::create(document)
         .office_shell()
         .with_ribbon(compose_ribbon(c, app))
@@ -890,11 +891,13 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         .accounts
         .iter()
         .any(|a| a.id == c.account_id && a.is_azlin());
+    let theme = info.get_theme();
+    let face = TextFace::of_theme_named(theme.as_str());
     let mut column = if azul_appkit::form::phone_of(s.form) {
         // on a phone that draws under its bars the tools stay clear of them and rise with the keyboard
-        azul_appkit::shell::clear_of_bars(phone::column(s, c, &app, azlin), &info)
+        azul_appkit::shell::clear_of_bars(phone::column(s, c, &app, azlin, face), &info)
     } else {
-        desktop_column(s, c, &app, azlin)
+        desktop_column(s, c, &app, azlin, face)
     };
     if c.asking_close {
         column.add_child(save_changes_question(c, &app));
@@ -1427,11 +1430,12 @@ fn attachments_row(c: &Compose, app: &RefAny, inset: u32) -> Dom {
 /// The editor: the shared rich-text editor on paper in the app's mode (the editor's quote and
 /// rule colours follow the mode, so a white paper hid the quote in the dark mode); every change
 /// comes back through `on_compose_body_change`.
-fn editor_dom(c: &Compose, app: &RefAny) -> Dom {
+fn editor_dom(c: &Compose, app: &RefAny, face: TextFace<'_>) -> Dom {
     let editor = RichTextEditor::create(c.body.clone())
         .with_id(ids::COMPOSE_BODY)
         .with_accessibility_name(label("azmail-compose-body"))
         .with_paragraph_spacing(0.0)
+        .with_bullet(bullet_of(face))
         .with_on_change(
             compose_ref(app, c.id),
             on_compose_body_change as RichTextEditorOnChangeCallbackType,
@@ -1444,7 +1448,7 @@ fn editor_dom(c: &Compose, app: &RefAny) -> Dom {
              background: system:background; color: system:text; font-family: sans-serif; \
              overflow-y: auto; @theme(flora) { font-family: system:serif; }",
         )
-        .with_child(spelling::with_menu(editor.content_dom(), c, app));
+        .with_child(spelling::with_menu(with_bold_words(editor.content_dom(), face), c, app));
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 0px \

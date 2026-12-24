@@ -506,7 +506,7 @@ fn a_question_behind_the_workspace_does_not_hold_it_up() {
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-late-inside"));
     assert!(ws.proving.is_none() && ws.running == 0 && ws.login.step == Step::Remembered);
     assert!(arrives(&mut ws, asking).is_none());
-    assert!(ws.sheet == crate::ws::Sheet::None, "what was pressed then is not done now");
+    assert!(ws.sheet == crate::ws::Sheet::None && ws.flows.shown().is_none(), "what was pressed then is not done now");
 }
 
 /// What went wrong stands under "Details" and in the file a person can send, and neither has a secret or the whole id.

@@ -874,7 +874,7 @@ fn article_view(s: &NewsApp, app: &RefAny, r: ArticleRef) -> Dom {
         };
         pane = pane.with_info_bar(notice);
     }
-    let mut body = Dom::create_div().with_css("overflow-x: auto;");
+    let mut body = Dom::create_div().with_css("overflow-x: auto; user-select: text;");
     if let Some(bar) = full_text_bar(s, app, item, article.words) {
         body = body.with_child(bar);
     }
@@ -1022,7 +1022,7 @@ fn section_title(title: &str) -> Dom {
 
 fn problem_line(problem: &str, id: AzString) -> Dom {
     block(
-        "color: system:danger; padding: 4px 0px; font-size: 13px;",
+        "color: system:danger; padding: 4px 0px; font-size: 13px; user-select: text;",
         text(problem),
     )
     .with_id(id)

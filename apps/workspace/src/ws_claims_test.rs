@@ -6,7 +6,6 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::releases_job,
     ws_login::Stop,
-    ws_sshagent::RunningAgent,
 };
 
 fn window() -> Ws {
@@ -89,19 +88,6 @@ fn a_look_of_the_timer_does_not_hold_the_window() {
     let env = crate::ws_buy::env(&ws);
     ws.waits_for(&WsJob::Buy(Box::new(crate::ws_buy_jobs::Job::Look { env })), None);
     assert_eq!((ws.running, ws.holds), (1, false));
-}
-
-/// The agent of the keys lives as long as the window: the window waits until it has started, and one that could not start ends its job too.
-#[test]
-fn the_agent_is_waited_for_until_it_has_started() {
-    let agent = |answer| WsResult::Ssh(Box::new(SshAnswer::Agent(answer)));
-    let started = agent(AgentAnswer::Started(RunningAgent { socket: std::path::PathBuf::from("s"), keys: 1, #[cfg(unix)] control: None }));
-    let mut claim = Some(Claim::default());
-    assert!(matches!(on_the_way(&started, &mut claim), Word::Last(_)) && claim.is_none());
-    assert!(matches!(at_the_end(claim), Word::Quiet), "its end is no end of work");
-    let mut claim = Some(Claim::default());
-    assert!(matches!(on_the_way(&WsResult::Saved(Ok(())), &mut claim), Word::Step));
-    assert!(matches!(at_the_end(claim), Word::Last(_)));
 }
 
 /// What a screen starts while an answer is put in is counted by the one that starts it, not twice.

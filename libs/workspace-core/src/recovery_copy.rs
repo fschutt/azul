@@ -321,7 +321,7 @@ impl CopyFile {
         }
         let bad = || Words::new("azworkspace-model-save-failed").arg("path", dir.display());
         // One that an earlier try left is of the same code and day. The keys that it got since then stay in it.
-        let head = |file: &RecoveryFile| RecoveryFile { kept: Vec::new(), ..file.clone() };
+        let head = |file: &RecoveryFile| RecoveryFile { kept: Vec::new(), backed_up: Vec::new(), ..file.clone() };
         if let Some(there) = recovery::load(dir).map_err(|_| not_empty())? {
             if head(&there) != head(&recovery) {
                 return Err(not_empty());

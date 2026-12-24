@@ -1280,7 +1280,7 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         "" => saved_selector,
         typed => typed.to_string(),
     };
-    let record_css = "font-family: monospace; font-size: 12px; overflow-wrap: anywhere; \
+    let record_css = "font-family: monospace; font-size: 12px; user-select: text; overflow-wrap: anywhere; \
                       margin-top: 4px;";
     page.add_child(with_help(
         label("azmail-acct-publish-txt"),

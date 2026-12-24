@@ -584,8 +584,23 @@ impl Giving {
         Ok(loaded)
     }
 
-    /// Answers a question for a piece of a file.
-    pub async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
+    /// Answers the question `first` about a file and the ones that follow it: [`open::fetch`] puts all its questions on one stream, and closes it when it has
+    /// what it wants.
+    pub async fn pieces(self: &Arc<Self>, talk: &mut Talk, first: Vec<u8>) -> Result<(), String> {
+        let mut words = first;
+        loop {
+            self.piece(talk, words).await?;
+            words = match talk.question(MAX_CONTROL, Duration::from_secs(FRAME_WAIT_S)).await {
+                Ok(Question::Mesh(words)) => words,
+                Ok(Question::Ask(..)) => return Err("a question about something else on a stream for a file".to_string()),
+                // The other side has what it wanted, or is gone, or was silent for so long; its other streams go on.
+                Err(_) => return Ok(()),
+            };
+        }
+    }
+
+    /// Answers one question about a file.
+    async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
         let giving = Arc::clone(self);
         // it reads the disk
         let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
@@ -621,7 +636,7 @@ pub async fn give_on(link: Link, giving: Arc<Giving>) {
             // a question that breaks off has nobody who waits for the answer
             let Ok(question) = talk.question(MAX_CONTROL, Duration::from_secs(60)).await else { return };
             let answered = match question {
-                Question::Mesh(words) => giving.piece(&mut talk, words).await,
+                Question::Mesh(words) => giving.pieces(&mut talk, words).await,
                 Question::Ask(Ask::Files, body) => giving.give(&mut talk, &body).await,
                 Question::Ask(Ask::Sizes, body) => giving.say_sizes(&mut talk, &body).await,
                 Question::Ask(..) => Err("this machine answers questions about the files of its job here, and no others".to_string()),

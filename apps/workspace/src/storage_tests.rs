@@ -123,7 +123,7 @@ fn the_welcome_page_asks_where_the_storage_is_and_a_failed_write_is_told_under_t
         config.updates,
     );
     let app = RefAny::new(0u8);
-    let dom = wizard::flow(&m, &app);
+    let dom = crate::ws_flow::frame(&app, false, wizard::flow_page(&m, &app));
     assert!(crate::has_id(&dom, "workspace-storage-server"));
     assert!(crate::has_id(&dom, "workspace-storage-drive"));
     assert!(crate::has_id(&dom, "workspace-storage-help"));

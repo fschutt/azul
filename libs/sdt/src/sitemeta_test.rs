@@ -546,6 +546,16 @@ fn the_mounts_have_their_shapes() {
     refused(&wp("{ guest = \"/data/db\", persist = \"db\", quota_mb = 512, exclusive = true, preview = \"copy\" }", "{ guest = \"/data/db\" }"), "sdt-toml-missing", "needs from = \"tree\" or persist = NAME");
     refused(&wp("workdir = \"/app\"", "workdir = \"/elsewhere\""), "sdt-toml-value", "lies in no mount");
     refused(&wp("mount:uploads", "mount:photos"), "sdt-toml-route", "has no persist = \"photos\"");
+    let folder = read(&wp("mount:uploads", "folder:build/client/")).unwrap();
+    assert_eq!(folder.routes.statics[3].from, Source::Folder("build/client".to_string()));
+    for bad in ["folder:", "folder:.", "folder:/x", "folder:a/../b", "folder:a//b", "files:x", "public"] {
+        refused(&wp("mount:uploads", bad), "sdt-toml-value", "is \"tree\", \"folder:NAME\" or \"mount:NAME\"");
+    }
+    let two = |one: &str, other: &str| wp("from = \"mount:uploads\" }", &format!("from = \"folder:{one}\" }}, {{ prefix = \"/m/\", from = \"folder:{other}\" }}"));
+    for (one, other) in [("build", "build/members"), ("build/members", "build"), ("build", "build/")] {
+        refused(&two(one, other), "sdt-toml-value", "a file has one address");
+    }
+    assert!(read(&two("build", "builds")).is_ok());
     refused(&wp("  { guest = \"/app\", from = \"tree\" },\n", "").replace("workdir = \"/app\"", "workdir = \"/data/db\""), "sdt-toml-route", "no from = \"tree\"");
     refused(&wp("  { guest = \"/data/cache\", persist = \"cache\"", "  { guest = \"/app2\", from = \"tree\" },\n  { guest = \"/data/cache\", persist = \"cache\""), "sdt-toml-value", "mounted twice");
 }

@@ -109,7 +109,7 @@ impl Ws {
             Field::SiteKeys(field) => self.site_ui.keys.form.set(*field, text),
             Field::Deploy(field) => self.deploy_ui.drafts.set(*field, text),
             Field::Runners(field) => self.runners_ui.drafts.set(*field, text),
-            Field::Ssh(field) => self.ssh_ui.agent.drafts.set(*field, text),
+            Field::Ssh(field) => self.ssh_ui.drafts.set(*field, text),
             Field::Pages(field) => self.pages_ui.drafts.set(*field, text),
             Field::NewSite(field) => self.newsite_ui.set(*field, text),
             Field::File(crate::ws_openfile::FileField::Host) => self.file_ui.host = text.chars().take(253).collect(),
@@ -117,6 +117,7 @@ impl Ws {
             Field::Zone(field) => self.zone_ui.set(*field, text),
             Field::CfToken(owner) => crate::ws_cloudflare::type_key(self, owner, text),
             Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
+            Field::Vm(field) => self.vm.typed.set(*field, text),
             other => self.drafts.set(other, text),
         }
     }
@@ -132,13 +133,14 @@ impl Ws {
             Field::SiteKeys(field) => self.site_ui.keys.form.get(*field),
             Field::Deploy(field) => self.deploy_ui.drafts.get(*field),
             Field::Runners(field) => self.runners_ui.drafts.get(*field),
-            Field::Ssh(field) => self.ssh_ui.agent.drafts.get(*field),
+            Field::Ssh(field) => self.ssh_ui.drafts.get(*field),
             Field::Pages(field) => self.pages_ui.drafts.get(*field),
             Field::NewSite(field) => self.newsite_ui.get(*field),
             Field::File(crate::ws_openfile::FileField::Host) => &self.file_ui.host,
             Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
             Field::Zone(field) => self.zone_ui.text(*field),
             Field::Requests(field) => self.requests_ui.drafts.get(*field),
+            Field::Vm(field) => self.vm.typed.get(*field),
             other => self.drafts.get(other),
         }
     }

@@ -40,6 +40,8 @@ pub const SCENE: &str = "azworkspace_scene";
 pub const FOUND: &str = "azworkspace_found";
 /// The op that reports the window's state.
 pub const STATE: &str = "azworkspace_state";
+/// The name of the op that runs a command of a menu.
+pub const COMMAND: &str = "azworkspace_command";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
 pub(crate) static SCENES: &[&str] = &[
@@ -49,14 +51,14 @@ pub(crate) static SCENES: &[&str] = &[
     "versions",
     "versions-offline",
     "keys",
-    "ssh-add-server",
+    "keys-none",
+    "keys-looking",
+    "keys-config",
+    "key-detail",
+    "key-detail-file",
+    "server-keys",
     "ssh-upgraded",
     "ssh-remove-classical",
-    "ssh-audit",
-    "ssh-agent",
-    "ssh-agent-ask",
-    "ssh-move-backup",
-    "ssh-move-delete",
     "ssh-rotate",
     "ssh-first-login",
     "ssh-password-off",
@@ -110,10 +112,9 @@ pub(crate) static SCENES: &[&str] = &[
     "updates-installed",
     "install-card",
     "install-open",
+    "settings-general",
     "settings-storage",
     "settings-services",
-    "settings-language",
-    "sheet-add-server",
     "sheet-key",
     "sheet-host-key",
     "sheet-host-key-changed",
@@ -189,7 +190,6 @@ pub(crate) static SCENES: &[&str] = &[
     "ci-jobs-file",
     "ci-jobs-none",
     "ci-jobs-last",
-    "ci-jobs-here",
     "secrets",
     "agents",
     "times",
@@ -197,7 +197,6 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
-    "sheet-add-runner",
     "pages",
     "pages-empty",
     "pages-limited",
@@ -213,7 +212,6 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-page-link-refused",
     "sheet-page-versions",
     "sheet-page-remove",
-    "sheet-pages-vm-add",
     "page-connect-card",
     "sheet-page-connect-domain",
     "sheet-page-connect-token",
@@ -246,17 +244,17 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-ticket-failed",
     "order",
     "order-pages",
-    "order-offers",
-    "order-token",
-    "order-guided",
-    "order-waiting",
-    "order-unknown",
-    "order-lost-before",
-    "order-guided-stock",
-    "order-ready",
+    "order-vendor",
+    "order-vendor-mails-password",
+    "order-own",
+    "order-address",
+    "order-address-password",
+    "order-check",
+    "order-done",
+    "order-earlier",
     "sheet-order-light",
-    "sheet-order-confirm",
-    "sheet-order-price-changed",
+    "sheet-order-end",
+    "sheet-order-end-by-hand",
     "buy",
     "buy-key",
     "buy-dns-only",
@@ -279,8 +277,6 @@ pub(crate) static SCENES: &[&str] = &[
     "buy-unknown",
     "buy-unknown-restart",
     "buy-dismissed",
-    "buy-limits",
-    "buy-over-limit",
     "buy-expiry",
     "mail-relay",
     "mail-relay-on",
@@ -423,7 +419,6 @@ pub(crate) static SCENES: &[&str] = &[
 fn sheet_name(sheet: &Sheet) -> &'static str {
     match sheet {
         Sheet::None => "none",
-        Sheet::AddServer => "add-server",
         Sheet::ChangeServer { .. } => "change-server",
         Sheet::HostKey { changed: false, .. } => "host-key",
         Sheet::HostKey { changed: true, .. } => "host-key-changed",
@@ -479,6 +474,10 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
     crate::ws::sample_maker(&mut ws.workspace);
+    crate::ws::sample_who(&mut ws.workspace);
+    ws.listed = crate::ws_shown::Listed::default();
+    ws.key_work = crate::ws_servers::KeyWork::default();
+    ws.key_more = crate::ws_servers::KeyMore::default();
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
@@ -486,6 +485,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     for server in ws.workspace.servers.iter_mut().filter(|server| server.checked_at > now) {
         server.checked_at = now.saturating_sub(300);
     }
+    ws.flows = crate::ws_flow::Flows::default();
     ws.section = Section::Overview;
     ws.tab = 0;
     ws.sheet = Sheet::None;
@@ -621,8 +621,7 @@ fn account_forget_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
     login_signed_in_scene(ws);
     ws.notice = None;
-    ws.open_section(Section::Settings);
-    ws.tab = 1;
+    ws.open_view(Section::Settings, View::Services);
     if let Some(id) = ws.login.signed_in_id().map(str::to_string) {
         press(ws, Act::Login(LoginAct::Forget(id)));
     }
@@ -894,99 +893,69 @@ fn workspace_key() -> KeyRef {
     KeyRef { label: "workspace-key".to_string(), path: "keys/workspace-key.key".to_string(), ..made_key() }
 }
 
-/// A key the app made, for the pages that show one.
-/// The scenes of the key agent and the move into the keyring: a sample, nothing runs and no key
-/// file is read (the keys are made in memory).
-fn ssh_agent_scene(ws: &mut Ws, name: &str) {
-    use azworkspace_core::{
-        ssh_agent_policy::{LogLine, Peer, Verdict},
-        ssh_move::{Backup, Progress},
-        ssh_vault::MovedKey,
-    };
+/// A server that moved to the post-quantum key and still has the old one. The key is made in memory for the picture: no key store, no file.
+fn upgraded(ws: &mut Ws) {
+    let Some(server) = ws.workspace.servers.first_mut() else { return };
+    if let Ok(pair) = azworkspace_core::ssh_keys::generate_as("azlin-workspace", azworkspace_core::ssh_keys::strongest_for("OpenSSH_10.6p1")) {
+        let hybrid = KeyRef { label: "mail1".to_string(), path: String::new(), algorithm: "ssh-mldsa44-ed25519".to_string(), public_line: Some(pair.public_line), fingerprint: Some(pair.fingerprint), key_id: None, generated: true };
+        server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&hybrid, "OpenSSH_10.6p1"));
+        ws.workspace.ssh.note_made(&hybrid, 1_797_000_000);
+        server.key = Some(hybrid);
+    }
+    server.classical_key = Some(KeyRef { label: "mail1-old".to_string(), path: String::new(), ..workspace_key() });
+    server.openssh = "OpenSSH_10.6p1".to_string();
+}
 
-    use crate::ws_sshagent::{AgentSheet, Asked, BackupPick, DestKind, MoveStep, MoveUi, RunningAgent};
-    use crate::ws_sshkeys::SshSheet;
+/// The scenes of the page of the keys: a sample, no key file is read and nothing runs.
+fn keys_scene(ws: &mut Ws, name: &str) {
+    use crate::{
+        ws_key_work::KeySheet,
+        ws_sshkeys::{OpenKey, OpenedFrom, SshSheet},
+    };
 
     reset(ws, admin_model::sample());
     mail1(ws);
-    let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..workspace_key() };
-    let mail1_host_key = ws.workspace.servers.first().and_then(|s| s.host_key.clone()).unwrap_or_default();
-    if let Some(server) = ws.workspace.servers.first_mut() {
-        server.key = Some(kept.clone());
+    let server = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
+    match name {
+        "keys-none" => {
+            for server in &mut ws.workspace.servers {
+                server.key = None;
+            }
+        }
+        "ssh-upgraded" | "ssh-remove-classical" => upgraded(ws),
+        _ => {
+            if let Some(server) = ws.workspace.servers.first_mut() {
+                let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..workspace_key() };
+                ws.workspace.ssh.note_made(&kept, 1_790_000_000);
+                server.key = Some(kept);
+            }
+            if name != "keys-looking" {
+                ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
+            }
+        }
     }
-    let laptop = azworkspace_core::ssh_keys::generate_as("anna@laptop", azworkspace_core::ssh_keys::strongest_for("OpenSSH_9.9p2")).ok();
-    let moved_key = KeyRef {
-        label: "id_ed25519".to_string(),
-        path: String::new(),
-        algorithm: "ssh-ed25519".to_string(),
-        public_line: laptop.as_ref().map(|p| p.public_line.clone()),
-        fingerprint: laptop.as_ref().map(|p| p.fingerprint.clone()),
-        key_id: Some("1a2b3c".to_string()),
-        generated: false,
-    };
-    let done = Progress { kept: true, backup: Some(Backup::Paper), passed: vec!["mail1".to_string()], no_host: false, config_written: true, deleted: false };
-    ws.workspace.ssh.moved = vec![MovedKey { key: moved_key.clone(), file: "~/.ssh/id_ed25519".to_string(), hosts: vec!["mail1".to_string()], moved_at: 1_700_000_000, progress: done.clone() }];
-    ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
-    ws.open_section(Section::Servers);
-    ws.tab = 2;
-    let agent = &mut ws.ssh_ui.agent;
-    agent.running = Some(RunningAgent {
-        socket: std::path::PathBuf::from("~/.ssh/azlin-agent/agent.sock"),
-        keys: 2,
-        #[cfg(unix)]
-        control: None,
-    });
-    let peer = Peer { pid: Some(48_213), program: "/usr/bin/ssh".to_string(), parents: vec!["git".to_string(), "zsh".to_string(), "Terminal".to_string()] };
-    agent.log = (0..4u64)
-        .map(|i| LogLine {
-            time: azul_appkit::update::unix_now().saturating_sub(60 * (i + 1)),
-            key: kept.fingerprint.clone().unwrap_or_default(),
-            dest: mail1_host_key.clone(),
-            name: "root".to_string(),
-            peer: peer.clone(),
-            verdict: if i == 2 { Verdict::Deny } else { Verdict::Allow },
-            asked: i != 1,
-        })
-        .collect();
-    let sheet = match name {
-        "ssh-agent-ask" => {
-            let (reply, _answer) = std::sync::mpsc::channel();
-            ws.ssh_ui.agent.asks = vec![Asked {
-                key: kept.fingerprint.clone().unwrap_or_default(),
-                comment: "workspace-key".to_string(),
-                dest: ws.workspace.servers.first().map(|s| s.name.clone()).unwrap_or_default(),
-                dest_kind: DestKind::Host,
-                user: "root".to_string(),
-                peer,
-                reply,
-            }];
-            Some(AgentSheet::Ask)
-        }
-        "ssh-move-backup" | "ssh-move-delete" => {
-            let backup = name == "ssh-move-backup";
-            let paper = laptop.as_ref().and_then(|p| azworkspace_core::ssh_move::paper_code(&p.private_pem)).map(|p| p.to_string());
-            ws.ssh_ui.agent.moving = Some(MoveUi {
-                path: "~/.ssh/id_ed25519".to_string(),
-                hosts: vec!["mail1".to_string()],
-                step: if backup { MoveStep::Backup } else { MoveStep::Delete },
-                key: Some(moved_key),
-                paper: if backup { paper } else { None },
-                pick: backup.then_some(BackupPick::Paper),
-                tests: if backup { Vec::new() } else { vec![("mail1".to_string(), None)] },
-                progress: if backup { Progress { kept: true, ..Progress::default() } } else { done },
-            });
-            Some(AgentSheet::Move)
-        }
-        "ssh-rotate" => Some(AgentSheet::Rotate { path: "~/.ssh/work_rsa".to_string() }),
-        "ssh-first-login" => ws.workspace.servers.first().map(|s| AgentSheet::FirstLogin { server: s.id.clone() }),
-        "ssh-password-off" => ws.workspace.servers.first().map(|s| AgentSheet::PasswordOff { server: s.id.clone() }),
-        _ => None,
-    };
-    if let Some(sheet) = sheet {
-        ws.sheet = Sheet::Ssh(SshSheet::Agent(sheet));
+    if name == "server-keys" {
+        ws.open_section(Section::Servers);
+        ws.server_open = Some(server);
+        return;
+    }
+    ws.open_section(crate::ws_sshkeys::PLACE);
+    ws.tab = crate::ws_sshkeys::tab();
+    ws.ssh_ui.looking = name == "keys-looking";
+    ws.ssh_ui.config_open = name == "keys-config";
+    let of = |ws: &Ws, wanted: &str| crate::ws_sshkeys::listed(ws).into_iter().find(|key| key.name == wanted).map(|key| key.id).unwrap_or_default();
+    match name {
+        "key-detail" => ws.ssh_ui.open = Some(OpenKey { id: of(ws, "workspace-key"), from: OpenedFrom::List }),
+        "key-detail-file" => ws.ssh_ui.open = Some(OpenKey { id: of(ws, "work_rsa"), from: OpenedFrom::List }),
+        "ssh-remove-classical" => ws.sheet = Sheet::Ssh(SshSheet::RemoveClassical { server }),
+        "ssh-rotate" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Replace { key: of(ws, "work_rsa") })),
+        "ssh-first-login" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })),
+        "ssh-password-off" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::PasswordOff { server })),
+        _ => {}
     }
 }
 
+/// A key the app made, for the pages that show one.
 pub(crate) fn made_key() -> KeyRef {
     KeyRef {
         label: "mail-server".to_string(),
@@ -1136,70 +1105,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Servers);
             ws.server_open = ws.workspace.servers.first().map(|s| s.id.clone());
         }
-        "keys" => {
-            reset(ws, admin_model::sample());
-            if let Some(server) = ws.workspace.servers.first_mut() {
-                server.key = Some(made_key());
-            }
-            ws.open_section(Section::Servers);
-            ws.tab = 2;
-        }
-        "ssh-add-server" => {
-            reset(ws, admin_model::sample());
-            ws.open_section(Section::Servers);
-            crate::ws_actions::open_server_form(ws);
-            ws.drafts.server_name = "mail1".to_string();
-            ws.drafts.server_host = "203.0.113.10".to_string();
-            ws.pending_key = Some(workspace_key());
-            ws.ssh_ui.provider = Some("hetzner".to_string());
-        }
-        "ssh-upgraded" | "ssh-remove-classical" => {
-            reset(ws, admin_model::sample());
-            mail1(ws);
-            if let Some(server) = ws.workspace.servers.first_mut() {
-                // the hybrid key is made in memory for the picture: no key store, no file
-                if let Ok(pair) = azworkspace_core::ssh_keys::generate_as("azlin-workspace", azworkspace_core::ssh_keys::strongest_for("OpenSSH_10.6p1")) {
-                    let hybrid = KeyRef {
-                        label: "workspace-key-pq".to_string(),
-                        path: String::new(),
-                        algorithm: "ssh-mldsa44-ed25519".to_string(),
-                        public_line: Some(pair.public_line),
-                        fingerprint: Some(pair.fingerprint),
-                        key_id: None,
-                        generated: true,
-                    };
-                    server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&hybrid, "OpenSSH_10.6p1"));
-                    server.key = Some(hybrid);
-                }
-                server.classical_key = Some(workspace_key());
-                server.openssh = "OpenSSH_10.6p1".to_string();
-            }
-            ws.open_section(Section::Servers);
-            ws.tab = 2;
-            if name == "ssh-remove-classical" {
-                let id = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
-                ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::RemoveClassical { server: id });
-            }
-        }
-        "ssh-audit" => {
-            reset(ws, admin_model::sample());
-            mail1(ws);
-            if let Some(server) = ws.workspace.servers.first_mut() {
-                server.key = Some(workspace_key());
-                server.openssh = "OpenSSH_9.6p1".to_string();
-                server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&workspace_key(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"));
-            }
-            ws.open_section(Section::Servers);
-            ws.tab = 2;
-            ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
-        }
-        "ssh-agent" | "ssh-agent-ask" | "ssh-move-backup" | "ssh-move-delete" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => ssh_agent_scene(ws, name),
+        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
         "activity" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Servers);
-            ws.tab = 3;
+            ws.tab = Section::Servers.views().iter().position(|view| *view == crate::ws_nav::View::Activity).unwrap_or(0);
             ws.log(1_800_000_000, Words::new("azworkspace-check-ready"));
             ws.log(1_800_000_090, Words::new("azworkspace-adv-copied"));
         }
@@ -1278,6 +1190,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "mail-people" => {
             with_trouble(ws);
             ws.open_section(Section::Mail);
+            ws.tab = 1;
         }
         "mail-setup" => {
             reset(ws, Workspace::default());
@@ -1290,7 +1203,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             }
             ws.workspace = partly;
             ws.open_section(Section::Mail);
-            ws.tab = 1;
         }
         "mail-sync" | "mail-sync-backlog" | "mail-sync-none" | "mail-sync-missing" => sync_page(ws, name),
         "mail-health" => {
@@ -1324,24 +1236,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.workspace.onboarding.finished = true;
         }
-        "settings-storage" | "settings-services" | "settings-language" => {
+        "settings-general" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Settings);
-            ws.tab = match name {
-                "settings-storage" => 0,
-                "settings-services" => 1,
-                _ => 2,
-            };
+            ws.open_view(Section::Settings, View::General);
         }
-        "sheet-add-server" => {
+        "settings-storage" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Servers);
-            ws.drafts.server_name = "Second server".to_string();
-            ws.drafts.server_host = "203.0.113.20".to_string();
-            ws.drafts.server_port = "22".to_string();
-            ws.drafts.server_user = "root".to_string();
-            ws.pending_key = Some(made_key());
-            ws.sheet = Sheet::AddServer;
+            ws.open_view(Section::Settings, View::Storage);
+        }
+        "settings-services" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Services);
         }
         "sheet-key" => {
             reset(ws, admin_model::sample());
@@ -1389,6 +1294,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-new-password" | "sheet-password-ended" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
+            ws.tab = 1;
             for server in &mut ws.workspace.servers {
                 server.key = Some(made_key());
             }
@@ -1400,6 +1306,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-password" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
+            ws.tab = 1;
             ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string(), ended: None };
             let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
@@ -1504,7 +1411,8 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
 
 /// What the manager adds to the state op's answer: the install and the installed apps.
 pub(crate) fn manager_state(m: &Manager, state: &mut serde_json::Value) {
-    state["install_open"] = serde_json::json!(m.install_open);
+    state["flow"] = serde_json::json!(m.ws.flows.shown().map_or("none", crate::ws_flow::Flow::name));
+    state["flows_begun"] = serde_json::json!(m.ws.flows.begun().into_iter().map(crate::ws_flow::Flow::name).collect::<Vec<_>>());
     state["install_step"] = serde_json::json!(m.wizard.step.name());
     state["apps"] = serde_json::json!(m.apps.len());
     state["updatable"] = serde_json::json!(crate::apps::updatable_count(m));
@@ -1588,8 +1496,10 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
-    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
+    let guide: Vec<&str> = crate::ws_guide::left(ws.workspace.who, &crate::ws_guide::Has::of(ws)).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
+    state["who"] = serde_json::json!(ws.workspace.who.name());
+    state["sidebar"] = serde_json::json!(crate::ws_shown::names(ws).join(" "));
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
@@ -1609,7 +1519,7 @@ struct Op {
     args: &'static str,
 }
 
-static OPS: [Op; 3] = [
+static OPS: [Op; 4] = [
     Op {
         name: SCENE,
         summary: "put the window into a named scene with invented data",
@@ -1627,6 +1537,12 @@ static OPS: [Op; 3] = [
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
         description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, history, silences, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
+    },
+    Op {
+        name: COMMAND,
+        summary: "run a command from the menu of a row, a card or a page",
+        description: "place: the id of the box that has the commands (ID-commands), or of a choice; command: its name. Runs what the entry of the menu runs, also when the menu is the system's own. Fails when the window has no such place or command now, or when the command is held (with its reason).",
+        args: r#"[{"name":"place","type":"string"},{"name":"command","type":"string"}]"#,
     },
 ];
 
@@ -1665,6 +1581,11 @@ fn failure(why: &str) -> String {
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     let reply = |json: &str| CustomE2eOpResult { handled: true, json: AzString::from(json) };
     let app = data.clone();
+    if name.as_str() == COMMAND {
+        let json = command_answer(&mut info, &text_of(args.as_str(), "place"), &text_of(args.as_str(), "command"));
+        rebuild_soon(app, &mut info);
+        return reply(&json);
+    }
     let answer = {
         let Some(mut guard) = data.downcast_mut::<Manager>() else {
             return reply(&failure("no app state"));
@@ -1679,7 +1600,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             SCENE => {
                 let wanted = text_of(args.as_str(), "name");
                 // every scene starts in the frame, with the apps of this computer
-                m.install_open = false;
+                m.ws.flows = crate::ws_flow::Flows::default();
                 if m.sample_apps {
                     m.apps.clear();
                     m.sample_apps = false;
@@ -1701,10 +1622,26 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             _ => return CustomE2eOpResult { handled: false, json: AzString::from("") },
         }
     };
+    rebuild_soon(app, &mut info);
+    reply(&answer)
+}
+
+/// Runs a command of the window as its menu does, and says what became of it.
+fn command_answer(info: &mut CallbackInfo, place: &str, command: &str) -> String {
+    use azul_appkit::commands::Chosen;
+    match azul_appkit::commands::choose::<Manager>(info, place, command) {
+        Chosen::Ran => "{\"success\":true}".to_string(),
+        Chosen::Held(why) => failure(&format!("{command} is held: {}", azul_appkit::l10n::t_label(&why))),
+        Chosen::NoSuchCommand => failure(&format!("{place} has no {command}")),
+        Chosen::NoSuchList => failure(&format!("no commands are at {place}")),
+    }
+}
+
+/// The window is built again when the op is over.
+fn rebuild_soon(app: RefAny, info: &mut CallbackInfo) {
     let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
         .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
     info.add_timer(TimerId::unique(), timer);
-    reply(&answer)
 }
 
 extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {

@@ -69,6 +69,8 @@ export class Browser {
     this.crypto = { subtle: { digest: (name, bytes) => ((this.hashed += bytes.byteLength), globalThis.crypto.subtle.digest(name, bytes)) } };
     this.later = 0; // milliseconds that the clock of the worker is ahead: a minute in no time
     this.faster = 1; // how many times faster the worker waits
+    this.stuck = false; // a tab is busy for good, and the browser does not say which tabs there are
+    this.hasty = false; // a page is there as soon as it has come, and not only when the worker is done with everything after it
     this.caches = {
       open: async (name) => {
         if (!this.stores.has(name)) this.stores.set(name, new Cache(this));
@@ -132,7 +134,7 @@ export class Browser {
       },
       clients: {
         claim: async () => this.tabs.forEach((tab) => (tab.controlled = true)),
-        matchAll: async ({ includeUncontrolled } = {}) => this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client),
+        matchAll: async ({ includeUncontrolled } = {}) => (this.stuck ? new Promise(() => {}) : this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client)),
       },
     };
     worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout: (work, ms, ...rest) => wait(work, ms / this.faster, ...rest), clearTimeout, AbortController, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
@@ -150,6 +152,7 @@ export class Browser {
     let answer;
     worker.handlers[name]?.({ ...event, waitUntil: (work) => waits.push(work), respondWith: (work) => (answer = work) });
     const result = answer && (await answer);
+    if (answer && this.hasty) return result;
     await Promise.all(waits);
     return result;
   }
@@ -240,7 +243,7 @@ export class Browser {
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
         MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: browser.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
-        location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => ((tab.reloads += 1), (tab.id = `tab-${++browser.count}`)) },
+        location: { origin: ORIGIN, get href() { return ORIGIN + tab.path; }, reload: () => (tab.reloads += 1) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },
         Worker: class {
@@ -295,6 +298,7 @@ export class Server {
     this.broken = null; // (path) => true: the answer is cut
     this.refuses = null; // (path) => status, or "ends" for the connection: what the server does with the cookies that a script has set
     this.hangs = null; // (path) => true: no answer comes, until the browser gives up
+    this.given = 0; //    how often it did
     this.paused = false; // by its owner
     this.kept = []; //    what was asked for a version in a way that the browser's own cache may answer
     this.rendered = 0;
@@ -349,7 +353,7 @@ export class Server {
     if (request.headers.has("Azl-Version") && request.cache !== "no-cache") this.kept.push(pathname);
     if (this.hangs?.(pathname)) {
       await new Promise((done, fail) => {
-        const over = () => fail(new DOMException("given up", "AbortError"));
+        const over = () => ((this.given += 1), fail(new DOMException("given up", "AbortError")));
         if (request.signal.aborted) over();
         else request.signal.addEventListener("abort", over);
       });

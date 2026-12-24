@@ -287,34 +287,6 @@
         "op": "assert_response",
         "path": "result.ci.shown",
         "equals": "file"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ci-jobs-here"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ci-flow-0"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The repository that the program was started in"
-      },
-      {
-        "op": "take_screenshot"
       }
     ]
   }

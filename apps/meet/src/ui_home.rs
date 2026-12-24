@@ -35,21 +35,17 @@ fn head(window: &Window, left: Vec<Dom>, right: Vec<Dom>) -> Dom {
         }
         row
     };
-    let mut head = Dom::create_div().with_css(
+    // the row moves the window, a button in it stays a button
+    let moves = if window.phone { "" } else { " -azul-app-region: drag;" };
+    let head = Dom::create_div().with_css(
         format!(
             "position: relative; display: flex; flex-direction: row; align-items: center; flex-shrink: 0; height: {HEAD:.0}px; box-sizing: \
-             border-box; padding: 0px {:.0}px 0px {:.0}px; gap: 12px;",
+             border-box; padding: 0px {:.0}px 0px {:.0}px; gap: 12px;{moves}",
             window.right + 12.0,
             window.left + 12.0
         )
         .as_str(),
     );
-    if !window.phone {
-        head.add_child(
-            Dom::create_div()
-                .with_css("position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; -azul-app-region: drag;"),
-        );
-    }
     head.with_child(side(left, "flex-grow: 1;")).with_child(side(right, "flex-shrink: 0;"))
 }
 
@@ -582,7 +578,7 @@ fn facts(w: &WaitingView, data: &RefAny, actions: &Actions, share: bool) -> Dom 
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 10px; min-width: 0px;")
         .with_child(
-            ui::text(code, "font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;")
+            ui::text(code, "font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px; user-select: text;")
                 .with_id(ids::MEETING_CODE),
         )
         .with_child(pill(&PAGE_GROUND, ids::COPY_LINK, Some(icon), &name, false, "height: 38px; border-radius: 19px; padding: 0px 16px;", data, actions.copy_link))

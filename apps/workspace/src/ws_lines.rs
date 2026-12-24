@@ -33,6 +33,8 @@ pub(crate) enum Place {
     People,
     /// A network of the pages whose servers do not know its last change.
     Network(String),
+    /// The backup of the workspace and its keys: the sheet of the recovery code.
+    Backup,
 }
 
 impl Place {
@@ -44,7 +46,7 @@ impl Place {
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
             Place::Page(_) | Place::Network(_) => Section::Pages,
-            Place::Alerts => Section::Overview,
+            Place::Alerts | Place::Backup => Section::Overview,
             Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
@@ -55,7 +57,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Versions | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup => false,
         }
     }
 }
@@ -83,6 +85,7 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
         Fix::AddKey => Some("azworkspace-first-login-button"),
         Fix::SendAgain => Some("azworkspace-try-again"),
+        Fix::SaveBackup => Some("azworkspace-copy-save"),
         Fix::AtTheHost => None,
     }
 }
@@ -412,13 +415,12 @@ impl Tile {
     }
 }
 
-/// The cards of the Overview: one per section that holds things to count (the first four keep their places).
+/// The cards of the Overview: one per section that holds things to count, in the order of the sidebar.
 pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize, servers_outdated: Option<usize>) -> Vec<Tile> {
     let updates = updates_ready + servers_outdated.unwrap_or(0);
     let levels = section_levels(lines);
     let level = |s: Section| Section::all().position(|x| x == s).map_or(Level::Ok, |i| levels[i]);
     vec![
-        Tile { section: Section::Servers, words: "azworkspace-tile-servers", count: workspace.servers.len(), level: level(Section::Servers) },
         Tile { section: Section::Domains, words: "azworkspace-tile-domains", count: workspace.domains.len(), level: level(Section::Domains) },
         Tile {
             section: Section::Mail,
@@ -431,6 +433,9 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize,
             count: workspace.people.len(),
             level: level(Section::Mail),
         },
+        Tile { section: Section::Pages, words: "azworkspace-tile-pages", count: workspace.pages.list.len(), level: level(Section::Pages) },
+        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.iter().filter(|group| group.kind != azworkspace_core::groups::GroupKind::Everyone).count(), level: level(Section::People) },
+        Tile { section: Section::Servers, words: "azworkspace-tile-servers", count: workspace.servers.len(), level: level(Section::Servers) },
         Tile {
             section: Section::Updates,
             words: match (updates, servers_outdated) {
@@ -441,8 +446,6 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize,
             count: updates,
             level: level(Section::Updates),
         },
-        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.iter().filter(|group| group.kind != azworkspace_core::groups::GroupKind::Everyone).count(), level: level(Section::People) },
-        Tile { section: Section::Pages, words: "azworkspace-tile-pages", count: workspace.pages.list.len(), level: level(Section::Pages) },
     ]
 }
 

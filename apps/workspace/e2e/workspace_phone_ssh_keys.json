@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_ssh_keys",
-    "description": "SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1 at Hetzner is added with a new key, then signs in with the post-quantum key, and the old key is removed.",
+    "description": "SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1 at Hetzner signs in with the post-quantum key, and the old key is removed.",
     "only_on": [
       "linux",
       "windows",
@@ -47,58 +47,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-add-server"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-key-qr"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-hetzner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-steps"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-checked"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked"
-      },
-      {
-        "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",

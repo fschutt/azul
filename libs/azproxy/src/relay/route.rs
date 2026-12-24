@@ -13,7 +13,7 @@ use std::{
 
 use super::{
     client::{self, Asked},
-    RelayHttpResponse, VisitorClaims, MAX_REQUEST_BYTES,
+    is_own, RelayHttpResponse, VisitorClaims, FOLDER, MAX_REQUEST_BYTES,
 };
 use crate::{
     http,
@@ -21,9 +21,6 @@ use crate::{
     server::{Mode, Shared, Wire},
     sites::{Route, Sites},
 };
-
-/// The folder of the proxy on every site. A file of the package under it (the list of its statements) is for the proxy and is not given out.
-pub(crate) static FOLDER: &str = "/_azl/";
 
 /// The path of the statements.
 pub static SQL_PATH: &str = "/_azl/sql";
@@ -56,15 +53,6 @@ pub struct Claim {
     pub(crate) host: String,
     keep: bool,
     now: u64,
-}
-
-/// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). What a browser
-/// loads to run the site, and the few paths of the service worker, lie there too ([`crate::webclient::is_own`]): in the one spelling that they are
-/// asked for. In any other one they are nobody's: an app would run the script that lies there for the browser, past the rules that close it.
-#[must_use]
-pub fn is_own(path: &str) -> bool {
-    let folder = crate::edge::as_folder(path);
-    folder.starts_with(FOLDER) && !crate::webclient::is_own(path)
 }
 
 /// The claim of this module on a request: a path under `/_azl/`, however it is written, on a site of this proxy (over TLS the one of the

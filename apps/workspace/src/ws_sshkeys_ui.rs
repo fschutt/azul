@@ -1,5 +1,5 @@
-//! The views of the SSH keys: the QR code and the steps of the hosting company under a new key,
-//! the old Ed25519 key of a server with its removal, and the audit of the keys of this computer.
+//! What stands around a public key: the key with "Copy key", its QR code and the steps of the hosting company, and the question before the
+//! old key of a server is removed. The page of the keys is `ws_keys_ui`.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -8,17 +8,13 @@ use azul_appkit::{
     qr::QrCode,
     ui::qr_dom,
 };
-use azworkspace_core::{
-    admin_model::Server,
-    ssh_audit::{AuditFix, AuditReport, AuditedKey},
-    vm::paste_places::{place, PASTE_PLACES},
-};
+use azworkspace_core::vm::paste_places::{place, PASTE_PLACES};
 
 use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups_ui::chip,
-    ws_look::{self, button, button_text, card, code, controls, danger, heading, line_row, muted, plain},
+    ws_look::{button, button_text, code, controls, danger, heading, muted, plain},
     ws_sshkeys::{SshAct, SshSheet},
 };
 
@@ -72,82 +68,6 @@ pub(crate) fn paste_help(ws: &Ws, app: &RefAny, line: &str) -> Dom {
     pieces::column("gap: 6px;", rows)
 }
 
-/// The words of a fix.
-fn fix_words(fix: AuditFix) -> &'static str {
-    match fix {
-        AuditFix::MoveToKeyring => "azworkspace-audit-fix-keyring",
-        AuditFix::Replace => "azworkspace-audit-fix-replace",
-        AuditFix::FixMode => "azworkspace-audit-fix-mode",
-        AuditFix::EditConfig => "azworkspace-audit-fix-config",
-        AuditFix::KeepOne => "azworkspace-audit-fix-keep-one",
-        AuditFix::LimitOption => "azworkspace-audit-fix-limit",
-        AuditFix::Note => "azworkspace-audit-fix-note",
-    }
-}
-
-/// One key of the audit: what it is, where it is used.
-fn audited_key(key: &AuditedKey, index: usize) -> Dom {
-    let name = if key.path.is_empty() { t("azworkspace-audit-agent") } else { key.path.clone() };
-    let kind = match key.bits {
-        Some(bits) => format!("{} ({bits} bit)", key.algorithm),
-        None => key.algorithm.clone(),
-    };
-    let protection = match key.encrypted {
-        Some(true) => t("azworkspace-audit-passphrase"),
-        Some(false) => t("azworkspace-audit-no-passphrase"),
-        None => String::new(),
-    };
-    let hosts = if key.hosts.is_empty() { t("azworkspace-audit-no-hosts") } else { t_args("azworkspace-audit-hosts", &[("hosts", Arg::from(key.hosts.join(" ")))]) };
-    pieces::column(
-        "gap: 2px;",
-        vec![pieces::block("font-weight: bold;", pieces::text(name.as_str())), muted(&format!("{kind}  {protection}")), muted(&hosts)],
-    )
-    .with_id(format!("workspace-audit-key-{index}").as_str())
-}
-
-/// The audit's part of the Keys page: the button, and what the last audit found.
-pub(crate) fn audit_card(ws: &Ws, app: &RefAny) -> Dom {
-    let mut rows = vec![heading(&t("azworkspace-audit-title"))];
-    rows.push(controls(vec![button(app, "azworkspace-audit-run", "workspace-audit-run", act(SshAct::Audit))]));
-    if let Some(report) = &ws.ssh_ui.audit {
-        rows.extend(report_rows(app, report));
-    }
-    card("workspace-audit", rows)
-}
-
-fn report_rows(app: &RefAny, report: &AuditReport) -> Vec<Dom> {
-    let mut rows = Vec::new();
-    if report.keys.is_empty() {
-        rows.push(plain(&t("azworkspace-audit-none")));
-    }
-    for (i, key) in report.keys.iter().enumerate() {
-        rows.push(audited_key(key, i));
-    }
-    if !report.findings.is_empty() {
-        rows.push(heading(&t("azworkspace-audit-findings")));
-    }
-    for (i, finding) in report.findings.iter().enumerate() {
-        let text = format!("{} {}", ws_look::say(&finding.words), t(fix_words(finding.fix)));
-        rows.push(line_row(&format!("workspace-audit-finding-{i}"), finding.level, "", &text, crate::ws_sshagent_ui::finding_buttons(app, report, finding, i)));
-    }
-    if report.truncated {
-        rows.push(muted(&t("azworkspace-audit-truncated")));
-    }
-    rows
-}
-
-/// The old key of a server that moved to the hybrid key: its line is still on the server until the
-/// person removes it.
-pub(crate) fn classical_rows(app: &RefAny, server: &Server) -> Vec<Dom> {
-    let Some(old) = &server.classical_key else { return Vec::new() };
-    let mut rows = vec![muted(&t_args("azworkspace-ssh-classical-kept", &[("type", Arg::from(old.algorithm.as_str()))]))];
-    if let Some(fingerprint) = &old.fingerprint {
-        rows.push(code(fingerprint));
-    }
-    rows.push(controls(vec![button(app, "azworkspace-ssh-classical-remove", &format!("workspace-classical-remove-{}", server.id), act(SshAct::AskRemoveClassical(server.id.clone())))]));
-    rows
-}
-
 /// The sheets of the SSH keys.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &SshSheet) -> (&'static str, Dom) {
     match sheet {
@@ -166,6 +86,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &SshSheet) -> (&'static str, D
             .with_id("workspace-classical-remove");
             ("azworkspace-ssh-classical-title", body)
         }
-        SshSheet::Agent(sheet) => crate::ws_sshagent_ui::sheet(ws, app, sheet),
+        SshSheet::Key(sheet) => crate::ws_keys_ui::sheet(ws, app, sheet),
     }
 }

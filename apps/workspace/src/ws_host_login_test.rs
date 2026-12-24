@@ -171,13 +171,13 @@ fn a_long_suspension_signs_out_once_and_loses_no_save() {
     let running = ws.take_save().expect("a save");
     ws.workspace.name = "two".to_string();
     assert!(ws.take_save().is_none(), "the first one runs");
-    ws.vm.sending = true;
+    ws.vm.ending = Some(3);
 
     assert!(ws.suspended());
     assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
     let file = account::load_file(dir.path());
     assert!(account::remembered_now(dir.path(), file.as_ref(), azul_appkit::update::unix_now()).is_none(), "the next start asks too");
-    assert!(ws.vm.sending, "an order on its way is still known: none is sent twice");
+    assert_eq!(ws.vm.ending, Some(3), "a delete on its way is still known: none is sent twice");
     assert!(!ws.suspended(), "the app is back, and the same absence is told once more: its work is done");
 
     let saved = crate::ws_jobs::run(running, &Limits::default());
@@ -282,7 +282,9 @@ fn every_page_is_behind_the_one_gate_of_the_login() {
         for install_open in [false, true] {
             let dir = TempDir::new("login-gate");
             let mut m = manager(&dir, section);
-            m.install_open = install_open;
+            if install_open {
+                m.ws.flows.open(crate::ws_flow::Flow::Apps);
+            }
             assert_eq!(shows(&m), Shows::Login, "{} waits for the login", section.name());
             press(&mut m.ws, Act::Login(LoginAct::Create));
             assert_eq!(shows(&m), Shows::Frame, "signed in, {} is shown in the frame", section.name());
@@ -313,9 +315,8 @@ fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     assert_eq!((user.settings.as_str(), user.sign_out.as_str()), ("Settings", "Sign out"));
     assert_eq!(crate::ws_frame::sidebar_plan(&m.ws, &m.ws.lines()).user, user);
     // Settings > Services has its name and the way to take it off this computer; Sign out is in the sidebar, on every page
-    m.ws.open_section(crate::ws_nav::Section::Settings);
-    m.ws.tab = 1;
-    assert_eq!(m.ws.view(), crate::ws_nav::View::Services);
+    m.ws.open_view(crate::ws_nav::Section::Settings, crate::ws_nav::View::Services);
+    assert_eq!((m.ws.section, m.ws.view()), (crate::ws_nav::Section::Settings, crate::ws_nav::View::Services));
     let app = azul::prelude::RefAny::new(());
     let page = crate::ws_settings::page(&m, &app);
     assert!(crate::has_id(&page, "workspace-account-forget") && !crate::has_id(&page, "workspace-account-sign-out"));

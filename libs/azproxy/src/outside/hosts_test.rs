@@ -23,7 +23,7 @@ fn rig(port: u16) -> Rig {
     let (refused, asked) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
     let (said, names) = (Arc::clone(&refused), Arc::clone(&asked));
     let desk = Desk {
-        login: Arc::new(|user, password| (password == "door").then(|| Some(super::super::Caller { version: user.strip_prefix('v')?.parse().ok()?, started: crate::server::Stands::OnSite })).flatten()),
+        login: Arc::new(|user, password| (password == "door").then(|| Some(crate::outside::doors::Caller { version: user.strip_prefix('v')?.parse().ok()?, started: crate::server::Stands::OnSite })).flatten()),
         listed: Arc::new(|version, host| match (version, host) {
             (3, "api.example.org" | "inside.example.org" | "gone.example.org") => Listed::Yes,
             (3, _) => Listed::No,

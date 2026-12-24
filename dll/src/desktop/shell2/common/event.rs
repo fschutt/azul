@@ -36,11 +36,13 @@ use azul_layout::{
     callbacks::{Callback as LayoutCallback, CallbackInfo, ExternalSystemCallbacks},
     event_determination::determine_all_events,
     hit_test::FullHitTest,
-    window::{LayoutWindow, ScrollbarDragState},
+    window::{LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
+    window_top::{press_owner, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
 };
 use rust_fontconfig::FcFontCache;
 
+use super::window_top::{EventGoes, TitleBarAct, WindowMenu, WindowMove};
 use crate::{
     desktop::wr_translate2::{self, AsyncHitTester, WrRenderApi},
     log_debug, log_error, log_trace, log_warn,
@@ -261,19 +263,6 @@ fn repaint_restyled_dom(layout_window: &mut LayoutWindow, dom_id: DomId) -> Proc
     ProcessEventResult::ShouldReRenderCurrentWindow
 }
 
-/// Patches restyled decorations (background, border color, shadow) into the existing
-/// display list via `patch_restyled_decorations`, falling back to a full DOM display-list rebuild.
-fn repaint_restyled_nodes(
-    layout_window: &mut LayoutWindow,
-    dom_id: DomId,
-    restyle_result: &azul_core::styled_dom::RestyleResult,
-) -> ProcessEventResult {
-    if layout_window.patch_restyled_decorations(dom_id, &restyle_result.changed_nodes) {
-        return ProcessEventResult::ShouldReRenderCurrentWindow;
-    }
-    repaint_restyled_dom(layout_window, dom_id)
-}
-
 /// Applies an incremental `:seat-focus` restyle for a non-primary seat across affected DOMs.
 fn apply_seat_focus_restyle(
     layout_window: &mut LayoutWindow,
@@ -417,11 +406,9 @@ fn apply_focus_restyle_in_dom(
 
     if restyle_result.needs_layout {
         ProcessEventResult::ShouldIncrementalRelayout
-    } else if restyle_result.gpu_only_changes {
-        gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
     } else {
-        // Paint-only property changes (e.g., border color) are not GPU-cacheable and do not
-        // trigger layout; rebuild this DOM's display list directly.
+        // Also when only `transform` / `opacity` values changed: the caret, the ring and the
+        // prompt of an empty field are built from the focus, whatever the style says about it.
         repaint_restyled_dom(layout_window, dom_id)
     }
 }
@@ -434,163 +421,6 @@ fn stage_css_dirty(
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) {
     layout_window.stage_css_dirty(dom_id, restyle_result);
-}
-
-/// Applies an incremental `:active` restyle for press and release transitions; on release,
-/// deactivates all active nodes in the DOM because the pointer may have moved off target.
-fn apply_active_restyle(
-    layout_window: &mut LayoutWindow,
-    pressed_per_dom: BTreeMap<DomId, Vec<NodeId>>,
-    released: bool,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    let dom_ids: Vec<DomId> = if released {
-        layout_window.layout_results.keys().copied().collect()
-    } else {
-        pressed_per_dom.keys().copied().collect()
-    };
-    for dom_id in dom_ids {
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let deactivated: Vec<NodeId> = if released {
-            layout_result
-                .styled_dom
-                .styled_nodes
-                .as_container()
-                .internal
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.styled_node_state.active)
-                .map(|(i, _)| NodeId::new(i))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // Per CSS Selectors 4, `:active` applies to the target and its ancestors;
-        // MouseDown hits only the deepest node, so walk up the hierarchy here.
-        let activated = {
-            let hierarchy = layout_result.styled_dom.node_hierarchy.as_container();
-            let mut out = Vec::new();
-            for node in pressed_per_dom.get(&dom_id).cloned().unwrap_or_default() {
-                let mut cur = Some(node);
-                while let Some(n) = cur {
-                    if !out.contains(&n) {
-                        out.push(n);
-                    }
-                    cur = hierarchy
-                        .get(n)
-                        .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
-                }
-            }
-            out
-        };
-        if deactivated.is_empty() && activated.is_empty() {
-            continue;
-        }
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            deactivated.iter().chain(activated.iter()).copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result = layout_result.styled_dom.restyle_on_state_change(
-            None, // focus
-            None, // hover
-            Some(azul_core::styled_dom::ActiveChange {
-                deactivated,
-                activated,
-            }),
-        );
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-
-        stage_css_dirty(layout_window, dom_id, &restyle_result);
-
-        let r = if restyle_result.gpu_only_changes {
-            gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
-            } else {
-                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
-                layout_window.serve_paint_dirt(dom_id);
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-
-        result = result.max_self(r);
-    }
-    result
-}
-
-/// Applies an incremental `:hover` restyle for `MouseEnter` / `MouseLeave` targets and
-/// classifies the resulting `ProcessEventResult`.
-pub(crate) fn apply_hover_restyle(
-    layout_window: &mut LayoutWindow,
-    changes_per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange>,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    for (dom_id, hover_change) in changes_per_dom {
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            hover_change
-                .left_nodes
-                .iter()
-                .chain(hover_change.entered_nodes.iter())
-                .copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result = layout_result.styled_dom.restyle_on_state_change(
-            None, // focus
-            Some(hover_change),
-            None, // active
-        );
-        // Before the empty check: a property in mid-fade is invisible to the
-        // restyle's diff (its override answers for both states), and its
-        // reversal is still owed.
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-
-        stage_css_dirty(layout_window, dom_id, &restyle_result);
-
-        // Classify restyle changes: GPU-only updates, paint-only display-list rebuilds, or incremental relayout.
-        let r = if restyle_result.gpu_only_changes {
-            gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
-            } else {
-                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
-                layout_window.serve_paint_dirt(dom_id);
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-        result = result.max(r);
-    }
-    result
 }
 
 // CSD resize edges
@@ -2233,7 +2063,7 @@ pub struct CommonWindowState {
     /// the style was adopted, BEFORE the environment's pins (`AZ_A11Y_*`) and this window's
     /// override were laid over them: the base a changed override is applied to again.
     pub detected_preferences: azul_css::accessibility::AccessibilityPreferences,
-    /// What this window was told to take for the user's accessibility settings, whatever the
+    /// What the app told its windows to take for the user's accessibility settings, whatever the
     /// platform reports (`CallbackInfo::set_accessibility_override`, the `set_system_accessibility`
     /// e2e op): every field it knows replaces the detected one. Empty: the platform's word.
     pub accessibility_override: azul_css::accessibility::AccessibilityPreferences,
@@ -2241,6 +2071,9 @@ pub struct CommonWindowState {
     /// window's override was laid over it: the base a changed override is applied to again, and
     /// what a shell's next read of the language is compared with.
     pub detected_language: azul_css::system::SystemLanguage,
+    /// What the platform said last of the colours a person chooses in its settings (the accent, the highlight), as one
+    /// number; another number means they moved, also without a change of light and dark. `None`: not read yet.
+    pub palette_stamp: Option<u64>,
     /// What this window was told to take for the language the system reports, whatever the
     /// platform says (`CallbackChange::SetSystemLanguageOverride`, the `set_system_language` e2e
     /// op). `None`: the platform's word. Not the app's own choice of language
@@ -2548,9 +2381,11 @@ impl CommonWindowState {
             initial_window_theme(app.mode(), requested_theme, system_style.mode);
         let desktop_theme = system_style.mode;
         // What the app's start discovered (and pinned from the environment): the base the
-        // window's own override is laid over.
+        // app's override is laid over.
         let detected_preferences = system_style.preferences;
         let detected_language = system_style.language.clone();
+        let accessibility_override = app.accessibility_override();
+        let system_style = azul_css::system::SystemStyle::with_preferences_overlaid(system_style, &accessibility_override);
         // Newer than every window the App has made, never focused.
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
@@ -2567,8 +2402,9 @@ impl CommonWindowState {
             gl_context_ptr: OptionGlContextPtr::None,
             system_style,
             detected_preferences,
-            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            accessibility_override,
             detected_language,
+            palette_stamp: None,
             language_override: None,
             app_data,
             undo_manager,
@@ -2692,6 +2528,13 @@ impl CommonWindowState {
         }
     }
 
+    /// Takes the platform's present word on the colours a person chooses ([`Self::palette_stamp`]) and says whether they
+    /// moved since this window heard it last. The first word is what the window's style was made from.
+    #[must_use]
+    pub fn palette_moved(&mut self, stamp: u64) -> bool {
+        self.palette_stamp.replace(stamp).is_some_and(|before| before != stamp)
+    }
+
     /// The languages that give a language the platform reports its right-to-left-ness: the app's
     /// own (`AppConfig::localization.known_languages`), and the language the window has now (a
     /// window that has no layout yet still keeps the direction it started with). What a shell
@@ -2758,16 +2601,21 @@ impl CommonWindowState {
 
     /// The window background material a window gets when `requested` is what the app asked for: the
     /// requested one, and `Opaque` while the user has the transparency effects off (Mica, acrylic,
-    /// vibrancy and the like are exactly those). The shells apply it where they apply the material.
+    /// vibrancy and the like are exactly those). `Transparent` is no effect but the shape of the
+    /// window - the rounded corners of a popover, of a dialog - and stays. The shells apply it where
+    /// they apply the material.
     #[must_use]
     pub fn effective_background_material(
         &self,
         requested: azul_core::window::WindowBackgroundMaterial,
     ) -> azul_core::window::WindowBackgroundMaterial {
-        if self.system_style.preferences.reduced_transparency.is_on() {
-            azul_core::window::WindowBackgroundMaterial::Opaque
-        } else {
-            requested
+        use azul_core::window::WindowBackgroundMaterial;
+        match requested {
+            WindowBackgroundMaterial::Transparent => requested,
+            _ if self.system_style.preferences.reduced_transparency.is_on() => {
+                WindowBackgroundMaterial::Opaque
+            }
+            _ => requested,
         }
     }
 
@@ -4002,7 +3850,34 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Dispatches queued `Input` (out-of-pipeline edits such as deletions, paste, Enter) and
+    /// The callbacks of its field hear of the text that was just recorded before it lands, whoever recorded it: they
+    /// read what will stand there, and may veto it. Several texts wait: they are told when they have landed
+    /// ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
+    fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
+        use azul_core::{callbacks::Update, events::EventProvider};
+
+        let now = azul_core::task::Instant::now();
+        let events = self
+            .get_layout_window()
+            .map_or_else(Vec::new, |lw| lw.text_input_manager.get_pending_events(now));
+        if events.len() != 1 {
+            return (ProcessEventResult::DoNothing, RecordedText::Accepted);
+        }
+        let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
+        if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
+        if !vetoed {
+            return (result, RecordedText::Accepted);
+        }
+        // No later pass may land it.
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.text_input_manager.clear_changeset();
+        }
+        (result, RecordedText::Vetoed)
+    }
+
+    /// Dispatches queued `Input` (out-of-pipeline edits such as deletions, Enter, undo) and
     /// `TextChanged` (post-commit text updates) notifications after passes that can commit text.
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
@@ -4059,6 +3934,17 @@ pub trait PlatformWindow {
             }
         }
         result
+    }
+
+    /// Copy, Cut, Paste or Select all from a menu of the phone's system: no key was pressed and no event pass follows, so the app
+    /// hears of the paste and of the changed text here.
+    fn run_edit_action(&mut self, action: &SystemChange) -> ProcessEventResult {
+        let result = if matches!(action, SystemChange::PasteFromClipboard) {
+            self.apply_user_change(&azul_layout::callbacks::CallbackChange::PasteFromClipboard)
+        } else {
+            self.apply_system_change(action)
+        };
+        self.finish_text_input(result)
     }
 
     /// The end of a text that came in beside the event pass (an input method's commit on macOS): the app
@@ -4704,6 +4590,7 @@ pub trait PlatformWindow {
                         }
                         ws.size.dimensions = size;
                     });
+                super::transient::mark_placed(self.get_current_window_state());
                 self.sync_window_state();
             }
             PopupAction::Nothing => {}
@@ -5016,17 +4903,41 @@ pub trait PlatformWindow {
         None
     }
 
-    /// Ends the active gesture session and hands the title-bar drag to the window manager
-    /// (required because the WM grab swallows the matching `ButtonRelease`).
-    fn hand_drag_to_window_manager(&mut self) {
-        if let Some(lw) = self.get_layout_window_mut() {
-            lw.gesture_drag_manager.end_current_session();
+    /// Lets the system move the window with the pointer that holds it. The system swallows the release of the button, so
+    /// the gesture, the held button and the press end here: a release that never comes would leave the button down, and the
+    /// next press would be none.
+    fn hand_drag_to_window_manager(&mut self) -> WindowMove {
+        let moved = self.handle_begin_interactive_move();
+        match moved {
+            WindowMove::BySystem => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.gesture_drag_manager.end_current_session();
+                    lw.hover_manager.clear_press_targets();
+                    lw.text_selection_drag_anchor = None;
+                }
+                self.get_common_mut().update_unsynced_state(|ws| {
+                    ws.mouse_state.left_down = false;
+                    ws.mouse_state.right_down = false;
+                    ws.mouse_state.middle_down = false;
+                });
+            }
+            WindowMove::Refused(_) => {}
         }
-        self.handle_begin_interactive_move();
+        moved
     }
 
-    /// Starts a native WM-managed interactive window move (required trait method with no default).
-    fn handle_begin_interactive_move(&mut self);
+    /// Starts the system's own move of the window.
+    fn handle_begin_interactive_move(&mut self) -> WindowMove;
+
+    /// What the system does with a double click on a title bar.
+    fn titlebar_double_click(&self) -> TitlebarDoubleClick {
+        TitlebarDoubleClick::Zoom
+    }
+
+    /// Opens the system's menu of the window at `at` (in the window).
+    fn show_window_menu(&mut self, _at: LogicalPosition) -> WindowMenu {
+        WindowMenu::None
+    }
 
     /// Releases pointer lock on focus loss through `handle_set_pointer_lock(false)` so backends
     /// balance OS state (e.g., Win32 `ShowCursor` counter, macOS cursor association, X11 grab,
@@ -6646,21 +6557,24 @@ pub trait PlatformWindow {
                 if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                     result = result.max_self(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
                 }
-                if let Some(lw) = self.get_layout_window_mut() {
-                    if !prevented {
-                        result = result.max(match lw.paste_clipboard_content(content) {
-                            PasteOutcome::Nothing => ProcessEventResult::DoNothing,
-                            PasteOutcome::Text => {
-                                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
-                            }
-                            PasteOutcome::Structural => {
-                                ProcessEventResult::ShouldIncrementalRelayout
-                            }
-                        });
-                        // Land recorded paste text immediately since scripted ops have no trailing pass.
+                if !prevented {
+                    let pasted = self
+                        .get_layout_window_mut()
+                        .map_or(PasteOutcome::Nothing, |lw| lw.paste_clipboard_content(content));
+                    result = result.max(match pasted {
+                        PasteOutcome::Nothing => ProcessEventResult::DoNothing,
+                        PasteOutcome::Text => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                        PasteOutcome::Structural => ProcessEventResult::ShouldIncrementalRelayout,
+                    });
+                    // A plain paste is recorded, and is told as typed text is; no event pass comes behind it to land it.
+                    let (heard, _) = self.tell_recorded_text();
+                    result = result.max(heard);
+                    if let Some(lw) = self.get_layout_window_mut() {
                         let landed = lw.apply_pending_text_and_reveal();
                         result = lw.with_owed_layout(result.max(landed.event_result()));
                     }
+                }
+                if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.clear_paste();
                 }
                 result
@@ -6860,53 +6774,8 @@ pub trait PlatformWindow {
                     return ProcessEventResult::DoNothing;
                 }
 
-                // Build and dispatch synthetic text events
-                let now = {
-                    #[cfg(feature = "std")]
-                    {
-                        azul_core::task::Instant::now()
-                    }
-                    #[cfg(not(feature = "std"))]
-                    {
-                        azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0))
-                    }
-                };
-
-                let text_events: Vec<_> = affected_nodes
-                    .keys()
-                    .map(|dom_node_id| {
-                        azul_core::events::SyntheticEvent::new(
-                            azul_core::events::EventType::Input,
-                            azul_core::events::EventSource::User,
-                            *dom_node_id,
-                            now.clone(),
-                            azul_core::events::EventData::None,
-                        )
-                    })
-                    .collect();
-
-                let mut result = ProcessEventResult::DoNothing;
-                let mut text_prevented = false;
-
-                if !text_events.is_empty() {
-                    let (text_changes_result, text_update, text_prevent_default, _) =
-                        self.dispatch_events_propagated(&text_events);
-                    text_prevented = text_prevent_default;
-                    result = result.max_self(text_changes_result);
-                    if matches!(
-                        text_update,
-                        Update::RefreshDom | Update::RefreshDomAllWindows
-                    ) {
-                        result =
-                            result.max_self(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
-                    }
-                }
-
-                // Clear any vetoed edit record so the next pass does not apply it.
-                if text_prevented {
-                    if let Some(lw) = self.get_layout_window_mut() {
-                        lw.text_input_manager.clear_changeset();
-                    }
+                let (mut result, told) = self.tell_recorded_text();
+                if told == RecordedText::Vetoed {
                     return result;
                 }
 
@@ -6961,7 +6830,13 @@ pub trait PlatformWindow {
 
             // === Window Move ===
             CallbackChange::BeginInteractiveMove => {
-                self.hand_drag_to_window_manager();
+                match self.hand_drag_to_window_manager() {
+                    WindowMove::BySystem => {}
+                    WindowMove::Refused(why) => log_debug!(
+                        super::debug_server::LogCategory::Window,
+                        "[window-top] a callback asked for a move of the window: {why:?}"
+                    ),
+                }
                 ProcessEventResult::DoNothing
             }
 
@@ -7346,6 +7221,7 @@ pub trait PlatformWindow {
             CallbackChange::SetLocale { locale } => {
                 // Publish app locale and re-localize in place, rebuilding the DOM only if `layout()` depended on locale/RTL.
                 self.get_app_shared().set_locale(Some(locale.as_str()));
+                self.adopt_app_mode_in_other_windows();
                 let rebuild = match self.get_layout_window_mut() {
                     Some(lw) => {
                         let change = lw.set_locale(locale.as_str());
@@ -7385,7 +7261,8 @@ pub trait PlatformWindow {
                 self.mode_change_tier().max(nested)
             }
             CallbackChange::SetAccessibilityOverride { preferences, reset } => {
-                // This window's own: the platform's report stays the base
+                // The app's: its other windows adopt it too, and a window built from now on starts
+                // with it. The platform's report stays the base
                 // (`CommonWindowState::detected_preferences`), the override is laid over it, and
                 // the window adopts the result like any other change of the system's style - a
                 // restyle (a text scale re-solves every size), a rebuild only where `layout()`
@@ -7393,6 +7270,9 @@ pub trait PlatformWindow {
                 let style = self
                     .get_common_mut()
                     .restyled_for_accessibility_override(preferences, *reset);
+                let laid_over = self.get_common_mut().accessibility_override;
+                self.get_app_shared().set_accessibility_override(laid_over);
+                self.adopt_app_mode_in_other_windows();
                 if !self.adopt_effective_style(style) {
                     ProcessEventResult::DoNothing
                 } else if self.get_common_mut().regeneration_pending() {
@@ -8218,10 +8098,108 @@ pub trait PlatformWindow {
         )
     }
 
-    /// Returns `true` if `target` or an ancestor declares `-azul-app-region: drag` (stopped by `no-drag` on a descendant).
-    fn node_is_window_drag_region(&self, target: azul_core::dom::DomNodeId) -> bool {
-        self.get_layout_window()
-            .is_some_and(|lw| azul_layout::drag_autoscroll::node_is_window_drag_region(lw, target))
+    /// A drag, a double click or a right click at the top of the window is the window's, unless what lies there answers it
+    /// ([`azul_layout::window_top`]). `ev` is one of those events, `at` where it was pressed.
+    fn act_as_title_bar(
+        &mut self,
+        ev: &azul_core::events::SyntheticEvent,
+        act: TitleBarAct,
+        at: LogicalPosition,
+    ) -> EventGoes {
+        let hit = self.get_common_mut().perform_hit_test(at);
+        let what = match act {
+            TitleBarAct::Move | TitleBarAct::DoubleClick => PressUse::Move,
+            TitleBarAct::Menu => PressUse::Menu,
+        };
+        let Some(owner) = self
+            .get_layout_window()
+            .map(|lw| press_owner(lw, self.get_current_window_state(), &hit, at, what))
+        else {
+            return EventGoes::ToThePage;
+        };
+        log_debug!(
+            super::debug_server::LogCategory::Input,
+            "[window-top] {act:?} at {at:?}: {owner:?}"
+        );
+        let part = match owner {
+            PressOwner::Window(part) => part,
+            PressOwner::Content(_) | PressOwner::Page => return EventGoes::ToThePage,
+        };
+        match act {
+            TitleBarAct::Move => {
+                let target = azul_layout::managers::hover::deepest_node_across_doms(&hit).unwrap_or(ev.target);
+                match part {
+                    WindowPart::Declared if self.tears_off(target, at) => return EventGoes::ToThePage,
+                    WindowPart::Declared | WindowPart::Strip => {}
+                }
+                match self.hand_drag_to_window_manager() {
+                    WindowMove::BySystem => EventGoes::NoFurther,
+                    WindowMove::Refused(why) => {
+                        log_debug!(
+                            super::debug_server::LogCategory::Window,
+                            "[window-top] the window is not moved: {why:?}"
+                        );
+                        EventGoes::ToThePage
+                    }
+                }
+            }
+            TitleBarAct::DoubleClick => {
+                let next = self
+                    .titlebar_double_click()
+                    .frame_after(&self.get_current_window_state().flags);
+                if let Some(next) = next {
+                    // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
+                    self.get_common_mut()
+                        .update_window_state(WindowStateSource::App, |ws| ws.flags.frame = next);
+                }
+                EventGoes::NoFurther
+            }
+            TitleBarAct::Menu => match self.show_window_menu(at) {
+                WindowMenu::Shown => EventGoes::NoFurther,
+                WindowMenu::None => EventGoes::ToThePage,
+            },
+        }
+    }
+
+    /// Whether a drag of the declared region under `target` moves a panel and not the window: the grip of a torn-off
+    /// window, a popup (which stays), or the grip of a panel docked in this window, which tears off.
+    fn tears_off(&mut self, target: azul_core::dom::DomNodeId, press: LogicalPosition) -> bool {
+        if super::transient::tear_drag_begin(self.get_current_window_state(), Some(press)) {
+            log_debug!(
+                super::debug_server::LogCategory::Window,
+                "[transient] tear-off drag begins"
+            );
+            return true;
+        }
+        if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
+            return true; // popups without tearoff ignore the drag strip
+        }
+        // Inline-docked panel grip: tear off the panel rather than the host window.
+        let panel = target
+            .node
+            .into_crate_internal()
+            .filter(|_| target.dom == azul_core::dom::DomId::ROOT_ID)
+            .and_then(|n| {
+                self.get_layout_window()
+                    .and_then(|lw| lw.inline_docked_panel_of(n))
+            });
+        let Some(panel) = panel else {
+            return false;
+        };
+        let began = self
+            .get_layout_window_mut()
+            .is_some_and(|lw| lw.begin_inline_tear(panel, press));
+        if began {
+            log_debug!(
+                super::debug_server::LogCategory::Window,
+                "[transient] inline panel {panel:?} tear-off drag begins"
+            );
+            // The panel tore off immediately: create its frameless
+            // proxy window now so it follows the cursor from the
+            // first move, not only once the pointer leaves us.
+            self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        }
+        began
     }
 
     fn dispatch_events_propagated(
@@ -8240,9 +8218,9 @@ pub trait PlatformWindow {
             lw.sound_the_press(events);
         }
 
-        // Handle `-azul-app-region: drag` (window drag on DragStart, maximize toggle on DoubleClick,
-        // or transient tear-off drag inside `<transient-window>`).
-        for ev in events {
+        // What the window does itself (its top is a title bar, a grip tears a panel off) does not go to the page as well.
+        let mut taken_by_the_window: Vec<usize> = Vec::new();
+        for (event_index, ev) in events.iter().enumerate() {
             use azul_core::events::EventType;
             // An inline-docked panel grip updates the drag proxy during Drag and decides placement on DragEnd.
             let inline_tear_active = self
@@ -8331,78 +8309,28 @@ pub trait PlatformWindow {
                 }
                 _ => {}
             }
-            let is_drag_start = matches!(ev.event_type, EventType::DragStart);
-            let is_double = matches!(ev.event_type, EventType::DoubleClick);
-            if !(is_drag_start || is_double) {
-                continue;
-            }
-            // Classify DragStart against the press-point node (`drag_source_node`) rather than current hover.
-            let target = if is_drag_start {
-                self.drag_source_node().unwrap_or(ev.target)
-            } else {
-                ev.target
+            let act = match ev.event_type {
+                EventType::DragStart => TitleBarAct::Move,
+                EventType::DoubleClick => TitleBarAct::DoubleClick,
+                EventType::ContextMenu => TitleBarAct::Menu,
+                _ => continue,
             };
-            let is_region = self.node_is_window_drag_region(target);
-            log_debug!(
-                super::debug_server::LogCategory::Input,
-                "[app-region] {:?} on {:?} (drag region: {})",
-                ev.event_type,
-                target,
-                is_region
-            );
-            if !is_region {
+            let at = match act {
+                // The point that was pressed, not the one the pointer has reached.
+                TitleBarAct::Move => self.drag_press_position(),
+                TitleBarAct::DoubleClick => self.get_current_window_state().mouse_state.cursor_position.get_position(),
+                // The menu key asks for the menu of the focused node.
+                TitleBarAct::Menu => match &ev.data {
+                    azul_core::events::EventData::Mouse(mouse) => Some(mouse.position),
+                    _ => None,
+                },
+            };
+            let Some(at) = at else {
                 continue;
-            }
-            if is_drag_start {
-                let press = self.drag_press_position();
-                if super::transient::tear_drag_begin(self.get_current_window_state(), press) {
-                    log_debug!(
-                        super::debug_server::LogCategory::Window,
-                        "[transient] tear-off drag begins"
-                    );
-                    continue;
-                }
-                if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
-                    continue; // popups without tearoff ignore the drag strip
-                }
-                // Inline-docked panel grip: tear off the panel rather than the host window.
-                let panel = target
-                    .node
-                    .into_crate_internal()
-                    .filter(|_| target.dom == azul_core::dom::DomId::ROOT_ID)
-                    .and_then(|n| {
-                        self.get_layout_window()
-                            .and_then(|lw| lw.inline_docked_panel_of(n))
-                    });
-                if let (Some(panel), Some(press)) = (panel, press) {
-                    let began = self
-                        .get_layout_window_mut()
-                        .is_some_and(|lw| lw.begin_inline_tear(panel, press));
-                    if began {
-                        log_debug!(
-                            super::debug_server::LogCategory::Window,
-                            "[transient] inline panel {panel:?} tear-off drag begins"
-                        );
-                        // The panel tore off immediately: create its frameless
-                        // proxy window now so it follows the cursor from the
-                        // first move, not only once the pointer leaves us.
-                        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-                        continue;
-                    }
-                }
-                self.hand_drag_to_window_manager();
-            } else {
-                // Double-click on a drag region toggles the frame, the way
-                // double-clicking a native title bar does.
-                let cur = self.get_common_mut().current_window_state().flags.frame;
-                let next = if cur == azul_core::window::WindowFrame::Maximized {
-                    azul_core::window::WindowFrame::Normal
-                } else {
-                    azul_core::window::WindowFrame::Maximized
-                };
-                // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
-                self.get_common_mut()
-                    .update_window_state(WindowStateSource::App, |ws| ws.flags.frame = next);
+            };
+            match self.act_as_title_bar(ev, act, at) {
+                EventGoes::NoFurther => taken_by_the_window.push(event_index),
+                EventGoes::ToThePage => {}
             }
         }
 
@@ -8432,6 +8360,9 @@ pub trait PlatformWindow {
             let mut planned = Vec::new();
 
             for (event_index, event) in events.iter().enumerate() {
+                if taken_by_the_window.contains(&event_index) {
+                    continue;
+                }
                 let event_filters =
                     azul_core::events::event_type_to_filters(event.event_type, &event.data);
 
@@ -9547,11 +9478,54 @@ pub trait PlatformWindow {
         (target != common.current_window_state().mode).then_some(target)
     }
 
-    /// Adopts the app's mode on an inactive window (snapshots baseline, writes mode, runs event
-    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether mode changed.
-    fn adopt_app_mode(&mut self) -> bool {
-        let Some(target) = self.mirror_app_mode() else {
+    /// The app chose its language while this window was open: its words are said again in place, or
+    /// its `layout()` runs again where it read the language. Returns whether anything changed.
+    fn adopt_app_locale(&mut self) -> bool {
+        // none: the app follows the system's language (again)
+        let locale = self.get_app_shared().locale().unwrap_or(String::new());
+        let Some(lw) = self.get_layout_window_mut() else {
             return false;
+        };
+        let change = lw.set_locale(&locale);
+        if !change.locale_changed && !change.direction_changed {
+            return false;
+        }
+        if !change.needs_new_dom(lw.depends_on_locale, lw.depends_on_text_direction) && !lw.relocalize_laid_out_text() {
+            return false;
+        }
+        lw.layout_cache.reset_incremental();
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::ModeChange);
+        true
+    }
+
+    /// The app laid accessibility settings (its own size of the text) over the system's while this
+    /// window was open: the window is built again under them in its next frame. No event pass runs
+    /// here, so a window whose callback is on the stack takes it as well. Returns whether anything
+    /// changed.
+    fn adopt_app_accessibility(&mut self) -> bool {
+        let wanted = self.get_app_shared().accessibility_override();
+        let common = self.get_common_mut();
+        if common.accessibility_override == wanted {
+            return false;
+        }
+        let style = common.restyled_for_accessibility_override(&wanted, true);
+        common.system_style = Arc::clone(&style);
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.set_system_style(style);
+            lw.layout_cache.reset_incremental();
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::ModeChange);
+        true
+    }
+
+    /// Adopts what the app chose while this window was open and inactive: its language, its
+    /// accessibility settings, and its mode (snapshots baseline, writes mode, runs event
+    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether anything changed.
+    fn adopt_app_mode(&mut self) -> bool {
+        let said = self.adopt_app_locale();
+        let sized = self.adopt_app_accessibility();
+        let Some(target) = self.mirror_app_mode() else {
+            return said || sized;
         };
         self.snapshot_window_state_baseline("adopt_app_mode");
         self.get_common_mut().write_shown_mode(target);
@@ -9564,8 +9538,10 @@ pub trait PlatformWindow {
     /// Like [`Self::adopt_app_mode`] for windows in a parent/popup stack that cannot run an
     /// event pass immediately: writes the mode and queues a `ModeChange` rebuild for the next frame.
     fn adopt_app_mode_deferred(&mut self) -> bool {
+        let said = self.adopt_app_locale();
+        let sized = self.adopt_app_accessibility();
         let Some(target) = self.mirror_app_mode() else {
-            return false;
+            return said || sized;
         };
         self.snapshot_window_state_baseline("adopt_app_mode_deferred");
         self.get_common_mut().write_shown_mode(target);
@@ -9577,7 +9553,8 @@ pub trait PlatformWindow {
         true
     }
 
-    /// Propagates the app's mode to all other open windows (backends with registries walk them).
+    /// Propagates the app's mode, language and accessibility settings to all other open windows
+    /// (backends with registries walk them).
     fn adopt_app_mode_in_other_windows(&mut self) {}
 
     /// Propagates the app's light settings to all other open windows.
@@ -10407,70 +10384,10 @@ pub trait PlatformWindow {
             lw.hover_manager.mark_hover_changes_delivered();
         }
 
-        // Apply incremental `:hover` restyles for this pass's `MouseEnter` / `MouseLeave` targets.
-        let hover_restyle_result: Option<ProcessEventResult> = {
-            use std::collections::BTreeMap;
-            let mut per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange> = BTreeMap::new();
-            for ev in &synthetic_events {
-                let is_enter = ev.event_type == azul_core::events::EventType::MouseEnter;
-                let is_leave = ev.event_type == azul_core::events::EventType::MouseLeave;
-                if !is_enter && !is_leave {
-                    continue;
-                }
-                let Some(node) = ev.target.node.into_crate_internal() else {
-                    continue;
-                };
-                let entry = per_dom.entry(ev.target.dom).or_insert_with(|| {
-                    azul_core::styled_dom::HoverChange {
-                        left_nodes: Vec::new(),
-                        entered_nodes: Vec::new(),
-                    }
-                });
-                if is_enter {
-                    entry.entered_nodes.push(node);
-                } else {
-                    entry.left_nodes.push(node);
-                }
-            }
-            if per_dom.is_empty() {
-                None
-            } else {
-                self.get_layout_window_mut()
-                    .map(|lw| apply_hover_restyle(lw, per_dom))
-            }
-        };
-
-        // The `:active` twin of the block above — see `apply_active_restyle`.
-        let active_restyle_result: Option<ProcessEventResult> = {
-            use std::collections::BTreeMap;
-            let mut pressed: BTreeMap<DomId, Vec<NodeId>> = BTreeMap::new();
-            let mut released = false;
-            let mut key_up = false;
-            for ev in &synthetic_events {
-                match ev.event_type {
-                    azul_core::events::EventType::MouseDown => {
-                        if let Some(node) = ev.target.node.into_crate_internal() {
-                            pressed.entry(ev.target.dom).or_default().push(node);
-                        }
-                    }
-                    azul_core::events::EventType::MouseUp => released = true,
-                    azul_core::events::EventType::KeyUp => key_up = true,
-                    _ => {}
-                }
-            }
-            // Clear `pressed_by_key` on key-up or pointer release.
-            if key_up || released {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    released |= core::mem::take(&mut lw.focus_manager.pressed_by_key);
-                }
-            }
-            if pressed.is_empty() && !released {
-                None
-            } else {
-                self.get_layout_window_mut()
-                    .map(|lw| apply_active_restyle(lw, pressed, released))
-            }
-        };
+        // `:hover` and `:active` for the nodes the pointer entered, left, pressed or let go in this pass.
+        let states_shown = self
+            .get_layout_window_mut()
+            .map_or(ProcessEventResult::DoNothing, |lw| lw.show_pointer_states(&synthetic_events));
 
         // Arm one-shot long-press wakeup timer on MouseDown so motionless holds trigger `detect_long_press`.
         {
@@ -10892,6 +10809,11 @@ pub trait PlatformWindow {
                 for change in &deferred_clipboard {
                     let r = self.apply_system_change(change);
                     result = result.max(r);
+                }
+                // The end of the pass lands what was pasted; not when a callback vetoed the key.
+                if has_paste && !prevent_default {
+                    let (heard, _) = self.tell_recorded_text();
+                    result = result.max(heard);
                 }
             }
             if has_paste {
@@ -11395,8 +11317,10 @@ pub trait PlatformWindow {
                                         lw.focus_manager.pressed_by_key = true;
                                         let mut pressed = std::collections::BTreeMap::new();
                                         pressed.insert(target.dom, vec![node]);
-                                        result =
-                                            result.max(apply_active_restyle(lw, pressed, false));
+                                        result = result.max(lw.restyle_pressed(
+                                            &pressed,
+                                            azul_layout::state_looks::PressedBefore::Stay,
+                                        ));
                                     }
                                 }
 
@@ -11937,15 +11861,8 @@ pub trait PlatformWindow {
         let r = self.apply_system_change(&SystemChange::FinalizePendingFocusChanges);
         result = result.max(r);
 
-        // Fold incremental `:hover` restyle outcome into the pass result.
-        if let Some(r) = hover_restyle_result {
-            result = result.max(r);
-        }
-
-        // ...and its `:active` twin.
-        if let Some(r) = active_restyle_result {
-            result = result.max(r);
-        }
+        // The new looks of `:hover` and `:active` ask for their frame.
+        result = result.max(states_shown);
 
         // Fold drag-autoscroll timer start outcome.
         if let Some(r) = autoscroll_start_result {
@@ -14605,13 +14522,12 @@ mod paint_restyle_tests {
     use azul_layout::{
         callbacks::ExternalSystemCallbacks,
         solver3::display_list::{DisplayList, DisplayListItem},
+        state_looks::PressedBefore,
         window::LayoutWindow,
         window_state::FullWindowState,
     };
 
-    use super::{
-        apply_active_restyle, apply_focus_restyle, apply_hover_restyle, apply_seat_focus_restyle,
-    };
+    use super::{apply_focus_restyle, apply_seat_focus_restyle};
 
     /// What every state of a label paints: `rgba(66, 134, 244, 0.35)`.
     const STATE: ColorU = ColorU {
@@ -14858,7 +14774,7 @@ mod paint_restyle_tests {
                 entered_nodes: vec![NodeId::new(HOVER_TEXT), NodeId::new(HOVER_LABEL)],
             },
         )]);
-        let tier = apply_hover_restyle(&mut page.lw, enter);
+        let tier = page.lw.restyle_hovered(enter);
         assert_a_repaint_of_the_view(&page, tier, before, "enter", 0, patches_of_the_enter);
         assert_eq!(painted(&page, page.child), 1, "the label is painted in its hover colour");
 
@@ -14875,7 +14791,7 @@ mod paint_restyle_tests {
                 entered_nodes: Vec::new(),
             },
         )]);
-        let tier = apply_hover_restyle(&mut page.lw, leave);
+        let tier = page.lw.restyle_hovered(leave);
         assert_a_repaint_of_the_view(&page, tier, before, "leave", 0, 0);
         assert_eq!(painted(&page, page.child), 0, "and loses it");
     }
@@ -14901,7 +14817,7 @@ mod paint_restyle_tests {
         );
         // The press lands on the deepest node, the text; its span is active with it.
         let press = BTreeMap::from([(page.child, vec![NodeId::new(ACTIVE_TEXT)])]);
-        let tier = apply_active_restyle(&mut page.lw, press, false);
+        let tier = page.lw.restyle_pressed(&press, PressedBefore::Stay);
         assert_a_repaint_of_the_view(&page, tier, before, "press", 0, patches_of_the_press);
         assert_eq!(painted(&page, page.child), 1, "the pressed label is painted active");
 
@@ -14910,7 +14826,7 @@ mod paint_restyle_tests {
             list_of(&page, page.child),
         );
         page.lw.frame_report.reset_counters();
-        let tier = apply_active_restyle(&mut page.lw, BTreeMap::new(), true);
+        let tier = page.lw.restyle_pressed(&BTreeMap::new(), PressedBefore::LetGo);
         assert_a_repaint_of_the_view(&page, tier, before, "release", 0, 0);
         assert_eq!(painted(&page, page.child), 0, "and is not after the release");
     }

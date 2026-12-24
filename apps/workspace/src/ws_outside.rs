@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azproxy::{
     outcome::{may_have, Answer, Sent},
     outside::{
-        hosts,
+        hosts_command,
         outcome::Kind,
         settings::{Is, Previews, MOST_PER_HOUR},
     },
@@ -97,7 +97,7 @@ pub(crate) enum KeptBack {
 /// Why the app did not get to a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Why {
-    Known(hosts::Kind),
+    Known(hosts_command::Kind),
     NotKnown,
 }
 
@@ -472,7 +472,7 @@ fn reach_of(heard: &Heard) -> Reach {
     let mut refused: Vec<NotReached> = answers
         .iter()
         .flat_map(|answer| list(answer, "refused"))
-        .map(|one| NotReached { at: one["at"].as_u64().unwrap_or(0), host: short(&one["host"]), why: one["is"].as_str().and_then(hosts::Kind::of_word).map_or(Why::NotKnown, Why::Known) })
+        .map(|one| NotReached { at: one["at"].as_u64().unwrap_or(0), host: short(&one["host"]), why: one["is"].as_str().and_then(hosts_command::Kind::of_word).map_or(Why::NotKnown, Why::Known) })
         .collect();
     refused.sort_by(|a, b| b.at.cmp(&a.at));
     refused.truncate(LAST);

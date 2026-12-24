@@ -5,6 +5,7 @@
 //! with an optional WebRender/GLES path (`gpu.rs`). Soft-keyboard/IME support uses a small Java
 //! JNI bridge compiled with `javac` + `d8` (no Gradle).
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMove};
 use std::{cell::RefCell, ffi::c_void, sync::Arc};
 
 use azul_core::{
@@ -609,7 +610,9 @@ fn row_damage_of(
 
 impl PlatformWindow for AndroidWindow {
     /// Mobile windows are managed by the system shell and are never dragged by the application.
-    fn handle_begin_interactive_move(&mut self) {}
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::Refused(MoveRefusal::FixedWindow)
+    }
 
     /// `android.webkit.WebView`s (`webview::AndroidWebViews`), made at the
     /// first call.
@@ -1384,16 +1387,14 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                     _ => continue,
                 };
                 window.snapshot_window_state_baseline("android.selection_action");
-                let r = window.apply_system_change(&change);
+                let r = window.run_edit_action(&change);
                 log_info!(
                     LogCategory::Input,
                     "[Android] selection action {} -> {:?}",
                     action,
                     r
                 );
-                if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
-                    window.needs_rerender = true;
-                }
+                follow_ui_result(window, r);
             }
             UiEvent::PointerCapture(has_capture) => {
                 // Sync OS pointer capture state (including loss on focus loss) so diffing emits PointerLockChange.

@@ -2807,6 +2807,7 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("RichBlockVecDestructor", "vec"),
     ("RichBlockVecDestructorType", "vec"),
     ("RichBlockVecSlice", "widgets"),
+    ("RichBullet", "widgets"),
     ("RichCheck", "widgets"),
     ("RichEditGroup", "widgets"),
     ("RichFont", "widgets"),

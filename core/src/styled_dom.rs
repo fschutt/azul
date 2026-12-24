@@ -225,6 +225,27 @@ impl RestyleResult {
         }
     }
 
+    /// The part of this restyle that something is painted or laid out from: without the properties that paint nothing
+    /// (`cursor`), and with what the others alone ask for.
+    #[must_use]
+    pub fn what_is_painted(&self) -> Self {
+        let mut painted = Self { gpu_only_changes: true, ..Self::default() };
+        painted.take_in(
+            self.changed_nodes
+                .iter()
+                .filter_map(|(node, changes)| {
+                    let paints: Vec<ChangedCssProperty> = changes
+                        .iter()
+                        .filter(|change| !crate::diff::paints_nothing(change.current_prop.get_type()))
+                        .cloned()
+                        .collect();
+                    (!paints.is_empty()).then_some((*node, paints))
+                })
+                .collect(),
+        );
+        painted
+    }
+
     /// Merge another `RestyleResult` into this one
     pub fn merge(&mut self, other: Self) {
         for (node_id, changes) in other.changed_nodes {
@@ -3815,6 +3836,63 @@ impl StyledDom {
         cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
 
         map
+    }
+
+    /// Says what size this document is laid out in: the window's page, or the box of the view that
+    /// hosts it. A `font-size` in `vw`, `vh`, `vmin` or `vmax` is computed against it.
+    ///
+    /// Answers the nodes whose text has another size now, each with everything below it (an `em`
+    /// a line height or a letter spacing was measured in is handed down as a length): the layout
+    /// pass that follows owes them a new box. A document that has no such size pays one look at
+    /// a flag.
+    ///
+    /// The size of an axis that has none (`f32::MAX`, infinity) is no size to measure by: it
+    /// changes nothing.
+    pub fn set_document_size(&mut self, size: crate::geom::LogicalSize) -> Vec<NodeId> {
+        /// Wider and taller than any document: from here on a caller means "no bound".
+        const NO_BOUND: f32 = 1.0e9;
+        if !(size.width < NO_BOUND && size.height < NO_BOUND) {
+            return Vec::new();
+        }
+        let cache = self.get_css_property_cache_mut();
+        if cache.document_size == Some(size) {
+            return Vec::new();
+        }
+        cache.document_size = Some(size);
+        if !cache.has_viewport_font_sizes() {
+            return Vec::new();
+        }
+        // The lists and rows kept for the cascade before show the old sizes.
+        cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+        let sizes_before = self.compact_font_sizes();
+        self.recascade_ua_inheritance_and_compact();
+        // (The cascade may hand a `:backdrop` value to more nodes.)
+        self.sync_backdrop_state();
+        let sizes_now = self.compact_font_sizes();
+
+        let hierarchy = self.node_hierarchy.as_ref();
+        let mut resized = vec![false; hierarchy.len()];
+        for (node, item) in hierarchy.iter().enumerate() {
+            // Pre-order: a parent is decided before its children.
+            let above = item
+                .parent_id()
+                .is_some_and(|parent| resized.get(parent.index()).copied().unwrap_or(false));
+            resized[node] = above || sizes_before.get(node) != sizes_now.get(node);
+        }
+        resized
+            .iter()
+            .enumerate()
+            .filter(|(_, resized)| **resized)
+            .map(|(node, _)| NodeId::new(node))
+            .collect()
+    }
+
+    /// Every node's font size as its compact row holds it: in the state the node is in.
+    fn compact_font_sizes(&self) -> Vec<u32> {
+        self.get_css_property_cache()
+            .compact_cache
+            .as_ref()
+            .map_or_default(|cc| cc.tier2_dims.iter().map(|dims| dims.font_size).collect())
     }
 
     /// Updates the window's [`DynamicSelectorContext`] (viewport, theme, OS, media type) and

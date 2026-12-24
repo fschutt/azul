@@ -149,6 +149,76 @@ fn hashes_in(text: &[u8]) -> impl Iterator<Item = usize> + '_ {
 /// The shortest hash has so many signs before its `=`.
 const HASH_SIGNS: usize = 43;
 
+/// What may be a tag of a page, with its place: from each `<` to the next `>`, empty when that is far away.
+fn tags(text: &[u8]) -> impl Iterator<Item = (usize, &[u8])> + '_ {
+    let mut end = 0;
+    text.iter().enumerate().filter(|(_, &byte)| byte == b'<').map(move |(at, _)| {
+        if end <= at {
+            end = text[at..].iter().position(|&byte| byte == b'>').map_or(text.len(), |more| at + more);
+        }
+        (at, if end < text.len() && end - at < 4096 { &text[at..end] } else { &[] })
+    })
+}
+
+/// Whether a tag has the word `integrity`.
+fn has_integrity(tag: &[u8]) -> bool {
+    tag.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity"))
+}
+
+/// Whether this is a `<script>` or a `<link>` whose address ends in a whole and plain file name. A script of the page may put a tag together
+/// (`'<script src="/js/' + id + '.js"'`), and what follows a "less than" is no tag.
+fn names_its_file(tag: &[u8]) -> bool {
+    let (kind, mut rest) = tag.split_at(tag.iter().position(u8::is_ascii_whitespace).unwrap_or(tag.len()));
+    let wanted = if kind.eq_ignore_ascii_case(b"<script") {
+        "src"
+    } else if kind.eq_ignore_ascii_case(b"<link") {
+        "href"
+    } else {
+        return false;
+    };
+    let mut address = None;
+    while !rest.trim_ascii_start().is_empty() {
+        rest = rest.trim_ascii_start();
+        let (name, after) = rest.split_at(rest.iter().position(|&byte| byte == b'=' || byte.is_ascii_whitespace()).unwrap_or(rest.len()));
+        let after = after.trim_ascii_start();
+        let Some(value) = after.strip_prefix(b"=") else {
+            rest = after;
+            continue;
+        };
+        let value = value.trim_ascii_start();
+        let quote = value.first().copied().filter(|byte| matches!(byte, b'"' | b'\''));
+        let (value, after) = match quote {
+            // A quote that does not end: the `>` stands in the value.
+            Some(quote) => match value[1..].iter().position(|&byte| byte == quote) {
+                Some(end) => (&value[1..=end], &value[end + 2..]),
+                None => return false,
+            },
+            None => value.split_at(value.iter().position(u8::is_ascii_whitespace).unwrap_or(value.len())),
+        };
+        if address.is_none() && name.eq_ignore_ascii_case(wanted.as_bytes()) {
+            address = Some(value);
+        }
+        rest = after;
+    }
+    let Some(address) = address.and_then(|address| std::str::from_utf8(address).ok()) else { return false };
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !name.starts_with('.') && ends(name, &[".css", ".js", ".mjs"]) && name.bytes().all(|sign| sign.is_ascii_alphanumeric() || matches!(sign, b'.' | b'-' | b'_' | b'@'))
+}
+
+/// Whether a page writes a hash anywhere but in a tag that names its file. The tag of a style from another host is no reason to keep the own ones.
+fn says_hash_apart(text: &[u8]) -> bool {
+    if !says_hash(text) {
+        return false;
+    }
+    let mut rest = text.to_vec();
+    for (at, tag) in tags(text).filter(|(_, tag)| has_integrity(tag) && names_its_file(tag)) {
+        rest[at..at + tag.len()].fill(b' ');
+    }
+    let left = hashes_in(&rest).next().is_some();
+    left
+}
+
 /// Whether a text has more hashes than styles and scripts that it names: one of them is of a file whose name stands elsewhere. Only a hash that
 /// is written out counts, not the beginning of one that the program makes, and not a word with the same letters.
 fn hash_without_name(text: &[u8]) -> bool {
@@ -203,7 +273,9 @@ impl Named {
             names_in(&bytes, &mut named.shown);
             named.tags(&bytes);
             // An import map, a script in the page or a template says a hash apart from the tag of the file: any name of the page may be meant.
-            if says_hash(&bytes) {
+            // PHP writes its tags in parts, so there each hash counts.
+            let any = if ends(&file.path, &[".php"]) { says_hash(&bytes) } else { says_hash_apart(&bytes) };
+            if any {
                 names_in(&bytes, &mut named.with_hash);
                 // The PHP of a plugin or a theme may know a file by its handle, and another file gives the handle its name.
                 if let Some(folder) = own_folder(&file.path).filter(|_| ends(&file.path, &[".php"]) && hash_without_name(&bytes)) {
@@ -220,10 +292,8 @@ impl Named {
 
     /// The tags of a page that name a file whose bytes count.
     fn tags(&mut self, text: &[u8]) {
-        for (at, _) in text.iter().enumerate().filter(|(_, &byte)| byte == b'<') {
-            let rest = &text[at..];
-            let tag = &rest[..rest.iter().take(4096).position(|&byte| byte == b'>').unwrap_or(0)];
-            if tag.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) {
+        for (_, tag) in tags(text) {
+            if has_integrity(tag) {
                 names_in(tag, &mut self.with_hash);
             } else if tag.len() > 3 && tag[1].eq_ignore_ascii_case(&b'a') && tag[2].is_ascii_whitespace() {
                 names_in(tag, &mut self.opened);
@@ -665,7 +735,7 @@ impl Smaller {
                 }
             }
             let mut photo = Photo { place, forms: Vec::new(), fate: Fate::Left(Why::Kind), unkept: Vec::new() };
-            if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) {
+            if closed.iter().any(|pattern| pattern.matches(&meta.routes.address_of(&file.path)).is_some()) {
                 photo.fate = Fate::Left(Why::Closed);
             } else if compared {
                 photo.fate = Fate::Left(Why::Integrity);

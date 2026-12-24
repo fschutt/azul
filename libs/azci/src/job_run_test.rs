@@ -293,7 +293,8 @@ fn an_artifact_nobody_gave_is_a_blocker_that_names_the_job_that_makes_it_and_sto
     assert!(download.reason.contains("made by lint") && download.reason.contains("--assume"), "{}", download.reason);
     assert_eq!(state_of(&report, "Run it"), StepEnd::NotReached);
     assert_eq!(report.steps.iter().find(|s| s.label == "Run it").unwrap().reason, "step 3 could not run");
-    assert_eq!(ended(&report), is("blocked (assumed, approximated)", end::NOT_RUN_EXIT));
+    // nobody came to the step whose `if` is not known: nothing was guessed
+    assert_eq!(ended(&report), is("blocked (assumed)", end::NOT_RUN_EXIT));
     assert_eq!(report.ran(), "no");
     // the steps after the missing one are a consequence: one blocker
     assert_eq!(report.blockers.len(), 1);
@@ -331,7 +332,7 @@ fn a_native_program_in_a_guest_is_said_to_be_one_and_the_toolchain_is_not_instal
         applied: workaround::Applied::default(),
     }];
     let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut failing, &options, &found);
-    assert_eq!(ended(&report), is("failed (assumed, approximated)", 1));
+    assert_eq!(ended(&report), is("failed (assumed)", 1));
     let blocker = report.blockers.last().unwrap();
     assert_eq!(blocker.number, 4);
     assert!(blocker.reason.starts_with("exit 126: a program built for another machine"), "{}", blocker.reason);
@@ -432,7 +433,7 @@ fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_nam
 #[test]
 fn a_step_that_reads_what_a_left_out_step_gives_is_no_step_that_sends_and_azci_json_cannot_name_it() {
     let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: release\n        id: rel\n        uses: softprops/action-gh-release@v2\n      - name: build\n        run: ./build.sh ${{ steps.rel.outputs.tag }}\n      - name: look\n        if: steps.rel.outcome == 'success'\n        run: ./test.sh\n      - name: last\n        run: echo done\n");
-    let plan = plan_of_first(&workflow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
     let mut fake = Fake::new("reads-left-out", Place::Guest, Vec::new());
     let options = Options { pass_without: ["release", "build", "look"].map(str::to_string).to_vec(), ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
@@ -504,7 +505,7 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
-    assert!(glob_match("a*b*c", "abbbxc") && !glob_match("*ab*ab", "abxa") && glob_match("**", "ü") && glob_match("*ü*", "für"));
+    assert!(glob_match("a*b*c", "abbbxc") && !glob_match("*ab*ab", "abxa") && glob_match("**", "\u{fc}") && glob_match("*\u{fc}*", "f\u{fc}r"));
     // a pattern of a stranger's file ends, and does not end the program
     assert!(!glob_match(&format!("{}b", "*a".repeat(50_000)), &"a".repeat(3_000)));
     assert!(!glob_match("e2e-*", "other") && !glob_match("a*c", "abd") && glob_match("exact", "exact") && !glob_match("exact", "exactly"));
@@ -526,10 +527,10 @@ fn the_text_has_a_line_for_each_step_and_json_the_same() {
     let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
     let said = text(&report);
     assert!(said.contains("the jobs it waits for are assumed, not run: lint"), "{said}");
-    assert!(said.contains("step  3 Download the binary: not run"), "{said}");
+    assert!(said.contains("step  3 Download the binary: could not run"), "{said}");
     assert!(said.contains("blocker: step 3 Download the binary"), "{said}");
     let value = json(&report);
-    assert_eq!(value["result"], "did not run completely");
+    assert_eq!(value["result"], "blocked");
     assert_eq!(value["steps"].as_array().unwrap().len(), 8);
     assert_eq!(value["needs_assumed"][0], "lint");
     assert_eq!(value["blockers"][0]["n"], 3);
@@ -1118,13 +1119,14 @@ fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
     fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
     let options = Options { assume: vec![("lint".to_string(), make.to_path_buf())], ..Options::default() };
     let tail = vec!["working".to_string()];
-    for stopped in [Stop::Signal(9), Stop::Limit(600), Stop::Silent] {
+    // the 7 minutes of the job are the limit of the step, which has none of its own
+    for (stopped, before) in [(Stop::Signal(9), ""), (Stop::Limit(600), "the 7 minutes of the job were over: "), (Stop::Silent, "")] {
         let mut exec = Fake::new("stopped-work", Place::Native, vec![(0, Vec::new()), (1, tail.clone())]);
         exec.stop = Some(stopped.clone());
         let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
         let blocker = report.blockers.last().unwrap();
         assert_eq!(blocker.number, 4);
-        assert!(blocker.reason.starts_with(&format!("{}: ", stopped.text())), "{}", blocker.reason);
+        assert!(blocker.reason.starts_with(&format!("{before}{}: ", stopped.text())), "{}", blocker.reason);
     }
 }
 
@@ -1511,6 +1513,11 @@ fn a_failure_that_the_step_lets_pass_stays_passed_and_is_told() {
         assert_eq!(report.steps[0].end, if step.contains("continue-on-error") { StepEnd::LetPass } else { StepEnd::Passed }, "{step}");
         assert!(report.steps[0].reason.contains("pass") && report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
     }
+    // the steps after it read what they read on GitHub, also when the exit code of the guest hid the failure
+    let steps = "        id: tests\n        continue-on-error: true\n        run: cargo test -p x\n      - name: red\n        if: steps.tests.outcome == 'failure' && steps.tests.conclusion == 'success'\n        run: echo red\n      - name: green\n        if: steps.tests.outcome == 'success'\n        run: echo green\n";
+    let report = told("said-lets-outcome", Place::Guest, steps, &[RED]);
+    assert_eq!(report.steps.iter().map(|step| step.end).collect::<Vec<_>>(), [StepEnd::LetPass, StepEnd::Passed, StepEnd::Skipped]);
+    assert_eq!(ended(&report), is("passed", 0));
 }
 
 #[test]
@@ -1705,7 +1712,7 @@ fn a_guest_that_runs_git_gets_a_repository_and_one_that_cannot_have_it_is_a_gues
     let options = Options { repository: Some(PathBuf::from("/there-is-no-such-checkout")), ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
     assert_eq!((state_of(&report, "co"), report.result().as_str()), (StepEnd::Provided, "passed (approximated)"));
-    assert!(report.steps[0].reason.contains("no git repository: git: "), "{}", report.steps[0].reason);
+    assert!(report.steps[0].reason.contains("no git repository: /there-is-no-such-checkout is in no git repository"), "{}", report.steps[0].reason);
 }
 #[cfg(unix)]
 #[test]

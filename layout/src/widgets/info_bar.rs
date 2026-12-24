@@ -311,7 +311,7 @@ pub(crate) fn build(bar: InfoBar, look: &InfoBarLook) -> Dom {
         children.push(sign);
     }
     children.push(
-        crate::widgets::widget_p_with_text(text.clone())
+        crate::widgets::widget_p_content_with_text(text.clone())
             .with_ids_and_classes(IdOrClassVec::from_const_slice(BAR_TEXT_CLASS))
             .with_css_props(part(INFO_BAR_TEXT_BASE, &look.text)),
     );

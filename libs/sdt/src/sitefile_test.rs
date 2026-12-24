@@ -1,5 +1,5 @@
 use super::*;
-use crate::{sitemeta::Kind, sitemeta_run::{MountSource, Processes}, templates::TEMPLATES};
+use crate::{sitemeta::{First, Kind}, sitemeta_run::{MountSource, Processes}, templates::TEMPLATES};
 
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
 const NOW: &str = crate::pack::AZPROXY_VERSION;
@@ -51,7 +51,9 @@ fn every_template_of_before_says_the_same_in_the_new_form_and_gives_the_same_sig
         let (before, after) = (sitemeta::parse(&text, &options, &Limits::default()).unwrap(), sitemeta::parse(&from_json.signed, &options, &Limits::default()).unwrap());
         assert_eq!(before, after, "{name}");
         assert_eq!(before, from_json.meta, "{name}");
-        assert!(!from_json.signed.contains("web"), "{name}: a site without a new key is for every proxy:\n{}", from_json.signed);
+        let tree = crate::tomlite::parse(&from_json.signed).unwrap();
+        let Some(Value::Table(about)) = tree.get("site") else { panic!("{name}: no table of the site:\n{}", from_json.signed) };
+        assert!(about.get("web").is_none(), "{name}: a site without a new key is for every proxy:\n{}", from_json.signed);
         // The text that is written is the text that is read: converting it back and forth changes nothing.
         assert_eq!(json_of_signed(&from_json.signed).unwrap(), json, "{name}");
     }
@@ -109,6 +111,20 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
         if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "laravel") {
             assert!(now.env.iter().filter(|(name, _)| !name.starts_with("MAIL_")).eq(&before.env) && now.env.len() == before.env.len() + 6);
             before.env.clone_from(&now.env);
+        }
+        // The deploy sets the site up, so no page of it does: the installer of WordPress is in no version, and nobody is asked for it.
+        if let Some((now_run, before_run)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "laravel" || name == "wordpress") {
+            assert!(now_run.setup.as_ref().is_some_and(|setup| setup.secrets == ["password"]) && before_run.setup.is_none(), "{name}");
+            before_run.setup.clone_from(&now_run.setup);
+            let left_out: &[&str] = if name == "laravel" { &["setup.json"] } else { &["wp-admin/install.php", "wp-admin/setup-config.php"] };
+            let (new, kept): (Vec<String>, Vec<String>) = now.meta.package.exclude.iter().cloned().partition(|one| left_out.contains(&one.as_str()));
+            assert_eq!((new, &kept), (left_out.iter().map(|one| (*one).to_string()).collect::<Vec<String>>(), &before.package.exclude), "{name}");
+            before.package.exclude.clone_from(&now.meta.package.exclude);
+            if name == "wordpress" {
+                before_run.env.retain(|(name, _)| name != "WP_TITLE" && name != "WP_ADMIN_EMAIL");
+                let denied = left_out.iter().map(|one| format!("/{one}")).chain(std::mem::take(&mut before.routes.deny)).collect::<Vec<String>>();
+                (before.routes.deny, before.routes.preview_only, before.deploy.first) = (denied, Vec::new(), First::Live);
+            }
         }
         // What the builds of these write has its rules since then.
         if ["svelte", "next", "remix", "angular"].contains(&name) {

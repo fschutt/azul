@@ -37,6 +37,8 @@ pub mod taffy_bridge;
 /// The automatic table layout's width half: column constraints, the table's
 /// min/max-content, the width distribution (shared by sizing and layout).
 pub mod table_width;
+/// What reaches out of a box's children: the part of its scrollable overflow the flow does not know.
+pub(crate) mod visible_overflow;
 
 /// Lazy `debug_info` macro - only evaluates format args when `debug_messages` is Some
 #[macro_export]

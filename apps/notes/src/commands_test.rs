@@ -131,7 +131,7 @@ fn the_commands_that_need_a_page_or_a_page_in_the_trash_are_named() {
         let command = COMMANDS.iter().find(|c| c.name == name).expect("a command");
         assert!(needs_page(command.action), "{name}");
     }
-    for name in ["new page", "open", "show", "settings", "import", "sort"] {
+    for name in ["new page", "open", "show", "settings", "import", "sort", "share"] {
         let command = COMMANDS.iter().find(|c| c.name == name).expect("a command");
         assert!(!needs_page(command.action), "{name}");
     }

@@ -84,6 +84,27 @@
         "op": "wait_frame"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__azchat_my-name"
+      },
+      {
+        "op": "text_input",
+        "text": "Ada"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_new-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
         "text": "Garden"
       },

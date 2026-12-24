@@ -164,9 +164,17 @@ fn menu(s: &AppState, app: &RefAny, sheet: u32) -> Menu {
     )
 }
 
-/// Opens the quick actions of the worksheet at `sheet`: the action sheet on a phone, the menu at the pen (or where the pointer is) on a
-/// desktop.
-pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sheet: u32) {
+/// What the quick actions of a worksheet were asked for with: where a desktop's menu opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskedWith {
+    /// The pen of its row, or a key: the menu hangs under it.
+    Button,
+    /// A right click or a long press on its row: the menu opens where the pointer is.
+    Pointer,
+}
+
+/// Opens the quick actions of the worksheet at `sheet`: the action sheet on a phone, a menu on a desktop.
+pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sheet: u32, asked: AskedWith) {
     if offered(s, sheet).is_empty() {
         return;
     }
@@ -175,7 +183,11 @@ pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, shee
         return;
     }
     let menu = menu(s, app, sheet);
-    if !info.open_menu_for_hit_node(menu.clone()) {
+    let hangs = match asked {
+        AskedWith::Button => info.open_menu_for_hit_node(menu.clone()),
+        AskedWith::Pointer => false,
+    };
+    if !hangs {
         info.open_menu(menu);
     }
 }

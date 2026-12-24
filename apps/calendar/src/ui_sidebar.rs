@@ -118,7 +118,7 @@ fn date_navigator(s: &CalState, app: &RefAny) -> Dom {
     let (first, last) = s.visible_range();
     DatePicker::create(year.max(1) as u32, month, day)
         .with_inline(true)
-        .with_week_start(crate::week::picker_week_start(s.week_first))
+        .with_week_start(azul_appkit::l10n::picker_week_start(s.week_first))
         .with_today(s.today.year().max(1) as u32, s.today.month(), s.today.day())
         .with_range(state(first), state(last))
         .with_accessibility_name(label("azcalendar-date-navigator"))

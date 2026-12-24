@@ -115,11 +115,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect"
+        "selector": ".offers-workspace-connect"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-enter"
+        "selector": ".offers-workspace-adv-enter"
       },
       {
         "op": "assert_exists",
@@ -163,11 +163,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-connect"
+        "selector": ".offers-workspace-connect"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-enter"
+        "selector": ".offers-workspace-adv-enter"
       },
       {
         "op": "assert_exists",
@@ -199,11 +199,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-connect"
+        "selector": ".offers-workspace-connect"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-adv-enter"
+        "selector": ".offers-workspace-adv-enter"
       },
       {
         "op": "print",
@@ -231,15 +231,15 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-connect"
+        "selector": ".offers-workspace-connect"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-check-names"
+        "selector": ".offers-workspace-check-names"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-ask-zone"
+        "selector": ".offers-workspace-ask-zone"
       },
       {
         "op": "print",

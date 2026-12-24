@@ -70,24 +70,25 @@ fn a_server_of_the_house_fills_the_form_and_the_name_of_the_person_stays() {
     press(&mut ws, Act::AddServerSheet);
     assert_eq!(ws.mesh_ui.found, None, "nobody looked yet");
     press(&mut ws, mesh(MeshAct::Take(0)));
-    assert_eq!(ws.drafts.server_host, "", "nothing to take");
+    assert_eq!(ws.vm.typed.address, "", "nothing to take");
     press(&mut ws, mesh(MeshAct::Find));
     let list = ws.mesh_ui.found.clone().expect("somebody looked");
     assert_eq!((list.len(), list[0].name.as_str()), (1, "linux-box"));
-    assert_eq!(ws.sheet, Sheet::AddServer, "the form stays open");
+    assert_eq!(ws.flows.shown(), Some(crate::ws_flow::Flow::Server), "the page stays open");
     press(&mut ws, mesh(MeshAct::Take(7)));
-    assert_eq!(ws.drafts.server_host, "");
+    assert_eq!(ws.vm.typed.address, "");
     press(&mut ws, mesh(MeshAct::Take(0)));
-    assert_eq!((ws.drafts.server_name.as_str(), ws.drafts.server_host.as_str(), ws.drafts.server_port.as_str()), ("linux-box", "192.0.2.88", "22"));
+    assert_eq!((ws.vm.typed.name.as_str(), ws.vm.typed.address.as_str(), ws.vm.typed.port.as_str()), ("linux-box", "192.0.2.88", "22"));
     // the second one takes the place of the first, with its name
     ws.mesh_ui.found.as_mut().unwrap().push(azworkspace_core::mesh::Found { name: "nuc".to_string(), address: "192.0.2.99".to_string(), program: "azci 0.2.0".to_string(), ssh_port: 2222 });
     press(&mut ws, mesh(MeshAct::Take(1)));
-    assert_eq!((ws.drafts.server_name.as_str(), ws.drafts.server_host.as_str(), ws.drafts.server_port.as_str()), ("nuc", "192.0.2.99", "2222"));
-    ws.drafts.server_name = "Office".to_string();
+    assert_eq!((ws.vm.typed.name.as_str(), ws.vm.typed.address.as_str(), ws.vm.typed.port.as_str()), ("nuc", "192.0.2.99", "2222"));
+    ws.vm.typed.name = "Office".to_string();
     press(&mut ws, mesh(MeshAct::Take(0)));
-    assert_eq!(ws.drafts.server_name, "Office");
+    assert_eq!(ws.vm.typed.name, "Office");
+    press(&mut ws, Act::Flow(crate::ws_flow::FlowAct::Discard(crate::ws_flow::Flow::Server)));
     press(&mut ws, Act::AddServerSheet);
-    assert_eq!(ws.mesh_ui.found, None, "a form that opens again shows no old answers");
+    assert_eq!(ws.mesh_ui.found, None, "a flow that is begun again shows no old answers");
 }
 
 #[test]

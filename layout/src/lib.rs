@@ -652,6 +652,9 @@ pub mod control_sounds;
 /// What a node still hears when it leaves its page: that it goes, and that it lost the focus.
 #[cfg(feature = "text_layout")]
 pub mod leaving_nodes;
+/// The looks a state of the pointer gives a page: `:hover`, `:active`.
+#[cfg(feature = "text_layout")]
+pub mod state_looks;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;
@@ -705,6 +708,9 @@ pub mod view_bar;
 /// release), one body for the shells and the e2e runner.
 #[cfg(feature = "text_layout")]
 pub mod input_capture;
+/// Who a press at the top of a window belongs to: the window, which it moves, or what the page holds there.
+#[cfg(feature = "text_layout")]
+pub mod window_top;
 /// Text-selection press anchors and drag autoscroll, shared by shells and the E2E runner.
 #[cfg(feature = "text_layout")]
 pub mod drag_autoscroll;
@@ -902,6 +908,10 @@ mod frame_index_tests;
 // A hover over a label's text is a repaint of that label.
 #[cfg(test)]
 mod hover_text_tests;
+
+// The `user-select` an app chooses for its windows, and the colour of a selection with and without the keyboard.
+#[cfg(test)]
+mod user_select_test;
 
 // A scrolled container goes idle after its scrollbar has faded: the time left counts down by the
 // clock, not by frames.

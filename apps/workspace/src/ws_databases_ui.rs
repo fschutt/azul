@@ -2,7 +2,7 @@
 //!
 //! Shows each provider-hosted database, its engine and host, optional secret name, bound page sites
 //! with health status and Check / Statements / Audit actions, plus Bind site, Rotate secret,
-//! and Remove buttons. While there is no database the page shows the guide's row.
+//! and Remove buttons. While there is no database the page is the button that adds one.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -25,9 +25,7 @@ use crate::{
     ws_graphs::when,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
-    ws_guide::Step,
     ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, say, secret_field},
-    ws_overview::{cards, CARD},
 };
 
 /// Why a button is off for a person who may not change the databases.
@@ -155,19 +153,14 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
         .with_id(format!("workspace-database-row-{index}").as_str())
 }
 
-/// The Databases page: the list, or the guide's row while the list is empty.
+/// The Databases page: the list, or the button that adds the first one.
 pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, advanced: Option<Dom>) -> Dom {
     let may = f.may_manage_servers(model);
     let add = act(DatabasesAct::Sheet(DatabaseSheet::Add));
     let list = &model.databases.list;
     if list.is_empty() {
-        let start = if may {
-            primary(app, "azworkspace-guide-start", "workspace-databases-start", add)
-        } else {
-            idle_button(app, "azworkspace-guide-start", "workspace-databases-start", add, NOT_ALLOWED)
-        };
-        let guide = pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t(Step::Database.title()))), start]).with_id("workspace-databases-empty");
-        return frame_page("workspace-page-databases", vec![cards("workspace-databases-guide", vec![guide])]);
+        let add = if may { primary(app, "azworkspace-databases-add", "workspace-databases-start", add) } else { idle_button(app, "azworkspace-databases-add", "workspace-databases-start", add, NOT_ALLOWED) };
+        return frame_page("workspace-page-databases", vec![controls(vec![add]).with_id("workspace-databases-empty")]);
     }
     let rows: Vec<Dom> = list.iter().enumerate().map(|(index, database)| row(app, st, database, index, may)).collect();
     let mut children = vec![controls(vec![gbutton(app, "azworkspace-databases-add", "workspace-database-add", add, may, NOT_ALLOWED)])];

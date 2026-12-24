@@ -17,7 +17,7 @@ use std::{
 
 use azlin_sdt::proxy::valid_host;
 
-use super::smtp::Login;
+use super::{hosts_command::Kind, smtp::Login};
 use crate::{
     acme::unbase64,
     door::{hear, Entered, Guest, Heard},
@@ -62,51 +62,6 @@ pub enum No {
     NotTls,
     /// The TLS is for another host than the one that the app asked for.
     OtherName(Option<String>),
-}
-
-/// The kinds of [`No`], for a file and for another program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    NotUnderstood,
-    NotConnect,
-    SignIn,
-    Port,
-    NotListed,
-    OldVersion,
-    NoAddress,
-    NotPublic,
-    Here,
-    Silent,
-    NotTls,
-    OtherName,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 12] = [Kind::NotUnderstood, Kind::NotConnect, Kind::SignIn, Kind::Port, Kind::NotListed, Kind::OldVersion, Kind::NoAddress, Kind::NotPublic, Kind::Here, Kind::Silent, Kind::NotTls, Kind::OtherName];
-
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Kind::NotUnderstood => "not-understood",
-            Kind::NotConnect => "not-connect",
-            Kind::SignIn => "sign-in",
-            Kind::Port => "port",
-            Kind::NotListed => "not-listed",
-            Kind::OldVersion => "old-version",
-            Kind::NoAddress => "no-address",
-            Kind::NotPublic => "not-public",
-            Kind::Here => "here",
-            Kind::Silent => "silent",
-            Kind::NotTls => "not-tls",
-            Kind::OtherName => "other-name",
-        }
-    }
-
-    /// The one with this word; `None` is a word that this version does not know.
-    #[must_use]
-    pub fn of_word(word: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|kind| kind.word() == word)
-    }
 }
 
 impl No {

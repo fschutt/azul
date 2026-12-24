@@ -1,0 +1,514 @@
+[
+  {
+    "name": "aznotes_desktop_a_bold_word_keeps_the_line",
+    "description": "Under Flora a bold word is set in EB Garamond's bold, because Calmet UI has none: a line with a bold word, and a page that is all bold, has the height of a plain line, and a list keeps the petals.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "n",
+        "modifiers": {
+          "ctrl": true,
+          "shift": false,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "n",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 600,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Shopping"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Milk, bread and jam"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Milk, "
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "b",
+        "modifiers": {
+          "ctrl": true,
+          "shift": false,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "b",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "bread"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "b",
+        "modifiers": {
+          "ctrl": true,
+          "shift": false,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "b",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": " and jam"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Return",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "- "
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Apples"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__aznotes_note-body-1",
+        "property": "height",
+        "expected": 29.0,
+        "tolerance": 0.05
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__aznotes_note-body-2",
+        "property": "height",
+        "expected": 29.0,
+        "tolerance": 0.05
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_note-body-2 .__azul-rte-bold"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-rich-petal"
+      },
+      {
+        "op": "get_node_layout",
+        "selector": "#__aznotes_note-body-0"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "get_node_layout",
+        "selector": "#__aznotes_note-body-1"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "get_node_layout",
+        "selector": "#__aznotes_note-body-2"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "get_node_layout",
+        "selector": "#__aznotes_note-body-3"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "ctrl": true,
+          "shift": false,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "b",
+        "modifiers": {
+          "ctrl": true,
+          "shift": false,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "b",
+        "modifiers": {
+          "ctrl": false,
+          "shift": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__aznotes_note-body-1",
+        "property": "height",
+        "expected": 29.0,
+        "tolerance": 0.05
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__aznotes_note-body-2",
+        "property": "height",
+        "expected": 29.0,
+        "tolerance": 0.05
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_note-body-1 .__azul-rte-bold"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

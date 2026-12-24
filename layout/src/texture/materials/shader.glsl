@@ -190,7 +190,8 @@ float ggxAniso(vec3 n, vec3 h, float ax, float ay) {
   return 1.0 / (PI * ax * ay * d * d);
 }
 float smithG(float nl, float nv, float a) { float k = a * 0.5; return (nl / (nl * (1.0 - k) + k)) * (nv / (nv * (1.0 - k) + k)); }
-vec3 schlick(vec3 f0, float c) { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
+// c, the dot of two unit vectors, may come out a hair over 1: pow of a negative is no number, and draws black.
+vec3 schlick(vec3 f0, float c) { return f0 + (1.0 - f0) * pow(max(1.0 - c, 0.0), 5.0); }
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 vec3 encode(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
 

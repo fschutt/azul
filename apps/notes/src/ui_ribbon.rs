@@ -103,7 +103,8 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         .with_item(big("note_add", "aznotes-new-page", Action::NewPage))
         .with_item(page_big("push_pin", if pinned { "aznotes-unpin" } else { "aznotes-pin" }, Action::Pin))
         .with_item(page_small("drive_file_move", "aznotes-move-page", Action::MovePage))
-        .with_item(page_small("group_add", "azshare-title", Action::Share))
+        // (Without a page: the document of a link can be opened.)
+        .with_item(small("group_add", "azshare-title", Action::Share))
         .with_item(page_small("history", "aznotes-version-history", Action::History));
     if in_trash {
         page_group = page_group
@@ -115,7 +116,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     let mut home = RibbonTab::create(label("aznotes-tab-home"))
         .with_icon("home")
         .with_location(ui_location::band(s, app, strip.phone, strip.width));
-    // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the rail's.
+    // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the sidebar's.
     if !strip.phone {
         home = with_groups(
             home,

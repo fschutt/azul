@@ -236,6 +236,8 @@ pub struct Live<'a> {
     now: Now,
     /// A step that had to run could not, or the time of the job is over: nothing after it counts.
     stuck: Option<String>,
+    /// Why the container of the job is not known: the first program that would run says it, and none runs.
+    no_container: Option<String>,
     pub unresolved: Vec<String>,
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`.
     pub summary: String,
@@ -275,6 +277,7 @@ impl<'a> Live<'a> {
             opened: 0,
             now: Now::default(),
             stuck: None,
+            no_container: None,
             unresolved: Vec::new(),
             summary: String::new(),
         };
@@ -308,7 +311,8 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// The container of the job with its variables, which can be secrets and outputs of other jobs. One that is not known stops every step.
+    /// The container of the job with its variables, which can be secrets and outputs of other jobs. While one is not known, no
+    /// program of the job runs.
     fn read_image(&mut self) {
         let Some(image) = self.image.take() else { return };
         let mut context = self.base.clone();
@@ -318,7 +322,7 @@ impl<'a> Live<'a> {
             (Ok(name), Ok(flags)) => self.image = Some(workflow::Image { name, flags }),
             (Err(why), _) | (_, Err(why)) => {
                 self.unresolved.push(format!("unresolved: {why}"));
-                self.stuck = Some(why);
+                self.no_container = Some(why);
             }
         }
     }
@@ -528,6 +532,10 @@ impl<'a> Live<'a> {
                 (Unknown::Run, planned) => out.guess = planned.as_ref().map_or(true, |planned| planned.guess),
             },
             Tri::True => {}
+        }
+        if let Some(why) = &self.no_container {
+            out.act = Act::NoRun(why.clone());
+            return out;
         }
         // what it does, with everything filled in
         match self.read_step(step, frame, &context, number, work) {
@@ -888,10 +896,11 @@ impl<'a> Live<'a> {
         let mut out = Planned { number, label, raw: None, guess: false, act: Act::Skip(String::new()), source: None };
         let Runs::Script(script) = &prepared.meta.runs else { return out };
         let Some(program) = &script.pre else { return out };
-        out.act = match expr::condition(script.pre_if.as_deref().unwrap_or("always()"), &context) {
-            Tri::False => Act::Skip("its `pre-if` is false".to_string()),
-            Tri::Unknown => Act::NoRun(ctx::missing_text("its `pre-if`", &expr::unknown_in_condition(script.pre_if.as_deref().unwrap_or(""), &context))),
-            Tri::True => {
+        out.act = match (expr::condition(script.pre_if.as_deref().unwrap_or("always()"), &context), &self.no_container) {
+            (Tri::False, _) => Act::Skip("its `pre-if` is false".to_string()),
+            (Tri::Unknown, _) => Act::NoRun(ctx::missing_text("its `pre-if`", &expr::unknown_in_condition(script.pre_if.as_deref().unwrap_or(""), &context))),
+            (Tri::True, Some(why)) => Act::NoRun(why.clone()),
+            (Tri::True, None) => {
                 let with: Result<BTreeMap<String, String>, String> = meta::pairs(workflow_field(&step.raw.step, "with"), "its with").and_then(|pairs| {
                     pairs.into_iter().map(|(name, text)| ctx::filled(&text, &context).map(|value| (name.clone(), value)).map_err(|names| ctx::missing_text(&format!("its input {name}"), &names))).collect()
                 });

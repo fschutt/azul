@@ -1060,7 +1060,7 @@ fn perform_edit_action(change: azul_core::events::SystemChange) {
         return;
     };
     window.snapshot_window_state_baseline("ios.edit_action");
-    let result = window.apply_system_change(&change);
+    let result = window.run_edit_action(&change);
     settle(window, result);
 }
 

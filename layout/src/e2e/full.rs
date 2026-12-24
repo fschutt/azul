@@ -4723,7 +4723,12 @@ pub enum DebugEvent {
         create: bool,
     },
     /// Close the project (its stylesheets leave the builder document).
-    ProjectClose,
+    ProjectClose {
+        /// Whether it closes although Rust code typed into a component is in no file. Without it the answer is `would_replace` with the
+        /// names of these components then, and the project stays open.
+        #[serde(default)]
+        replace: bool,
+    },
     /// The project's file tree `{root, name, tree}`.
     ProjectList,
     /// Read one file: `{path, size, binary, content}` (binary as base64).
@@ -7160,6 +7165,8 @@ struct E2eContinuation {
     idle_frames: Option<IdleFramesRun>,
     /// The `in_window` step in progress. `None` between steps.
     in_window: Option<super::in_window::InWindowRun>,
+    /// What this run wrote of the window's interface (`AZ_E2E_INTERFACE`).
+    interface: super::interface::InterfaceReport,
     /// Whether what the test before left pressed has been let go for the
     /// current test ([`e2e_input_released`]): once, before its setup and its
     /// first step.
@@ -17740,6 +17747,7 @@ fn resume_e2e_continuation_inner(
         }
 
         while cont.step_idx < test.steps.len() {
+            look_at_the_interface(&mut cont.interface, callback_info, &test.name);
             let step = &test.steps[cont.step_idx];
             let step_index = cont.step_idx;
             // A step that waits across turns of the loop began at its first turn.
@@ -18700,6 +18708,8 @@ fn resume_e2e_continuation_inner(
             }
         }
 
+        look_at_the_interface(&mut cont.interface, callback_info, &test.name);
+
         // Finalize current test
         let steps_passed = cont
             .current_step_results
@@ -18757,6 +18767,19 @@ fn resume_e2e_continuation_inner(
     }));
 
     needs_update
+}
+
+/// Adds what the window shows now to the report of its interface, when the run keeps one
+/// ([`super::interface`]). A file that cannot be written is said on stderr: the gate that reads it finds nothing.
+#[cfg(feature = "std")]
+fn look_at_the_interface(
+    report: &mut super::interface::InterfaceReport,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    test: &str,
+) {
+    if let Err(why) = report.look(callback_info.get_layout_window(), test) {
+        std::eprintln!("[e2e] {why}");
+    }
 }
 
 /// Headless driver seam: resume any pending E2E continuation exactly ONCE.
@@ -26170,6 +26193,7 @@ fn serve_debug_event(
                 target_gave_up: None,
                 idle_frames: None,
                 in_window: None,
+                interface: super::interface::InterfaceReport::default(),
                 artifact_bytes: 0,
                 response_tx: request.response_tx.clone(),
                 window_id: request.window_id.clone(),
@@ -27644,6 +27668,7 @@ fn serve_debug_event(
                         lib.components = comps.into();
                         map_guard.libraries = azul_core::xml::ComponentLibraryVec::from_vec(libs);
                         drop(map_guard);
+                        scratch(callback_info).project.typed_render_fn(library, name, source);
                         let _ = remount_builder_if_active(callback_info, component_map);
                         send_ok(request, None, None);
                         needs_update = true;
@@ -27972,12 +27997,14 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectClose => {
+        DebugEvent::ProjectClose { replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Close,
+                super::project::ProjectOp::Close {
+                    replace: (*replace).into(),
+                },
             );
         }
 

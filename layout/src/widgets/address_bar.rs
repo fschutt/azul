@@ -326,8 +326,7 @@ pub(crate) static ADDRESS_BAR_NAV_BASE: &[Cond] = &[display_flex(), grow(0), no_
 
 /// A button of the bar - an arrow, a segment, a chevron, the «, Refresh: its
 /// glyph or label centred on the midline, its size its own (a segment that
-/// does not fit is folded, never squeezed), the arrow pointer of a toolbar
-/// button, nothing to select, one line.
+/// does not fit is folded, never squeezed), nothing to select, one line.
 pub(crate) static ADDRESS_BAR_BUTTON_BASE: &[Cond] = &[
     simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     display_flex(),
@@ -336,7 +335,6 @@ pub(crate) static ADDRESS_BAR_BUTTON_BASE: &[Cond] = &[
     simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)),
     grow(0),
     no_shrink(),
-    simple(CssProperty::const_cursor(StyleCursor::Default)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
     nowrap(),
 ];

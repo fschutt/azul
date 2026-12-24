@@ -211,8 +211,7 @@ pub(crate) fn opened(ws: &mut Ws) {
 
 /// Opens the tab with the run `code`, which has just begun.
 pub(crate) fn open(ws: &mut Ws, code: String) {
-    ws.open_section(Section::Runners);
-    ws.tab = ws.views().iter().position(|view| *view == View::Runs).unwrap_or(0);
+    ws.open_view(Section::Runners, View::Runs);
     ws.runs_ui.picked = Picked { run: Some(code), ..Picked::default() };
     opened(ws);
 }

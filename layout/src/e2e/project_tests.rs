@@ -1312,3 +1312,81 @@ fn saving_a_tab_asks_about_what_was_changed_in_the_window() {
     let now = value(&result, 7).to_string();
     assert!(now.contains("typed-again") && !now.contains("in-the-window"), "{now}");
 }
+
+/// Rust typed into "Edit render_fn" has no place in a component file yet: the file stays as it is, and the component is named.
+#[test]
+fn saving_leaves_the_file_of_a_component_with_typed_rust_alone_and_names_it() {
+    let root = TempDir::new("save-rust");
+    let card = serde_json::json!({ "library": "user", "name": "card", "display_name": "Card", "template": "<p>drawn</p>" }).to_string();
+    write(&root.path().join("components/user/card.json"), &card);
+    write(&root.path().join("components/user/box.json"), &serde_json::json!({ "library": "user", "name": "box" }).to_string());
+    let typed = |source: &str| serde_json::json!({ "op": "update_component_render_fn", "library": "user", "name": "card", "source": source });
+    let save = || serde_json::json!({ "op": "project_save" });
+    let tab = |replace: bool| {
+        serde_json::json!({ "op": "project_save", "only_files": true, "replace": replace, "files": [
+            { "path": "components/user/card.json", "content": card, "was": card },
+        ] })
+    };
+    let result = run(
+        "project_save_rust",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str() }),
+            serde_json::json!({ "op": "project_load" }),
+            typed("fn card() { /* mine */ }"),
+            paragraph("first"),
+            /* 4 */
+            save(),
+            read_step("components/user/card.json"),
+            read_step("document.json"),
+            serde_json::json!({ "op": "project_close" }),
+            serde_json::json!({ "op": "project_info" }),
+            /* 9: the tab of its file would replace the code */
+            tab(false),
+            serde_json::json!({ "op": "get_component_source", "library": "user", "name": "card", "source_type": "render_fn" }),
+            tab(true),
+            /* 12 */
+            save(),
+            serde_json::json!({ "op": "project_close" }),
+        ],
+    );
+    assert_passes(&result);
+    assert_eq!(value(&result, 1)["rust_not_saved"], serde_json::json!([]));
+    let saved = value(&result, 4);
+    assert_eq!(saved["rust_not_saved"], serde_json::json!(["user:card"]), "{saved}");
+    let written: Vec<&str> = saved["written"].as_array().expect("a list").iter().filter_map(serde_json::Value::as_str).collect();
+    assert!(written.contains(&"components/user/box.json") && !written.contains(&"components/user/card.json"), "{written:?}");
+    assert_eq!(value(&result, 5)["content"], card.as_str());
+    assert!(value(&result, 6)["content"].as_str().expect("a text").contains("first"), "everything else is saved");
+    assert_eq!(would_replace(&result, 7), ["user:card"]);
+    assert_eq!((value(&result, 8)["open"].clone(), value(&result, 8)["rust_not_saved"].clone()), (true.into(), serde_json::json!(["user:card"])));
+    assert_eq!(would_replace(&result, 9), ["the Rust code of user:card in the window"]);
+    assert!(value(&result, 10)["source"].as_str().expect("a text").contains("mine"));
+    assert_eq!(value(&result, 11)["rust_not_saved"], serde_json::json!([]), "after the yes it is gone");
+    assert_eq!(value(&result, 12)["rust_not_saved"], serde_json::json!([]));
+    assert_eq!((would_replace(&result, 13), value(&result, 13)["open"].clone()), (Vec::new(), false.into()));
+}
+
+/// Without a template in its file nothing of the file is lost, and the rest of the component is worth saving.
+#[test]
+fn saving_writes_a_component_with_typed_rust_when_no_template_goes_by_it() {
+    let root = TempDir::new("save-rust-new");
+    let result = run(
+        "project_save_rust_new",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            serde_json::json!({ "op": "import_component_library", "library": { "name": "user", "version": "1.0", "description": "", "components": [
+                { "name": "card", "display_name": "Card", "css": "p { color: red; }" }
+            ] } }),
+            serde_json::json!({ "op": "update_component_render_fn", "library": "user", "name": "card", "source": "fn card() {}" }),
+            serde_json::json!({ "op": "project_save" }),
+            serde_json::json!({ "op": "project_save" }),
+        ],
+    );
+    assert_passes(&result);
+    for save in [3, 4] {
+        assert_eq!(value(&result, save)["rust_not_saved"], serde_json::json!(["user:card"]), "it is named all the same");
+    }
+    assert!(read(&root.path().join("components/user/card.json")).contains("color: red"));
+}

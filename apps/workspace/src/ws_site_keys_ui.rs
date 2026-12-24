@@ -47,7 +47,7 @@ fn last(key: &Key, now: u64) -> String {
 /// Who made a key, by the lists of the workspace.
 fn maker(model: &Workspace, key: &Key) -> String {
     let named = |words: &str, name: &str| t_args(words, &[("name", Arg::from(name))]);
-    if key.by.is_empty() {
+    if key.by.is_empty() || model.maker.as_deref() == Some(key.by.as_str()) {
         return t("azworkspace-site-keys-by-owner");
     }
     if let Some(name) = model.access.left_name(&key.by) {
@@ -184,7 +184,7 @@ fn shown(st: &KeysUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     rows.push(pieces::flex_row(
         "gap: 8px; align-items: center; min-width: 0px;",
         vec![
-            pieces::block("font-family: monospace; font-size: 12px; word-break: break-all; overflow-wrap: anywhere; min-width: 0px; flex-grow: 1; flex-shrink: 1;", pieces::text(made.key.as_str())).with_id("workspace-site-key-shown"),
+            pieces::block("font-family: monospace; font-size: 12px; user-select: text; word-break: break-all; overflow-wrap: anywhere; min-width: 0px; flex-grow: 1; flex-shrink: 1;", pieces::text(made.key.as_str())).with_id("workspace-site-key-shown"),
             primary(app, "azworkspace-copy", "workspace-site-key-copy", act(KeysAct::CopyShown)),
         ],
     ));

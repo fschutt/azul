@@ -4,8 +4,8 @@
 //!
 //! Three things use the rows:
 //!
-//! - the picker, before the user orders anything ([`super::lights`]): an "inbound" and an
-//!   "outbound" light per provider and per role of the server;
+//! - the list of "Add server" ([`super::lights`]): an "inbound" and an "outbound" light per vendor
+//!   and per role of the server;
 //! - the Email section: how to get port 25 opened, the page to open, what the provider asks for,
 //!   and a ticket text that is ready to send ([`ticket`]);
 //! - the check of a server that exists: a measured result replaces the provider's claim.
@@ -19,7 +19,7 @@
 //! list the pages. A fact marked `Search` is the summary of a web search, `Memory` is remembered
 //! and not confirmed, `NotFound` means the pages were read and say nothing about it.
 
-use super::{api::reverse_name, guided::parse_server_address};
+use super::{address::parse_server_address, api::reverse_name};
 use crate::{
     limits::{cap_text, Limits},
     words::{Outcome, Words},
@@ -306,9 +306,8 @@ pub struct TicketApi {
     pub summary_max: u32,
     /// The longest text, in characters (our own cap where the provider states none).
     pub description_max: u32,
-    /// The permission is wider than what the token that orders servers needs, so the app has to
-    /// ask for it separately and say so.
-    pub wider_than_order_scope: bool,
+    /// The right reaches far into the account, so the app asks for a key that is made only for this.
+    pub own_key: bool,
 }
 
 /// One provider.
@@ -386,7 +385,7 @@ const MAIL_OVH: &str = "https://raw.githubusercontent.com/ovh/ovhcloud-docs/deve
 const SUPPORT_OVH: &str = "https://raw.githubusercontent.com/ovh/ovhcloud-docs/develop/docs/en/guides/account-and-service-management/account-information/faq-support.mdx";
 const SMTP_SCALEWAY: &str = "https://raw.githubusercontent.com/scaleway/docs-content/main/pages/instances/how-to/send-emails-from-your-instance.mdx";
 
-/// The providers read on 2026-12-09, the five the app can order from first.
+/// The providers read on 2026-12-09.
 pub static TABLE: [Unblock; 14] = [
     Unblock {
         id: "hetzner",
@@ -419,7 +418,7 @@ pub static TABLE: [Unblock; 14] = [
         wait: src(Wait::Unstated, NOT_FOUND),
         asks: src(&ASK_LINODE, page(SEND_EMAIL_LINODE)),
         ticket_api: src(
-            Some(TicketApi { method: "POST", url: "https://api.linode.com/v4/support/tickets", scope: "account:read_write", auth: TicketAuth::Bearer, summary_max: 64, description_max: 65_000, wider_than_order_scope: true }),
+            Some(TicketApi { method: "POST", url: "https://api.linode.com/v4/support/tickets", scope: "account:read_write", auth: TicketAuth::Bearer, summary_max: 64, description_max: 65_000, own_key: true }),
             page("https://techdocs.akamai.com/linode-api/reference/post-ticket.md"),
         ),
     },
@@ -438,7 +437,7 @@ pub static TABLE: [Unblock; 14] = [
         wait: src(Wait::Unstated, NOT_FOUND),
         asks: src(&ASK_VULTR, page(SMTP_VULTR)),
         ticket_api: src(
-            Some(TicketApi { method: "POST", url: "https://api.vultr.com/v2/tickets", scope: "API key of the account", auth: TicketAuth::Bearer, summary_max: 120, description_max: 10_000, wider_than_order_scope: false }),
+            Some(TicketApi { method: "POST", url: "https://api.vultr.com/v2/tickets", scope: "API key of the account", auth: TicketAuth::Bearer, summary_max: 120, description_max: 10_000, own_key: false }),
             page("https://docs.vultr.com/platform/other/tickets/create"),
         ),
     },
@@ -512,7 +511,7 @@ pub static TABLE: [Unblock; 14] = [
                 auth: TicketAuth::SignedRequest,
                 summary_max: 120,
                 description_max: 10_000,
-                wider_than_order_scope: true,
+                own_key: true,
             }),
             page("https://eu.api.ovh.com/v1/support.json"),
         ),
@@ -637,7 +636,7 @@ pub fn of(id: &str) -> Option<&'static Unblock> {
     TABLE.iter().find(|row| row.id == id)
 }
 
-/// What the page shows about port 25 before the order, and the Email section shows again after it.
+/// What the app shows about port 25 of a provider.
 /// Words and flags only. A flag that is `false` is shown as "not confirmed".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -661,7 +660,7 @@ pub struct Card {
 }
 
 impl Unblock {
-    /// The facts about port 25 as words, for the picker and the Email section.
+    /// The facts about port 25 as words, for "Add server" and the Email section.
     #[must_use]
     pub fn card(&self) -> Card {
         Card {

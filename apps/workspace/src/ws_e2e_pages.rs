@@ -37,7 +37,6 @@ static SCENES: &[&str] = &[
     "sheet-page-link-refused",
     "sheet-page-versions",
     "sheet-page-remove",
-    "sheet-pages-vm-add",
     "page-connect-card",
     "sheet-page-connect-domain",
     "sheet-page-connect-token",
@@ -210,12 +209,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, 0);
             let id = page(ws, "Press kit");
             open(ws, PageSheet::Remove { id });
-        }
-        "sheet-pages-vm-add" => {
-            start(ws, 1);
-            press(ws, Act::Pages(PagesAct::AddVm));
-            ws.drafts.server_name = "Pages VM 4".to_string();
-            ws.drafts.server_host = "198.51.100.34".to_string();
         }
         "page-connect-card" => {
             let id = shop(ws);

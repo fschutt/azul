@@ -124,16 +124,21 @@ fn a_filter_with_a_number_is_a_filter_and_one_that_holds_no_names_starts_nothing
     assert_eq!(of(Some(&at("refs/heads/1.5"))), ["mixed.yml"]);
     assert_eq!(of(Some(&at("refs/heads/2024"))), ["number.yml", "numbers.yml"]);
     assert!(of(None).is_empty());
+    // a filter that cannot be read says neither yes nor no
     let selection = select(&root, "push", Some(&at("refs/heads/main"))).unwrap();
-    assert!(selection.kept_out.iter().any(|(_, line)| line.contains("empty.yml") && line.contains("on.push.branches is not a list of names")), "{:?}", selection.kept_out);
+    assert_eq!(open(&selection), ["empty.yml", "map.yml", "nothing.yml", "odd.yml"]);
+    assert!(selection.open.iter().any(|(file, why)| file.ends_with("empty.yml") && why.contains("on.push.branches is not a list of names")), "{:?}", selection.open);
 }
 
 #[test]
 fn a_file_that_a_filter_keeps_out_is_named_apart_from_the_files_of_other_events() {
     let root = checkout("kept", &[("master.yml", PUSH_MASTER), ("pr.yml", PR), ("both.yml", BOTH)]);
-    let bare = select(&root, "push", None).unwrap();
-    let lines: Vec<&str> = bare.kept_out.iter().map(|(_, line)| line.as_str()).collect();
+    let topic = select(&root, "push", Some(&at("refs/heads/topic"))).unwrap();
+    let lines: Vec<&str> = topic.kept_out.iter().map(|(_, line)| line.as_str()).collect();
     assert!(lines.len() == 1 && lines[0].contains("master.yml: not started by push"), "{lines:?}");
+    // without a branch nobody knows whether the filter keeps it out
+    let bare = select(&root, "push", None).unwrap();
+    assert_eq!((bare.kept_out.len(), open(&bare)), (0, vec!["master.yml".to_string()]));
 }
 
 #[test]

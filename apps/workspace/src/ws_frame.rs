@@ -80,7 +80,7 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         frame(m, app, info)
     };
     let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(content);
     for line in below_setup(ws) {
         column.add_child(line);
@@ -93,6 +93,10 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     // the About box (F1) is the window's, as it is on the other screens
     for modal in crate::modals(m, app) {
         column.add_child(modal);
+    }
+    // the commands of the thing whose "..." was pressed on a phone
+    if let Some(commands) = azul_appkit::commands::sheet::<Manager>(m, app) {
+        column.add_child(commands);
     }
     held(m, app, column)
 }
@@ -169,7 +173,7 @@ pub(crate) fn user(ws: &Ws) -> User {
     }
 }
 
-/// What the sidebar holds: every section with its views under it, a mark on a section when something in it needs a
+/// What the sidebar holds: the sections that are listed (`ws_shown`) with their views under them, a mark on a section when something in it needs a
 /// look, the count of what there is to look at in the status slot, and the account at the foot.
 pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     let levels = ws_lines::section_levels(lines);
@@ -189,7 +193,7 @@ pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     Plan {
         label: "azworkspace-sections".to_string(),
         dom_id: "workspace-sidebar".to_string(),
-        sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
+        sections: vec![plan::Section::fixed(t("azworkspace-title"), crate::ws_shown::listed(ws, lines, plan::tree(&pages, open, rail)))],
         tools: Vec::new(),
         statuses,
         // the one line at the foot: it goes when a code was written down
@@ -207,6 +211,16 @@ fn sidebar(ws: &Ws, app: &RefAny, lines: &[Line]) -> Sidebar {
 /// What the sidebar reports: a section or a view chosen, the settings or Sign out of the user area, the sidebar
 /// folded or opened. A choice closes a phone's drawer.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
+    if event.kind == SidebarEventKind::RowClicked && event.tag == ws_nav::ALL_TAG {
+        // no page is chosen: a phone's drawer stays open
+        return match data.downcast_mut::<Manager>() {
+            Some(mut m) => {
+                m.ws.listed = m.ws.listed.other();
+                Update::RefreshDom
+            }
+            None => Update::DoNothing,
+        };
+    }
     let act = match event.kind {
         SidebarEventKind::RowClicked => match ws_nav::of_tag(event.tag) {
             Some((section, Some(view))) => Some(Act::OpenView(section, view)),
@@ -219,25 +233,23 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         SidebarEventKind::StateChanged => None,
         _ => return Update::DoNothing,
     };
-    let chosen = act.is_some();
     let update = match act {
         Some(act) => ws_actions::run(&mut data, &mut info, act),
         None => Update::RefreshDom,
     };
     if let Some(mut m) = data.downcast_mut::<Manager>() {
         m.ws.sidebar = kit_sidebar::after_report(m.ws.sidebar, &event, m.ws.phone);
-        // a page chosen in the sidebar leaves the install (one that runs goes on, and its card shows it again)
-        if chosen && m.install_open {
-            crate::wizard::close(&mut m);
-        }
     }
     update
 }
 
 // ---- the band ----
 
-/// The big name of the band: the open section's name, or what the open view is about.
+/// The big name of the band: the open section's name, what the open view is about, or the flow that is shown.
 fn place(ws: &Ws) -> String {
+    if let Some(flow) = ws.flows.shown() {
+        return t(flow.title());
+    }
     match (ws.section, ws.view()) {
         (Section::Overview, View::Overview) => t("azworkspace-section-overview"),
         (Section::Domains, View::Names) => ws_actions::current_domain(ws).unwrap_or_else(|| t(ws.view().name())),
@@ -246,7 +258,8 @@ fn place(ws: &Ws) -> String {
             .as_deref()
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
-        (section, View::Mailboxes | View::Servers | View::Domains | View::Fleet | View::Storage) => t(section.def().name),
+        (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
+        (section, View::Mail | View::Servers | View::Domains | View::Updates | View::Storage) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }
@@ -279,21 +292,20 @@ fn header(ws: &Ws, strip: &Strip, info: &LayoutCallbackInfo) -> Dom {
 
 // ---- the page ----
 
-/// The body: the page of the open view, or the install over it.
+/// The body: the page of the open view, or the flow in its place.
 fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     // the saved workspace is of a newer version: it is not shown as an empty one, and nothing is changed or saved
     if let Some(words) = &m.ws.unreadable {
         return crate::ws_look::frame_page("workspace-page-unreadable", vec![crate::ws_look::card("workspace-unreadable", vec![crate::ws_look::plain(&crate::ws_look::say(words))])]);
     }
     let ws = &m.ws;
-    // the install of apps lies over the page until it is finished or left
-    let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };
+    let page = crate::ws_flow::on_show(m, app).unwrap_or_else(|| page(m, app, lines));
     let mut column = vec![];
     column.extend(not_saved(ws, Some(crate::ws_look::button(app, "azworkspace-access-again", "workspace-save-again", Act::Access(AccessAct::Tick)))));
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
-    if ws.waits_for_keys() && !m.install_open {
+    if ws.waits_for_keys() && ws.flows.shown().is_none() {
         column.push(keys_waiting(app));
     }
     if let Some(line) = crate::ws_waiting::line(ws).filter(|_| !ws_sheet::is_open(ws)) {
@@ -308,13 +320,13 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
     match ws.view() {
         View::Overview => crate::ws_overview::page(m, app, lines),
-        View::Servers | View::Keys | View::Activity => crate::ws_servers::page(m, app, lines),
+        View::Servers | View::Activity => crate::ws_servers::page(m, app, lines),
+        View::Keys => crate::ws_keys_ui::page(ws, app),
         View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
-        View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
+        View::Mail | View::Mailboxes | View::Health => crate::ws_mail::page(m, app, lines),
         View::Sync => crate::ws_sync::page(m, app),
         View::Sending => crate::ws_mail_sending::page(m, app),
-        View::Order => crate::ws_vm_page::page(m, app),
         View::Reputation => crate::ws_mail_reputation::page(m, app),
         View::People | View::Groups | View::Permissions => crate::ws_people::page(m, app),
         View::Runners | View::Secrets | View::Agents => crate::ws_host_runners::page(m, app),
@@ -327,8 +339,9 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Requests => crate::ws_host_requests::page(&m.ws, app),
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),
+        View::Updates => crate::ws_area::updates(m, app, lines),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
-        View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
+        View::General | View::Storage | View::Services => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
         View::Networks => crate::ws_host_networks::page(m, app),
@@ -341,7 +354,7 @@ fn notice(app: &RefAny, text: &str) -> Dom {
     pieces::flex_row(
         "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
         vec![
-            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(text)),
+            pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(text)),
             crate::ws_look::button(app, "azworkspace-dismiss", "workspace-dismiss", Act::Dismiss),
         ],
     )
@@ -354,7 +367,7 @@ fn not_saved(ws: &Ws, again: Option<Dom>) -> Option<Dom> {
         LastSave::Failed { why, .. } => why,
         LastSave::Kept => return None,
     };
-    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(crate::ws_look::say(why).as_str()))];
+    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(why).as_str()))];
     row.extend(again);
     Some(pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-not-saved")))
 }

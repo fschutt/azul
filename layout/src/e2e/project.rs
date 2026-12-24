@@ -94,7 +94,10 @@ pub(super) enum ProjectOp<'a> {
         path: &'a str,
         create: bool,
     },
-    Close,
+    Close {
+        /// Whether it closes although the window has Rust code in it that is in no file.
+        replace: Replace,
+    },
     List,
     Read {
         path: &'a str,
@@ -165,7 +168,11 @@ pub(super) fn handle(
         remount: Remount::Keep,
     };
     let reply = match op {
-        ProjectOp::Info => Ok(keep(project.info_json())),
+        ProjectOp::Info => {
+            let mut json = project.info_json();
+            json["rust_not_saved"] = json!(project.rust_not_saved(map));
+            Ok(keep(json))
+        }
         ProjectOp::Open { path, create } => {
             let created = project.open(path, create, platform)?;
             let remount = project.apply_stylesheets(builder, map);
@@ -173,7 +180,10 @@ pub(super) fn handle(
             json["created"] = json!(created);
             Ok(BuilderReply { json, remount })
         }
-        ProjectOp::Close => {
+        ProjectOp::Close { replace } => {
+            if let Some(question) = replace.question(project.rust_not_saved(map)) {
+                return Ok(Outcome::WouldReplace(question));
+            }
             project.root = None;
             project.known.clear();
             let remount = builder.set_project_stylesheet(map, String::new());
@@ -243,6 +253,8 @@ pub(super) struct ProjectSession {
     root: Option<PathBuf>,
     /// By its canonical path, each file that the window would save something into and has loaded or saved.
     known: HashMap<PathBuf, Known>,
+    /// By `library:name`, the Rust that was typed into "Edit `render_fn`". A component file has no place for it yet.
+    typed: HashMap<String, Content>,
 }
 
 /// What the window knows of a file since it loaded or saved it.
@@ -417,6 +429,29 @@ impl ProjectSession {
         }
     }
 
+    /// `source` was typed into "Edit `render_fn`" of this component.
+    pub(super) fn typed_render_fn(&mut self, library: &str, name: &str, source: &str) {
+        self.typed.insert(format!("{library}:{name}"), Content::of(source.as_bytes()));
+    }
+
+    /// Whether the component still has the Rust that was typed into it. (A template is typed there too, and that is in its file.)
+    fn has_typed_rust(&self, library: &str, def: &ComponentDef) -> bool {
+        let typed = self.typed.get(&format!("{library}:{}", def.id.name.as_str()));
+        let is_typed = |source: &AzString| typed == Some(&Content::of(source.as_str().as_bytes()));
+        builder::template_of(def).is_none() && def.render_fn_source.as_ref().is_some_and(is_typed)
+    }
+
+    /// The components whose Rust is only in the window, as `library:name`.
+    fn rust_not_saved(&self, map: &ComponentMap) -> Vec<String> {
+        let mut names = Vec::new();
+        for lib in map.libraries.as_ref().iter().filter(|lib| lib.modifiable) {
+            let library = lib.name.as_str();
+            let typed = lib.components.as_ref().iter().filter(|def| self.has_typed_rust(library, def));
+            names.extend(typed.map(|def| format!("{library}:{}", def.id.name.as_str())));
+        }
+        names
+    }
+
     /// The window has nothing to do with the saved document any more (`builder_reset`).
     pub(super) fn forget_the_document(&mut self) {
         if let Ok((path, _, _)) = self.file_there(DOCUMENT) {
@@ -435,7 +470,11 @@ impl ProjectSession {
         } else if is_component_file(norm) {
             let (library, new) = read_component(&json, component_path_names(norm)).ok()?;
             let name = new.id.name.as_str();
-            in_place_of(&library, component_there(map, &library, name)?, &new)?;
+            let there = component_there(map, &library, name)?;
+            in_place_of(&library, there, &new)?;
+            if self.has_typed_rust(&library, there) {
+                return Some(format!("the Rust code of {library}:{name} in the window"));
+            }
             (format!("{library}:{name} in the window"), component_file(map, &library, name)?)
         } else {
             return None;
@@ -684,9 +723,15 @@ impl ProjectSession {
         }
         let of_page = files.len();
         if !only_files {
+            let typed: Vec<String> = self.rust_not_saved(map);
             for (rel, json) in files_of_the_window(&root, builder, map, live, &mut errors) {
                 let text = json_text(&json)?;
                 let (path, name, there) = self.file_there(&rel)?;
+                // (the template in the file would be gone, and the Rust that took its place is not in it)
+                let has_typed_rust = typed.iter().filter_map(|key| key.split_once(':')).any(|(library, name)| component_path(library, name) == rel);
+                if has_typed_rust && read_json(&path).is_ok_and(|(file, _)| file["template"].is_string()) {
+                    continue;
+                }
                 if let Some(at) = files.iter().position(|other| is_one_file(&other.path, &path)) {
                     if at >= of_page {
                         errors.push(format!("{rel} was not saved: another component has the same file name"));
@@ -727,6 +772,7 @@ impl ProjectSession {
                 "written": written,
                 "files": applied,
                 "errors": errors,
+                "rust_not_saved": self.rust_not_saved(map),
                 "tree": tree(&root),
             }),
             remount,
@@ -824,6 +870,7 @@ impl ProjectSession {
                 "components": components,
                 "stylesheets": stylesheets,
                 "errors": errors,
+                "rust_not_saved": self.rust_not_saved(map),
             }),
             remount,
         }))

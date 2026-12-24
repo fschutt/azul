@@ -73,15 +73,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-guide-domain-start"
+        "selector": "#workspace-guide-domain"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-guide-runner"
+        "selector": "#workspace-guide-server"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-guide-database-start"
+        "selector": "#workspace-guide-database"
       },
       {
         "op": "assert_exists",
@@ -105,7 +105,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "domain mailbox team page database"
+        "equals": "domain website files people database ci"
       },
       {
         "op": "azworkspace_state"
@@ -125,7 +125,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The start of a workspace: the first server is added (a server is a runner), and the guide lists what is left, first the domain"
+        "text": "SHOT The start of a workspace: the first server is there, and the Overview offers what is left"
       },
       {
         "op": "take_screenshot"
@@ -149,11 +149,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-guide-page-start"
+        "selector": "#workspace-guide-website"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-guide-team"
+        "selector": "#workspace-guide-people"
       },
       {
         "op": "assert_exists",
@@ -189,7 +189,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "page database"
+        "equals": "website database ci"
       },
       {
         "op": "azworkspace_state"
@@ -201,7 +201,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, the first page and the first database are the steps left; every page is in the sidebar, the account at its foot"
+        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, a website, CI jobs and a database are left to do; every page is in the sidebar, the account at its foot"
       },
       {
         "op": "take_screenshot"
@@ -225,7 +225,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-keys"
+        "selector": "#workspace-page-activity"
       },
       {
         "op": "azworkspace_state"
@@ -241,7 +241,7 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "keys"
+        "equals": "activity"
       },
       {
         "op": "azworkspace_state"
@@ -253,7 +253,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A sub page chosen in the sidebar: Keys under Servers, with no tabs over the page"
+        "text": "SHOT A sub page chosen in the sidebar: Activity under Servers, with no tabs over the page"
       },
       {
         "op": "take_screenshot"
@@ -310,7 +310,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-page-start"
+        "selector": "#workspace-guide-website"
       },
       {
         "op": "wait_frame"
@@ -343,7 +343,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The guide's step started: Set up your first website opens Websites"
+        "text": "SHOT A thing to do was pressed: Publish website opens Websites"
       },
       {
         "op": "take_screenshot"

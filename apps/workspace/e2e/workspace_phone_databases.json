@@ -113,11 +113,11 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "page database"
+        "equals": "website database ci"
       },
       {
         "op": "print",
-        "text": "SHOT Databases before the first one: the page is the step of the guide, Set up your first database"
+        "text": "SHOT Databases before the first one: the page is one button, Add database"
       },
       {
         "op": "take_screenshot"
@@ -246,11 +246,11 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "page"
+        "equals": "website ci"
       },
       {
         "op": "print",
-        "text": "SHOT The first database is in the list, and the guide has one step less"
+        "text": "SHOT The first database is in the list, and the Overview offers one thing less"
       },
       {
         "op": "take_screenshot"

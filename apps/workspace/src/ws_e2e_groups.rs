@@ -233,7 +233,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             if ws.phone {
                 ws.sheet = Sheet::Groups(GroupSheet::Person { address: ben });
             }
-            press(ws, Act::People(PeopleAct::AskRole(Role::Admin)));
+            let ask = PeopleAct::AskRole { person: address(ws, "ben"), role: Role::Admin };
+            press(ws, Act::People(ask));
         }
         "people-empty" => {
             reset(ws, Workspace::default());
@@ -389,8 +390,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             access(ws);
             act_now(ws, Act::Access(AccessAct::Look));
             let ben = address(ws, "ben");
-            ws.groups_ui.person = Some(ben);
-            press(ws, Act::People(PeopleAct::AskRole(Role::Member)));
+            ws.groups_ui.person = Some(ben.clone());
+            press(ws, Act::People(PeopleAct::AskRole { person: ben, role: Role::Member }));
             press(ws, Act::People(PeopleAct::ConfirmRole));
         }
         "sheet-group-delete" => {

@@ -15,6 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    path::Path,
     sync::Arc,
 };
 
@@ -135,6 +136,18 @@ impl Advanced {
     }
 }
 
+/// What comes when the new version is on the servers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum After {
+    #[default]
+    Nothing,
+    /// The form that rolls it out, at [`FIRST_SHARE`].
+    RollOut { page: Id },
+}
+
+/// The share of the visitors that "Roll out to 5 %" of AzDrive starts with.
+pub(crate) const FIRST_SHARE: u8 = 5;
+
 /// What the buttons of the calls to the machines do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeployAct {
@@ -144,6 +157,8 @@ pub(crate) enum DeployAct {
     Back(Option<String>),
     /// Another program (AzDrive) wants this folder deployed.
     Folder(String),
+    /// The same, and the new version goes to a few of the visitors first.
+    RollOutFolder(String),
     /// The form of a new version of `page` opens with `folder` in it.
     Form { page: String, folder: String },
     /// This folder gets a page of its own.
@@ -281,6 +296,7 @@ pub(crate) struct DeployUi {
     pub(crate) given: String,
     /// The folder that gets a page of its own, while the look says which form it needs.
     pub(crate) new_page: Option<String>,
+    pub(crate) after: After,
 }
 
 impl DeployUi {
@@ -386,6 +402,7 @@ impl Default for DeployUi {
             drafts: DeployDrafts::default(),
             given: String::new(),
             new_page: None,
+            after: After::Nothing,
         }
     }
 }
@@ -501,6 +518,8 @@ pub(crate) struct Answer {
     pub(crate) pinned: Option<bool>,
     /// The `(memory_mb, surge_headroom_mb)` the machines took.
     pub(crate) memory: Option<(u64, u64)>,
+    /// The folder that was deployed. A file has none.
+    pub(crate) from: Option<String>,
     /// What a folder holds, after a look at one.
     pub(crate) folder: Option<FolderState>,
     /// The folder that gets a page of its own, and what it holds.
@@ -521,7 +540,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, for_page: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, from: None, folder: None, for_page: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -588,6 +607,12 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             for plan in &deploys {
                 go = go && got.take(backend.deploy(plan, &source));
+            }
+            if go {
+                answer.from = match source {
+                    DeploySource::Folder(folder) | DeploySource::Project { folder, .. } => Some(folder),
+                    DeploySource::Sdt(_) => None,
+                };
             }
             for plan in &after {
                 go = go && got.take(backend.set_mode(plan));
@@ -766,6 +791,12 @@ pub(crate) enum Out {
     NewPage { folder: String, address: Option<String> },
     /// The form of a new site opens, for the WordPress in this folder.
     NewSite { folder: String, address: Option<String>, setup: FolderSetup },
+    /// The page was made from this folder.
+    From { page: Id, folder: String },
+    /// The page at this address is gone.
+    Gone { host: String },
+    /// The form that rolls the new version of the page out opens, at [`FIRST_SHARE`].
+    RollOut { page: Id },
 }
 
 /// What the screen asks of its host.
@@ -879,6 +910,7 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
     }
     st.forget_links();
     st.new_page = None;
+    st.after = After::Nothing;
     st.give(String::new());
     cmds.push(Cmd::Unfocus);
     cmds.push(Cmd::Notice(None));
@@ -920,7 +952,7 @@ pub(crate) fn takes_no_folder(model: &Workspace, f: &Facts<'_>) -> Option<Words>
     (!has_servers).then(|| Words::new("azworkspace-file-no-servers"))
 }
 
-/// A folder came from another program. The one page that was deployed from it in this run gets the next version; else the person says which
+/// A folder came from another program. The one page that was deployed from it last gets the next version; else the person says which
 /// page, and where there is none yet, the folder gets one of its own.
 fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
     if let Some(words) = takes_no_folder(model, f) {
@@ -928,7 +960,7 @@ fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: Stri
         return;
     }
     let pages = pages_that_take(model, f);
-    let its_pages: Vec<&Id> = pages.iter().filter(|page| st.paths.get(*page) == Some(&folder)).collect();
+    let its_pages: Vec<&Id> = pages.iter().filter(|page| st.paths.get(*page).is_some_and(|from| Path::new(from) == Path::new(&folder))).collect();
     match its_pages.as_slice() {
         [page] => open_form(st, model, f, (*page).clone(), folder, cmds),
         [] if pages.is_empty() => new_page(st, f, folder, cmds),
@@ -1213,6 +1245,13 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
             }
         },
         DeployAct::Folder(folder) => take_folder(st, model, f, folder, &mut cmds),
+        DeployAct::RollOutFolder(folder) => {
+            take_folder(st, model, f, folder, &mut cmds);
+            // a folder that has no page yet gets a first version, and everybody sees that one
+            if let Some(Cmd::Open(DeploySheet::Deploy { page })) = cmds.last() {
+                st.after = After::RollOut { page: page.clone() };
+            }
+        }
         DeployAct::Form { page, folder } => open_form(st, model, f, page, folder, &mut cmds),
         DeployAct::NewPage(folder) => new_page(st, f, folder, &mut cmds),
         DeployAct::Source(kind) => st.source = kind,
@@ -1384,6 +1423,19 @@ pub(crate) fn update_silence(st: &mut DeployUi, model: &Workspace, reads: &[Netw
     }
 }
 
+/// A deploy ended: the folder belongs to the page now, and a version that waits goes to its first visitors when that was asked.
+fn after_deploy(st: &mut DeployUi, model: &Workspace, answer: &Answer, cmds: &mut Vec<Cmd>) {
+    let after = std::mem::take(&mut st.after);
+    let (Ok(_), Some(id)) = (&answer.result, &answer.page) else { return };
+    if let Some(folder) = &answer.from {
+        cmds.push(Cmd::Out(Out::From { page: id.clone(), folder: folder.clone() }));
+    }
+    match after {
+        After::RollOut { page } if page == *id && model.page(id).is_some_and(|found| !found.staged_versions().is_empty()) => cmds.push(Cmd::Out(Out::RollOut { page })),
+        After::RollOut { .. } | After::Nothing => {}
+    }
+}
+
 /// Puts an answer into the screen: the words for the person, what the model notes, what the machines hold.
 pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
@@ -1488,6 +1540,12 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
     if let (Some(page), false) = (&answer.page, answer.links.is_empty()) {
         st.shown = answer.links.clone();
         cmds.push(Cmd::Open(DeploySheet::Links { page: page.clone() }));
+    }
+    if answer.what == What::Deploy {
+        after_deploy(st, model, &answer, &mut cmds);
+    }
+    if let (true, Some(host)) = (removed, answer.label.clone()) {
+        cmds.push(Cmd::Out(Out::Gone { host }));
     }
     // a look that found nothing to note leaves the file alone
     if removed || !answer.reads.is_empty() || answer.rolled.is_some() || answer.mode.is_some() || answer.pinned.is_some() || answer.memory.is_some() {

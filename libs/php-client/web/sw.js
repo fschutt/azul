@@ -16,7 +16,7 @@
 //   azl-files-N  /_azl/f/HASH          a file by the SHA-256 of its bytes
 //   azl-state-N  /_azl/state           {"cur": VERSION, "prev": VERSION or null}: the versions that are here whole
 //                /_azl/m/VERSION.json  the list of a version (its name is the hash of its bytes)
-//                /_azl/c/CLIENT        the version a tab began with
+//                /_azl/c/CLIENT        the version a tab began with, and when
 //                /_azl/who             {"server": true}: this visitor has a session at the server (or may have one), so the server gives every page
 "use strict";
 
@@ -30,11 +30,13 @@ const NOW = SITE.now.slice(0, 32);
 const FILES = `azl-files-${SITE.clean}`;
 const STATE = `azl-state-${SITE.clean}`;
 const HOST_WAIT = 150; //     a tab says within this time whether it can run a page
+const TAB_WAIT = 1000; //     and where it is; the browser says within it which tabs there are
 const PAGE_WAIT = 10000; //   a page that takes longer comes from the server
 const EVERY = 60000; //       for this long it counts what the server said about this file
 const AGAIN = 10000; //       and when it was not reached, it is asked anew after this time
 const PATIENCE = 4000; //     an answer about this file that takes longer counts for the next page
 const GIVE_UP = 20000; //     and one that takes this long does not come any more
+const FRESH = 2000; //        a question that is older says nothing about this moment
 const SMALL = 4 << 10; //     a larger note is none of ours
 const LIST_MAX = 8 << 20; //  and a larger list
 const FILE_MAX = 2 << 20; //  a larger file is not kept, except what a version starts with
@@ -74,8 +76,12 @@ const digest = async (bytes) => hex(await crypto.subtle.digest("SHA-256", bytes)
 const CURRENT = "current"; //   it would give the same one again
 const REPLACED = "replaced"; // it gives another one to this visitor, or refuses
 const UNKNOWN = "unknown"; //   it was not reached, or is in trouble
-let told = { at: 0, word: UNKNOWN };
-let question = null;
+let told = { at: 0, number: 0, word: UNKNOWN }; // `number`: of the question that it answers
+let question = null; // { at, answer }: the last one, while it is on its way
+let questions = 0;
+
+/** What `work` gives, or `none` when it takes longer. */
+const within = (work, wait, none) => Promise.race([work, new Promise((done) => setTimeout(done, wait, none))]);
 
 async function askServer() {
   let word = UNKNOWN;
@@ -93,25 +99,32 @@ async function askServer() {
     } catch {} // no network, or the cookies
   }
   clearTimeout(timer);
-  told = { at: Date.now(), word };
-  question = null;
   return word;
 }
 
 /** What the server says at this moment. */
 function saysNow(event) {
-  question ??= askServer();
-  event.waitUntil(question);
-  return question;
+  if (!question || Date.now() - question.at > FRESH) {
+    const mine = (question = { at: Date.now() });
+    const number = ++questions;
+    mine.answer = askServer().then((word) => {
+      if (question === mine) question = null;
+      if (number >= told.number) told = { at: Date.now(), number, word }; // else a later question has its answer already
+      return word;
+    });
+  }
+  event.waitUntil(question.answer);
+  return question.answer;
 }
 
 /** Whether the server still names what this file names, as it said it lately, or as it says it now. */
 async function standing(event) {
   if (Math.abs(Date.now() - told.at) < (told.word === UNKNOWN ? AGAIN : EVERY)) return told.word;
-  const word = await Promise.race([saysNow(event), new Promise((done) => setTimeout(done, PATIENCE))]);
+  const before = told;
+  const word = await within(saysNow(event), PATIENCE);
   if (word) return word;
-  told = { at: Date.now(), word: UNKNOWN }; // until the answer comes
-  return UNKNOWN;
+  if (told === before) told = { ...before, at: Date.now(), word: UNKNOWN }; // until the answer comes
+  return told.word;
 }
 
 /** The list of a version, when the server named the version above. */
@@ -136,25 +149,37 @@ const write = async (path, value) => (await caches.open(STATE)).put(key(path), n
 
 const WHO = "/_azl/who";
 
+let turn = Promise.resolve();
+const inTurn = (work) => (turn = turn.then(work, work)); // the note is read and written by one at a time
+
 /** Something may have signed this visitor in or out: a form was sent, or a page of the server's own was opened. The cookie that says so is one that
- *  no script can read, so the server gives the pages until start.js has asked it (/_azl/version). `before`: the last note that is certain, when only
- *  this makes it uncertain. Gives the mark of the note. */
-async function unsure(before) {
-  const mark = 1 + Math.random();
-  await write(WHO, { server: true, unsure: mark, before });
-  return mark;
-}
+ *  no script can read, so the server gives the pages until start.js has asked it (/_azl/version). `mayFail`: a page is on its way, and when it does not come
+ *  nothing has happened, so the note keeps the last one that is certain (`before`). Gives the note. */
+const unsure = (mayFail) =>
+  inTurn(async () => {
+    const who = mayFail ? await readJson(WHO) : undefined;
+    const note = { server: true, unsure: 1 + Math.random(), before: who?.unsure ? who.before : who };
+    await write(WHO, note);
+    return note;
+  });
+
+/** The page of this note did not come. */
+const takeBack = ({ unsure, before }) =>
+  inTurn(async () => {
+    if (before === undefined || (await readJson(WHO))?.unsure !== unsure) return;
+    await (before ? write(WHO, before) : (await caches.open(STATE)).delete(key(WHO)));
+  });
 
 /** Remembers which version a tab shows. The worker may be stopped at any time, so it is written down as well. */
-async function note(client, version) {
+async function noteTab(client, version) {
   if (!client || !version || tabs.get(client) === version) return;
   tabs.set(client, version);
-  await write(`/_azl/c/${client}`, version);
+  await write(`/_azl/c/${client}`, { version, at: Date.now() });
 }
 
 async function versionOf(client) {
   if (!client) return null;
-  if (!tabs.has(client)) tabs.set(client, await readJson(`/_azl/c/${client}`));
+  if (!tabs.has(client)) tabs.set(client, (await readJson(`/_azl/c/${client}`))?.version);
   return tabs.get(client);
 }
 
@@ -273,14 +298,16 @@ const SIGNS = "signs"; //   the server makes it, and it is one that may sign the
 /** The page of a PHP site from the PHP of a tab that shows the same version. Nothing can check such a page, so only a tab that the visitor sees is asked:
  *  one that lies somewhere with the script of a stranger in it does not hand it to the others. */
 async function fromPhp(event, version, list, url, path) {
-  if ((await readJson(WHO))?.server) return SERVER;
-  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return SERVER; // a file: the server knows whether it is there
-  const all = (await self.clients.matchAll({ type: "window" })).filter((client) => client.visibilityState === "visible");
+  const who = await readJson(WHO);
+  if (who?.server && !who.unsure) return SERVER;
+  // A page that the server makes for a visitor without a session is often the one that signs him in: a link of a mail, the way back from a provider.
+  if (who?.server) return SIGNS;
+  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return SIGNS; // a file: the server knows whether it is there
+  const open = await within(self.clients.matchAll({ type: "window" }), TAB_WAIT, []); // a tab that is busy for good may hold this up
+  const all = open.filter((client) => client.visibilityState === "visible");
   all.sort((a, b) => Number(b.focused) - Number(a.focused));
-  let asked = false;
   for (const client of all.slice(0, 4)) {
     if ((await versionOf(client.id)) !== version) continue;
-    asked = true;
     const page = await ask(client, { url: url.href, referrer: event.request.referrer });
     if (!page) continue;
     if (page.status >= 400 || !(page.body?.byteLength || page.status >= 300)) break; // the server has a good copy, or its own error page
@@ -289,8 +316,7 @@ async function fromPhp(event, version, list, url, path) {
     headers.set("Azl-From", "browser");
     return new Response(page.body, { status: page.status, headers });
   }
-  // A page that the PHP of the browser left to the server is often the one that signs somebody in (a link of a mail, the way back from a provider).
-  return asked ? SIGNS : SERVER;
+  return SIGNS;
 }
 
 /** The page of a packed app: a file of the version, by its routes. */
@@ -315,24 +341,24 @@ async function fromHere(event, version, url, path) {
 /** A page for the address bar: of the version that the server names, once all of it is here, and of no older one, which may be the one with the hole. */
 async function navigate(event, url, path) {
   const { cur, prev } = await stateNow(true); // another tab may have changed it
-  const give = async (page, version) => (await note(event.resultingClientId, version), page);
+  const give = async (page, version) => (await noteTab(event.resultingClientId, version), page);
   const version = NOW && [cur, prev].includes(NOW) ? NOW : null;
   const word = version && standing(event); // meanwhile: a page that the server makes waits for no answer
-  let page = await fromHere(event, version, url, path);
+  const replaced = new Promise((done) => word?.then((said) => said === REPLACED && done(SIGNS))); // then nobody waits for the PHP of a tab
+  let page = await Promise.race([fromHere(event, version, url, path), replaced]);
   if (page instanceof Response) {
-    if ((await word) !== REPLACED) return give(page, version);
+    if ((await word) !== REPLACED && told.word !== REPLACED) return give(page, version);
     page = SIGNS;
   }
-  const who = page === SIGNS ? await readJson(WHO) : null;
-  const before = who?.unsure ? who.before : who; // undefined: a form was sent, and no page takes that back
-  const mark = page === SIGNS && (await unsure(before));
+  const note = page === SIGNS && (await unsure(true));
   try {
     const answer = await fetch(event.request);
-    await note(event.resultingClientId, answer.headers.get("Azl-Version")).catch(() => {});
+    if (note) await unsure().catch(() => {}); // it came, so nothing takes this back
+    await noteTab(event.resultingClientId, answer.headers.get("Azl-Version")).catch(() => {});
     return answer;
   } catch (error) {
     // The server was not reached, so nobody was signed in or out. (A visitor who stopped it may have reached it.)
-    if (mark && before !== undefined && error?.name !== "AbortError" && (await readJson(WHO))?.unsure === mark) await (before ? write(WHO, before) : (await caches.open(STATE)).delete(key(WHO)));
+    if (note && error?.name !== "AbortError") await takeBack(note);
     // No network, and the new version is not here yet: the whole one of before is better than no page. Not so when the server answers at this moment:
     // then it is this page that it refuses, and cookies of a script are enough for that.
     const old = cur && cur !== version && (await saysNow(event)) === UNKNOWN && (await fromHere(event, cur, url, path));
@@ -352,23 +378,26 @@ async function byName(event, path) {
   return null;
 }
 
+/** What a tab or a worker answers to a word of ours; `none` when it says nothing. */
+const answerOf = (other, word, wait, none) =>
+  new Promise((done) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => done(data);
+    setTimeout(done, wait, none);
+    other.postMessage({ azl: word }, [port2]);
+  });
+
 /** Whether the caches of this number go on, or the owner has every browser start clean. The number is no secret, so a script can have written under it
  *  before: nothing in the caches says it. The worker that is active until now does; one that says nothing counts as older. */
 async function goesOn() {
   const { active } = self.registration;
   if (!SITE.clean || !active) return true;
-  const number = await new Promise((done) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = ({ data }) => done(data);
-    setTimeout(done, 10000, -1);
-    active.postMessage({ azl: "number" }, [port2]);
-  });
-  return number >= SITE.clean;
+  return (await answerOf(active, "number", 10000, -1)) >= SITE.clean;
 }
 
 let goes = !SITE.clean; // a worker that was stopped after `install` does not know it any more, and starts clean
 self.addEventListener("install", (event) => {
-  told = { at: Date.now(), word: CURRENT }; // the server has just given it
+  told = { ...told, at: Date.now(), word: CURRENT }; // the server has just given it
   self.skipWaiting();
   event.waitUntil(goesOn().then((yes) => (goes = yes)));
 });
@@ -377,41 +406,34 @@ self.addEventListener("activate", (event) => {
     for (const name of await caches.keys()) if (name.startsWith("azl-") && (!goes || ![FILES, STATE].includes(name))) await caches.delete(name);
     await self.registration.navigationPreload?.disable(); // any page can switch it on, and nothing here uses it
   };
-  // A clean start ends the scripts that still run in open tabs. start.js loads the address again that its tab shows now; a tab that does not do it is sent
-  // to the one it began with. (This event does not wait for that: the pages wait for this event.)
-  const open = async () => {
-    if (goes) return;
-    const tabs = () => self.clients.matchAll({ type: "window" });
-    const before = new Set();
-    for (const tab of await tabs()) {
-      before.add(tab.id);
-      tab.postMessage({ azl: "again" });
-    }
-    setTimeout(async () => {
-      for (const tab of await tabs()) {
-        if (!before.has(tab.id)) continue;
-        const [page] = tab.url.split("#"); // with it the browser would only scroll
-        tab.navigate?.(page.startsWith(`${self.location.origin}/`) ? page : "/").catch(() => {});
-      }
-    }, 5000);
+  // A clean start ends the scripts that still run in open tabs: each tab loads the page again that it shows now, as start.js says, or the one that it began
+  // with. The event waits for what start.js says and not for the pages, for these wait for the event.
+  const again = async (tab) => {
+    const site = `${self.location.origin}/`;
+    const at = String(await answerOf(tab, "where", TAB_WAIT, tab.url));
+    tab.navigate?.(at.startsWith(site) ? at.split("#")[0] : site).catch(() => {}); // with its # the browser would only scroll
   };
-  event.waitUntil(tidy().catch(() => {}).then(() => self.clients.claim()).then(open));
+  const open = async () => {
+    if (!goes) await Promise.all((await self.clients.matchAll({ type: "window" })).map(again));
+  };
+  event.waitUntil(tidy().catch(() => {}).then(() => self.clients.claim()).then(() => within(open(), 3 * TAB_WAIT)));
 });
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && new URL(request.url).origin === self.location.origin && !new URL(request.url).pathname.startsWith("/_azl/")) {
-    return event.waitUntil(unsure().catch(() => {})); // the request itself goes to the server as it is
-  }
+  const url = new URL(request.url);
+  const own = url.pathname.startsWith("/_azl/");
+  const sent = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+  // The server's own sign-in; a token is asked for again and again and signs nobody in.
+  const auth = url.pathname.startsWith("/_azl/auth/") && url.pathname !== "/_azl/auth/token" && (sent || request.mode === "navigate");
+  if (url.origin === self.location.origin && (auth || (sent && !own))) return event.waitUntil(unsure().catch(() => {})); // the request itself goes to the server as it is
   // A request that names its version is start.js loading a new one: this worker has nothing to say about it.
   if (request.method !== "GET" || request.headers.has("range") || request.headers.has("azl-version")) return;
-  const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   const path = pathOf(url);
-  const own = url.pathname.startsWith("/_azl/");
   if (own && !/^\/_azl\/(rt|app)\//.test(url.pathname)) return;
   if (request.mode === "navigate" && /[?&]azp-(preview|exit)=/.test(url.search)) {
-    told = { at: 0, word: UNKNOWN }; // the owner changes the version that this browser gets
+    [told, question] = [{ at: 0, number: ++questions, word: UNKNOWN }, null]; // the owner changes the version that this browser gets
     return;
   }
   if (!own && request.mode !== "navigate" && path === null) return;
@@ -421,13 +443,13 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("message", (event) => {
   const { data, source } = event;
-  if (data?.azl === "number") event.ports[0]?.postMessage(SITE.clean); // the next worker asks (startsClean)
+  if (data?.azl === "number") event.ports[0]?.postMessage(SITE.clean); // the next worker asks (goesOn)
   // A tab asks which version its page is of. What the worker noted when it gave the page counts; a tab that was open before the worker says it.
   if (data?.azl === "hello") {
     event.waitUntil(
       (async () => {
         const known = (await versionOf(source?.id)) || data.version;
-        await note(source?.id, known);
+        await noteTab(source?.id, known);
         event.ports[0]?.postMessage({ version: known, named: Boolean(await listOf(known)) });
       })(),
     );
@@ -435,14 +457,16 @@ self.addEventListener("message", (event) => {
   if (data?.azl === "tabs") {
     event.waitUntil(
       (async () => {
-        const open = new Set((await self.clients.matchAll({ type: "all", includeUncontrolled: true })).map((client) => client.id));
+        const all = await within(self.clients.matchAll({ type: "all", includeUncontrolled: true }), TAB_WAIT, null);
+        const open = new Set(all?.map((client) => client.id));
         const cache = await caches.open(STATE);
-        for (const request of await cache.keys()) {
+        for (const request of all ? await cache.keys() : []) {
           const [, client] = /\/_azl\/c\/(.+)$/.exec(request.url) || [];
-          if (client && !open.has(client)) {
-            tabs.delete(client);
-            await cache.delete(request);
-          }
+          if (!client || open.has(client)) continue;
+          // The browser does not name a tab whose page is still on its way.
+          if (Math.abs(Date.now() - (await readJson(`/_azl/c/${client}`))?.at) < EVERY) continue;
+          tabs.delete(client);
+          await cache.delete(request);
         }
         event.ports[0]?.postMessage({ done: true });
       })(),

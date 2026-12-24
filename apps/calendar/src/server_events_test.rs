@@ -12,7 +12,7 @@ use azlin_dav::{
 };
 use azlin_dav_ui::{Change, Host, NotSaved, Step};
 use azul::widgets::{FormFactor, SidebarState};
-use azul_appkit::{args::LanguagePref, shared_folder::SharedFolder};
+use azul_appkit::shared_folder::SharedFolder;
 use azul_pim::write_queue::{CloseHold, WriteQueue};
 use chrono::{NaiveDate, NaiveTime};
 
@@ -73,7 +73,7 @@ pub(crate) fn state(dir: &Path) -> CalState {
         jump_draft: None,
         undo: None,
         undo_says: azul_appkit::l10n::Text::default(),
-        language: LanguagePref::System,
+        kit: azul::prelude::RefAny::new(0u8),
         ribbon_tab: 0,
         backstage: None,
         notice: azul_appkit::l10n::Text::default(),

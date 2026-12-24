@@ -300,6 +300,7 @@ fn act_part(dom: Dom, app: &RefAny, act: Act, name: &str) -> Dom {
         })
     };
     dom.with_tab_index(TabIndex::Auto)
+        .with_css("cursor: pointer;")
         .with_accessibility_name(name)
         .with_callback(
             EventFilter::Hover(HoverEventFilter::Click),
@@ -390,7 +391,7 @@ fn corner(s: &Player, app: &RefAny, place: &Place, stage: Stage) -> Dom {
                 ids::CLOCK_TEXT,
                 &format!(
                     "position: absolute; right: {:.0}px; top: 13px; font-size: 24px; \
-                     font-weight: 300; color: {}; {NO_DRAG} {} -azul-animation-in: azp-fade-in \
+                     font-weight: 300; color: {}; {} -azul-animation-in: azp-fade-in \
                      300ms ease-out; -azul-animation-out: azp-fade-out 300ms ease-in;",
                     30.0 + controls,
                     look::INK,

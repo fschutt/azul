@@ -226,6 +226,56 @@ fn a_workspace_that_names_an_account_is_claimed_by_nobody_else() {
     assert_eq!(workspace.acting_role("account:carla-key"), None);
 }
 
+/// Maria makes a workspace and adds Lena, who works for her: Lena is a member without an account, and Maria is the owner, with an entry or without.
+#[test]
+fn whoever_is_added_first_does_not_get_the_workspace() {
+    let limits = Limits::default();
+    let mut workspace = workspace_with_domain();
+    workspace.maker = Some("maria-key".to_string());
+    workspace.add_person("Lena", "lena", "example.org", Role::Member, &limits).unwrap();
+    assert_eq!((workspace.maker.as_deref(), workspace.people[0].account.as_deref()), (Some("maria-key"), None));
+    assert_eq!((workspace.acting_role("account:maria-key"), workspace.acting_role("lena@example.org")), (Some(Role::Owner), Some(Role::Member)));
+    // a person who has the role goes back: the one who made the workspace is still there
+    workspace.set_role("lena@example.org", Role::Owner).unwrap();
+    assert!(workspace.check_role("lena@example.org", Role::Member).is_ok());
+    workspace.set_role("lena@example.org", Role::Member).unwrap();
+    let c = crate::groups::GroupCtx { actor: "account:maria-key", today: 20_000, limits: &limits };
+    assert!(workspace.check_removal(&c, "lena@example.org").is_ok());
+    // her own entry
+    assert_eq!(workspace.add_maker("Lena", "lena", "example.org", &limits).unwrap_err().key, "azworkspace-model-person-exists");
+    assert_eq!(workspace.maker.as_deref(), Some("maria-key"), "a refusal leaves the owner as she is");
+    let maria = workspace.add_maker("Maria", "maria", "example.org", &limits).unwrap().id;
+    assert_eq!((workspace.maker.as_deref(), workspace.known_as("maria-key"), workspace.acting_role(&maria)), (None, maria.clone(), Some(Role::Owner)));
+    assert_eq!(workspace.add_maker("Eve", "eve", "example.org", &limits).unwrap_err().key, "azworkspace-own-taken");
+    assert_eq!(workspace.maker_is("lena@example.org").unwrap_err().key, "azworkspace-own-taken");
+    assert_eq!(workspace.people.len(), 2);
+}
+
+/// A workspace where the first person got the account of the one who made it: she takes it back, and nobody who is no owner becomes one that way.
+#[test]
+fn the_account_of_the_owner_comes_back_from_the_wrong_entry() {
+    let limits = Limits::default();
+    let mut workspace = workspace_with_domain();
+    workspace.add_person("Lena", "lena", "example.org", Role::Owner, &limits).unwrap();
+    workspace.add_person("Ben", "ben", "example.org", Role::Admin, &limits).unwrap();
+    workspace.people[0].account = Some("maria-key".to_string());
+    workspace.people[1].account = Some("ben-key".to_string());
+    for account in ["ben-key", "nobody-key"] {
+        assert_eq!(workspace.not_me(account).unwrap_err().key, "azworkspace-groups-not-allowed", "{account}");
+    }
+    workspace.people[0].member = Some("m1".to_string());
+    assert_eq!(workspace.not_me("maria-key").unwrap_err().key, "azworkspace-people-not-me-shared");
+    workspace.people[0].member = None;
+    assert_eq!(workspace.not_me("maria-key").unwrap(), "lena@example.org");
+    assert_eq!((workspace.maker.as_deref(), workspace.people[0].role, workspace.people[0].account.as_deref()), (Some("maria-key"), Role::Member, None));
+    assert_eq!((workspace.acting_role("account:maria-key"), workspace.names_an_account()), (Some(Role::Owner), true));
+    // and the other way round, for the entry that is hers; never the one of somebody with an account
+    assert_eq!(workspace.maker_is("ben@example.org").unwrap_err().key, "azworkspace-own-taken");
+    assert_eq!(workspace.maker.as_deref(), Some("maria-key"));
+    workspace.maker_is("lena@example.org").unwrap();
+    assert_eq!((workspace.known_as("maria-key").as_str(), workspace.people[0].role), ("lena@example.org", Role::Owner));
+}
+
 /// A file of an earlier version names no account: it is asked about, and it goes to nobody by itself.
 #[test]
 fn a_workspace_of_an_earlier_version_goes_to_an_owner_who_says_so_once() {

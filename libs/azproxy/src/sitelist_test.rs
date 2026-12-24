@@ -697,6 +697,19 @@ fn the_versions_the_servers_name_are_found_by_number_and_a_number_with_two_conte
     assert_eq!(found.iter().map(|one| one.version).collect::<Vec<_>>(), [7, 8], "the two versions of a rollout are named too");
 }
 
+#[test]
+fn a_site_paused_on_one_server_is_said_and_the_servers_hold_the_same() {
+    let shown = info("a.test", Some(7));
+    let paused = SiteInfo { paused: Some(1_800_000_000), ..shown.clone() };
+    let listing = Listing { proxies: vec![proxy("one", vec![shown.clone()]), proxy("two", vec![paused.clone()])] };
+    assert_eq!(listing.agreement("a.test"), "the servers do not agree: two paused where the others are not");
+    assert!(listing.held("a.test").unwrap().1, "the versions are the same on both");
+    assert!(listing.mend("a.test", " --network main").starts_with("azproxy site go-on a.test --network main "), "{}", listing.mend("a.test", ""));
+    let behind = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(8))]), proxy("two", vec![paused])] };
+    assert!(!behind.held("a.test").unwrap().1, "another version is live on one");
+    assert!(behind.mend("a.test", "").starts_with("azproxy deploy FOLDER --site a.test"));
+}
+
 fn staged_site() -> SiteInfo {
     let mut site = info("a.test", Some(3));
     site.mode = "staged".to_string();

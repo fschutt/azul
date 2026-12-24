@@ -27,7 +27,7 @@ use crate::{
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
     pack_room::{Room, Taken},
-    pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
+    pack_checks::{check_addresses, check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
     pack_walk::{check_old_declaration, walk, Excludes},
     partfile::PartFile,
     sdtfile::{self, Build, FileInput, OpenOptions},
@@ -475,7 +475,9 @@ fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &
     let len_of = |file: &crate::pack_walk::Walked| changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64);
     let mut packed: Vec<&crate::pack_walk::Walked> = Vec::new();
     for file in files {
-        let why = if !compressible(meta, &file.path) {
+        let why = if meta.routes.only_for_the_app(&file.path) {
+            Why::Closed
+        } else if !compressible(meta, &file.path) {
             Why::Kind
         } else if wanted.is_empty() {
             Why::TurnedOff
@@ -595,8 +597,8 @@ fn sent_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Change
             bytes.after = bytes.after.min(len as u64);
         }
     }
-    let page = files.iter().find(|file| file.path == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
-    let list = files.iter().filter_map(|file| Some(PackedFile { path: file.path.clone(), bytes: *all.get(file.path.as_str())?, keep: hashed::keep(&file.path, &meta.optimize.hashed_names) })).collect();
+    let page = files.iter().find(|file| meta.routes.address_of(&file.path) == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
+    let list = files.iter().filter_map(|file| Some(PackedFile { path: file.path.clone(), bytes: *all.get(file.path.as_str())?, keep: hashed::keep(&meta.routes.address_of(&file.path), &meta.optimize.hashed_names) })).collect();
     Ok((sent::count(&all, page.as_deref()), list))
 }
 
@@ -863,7 +865,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
     let found = walk(&root_dir, &excludes, skipped(meta), limits)?;
-    if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED)) {
+    if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED) || meta.routes.address_of(&file.path).starts_with(statements::RESERVED)) {
         return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
     }
     if let Some(file) = found.files.iter().find(|file| file.path.ends_with(&format!("/{}", statements::TEXT_FILE))) {
@@ -888,6 +890,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     check_site(&ctx)?;
     let mut warnings = scanned.warnings;
     warnings.extend(check_cache(&ctx)?);
+    warnings.extend(check_addresses(&ctx)?);
     for host in &meta.site.hosts {
         if templates::is_example(host) {
             warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
@@ -899,10 +902,17 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     }
     let site_id = ledger.site_id(meta)?;
     let mut changed = browser_check_of(meta, &found.files, &mut warnings)?;
+    // The files of the server part stay byte for byte: nobody loads them over the network.
+    let (for_visitors, for_the_app): (Vec<_>, Vec<_>) = found.files.iter().cloned().partition(|file| !meta.routes.only_for_the_app(&file.path));
     let mut smaller = match optimizer {
-        Some(optimizer) => optimizer.optimize(meta, &found.files)?,
-        None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
+        Some(optimizer) => optimizer.optimize(meta, &for_visitors)?,
+        None => Optimized { fates: not_looked_at(meta, &for_visitors), ..Optimized::default() },
     };
+    for file in &for_the_app {
+        if let Some(step) = step_of(&file.path) {
+            smaller.fates.add(step, &file.path, Fate::Left(Why::Closed));
+        }
+    }
     for (path, bytes) in std::mem::take(&mut smaller.changed) {
         // A page that has the browser check in it already is not changed again.
         if let Err(at) = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&path)) {
@@ -951,8 +961,9 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         warnings.push(format!("{without} smaller copies and pictures are left out: with them the package is over a limit"));
     }
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
-    let (sent, list) = sent_of(meta, &found.files, &changed, &variants, &smaller.files)?;
-    let years = hashed::years(found.files.iter().map(|file| file.path.as_str()), &meta.optimize.hashed_names);
+    let (sent, list) = sent_of(meta, &for_visitors, &changed, &variants, &smaller.files)?;
+    let addresses: Vec<_> = for_visitors.iter().map(|file| meta.routes.address_of(&file.path)).collect();
+    let years = hashed::years(addresses.iter().map(|address| &**address), &meta.optimize.hashed_names);
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {

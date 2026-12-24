@@ -65,7 +65,8 @@ use azul_css::{
     css::Css,
     props::{
         basic::FontRef,
-        property::{CssProperty, CssPropertyVec},
+        property::{CssProperty, CssPropertyType, CssPropertyVec},
+        style::text::StyleUserSelect,
     },
     AzString, LayoutDebugMessage, OptionString,
 };
@@ -191,12 +192,13 @@ extern "C" fn virtual_view_measure_dom_trampoline(
     let lw = unsafe { &*measure.window };
     let mut dom = unsafe { core::ptr::read(dom) };
     LayoutWindow::carry_text_scale_cap(&mut dom, measure.text_scale_cap);
-    let styled_dom = lw.style_user_dom_inheriting(
+    let mut styled_dom = lw.style_user_dom_inheriting(
         dom,
         &lw.current_window_state,
         FORM_SCOPE_MEASURE,
         measure.inherited_from_host.clone(),
     );
+    styled_dom.set_document_size(available);
     match mode {
         azul_core::callbacks::MeasureDomMode::Extent => {
             lw.measure_styled_dom(&styled_dom, available)
@@ -2039,6 +2041,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         background_callback_inputs: _,
         // A subset of those layers, for the few frames a render takes.
         background_callbacks_waiting: _,
+        // Two hashes per frame a layer or a list has.
+        background_frame_sources: _,
         // A light and a counter.
         material_light: _,
         background_frames_generation: _,
@@ -2175,6 +2179,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         e2e_commands: _,
         routes: _,
         node_identity: _,
+        user_select: _,
         // Transient CSS-diff staging — plain data, no Drop obligations.
         pending_css_dirty: _,
         css_dirty_waiting: _,
@@ -2261,6 +2266,15 @@ pub enum PasteOutcome {
     /// replaced, pasted blocks or links); its preview paints on the next
     /// relayout.
     Structural,
+}
+
+/// What the callbacks of its field say to a text that was recorded, before it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedText {
+    /// It lands.
+    Accepted,
+    /// `prevent_default`: it goes nowhere.
+    Vetoed,
 }
 
 impl LandedTextEdit {
@@ -2792,6 +2806,12 @@ pub struct LayoutWindow {
     /// every frame until it answers, and while any waits the window asks for
     /// frames ([`Self::needs_animation_frame`]).
     pub background_callbacks_waiting: BTreeSet<BackgroundSlot>,
+    /// Which declared callback drew each background frame that a layer or a
+    /// display list still has. An item of a list names its layer by the image
+    /// it draws; the overlay knows the layer's newest frame only, and an item
+    /// that draws an older one is the layer's too
+    /// ([`Self::invoke_background_image_callbacks_into_overlay`]).
+    pub background_frame_sources: BTreeMap<ImageRefHash, ImageRefHash>,
     /// The window's own material light (`CallbackInfo::set_material_light`):
     /// the light's colour, strength, ambient share and god rays for every
     /// material here, and - once [`Self::material_light_is_own`] - its
@@ -3327,6 +3347,9 @@ pub struct LayoutWindow {
     /// its root DOM's and its views', and the animation keys that follow a
     /// node across rebuilds go by it.
     pub node_identity: azul_core::diff::NodeIdentityConfig,
+    /// The `user-select` that this window's document inherits (`AppConfig::user_select`),
+    /// copied at window creation by [`Self::set_app_user_select`].
+    pub user_select: StyleUserSelect,
     /// ICU4X localizer handle for internationalized formatting (numbers, dates, lists, plurals)
     /// Initialized from system language at startup, can be overridden
     #[cfg(feature = "icu")]
@@ -3442,7 +3465,17 @@ pub struct DomGenerations {
     /// Per DOM: what its list was made for besides the layout and the texts
     /// (`LayoutWindow::list_look`). None: something was raised or settled since that the list
     /// does not show.
-    list_looks: BTreeMap<DomId, u64>,
+    list_looks: BTreeMap<DomId, ListLook>,
+}
+
+/// What a list of a DOM shows besides the layout, the texts, the carets and the selections
+/// (`LayoutWindow::list_look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListLook {
+    /// The generation of the styles.
+    styles: u64,
+    /// The theme, the focus, the rings of the seats: what no restyle of a few nodes changes.
+    around: u64,
 }
 
 impl DomGenerations {
@@ -4888,6 +4921,7 @@ impl LayoutWindow {
             font_resolutions: FontResolutions::default(),
             background_callback_inputs: BTreeMap::new(),
             background_callbacks_waiting: BTreeSet::new(),
+            background_frame_sources: BTreeMap::new(),
             material_light: crate::texture::MaterialLight::DEFAULT,
             background_frames_generation: 0,
             material_light_is_own: false,
@@ -5011,6 +5045,7 @@ impl LayoutWindow {
             e2e_commands: azul_core::events::E2eCommandVec::from_const_slice(&[]),
             routes: azul_core::resources::RouteVec::from_const_slice(&[]),
             node_identity: azul_core::diff::NodeIdentityConfig::default(),
+            user_select: StyleUserSelect::Auto,
             #[cfg(feature = "icu")]
             icu_localizer: IcuLocalizerHandle::default(),
         }
@@ -8615,8 +8650,9 @@ impl LayoutWindow {
         // size and measured without it. Its form controls are replaced in a
         // scope of their own: a throwaway DOM must neither read nor evict
         // what the user gave the window's real controls.
-        let styled_dom =
+        let mut styled_dom =
             self.style_user_dom_in_scope(dom, &self.current_window_state, FORM_SCOPE_MEASURE);
+        styled_dom.set_document_size(available);
         self.measure_styled_dom(&styled_dom, available)
     }
 
@@ -8637,8 +8673,9 @@ impl LayoutWindow {
     /// its materialized rect. A failed layout measures as zero.
     #[cfg(feature = "std")]
     pub fn measure_dom_shrink_to_fit(&self, dom: Dom, bound: LogicalSize) -> LogicalSize {
-        let styled_dom =
+        let mut styled_dom =
             self.style_user_dom_in_scope(dom, &self.current_window_state, FORM_SCOPE_MEASURE);
+        styled_dom.set_document_size(bound);
         self.measure_styled_dom_shrink_to_fit(&styled_dom, bound)
             .unwrap_or_else(LogicalSize::zero)
     }
@@ -9856,10 +9893,11 @@ impl LayoutWindow {
         azul_core::transient::fit_root_to(&mut dom, room);
         let mut styled = StyledDom::create_from_dom(dom);
         styled.dom_id = content_dom;
-        styled.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
         let window = window_state.size.dimensions;
         let side = |room: f32, window: f32| if room.is_finite() { room } else { window };
         let bound = LogicalSize::new(side(room.width, window.width), side(room.height, window.height));
+        styled.set_document_size(bound);
+        styled.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
         let measured = self.measure_styled_dom_shrink_to_fit(&styled, bound)?;
         Some(LogicalSize::new(
             measured.width.min(room.width),
@@ -10241,6 +10279,56 @@ impl LayoutWindow {
         }
     }
 
+    /// Where the root document is laid out: the window without what [`Self::root_insets`] takes
+    /// from it, the on-screen keyboard of a window that resizes by it included.
+    fn root_viewport(&self, window_state: &FullWindowState) -> LogicalRect {
+        let full = LogicalRect {
+            origin: LogicalPosition::zero(),
+            size: window_state.size.dimensions,
+        };
+        Self::inset_by_px(&full, self.root_insets(window_state))
+    }
+
+    /// The size the document `dom_id` was laid out in last.
+    fn document_size_of(&self, dom_id: DomId) -> Option<LogicalSize> {
+        self.layout_results
+            .get(&dom_id)?
+            .styled_dom
+            .get_css_property_cache()
+            .document_size
+    }
+
+    /// Tells `styled_dom` the size it is laid out in, and stages the nodes whose text has another
+    /// size by it for the pass that comes now.
+    ///
+    /// The declaration, the node and its state are what they were, and those are what the
+    /// reconcile compares: it would hand back the old boxes. A resize keeps the whole tree
+    /// without any comparison, which is no way for a document whose text grows with it.
+    fn tell_the_document_its_size(&mut self, styled_dom: &mut StyledDom, size: LogicalSize) {
+        let resized = styled_dom.set_document_size(size);
+        if resized.is_empty() {
+            return;
+        }
+        let dom_id = styled_dom.dom_id;
+        let cache = if dom_id == DomId::ROOT_ID {
+            Some(&mut self.layout_cache)
+        } else {
+            self.child_layout_caches.get_mut(&dom_id)
+        };
+        // Nothing laid out yet: the pass builds every box.
+        let Some(cache) = cache.filter(|cache| cache.tree.is_some()) else {
+            return;
+        };
+        cache.resize_only_hint = false;
+        self.hold_css_dirt(
+            dom_id,
+            resized
+                .into_iter()
+                .map(|node| (node, azul_css::props::property::RelayoutScope::Full))
+                .collect(),
+        );
+    }
+
     /// [`layout_dom_recursive`](Self::layout_dom_recursive) with an explicit
     /// CHILD viewport. A nested DOM (`VirtualView` content) is laid out
     /// against ITS OWN box, not the window: the returned root fills the view
@@ -10266,6 +10354,11 @@ impl LayoutWindow {
         // frames), so a resize that crosses a breakpoint re-evaluates the
         // conditions on its natural relayout — no extra invalidation
         // machinery. A DOM without such conditions pays one bool read.
+        //
+        // Before the context the size the document is laid out in: a context that runs the
+        // cascade again then computes the sizes in `vw` with it.
+        let size = child_viewport.unwrap_or_else(|| self.root_viewport(window_state)).size;
+        self.tell_the_document_its_size(&mut styled_dom, size);
         styled_dom.set_dynamic_selector_context(self.dynamic_selector_context(window_state));
 
         // Child DOMs (VirtualView / iframe) must NOT lay out into the root's
@@ -10486,7 +10579,7 @@ impl LayoutWindow {
     /// first: the solver reuses the boxes of the nodes the diff does not name, and the state a
     /// node is in (hovered, focused, within a focus) is no part of what it compares, so a
     /// restyle that changes a padding or a size under such a state was laid out as it was. The
-    /// shell has always staged it (`apply_focus_restyle`, `apply_hover_restyle`); the headless
+    /// shell has always staged it (`apply_focus_restyle`, `LayoutWindow::show_restyle`); the headless
     /// runner's ports did not, and the padding `.frame:focus-within { padding: 8px }` gives a
     /// frame never reached the layout (`tests/e2e/css23_proof.json`).
     ///
@@ -10683,14 +10776,8 @@ impl LayoutWindow {
         let viewport = if let Some(child) = child_viewport {
             child
         } else {
-            let root_insets = self.root_insets(window_state);
-            self.laid_out_insets = root_insets;
-            let full = LogicalRect {
-                origin: LogicalPosition::zero(),
-                size: window_state.size.dimensions,
-            };
-            // Exactly what `root_insets` says, the on-screen keyboard of a window that resizes by it included.
-            Self::inset_by_px(&full, root_insets)
+            self.laid_out_insets = self.root_insets(window_state);
+            self.root_viewport(window_state)
         };
         // The canvas background is painted under the WHOLE window, safe area
         // included (CSS 2.2 §14.2 - the inset moves where the root is laid
@@ -10767,16 +10854,10 @@ impl LayoutWindow {
                 // new key no chain had shaped to nothing (SYSUI8).
                 //
                 // A specified size in viewport units (`5vw`) is a different
-                // used size in every window: when the document has one, the
-                // viewport is a font requirement too (a resize re-collects
-                // the chains at the new optical size). The compact cache's
-                // font-size word cannot say so - the builder resolves every
-                // size to px (`resolve_font_size_to_px`; a `5vw` reads back
-                // as `5px` in any window) - so the gate is the document's
-                // viewport-unit flag, set from the declared values (font
-                // sizes included) at compact-build time: the one gate every
-                // viewport-keyed cache uses (`layout_ifc`, layout_document's
-                // Step 1.2).
+                // used size in every window: a resize re-collects the chains
+                // at the new optical size. The compact cache's font-size word
+                // says so by itself, since the document knows its size
+                // (`tell_the_document_its_size`) and holds the px of `5vw`.
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
                 let mut mix = |v: u64| {
                     h = h.rotate_left(13) ^ v;
@@ -10816,10 +10897,6 @@ impl LayoutWindow {
                     if i < cc.tier2_dims.len() {
                         mix(u64::from(cc.get_font_size_raw(i)));
                     }
-                }
-                if cc.uses_viewport_units {
-                    mix(u64::from(viewport.size.width.to_bits()));
-                    mix(u64::from(viewport.size.height.to_bits()));
                 }
                 // A face the embedded-font GC dropped that this DOM still
                 // names (its text hidden) must be registered again.
@@ -12614,19 +12691,7 @@ impl LayoutWindow {
         }
         let restyled = layout_result.styled_dom.restyle_on_drag_state(node, state, on);
         let _faded = self.seed_state_change_transitions(dom_id, &before, &restyled.changed_nodes);
-        if restyled.changed_nodes.is_empty() {
-            return ProcessEventResult::ShouldReRenderCurrentWindow;
-        }
-        self.stage_css_dirty(dom_id, &restyled);
-        if restyled.needs_layout {
-            return ProcessEventResult::ShouldIncrementalRelayout;
-        }
-        if restyled.gpu_only_changes && self.publish_gpu_only_restyle(dom_id, &restyled.changed_nodes) {
-            self.serve_paint_dirt(dom_id);
-        } else if !self.patch_restyled_decorations(dom_id, &restyled.changed_nodes) {
-            self.regenerate_display_list_for_dom(dom_id);
-        }
-        ProcessEventResult::ShouldReRenderCurrentWindow
+        self.show_restyle(dom_id, &restyled)
     }
 
     /// `:dragging` on the node that is dragged, as the drag of a node begins.
@@ -14850,6 +14915,8 @@ impl LayoutWindow {
             };
         }
         let old = self.content_overlay.set_background(slot, image.clone());
+        self.background_frame_sources
+            .insert(image.get_hash(), slot.declared);
         // The items draw the declared callback until the layer's first frame,
         // then the frame before this one.
         let mut replaced = vec![slot.declared];
@@ -14874,6 +14941,49 @@ impl LayoutWindow {
             (Some(_), _) => ContentDirtyTier::Paint,
         };
         ContentChangeResult { tier }
+    }
+
+    /// Point the items of layer `slot` that draw one of `outdated` at the
+    /// layer's newest frame, if it has one.
+    ///
+    /// [`Self::apply_background_image_change`] does it for the items that drew
+    /// the frame before, at the moment the new one comes. A list may hold an
+    /// item with another picture all the same: the callback itself, or a frame
+    /// from before (a list built, or put back, from what was true earlier; a
+    /// callback that answered with the frame the layer has already). Nothing
+    /// changes for such a layer any more, so nothing would draw it again: it
+    /// stayed empty under its light, or showed an old surface for good.
+    fn show_the_newest_background_frame(
+        &mut self,
+        slot: BackgroundSlot,
+        outdated: &BTreeSet<ImageRefHash>,
+    ) {
+        use crate::solver3::display_list::DisplayListItem;
+
+        let Some(frame) = self.content_overlay.background_frame(&slot).cloned() else {
+            return;
+        };
+        let newest = frame.get_hash();
+        let replaced: Vec<ImageRefHash> =
+            outdated.iter().copied().filter(|hash| *hash != newest).collect();
+        // Asked first: a patch copies a list a renderer still holds.
+        let still_drawn = self.layout_results.get(&slot.dom).is_some_and(|lr| {
+            let list = &lr.display_list;
+            list.items.iter().enumerate().any(|(index, item)| {
+                matches!(
+                    item,
+                    DisplayListItem::Image { image, .. }
+                        if list.node_mapping.get(index).copied().flatten() == slot.node
+                            && replaced.contains(&image.get_hash())
+                )
+            })
+        });
+        if still_drawn {
+            // drop: `still_drawn` asked for the list and the item just before
+            let _ = self.patch_display_list(slot.dom, |list| {
+                list.patch_background_image(slot.node, &replaced, &frame)
+            });
+        }
     }
 
     /// Change the display list of `dom_id` in place with `patch`, `None` for
@@ -15246,6 +15356,10 @@ impl LayoutWindow {
         }
 
         let mut seen: BTreeSet<BackgroundSlot> = BTreeSet::new();
+        // The pictures the items draw, and of each layer the ones that are not
+        // its newest frame.
+        let mut drawn_by_a_list: BTreeSet<ImageRefHash> = BTreeSet::new();
+        let mut outdated: BTreeMap<BackgroundSlot, BTreeSet<ImageRefHash>> = BTreeMap::new();
         let mut asks: Vec<Ask> = Vec::new();
         let mut shining: BTreeMap<(DomId, NodeId), (LogicalRect, LogicalRect)> = BTreeMap::new();
         for (dom_id, lr) in &self.layout_results {
@@ -15271,7 +15385,10 @@ impl LayoutWindow {
                 let node = lr.display_list.node_mapping.get(index).copied().flatten();
                 let declared_hash = if declared.contains_key(&hash) {
                     hash
-                } else if let Some(declared_hash) = shown.get(&(*dom_id, node, hash)) {
+                } else if let Some(declared_hash) = shown
+                    .get(&(*dom_id, node, hash))
+                    .or_else(|| self.background_frame_sources.get(&hash))
+                {
                     *declared_hash
                 } else {
                     continue;
@@ -15291,15 +15408,21 @@ impl LayoutWindow {
                     node,
                     declared: declared_hash,
                 };
+                drawn_by_a_list.insert(hash);
+                let newest = self.content_overlay.background_frame(&slot);
+                if newest.map(ImageRef::get_hash) != Some(hash) {
+                    outdated.entry(slot).or_default().insert(hash);
+                }
                 // The first item of a layer is its rect: the tiles of a
                 // repeated layer share one frame.
                 if !seen.insert(slot) {
                     continue;
                 }
                 let rect = *bounds.inner();
-                if let (Some(n), true) = (node, materials.contains(&declared_hash)) {
-                    let area = sheen_area(self, *dom_id, &lr.styled_dom, n).unwrap_or(rect);
-                    shining.insert((*dom_id, n), (area, rect));
+                if drawn_by_webrender && materials.contains(&declared_hash) {
+                    if let Some((n, area, surface)) = sheen_place(self, *dom_id, lr, node, rect) {
+                        shining.insert((*dom_id, n), (area, surface));
+                    }
                 }
                 let radii = [
                     border_radius.top_left,
@@ -15435,6 +15558,15 @@ impl LayoutWindow {
             .retain(|slot, _| seen.contains(slot));
         self.background_callbacks_waiting
             .retain(|slot| seen.contains(slot));
+        {
+            let kept: BTreeSet<ImageRefHash> = self
+                .content_overlay
+                .iter_backgrounds()
+                .map(|(_, frame)| frame.get_hash())
+                .collect();
+            self.background_frame_sources
+                .retain(|frame, _| kept.contains(frame) || drawn_by_a_list.contains(frame));
+        }
         for (slot, inputs, image, deferred) in drawn {
             if deferred {
                 // Asked again on the next frames (its inputs are not taken
@@ -15451,6 +15583,9 @@ impl LayoutWindow {
             let _ = self.apply_content_change(
                 crate::overlay::ContentChange::BackgroundImageCallbackResult { slot, image },
             );
+        }
+        for (slot, outdated) in &outdated {
+            self.show_the_newest_background_frame(*slot, outdated);
         }
 
         // The sheen: the surfaces whose hover drives it, their layers' keys
@@ -15646,22 +15781,12 @@ impl LayoutWindow {
     /// The system's text highlight colour (macOS's pale blue by default):
     /// what a metal reflects where no wallpaper is known.
     fn system_highlight_colour(&self) -> azul_css::props::basic::ColorU {
-        let fallback = azul_css::props::basic::ColorU {
-            r: 0xB3,
-            g: 0xD7,
-            b: 0xFF,
+        use azul_css::{props::basic::ColorU, system::WindowActivation};
+        // The highlight as such, without the page through it.
+        self.system_style.as_deref().map_or(ColorU { r: 0xB3, g: 0xD7, b: 0xFF, a: 255 }, |style| ColorU {
             a: 255,
-        };
-        self.system_style
-            .as_ref()
-            .and_then(|style| {
-                style
-                    .colors
-                    .text_selection_background
-                    .into_option()
-                    .or_else(|| style.colors.selection_background.into_option())
-            })
-            .unwrap_or(fallback)
+            ..style.text_selection(style.mode, WindowActivation::Active).background
+        })
     }
 
     /// The cursor's sheen on material node `node` of `dom`, eased 0..1;
@@ -21331,6 +21456,11 @@ impl LayoutWindow {
         // mode-dependent value "changed" on every rebuild and `animation:
         // all` walked it toward its light value. The layout funnel's own
         // install later finds the same context and returns at once.
+        // The same goes for the size the old tree was laid out in, which its text may be
+        // measured by; the funnel says the new one.
+        if let Some(size) = self.document_size_of(dom_id) {
+            styled_dom.set_document_size(size);
+        }
         let context = self.dynamic_selector_context(&self.current_window_state);
         styled_dom.set_dynamic_selector_context(context);
 
@@ -21945,6 +22075,10 @@ impl LayoutWindow {
         now: Instant,
     ) -> Option<PendingReconciliation> {
         let span_reconcile_dom = crate::probe::Probe::span("reconcile_dom");
+        // As in `begin_reconciliation`; nothing is styled yet, so this only notes it.
+        if let Some(size) = self.document_size_of(dom_id) {
+            styled_dom.set_document_size(size);
+        }
         let (diff, mounted, unmounted, unmatched_new, mut old_node_data, copied) = {
             let old = &self.layout_results.get(&dom_id)?.styled_dom;
             if !old
@@ -27886,6 +28020,29 @@ impl LayoutWindow {
         self.node_identity = config.node_identity;
     }
 
+    /// Take the `user-select` that this window's document inherits from the app's config
+    /// (`AppConfig::user_select`). Every shell calls this beside
+    /// [`Self::set_app_node_identity`]; without it all text can be selected.
+    pub const fn set_app_user_select(&mut self, config: &azul_core::resources::AppConfig) {
+        self.user_select = config.user_select;
+    }
+
+    /// What the root of this window's own document inherits: nothing, but for what the app chose for all its
+    /// windows ([`Self::user_select`]).
+    fn inherited_by_the_document(&self) -> azul_core::prop_cache::InheritedFromHost {
+        use azul_core::prop_cache::{CssPropertyOrigin, CssPropertyWithOrigin};
+        match self.user_select {
+            StyleUserSelect::Auto => Vec::new(),
+            chosen @ (StyleUserSelect::Text | StyleUserSelect::None | StyleUserSelect::All) => vec![(
+                CssPropertyType::UserSelect,
+                CssPropertyWithOrigin {
+                    property: CssProperty::user_select(chosen),
+                    origin: CssPropertyOrigin::Inherited,
+                },
+            )],
+        }
+    }
+
     /// The language this window's text is in: the one the app chose with
     /// `CallbackInfo::set_locale` if it chose one, else the system's.
     ///
@@ -28136,7 +28293,7 @@ impl LayoutWindow {
     /// styles starts from.
     #[must_use]
     pub fn flatten_user_dom_for(&self, dom: Dom, window_state: &FullWindowState) -> StyledDom {
-        self.flatten_user_dom_inheriting(dom, window_state, FORM_SCOPE_ROOT, Vec::new())
+        self.flatten_user_dom_inheriting(dom, window_state, FORM_SCOPE_ROOT, self.inherited_by_the_document())
     }
 
     /// [`Self::style_user_dom_for`] for a DOM whose form controls live in
@@ -28160,7 +28317,7 @@ impl LayoutWindow {
         window_state: &FullWindowState,
         form_scope: u64,
     ) -> StyledDom {
-        self.style_user_dom_inheriting(dom, window_state, form_scope, Vec::new())
+        self.style_user_dom_inheriting(dom, window_state, form_scope, self.inherited_by_the_document())
     }
 
     /// [`Self::style_user_dom_in_scope`] for a DOM HOSTED by a node of another
@@ -28222,7 +28379,7 @@ impl LayoutWindow {
         // it fingerprinted the DOM; the pass is idempotent, a DOM made another way meets it here.
         // The menus the app opened belong to the window's own document, not to a view hosted in it.
         #[cfg(feature = "widgets")]
-        let _ = if form_scope == FORM_SCOPE_ROOT && inherited_from_host.is_empty() {
+        let _ = if form_scope == FORM_SCOPE_ROOT {
             self.present_root_overlays(&mut dom, window_state)
         } else {
             self.present_transient_windows(&mut dom, window_state)
@@ -30123,6 +30280,12 @@ impl LayoutWindow {
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     pub fn apply_text_changeset(&mut self) -> LandedTextEdit {
         let mut landed = LandedTextEdit::default();
+        // The callbacks of a pass read the oldest of its texts (`CallbackInfo::get_text_changeset`): a field that got
+        // several hears once more what stands in it.
+        if self.text_input_manager.pending_changesets.len() > 1 {
+            let fields = self.text_input_manager.pending_changesets.iter().map(|queued| queued.edit.node);
+            self.text_edit_manager.pending_edit_notifications.extend(fields);
+        }
         while let Some(queued) = self.text_input_manager.pending_changesets.pop_front() {
             // An edit the LOCAL user's keyboard landed is an input that asks
             // for its caret to be shown. Another seat's edit shifts the
@@ -31963,33 +32126,49 @@ impl LayoutWindow {
                             (host_used.height - bp.border.top - bp.border.bottom).max(0.0),
                         ),
                     };
-                    // The extent as the HOST sees it: the IFC's fresh extent
-                    // plus the IFC's offset inside the host's padding box
-                    // (the raw copy under-counted by the host's padding).
+                    let is_viewport = solver3::scrollbar::is_viewport_scroller(dom_id, host_dom);
+                    let old_info = tree.warm(host_idx).and_then(|w| w.scrollbar_info);
+                    // The extent as the HOST sees it, by the layout pass's own rule
+                    // (`solver3::visible_overflow`): what the IFC's fresh lines reach
+                    // through every box between the two, a clipping one not at all.
                     // Grow-only for a host that is not the IFC itself: a
                     // document box holds MANY paragraphs, and one paragraph
                     // shrinking cannot prove the whole box shrank — a real
                     // shrink escalates through the used_size check above.
-                    let merged_extent = if host_idx == ifc_idx {
-                        content_extent
+                    let (merged_extent, for_bars) = if host_idx == ifc_idx {
+                        (content_extent, content_extent)
                     } else {
-                        let ifc_origin = layout_result
-                            .calculated_positions
-                            .get(ifc_layout_index)
-                            .copied()
-                            .unwrap_or(host_origin);
-                        let off_x = (ifc_origin.x - scrollport.origin.x).max(0.0);
-                        let off_y = (ifc_origin.y - scrollport.origin.y).max(0.0);
+                        let reach = solver3::visible_overflow::reach_in_ancestor(
+                            &layout_result.styled_dom,
+                            tree,
+                            &layout_result.calculated_positions,
+                            ifc_idx,
+                            host_idx,
+                            content_extent,
+                        )?;
                         let prev = tree
                             .warm(host_idx)
                             .and_then(|w| w.overflow_content_size)
                             .unwrap_or_default();
-                        LogicalSize::new(
-                            prev.width.max(off_x + content_extent.width),
-                            prev.height.max(off_y + content_extent.height),
-                        )
+                        // A bar that stands stays: the extent from before speaks for
+                        // it. Where none stands that extent asked for none.
+                        let stood = old_info.unwrap_or_default();
+                        let held = LogicalSize::new(
+                            if stood.needs_horizontal { prev.width } else { 0.0 },
+                            if stood.needs_vertical { prev.height } else { 0.0 },
+                        );
+                        let span = solver3::visible_overflow::ContentSpan::of(
+                            held,
+                            reach,
+                            &bp,
+                            is_viewport,
+                        );
+                        let merged = LogicalSize::new(
+                            prev.width.max(span.whole.width),
+                            prev.height.max(span.whole.height),
+                        );
+                        (merged, span.for_bars)
                     };
-                    let old_info = tree.warm(host_idx).and_then(|w| w.scrollbar_info);
                     let was =
                         old_info.map_or((false, false), |i| (i.needs_horizontal, i.needs_vertical));
                     let was_reflow = old_info.is_some_and(|i| i.needs_reflow());
@@ -32009,21 +32188,38 @@ impl LayoutWindow {
                         solver3::getters::get_overflow_x(&layout_result.styled_dom, host_dom, &st);
                     let oy =
                         solver3::getters::get_overflow_y(&layout_result.styled_dom, host_dom, &st);
+                    // Against what the layout pass measures it (`compute_scrollbar_info`):
+                    // the content box, and for the viewport's scroller the window with
+                    // the root's margin box in it and a bar that takes no room.
+                    let (needed, room, bar_width) = if is_viewport {
+                        (
+                            solver3::scrollbar::viewport_scroll_extent(for_bars, host_used, &bp.margin),
+                            layout_result.viewport.size,
+                            0.0,
+                        )
+                    } else {
+                        (
+                            for_bars,
+                            bp.inner_size(
+                                host_used,
+                                azul_css::props::layout::LayoutWritingMode::HorizontalTb,
+                            ),
+                            style.reserve_width_px,
+                        )
+                    };
                     let mut now_reqs = solver3::fc::check_scrollbar_necessity(
-                        merged_extent,
-                        scrollport.size,
+                        needed,
+                        room,
                         solver3::cache::to_overflow_behavior(ox),
                         solver3::cache::to_overflow_behavior(oy),
-                        style.reserve_width_px,
+                        bar_width,
                     );
                     now_reqs.visual_width_px = style.visual_width_px;
                     // The bar the style draws - what `compute_scrollbar_info_core`
                     // stores for the layout pass; without it the stored
                     // requirements would scroll with no bar at all.
-                    now_reqs.bar_kind = solver3::scrollbar::ScrollbarKind::from_style(
-                        &style,
-                        solver3::scrollbar::is_viewport_scroller(dom_id, host_dom),
-                    );
+                    now_reqs.bar_kind =
+                        solver3::scrollbar::ScrollbarKind::from_style(&style, is_viewport);
                     let transitioned = was != (now_reqs.needs_horizontal, now_reqs.needs_vertical);
                     Some(HostPlan {
                         host_dom,
@@ -32043,17 +32239,20 @@ impl LayoutWindow {
                 // Publish the extent so `get_content_size` (the registration
                 // pass, the scroll-frame content size, the scrollbar thumb)
                 // reads THIS edit, not the last full layout.
+                let is_viewport = solver3::scrollbar::is_viewport_scroller(dom_id, plan.host_dom);
+                let mut extent = plan.merged_extent;
                 if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
                     if let Some(warm) = layout_result.layout_tree_mut().warm_mut(plan.host_idx) {
                         warm.overflow_content_size = Some(plan.merged_extent);
                     }
+                    extent = layout_result.layout_tree.scroll_extent(plan.host_idx, is_viewport);
                 }
                 if self.settings.window.scroll_contract_trace {
                     eprintln!(
                         "[contract] host={:?} extent={:?} port={:?} was_reflow={} now={:?} \
                          trans={}",
                         plan.host_dom,
-                        plan.merged_extent,
+                        extent,
                         plan.scrollport,
                         plan.was_reflow,
                         plan.now_reqs,
@@ -32069,7 +32268,7 @@ impl LayoutWindow {
                     ),
                     dom_id,
                     plan.host_dom,
-                    plan.merged_extent,
+                    extent,
                 );
                 if !plan.transitioned {
                     // PUBLISH BEFORE CONSUME, in the fast path too. The box
@@ -32081,11 +32280,7 @@ impl LayoutWindow {
                     // keystroke's extent, the reveal stopped exactly one
                     // keystroke short and clipped the character just typed.
                     //
-                    // Not for the viewport's scroller: its extent is the root's
-                    // margin box (`LayoutTree::scroll_extent`), which this
-                    // text-only extent is not; its relayout registers it.
-                    let is_viewport =
-                        solver3::scrollbar::is_viewport_scroller(dom_id, plan.host_dom);
+                    // Not for the viewport's scroller: its relayout registers it.
                     if !is_viewport
                         && self.scroll_manager.update_content_size(
                             dom_id,
@@ -32224,6 +32419,14 @@ impl LayoutWindow {
     /// no restyle, no bar and no focus that it was not made for, and no text on its way to another colour (the text
     /// painted now would have the colour of another moment than the ones around it).
     fn kept_list_is_current(&mut self, dom_id: DomId) -> bool {
+        self.kept_list_lacks_only(dom_id, &BTreeMap::new())
+            && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+    }
+
+    /// Whether the list that is kept for `dom_id` shows the page as it is now but for its texts, carets and selections
+    /// and for the restyle `changed`, which has just been made ([`Self::kept_list_is_current`] knows of none). The
+    /// styles have another generation since: that nothing else is owed is read from what is staged.
+    fn kept_list_lacks_only(&mut self, dom_id: DomId, changed: &azul_core::events::RestyleNodes) -> bool {
         use azul_css::props::property::CssPropertyType as Ty;
         let settled = self
             .layout_results
@@ -32232,24 +32435,29 @@ impl LayoutWindow {
         if settled {
             self.dom_generations.list_looks.remove(&dom_id);
         }
-        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && !nodes.is_empty())
+        let another = |nodes: &[(NodeId, azul_css::props::property::RelayoutScope)]| {
+            nodes.iter().any(|(node, _)| !changed.contains_key(node))
+        };
+        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && another(nodes))
             || self.css_dirty_waiting.get(&dom_id).is_some_and(|nodes| !nodes.is_empty());
         let a_text_fades = dom_id == DomId::ROOT_ID
             && self.css_transitions.iter().any(|fade| {
                 // What a list takes by key, or a box paints outside its text.
                 !matches!(fade.prop_type, Ty::Transform | Ty::Opacity | Ty::BackgroundContent | Ty::BackgroundColor)
             });
-        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+        let around = self.list_look(dom_id).around;
+        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id).is_some_and(|look| look.around == around)
     }
 
-    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in one number: the
-    /// generation of the styles, the theme, the focus, the rings of the seats.
-    fn list_look(&self, dom_id: DomId) -> u64 {
+    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in two numbers: the
+    /// generation of the styles; and the theme, the focus, the rings of the seats.
+    fn list_look(&self, dom_id: DomId) -> ListLook {
         use core::hash::{Hash, Hasher};
         let mut h = azul_core::hash::FastHasher::new();
+        let mut generation = 0;
         if let Some(result) = self.layout_results.get(&dom_id) {
             let styles = result.styled_dom.get_css_property_cache();
-            styles.cascade_epoch.hash(&mut h);
+            generation = styles.cascade_epoch;
             styles
                 .dynamic_context
                 .as_deref()
@@ -32258,7 +32466,7 @@ impl LayoutWindow {
         }
         self.focus_manager.get_focused_node().hash(&mut h);
         format!("{:?}", self.seat_focus_rings()).hash(&mut h);
-        h.finish()
+        ListLook { styles: generation, around: h.finish() }
     }
 
     /// The list of `dom_id` shows the page as it is now ([`Self::kept_list_is_current`]).
@@ -32635,22 +32843,15 @@ impl LayoutWindow {
         let Some(lr) = self.layout_results.get(&dom_id) else {
             return Vec::new();
         };
-        let patched: Vec<String> = lr
-            .display_list
-            .items
-            .iter()
-            .map(|i| format!("{i:?}"))
-            .collect();
+        let shown = |window: &Self, list: &DisplayList| -> Vec<String> {
+            (0..list.items.len()).map(|i| window.shown_item(dom_id, list, i)).collect()
+        };
+        let patched = shown(self, &lr.display_list);
         self.regenerate_display_list_for_dom(dom_id);
         let Some(lr) = self.layout_results.get(&dom_id) else {
             return Vec::new();
         };
-        let wholesale: Vec<String> = lr
-            .display_list
-            .items
-            .iter()
-            .map(|i| format!("{i:?}"))
-            .collect();
+        let wholesale = shown(self, &lr.display_list);
         // `AZ_PATCH_VERIFY_DUMP=<dir>`: write both lists in full, one item per
         // line, so a mismatch can be read side by side (the report below is
         // index-aligned and clipped, which is enough to SEE a drift but not
@@ -32687,6 +32888,29 @@ impl LayoutWindow {
             }
         }
         out
+    }
+
+    /// Item `i` of `list`, a list of `dom_id`, in words, as the renderers show it: a background that is bound to a key
+    /// has the key's colour, whatever colour stands in the item. (A state of the pointer changes the key alone, so a list
+    /// that is kept has the colour of the moment it was built at, and the checks took that for a fault.)
+    pub(crate) fn shown_item(&self, dom_id: DomId, list: &DisplayList, i: usize) -> String {
+        use solver3::display_list::DisplayListItem;
+        let value = || {
+            let _bound = list.color_binding(i)?;
+            let node = list.node_mapping.get(i).copied().flatten()?;
+            self.gpu_state_manager.caches.get(&dom_id)?.color_value(node)
+        };
+        match &list.items[i] {
+            DisplayListItem::Rect { bounds, color, border_radius } => {
+                let item = DisplayListItem::Rect {
+                    bounds: *bounds,
+                    color: value().unwrap_or(*color),
+                    border_radius: *border_radius,
+                };
+                format!("{item:?}")
+            }
+            item => format!("{item:?}"),
+        }
     }
 
     /// Whether the carets of the display lists are drawn NOW: the primary's
@@ -32904,12 +33128,13 @@ impl LayoutWindow {
 
     /// A restyle that changed nothing but the DECORATIONS of a few nodes of `dom_id` - their
     /// background, border colours, shadows (a `:hover { background }` on one label of a map) -
-    /// shown without building the DOM's display list again: each node's background-and-border
-    /// run is painted alone, by the build's own function, and put into the list that is kept
+    /// and the COLOUR of their texts (a link, a row of a menu), shown without building the DOM's
+    /// display list again: each node's background-and-border run and each text is painted alone,
+    /// by the build's own functions, and put into the list that is kept
     /// (`solver3::display_list::node_patch`). Returns `true` when the list now shows the
-    /// styles as they are; `false`, and nothing changed, when it cannot be done this way (a
-    /// property that is no decoration, a node the patch cannot place, a caret or selection
-    /// tween in flight): the caller builds the list ([`Self::regenerate_display_list_for_dom`]).
+    /// styles as they are; `false` when it cannot be done this way (another property, a node
+    /// the patch cannot place, a caret or selection tween in flight): the caller builds the
+    /// list ([`Self::regenerate_display_list_for_dom`]).
     ///
     /// `regenerate_display_list_for_dom` walks every node of the DOM and emits every item
     /// again: 12,470 nodes and 17,495 items for a map view, on every enter and every leave of
@@ -32919,48 +33144,73 @@ impl LayoutWindow {
         dom_id: DomId,
         changed: &azul_core::events::RestyleNodes,
     ) -> bool {
-        use azul_css::props::property::CssPropertyType as Ty;
+        use crate::solver3::display_list::node_patch;
 
+        if changed.is_empty() || !self.display_list_options.patching {
+            return false;
+        }
+        // A caret or selection tween builds its frames from a list built anew.
+        if self.text_edit_manager.tween.is_active() {
+            return false;
+        }
+        let Some(node_patch::RestylePaint { mut boxes, inks }) = node_patch::RestylePaint::of(changed) else {
+            return false;
+        };
+        let texts = {
+            let Some(result) = self.layout_results.get(&dom_id) else {
+                return false;
+            };
+            // Under increased contrast the letters and the borders on a background take the colour they can be seen in
+            // on it: more changes than the box.
+            let read_on_it = solver3::presentation::Presentation::of(&result.styled_dom).more_contrast;
+            if read_on_it && !(boxes.is_empty() && inks.is_empty()) {
+                return false;
+            }
+            if inks.is_empty() {
+                BTreeSet::new()
+            } else {
+                match node_patch::painted_in_the_colour_of(&result.styled_dom, &result.layout_tree, &inks) {
+                    Some(reach) => {
+                        for node in reach.boxes {
+                            boxes.insert(node, node_patch::BoxPaint::Decorations);
+                        }
+                        reach.texts
+                    }
+                    None => return false,
+                }
+            }
+        };
+        if !texts.is_empty() && !self.kept_list_lacks_only(dom_id, changed) {
+            return false;
+        }
+        if !boxes.is_empty() && !self.patch_decorations(dom_id, &boxes) {
+            return false;
+        }
+        if !texts.is_empty() && !self.patch_texts(dom_id, &texts) {
+            return false;
+        }
+        if boxes.is_empty() && texts.is_empty() {
+            // Nothing of it is painted (the pointer's shape, a box that is not shown).
+            self.serve_paint_dirt(dom_id);
+            self.note_list_look(dom_id);
+        }
+        true
+    }
+
+    /// The boxes of [`Self::patch_restyled_decorations`]: the background-and-border runs of `changed` are painted into
+    /// the list, or change by the value of their colour key. `false`: the caller builds the list.
+    fn patch_decorations(
+        &mut self,
+        dom_id: DomId,
+        changed: &BTreeMap<NodeId, solver3::display_list::node_patch::BoxPaint>,
+    ) -> bool {
         use crate::solver3::display_list::node_patch;
 
         /// A restyle that paints the runs of more nodes than this builds the list. (Nodes
         /// whose state colour is a VALUE are not counted: they touch no list.)
         const MAX_NODES: usize = 8;
 
-        if changed.is_empty() || !self.display_list_options.patching {
-            return false;
-        }
-        // What the background-and-border run of a node is painted from, and nothing else is.
-        let decoration = |ty: Ty| {
-            matches!(
-                ty,
-                Ty::BackgroundContent
-                    | Ty::BackgroundColor
-                    | Ty::BackgroundPosition
-                    | Ty::BackgroundSize
-                    | Ty::BackgroundRepeat
-                    | Ty::BorderTopColor
-                    | Ty::BorderRightColor
-                    | Ty::BorderBottomColor
-                    | Ty::BorderLeftColor
-                    | Ty::BoxShadowTop
-                    | Ty::BoxShadowRight
-                    | Ty::BoxShadowBottom
-                    | Ty::BoxShadowLeft
-            )
-        };
-        let only_decorations = changed.values().all(|changes| {
-            !changes.is_empty()
-                && changes.iter().all(|change| {
-                    decoration(change.current_prop.get_type())
-                        && decoration(change.previous_prop.get_type())
-                })
-        });
-        // A caret or selection tween builds its frames from a list built anew.
-        if !only_decorations || self.text_edit_manager.tween.is_active() {
-            return false;
-        }
-
+        let keys_before = self.gpu_state_manager.caches.get(&dom_id).map(GpuValueCache::dl_emission_fingerprint);
         // The light and the colour keys a build of this list runs under.
         let _light = azul_core::light::LightScope::enter(
             self.effective_light(),
@@ -32994,16 +33244,11 @@ impl LayoutWindow {
                 return false;
             };
             let cache = self.gpu_state_manager.caches.get(&dom_id);
-            for (node, changes) in changed {
-                let background_alone = changes.iter().all(|change| {
-                    matches!(
-                        change.current_prop.get_type(),
-                        Ty::BackgroundContent | Ty::BackgroundColor
-                    ) && matches!(
-                        change.previous_prop.get_type(),
-                        Ty::BackgroundContent | Ty::BackgroundColor
-                    )
-                });
+            for (node, paint) in changed {
+                let background_alone = match paint {
+                    node_patch::BoxPaint::Background => true,
+                    node_patch::BoxPaint::Decorations => false,
+                };
                 let bound = background_alone
                     && cache
                         .and_then(|cache| cache.color_key(*node))
@@ -33030,7 +33275,23 @@ impl LayoutWindow {
         // it has - a state's, or one a settled fade left - would bind the run to a colour
         // the cascade does not say. (Only these keys go here: the list is kept, and a
         // rect of another node that is bound to a key shows that key's value.)
+        //
+        // A node the build bound to a state's colour keeps its key, with the colour it has now: a build binds it
+        // again, with a see-through rect while it has no background. (It lost the key here, and the list was no
+        // longer the one a build makes.)
+        let binds_states = self.switches.state_colors_from_the_build();
         for node in &nodes {
+            let stays = binds_states
+                && !fading.contains(node)
+                && self.dom_generations.state_colors.get(&dom_id).is_some_and(|bound| bound.contains(node));
+            let color = (self.layout_results.get(&dom_id).filter(|_| stays))
+                .and_then(|result| solid_background_of(&result.styled_dom, *node));
+            if let (Some(color), Some(cache)) = (color, self.gpu_state_manager.caches.get_mut(&dom_id)) {
+                if cache.color_key(*node).is_some() {
+                    let _before = cache.set_color_value(*node, color);
+                    continue;
+                }
+            }
             if let Some(bound) = self.dom_generations.state_colors.get_mut(&dom_id) {
                 let _was_bound = bound.remove(node);
             }
@@ -33166,13 +33427,23 @@ impl LayoutWindow {
             }
             self.work.note_state_color_writes(by_value.len());
         }
+        // The keys that went are bound by nothing any more and the ones that came are bound: a list that was made for
+        // the keys before is one for the keys there are now. (The next letter found another set of keys than the list
+        // was kept under, and built it.)
+        let keys_now = self.gpu_state_manager.caches.get(&dom_id).map(GpuValueCache::dl_emission_fingerprint);
         if cache_holds_it == Some(true) {
             if let Some(cached) = solver_cache
                 .as_mut()
                 .and_then(|cache| cache.cached_display_list.as_mut())
             {
                 cached.5 = layout_result.display_list.clone();
+                if let (Some(now), true) = (keys_now, Some(cached.2) == keys_before) {
+                    cached.2 = now;
+                }
             }
+        }
+        if dom_id == DomId::ROOT_ID && keys_before.is_some() && self.root_display_list_gpu_fingerprint == keys_before {
+            self.root_display_list_gpu_fingerprint = keys_now;
         }
 
         // The list changed outside a layout pass, as a rebuild of it does: the patch
@@ -33462,19 +33733,22 @@ impl LayoutWindow {
         let items_of = |window: &Self| -> Vec<String> {
             window.layout_results.get(&dom_id).map_or_default(|result| {
                 let list = &result.display_list;
+                // (Not the ground a text run is said to be on, `uniform_text_bgs`: it is a hint, and a state of the
+                // pointer that changes a background by its key leaves the hint of the runs on it as it was.)
                 let beside = |i: usize| {
                     format!(
-                        " of {:?} {:?}, key {:?}, ground {:?}, ink {:?}, selected {:?}",
+                        " of {:?} {:?}, key {:?}, ink {:?}, selected {:?}",
                         list.node_mapping.get(i),
                         list.layout_node_mapping.get(i),
                         list.color_bindings.get(i),
-                        list.uniform_text_bgs.get(i),
                         list.text_ink.get(i),
                         list.text_selection_colors.get(i),
                     )
                 };
-                let mut items: Vec<String> = (list.items.iter().enumerate())
-                    .map(|(i, item)| format!("{item:?}{}", if tables { beside(i) } else { String::new() }))
+                let mut items: Vec<String> = (0..list.items.len())
+                    .map(|i| {
+                        format!("{}{}", window.shown_item(dom_id, list, i), if tables { beside(i) } else { String::new() })
+                    })
                     .collect();
                 items.push(format!("carets {:?}, fixed {:?}", list.carets, list.fixed_position_item_ranges));
                 items
@@ -36621,6 +36895,8 @@ impl LayoutWindow {
             background_callback_inputs,
             // The layers still waiting for a frame follow their nodes.
             background_callbacks_waiting,
+            // Keyed by picture, not by node.
+            background_frame_sources: _,
             // The window's light, keyed by nothing.
             material_light: _,
             background_frames_generation: _,
@@ -36828,6 +37104,7 @@ impl LayoutWindow {
             e2e_commands: _,
             routes: _,
             node_identity: _,
+            user_select: _,
             #[cfg(feature = "icu")]
                 icu_localizer: _,
             // Lifecycle events carry NodeIds, but they are produced BY this very
@@ -37186,10 +37463,63 @@ fn node_custom_properties(
     (core::ptr::from_ref(map), hasher.finish())
 }
 
+/// Where the cursor lights the material that paints `rect` (as its display
+/// list says it) for `node`: the node whose sheen it is, the area whose hover
+/// drives it, and the surface itself, both on the screen as they are now.
+///
+/// A list says where a box is in its scrolled content; the cursor is where it
+/// is in the window. The canvas (`node` is `None`) is the whole window, and its
+/// sheen that of the element whose background it paints. A view's canvas has
+/// none.
+fn sheen_place(
+    lw: &LayoutWindow,
+    dom: DomId,
+    lr: &DomLayoutResult,
+    node: Option<NodeId>,
+    rect: LogicalRect,
+) -> Option<(NodeId, LogicalRect, LogicalRect)> {
+    let Some(node) = node else {
+        if dom != DomId::ROOT_ID {
+            return None;
+        }
+        let tree = &lr.layout_tree;
+        let root = tree.get(LayoutNodeId::new(tree.root))?.dom_node_id?;
+        let state = lr
+            .styled_dom
+            .styled_nodes
+            .as_container()
+            .get(root)
+            .map_or_default(|s| s.styled_node_state);
+        let source = solver3::getters::body_background_propagated_to(&lr.styled_dom, root, &state)
+            .unwrap_or(root);
+        let window = LogicalRect::new(
+            LogicalPosition::zero(),
+            lw.current_window_state.size.dimensions,
+        );
+        return Some((source, window, window));
+    };
+    let id = DomNodeId {
+        dom,
+        node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+    };
+    let moved = lw
+        .get_node_laid_out_bounds_on_screen(id)
+        .zip(lw.get_node_position(id))
+        .map_or(LogicalPosition::zero(), |(now, laid_out)| {
+            LogicalPosition::new(now.origin.x - laid_out.x, now.origin.y - laid_out.y)
+        });
+    let surface = LogicalRect::new(
+        LogicalPosition::new(rect.origin.x + moved.x, rect.origin.y + moved.y),
+        rect.size,
+    );
+    let area = sheen_area(lw, dom, &lr.styled_dom, node).unwrap_or(surface);
+    Some((node, area, surface))
+}
+
 /// The area whose hover drives the sheen of material node `node`: with
 /// `--azul-sheen-area: <name>` the outermost ancestor-or-self carrying the
 /// same name (custom properties inherit, so the name is set once on the
-/// area), its laid-out rect in window logical px. `None` without the
+/// area), its rect on the screen as it is now, logical px. `None` without the
 /// property - the surface's own rect is its area then.
 fn sheen_area(lw: &LayoutWindow, dom: DomId, styled_dom: &StyledDom, node: NodeId) -> Option<LogicalRect> {
     let name_of = |n: NodeId| -> Option<String> {
@@ -37212,11 +37542,10 @@ fn sheen_area(lw: &LayoutWindow, dom: DomId, styled_dom: &StyledDom, node: NodeI
         }
         top = parent;
     }
-    let r = lw.get_node_bounds(dom, top)?;
-    Some(LogicalRect::new(
-        LogicalPosition::new(r.origin.x as f32, r.origin.y as f32),
-        LogicalSize::new(r.size.width as f32, r.size.height as f32),
-    ))
+    lw.get_node_laid_out_bounds_on_screen(DomNodeId {
+        dom,
+        node: NodeHierarchyItemId::from_crate_internal(Some(top)),
+    })
 }
 
 /// What a background layer's callback frame was drawn from

@@ -142,6 +142,7 @@ fn answer(site: &Site, path: &str) -> String {
     match site.route(path, None) {
         Route::File { file, status } => format!("{status} {}", file.path),
         Route::Redirect { to, status } => format!("{status} to {to}"),
+        Route::Folder(to) => format!("301 to {to}"),
         Route::MissingFile(page) => format!("no file, {}", page.map_or("-", |page| page.path.as_str())),
         Route::Missing => "404 -".to_string(),
         Route::Denied(_) => "403".to_string(),
@@ -188,6 +189,39 @@ fn the_templates_of_single_page_apps_answer_their_page_for_pages_and_never_for_f
         assert_eq!(site.dress(page, "/assets/42").cache_control, REVALIDATE, "{name} {files:?}");
         assert_eq!(site.dress(page, "/assets/gone.js").cache_control, REVALIDATE, "{name} {files:?}");
     }
+}
+
+#[test]
+fn an_app_gets_what_is_not_in_its_folder_of_files() {
+    let dir = TempDir::new("azproxy-site");
+    let run = r#""run": { "runtime": { "tool": "node-quickjs", "version": "0.2.5", "sha256": "sha256-812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124" }, "command": ["node", "/app/server/index.mjs"], "workdir": "/app", "env": { "PORT": "${PORT}" }, "mounts": [{ "guest": "/app", "from": "tree" }] }"#;
+    let text = format!(
+        r#"{{ "format": 3, "site": {{ "name": "N", "hosts": ["n.example.org"], "kind": "wasix" }}, {run},
+        "routes": {{ "static": [{{ "prefix": "/", "from": "folder:public" }}], "not_found": "/public/404.html" }},
+        "cache": [{{ "match": "/_nuxt/*", "ttl": "1y", "immutable": true }}], "optimize": {{ "hashed_names": ["/_nuxt/*"] }} }}"#
+    );
+    let signed = azlin_sdt::sitefile::parse(&text, azlin_sdt::pack::AZPROXY_VERSION).unwrap().signed;
+    let names = ["server/index.mjs", "public/_nuxt/a.js", "public/about/index.html", "public/404.html", "public/upload.php", "docs/index.html"];
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, name.as_bytes())).collect();
+    let keys = keyset();
+    let (bytes, _) = container_with(&keys, &signed, SITE, 1, &files);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let site = Site::load(&dir.path().join("v")).unwrap();
+    // What the proxy answers itself; everything else goes to the app.
+    let given = |path: &str| match site.route(path, None) {
+        Route::File { file, .. } | Route::MissingFile(Some(file)) if site.gives(path, file) => answer(&site, path),
+        Route::Redirect { to, .. } | Route::Folder(to) => format!("to {to}"),
+        Route::File { .. } | Route::MissingFile(_) | Route::Missing => "app".to_string(),
+        Route::Denied(_) => "403".to_string(),
+    };
+    assert_eq!(given("/_nuxt/a.js"), "200 public/_nuxt/a.js");
+    assert_eq!((given("/about"), given("/about/")), ("to /about/".to_string(), "200 public/about/index.html".to_string()));
+    for path in ["/", "/api/x", "/_nuxt/gone.js", "/public/_nuxt/a.js", "/server/index.mjs", "/upload.php", "/public/404.html", "/docs", "/docs/"] {
+        assert_eq!(given(path), "app", "{path}");
+    }
+    let script = site.at("_nuxt/a.js").unwrap();
+    assert_eq!(site.address(script), "/_nuxt/a.js");
+    assert_eq!(site.dress(script, "/_nuxt/a.js").cache_control, IMMUTABLE, "the rules speak of addresses");
 }
 
 #[test]
@@ -444,6 +478,7 @@ fn a_packaged_web_lifted_app_answers_every_deep_link_with_its_shell_under_one_po
     let routed = |path: &str| match site.route(path, None) {
         Route::File { file, status } => format!("{} {status}", file.path),
         Route::Redirect { to, status } => format!("redirect {to} {status}"),
+        Route::Folder(to) => format!("redirect {to} 301"),
         Route::Denied(_) => "denied".to_string(),
         Route::MissingFile(_) => "missing file".to_string(),
         Route::Missing => "missing".to_string(),

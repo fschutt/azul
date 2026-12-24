@@ -47,7 +47,7 @@ use azul_core::{
 use azul_css::system::SystemStyle;
 use azul_layout::{
     callbacks::{CallbackChange, CallbackInfo, CallbackInfoRefData, ExternalSystemCallbacks},
-    window::{LayoutWindow, MAX_EVENT_RECURSION_DEPTH},
+    window::{LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
     window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
@@ -1474,36 +1474,10 @@ impl Runner {
 
         let mut result = dismissal;
 
-        // ── 2. INCREMENTAL `:hover` RESTYLE ──────────────────────────────
-        // Enter/leave targets of THIS pass, restyled now so pure-CSS `:hover`
-        // rules take effect without a DOM regeneration.
-        {
-            let mut per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange> = BTreeMap::new();
-            for ev in &synthetic_events {
-                let is_enter = ev.event_type == azul_core::events::EventType::MouseEnter;
-                let is_leave = ev.event_type == azul_core::events::EventType::MouseLeave;
-                if !is_enter && !is_leave {
-                    continue;
-                }
-                let Some(node) = ev.target.node.into_crate_internal() else {
-                    continue;
-                };
-                let entry = per_dom.entry(ev.target.dom).or_insert_with(|| {
-                    azul_core::styled_dom::HoverChange {
-                        left_nodes: Vec::new(),
-                        entered_nodes: Vec::new(),
-                    }
-                });
-                if is_enter {
-                    entry.entered_nodes.push(node);
-                } else {
-                    entry.left_nodes.push(node);
-                }
-            }
-            if !per_dom.is_empty() {
-                result = result.max(apply_hover_restyle(&mut self.layout_window, per_dom));
-            }
-        }
+        // ── 2. `:hover` AND `:active` ────────────────────────────────────
+        // The targets of THIS pass, restyled now so pure-CSS rules take effect without a DOM
+        // regeneration: the shells' own function.
+        result = result.max(self.layout_window.show_pointer_states(&synthetic_events));
 
         // The hit test the callbacks (and the click-to-focus pass below) see.
         let hit_test_for_dispatch = self
@@ -2052,6 +2026,29 @@ impl Runner {
             result = result.max(apply_focus_restyle(lw, old_focus, new_focus));
         }
         result
+    }
+
+    /// The DLL's `tell_recorded_text`: the callbacks of its field hear of the text that was just recorded before it
+    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: they are told
+    /// when they have landed ([`LayoutWindow::apply_text_changeset`]).
+    fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
+        use azul_core::{callbacks::Update, events::EventProvider};
+
+        let now = self.now();
+        let events = self.layout_window.text_input_manager.get_pending_events(now);
+        if events.len() != 1 {
+            return (ProcessEventResult::DoNothing, RecordedText::Accepted);
+        }
+        let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
+        if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
+        if !vetoed {
+            return (result, RecordedText::Accepted);
+        }
+        // No later pass may land it.
+        self.layout_window.text_input_manager.clear_changeset();
+        (result, RecordedText::Vetoed)
     }
 
     /// Port of `PlatformWindow::dispatch_events_propagated`
@@ -4115,36 +4112,10 @@ impl Runner {
                     return ProcessEventResult::DoNothing;
                 }
 
-                let now = self.now();
-                let text_events: Vec<_> = affected_nodes
-                    .keys()
-                    .map(|dom_node_id| {
-                        azul_core::events::SyntheticEvent::new(
-                            azul_core::events::EventType::Input,
-                            azul_core::events::EventSource::User,
-                            *dom_node_id,
-                            now.clone(),
-                            azul_core::events::EventData::None,
-                        )
-                    })
-                    .collect();
-
-                let mut result = ProcessEventResult::DoNothing;
-                let (text_changes_result, text_update, text_prevent_default, _) =
-                    self.dispatch_events_propagated(&text_events);
-                // A callback veto kills the recorded edit — same as the DLL:
-                // clearing it also stops any later apply from landing it late.
-                if text_prevent_default {
-                    self.layout_window.text_input_manager.clear_changeset();
-                    return result.max(text_changes_result);
-                }
-                result = result.max(text_changes_result);
-                if matches!(
-                    text_update,
-                    azul_core::callbacks::Update::RefreshDom
-                        | azul_core::callbacks::Update::RefreshDomAllWindows
-                ) {
-                    result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+                // A callback veto kills the recorded edit - same as the DLL.
+                let (result, told) = self.tell_recorded_text();
+                if told == RecordedText::Vetoed {
+                    return result;
                 }
 
                 let landed = self.layout_window.apply_pending_text_and_reveal();
@@ -4363,8 +4334,10 @@ impl Runner {
                 PasteOutcome::Text => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
                 PasteOutcome::Structural => ProcessEventResult::ShouldIncrementalRelayout,
             });
-            // A plain paste RECORDS its text (`process_text_input`); a shell
-            // lands it with the rest of the pass, an op has no pass after it.
+            // A plain paste RECORDS its text (`process_text_input`), which is told
+            // as typed text is; an op has no pass after it that would land it.
+            let (heard, _) = self.tell_recorded_text();
+            result = result.max(heard);
             let landed = self.layout_window.apply_pending_text_and_reveal();
             result = result.max(landed.event_result());
         }
@@ -4943,6 +4916,15 @@ impl Runner {
             // set. Without this arm the runner fell through to DoNothing, so
             // the headless harness could not see the device bug at all.
             DefaultAction::ActivateFocusedElement { target } => {
+                // Pressed until the key goes up (`show_pointer_states`), as in the shells.
+                let mut pressed_look = ProcessEventResult::DoNothing;
+                if let Some(node) = target.node.into_crate_internal() {
+                    self.layout_window.focus_manager.pressed_by_key = true;
+                    pressed_look = self.layout_window.restyle_pressed(
+                        &BTreeMap::from([(target.dom, vec![node])]),
+                        azul_layout::state_looks::PressedBefore::Stay,
+                    );
+                }
                 let click = azul_core::events::SyntheticEvent::new(
                     azul_core::events::EventType::Click,
                     azul_core::events::EventSource::User,
@@ -4951,7 +4933,7 @@ impl Runner {
                     azul_core::events::EventData::None,
                 );
                 let (r, _update, _, _) = self.dispatch_events_propagated(&[click]);
-                (r, false)
+                (pressed_look.max(r), false)
             }
             // An arrow key that spatial navigation turned into a SCROLL of a
             // named container. Port of the dll arm, through the same
@@ -5273,61 +5255,6 @@ fn drive_the_caret_timer(layout_window: &mut LayoutWindow, action: azul_layout::
         }
         CursorBlinkTimerAction::NoChange => {}
     }
-}
-
-/// Port of the DLL's `apply_hover_restyle` (`.../common/event.rs`): apply this
-/// pass's `MouseEnter` / `MouseLeave` targets to the styled DOM so pure-CSS
-/// `:hover` rules take effect without a DOM regeneration.
-fn apply_hover_restyle(
-    layout_window: &mut LayoutWindow,
-    changes_per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange>,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    for (dom_id, hover_change) in changes_per_dom {
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            hover_change
-                .left_nodes
-                .iter()
-                .chain(hover_change.entered_nodes.iter())
-                .copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result =
-            layout_result
-                .styled_dom
-                .restyle_on_state_change(None, Some(hover_change), None);
-        // Before the empty check, as in the shell: a property in mid-fade is
-        // invisible to the restyle's diff, and its reversal is still owed.
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-        // As the shell does: the layout pass that follows lays out the nodes this names.
-        layout_window.stage_css_dirty(dom_id, &restyle_result);
-        let r = if restyle_result.gpu_only_changes {
-            ProcessEventResult::ShouldReRenderCurrentWindow
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                // The list of the DOM the pointer entered or left (a `VirtualView`'s
-                // child), not the root's.
-                repaint_restyled_dom(layout_window, dom_id)
-            } else {
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-        result = result.max(r);
-    }
-    result
 }
 
 /// Port of `parse_node_type_from_str` (dll/.../common/event.rs) — the `insert_node`
@@ -5695,6 +5622,7 @@ fn run_e2e_tests_in_one_window_with_workers(
         Some((data, config)) => {
             runner.layout_window.set_app_e2e(config);
             runner.layout_window.set_app_node_identity(config);
+            runner.layout_window.set_app_user_select(config);
             data
         }
         None => scenario_state(),
@@ -8326,6 +8254,49 @@ mod tests {
         );
     }
 
+    /// What a field tells its app of the scenario's paste, and of the undo behind it, is the text that stands in it.
+    #[test]
+    fn a_text_area_tells_its_app_a_scenarios_paste_and_its_undo() {
+        use crate::widgets::{
+            text_area::{TextArea, TextAreaOnTextInputCallbackType, TextAreaState},
+            text_input::{OnTextInputReturn, TextInputValid},
+        };
+
+        extern "C" fn hears(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+            if let Some(mut heard) = data.downcast_mut::<Vec<String>>() {
+                heard.push(state.get_text());
+            }
+            OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
+        }
+
+        let mut heard = RefAny::new(Vec::<String>::new());
+        let mut dom = Dom::create_body()
+            .with_child(TextArea::create().with_on_text_input(heard.clone(), hears as TextAreaOnTextInputCallbackType).dom());
+        let (css, _) = azul_css::parser2::new_from_str("body { width: 400px; height: 200px; }");
+        let styled_dom = StyledDom::create(&mut dom, css);
+        let mac = azul_core::window::mac_shortcut_conventions();
+        let primary = serde_json::json!({ "ctrl": !mac, "meta": mac });
+        let test: super::E2eTest = serde_json::from_value(serde_json::json!({
+            "name": "a_paste_is_told",
+            "setup": { "window_width": 400, "window_height": 200, "dpi": 96 },
+            "steps": [
+                { "op": "wait_frame" },
+                { "op": "click", "selector": ".__azul-native-text-area-container" },
+                { "op": "wait_frame" },
+                { "op": "paste", "text": "pasted" },
+                { "op": "wait_frame" },
+                { "op": "key_down", "key": "z", "modifiers": primary.clone() },
+                { "op": "key_up", "key": "z", "modifiers": primary },
+                { "op": "wait_frame" }
+            ]
+        }))
+        .expect("scenario json");
+        let (result, _runner) = run_e2e_test_keeping_runner(&test, Some(styled_dom));
+        assert_eq!(result.status, "pass", "{:#?}", result.steps);
+        let heard = heard.downcast_ref::<Vec<String>>().map(|heard| heard.clone());
+        assert_eq!(heard, Some(vec!["pasted".to_string(), String::new()]));
+    }
+
     /// User decision D2 (2026-10-05): the debug server's `focus_node` focuses
     /// like the engine's `FocusTarget::Id` (FIX9-INPUT 3.2) - a node that
     /// cannot hold focus (the row an app named around a widget's field) hands
@@ -9022,6 +8993,12 @@ mod close_protocol_tests {
 #[cfg(test)]
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
+
+// ==== the prompt of an empty field goes only while that field is edited ====
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "prompts_of_many_fields_tests.rs"]
+mod prompts_of_many_fields_tests;
 
 // ==== the invariant X6 of `assert_manager_invariants` and the focus rule it rests on ====
 // A text session needs no focus, and an editing session ends with the focus of its host.

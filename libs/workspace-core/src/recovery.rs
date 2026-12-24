@@ -63,6 +63,9 @@ pub struct RecoveryFile {
     /// When the code was made, in seconds since 1970.
     pub made: u64,
     pub kept: Vec<Kept>,
+    /// The marks of the copies that are in the newest backup ([`crate::recovery_copy`]).
+    #[serde(default)]
+    pub backed_up: Vec<String>,
 }
 
 /// A key as the file keeps it.
@@ -190,7 +193,7 @@ impl RecoveryFile {
         let key = STANDARD.encode(&public.bytes);
         let by_code = mark_of_code(code, account, &key, now)?;
         let signature = sig::sign(&Policy::default(), keys, SIGN_DOMAIN, &message(account, &key, now, &by_code), rng).map_err(|e| failed(e.code()))?;
-        Ok(RecoveryFile { header: Header::plain(Kind::File, VERSION), account: account.to_string(), key, by_code, signature: STANDARD.encode(signature.to_bytes()), made: now, kept: Vec::new() })
+        Ok(RecoveryFile { header: Header::plain(Kind::File, VERSION), account: account.to_string(), key, by_code, signature: STANDARD.encode(signature.to_bytes()), made: now, kept: Vec::new(), backed_up: Vec::new() })
     }
 
     /// Whether the account with the public key `account` made this file.
@@ -206,6 +209,17 @@ impl RecoveryFile {
     #[must_use]
     pub fn has(&self, service: &str, name: &str) -> bool {
         self.kept.iter().any(|kept| kept.service == service && kept.name == name)
+    }
+
+    /// A backup was saved with every copy that is in this file.
+    pub fn all_backed_up(&mut self) {
+        self.backed_up = self.kept.iter().map(|kept| kept.mark.clone()).collect();
+    }
+
+    /// Whether the newest backup has the copy of this key that is here now.
+    #[must_use]
+    pub fn is_backed_up(&self, service: &str, name: &str) -> bool {
+        self.kept.iter().any(|kept| kept.service == service && kept.name == name && self.backed_up.contains(&kept.mark))
     }
 
     /// Whether it keeps this key whole: a program with the key of the account made the copy, and nobody changed it.

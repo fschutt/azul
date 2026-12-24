@@ -25,10 +25,9 @@ use super::{
 use crate::{
     edge::{IMMUTABLE, REVALIDATE},
     site::{Encoding, Route, Site, SiteFile},
+    webclient::is_runtime,
 };
 
-/// The folders of a version whose files the browser loads to run the site: always in memory, whatever their size.
-pub static RUNTIME: [&str; 3] = ["_azl/rt/", "_azl/app/", "_azl/sw"];
 /// The most bytes of one version that stay in memory whatever happens; past them the files are answered as every other file.
 const MOST_BYTES: usize = 128 * 1024 * 1024;
 /// A file that a page loads is held up to this size, and the ones of a version up to this many bytes and files.
@@ -66,12 +65,6 @@ impl Pins {
     }
 }
 
-/// Whether a file is one that the browser needs to run the site.
-#[must_use]
-pub fn is_runtime(path: &str) -> bool {
-    RUNTIME.iter().any(|folder| path.starts_with(folder)) && !path.ends_with(".toml")
-}
-
 /// Whether a file of the version before is still given: the name says what is in it (the digest of the content stands in it), and the live
 /// version knows nothing of the path, or has only its page to say there (the page of an app that takes every address). A page that a visitor has
 /// open asks for such files. Everything else is what the live version says.
@@ -82,7 +75,7 @@ pub fn outlives(live: &Site, address: &str) -> bool {
         && match live.route(address, None) {
             Route::Missing | Route::MissingFile(_) => true,
             Route::File { file, status } => status == 404 || is_page(&file.path),
-            Route::Redirect { .. } | Route::Denied(_) => false,
+            Route::Redirect { .. } | Route::Folder(_) | Route::Denied(_) => false,
         }
 }
 
@@ -93,7 +86,7 @@ fn plain(path: &str) -> bool {
 
 /// The addresses at which `file` is answered with 200 as it is: its own, and its folder when it is the page of one.
 fn addresses(site: &Site, file: &SiteFile) -> Vec<String> {
-    let own = format!("/{}", file.path);
+    let own = site.address(file);
     if is_runtime(&file.path) {
         return if plain(&own) { vec![own] } else { Vec::new() };
     }
@@ -178,8 +171,8 @@ pub fn files_of(site: &Site, loads: &BTreeSet<String>, pins: &Pins) -> Files {
         }
     }
     if has_app {
-        for path in loads {
-            let Some(file) = site.get(path.trim_start_matches('/')).filter(|file| !is_runtime(&file.path) && !file.path.starts_with("_azl/") && file.size <= LOADED_FILE_BYTES) else { continue };
+        for path in loads.iter().filter(|path| !path.trim_start_matches('/').starts_with("_azl/")) {
+            let Some(file) = site.at(path.trim_start_matches('/')).filter(|file| !is_runtime(&file.path) && !file.path.starts_with("_azl/") && file.size <= LOADED_FILE_BYTES) else { continue };
             if loaded < LOADED_BYTES {
                 loaded += add(file, true, true);
             }

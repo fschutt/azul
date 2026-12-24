@@ -33,6 +33,7 @@ t-89b4e88fd7 = Die Wochenansicht mit Datumsnavigator und Kalendern links und far
 t-8a3edc0440 = Das Formular zum Verbinden einer Datenquelle, mit den Feldern eines S3-Laufwerks, ausgefüllt mit Beispielwerten.
 t-8d2686b993 = Die intelligenten Listen und die Listen links, und die Aufgaben von „Heute“ in Abschnitten.
 t-9518b020a5 = Der Kanal „general“ auf einem Handy: die Nachrichten mit Reaktionen, einer Thread-Zeile und einer Datei, die schmale Leiste der Unterhaltungen und das Eingabefeld am Fuß.
+t-fb52685c95 = Die erste Seite des Assistenten, der die Apps installiert, mit zwei Feldern für einen eigenen Speicherserver und eine Team-Drive-ID.
 t-fed8992c53 = Ein Tag auf einem Handy, mit farbigen Terminen.
 t-9aa73ae46d = Zusammenarbeit
 t-ba62c1cc1c = Ein Reiseplan mit der Gliederung und den Formaten in der Seitenleiste und dem ersten Tab über der Seite.

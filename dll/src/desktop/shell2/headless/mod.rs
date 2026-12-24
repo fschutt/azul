@@ -11,6 +11,7 @@
 //! Core state lives in `CommonWindowState`, `CpuBackend`, `event_queue`, and
 //! `pending_window_creates`.
 
+use crate::desktop::shell2::common::window_top::WindowMove;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -41,6 +42,7 @@ use crate::{
         shell2::common::{
             accessibility::A11yActionQueue,
             app_shared::AppShared,
+            clipboard::ClipboardPayload,
             debug_server::{self, LogCategory},
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
             WindowError,
@@ -286,6 +288,9 @@ pub struct HeadlessWindow {
     /// the last generation this window rebuilt for.
     regenerate_all: Arc<std::sync::atomic::AtomicU64>,
     regenerate_all_seen: u64,
+    /// What was copied or cut in one of the app's windows. The clipboard of the computer is its user's: a window that nobody sees
+    /// reads nothing from it and writes nothing to it.
+    clipboard: Arc<Mutex<Option<ClipboardPayload>>>,
     /// Config snapshot (needed for spawning sub-windows).
     config: AppConfig,
     /// Icon provider (shared across all windows).
@@ -429,6 +434,7 @@ impl HeadlessWindow {
             serial: NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             regenerate_all: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             regenerate_all_seen: 0,
+            clipboard: Arc::default(),
             config,
             icon_provider,
             font_registry,
@@ -1086,6 +1092,7 @@ impl HeadlessWindow {
                     }
                     child.common.owner_window_id = owner;
                     child.regenerate_all = self.regenerate_all.clone();
+                    child.clipboard = self.clipboard.clone();
                     child.regenerate_all_seen = self
                         .regenerate_all
                         .load(std::sync::atomic::Ordering::SeqCst);
@@ -2272,13 +2279,26 @@ impl HeadlessWindow {
 // PlatformWindow trait implementation
 
 impl PlatformWindow for HeadlessWindow {
-    /// Headless has no window manager to hand a drag to.
-    fn handle_begin_interactive_move(&mut self) {}
+    /// Nobody sees a headless window. It answers as a desktop does, so that a scene goes on as it would there.
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::BySystem
+    }
 
     /// A headless window plays no sound and no haptic: the `SoundManager` records the requests
     /// (`assert_sound`) and the drain marks them `skipped:headless`.
     fn plays_system_sounds(&self) -> bool {
         false
+    }
+
+    fn write_clipboard_payload(&mut self, payload: &ClipboardPayload) -> bool {
+        self.clipboard.lock().is_ok_and(|mut held| {
+            *held = Some(payload.clone());
+            true
+        })
+    }
+
+    fn read_clipboard_payload(&mut self) -> Option<ClipboardPayload> {
+        self.clipboard.lock().ok()?.clone()
     }
 
     /// Marks all other windows sharing this app's generation counter to rebuild on their next
@@ -12651,6 +12671,9 @@ mod tests {
     // AZ_E2E / AZ_DEBUG host coverage (`tests/e2e_host.rs`).
     mod e2e_host;
 
+    // A drag and a double click at the top of the window (`tests/the_top_of_a_window_moves_and_zooms_it.rs`).
+    mod the_top_of_a_window_moves_and_zooms_it;
+
     // Permission-bearing node subscription under its own node id (`tests/permission_probe.rs`).
     mod permission_probe;
 
@@ -12774,6 +12797,10 @@ mod tests {
     // A rebuild that only adds or changes a context menu opens the new menu
     // (`tests/context_menu_rebuild.rs`).
     mod context_menu_rebuild;
+
+    // The menu of a right click opens at the pointer, the menu of a node where the node is on
+    // the screen (`tests/a_menu_opens_where_it_was_asked_for.rs`).
+    mod a_menu_opens_where_it_was_asked_for;
 
     // A context menu's item counts into the model a rebuild's merge kept
     // (`tests/dataset_merge_repoint.rs`).

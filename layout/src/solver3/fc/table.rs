@@ -1170,6 +1170,7 @@ pub(crate) fn analyze_table_structure<T: ParsedFontTrait>(
         tree,
         &table_ctx.column_boxes,
         table_ctx.column_box_end(),
+        ctx.viewport_size,
     );
     let definite_columns = column_widths
         .iter()

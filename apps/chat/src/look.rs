@@ -309,7 +309,7 @@ const SHEET: &str = r"
 .c-text.kept { white-space: pre-wrap; }
 .c-text.gone { font-style: italic; color: $faint; }
 .c-text.waits { color: $faint; }
-.c-note { font-size: 0.6875rem; color: $faint; margin-left: 5px; }
+.c-note { font-size: 0.6875rem; color: $faint; margin-left: 5px; user-select: none; }
 .c-at { color: $accent; background: $accentsoft; border-radius: 4px; padding: 0px 3px; font-weight: 600; }
 .c-mood { font-size: 19px; line-height: 1; }
 .c-quote { display: flex; flex-direction: row; align-items: center; margin-bottom: 2px; font-size: 0.8125rem; color: $muted; cursor: pointer;

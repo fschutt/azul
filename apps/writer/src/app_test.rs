@@ -336,6 +336,28 @@ fn a_document_that_nobody_changed_stays_closed_when_its_write_fails() {
 }
 
 #[test]
+fn a_text_that_was_taken_back_stays_when_both_of_its_writes_fail_and_the_first_one_reached_the_file() {
+    let mut st = state();
+    let one = saved("x", "one").saved;
+    // "one" was removed and written so, the removal was taken back, and the document closed: "one" waits for the first write.
+    st.closed_files.insert(String::from("a"), ClosedFile { text: one.clone(), by: Writers::One });
+    st.queued_saves.push((String::from("a"), one.clone(), 0));
+    st.keep_unwritten("a", "");
+    assert!(st.open.is_empty(), "its own write answers for it");
+    let (_, text, _) = st.take_queued("a").expect("it waited");
+    st.keep_unwritten("a", &text);
+    assert!(st.doc_by_id("a").is_some_and(|d| d.markdown() == one) && st.has_unwritten_changes());
+    // Everything was removed while a longer text was on its way, and no write landed: the empty one is tried again.
+    let mut st = state();
+    st.closed_files.insert(String::from("a"), ClosedFile { text: one, by: Writers::One });
+    st.queued_saves.push((String::from("a"), String::new(), 0));
+    st.keep_unwritten("a", "one and two\n");
+    let (_, text, _) = st.take_queued("a").expect("it waited");
+    st.keep_unwritten("a", &text);
+    assert!(st.has_unwritten_changes());
+}
+
+#[test]
 fn a_shared_document_whose_write_failed_after_it_was_closed_comes_back_with_changes_and_no_older_file() {
     use azlin_together_ui::program::Program as _;
     let mut st = state();

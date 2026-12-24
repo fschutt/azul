@@ -1,6 +1,6 @@
 //! The ticket call: what is previewed is what is sent, one call and never a second, the key is in
 //! the headers only, every failure has words, and the key store keeps the ticket key apart from the
-//! key that orders servers. The transport records the calls; nothing here reaches a real provider.
+//! one an earlier version kept for servers. The transport records the calls; nothing here reaches a real provider.
 
 use std::sync::Mutex;
 
@@ -91,7 +91,7 @@ fn the_preview_is_the_text_that_is_sent_cut_to_the_cap_of_the_provider() {
         let shown = preview(entry, &ticket).expect("a preview");
         let api = entry.ticket_api.value.expect("a call");
         assert_eq!((shown.provider, shown.method, shown.url.as_str(), shown.scope), (entry.name, "POST", api.url, api.scope), "{id}");
-        assert_eq!(shown.wider_than_order_scope, api.wider_than_order_scope);
+        assert_eq!(shown.own_key, api.own_key);
         assert!(shown.subject.chars().count() <= api.summary_max as usize, "{id}");
         assert!(shown.body.chars().count() <= api.description_max as usize, "{id}");
         assert!(shown.body.contains("port 25") && shown.body.contains("example.org"), "{id}");
@@ -274,24 +274,24 @@ fn the_urls_of_the_code_are_the_urls_of_the_table() {
 }
 
 #[test]
-fn the_key_store_keeps_the_ticket_key_apart_from_the_key_that_orders_servers() {
+fn the_key_store_keeps_the_ticket_key_apart_from_the_one_an_earlier_version_kept_for_servers() {
     let keyring = MemoryKeyring::new();
     let entry = of("linode").expect("a row");
     assert!(load_key(entry, &keyring).expect("reads").is_none());
-    // the token that orders servers is found and said to be that
-    TokenVault::new(&keyring).save(ProviderId::Linode, &Secret::new("order-token-AAAA1111")).expect("saved");
+    // the token of an earlier version is found and said to be that
+    keyring.set(&crate::vm::token::entry_name(ProviderId::Linode), "servers-token-AAAA1111").expect("set");
     let (found, source) = load_key(entry, &keyring).expect("reads").expect("a key");
-    assert_eq!(source, Source::Order);
-    assert!(matches!(&found, TicketKey::Token(t) if t.expose() == "order-token-AAAA1111"));
-    // a key saved for tickets wins and leaves the order token alone
+    assert_eq!(source, Source::Servers);
+    assert!(matches!(&found, TicketKey::Token(t) if t.expose() == "servers-token-AAAA1111"));
+    // a key saved for tickets wins and leaves the other token alone
     save_key(entry, &token(), &keyring).expect("saved");
     let (found, source) = load_key(entry, &keyring).expect("reads").expect("a key");
     assert_eq!(source, Source::Ticket);
     assert!(matches!(&found, TicketKey::Token(t) if t.expose() == TOKEN));
-    assert_eq!(TokenVault::new(&keyring).load(ProviderId::Linode).expect("reads").expect("kept").expose(), "order-token-AAAA1111");
-    // forgetting it brings the order token back
+    assert_eq!(TokenVault::new(&keyring).load(ProviderId::Linode).expect("reads").expect("kept").expose(), "servers-token-AAAA1111");
+    // forgetting it brings the other token back
     forget_key(entry, &keyring).expect("forgotten");
-    assert_eq!(load_key(entry, &keyring).expect("reads").expect("a key").1, Source::Order);
+    assert_eq!(load_key(entry, &keyring).expect("reads").expect("a key").1, Source::Servers);
     forget_key(entry, &keyring).expect("a missing entry is no error");
 }
 
@@ -318,7 +318,13 @@ fn an_ovhcloud_key_is_kept_whole_and_never_shared_with_the_dns_key() {
 #[test]
 fn what_is_typed_for_a_key_is_checked() {
     assert_eq!(token_key("has a space").expect_err("a space").key, "azworkspace-vm-token-shape");
-    assert_eq!(token_key("").expect_err("empty").key, "azworkspace-vm-token-shape");
+    let long = "a".repeat(TOKEN_MAX + 1);
+    for bad in ["", "   ", "tab\there", "new\nline", "bell\u{7}", "\u{fc}ber", "token\u{200b}", long.as_str()] {
+        let refused = token_key(bad).expect_err("no token");
+        assert_eq!((refused.key.as_str(), refused.get("max")), ("azworkspace-vm-token-shape", Some(TOKEN_MAX.to_string().as_str())), "{bad:?}");
+    }
+    let pasted = token_key("  a-token-0123456789\r\n").expect("the spaces and the line end of a paste are dropped");
+    assert!(matches!(pasted, TicketKey::Token(token) if token.expose() == "a-token-0123456789"));
     assert_eq!(ovh_key("", "s", "c", "eu").expect_err("no application key").key, "azworkspace-prov-key-missing");
     assert_eq!(ovh_key("a", "", "c", "eu").expect_err("no secret").key, "azworkspace-prov-key-missing");
     assert_eq!(ovh_key("a", "s", "", "eu").expect_err("no consumer key").key, "azworkspace-prov-key-missing");

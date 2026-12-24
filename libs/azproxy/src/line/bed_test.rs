@@ -16,12 +16,13 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    counts::Rate,
     plan::{Mail, MailTo, Plan, Target, Who},
     reach::{is_public, Reach},
     Functions, Line, Mailer, Most, Outside,
 };
 use crate::{
+    clock::Clock,
+    edge::Rate,
     limits::Limits,
     proxy_protocol::Trusted,
     relay::{
@@ -30,7 +31,7 @@ use crate::{
         store::{BrowserAccess, RelayConfig, WritePolicy},
         Relay, VisitorClaims,
     },
-    server::{Clock, Mode, Server, Shared, Stop},
+    server::{Mode, Server, Shared, Stop},
     site::Site,
     sites::Sites,
     sqlgate::{

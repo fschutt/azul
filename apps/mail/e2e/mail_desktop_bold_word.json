@@ -1,0 +1,190 @@
+[
+  {
+    "name": "azmail_desktop_a_bold_word_shows_and_keeps_the_line",
+    "description": "Under Flora bold words of a mail being written are set in EB Garamond's bold, because Calmet UI has none, and the line keeps its height.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "simulate_open",
+        "urls": [
+          "mailto:mia@example.org?subject=Shopping&body=Milk%2C%20bread%20and%20jam"
+        ]
+      },
+      {
+        "op": "wait",
+        "ms": 2500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "in_window",
+        "window_id": "azmail-compose-1",
+        "steps": [
+          {
+            "op": "set_theme",
+            "theme": "flora"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_settled",
+            "timeout_ms": 8000
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "assert_layout",
+            "selector": "#__azmail_compose_body-0",
+            "property": "height",
+            "expected": 21.0,
+            "tolerance": 0.05
+          },
+          {
+            "op": "click",
+            "selector": "#__azmail_compose_body-0"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_settled",
+            "timeout_ms": 8000
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "key_down",
+            "key": "a",
+            "modifiers": {
+              "ctrl": true,
+              "shift": false,
+              "alt": false,
+              "meta": true
+            }
+          },
+          {
+            "op": "key_up",
+            "key": "a",
+            "modifiers": {
+              "ctrl": false,
+              "shift": false,
+              "alt": false,
+              "meta": false
+            }
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_settled",
+            "timeout_ms": 8000
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "key_down",
+            "key": "b",
+            "modifiers": {
+              "ctrl": true,
+              "shift": false,
+              "alt": false,
+              "meta": true
+            }
+          },
+          {
+            "op": "key_up",
+            "key": "b",
+            "modifiers": {
+              "ctrl": false,
+              "shift": false,
+              "alt": false,
+              "meta": false
+            }
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "wait_settled",
+            "timeout_ms": 8000
+          },
+          {
+            "op": "wait_frame"
+          },
+          {
+            "op": "assert_exists",
+            "selector": ".__azul-rte-bold"
+          },
+          {
+            "op": "assert_layout",
+            "selector": "#__azmail_compose_body-0",
+            "property": "height",
+            "expected": 21.0,
+            "tolerance": 0.05
+          },
+          {
+            "op": "take_screenshot"
+          }
+        ]
+      }
+    ]
+  }
+]

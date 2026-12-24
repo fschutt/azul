@@ -39,6 +39,7 @@ mod wizard;
 mod ws;
 mod ws_actions;
 mod ws_alerts;
+mod ws_area;
 mod ws_backends;
 mod ws_certificate;
 mod ws_buy;
@@ -51,6 +52,7 @@ mod ws_cloudflare;
 mod ws_connect;
 mod ws_claims;
 mod ws_close;
+mod ws_commands;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_mac_test.rs"]
@@ -97,6 +99,7 @@ mod ws_fakes;
 mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;
+mod ws_flow;
 mod ws_frame;
 mod ws_group_sheets;
 mod ws_access;
@@ -216,12 +219,13 @@ mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
-mod ws_sshagent;
-mod ws_sshagent_ui;
+mod ws_key_work;
+mod ws_keys_ui;
 mod ws_sshkeys;
 mod ws_sshkeys_ui;
 mod ws_settings;
 mod ws_sheet;
+mod ws_shown;
 mod ws_suspend;
 mod ws_sync;
 mod ws_updates;
@@ -230,6 +234,7 @@ mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
 mod ws_waiting;
+mod ws_who;
 mod ws_zone;
 mod ws_zone_ui;
 mod ws_vm_fakes;
@@ -257,8 +262,10 @@ use azul::{
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
+    at_login,
     azlin_config::{self, AzlinConfig, UpdatesSection},
     l10n::{t, t_args, Arg},
+    login_item::Names,
     one_program,
     shortcuts::Shortcut,
     ui as kit,
@@ -272,9 +279,9 @@ use crate::{
 };
 
 /// The names `--screen` takes. Every start opens the frame of the workspace; the names of the old screens open
-/// the section that took their place (`apps` and `settings`: Updates; `wizard`: the Overview, whose card starts the
+/// the section that took their place (`apps` and `channel`: Updates; `wizard`: the Overview, whose card starts the
 /// install).
-pub const SCREENS: [&str; 6] = ["auto", "workspace", "wizard", "apps", "settings", "updates"];
+pub const SCREENS: [&str; 7] = ["auto", "workspace", "wizard", "apps", "channel", "settings", "updates"];
 
 /// What azlin-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
@@ -303,6 +310,9 @@ pub const SHORTCUTS: [Shortcut; 3] = [
     Shortcut::new("azworkspace-shortcuts", "Escape", "azworkspace-shortcut-escape"),
 ];
 
+/// What the item is called that starts AzWorkspace at login.
+const LOGIN_ITEM: Names = Names { label: "io.azlin.workspace", entry: "io.azlin.workspace", script: "AzWorkspace" };
+
 /// How often the apps' "Update now" requests are looked for.
 const POLL_MS: u64 = 3_000;
 /// How long the periodic check waits after the last one, with auto-update on.
@@ -318,7 +328,8 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     let updates = |view| (Section::Updates, ws_monitor::tab_of(Section::Updates, view).unwrap_or(0));
     match name {
         Some("apps" | "updates") => updates(View::Apps),
-        Some("settings") => updates(View::Channel),
+        Some("channel") => updates(View::Channel),
+        Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
         _ => (Section::Overview, 0),
@@ -328,7 +339,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
 /// Puts a start's window where [`start_place`] says: the frame on that section, the install closed.
 pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     let (section, tab) = start_place(name, applying);
-    m.install_open = false;
+    m.ws.flows.hide();
     if section != m.ws.section || tab != m.ws.tab {
         m.ws.open_section(section);
         // Not every tab of a section is always there.
@@ -337,13 +348,13 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     }
 }
 
-/// Puts the window of a start where `wish` says. A folder to deploy waits until its form can show ([`ws_waiting`]).
+/// Puts the window of a start where `wish` says. A folder of AzDrive waits until its form or its jobs can show ([`ws_waiting`]).
 fn take_wish(m: &mut Manager, wish: Wish) {
     match wish {
         Wish::Window => begin(m, None, false),
         Wish::Screen(name) => begin(m, Some(&name), false),
         Wish::Update(_) => begin(m, None, true),
-        Wish::Deploy(_) => {
+        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => {
             begin(m, None, false);
             ws_waiting::add(&mut m.ws, wish);
         }
@@ -384,11 +395,12 @@ pub(crate) fn shows(m: &Manager) -> Shows {
 /// The name scripts know the open place by (`AZWORKSPACE_SCREEN`): the install, the apps and the update settings
 /// keep the names of the screens they were, any other page is the workspace.
 pub(crate) fn place_name(m: &Manager) -> &'static str {
-    if m.install_open {
+    if m.ws.flows.shown() == Some(ws_flow::Flow::Apps) {
         return "wizard";
     }
     match (m.ws.section, m.ws.view()) {
-        (ws_nav::Section::Updates, ws_nav::View::Channel) => "settings",
+        (ws_nav::Section::Updates, ws_nav::View::Channel) => "channel",
+        (ws_nav::Section::Settings, ws_nav::View::General) => "settings",
         (ws_nav::Section::Updates, ws_nav::View::Apps) => "apps",
         _ => "workspace",
     }
@@ -436,8 +448,6 @@ pub(crate) struct Manager {
     pub(crate) keys: &'static [&'static str],
     /// The machine's rollout cohort (kept in the config).
     pub(crate) cohort: u8,
-    /// The install of apps is open over the page (the Overview's card started it).
-    pub(crate) install_open: bool,
     /// The installed apps are the invented ones of a scene: Update finishes at once, nothing is fetched.
     pub(crate) sample_apps: bool,
     pub(crate) wizard: wizard::Wizard,
@@ -460,16 +470,12 @@ pub(crate) struct Manager {
     /// How the last answer that was taken stands.
     pub(crate) storage_save: storage::Save,
     pub(crate) about_open: bool,
-    /// The wizard's "Exit Setup?" question is open.
-    pub(crate) confirm_cancel: bool,
     /// The question before the window closes while work runs.
     pub(crate) closing: ws_close::Closing,
     /// An app is updated, taken back or removed now.
     pub(crate) changing: bool,
     /// One of them could not be.
     pub(crate) apps_failed: bool,
-    /// An install of the apps ended while another page was on show: its last page was not seen yet.
-    pub(crate) install_unseen: bool,
     /// The app the "Uninstall ...?" question is about (open while `Some`).
     pub(crate) confirm_uninstall: Option<&'static model::AppEntry>,
     /// The running job checks: the rows say "Checking".
@@ -510,7 +516,6 @@ impl Manager {
             updates,
             keys: &[],
             cohort: 1,
-            install_open: false,
             sample_apps: false,
             apps: Vec::new(),
             busy: false,
@@ -521,10 +526,8 @@ impl Manager {
             storage_wrong: None,
             storage_save: storage::Save::default(),
             about_open: false,
-            confirm_cancel: false,
             confirm_uninstall: None,
             closing: ws_close::Closing::default(),
-            install_unseen: false,
             changing: false,
             apps_failed: false,
             checking: false,
@@ -535,9 +538,10 @@ impl Manager {
     }
 }
 
-/// Whether `dom` or a box inside it has the id `id`.
+/// Whether `dom` or a box inside it has the id `id`, or a list of commands in it has the command `id` (a button that is in a menu now).
 pub(crate) fn has_id(dom: &Dom, id: &str) -> bool {
-    dom.root.has_id(AzString::from(id)) || dom.children.as_slice().iter().any(|c| has_id(c, id))
+    let offer = format!("{}{id}", azul_appkit::commands::OFFERS);
+    dom.root.has_id(AzString::from(id)) || dom.root.has_class(offer.as_str()) || dom.children.as_slice().iter().any(|c| has_id(c, id))
 }
 
 /// The places of the config `config`: its folder is the Azlin folder; the shortcuts' folders
@@ -571,20 +575,8 @@ fn places_for(config: PathBuf, updates: &UpdatesSection) -> Places {
 
 // ==== The window ====
 
-/// The About box, the question before the install is left and the one before an app is removed: modals the window
-/// always carries.
+/// The About box and the question before an app is removed: modals the window always carries.
 fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
-    let question = MessageBox::create(
-        MessageBoxKind::Question,
-        AzString::from(t("azworkspace-exit-title")),
-        AzString::from(t("azworkspace-exit-text")),
-    )
-    .with_buttons(
-        azul_appkit::l10n::labels(&["azworkspace-yes", "azworkspace-no"]),
-        1,
-    )
-    .with_on_event(app.clone(), on_confirm)
-    .dom();
     let uninstall = MessageBox::create(
         MessageBoxKind::Question,
         AzString::from(t_args(
@@ -610,11 +602,6 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     .with_on_event(app.clone(), on_about)
     .dom();
     vec![
-        Modal::create(question)
-            .with_title(AzString::from(t("azworkspace-install-title")))
-            .with_open(m.confirm_cancel)
-            .with_on_close(app.clone(), on_modal_close)
-            .dom(),
         Modal::create(uninstall)
             .with_title(AzString::from(t("azworkspace-title")))
             .with_open(m.confirm_uninstall.is_some())
@@ -772,8 +759,7 @@ fn job_finished(m: &mut Manager, kind: JobKind) -> After {
     let installed = wizard::installs(&m.wizard);
     if installed {
         wizard::finished(&mut m.wizard);
-        if !m.install_open {
-            m.install_unseen = true;
+        if m.ws.flows.shown() != Some(ws_flow::Flow::Apps) {
             let (done, failed) = (m.wizard.progress.done, m.wizard.progress.failed);
             m.ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-install-ended").arg("count", done.saturating_sub(failed)).arg("failed", failed));
         }
@@ -836,29 +822,6 @@ extern "C" fn on_confirm_uninstall(
     Update::RefreshDom
 }
 
-extern "C" fn on_confirm(
-    mut data: RefAny,
-    _info: CallbackInfo,
-    event: StandardDialogEvent,
-) -> Update {
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    match (event.kind, event.index) {
-        (StandardDialogEventKind::Button, 0) => {
-            // the install is left; the window stays
-            println!("AZWORKSPACE_CANCELLED");
-            m.confirm_cancel = false;
-            wizard::close(&mut m);
-            Update::RefreshDom
-        }
-        _ => {
-            m.confirm_cancel = false;
-            Update::RefreshDom
-        }
-    }
-}
-
 extern "C" fn on_about(
     mut data: RefAny,
     _info: CallbackInfo,
@@ -876,7 +839,6 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
         return Update::DoNothing;
     };
     m.about_open = false;
-    m.confirm_cancel = false;
     m.confirm_uninstall = None;
     Update::RefreshDom
 }
@@ -900,8 +862,7 @@ extern "C" fn on_away(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-/// F1 opens the About box; Escape closes it (or the exit question), else asks to exit the
-/// wizard - an installer's Cancel.
+/// F1 opens the About box; Escape closes it (or a sheet, or a question), else it is Cancel of the flow that is shown.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let key = info
         .get_current_keyboard_state()
@@ -937,23 +898,39 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         info.prevent_default();
         return Update::RefreshDom;
     }
+    // Enter and Escape are the main button and Cancel of a flow that is shown
+    let has_focus = info.get_focused_node().into_option().is_some();
+    let nothing_over = !m.about_open && m.confirm_uninstall.is_none();
+    let button = key.filter(|_| nothing_over).and_then(|key| ws_flow::button_of(&m.ws, key, info.is_system_back(), has_focus));
+    if let Some(button) = button {
+        let leaves = info.is_system_back() && ws_flow::press_of(m, &app, button).is_none();
+        if leaves {
+            m.ws.flows.hide();
+        }
+        drop(guard);
+        info.prevent_default();
+        return if leaves { Update::RefreshDom } else { ws_flow::press(&mut data, &mut info, button) };
+    }
     match key {
+        // the settings, as in every Azlin app
+        Some(VirtualKeyCode::Comma) if info.get_key_modifiers().primary_down() && nothing_over => {
+            drop(guard);
+            info.prevent_default();
+            return ws_actions::run(&mut data, &mut info, ws_actions::Act::Open(ws_nav::Section::Settings));
+        }
         Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
-        Some(VirtualKeyCode::Escape) if m.about_open || m.confirm_cancel || m.confirm_uninstall.is_some() => {
+        Some(VirtualKeyCode::Escape) if m.about_open || m.confirm_uninstall.is_some() => {
             m.about_open = false;
-            m.confirm_cancel = false;
             m.confirm_uninstall = None;
         }
         Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.close_sheet(),
-        // Escape asks before the install is left, as its Cancel does
-        Some(VirtualKeyCode::Escape) if m.install_open => wizard::cancel(m),
         // the system's BACK arrives as an Escape
         Some(VirtualKeyCode::Escape) if info.is_system_back() && m.ws.step_back() => {}
-        Some(VirtualKeyCode::F5) if m.ws.view() == ws_nav::View::Fleet && !m.install_open => {
+        Some(VirtualKeyCode::F5) if m.ws.view() == ws_nav::View::Fleet && m.ws.flows.shown().is_none() => {
             drop(guard);
             return ws_actions::run(&mut data, &mut info, ws_actions::Act::Fleet(ws_fleet::FleetAct::Look));
         }
-        Some(VirtualKeyCode::F5) if m.ws.section == ws_nav::Section::Updates && !m.install_open => apps::check_all(m, &mut info, &app),
+        Some(VirtualKeyCode::F5) if m.ws.section == ws_nav::Section::Updates && m.ws.flows.shown().is_none() => apps::check_all(m, &mut info, &app),
         Some(VirtualKeyCode::F5) => {
             drop(guard);
             return ws_actions::run(&mut data, &mut info, ws_actions::Act::CheckNow);
@@ -975,6 +952,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let holder = m.holder.take();
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
+    at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     if let Some(holder) = holder {
         one_program::watch_wishes(holder, &mut info, app.clone(), on_wish);
     }
@@ -1007,9 +985,6 @@ pub fn start() {
     if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
         std::process::exit(ws_secrets::answer_azci());
     }
-    // `AzWorkspace agent`: the key agent of the login item, without a window (`ws_sshagent::headless`).
-    let agent_mode = argv.first().is_some_and(|a| a == "agent");
-    let argv: Vec<String> = if agent_mode { argv.into_iter().skip(1).collect() } else { argv };
     // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
     if azlin_start_mode::asks_for_help(&argv) {
         azlin_start_mode::print_help(&usage::usage(&SPEC));
@@ -1057,9 +1032,6 @@ pub fn start() {
     let storage = model::read_storage(&shared);
     let mut updates = shared.updates;
     let places = places_for(config_path, &updates);
-    if agent_mode {
-        std::process::exit(ws_sshagent::headless(places.azlin_dir.clone()));
-    }
     let wish = match (wish, &args.screen) {
         (Wish::Window, Some(name)) => Wish::Screen(name.clone()),
         (wish, _) => wish,
@@ -1128,7 +1100,6 @@ pub fn start() {
         updates,
         keys: azul_appkit::anchors::UPDATE_ROOT_KEYS,
         cohort,
-        install_open: false,
         sample_apps,
         apps,
         busy: false,
@@ -1139,9 +1110,7 @@ pub fn start() {
         storage_wrong: None,
         storage_save: storage::Save::default(),
         about_open: false,
-        confirm_cancel: false,
         closing: ws_close::Closing::default(),
-        install_unseen: false,
         changing: false,
         apps_failed: false,
         confirm_uninstall: None,

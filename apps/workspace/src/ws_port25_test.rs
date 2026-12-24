@@ -12,7 +12,7 @@ use azul_storage::{
 use azworkspace_core::{
     admin_model::sample,
     stalwart_plan::Secret,
-    vm::{model::ProviderId as VmProvider, token::TokenVault},
+    vm::{model::ProviderId as VmProvider, token::{entry_name, TokenVault}},
 };
 
 use super::*;
@@ -394,10 +394,10 @@ fn the_sheet_asks_the_key_store_and_says_whether_a_key_is_there_and_which() {
     let mut ws = linode_window();
     press(&mut ws, Port25Act::OpenTicket);
     assert_eq!((ws.mail_ui.port25.step.clone(), ws.mail_ui.port25.key), (Step::Ready, KeyView::Missing));
-    // the key that orders servers is found and said to be that
-    TokenVault::new(ws.services.keyring.as_ref()).save(VmProvider::Linode, &Secret::new("order-token-AAAA1111")).expect("saved");
+    // the key of an earlier version for its servers is found and said to be that
+    ws.services.keyring.set(&entry_name(VmProvider::Linode), "order-token-AAAA1111").expect("saved");
     press(&mut ws, Port25Act::OpenTicket);
-    assert_eq!(ws.mail_ui.port25.key, KeyView::Found(Source::Order));
+    assert_eq!(ws.mail_ui.port25.key, KeyView::Found(Source::Servers));
     // a key made for tickets wins
     ws.services.keyring.set(&port25_ticket::entry_name(linode()), "ticket-token-BBBB2222").expect("set");
     press(&mut ws, Port25Act::OpenTicket);
@@ -438,14 +438,14 @@ fn a_key_with_a_space_is_refused_and_nothing_is_stored() {
 }
 
 #[test]
-fn forgetting_the_key_for_tickets_brings_back_the_key_that_orders_servers() {
+fn forgetting_the_key_for_tickets_brings_back_the_key_of_the_servers() {
     let mut ws = linode_window();
-    TokenVault::new(ws.services.keyring.as_ref()).save(VmProvider::Linode, &Secret::new("order-token-AAAA1111")).expect("saved");
+    ws.services.keyring.set(&entry_name(VmProvider::Linode), "order-token-AAAA1111").expect("saved");
     ws.services.keyring.set("azworkspace/ticket-key/linode", "ticket-token-BBBB2222").expect("set");
     press(&mut ws, Port25Act::OpenTicket);
     assert_eq!(ws.mail_ui.port25.key, KeyView::Found(Source::Ticket));
     press(&mut ws, Port25Act::ForgetKey);
-    assert_eq!(ws.mail_ui.port25.key, KeyView::Found(Source::Order));
+    assert_eq!(ws.mail_ui.port25.key, KeyView::Found(Source::Servers));
     assert!(ws.services.keyring.get("azworkspace/ticket-key/linode").expect("reads").is_none());
     assert!(TokenVault::new(ws.services.keyring.as_ref()).load(VmProvider::Linode).expect("reads").is_some());
     assert_eq!(notice(&ws), Some("azworkspace-port25-key-forgotten"));
@@ -615,7 +615,7 @@ fn a_shut_port_offers_the_list_of_providers_and_then_the_ticket_of_the_one_picke
     // Linode asks for a name: the page says so instead of showing a ticket
     pick(&mut m.ws, "linode");
     let dom = card_dom(&m);
-    has(&dom, &["workspace-port25-provider", "workspace-port25-change", "workspace-port25-purpose", "workspace-port25-contact", "workspace-port25-volume", "workspace-port25-ticket-missing", "workspace-port25-filed"]);
+    has(&dom, &["workspace-port25-provider", "workspace-port25-pick-hetzner", "workspace-port25-purpose", "workspace-port25-contact", "workspace-port25-volume", "workspace-port25-ticket-missing", "workspace-port25-filed"]);
     has_not(&dom, &["workspace-port25-send", "workspace-port25-copy"]);
     m.ws.drafts.mail.set(MailField::ContactName, "Ada Lovelace");
     let dom = card_dom(&m);

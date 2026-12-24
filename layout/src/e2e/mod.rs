@@ -29,6 +29,13 @@ mod in_window;
 #[cfg(all(test, feature = "std"))]
 mod in_window_tests;
 
+// What a window's interface says to a mouse while scenes run: which words can be selected, what can be pressed and
+// what the pointer shows over it (`AZ_E2E_INTERFACE`).
+#[cfg(feature = "std")]
+mod interface;
+#[cfg(all(test, feature = "std"))]
+mod interface_tests;
+
 // NaN and infinity as JSON: the strings an op takes for them and a response
 // writes for them, since JSON itself has no way to spell them.
 mod float_words;

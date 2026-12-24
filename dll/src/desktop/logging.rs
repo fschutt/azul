@@ -5,6 +5,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use azul_core::{log_filter, rust_log::RustLog};
 use log::LevelFilter;
 
+use super::panic_hooks::Report;
+
 /// Whether to show a message box to the user when a panic occurs.
 pub(super) static SHOULD_ENABLE_PANIC_HOOK: AtomicBool = AtomicBool::new(false);
 
@@ -105,9 +107,9 @@ pub fn set_up_logging(log_level: LevelFilter) {
     }
 }
 
-/// Installs the panic hook to print to stdout, log to file, and show an error dialog
-/// unless running `unattended` (where a modal dialog would hang).
-pub(super) fn set_up_panic_hooks(unattended: bool) {
+/// Installs the panic hook that prints to stdout, logs to file and shows an error dialog, as far as the
+/// app asked for it (`panic_hooks::Report`). Called by `panic_hooks::stand` alone.
+pub(super) fn set_up_panic_hooks() {
     use std::panic::{self, PanicInfo};
 
     use backtrace::{Backtrace, BacktraceFrame};
@@ -276,7 +278,12 @@ pub(super) fn set_up_panic_hooks(unattended: bool) {
             .join("\r\n")
     }
 
-    panic::set_hook(Box::new(move |panic_info| panic_fn(panic_info, unattended)));
+    let before = panic::take_hook();
+    panic::set_hook(Box::new(move |panic_info| match Report::asked() {
+        Report::NotAsked => before(panic_info),
+        Report::LogOnly => panic_fn(panic_info, true),
+        Report::LogAndDialog => panic_fn(panic_info, false),
+    }));
 }
 
 // Built-in default stderr logger (dependency-free for lean `build-dll` builds without `fern_logger`).

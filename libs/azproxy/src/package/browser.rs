@@ -238,7 +238,7 @@ static DATA: [&str; 8] = ["json", "html", "htm", "xml", "yml", "yaml", "neon", "
 
 /// Whether PHP reads a file of this name: a script, or a text that a script opens.
 fn is_code(path: &str) -> bool {
-    azrun::forward::runs_as_code(path) || has_ending(path, &TEMPLATES) || has_ending(path, &DATA)
+    azrun::words::runs_as_code(path) || has_ending(path, &TEMPLATES) || has_ending(path, &DATA)
 }
 
 /// The code of a site, by its paths below the folder that the app sees.
@@ -358,7 +358,7 @@ impl<'a> Code<'a> {
 
     /// Whether a visitor gets the file at its own address.
     fn is_public(&self, path: &str) -> bool {
-        !azrun::forward::runs_as_code(path) && self.address(path).is_some_and(|address| self.meta.routes.statics.iter().any(|route| route.from == Source::Tree && address.starts_with(&route.prefix)))
+        !azrun::words::runs_as_code(path) && self.address(path).is_some_and(|address| self.meta.routes.statics.iter().any(|route| route.from == Source::Tree && address.starts_with(&route.prefix)))
     }
 
     /// Whether a file belongs to code that others wrote and that a page may load at any time, by an autoloader or by a name of the database.
@@ -373,7 +373,7 @@ impl<'a> Code<'a> {
     /// Whether a file may go out when a page reaches it. A text beside the code may be the data of the site: it goes only when it is a template, part
     /// of a library, or public anyway.
     fn may_go(&self, path: &str) -> bool {
-        azrun::forward::runs_as_code(path) || has_ending(path, &TEMPLATES) || self.is_library(path) || self.is_public(path)
+        azrun::words::runs_as_code(path) || has_ending(path, &TEMPLATES) || self.is_library(path) || self.is_public(path)
     }
 
     /// The settings of PHP: the file that the command names with `-c`, then its `-d` words.
@@ -402,7 +402,7 @@ impl<'a> Code<'a> {
                 found.values.append(values);
                 continue;
             }
-            let doubts = if own && azrun::forward::runs_as_code(path) { doubts(path, &bytes) } else { Vec::new() };
+            let doubts = if own && azrun::words::runs_as_code(path) { doubts(path, &bytes) } else { Vec::new() };
             if let Some((line, why)) = doubts.into_iter().find(|(line, _)| !public.iter().any(|ack| ack == path || *ack == format!("{path}:{line}"))) {
                 found.out.insert((*path).to_string(), (line, why.to_string()));
             }
@@ -418,7 +418,7 @@ impl<'a> Code<'a> {
             // A page is a script at the top, the index of a folder, or one that an entry of `pages` takes. Every other script goes out only when a page
             // reaches it.
             let is_page = |path: &str| {
-                azrun::forward::runs_as_code(path) && !self.is_library(path) && !is_own(path)
+                azrun::words::runs_as_code(path) && !self.is_library(path) && !is_own(path)
                     && self.address(path).is_some_and(|address| plans.of(&address).runs == Runs::Browser && (!address[1..].contains('/') || address.ends_with("/index.php") || plans.route_of(&address).is_some()))
             };
             starts.extend(self.files.keys().filter(|path| is_page(path)).map(|path| (*path).to_string()));
@@ -498,7 +498,7 @@ impl<'a> Code<'a> {
             let texts: Vec<&str> = tokens[at + 1..end].iter().filter_map(|token| if let Tok::Str(Some(text)) = &token.tok { Some(text.as_str()) } else { None }).collect();
             let Some(last) = texts.last() else { continue };
             let whole = texts.concat();
-            let hit = [whole.as_str(), last].iter().filter(|name| azrun::forward::runs_as_code(name)).find_map(|name| places.iter().map(|place| tidy(&format!("{place}{}", name.trim_start_matches('/')))).find(|path| self.has(path)));
+            let hit = [whole.as_str(), last].iter().filter(|name| azrun::words::runs_as_code(name)).find_map(|name| places.iter().map(|place| tidy(&format!("{place}{}", name.trim_start_matches('/')))).find(|path| self.has(path)));
             if let Some(hit) = hit {
                 out.push(hit);
                 continue;
@@ -506,7 +506,7 @@ impl<'a> Code<'a> {
             for folder in texts.iter().filter(|text| text.ends_with('/') && text.len() > 1) {
                 let inside = places.iter().map(|place| tidy(&format!("{place}{}", folder.trim_start_matches('/')))).find(|dir| self.files.range(dir.as_str()..).next().is_some_and(|(path, _)| path.starts_with(dir.as_str())));
                 if let Some(dir) = inside.filter(|dir| dir.len() > 1) {
-                    out.extend(self.files.range(dir.as_str()..).take_while(|(path, _)| path.starts_with(dir.as_str())).filter(|(path, _)| !path[dir.len()..].contains('/') && azrun::forward::runs_as_code(path)).take(64).map(|(path, _)| (*path).to_string()));
+                    out.extend(self.files.range(dir.as_str()..).take_while(|(path, _)| path.starts_with(dir.as_str())).filter(|(path, _)| !path[dir.len()..].contains('/') && azrun::words::runs_as_code(path)).take(64).map(|(path, _)| (*path).to_string()));
                 }
             }
         }
@@ -523,7 +523,7 @@ impl<'a> Code<'a> {
             if gone(&path) || !self.has(&path) || !self.may_go(&path) || (self.wordpress && !named && path.starts_with(&admin)) || !seen.insert(path.clone()) {
                 continue;
             }
-            if azrun::forward::runs_as_code(&path) {
+            if azrun::words::runs_as_code(&path) {
                 waiting.extend(self.included(&path, &self.read(&path)?).into_iter().map(|path| (path, false)));
             }
             order.push(path);
@@ -552,11 +552,11 @@ impl<'a> Code<'a> {
         let used = self.used(&gone)?;
         let here: HashSet<&str> = used.iter().map(String::as_str).collect();
         // Beside what the pages reach: the libraries, and the templates, whose names are made at run time.
-        let later: Vec<&str> = code.iter().copied().filter(|path| !here.contains(path) && !gone(path) && (self.is_library(path) || !azrun::forward::runs_as_code(path) && !self.wordpress)).collect();
+        let later: Vec<&str> = code.iter().copied().filter(|path| !here.contains(path) && !gone(path) && (self.is_library(path) || !azrun::words::runs_as_code(path) && !self.wordpress)).collect();
         let total: u64 = here.iter().chain(&later).filter_map(|path| self.files.get(path)).map(|file| file.len).sum();
         let all = !self.wordpress && total <= ALL_HERE;
         let staying = |wanted: &dyn Fn(&str) -> bool| self.files.keys().copied().filter(|path| wanted(path) && !here.contains(path) && !later.contains(path) && !found.out.contains_key(*path) && !self.stays(path) && !is_own(path)).collect::<Vec<_>>();
-        for (list, what) in [(staying(&|path| azrun::forward::runs_as_code(path)), "scripts are reached by no page that runs in the browser"), (staying(&|path| has_ending(path, &DATA)), "files may be data of the site")] {
+        for (list, what) in [(staying(&|path| azrun::words::runs_as_code(path)), "scripts are reached by no page that runs in the browser"), (staying(&|path| has_ending(path, &DATA)), "files may be data of the site")] {
             if !list.is_empty() {
                 added.warnings.push(format!("{} {what}, so they stay on the server: {}{}", list.len(), list.iter().take(8).copied().collect::<Vec<_>>().join(", "), if list.len() > 8 { ", ..." } else { "" }));
             }
@@ -599,9 +599,9 @@ impl<'a> Code<'a> {
         }
         found.values = Values::default();
         // The scan knows the usual forms of a secret and no others, so the person reads the names of what goes out, before it does.
-        let code_of_site = |path: &str| (azrun::forward::runs_as_code(path) || !self.is_public(path)) && !path.starts_with(".azl/") && !self.is_library(path);
+        let code_of_site = |path: &str| (azrun::words::runs_as_code(path) || !self.is_public(path)) && !path.starts_with(".azl/") && !self.is_library(path);
         let own: Vec<&str> = items.keys().map(String::as_str).filter(|path| code_of_site(path)).collect();
-        let libraries = items.keys().filter(|path| self.is_library(path) && azrun::forward::runs_as_code(path)).count();
+        let libraries = items.keys().filter(|path| self.is_library(path) && azrun::words::runs_as_code(path)).count();
         let shown = format!(
             "every visitor can read these {} files of the code: {}{}{}",
             own.len(),
@@ -644,7 +644,7 @@ impl<'a> Code<'a> {
             "secrets": secret.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
             "ini": ini,
             "writable": writable,
-            "compile": used.iter().filter(|path| azrun::forward::runs_as_code(path)).take(MOST_COMPILED).map(|path| format!("{}/{path}", self.root)).collect::<Vec<_>>(),
+            "compile": used.iter().filter(|path| azrun::words::runs_as_code(path)).take(MOST_COMPILED).map(|path| format!("{}/{path}", self.root)).collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -675,7 +675,7 @@ ob_start(static function (string $azHtml): string {
         let plugins = self.served("wp-content/plugins/");
         let themes = self.served("wp-content/themes/");
         let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-        for path in paths.filter(|path| azrun::forward::runs_as_code(path)) {
+        for path in paths.filter(|path| azrun::words::runs_as_code(path)) {
             let part = [&plugins, &themes].into_iter().find_map(|folder| Some(format!("{folder}{}", path.strip_prefix(folder.as_str())?.split_once('/')?.0)));
             let who = match part {
                 Some(part) => part,

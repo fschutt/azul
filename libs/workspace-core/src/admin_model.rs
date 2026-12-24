@@ -30,6 +30,7 @@ use crate::{
     ssh::{valid_host, HostKey, HostKeyRecord},
     ssh_keys::KeyRef,
     stalwart_plan::{Release, StepId, StepState},
+    who::Who,
     words::{Outcome, Words},
 };
 
@@ -215,11 +216,7 @@ pub struct Server {
     /// The OpenSSH version the last look read on the server (`OpenSSH_9.6p1`); empty: not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub openssh: String,
-    /// The server was ordered with a host key the app made ([`crate::vm::cloud_init`]): the
-    /// provider has seen it, so the first session replaces it with a key the server makes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub host_key_from_order: bool,
-    /// The number of the order this server came from, in the journal of the orders ([`crate::vm::order::VmIntent::seq`]). An address can
+    /// The number of the order this server came from, when an earlier version ordered it ([`crate::vm::ordered::VmIntent::seq`]). An address can
     /// belong to another server later, this number cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
@@ -256,7 +253,6 @@ impl Server {
             programs: Vec::new(),
             classical_key: None,
             openssh: String::new(),
-            host_key_from_order: false,
             order: None,
         }
     }
@@ -630,6 +626,9 @@ pub struct Workspace {
     /// The databases a provider hosts and the workspace is connected to. Old files have none. Left out of the file while there never was one.
     #[serde(default, skip_serializing_if = "crate::databases::Databases::is_empty")]
     pub databases: crate::databases::Databases,
+    /// Who the person at this account is: what the window shows from the start. Left out of the file until the question is answered.
+    #[serde(default, skip_serializing_if = "Who::is_open")]
+    pub who: Who,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -666,7 +665,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), who: Who::NotSaid, onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 
@@ -799,7 +798,6 @@ impl Workspace {
             server.kex_rule = None;
             server.host_key = None;
             server.host_key_record = None;
-            server.host_key_from_order = false;
             server.ipv4 = None;
             server.checks.clear();
             server.checked_at = 0;
@@ -973,26 +971,40 @@ impl Workspace {
     /// No such person, or the change would leave no owner (`azworkspace-model-last-owner`), or none who can open the workspace
     /// (`azworkspace-model-last-owner-account`).
     pub fn set_role(&mut self, address: &str, role: Role) -> Outcome<()> {
-        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
-        if role != Role::Owner {
-            self.keeps_an_owner_without(at)?;
-        }
+        let at = self.may_have_role(address, role)?;
         self.people[at].role = role;
         Ok(())
     }
 
+    /// Whether [`Workspace::set_role`] would do it, whoever asks: a button that cannot do its work says so before it is pressed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::set_role`].
+    pub fn check_role(&self, address: &str, role: Role) -> Outcome<()> {
+        self.may_have_role(address, role).map(|_at| ())
+    }
+
+    fn may_have_role(&self, address: &str, role: Role) -> Outcome<usize> {
+        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+        if role != Role::Owner {
+            self.keeps_an_owner_without(at)?;
+        }
+        Ok(at)
+    }
+
     /// Whether the workspace still has an owner without the person at `at`: another one, and one who can act when this person can. An owner without
-    /// an account of his own cannot open the workspace.
+    /// an account of his own cannot open the workspace. The account that made the workspace and has no entry among the people is an owner who can.
     fn keeps_an_owner_without(&self, at: usize) -> Outcome<()> {
         let person = &self.people[at];
-        if person.role != Role::Owner {
+        if person.role != Role::Owner || self.maker.is_some() {
             return Ok(());
         }
         let mut others = self.people.iter().enumerate().filter(|(other, p)| *other != at && p.role == Role::Owner).map(|(_, p)| p).peekable();
         if others.peek().is_none() {
             return Err(Words::new("azworkspace-model-last-owner"));
         }
-        if person.account.is_some() && self.maker.is_none() && !others.any(|p| p.account.is_some()) {
+        if person.account.is_some() && !others.any(|p| p.account.is_some()) {
             return Err(Words::new("azworkspace-model-last-owner-account"));
         }
         Ok(())
@@ -1073,13 +1085,57 @@ impl Workspace {
         Ok(())
     }
 
-    /// The account that made the workspace is the person with this address from now on. Nothing happens when it is one already.
-    pub fn maker_is(&mut self, address: &str) {
-        if let Some(person) = self.people.iter_mut().find(|person| person.address().eq_ignore_ascii_case(address.trim())) {
-            if let Some(maker) = self.maker.take() {
-                person.account = Some(maker);
-            }
+    /// The account that made the workspace gets its own entry among the people: an owner, with this address. Whoever else is added is somebody else and
+    /// gets neither the role nor the account.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::add_person`]; `azworkspace-own-taken` when the account has an entry already.
+    pub fn add_maker(&mut self, name: &str, local_part: &str, domain: &str, limits: &Limits) -> Outcome<Added> {
+        if self.maker.is_none() {
+            return Err(Words::new("azworkspace-own-taken"));
         }
+        let added = self.add_person(name, local_part, domain, Role::Member, limits)?;
+        self.maker_is(&added.id)?;
+        Ok(added)
+    }
+
+    /// The account that made the workspace is this person from now on, an owner.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-model-unknown` for an address that nobody has, `azworkspace-own-taken` when the account has an entry already or the person has an
+    /// account of their own.
+    pub fn maker_is(&mut self, address: &str) -> Outcome<()> {
+        let person = self.people.iter_mut().find(|person| person.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+        if person.account.is_some() || person.member.is_some() {
+            return Err(Words::new("azworkspace-own-taken"));
+        }
+        let maker = self.maker.take().ok_or_else(|| Words::new("azworkspace-own-taken"))?;
+        person.account = Some(maker);
+        person.role = Role::Owner;
+        Ok(())
+    }
+
+    /// The owner with the account `account` says that this entry is somebody else: the account made the workspace and is its owner without an entry
+    /// again, and the person stays as a member who has no account. The address of the person.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-groups-not-allowed` for an account that is no owner's: it would become one. `azworkspace-people-not-me-shared` in a workspace that
+    /// several people have, where the signed list says who somebody is.
+    pub fn not_me(&mut self, account: &str) -> Outcome<String> {
+        let not_allowed = || Words::new("azworkspace-groups-not-allowed");
+        let person = self.people.iter_mut().find(|person| person.account.as_deref() == Some(account)).ok_or_else(not_allowed)?;
+        if person.role != Role::Owner || self.maker.is_some() {
+            return Err(not_allowed());
+        }
+        if person.member.is_some() {
+            return Err(Words::new("azworkspace-people-not-me-shared"));
+        }
+        person.role = Role::Member;
+        self.maker = person.account.take();
+        Ok(person.address())
     }
 
     /// Whether the workspace has nothing in it (a first start).
@@ -1231,7 +1287,7 @@ pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<(
         options.mode(0o600);
     }
     let mut file = options.open(&temporary)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = azul_storage::durable::make_file_private(&temporary).and_then(|()| file.write_all(bytes)).and_then(|()| file.sync_all());
     drop(file);
     written.and_then(|()| fs::rename(&temporary, dir.join(name))).inspect_err(|_| drop(fs::remove_file(&temporary)))
 }

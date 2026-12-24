@@ -127,7 +127,7 @@ The certificate and the key of a site are files of mode 0600 in `sites/HOST/tls/
 
 - [Install the proxy](/pages/proxy/docs/install-proxy): `--public`, networks and DNS names.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): `deploy --acme`.
-- [AzWorkspace](/pages/proxy/docs/workspace): the DNS lines of a page and the days left of its certificate.
+- [AzWorkspace](/pages/proxy/docs/workspace): the DNS records of a website and the days left of its certificate.
 
 ## More
 

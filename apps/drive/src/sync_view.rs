@@ -1820,7 +1820,7 @@ pub(crate) fn problems_block(s: &DriveState, setup: &SyncSetup) -> Option<Dom> {
     let small = "font-size: 12px; opacity: 0.75;";
     let count = list.problems.len();
     let mut block = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; margin-top: 8px;")
+        .with_css("display: flex; flex-direction: column; margin-top: 8px; user-select: text;")
         .with_id(ids::sync_problems(&setup.drive_id))
         .with_child(Dom::create_span_with_text(AzString::from(l10n::t_args(
             "azdrive-sync-problems",

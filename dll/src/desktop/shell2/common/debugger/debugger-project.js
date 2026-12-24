@@ -296,6 +296,10 @@
         };
     }
 
+    function isTestPath(path) {
+        return typeof path === 'string' && roleOf(path) === 'test' && path.split(/[\/\\]/).indexOf('..') < 0;
+    }
+
     /** One file per test: the one it was read from, else tests/<slug>.json with a number when that one is taken. */
     function testPaths(tests) {
         var used = {};
@@ -305,7 +309,7 @@
             used[key] = true;
             return path;
         }
-        var own = (tests || []).map(function (t) { return t && t.path ? take(t.path) : null; });
+        var own = (tests || []).map(function (t) { return t && isTestPath(t.path) ? take(t.path) : null; });
         return own.map(function (path, i) {
             var base = 'tests/' + slug(tests[i] && tests[i].name, 'test');
             for (var n = 1; !path; n++) path = take(base + (n > 1 ? '-' + n : '') + '.json');
@@ -331,7 +335,13 @@
     /** Project tests replace browser tests of the same name (keeping their id). */
     function mergeTests(current, loaded) {
         var out = (current || []).slice();
-        placesOf(out, loaded || []).forEach(function (at, i) {
+        var places = placesOf(out, loaded || []);
+        // (a test of another project can come from a file of the same name)
+        out = out.map(function (own, i) {
+            var taken = own.path && places.indexOf(i) < 0 && loaded.some(function (t) { return t.path === own.path; });
+            return taken ? Object.assign({}, own, { path: undefined }) : own;
+        });
+        places.forEach(function (at, i) {
             var t = loaded[i];
             if (at < 0) out.push(Object.assign({}, t, { id: Date.now() + i + Math.random() }));
             else if (!sameTest(out[at], t)) out[at] = Object.assign({}, t, { id: out[at].id });
@@ -348,6 +358,11 @@
             Object.keys(value).sort().forEach(function (k) { sorted[k] = value[k]; });
             return sorted;
         });
+    }
+
+    /** Where the file `path` is after `from` (a file or a folder) was renamed or moved to `to`. */
+    function movedPath(path, from, to) {
+        return path === from || path.indexOf(from + '/') === 0 ? to + path.slice(from.length) : path;
     }
 
     /** The tests and snapshots of the page that those of a project (`tests`, `snapshots`) would replace with something else. */
@@ -400,6 +415,13 @@
             else delete after[path];
         });
         return after;
+    }
+
+    /** What is said about components whose Rust code is only in the window; empty without one. */
+    function rustNotSaved(names) {
+        if (!names || !names.length) return '';
+        return names.join(', ') + ': not fully saved, because a project file cannot hold Rust code yet. '
+            + 'Copy the code from "Edit render_fn", and the CSS, to keep them.';
     }
 
     /** `known` after `files` were saved, the first `tabs` of them open tabs. A test or snapshot whose file went to another text (one is
@@ -489,8 +511,8 @@
         flattenTree: flattenTree, findEntry: findEntry, hasPath: hasPath, parentPath: parentPath,
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
-        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading,
-        tabFile: tabFile, pageFiles: pageFiles, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
+        testPaths: testPaths, mergeTests: mergeTests, movedPath: movedPath, lostByLoading: lostByLoading,
+        tabFile: tabFile, pageFiles: pageFiles, rustNotSaved: rustNotSaved, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
     };
@@ -515,6 +537,7 @@
         selected: null,          // selected tree path
         tabs: [],                // {path, lang, content, text, dirty, binary, size}
         active: null,            // active tab path
+        rustNotSaved: [],        // components (library:name) whose Rust code is only in the window
         known: {},               // path -> text: the tests and snapshots loaded from or saved into this project last
         last: null,              // the project to re-open after a reload
         recent: [],
@@ -566,14 +589,24 @@
         if (!res || res.status !== 'ok') {
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
-        if (res.data && res.data.value !== undefined) return res.data.value;
-        return res.data || null;
+        var value = res.data && res.data.value !== undefined ? res.data.value : res.data || null;
+        if (value && Array.isArray(value.rust_not_saved)) S.rustNotSaved = value.rust_not_saved;
+        return value;
+    }
+
+    /** Asks the window which components have Rust code that is in no file. */
+    async function lookForRust() {
+        try {
+            await call({ op: 'project_info' });
+            if (S.rustNotSaved.length) setStatus(rustNotSaved(S.rustNotSaved), 'error');
+        } catch (err) { report('Project', err); }
     }
 
     function setStatus(text, kind) {
         var el = document.getElementById('azp-status');
         if (!el) return;
         el.textContent = text || '';
+        el.title = text || '';
         el.className = 'azp-status' + (kind ? ' azp-status-' + kind : '');
     }
 
@@ -624,7 +657,9 @@
         if (!isOpen()) return;
         if (!confirmDiscard()) return;
         try {
-            var info = await call({ op: 'project_close' });
+            var info = await callAsking({ op: 'project_close' }, 'These are not fully saved, because a project file cannot hold Rust code yet. '
+                + 'Copy the code from "Edit render_fn", and the CSS, to keep them. Close the project?', 'Close project');
+            if (!info) return;
             S.tabs = [];
             S.active = null;
             S.selected = null;
@@ -704,6 +739,7 @@
                     t.lang = languageOf(t.path);
                 }
             });
+            testsFollow(path, to);
             if (S.expanded.has(path)) S.expanded.add(to);
             await refreshTree();
             select(to, 'tree');
@@ -730,6 +766,18 @@
         } catch (err) { report('Delete', err); }
     }
 
+    /** The tests of the page follow their files. */
+    function testsFollow(from, to) {
+        (app.state.tests || []).forEach(function (t) { if (typeof t.path === 'string') t.path = movedPath(t.path, from, to); });
+        var known = {};
+        Object.keys(S.known).forEach(function (path) {
+            // (a snapshot is saved under its name, wherever its file went)
+            if (movedPath(path, from, to) === path || roleOf(path) === 'test') known[movedPath(path, from, to)] = S.known[path];
+        });
+        S.known = known;
+        if (app.handlers.save) app.handlers.save();
+    }
+
     async function movePath(path, dir) {
         var to = joinPath(dir, baseName(path));
         if (to === path || dir === path || dir.indexOf(path + '/') === 0) return;
@@ -741,6 +789,7 @@
                     t.path = to + t.path.slice(path.length);
                 }
             });
+            testsFollow(path, to);
             S.expanded.add(dir);
             await refreshTree();
             select(to, 'tree');
@@ -887,8 +936,11 @@
             await refreshTree();
             var msg = 'Saved project ' + (S.info.name || '') + ': ' + written.length + ' file(s)';
             app.log(msg + ' - ' + written.join(', '), 'info');
-            if (errors.length || !allTaken) setStatus(msg + ', with warnings in the log', 'error');
-            else setStatus(msg, 'ok');
+            var rust = rustNotSaved(res.rust_not_saved);
+            if (rust) app.log(rust, 'warning');
+            if (errors.length || !allTaken) msg += ', with warnings in the log';
+            if (rust) setStatus(rust + ' ' + msg, 'error');
+            else setStatus(msg, errors.length || !allTaken ? 'error' : 'ok');
         } catch (err) { report('Save project', err); }
     }
 
@@ -1795,7 +1847,7 @@
         C.project_info = { desc: 'The open project (tree) or the suggested folder', examples: ['/project_info'], params: [] };
         C.project_open = { desc: 'Open (create: true = create) a project folder', examples: ['/project_open path ~/my-app create true'],
             params: [P('path', '~/my-app'), TRUE('create')] };
-        C.project_close = { desc: 'Close the project', examples: ['/project_close'], params: [] };
+        C.project_close = { desc: 'Close the project', examples: ['/project_close', '/project_close replace true'], params: [TRUE('replace')] };
         C.project_list = { desc: 'The project file tree', examples: ['/project_list'], params: [] };
         C.project_read_file = { desc: 'Read a project file', examples: ['/project_read_file path styles/app.css'], params: [P('path', 'styles/app.css')] };
         C.project_write_file = { desc: 'Write a project file (applies styles / components / document)',
@@ -1868,7 +1920,8 @@
         document.addEventListener('azb:select', onDocumentSelect);
         document.addEventListener('click', onPaletteClick, true);
         window.addEventListener('beforeunload', function (e) {
-            if (S.tabs.some(function (t) { return t.dirty; })) { e.preventDefault(); e.returnValue = ''; }
+            if (S.rustNotSaved.length) setStatus(rustNotSaved(S.rustNotSaved), 'error');
+            if (S.rustNotSaved.length || S.tabs.some(function (t) { return t.dirty; })) { e.preventDefault(); e.returnValue = ''; }
         });
 
         // After the page connected: adopt the server's project, or re-open
@@ -1909,6 +1962,7 @@
         logic: logic,
         state: S,
         open: openProject,
+        lookForRust: lookForRust,
         close: closeProject,
         save: saveProject,
         load: loadProject,

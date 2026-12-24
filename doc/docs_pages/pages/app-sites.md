@@ -65,7 +65,7 @@ Give an admin a new password. It ends every session of the admin:
 azproxy site password blog.example.org ada --proxy pages --generate-password
 ```
 
-AzWorkspace does the same with "New site" and "New admin password" on its page for websites.
+AzWorkspace does the same with "New WordPress website" and "New admin password" under Websites.
 
 Send mail: name your mail server once, and the app sends through it from the next mail on. WordPress needs no plugin for it. The password comes on standard input:
 

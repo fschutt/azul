@@ -9,6 +9,8 @@ fn every_wish_comes_out_of_its_text_as_it_went_in() {
         Wish::Deploy("/home/ada/Café & more".to_string()),
         // a folder may have a line break in its name
         Wish::Deploy("/home/ada/one\ntwo".to_string()),
+        Wish::RollOut("/home/ada/blog".to_string()),
+        Wish::Jobs("/home/ada/work".to_string()),
     ] {
         assert_eq!(Wish::of_text(&wish.text()), Some(wish));
     }

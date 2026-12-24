@@ -21,7 +21,7 @@ One proxy serves many sites, each by its host. A site has its own folder, `/var/
 
 ## Set up
 
-1. Rent a Linux server and point a name at its address. The next step needs ssh access as root. AzWorkspace can order a server for you, see [AzWorkspace](/pages/proxy/docs/workspace).
+1. Rent a Linux server and point a name at its address. The next step needs ssh access as root. "Add server" in AzWorkspace compares providers and leads you to one, see [AzWorkspace](/pages/proxy/docs/workspace).
 
 2. Install the proxy. `--public` turns HTTPS on for every address, on port 443, with port 80 for the redirect:
 
@@ -142,7 +142,7 @@ TLS 1.3 is the only version. A browser that lists a post-quantum key exchange ge
 - [Connect your domain](/pages/proxy/docs/connect-your-domain): the certificate.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): put pages on the servers.
 - [Limits](/pages/proxy/docs/limits): the settings of a proxy.
-- [AzWorkspace](/pages/proxy/docs/workspace): Pages VMs and networks.
+- [AzWorkspace](/pages/proxy/docs/workspace): web servers and networks.
 
 ## More
 

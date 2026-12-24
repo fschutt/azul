@@ -54,6 +54,8 @@ pub struct Setup {
     pub late: Duration,
     /// How long a second follower waits for the lock of the job until it takes the holder as a follower that runs.
     pub alone_wait: Duration,
+    /// After how long the follower goes on over a new link. `None`: a minute before the one it has takes no question any more ([`Link::is_due`]).
+    pub renew_after: Option<Duration>,
     /// The packed secrets of the job, when this follower is the one that sends it.
     pub secrets: azlin_secrets::Zeroizing<Vec<u8>>,
 }
@@ -75,7 +77,7 @@ fn ready_to_follow(store: &Store, job: &Job) -> Result<(Setup, tokio::runtime::R
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     let give_up = if ci_remote::is_one(job) { CI_GIVE_UP } else { FOLLOW_GIVE_UP };
-    Ok((Setup { home, identity, relay, lan: Lan::Look, give_up, late: CI_LATE, alone_wait: crate::fsio::LOCK_GRACE, secrets }, runtime))
+    Ok((Setup { home, identity, relay, lan: Lan::Look, give_up, late: CI_LATE, alone_wait: crate::fsio::LOCK_GRACE, renew_after: None, secrets }, runtime))
 }
 
 /// A follower that could not start (this machine cannot read its own key, for example) says it in the job, unless another one follows the job already.
@@ -347,7 +349,8 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, calle
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
         match attach_once(setup, job, caller, target, blob_store, &code, &mut last_answer).await {
-            Ok(outcome) => {
+            Ok(Attached::Renew) => wait = FOLLOW_RETRY[0],
+            Ok(Attached::Ended(outcome)) => {
                 // what a machine says that was taken out while it ran the job does not count
                 let keeper = caller.ask_keeper(&target.member).await;
                 match caller.member(target) {
@@ -429,11 +432,20 @@ pub(super) async fn late_word(setup: &Setup, caller: &Caller, target: &Target, c
     })
 }
 
+/// What came of one connection to the box.
+#[must_use]
+enum Attached {
+    Ended(Outcome),
+    /// The link is almost too old for another question, and the files of the job are asked for at its end: the next link goes on from the byte that is here.
+    Renew,
+}
+
 /// One connection: the log from the byte this folder has, until the box says the job has ended. A cancel that is asked for goes
 /// to the box over the same connection.
-async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Outcome, Follow> {
+async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Attached, Follow> {
     let link = caller.call(target).await.map_err(|none| Follow::Broken(none.into()))?;
-    *last_answer = Instant::now();
+    let called = Instant::now();
+    *last_answer = called;
     let mut log = fs::OpenOptions::new().create(true).append(true).open(job.log_path()).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
     let offset = log.metadata().map_or(0, |m| m.len());
     let work = job.work();
@@ -444,8 +456,12 @@ async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target,
     let mut disk = crate::disk_guard::Watch::over(&job.dir);
     let outcome = loop {
         tokio::select! {
-            outcome = &mut attaching => break outcome,
+            outcome = &mut attaching => break outcome.map(Attached::Ended),
             () = tokio::time::sleep(Duration::from_millis(200)) => {
+                // (a link that is gone says so itself, above)
+                if !link.is_gone() && setup.renew_after.map_or_else(|| link.is_due(), |after| called.elapsed() >= after) {
+                    break Ok(Attached::Renew);
+                }
                 if cancelled.is_none() && job.cancel_requested() {
                     cancelled = Some(Instant::now());
                     // drop: a cancel that did not get there is the error below, once the time for it is over

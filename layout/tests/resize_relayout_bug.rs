@@ -243,24 +243,10 @@ fn viewport_resize_reuses_every_reconciled_node() {
     );
 }
 
-/// The viewport-units side of the collect-cache contract — and the discovery
-/// it forced. `uses_viewport_units` lets solver3 skip per-resize invalidation
-/// of every inline collection for documents that never mention vw/vh; this
-/// test pins the DETECTOR (author-CSS `5vw` must set the flag; the negative
-/// control breaks the detector and watches this go red).
-///
-/// DISCOVERED WHILE WRITING THE STRICT VERSION: viewport units do not
-/// actually RESOLVE anywhere in the pipeline — `font-size: 5vw` lays out as a
-/// ~5px font at every window size (measured: line height 6.81px at BOTH 400w
-/// and 1200w; 5vw should be 20px vs 60px). The compact encoder and the slow
-/// path both treat the number as raw pixels. So the viewport fold this flag
-/// gates was ALWAYS protecting a non-functional feature, at the cost of
-/// re-collecting every IFC on every resize for everyone.
-///
-/// WHEN vw RESOLUTION IS IMPLEMENTED, the same commit MUST extend this test:
-/// lay out at 400w and 1200w and assert the auto-height container grows ~3x —
-/// at that point the assertion also becomes the run-and-see-red control for
-/// the fc-gate consumer (a wrongly-skipped invalidation freezes the height).
+/// The viewport-units side of the collect-cache contract. `uses_viewport_units` lets solver3 skip
+/// per-resize invalidation of every inline collection for documents that never mention vw/vh; this
+/// test pins the DETECTOR (author-CSS `5vw` must set the flag, and the one of the font sizes) and
+/// its consumer: a wrongly skipped invalidation freezes the height of the text.
 #[test]
 fn vw_font_size_sets_the_viewport_units_flag() {
     let dom = Dom::create_div()
@@ -288,6 +274,36 @@ fn vw_font_size_sets_the_viewport_units_flag() {
         flag,
         Some(true),
         "5vw font-size must set uses_viewport_units"
+    );
+
+    let mut layout_window = LayoutWindow::new(FcFontCache::build()).unwrap();
+    let mut height_at = |width: f32| {
+        let mut ws = FullWindowState::default();
+        ws.size.dimensions = LogicalSize::new(width, 600.0);
+        layout_window
+            .layout_and_generate_display_list(
+                styled_dom.clone(),
+                &ws,
+                &RendererResources::default(),
+                &ExternalSystemCallbacks::rust_internal(),
+                &mut None,
+            )
+            .unwrap();
+        let root = DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::ZERO)),
+        };
+        layout_window
+            .get_node_layout_rect(root)
+            .expect("the root's box")
+            .size
+            .height
+    };
+    // One line of text either way: 20 px of font against 60 px.
+    let (narrow, wide) = (height_at(400.0), height_at(1200.0));
+    assert!(
+        narrow > 15.0 && (wide / narrow - 3.0).abs() < 0.2,
+        "text of 5vw is three times as tall in a window three times as wide: {narrow} and {wide}"
     );
 }
 

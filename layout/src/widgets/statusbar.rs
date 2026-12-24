@@ -537,7 +537,6 @@ fn push_text_row(v: &mut Vec<Cond>) {
 /// the [`Button`] widget's default frame (the bar's controls are flat).
 fn push_flat_button(v: &mut Vec<Cond>, t: &StatusBarTheme) {
     v.push(cond_border_box());
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(Cond::simple(P::user_select(StyleUserSelect::None)));
     v.push(cond_bg(TRANSPARENT));
     push_box_border(v, TRANSPARENT);
@@ -866,7 +865,7 @@ fn theme_slider_track(_t: &StatusBarTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_width(LayoutWidth::const_px(ZOOM_TRACK_W))),
         Cond::simple(P::const_height(LayoutHeight::const_px(BAR_HEIGHT))),
         cond_bg(TRANSPARENT),
-        Cond::simple(P::const_cursor(StyleCursor::Default)),
+        Cond::simple(P::const_cursor(StyleCursor::Pointer)),
     ])
 }
 

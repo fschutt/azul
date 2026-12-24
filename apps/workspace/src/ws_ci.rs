@@ -245,8 +245,7 @@ fn list_of(ws: &Ws) -> PathBuf {
 fn open(ws: &mut Ws, path: PathBuf, out: &mut Vec<Effect>) {
     // a drop may come on any page
     if ws.view() != View::CiJobs {
-        ws.open_section(Section::Runners);
-        ws.tab = ws.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0);
+        ws.open_view(Section::Runners, View::CiJobs);
     }
     ws.ci_ui.shown = Shown::Opening(path.clone());
     let list = list_of(ws);

@@ -1,4 +1,4 @@
-//! Ending a server, from the button to the account of a simulator. No test reaches a real provider.
+//! Ending a server that an earlier version ordered, from the button to the account of a simulator. No test reaches a real provider.
 
 use std::path::PathBuf;
 
@@ -6,25 +6,29 @@ use azul_storage::transport::Method;
 use azworkspace_core::{
     admin_model::Workspace,
     limits::Limits,
-    vm::{lights::Role, model::ProviderId, order::VmState},
+    vm::{lights::Role, model::ProviderId, ordered::VmState},
 };
+use azworkspace_testbeds::vm_sim::Trouble;
 
 use super::*;
 use crate::{
     ws::Services,
     ws_e2e::press,
-    ws_e2e_vm::{confirmation_of, sim_of, start},
+    ws_e2e_vm::{earlier, sim_of, start},
 };
 
-/// A window whose order at `provider` is through: the server is made and among the servers.
-fn with_server(name: &str, provider: ProviderId) -> (Ws, VmIntent) {
+const COMPANIES: [ProviderId; 4] = [ProviderId::Hetzner, ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode];
+
+fn window(name: &str) -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
     start(&mut ws, &format!("end-{name}"), Role::Pages);
-    confirmation_of(&mut ws, provider);
-    let words = ws.vm.confirm.as_ref().expect("an order").shown();
-    press(&mut ws, act(VmAct::Order(words)));
-    let intent = ws.vm.made.last().expect("an order in the journal").clone();
-    assert_eq!(intent.state, VmState::Ready);
+    ws
+}
+
+/// A window with a server that an earlier version ordered at `provider`, among the servers of the workspace.
+fn with_server(name: &str, provider: ProviderId) -> (Ws, VmIntent) {
+    let mut ws = window(name);
+    let intent = earlier(&mut ws, provider, 1, VmState::Ready).expect("a server");
     assert!(server_of(&ws, &intent).is_some());
     (ws, intent)
 }
@@ -47,8 +51,8 @@ fn notice(ws: &Ws) -> &str {
 
 #[test]
 fn a_server_is_ended_at_every_provider_after_its_name_was_typed() {
-    for provider in [ProviderId::Hetzner, ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode] {
-        let (mut ws, intent) = with_server(&format!("all-{}", provider.display()), provider);
+    for provider in COMPANIES {
+        let (mut ws, intent) = with_server(&format!("all-{}", provider.as_str()), provider);
         let servers = ws.workspace.servers.len();
         assert_eq!(sim_of(&ws, provider).unwrap().servers().len(), 1);
         press(&mut ws, act(VmAct::AskEnd(intent.seq)));
@@ -62,6 +66,10 @@ fn a_server_is_ended_at_every_provider_after_its_name_was_typed() {
         assert!(sim_of(&ws, provider).unwrap().servers().is_empty(), "{provider:?} bills nothing any more");
         assert_eq!(ws.workspace.servers.len(), servers - 1, "it is no server of the workspace any more");
         assert_eq!((notice(&ws), &ws.sheet, ws.vm.ending, ws.running), ("azworkspace-vmp-ended", &Sheet::None, None, 0));
+        // it is written down that it is gone, and that its token went with it
+        for key in ["azworkspace-vmp-ended", "azworkspace-vmp-token-removed"] {
+            assert!(ws.activity.iter().any(|line| line.words.key == key), "{provider:?}: {key}");
+        }
         // nothing is left to press, and a press of the old sheet sends nothing
         assert!(!endable(super::intent(&ws, intent.seq).unwrap()));
         press(&mut ws, act(VmAct::End(shown_of(&intent))));
@@ -74,9 +82,8 @@ fn an_answer_that_was_lost_keeps_the_order_and_the_second_try_ends_it() {
     let _words = crate::l10n::in_english();
     let provider = ProviderId::Hetzner;
     let (mut ws, intent) = with_server("lost", provider);
-    let id = intent.server_id.clone().unwrap();
     // the provider deletes the server, and its answer never arrives
-    sim_of(&ws, provider).unwrap().fail_after_work(Method::Delete, &id, 1, 500);
+    sim_of(&ws, provider).unwrap().trouble_next(Trouble::FailsAfterwards);
     press(&mut ws, act(VmAct::AskEnd(intent.seq)));
     ws.drafts.vm_end_name = intent.name.clone();
     press(&mut ws, act(VmAct::End(shown_of(&intent))));
@@ -85,7 +92,7 @@ fn an_answer_that_was_lost_keeps_the_order_and_the_second_try_ends_it() {
     assert!(endable(super::intent(&ws, intent.seq).unwrap()));
     assert_eq!(ws.drafts.vm_end_name, intent.name, "nobody types it twice");
     press(&mut ws, act(VmAct::End(shown_of(&intent))));
-    assert_eq!((notice(&ws), state(&ws, intent.seq)), ("azworkspace-vmp-ended", VmState::Deleted));
+    assert_eq!(state(&ws, intent.seq), VmState::Deleted);
     assert!(server_of(&ws, &intent).is_none());
 }
 
@@ -124,9 +131,7 @@ fn a_server_that_was_not_ordered_here_has_no_such_button() {
 fn a_token_of_another_project_ends_nothing_and_the_person_can_close_the_order() {
     let provider = ProviderId::Hetzner;
     let (mut ws, intent) = with_server("project", provider);
-    let id = intent.server_id.clone().unwrap();
-    let not_found = serde_json::json!({ "error": { "code": "not_found", "message": "server not found" } });
-    sim_of(&ws, provider).unwrap().reject_next(Method::Delete, &id, 1, 404, &not_found);
+    sim_of(&ws, provider).unwrap().trouble_next(Trouble::Refuses(404));
     press(&mut ws, act(VmAct::AskEnd(intent.seq)));
     press(&mut ws, act(VmAct::Gone(intent.seq)));
     assert_eq!(state(&ws, intent.seq), VmState::Ready, "nobody asked the provider yet");
@@ -136,8 +141,36 @@ fn a_token_of_another_project_ends_nothing_and_the_person_can_close_the_order() 
     assert!(server_of(&ws, &intent).is_some(), "it may go on and cost money");
     assert_eq!(ws.sheet, Sheet::Vm(VmSheet::End { seq: intent.seq }));
     press(&mut ws, act(VmAct::Gone(intent.seq)));
-    assert_eq!((notice(&ws), state(&ws, intent.seq)), ("azworkspace-vmp-ended", VmState::Deleted));
+    assert_eq!(state(&ws, intent.seq), VmState::Deleted);
     assert!(server_of(&ws, &intent).is_none());
+}
+
+/// The answer of the order was lost, so the app never learned the number of the server: only the person can look.
+#[test]
+fn a_server_without_a_number_is_closed_on_the_word_of_the_person_who_typed_its_name() {
+    let provider = ProviderId::Linode;
+    let mut ws = window("by-hand");
+    let intent = earlier(&mut ws, provider, 1, VmState::Unknown).expect("a server");
+    press(&mut ws, act(VmAct::AskEnd(intent.seq)));
+    assert_eq!(ws.vm.by_hand, Some(intent.seq));
+    press(&mut ws, act(VmAct::Gone(intent.seq)));
+    assert_eq!((notice(&ws), state(&ws, intent.seq)), ("azworkspace-vmp-end-type", VmState::Unknown));
+    ws.drafts.vm_end_name = intent.name.clone();
+    press(&mut ws, act(VmAct::Gone(intent.seq)));
+    assert_eq!((deletes(&ws, provider), state(&ws, intent.seq)), (0, VmState::Deleted));
+}
+
+#[test]
+fn a_server_whose_token_is_gone_is_ended_at_the_provider() {
+    let provider = ProviderId::Hetzner;
+    let (mut ws, intent) = with_server("no-token", provider);
+    ws.services.keyring.delete(&azworkspace_core::vm::token::entry_name(provider)).expect("deleted");
+    press(&mut ws, act(VmAct::AskEnd(intent.seq)));
+    ws.drafts.vm_end_name = intent.name.clone();
+    press(&mut ws, act(VmAct::End(shown_of(&intent))));
+    assert_eq!((notice(&ws), ws.vm.by_hand, state(&ws, intent.seq)), ("azworkspace-vm-end-by-hand", Some(intent.seq), VmState::Ready));
+    press(&mut ws, act(VmAct::Gone(intent.seq)));
+    assert_eq!((deletes(&ws, provider), state(&ws, intent.seq)), (0, VmState::Deleted));
 }
 
 #[test]
@@ -156,12 +189,15 @@ fn an_address_that_belongs_to_another_server_now_finds_the_right_one() {
     assert_eq!(server_of(&ws, &second).map(|s| s.id.clone()), Some(by_hand));
 }
 
+/// A server that may cost money is on the page: on its row, or on a card of its own when it left the list.
 #[test]
 fn every_server_that_may_cost_money_stays_on_the_page() {
     let (mut ws, first) = with_server("many", ProviderId::Hetzner);
     for n in 1..=7 {
         ws.vm.made.push(VmIntent { seq: first.seq + n, state: VmState::Deleted, ..first.clone() });
     }
-    assert!(crate::ws_vm_page::shown_orders(&ws).iter().any(|i| i.seq == first.seq));
-    assert_eq!(crate::ws_vm_page::shown_orders(&ws).len(), 6);
+    assert!(crate::ws_vm_page::shown_orders(&ws).is_empty(), "its row has the button");
+    let mine = server_of(&ws, &first).unwrap().id.clone();
+    ws.workspace.remove_server(&mine);
+    assert_eq!(crate::ws_vm_page::shown_orders(&ws).iter().map(|intent| intent.seq).collect::<Vec<_>>(), [first.seq]);
 }

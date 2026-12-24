@@ -251,7 +251,7 @@ pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
         return Err(refused(format!("{server} is no server of the network {}: it has {}", list.network, names.join(", "))));
     };
     // Else the app is off everywhere until somebody moves it back.
-    if member.id == own && !crate::app::can_run_apps(root) {
+    if member.id == own && !crate::runner_says::can_run_apps(root) {
         return Err(refused(format!("{} has no app runner, so it cannot run the app: azproxy install --runner puts one there", member.name)));
     }
     set(root, app, &member.id, Said::Network).map_err(io)

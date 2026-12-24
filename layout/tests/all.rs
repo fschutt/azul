@@ -1290,6 +1290,8 @@ mod a_picture_scaled_down_by_max_width_and_max_height_keeps_its_proportions;
 mod a_padded_full_width_button_fills_its_column_and_no_more;
 #[path = "a_material_is_lit_per_device_pixel.rs"]
 mod a_material_is_lit_per_device_pixel;
+#[path = "a_material_the_gpu_draws_is_never_black.rs"]
+mod a_material_the_gpu_draws_is_never_black;
 #[path = "a_window_is_lit_by_the_app_light.rs"]
 mod a_window_is_lit_by_the_app_light;
 #[path = "a_metal_reflects_the_desktop_and_a_bevel_follows_its_shape.rs"]
@@ -1438,6 +1440,8 @@ mod a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer;
 mod a_row_as_wide_as_its_content_counts_the_items_that_start_from_nothing;
 #[path = "a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it.rs"]
 mod a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it;
+#[path = "a_block_that_is_not_stretched_is_as_wide_as_its_content.rs"]
+mod a_block_that_is_not_stretched_is_as_wide_as_its_content;
 #[path = "a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot.rs"]
 mod a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot;
 #[path = "a_box_with_a_stable_gutter_keeps_its_content_still.rs"]
@@ -1628,3 +1632,9 @@ mod a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says;
 mod a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title;
 #[path = "a_stepper_connector_meets_the_next_one_at_the_cell_edge.rs"]
 mod a_stepper_connector_meets_the_next_one_at_the_cell_edge;
+#[path = "a_length_of_the_window_is_the_same_in_every_layout.rs"]
+mod a_length_of_the_window_is_the_same_in_every_layout;
+#[path = "text_in_a_unit_of_the_window_grows_with_it.rs"]
+mod text_in_a_unit_of_the_window_grows_with_it;
+#[path = "a_scroll_box_reaches_what_overflows_out_of_its_children.rs"]
+mod a_scroll_box_reaches_what_overflows_out_of_its_children;

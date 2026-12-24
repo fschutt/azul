@@ -249,7 +249,7 @@ fn a_folder_is_told_from_a_server() {
         assert_eq!(folder_in(address), folder.map(PathBuf::from), "{address}");
     }
     assert_eq!(address_of(Path::new("/srv/a b%#")), "file:///srv/a%20b%25%23");
-    assert_eq!(folder_in(&address_of(Path::new("/srv/ü b%#"))), Some(PathBuf::from("/srv/ü b%#")));
+    assert_eq!(folder_in(&address_of(Path::new("/srv/\u{fc} b%#"))), Some(PathBuf::from("/srv/\u{fc} b%#")));
 }
 
 #[test]

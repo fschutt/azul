@@ -22,19 +22,18 @@ use azlin_sdt::text::plain_words;
 use azul_crypto::ct::ct_eq;
 
 use super::{
+    doors::{Caller, Whose},
     outcome::{Limit, No, Outcome, Reason},
     settings::{MailSettings, Previews, Stand},
-    Caller, Whose,
 };
 use crate::{
     acme::unbase64,
     door::{self, Entered, Guest, Heard},
-    line::{
-        counts::{Counts, Rate, Who},
-        mail::{coded_words, is_address},
-    },
+    edge::Rate,
+    line::counts::{Counts, Who},
     visitor::{
         access::{mail_address, Mail},
+        letter::{coded_words, is_address},
         mail::{Fault, Handing},
     },
 };
@@ -741,12 +740,34 @@ fn rewritten(head: Vec<Vec<u8>>, sender: &str) -> Vec<Vec<u8>> {
         }
     }
     let (name, address) = from.as_deref().map(parts_of).unwrap_or_default();
-    out.push(if name.is_empty() { format!("From: <{sender}>") } else { format!("From: {name} <{sender}>") }.into_bytes());
     // An address that ends with `.invalid` is one that nobody has: the app had no sender of its own.
-    if !answers && !address.eq_ignore_ascii_case(sender) && is_address(&address) && !address.to_ascii_lowercase().ends_with(".invalid") {
+    let nobody = address.rsplit_once('@').map(|(_, host)| host).filter(|host| host.to_ascii_lowercase().ends_with(".invalid"));
+    if let (Some(nobody), Some((_, own))) = (nobody, sender.rsplit_once('@')) {
+        for field in &mut out {
+            if matches!(name_of(field).as_deref(), Some("message-id" | "in-reply-to" | "references")) {
+                *field = with_host(std::mem::take(field), nobody, own);
+            }
+        }
+    }
+    out.push(if name.is_empty() { format!("From: <{sender}>") } else { format!("From: {name} <{sender}>") }.into_bytes());
+    if !answers && !address.eq_ignore_ascii_case(sender) && is_address(&address) && nobody.is_none() {
         out.push(format!("Reply-To: <{address}>").into_bytes());
     }
     out
+}
+
+/// A field with ids of mails, `<1@site.invalid>`. The app made them from the address that nobody has, and what filters mails looks at the host: it
+/// becomes the one of the sender. The ids of others stay.
+fn with_host(field: Vec<u8>, nobody: &str, own: &str) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(&field) else { return field };
+    let mut out = String::with_capacity(field.len());
+    for id in text.split_inclusive('>') {
+        match id.strip_suffix('>').and_then(|id| id.rsplit_once('@')) {
+            Some((before, host)) if host.eq_ignore_ascii_case(nobody) => out.extend([before, "@", own, ">"]),
+            Some(_) | None => out.push_str(id),
+        }
+    }
+    out.into_bytes()
 }
 
 /// The name of a `From`, as it can stand in one again, and its address.

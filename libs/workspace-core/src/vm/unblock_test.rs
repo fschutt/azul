@@ -121,7 +121,7 @@ fn linode_has_a_ticket_call_and_says_which_permission_it_needs() {
     let api = api.value.expect("the API of Linode opens a ticket");
     assert_eq!((api.method, api.url, api.scope), ("POST", "https://api.linode.com/v4/support/tickets", "account:read_write"));
     assert_eq!((api.auth, api.summary_max, api.description_max), (TicketAuth::Bearer, 64, 65_000));
-    assert!(api.wider_than_order_scope, "the permission to order servers is narrower: the app asks for this one separately");
+    assert!(api.own_key, "the right reaches the whole account: the app asks for a key made only for this");
 }
 
 #[test]
@@ -130,12 +130,12 @@ fn vultr_has_a_ticket_call_that_needs_no_wider_key_and_ovh_has_one_that_is_signe
     assert!(vultr.cite.verified());
     let vultr = vultr.value.expect("the documentation of Vultr has a create-ticket call");
     assert_eq!((vultr.method, vultr.url, vultr.auth), ("POST", "https://api.vultr.com/v2/tickets", TicketAuth::Bearer));
-    assert!(!vultr.wider_than_order_scope, "a key of Vultr has the rights of the whole account already");
+    assert!(!vultr.own_key, "a key of Vultr has the rights of the whole account already");
     let ovh = of("ovhcloud").unwrap().ticket_api;
     assert!(ovh.cite.verified() && ovh.cite.url == "https://eu.api.ovh.com/v1/support.json");
     let ovh = ovh.value.expect("the API of OVHcloud has a create-ticket call");
     assert_eq!((ovh.url, ovh.auth, ovh.scope), ("https://eu.api.ovh.com/v1/support/tickets/create", TicketAuth::SignedRequest, "account:apiovh:support/tickets/create"));
-    assert!(ovh.wider_than_order_scope);
+    assert!(ovh.own_key);
 }
 
 #[test]
@@ -311,4 +311,28 @@ fn a_port_that_no_page_lists_as_filtered_counts_as_open_but_is_shown_as_unverifi
         let row = of(id).unwrap();
         assert_eq!((row.in_ssh.value, row.in_web.value), (Reach::Unknown, Reach::Unknown), "{id}");
     }
+}
+
+#[test]
+fn the_card_of_port_25_is_words_and_flags_and_the_ticket_flags_are_true_only_where_they_are() {
+    let linode = of("linode").unwrap().card();
+    assert_eq!(linode.way.key, "azworkspace-vm-way-ticket");
+    assert_eq!(linode.way.get("provider"), Some("Linode"));
+    assert!(linode.ticket_text && linode.ticket_call && linode.way_verified && linode.url_verified);
+    assert_eq!(linode.url, "https://cloud.linode.com/support/tickets");
+    assert_eq!(linode.asks.len(), 5);
+    let hetzner = of("hetzner").unwrap().card();
+    assert!(hetzner.ticket_text && !hetzner.ticket_call);
+    assert_eq!(hetzner.wait.key, "azworkspace-vm-wait-month");
+    assert_eq!(hetzner.url, "https://console.hetzner.com/limits");
+    let digitalocean = of("digitalocean").unwrap().card();
+    assert!(!digitalocean.ticket_text && !digitalocean.ticket_call);
+    assert_eq!(digitalocean.way.key, "azworkspace-vm-way-not-at-all");
+    let mythic = of("mythicbeasts").unwrap().card();
+    assert_eq!(mythic.way.key, "azworkspace-vm-way-unknown");
+    assert!(!mythic.way_verified && mythic.url_verified && mythic.ticket_text, "no page names a way: the app writes the request and says it does not know the way");
+    assert_eq!(mythic.url, "https://www.mythic-beasts.com/support/support_email");
+    let contabo = of("contabo").unwrap().card();
+    assert_eq!(contabo.way.key, "azworkspace-vm-way-not-needed");
+    assert!(!contabo.ticket_text && contabo.way_verified);
 }

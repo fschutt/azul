@@ -59,13 +59,15 @@ use super::{
 struct ShellExecutor {
     base: crate::scratch::Scratch,
     started: AtomicU32,
+    /// How often somebody asked for a job by its code.
+    opened: AtomicU32,
     /// The jobs by code: a job is found again from its code, as the runner finds it in its store.
     jobs: Mutex<HashMap<String, Shell>>,
 }
 
 impl ShellExecutor {
     fn new(name: &str) -> Arc<ShellExecutor> {
-        Arc::new(ShellExecutor { base: scratch(name), started: AtomicU32::new(0), jobs: Mutex::new(HashMap::new()) })
+        Arc::new(ShellExecutor { base: scratch(name), started: AtomicU32::new(0), opened: AtomicU32::new(0), jobs: Mutex::new(HashMap::new()) })
     }
 
     fn started(&self) -> u32 {
@@ -130,6 +132,7 @@ impl Executor for ShellExecutor {
     }
 
     fn open(&self, code: &str) -> Option<Box<dyn Running>> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         self.jobs.lock().unwrap().get(code).cloned().map(|shell| Box::new(shell) as Box<dyn Running>)
     }
 }
@@ -293,6 +296,8 @@ async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scra
     let (joined, ()) = tokio::join!(joiner, person);
     joined.unwrap().keep(&home).unwrap();
     let node = serve_on(home, name, ShellExecutor::new(&format!("{name}-exec")), Duration::from_secs(60), bound).await;
+    // It asks the others for a newer list before it answers anybody. A test that changes a list or an address next would meet that question half way.
+    caller_of(&founder.home).await.call(&target_of(&node)).await.unwrap().close();
     (node, keep)
 }
 
@@ -735,7 +740,7 @@ fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job, 
 }
 
 fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
-    Setup { home, identity, relay: None, lan: Lan::Off, give_up, late: Duration::ZERO, alone_wait: crate::fsio::LOCK_GRACE, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up, late: Duration::ZERO, alone_wait: crate::fsio::LOCK_GRACE, renew_after: None, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -776,6 +781,25 @@ async fn the_follower_makes_the_job_of_the_box_a_job_of_this_machine() {
     follow_in(&setup(Duration::from_secs(60)), &store, &held).await.unwrap();
     assert_eq!(held.state().status, Status::Preparing);
     assert_eq!(exec.started(), 2, "no job was sent for the job that had a follower");
+}
+
+/// A link takes no question when it is an hour old, and the files are asked for at the end of the job. Here the follower takes a new one every second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_runs_longer_than_a_link_brings_its_whole_log_and_its_files() {
+    let exec = ShellExecutor::new("loop-renew-exec");
+    let kept = founder_home("loop-renew-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "macr").await;
+    let (store, job, _kept) = local_job("loop-renew-job", &name_of(&box_node), "for i in 1 2 3 4 5 6 7 8; do echo line $i; sleep 0.5; done; mkdir -p out; echo built > out/result.txt", "x");
+    let setup = Setup { renew_after: Some(Duration::from_secs(1)), ..setup_of(home, lap, Duration::from_secs(60)) };
+    tokio::time::timeout(Duration::from_secs(60), follow_in(&setup, &store, &job)).await.expect("the job ended").unwrap();
+    assert_eq!((job.state().status, job.state().exit), (Status::Passed, Some(0)));
+    let wanted: String = (1..=8).map(|i| format!("line {i}\n")).collect();
+    assert_eq!(fs::read_to_string(job.log_path()).unwrap(), wanted, "no line twice and none left out");
+    assert_eq!(fs::read_to_string(job.work().join("out/result.txt")).unwrap().trim(), "built");
+    assert_eq!(exec.started(), 1);
+    let opened = exec.opened.load(Ordering::SeqCst);
+    assert!(opened > 2, "the follower came back over new links: {opened}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

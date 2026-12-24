@@ -619,9 +619,9 @@
                 "properties": {
                   "prefix": { "description": "It starts and ends with /.", "type": "string", "examples": ["/assets/"] },
                   "from": {
-                    "description": "tree (the files of the version) or mount:NAME (a folder that keeps its files). Default: tree.",
+                    "description": "tree (the files of the version), folder:NAME (the files of that folder; what is not there goes to the app) or mount:NAME (a folder that keeps its files). Default: tree.",
                     "type": "string",
-                    "examples": ["mount:uploads"]
+                    "examples": ["folder:public"]
                   }
                 },
                 "required": ["prefix"],

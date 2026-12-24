@@ -64,25 +64,42 @@ pub fn inside_scope(path: &str, scope: &str) -> bool {
     }
 }
 
+/// Whether a file with this name is a key of SSH: `id_ed25519`, `id_rsa_old.txt`, `id_work`, `id_work.pub`. The texts of a program in Indonesian have
+/// such a name too (`id_ID.php`, `id_ID/`), and so has its code (`id_map.php`). The packager looks into the file as well.
+fn is_ssh_key(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("id_") else { return false };
+    if ["rsa", "dsa", "ecdsa", "ed25519", "xmss"].iter().any(|kind| rest.starts_with(kind)) {
+        return true;
+    }
+    match rest.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        // Two capitals are a country.
+        None => !(rest.len() == 2 && rest.bytes().all(|byte| byte.is_ascii_uppercase())),
+        Some("pub" | "key" | "old" | "bak" | "ppk") => true,
+        Some(_) => false,
+    }
+}
+
 /// Why the builder refuses this path unless the owner names it (section 2.6, rule 3): a folder or a
 /// file whose name says it holds a secret. `None` for every other path.
 #[must_use]
 pub fn secret_name(path: &str) -> Option<&'static str> {
+    // The packager lets a file with one of these two names in when it holds no key, so a `.env` in such a folder has to be called a `.env`.
+    let (mut pem, mut key) = (None, None);
     for segment in path.split('/') {
         if segment == ".env" {
             return Some(".env");
         }
-        if segment.ends_with(".pem") {
-            return Some("*.pem");
-        }
-        if segment.starts_with("id_") {
-            return Some("id_*");
-        }
         if segment == ".git" {
             return Some(".git/");
         }
+        if segment.ends_with(".pem") {
+            pem = Some("*.pem");
+        }
+        if is_ssh_key(segment) {
+            key = Some("id_*");
+        }
     }
-    None
+    pem.or(key)
 }
 
 /// The `Content-Type` of a file by its extension. `text/*` carries `charset=utf-8`; `.wasm` is

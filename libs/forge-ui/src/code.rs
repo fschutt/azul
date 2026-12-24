@@ -178,7 +178,7 @@ pub(crate) fn notice(text: &str, bound: &Bound) -> Dom {
         "margin-top: 8px; padding: 6px 12px; background: #fbf1dc; border: 1px solid #e3c98b; border-radius: 6px; color: #5c4a14;",
         vec![
             Dom::create_icon(AzString::from(icons::WARNING)).with_css("margin-right: 8px; font-size: 18px;"),
-            pieces::text(text.to_string()).with_css("flex-grow: 1;"),
+            pieces::text(text.to_string()).with_css("flex-grow: 1; user-select: text;"),
             retry,
         ],
     )

@@ -468,7 +468,7 @@ fn top_bar(s: &AppState, data: &RefAny, left_pad: f32) -> Dom {
         format!(
             "display: flex; flex-direction: row; align-items: center; gap: 3px; height: {}px; \
              box-sizing: border-box; padding: 0px {:.0}px 0px {:.0}px; flex-shrink: 0; \
-             user-select: none; -azul-app-region: drag;",
+             -azul-app-region: drag;",
             crate::layout::TOP_H,
             6.0 + chrome.right.max(0.0),
             6.0 + left_pad,
@@ -1000,7 +1000,7 @@ fn page_strip(s: &AppState, data: &RefAny) -> Dom {
         format!(
             "display: flex; flex-direction: column; align-items: center; gap: 3px; width: {}px; flex-shrink: 0; \
              padding: 6px 0px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; \
-             border-right: 1px solid system:separator; user-select: none;",
+             border-right: 1px solid system:separator;",
             crate::layout::STRIP_W
         )
         .as_str(),
@@ -1063,7 +1063,7 @@ fn right_bar(data: &RefAny) -> Dom {
         .with_css(
             format!(
                 "display: flex; flex-direction: column; align-items: center; width: {}px; flex-shrink: 0; \
-                 padding-top: 6px; border-left: 1px solid system:separator; user-select: none;",
+                 padding-top: 6px; border-left: 1px solid system:separator;",
                 crate::layout::RIGHT_BAR_W
             )
             .as_str(),
@@ -1140,7 +1140,7 @@ fn bottom_bar(s: &AppState, data: &RefAny) -> Dom {
         format!(
             "display: flex; flex-direction: row; align-items: center; gap: 6px; height: {}px; \
              flex-shrink: 0; padding: 0px 10px; border-top: 1px solid system:separator; font-size: 11px; \
-             color: system:secondary-text; user-select: none; overflow-x: auto; overflow-y: hidden; \
+             color: system:secondary-text; overflow-x: auto; overflow-y: hidden; \
              scrollbar-width: none;",
             crate::layout::BOTTOM_H
         )
@@ -1771,7 +1771,7 @@ pub fn page_code_column_marked(
     let mut col = Dom::create_div().with_css(
         format!(
             "position: relative; display: flex; flex-direction: column; width: {}px; overflow: \
-             hidden; user-select: none;",
+             hidden;",
             CODE_W as isize,
         )
         .as_str(),

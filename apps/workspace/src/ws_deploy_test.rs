@@ -44,6 +44,9 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Out(Out::Page(_)) => "page",
             Cmd::Out(Out::NewPage { .. }) => "new-page",
             Cmd::Out(Out::NewSite { .. }) => "new-site",
+            Cmd::Out(Out::From { .. }) => "from",
+            Cmd::Out(Out::Gone { .. }) => "gone",
+            Cmd::Out(Out::RollOut { .. }) => "roll-out",
         })
         .collect()
 }
@@ -438,6 +441,39 @@ fn a_folder_of_another_program_goes_to_the_page_that_the_person_chooses_and_the_
     st.paths.insert(page(&model, "Company site"), folder.clone());
     let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder));
     assert!(matches!(cmds.last(), Some(Cmd::Open(DeploySheet::Into { .. }))), "{:?}", shape(&cmds));
+}
+
+/// "Roll out to 5 %" of AzDrive: the same form, and then the one with the share. A version that everybody has already needs none.
+#[test]
+fn a_folder_that_is_rolled_out_goes_to_the_servers_first_and_then_asks_for_the_share() {
+    let (mut model, stage, _machines) = world();
+    let docs = page(&model, "Documentation");
+    let folder = "/home/anna/docs".to_string();
+    let goes = |model: &mut Workspace, waits: bool| {
+        let mut st = DeployUi::default();
+        st.paths.insert(docs.clone(), format!("{folder}/"));
+        let cmds = update(&mut st, model, &stage.facts(), None, DeployAct::RollOutFolder(folder.clone()));
+        let Some(Cmd::Open(form)) = cmds.last() else { panic!("{:?}", shape(&cmds)) };
+        let form = form.clone();
+        assert_eq!((&form, &st.after), (&DeploySheet::Deploy { page: docs.clone() }, &After::RollOut { page: docs.clone() }));
+        update(&mut st, model, &stage.facts(), Some(&form), DeployAct::Staged(waits));
+        let (_, job) = job_of(update(&mut st, model, &stage.facts(), Some(&form), DeployAct::Deploy)).expect("a call");
+        let cmds = apply(&mut st, model, &stage.facts(), run(job));
+        assert_eq!(st.after, After::Nothing);
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::From { page, folder: from }) if *page == docs && *from == folder)), "{:?}", shape(&cmds));
+        cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::RollOut { page }) if *page == docs))
+    };
+    assert!(goes(&mut model, true));
+    assert!(!goes(&mut model, false), "everybody has it");
+}
+
+#[test]
+fn another_form_forgets_that_a_version_was_to_be_rolled_out() {
+    let (mut model, stage, _machines) = world();
+    let docs = page(&model, "Documentation");
+    let mut st = DeployUi { after: After::RollOut { page: docs.clone() }, ..DeployUi::default() };
+    update(&mut st, &mut model, &stage.facts(), None, DeployAct::Sheet(DeploySheet::Deploy { page: docs }));
+    assert_eq!(st.after, After::Nothing);
 }
 
 /// What the look at `folder` leads to.

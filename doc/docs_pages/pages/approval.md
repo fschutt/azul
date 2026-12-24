@@ -25,7 +25,7 @@ From the second version on, the screen compares the page with the approved versi
 
 Approve signs an approval for your servers. From then on a server takes only the approved build for this address, whatever way a file comes. A server that joins the network gets the approval of this computer before it gets a file. An admin who deploys a build of their own to this address approves it first with `azproxy site approve`.
 
-A new sender shows a code of 20 digits. The admin compares it with you once. AzDrive shows your code in Sent pages.
+A new sender shows a code of 20 digits. The admin compares it with you once. AzDrive shows your code in Sent websites.
 
 ## Set up
 
@@ -33,14 +33,14 @@ A new sender shows a code of 20 digits. The admin compares it with you once. AzD
 2. In AzDrive select the folder of the page, or a `.sdt` file that you packaged, and choose Send to admin (menu, or the ribbon group Pages).
 3. Pick the admin, type your name and a note, and choose when the request expires: after 1, 7, 14 or 30 days.
 4. The admin opens the request with Review, compares the code of a new sender, and chooses Approve, or Refuse with a reason.
-5. In AzDrive open Sent pages. It says whether the page waits, is approved, or is refused and why.
+5. In AzDrive open Sent websites. It says whether the website waits, is approved, or is refused and why.
 
 <!-- scene: pages-send-for-approval -->
 
 ## Use it
 
 - Send the next version the same way. A newer request for the same address replaces the one that waits.
-- Take a request back with Withdraw in Sent pages. The page goes away from the drive.
+- Take a request back with Withdraw in Sent websites. The website goes away from the drive.
 - Let later versions follow: the admin turns on Later versions that ask for nothing new go live too. A newer version of the same sender then goes live without a question, as long as it asks for nothing that the approved version did not ask for. Anything new asks again. Ask again under Later versions go live by themselves ends it. It also ends on every server when the sender is removed under People, loses the device with the key, or becomes a guest: what is live stays, and an open request says From a removed person or From a lost device. AzWorkspace looks once a minute while it is open.
 - Approve a page that no server serves yet. It stays under Approved, not on every server, until you choose Put on the servers. A server that was off is brought up to date the same way. A version that followed by itself also gets there by itself.
 
@@ -76,7 +76,7 @@ A server that refuses a file says why in `azproxy status`, for example `it asks 
 - [A database for a page](/pages/proxy/docs/database): the statements the admin approves.
 - [Who may visit](/pages/proxy/docs/access): the sign-in of the address. A page cannot ask for one.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): what happens after the approval.
-- [AzDrive](/apps): Send to admin and Sent pages.
+- [AzDrive](/apps): Send to admin and Sent websites.
 
 ## More
 

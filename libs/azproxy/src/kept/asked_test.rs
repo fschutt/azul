@@ -13,7 +13,10 @@ use super::{
     },
     *,
 };
-use crate::site::Site;
+use crate::{
+    asked::{lines, load},
+    site::Site,
+};
 
 const T: u64 = 1_800_000_000 / WINDOW_SECONDS * WINDOW_SECONDS;
 /// So many that chance makes no fewer than [`POPULAR_FROM`] places of them.
@@ -258,6 +261,43 @@ fn a_name_in_a_link_that_does_something_stays_one_beside_a_plain_link_with_its_f
         assert!(!is_there(&kept, &site, text), "{text}");
     }
     assert_eq!(app.count(), 0);
+}
+
+/// WordPress does it with "cancel reply" below every post: the page of a poster must not end itself by it, and no other value becomes one.
+#[test]
+fn a_page_that_repeats_its_own_address_in_its_links_says_nothing_by_it() {
+    let (_dir, site, kept) = bed(rules(Again::Every(1_000)));
+    let app = told(|request, _| {
+        let own = &request.target;
+        html(&format!(r##"<html><a rel="nofollow" href="{own}#reply">r</a><a rel="nofollow" href="{own}&buy=7">b</a><a href="{own}&page=2">2</a><a href="/about?stand=fair">a</a></html>"##))
+    });
+    (0..MANY).for_each(|number| _ = visit(&kept, &site, &app, &to("/item?stand=fair"), number, T));
+    assert!(is_there(&kept, &site, "/item?stand=fair"));
+    assert!(matches!(page(&kept, &app, &id(&site, "/item?stand=fair"), Class::default(), Haste::Nobody, at(T + 1)).end, End::Kept(_)), "made again");
+    let not = |path: &str, query: &str| kept.keeps(&site.root, path, query).err();
+    assert_eq!([not("/item", "stand=x"), not("/about", "stand=fair")], [Some(Why::NobodyLinks), Some(Why::NobodyLinks)]);
+    assert_eq!([not("/item", "buy=7"), not("/item", "page=2")], [Some(Why::left_alone("buy")), None], "what the page adds counts");
+    // On a page that the site itself links to, the site says it: a list hands its own choice on to every page behind it.
+    kept.learn_links(&site.root, &[(pick::By::Link, "/list?stand=fair".to_string())]);
+    assert!(visit(&kept, &site, &app, &to("/list?stand=fair"), 1, T + 2).is_some());
+    assert_eq!(not("/about", "stand=fair"), None);
+}
+
+/// The first tries of a server that comes back find nobody who runs the app. As soon as somebody does, they are made: until then visitors get old pages.
+#[test]
+fn a_page_that_failed_is_tried_at_once_when_the_app_can_be_asked_again() {
+    let (_dir, site, kept) = bed(rules(Again::Every(1_000)));
+    let app = told(|_, _| html("x"));
+    visit(&kept, &site, &app, &to("/a"), 1, T);
+    kept.changed();
+    kept.failed(&id(&site, "/a"), Class::default(), "the app does not run", (T + 59) * 1000);
+    assert!(due(&kept, T + 60).is_empty(), "it waits");
+    kept.tries_again();
+    assert_eq!(due(&kept, T + 60).len(), 1);
+    kept.failed(&id(&site, "/a"), Class::default(), "it broke off", (T + 60) * 1000);
+    assert!(!kept.doubted(&id(&site, "/a"), Class::default()));
+    kept.tries_again();
+    assert!(due(&kept, T + 61).is_empty(), "a page that may have been cut keeps its pauses");
 }
 
 #[test]

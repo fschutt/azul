@@ -23,6 +23,7 @@ use super::{
 use crate::{
     catchup::{self, CatchUp},
     cli::{self, Env},
+    clock::Clock,
     commands,
     config::Config,
     control::{proxy_fingerprint, trust},
@@ -32,7 +33,6 @@ use crate::{
     proxylist::{self, Member, ProxyList},
     records::{generate_control_key, public_text},
     serve::{start, Started},
-    server::Clock,
     store::Store,
 };
 

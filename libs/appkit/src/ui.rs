@@ -31,10 +31,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
+    sync::Arc,
 };
 
 use azul::{
@@ -42,11 +39,11 @@ use azul::{
         ButtonOnClickCallbackType, CallbackType, LayoutCallbackType, SegmentedOnChangeCallbackType,
         TimerCallbackInfo, TimerCallbackReturn, WriteBackCallbackType,
     },
-    css::{DarkLightMode, PhysicalPositionI32, SystemStyle, SystemStyleDependency, WindowPosition},
+    css::{PhysicalPositionI32, SystemStyle, SystemStyleDependency, WindowPosition},
     dom::{DomId, DomNodeId, NodeId, VirtualKeyCode},
     file::FilePath,
     http::TrustRoots,
-    option::{OptionDarkLightMode, OptionLogicalSize},
+    option::OptionLogicalSize,
     prelude::*,
     str::String as AzString,
     task::{
@@ -64,7 +61,8 @@ use azul_storage::LocalDrive;
 
 use crate::{
     about::{about_rows_with_fonts, look_changed_by, AboutInfo},
-    args::{AppArgs, AppSpec, LanguagePref, ModePref, Theme},
+    at_login::{self, AtLogin, Starts, Wanted},
+    args::{AppArgs, AppSpec, Choice, LanguagePref, ModePref, TextSize, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
     files::{run_jobs, FileJob, FileOutcome},
@@ -73,7 +71,8 @@ use crate::{
     migrate,
     options::{categories, category_id, category_index, notice_after_save, Category, Snapshot},
     qr::QrCode,
-    settings::{AppSettings, SETTINGS_FILE},
+    settings::{AppSettings, Outbox, SETTINGS_FILE},
+    shared_look::{self, mode_option, Look, SharedLook},
     shortcuts::{display_keys_with, groups, spoken_keys_with, Shortcut, KIT_SHORTCUTS},
     window_place::{self, Seen, WindowPlace},
 };
@@ -128,6 +127,14 @@ pub struct Kit {
     /// the look changes ([`crate::azlin_config`]); `None` = none
     /// (`AZLIN_CONFIG=off`, no home directory).
     pub config_path: Option<PathBuf>,
+    /// The look in that file: what is chosen here goes there, and what another app chose comes from there ([`crate::shared_look`]).
+    pub(crate) shared: Option<Arc<SharedLook>>,
+    /// The settings file on its way to the disk ([`save_settings`]).
+    outbox: Arc<Outbox>,
+    /// "Start with the computer", when the app offers it ([`crate::at_login::offer`]).
+    pub(crate) at_login: Option<AtLogin>,
+    /// What that switch was when the settings page opened: what Cancel puts back.
+    at_login_found: Option<Starts>,
     /// The update kit, from `update::app::start` on (`None`: the app has none): the periodic
     /// check [`on_window_created`] arms and the banner's offer.
     pub updates: Option<crate::update::app::AppUpdates>,
@@ -364,6 +371,7 @@ pub fn create_kit_in(
         azlin_config::config_path(world.config_var.as_deref(), home.as_deref())
     };
     let mut settings = settings;
+    let mut look = Look::default();
     let mut trust = Ok(azlin_config::TrustPems::default());
     if let Some(path) = config_path.as_deref() {
         let state = AzlinConfig::read(path);
@@ -382,11 +390,9 @@ pub fn create_kit_in(
         if let Err(why) = &trust {
             eprintln!("[{}] {why}: every TLS connection is refused", spec.binary);
         }
-        if let Some(theme) = shared.theme {
-            settings.theme = theme;
-        }
-        if let Some(mode) = shared.mode {
-            settings.mode = mode;
+        look = Look::of(&shared);
+        for choice in look.choices() {
+            settings.choose(choice);
         }
     }
     let mut shortcuts = app_shortcuts.to_vec();
@@ -410,7 +416,11 @@ pub fn create_kit_in(
         keys_routed: false,
         kept_on_cancel: Vec::new(),
         pinned_theme: None,
+        shared: config_path.clone().map(|path| Arc::new(SharedLook::new(path, look))),
         config_path,
+        outbox: Arc::new(Outbox::default()),
+        at_login: None,
+        at_login_found: None,
         updates: None,
         font_credits: Vec::new(),
         look: String::new(),
@@ -444,13 +454,26 @@ pub fn pin_theme(kit_ref: &RefAny, theme: Theme) {
     };
 }
 
-/// The mode azul is told: `None` follows the OS.
-fn mode_option(mode: ModePref) -> OptionDarkLightMode {
-    match mode {
-        ModePref::System => OptionDarkLightMode::None,
-        ModePref::Light => OptionDarkLightMode::Some(DarkLightMode::Light),
-        ModePref::Dark => OptionDarkLightMode::Some(DarkLightMode::Dark),
+/// The mode the app shows until a person chose one, in any Azlin app or on this app's own page (AzMusic is dark, like Spotify). Call it
+/// after [`create_kit`], before [`app_config`]; a `--mode` switch still wins.
+pub fn mode_until_chosen(kit_ref: &RefAny, mode: ModePref) {
+    let mut kit = kit_ref.clone();
+    let Some(mut k) = kit.downcast_mut::<Kit>() else {
+        return;
+    };
+    let chosen_for_all = k.shared.as_ref().is_some_and(|shared| shared.at_start().mode.is_some());
+    if k.args.mode.is_none() && !chosen_for_all && !names_a_mode(&data::local_path(&k.data_root, &k.settings_key())) {
+        k.settings.mode = mode;
     }
+}
+
+/// Whether the settings file at `path` names a mode (no file, a file that is not JSON or an empty `mode`: no).
+fn names_a_mode(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|file| file.get("mode").and_then(|mode| mode.as_str()).map(|mode| !mode.trim().is_empty()))
+        .unwrap_or(false)
 }
 
 /// The app config: the app theme and the mode this run uses, the kit's
@@ -470,6 +493,8 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
         .with_theme(theme.name())
         .with_mode(mode_option(mode))
         .with_trust_roots(azlin_app_identity::trust_roots(trust));
+    // `create_app` says it for every app; a program without an `app.toml` (AzCtl) is made without it.
+    config = azlin_app_identity::with_a_frame(config);
     add_kit_icons(&mut config);
     // Calmet UI is the app's typeface; the framework keeps its own default.
     crate::typeface::use_calmet(&mut config);
@@ -737,13 +762,12 @@ pub fn redraw_image(info: &mut CallbackInfo, node: DomNodeId) {
 }
 
 /// Called from the app's window-created callback: the language of the app's words (the
-/// Language setting, `--language`; the system's needs nothing), and the `--shot` timer.
+/// Language setting, `--language`; the system's needs nothing), what is chosen in another Azlin
+/// app from now on ([`crate::shared_look`]), and the `--shot` timer.
 pub fn on_window_created(kit: &RefAny, info: &mut CallbackInfo) {
     let mut kit = kit.clone();
-    let language = kit.downcast_ref::<Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
-        info.set_locale(language.tag());
-    }
+    shared_look::show_at_start(&kit, info);
+    shared_look::watch(&kit, info);
     let shot = kit
         .downcast_ref::<Kit>()
         .and_then(|k| k.args.shot.clone().map(|p| (p, k.args.shot_delay_ms)));
@@ -878,76 +902,58 @@ pub fn take_reply(msg: &mut RefAny) -> Option<FileReply> {
     })
 }
 
+/// What a file thread does.
+enum FileWork {
+    Jobs(Vec<FileJob>),
+    /// [`save_settings`]: what was chosen into the shared config ([`crate::shared_look`]), then the settings file at `key`.
+    Settings { key: String, outbox: Arc<Outbox>, chosen: Option<Arc<SharedLook>> },
+    /// The item that starts the app at login ([`crate::at_login`]).
+    LoginItem(AtLogin, Wanted),
+}
+
+impl FileWork {
+    fn run(self, drive: &LocalDrive) -> Vec<FileOutcome> {
+        match self {
+            FileWork::Jobs(jobs) => run_jobs(drive, jobs),
+            FileWork::LoginItem(at_login, wanted) => at_login.work(wanted),
+            FileWork::Settings { key, outbox, chosen } => {
+                let chosen = chosen.map(|shared| shared.write());
+                let mut outcomes = outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default();
+                // The shared config did not take the choice (it is no config any more, a full disk): the settings page says it.
+                if let Some(Err(e)) = chosen {
+                    outcomes.push(FileOutcome::Put { key: azlin_config::CONFIG_FILE.to_string(), result: Err(e.to_string()) });
+                }
+                outcomes
+            }
+        }
+    }
+}
+
 struct FileThreadInit {
     root: PathBuf,
     /// `root` is the data tree (its drive keeps the `.azlin/cache`
     /// manifest); `false` for a folder outside it (`spawn_outside_read`).
     data_tree: bool,
-    jobs: Option<Vec<FileJob>>,
+    work: Option<FileWork>,
     tag: u64,
     on_done: WriteBackCallbackType,
-    /// The look to write into the shared config first (`save_settings`).
-    shared: Option<SharedConfigWrite>,
 }
 
-/// The look `save_settings` writes into the shared config every Azlin app
-/// starts from (`crate::azlin_config`) - on the file thread, before its jobs.
-/// It was written on the UI thread: a read of `~/.azlin/config.json` (and a
-/// write when the look changed) in every callback that saved the settings,
-/// AzMaps' kept viewport after every pan among them.
-struct SharedConfigWrite {
-    path: PathBuf,
-    theme: Option<Theme>,
-    mode: ModePref,
-    binary: &'static str,
-    /// Minted on the UI thread ([`SHARED_CONFIG_WRITES`]): of two saves that
-    /// race on their threads, the newer look is the one that stays.
-    seq: u64,
-}
-
-/// The numbers of the shared-config writes, in the order the UI thread asked
-/// for them...
-static SHARED_CONFIG_WRITES: AtomicU64 = AtomicU64::new(0);
-/// ...and the newest one written, held while writing (one writer at a time).
-static SHARED_CONFIG_WRITTEN: Mutex<u64> = Mutex::new(0);
-
-impl SharedConfigWrite {
-    /// Writes the look, unless a newer one was written already.
-    fn apply(self) {
-        let mut written = SHARED_CONFIG_WRITTEN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.seq <= *written {
-            return;
-        }
-        // The one writer, under the file's lock, on what the file says now; a file that is no
-        // config (a typo the user left in it) is not written over (AZ-CN1).
-        if let Err(e) = AzlinConfig::set_look(&self.path, self.theme, self.mode) {
-            eprintln!("[{}] {}: {e}", self.binary, self.path.display());
-        }
-        *written = self.seq;
-    }
-}
-
-/// Runs on the worker thread: the shared config's look (when saving the
-/// settings), the jobs on the data root's drive, then the outcomes to the UI
+/// Runs on the worker thread: the work on the data root's drive, then the outcomes to the UI
 /// thread.
 extern "C" fn file_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((root, data_tree, jobs, tag, on_done, shared)) = init.downcast_mut::<FileThreadInit>().and_then(|mut i| {
-        let jobs = i.jobs.take()?;
-        Some((i.root.clone(), i.data_tree, jobs, i.tag, i.on_done, i.shared.take()))
+    let Some((root, data_tree, work, tag, on_done)) = init.downcast_mut::<FileThreadInit>().and_then(|mut i| {
+        let work = i.work.take()?;
+        Some((i.root.clone(), i.data_tree, work, i.tag, i.on_done))
     }) else {
         return;
     };
-    if let Some(shared) = shared {
-        shared.apply();
-    }
     let drive = if data_tree {
         LocalDrive::new(root)
     } else {
         LocalDrive::without_manifest(root)
     };
-    let outcomes = run_jobs(&drive, jobs);
+    let outcomes = work.run(&drive);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
         RefAny::new(FileReply { tag, outcomes }),
@@ -967,7 +973,7 @@ pub fn spawn_file_jobs(
     if jobs.is_empty() {
         return;
     }
-    spawn_jobs_at(info, root, true, jobs, reply_to, tag, on_done, None);
+    spawn_work(info, root, true, FileWork::Jobs(jobs), reply_to, tag, on_done);
 }
 
 /// Reads `path` - a file the user picked OUTSIDE the data tree (a file to
@@ -985,23 +991,20 @@ pub fn spawn_outside_read(
     let Some((folder, job)) = crate::files::outside_read(path) else {
         return false;
     };
-    spawn_jobs_at(info, &folder, false, vec![job], reply_to, tag, on_done, None);
+    spawn_work(info, &folder, false, FileWork::Jobs(vec![job]), reply_to, tag, on_done);
     true
 }
 
-/// The one file thread: `jobs` on the drive at `root` (`data_tree`: the
-/// data root's drive with its manifest; else a folder outside it), after the
-/// `shared` config's look when there is one.
-#[allow(clippy::too_many_arguments)]
-fn spawn_jobs_at(
+/// The one file thread: `work` on the drive at `root` (`data_tree`: the
+/// data root's drive with its manifest; else a folder outside it).
+fn spawn_work(
     info: &mut CallbackInfo,
     root: &Path,
     data_tree: bool,
-    jobs: Vec<FileJob>,
+    work: FileWork,
     reply_to: RefAny,
     tag: u64,
     on_done: WriteBackCallbackType,
-    shared: Option<SharedConfigWrite>,
 ) {
     info.add_thread(
         ThreadId::unique(),
@@ -1009,10 +1012,9 @@ fn spawn_jobs_at(
             RefAny::new(FileThreadInit {
                 root: root.to_path_buf(),
                 data_tree,
-                jobs: Some(jobs),
+                work: Some(work),
                 tag,
                 on_done,
-                shared,
             }),
             reply_to,
             file_thread,
@@ -1020,37 +1022,37 @@ fn spawn_jobs_at(
     );
 }
 
-/// Saves the kit's settings file and the look into the shared config every
-/// Azlin app starts from (`crate::azlin_config`: the theme unless the app
-/// pins its own, the mode always; written only when it changed, a few
-/// bytes) - both on the file thread, never on the UI thread.
-pub fn save_settings(kit_ref: &RefAny, info: &mut CallbackInfo) {
+/// `wanted` of the app's login item, on the file thread; `on_done` gets the kit and the outcome.
+pub(crate) fn spawn_login_item(info: &mut CallbackInfo, at_login: AtLogin, wanted: Wanted, kit_ref: &RefAny, on_done: WriteBackCallbackType) {
     let mut kit = kit_ref.clone();
-    let Some((root, key, json, shared)) = kit.downcast_ref::<Kit>().map(|k| {
-        let shared = k.config_path.clone().map(|path| SharedConfigWrite {
-            path,
-            theme: k.pinned_theme.is_none().then_some(k.settings.theme),
-            mode: k.settings.mode,
-            binary: k.spec.binary,
-            seq: SHARED_CONFIG_WRITES.fetch_add(1, Ordering::Relaxed) + 1,
-        });
-        (k.data_root.clone(), k.settings_key(), k.settings.to_json(), shared)
+    let Some(root) = kit.downcast_ref::<Kit>().map(|k| k.data_root.clone()) else {
+        return;
+    };
+    spawn_work(info, &root, true, FileWork::LoginItem(at_login, wanted), kit_ref.clone(), SETTINGS_TAG, on_done);
+}
+
+/// Saves the kit's settings file, on the file thread. The look it holds is this app's own: only
+/// what a person chooses ([`choose_theme`], [`choose_mode`], [`choose_language`]) goes into the
+/// shared config every Azlin app reads, or an app that saves something of its own would put the
+/// look back that it started with.
+pub fn save_settings(kit_ref: &RefAny, info: &mut CallbackInfo) {
+    save_with(kit_ref, info, &[]);
+}
+
+/// [`save_settings`], and `choices` into the shared config.
+pub(crate) fn save_with(kit_ref: &RefAny, info: &mut CallbackInfo, choices: &[Choice]) {
+    let mut kit = kit_ref.clone();
+    let Some((root, work)) = kit.downcast_ref::<Kit>().map(|k| {
+        k.outbox.put(k.settings.to_json().into_bytes());
+        let chosen = k.shared.clone().filter(|_| !choices.is_empty());
+        if let Some(shared) = &chosen {
+            shared.ask(choices);
+        }
+        (k.data_root.clone(), FileWork::Settings { key: k.settings_key(), outbox: k.outbox.clone(), chosen })
     }) else {
         return;
     };
-    spawn_jobs_at(
-        info,
-        &root,
-        true,
-        vec![FileJob::Put {
-            key,
-            bytes: json.into_bytes(),
-        }],
-        kit_ref.clone(),
-        SETTINGS_TAG,
-        on_settings_saved,
-        shared,
-    );
+    spawn_work(info, &root, true, work, kit_ref.clone(), SETTINGS_TAG, on_settings_saved);
 }
 
 extern "C" fn on_settings_saved(mut kit: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
@@ -1060,6 +1062,10 @@ extern "C" fn on_settings_saved(mut kit: RefAny, mut msg: RefAny, _info: Callbac
     let Some(mut k) = kit.downcast_mut::<Kit>() else {
         return Update::DoNothing;
     };
+    // another thread wrote these settings with newer ones, and its answer says how that went
+    if reply.outcomes.is_empty() {
+        return Update::DoNothing;
+    }
     let error = reply.outcomes.iter().find_map(FileOutcome::error);
     match &error {
         Some(e) => println!("{}_SETTINGS_ERROR {e}", k.spec.binary.to_uppercase()),
@@ -1102,6 +1108,7 @@ pub fn open_settings(kit_ref: &RefAny, category: Option<&str>) {
         if !k.settings_open || k.snapshot.is_none() {
             let snapshot = Snapshot::take(&k.settings, &k.args);
             k.snapshot = Some(snapshot);
+            k.at_login_found = k.at_login.as_ref().map(|at_login| at_login.now);
         }
         k.settings_open = true;
         if let Some(name) = category {
@@ -1202,12 +1209,13 @@ pub fn close_settings(kit_ref: &RefAny) {
 }
 
 /// The page's Cancel (and Escape): puts back the settings the page found when it opened - the
-/// theme and the mode shown again at once, `settings.json` written again - and hides the page.
+/// look and the language shown again at once, `settings.json` and the shared config written
+/// again - and hides the page.
 /// The app's [`ReloadSettings`] (if it gave one) then re-reads its own copies of its values
 /// (on every Cancel). `Some` = the kit's settings changed back.
 pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppSettings> {
     let mut kit = kit_ref.clone();
-    let (restored, settings, reload, pinned) = {
+    let (restored, back, settings, reload, at_login_found) = {
         let mut guard = kit.downcast_mut::<Kit>()?;
         let k: &mut Kit = &mut guard;
         let open = k.settings_open;
@@ -1218,14 +1226,21 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         if open {
             println!("{}_SETTINGS_CLOSED cancel", k.spec.binary.to_uppercase());
         }
-        let language = k.language();
+        let chosen = k.settings.clone();
         let restored = snapshot.restore_keeping(&mut k.settings, &mut k.args, &k.kept_on_cancel);
-        if k.language() != language {
-            info.set_locale(k.language().tag());
-        }
-        (restored, k.settings.clone(), reload, k.pinned_theme.is_some())
+        let mut back = k.settings.choices_since(&chosen);
+        back.retain(|choice| shared_look::takes(k, *choice));
+        (restored, back, k.settings.clone(), reload, k.at_login_found.take())
     };
+    if let Some(found) = at_login_found {
+        at_login::put_back(kit_ref, info, found);
+    }
+    for choice in &back {
+        shared_look::show(info, *choice);
+    }
+    // A switch of the command line that a choice had ended is back: the window shows it again.
     if let Some((theme, mode)) = restored.look {
+        let pinned = kit.downcast_ref::<Kit>().is_some_and(|k| k.pinned_theme.is_some());
         // A pinned app's theme never moved.
         if !pinned {
             info.set_theme(theme.name());
@@ -1233,7 +1248,7 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         info.set_mode(mode_option(mode));
     }
     if restored.save {
-        save_settings(kit_ref, info);
+        save_with(kit_ref, info, &back);
         crate::background::follow(kit_ref, info);
     }
     // Every Cancel: the app may keep values of its own beside the kit's settings.
@@ -1330,9 +1345,52 @@ use crate::pieces::{column, strs};
 pub use crate::look::{note, row};
 use crate::look::{row_with_label, section};
 
+/// The settings every Azlin app begins with (the kit's General): the language, light or dark, the design, the start with the computer,
+/// and what could not be saved. For an app whose settings are a page of its own; [`settings_page`] shows the same.
+#[must_use]
+pub fn general(kit_ref: &RefAny) -> Vec<Dom> {
+    let mut kit = kit_ref.clone();
+    let Some(k) = kit.downcast_ref::<Kit>() else {
+        return Vec::new();
+    };
+    let mut sections = general_sections(&k, kit_ref);
+    sections.extend(notice_line(&k));
+    sections
+}
+
+fn general_sections(k: &Kit, kit_ref: &RefAny) -> Vec<Dom> {
+    let mut sections = vec![section("kit-section-appearance", appearance_section(k, kit_ref))];
+    sections.extend(at_login::row_of(k, kit_ref).map(|row| section("kit-section-start", column("", vec![row]))));
+    sections
+}
+
+/// The last problem of a save; nothing while there is none.
+fn notice_line(k: &Kit) -> Option<Dom> {
+    (!k.notice.is_empty()).then(|| Dom::create_div().with_id("appkit-settings-notice").with_child(text_dom(&k.notice)))
+}
+
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
     let mode_labels: Vec<&str> = ModePref::ALL.iter().map(|m| m.key()).collect();
-    let mut rows = Vec::new();
+    let size_labels: Vec<&str> = TextSize::ALL.iter().map(|size| size.key()).collect();
+    let mut rows = vec![
+        row("kit-general-language", language_switch(kit_ref, k.language())),
+        row(
+            "kit-general-mode",
+            Segmented::create(strs(&mode_labels))
+                .with_selected_index(k.settings.mode.index())
+                .with_on_change(kit_ref.clone(), on_mode as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id("appkit-mode"),
+        ),
+        row(
+            "kit-general-text-size",
+            Segmented::create(strs(&size_labels))
+                .with_selected_index(k.settings.text_size().index())
+                .with_on_change(kit_ref.clone(), on_text_size as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id("appkit-text-size"),
+        ),
+    ];
     // an app that is always set in one theme has nothing to choose there
     if k.pinned_theme.is_none() {
         // The theme, then - for flora - its stone: the two pickers write
@@ -1358,15 +1416,6 @@ fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             ));
         }
     }
-    rows.push(row(
-        "kit-general-mode",
-        Segmented::create(strs(&mode_labels))
-            .with_selected_index(k.settings.mode.index())
-            .with_on_change(kit_ref.clone(), on_mode as SegmentedOnChangeCallbackType)
-            .dom()
-            .with_id("appkit-mode"),
-    ));
-    rows.push(row("kit-general-language", language_switch(kit_ref, k.language())));
     if k.args.theme.is_some() || k.args.mode.is_some() || k.args.language.is_some() {
         rows.push(note("kit-general-switch-overrides"));
     }
@@ -1593,10 +1642,7 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
                 pane.push(section(&s.title, s.content));
             }
         }
-        Category::General => pane.push(section(
-            "kit-section-appearance",
-            appearance_section(&k, kit_ref),
-        )),
+        Category::General => pane.extend(general_sections(&k, kit_ref)),
         Category::Data => pane.push(section("kit-section-data", data_section(&k))),
         Category::Shortcuts => pane.push(shortcuts_sections(&k)),
         Category::About => pane.push(section(
@@ -1628,11 +1674,7 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
     let page_data = RefAny::new(PageRef {
         kit: kit_ref.clone(),
     });
-    let notice = (!k.notice.is_empty()).then(|| {
-        Dom::create_div()
-            .with_id("appkit-settings-notice")
-            .with_child(text_dom(&k.notice))
-    });
+    let notice = notice_line(&k);
     let buttons = look::dialog_buttons(
         "appkit-settings-buttons",
         notice,
@@ -1680,42 +1722,27 @@ fn page_kit(data: &mut RefAny) -> Option<RefAny> {
     data.downcast_ref::<PageRef>().map(|p| p.kit.clone())
 }
 
-/// The user chose the app theme: in effect at once (every window), kept in
-/// settings.json and in the shared config every Azlin app starts from, and
-/// winning over a `--theme` switch from now on. The one path the settings
-/// page and an app's own theme control take. A pinned app keeps its theme.
+/// The user chose the app theme: in effect at once (every window), kept for every Azlin app
+/// ([`crate::shared_look`]), and winning over a `--theme` switch from now on. The one path the
+/// settings page and an app's own theme control take. A pinned app keeps its theme.
 pub fn choose_theme(kit_ref: &RefAny, info: &mut CallbackInfo, theme: Theme) {
-    let mut kit = kit_ref.clone();
-    let save = match kit.downcast_mut::<Kit>() {
-        Some(k) if k.pinned_theme.is_some() => false,
-        Some(mut k) => {
-            k.settings.theme = theme;
-            k.args.theme = None; // the user's choice now wins over the switch
-            true
-        }
-        None => false,
-    };
-    if save {
-        info.set_theme(theme.name());
-        save_settings(kit_ref, info);
-    }
+    shared_look::choose(kit_ref, info, Choice::Theme(theme));
 }
 
 /// The user chose light, dark or the system's mode: [`choose_theme`]'s twin.
 pub fn choose_mode(kit_ref: &RefAny, info: &mut CallbackInfo, mode: ModePref) {
-    let mut kit = kit_ref.clone();
-    let save = match kit.downcast_mut::<Kit>() {
-        Some(mut k) => {
-            k.settings.mode = mode;
-            k.args.mode = None;
-            true
-        }
-        None => false,
-    };
-    if save {
-        info.set_mode(mode_option(mode));
-        save_settings(kit_ref, info);
-    }
+    shared_look::choose(kit_ref, info, Choice::Mode(mode));
+}
+
+/// The user chose the size of the text: [`choose_theme`]'s twin.
+pub fn choose_text_size(kit_ref: &RefAny, info: &mut CallbackInfo, size: TextSize) {
+    shared_look::choose(kit_ref, info, Choice::TextSize(size));
+}
+
+extern "C" fn on_text_size(kit: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+    let size = TextSize::ALL[state.selected_index.min(TextSize::ALL.len() - 1)];
+    choose_text_size(&kit, &mut info, size);
+    Update::RefreshDom
 }
 
 /// Flat or flora: flora keeps the stone it had (blue, coming from flat).
@@ -1763,28 +1790,12 @@ extern "C" fn on_language(kit: RefAny, mut info: CallbackInfo, state: SegmentedS
     Update::RefreshDom
 }
 
-/// The user chose the language of the app's words: in effect at once (the engine's locale,
-/// every window built from now on too), kept in settings.json, winning over `--language` from
-/// now on.
+/// The user chose the language of the app's words: [`choose_theme`]'s twin.
 pub fn choose_language(kit_ref: &RefAny, info: &mut CallbackInfo, language: LanguagePref) {
     let mut kit = kit_ref.clone();
-    let save = match kit.downcast_mut::<Kit>() {
-        Some(mut k) => {
-            k.settings.set_language(language);
-            k.args.language = None;
-            true
-        }
-        None => false,
-    };
-    if save {
-        let binary = kit
-            .downcast_ref::<Kit>()
-            .map(|k| k.spec.binary.to_uppercase())
-            .unwrap_or_default();
-        println!("{binary}_LANGUAGE {}", language.name());
-        info.set_locale(language.tag());
-        save_settings(kit_ref, info);
-    }
+    let binary = kit.downcast_ref::<Kit>().map(|k| k.spec.binary.to_uppercase()).unwrap_or_default();
+    println!("{binary}_LANGUAGE {}", language.name());
+    shared_look::choose(kit_ref, info, Choice::Language(language));
 }
 
 /// The name a category of the page shows: the kit's own by their keys, an app's as it gave it

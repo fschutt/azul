@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod addresses;
 pub mod app;
 pub mod appdesc;
 pub mod appdesc_write;

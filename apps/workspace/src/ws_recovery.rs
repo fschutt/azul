@@ -19,6 +19,7 @@ use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
     accounts_here::AccountsHere,
     admin_model::Workspace,
+    checks::Fix,
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
     recovery_copy::{Back, CopyFile, Shared, Unpacked, ENDING},
@@ -32,6 +33,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
+    ws_lines::{Line, Place},
     ws_look::{button, controls, dot, field, path_field, plain, primary, say},
 };
 
@@ -217,7 +219,7 @@ fn names(workspace: &Workspace) -> Vec<(String, String)> {
     names.extend(workspace.domains.iter().flat_map(|domain| [azworkspace_core::connect::zone_token_entry(&domain.name), azworkspace_core::mail_relay::secret_entry(&domain.name)]).map(shared));
     names.extend(azworkspace_core::providers::ALL_PROVIDERS.map(|provider| shared(provider.entry_name())));
     names.extend([crate::ws_move_dns::KEY_ENTRY, crate::ws_buy_jobs::CLOUDFLARE_ENTRY, azworkspace_core::cloudflare_signin::LOGIN_ENTRY].map(|name| shared(name.to_string())));
-    names.extend(azworkspace_core::vm::model::API_PROVIDERS.map(|provider| shared(azworkspace_core::vm::token::entry_name(provider))));
+    names.extend(azworkspace_core::vm::model::PROVIDERS.map(|provider| shared(azworkspace_core::vm::token::entry_name(provider))));
     names.extend(azworkspace_core::vm::unblock::TABLE.iter().map(|entry| shared(azworkspace_core::port25_ticket::entry_name(entry))));
     names.sort();
     names.dedup();
@@ -346,10 +348,13 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
             newest_is(&file, shared, &job.proven)?;
         }
         let Task::Copy(folder) = &job.task else { return Ok(None) };
-        let made = CopyFile::make(&job.dir, file, &proof.copies, &files, &mut OsRng, job.now)?;
+        file.all_backed_up();
+        let made = CopyFile::make(&job.dir, file.clone(), &proof.copies, &files, &mut OsRng, job.now)?;
         let path = (1u32..1_000).map(|n| folder.join(if n == 1 { format!("AzWorkspace.{ENDING}") } else { format!("AzWorkspace-{n}.{ENDING}") })).find(|path| !path.exists());
         let path = path.ok_or_else(|| Words::new("azworkspace-model-save-failed").arg("path", folder.display()))?;
         made.copy.write(&path)?;
+        // The backup is there. Where this note cannot be written the open point stays, and another backup is saved.
+        let _stays_open = recovery::save(&job.dir, &file);
         let without = [made.without, elsewhere].concat();
         let shared = match made.shared {
             Shared::Yes => "yes",
@@ -550,6 +555,18 @@ enum Page {
     Copy,
 }
 
+/// Whether the keys that sign for the servers and websites outlive this computer.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeysBackup {
+    /// This computer has none of them.
+    #[default]
+    NoKeys,
+    /// One of them is in no backup.
+    NotSaved,
+    Saved,
+}
+
 /// What the window knows of the code.
 #[derive(Clone, Default)]
 pub(crate) struct RecoveryUi {
@@ -562,6 +579,7 @@ pub(crate) struct RecoveryUi {
     pub(crate) asks: Asks,
     /// How many keys of this computer have no copy for the code.
     pub(crate) left: usize,
+    pub(crate) keys: KeysBackup,
     /// The files of a copy lie here since a press on this page, and nobody has signed in yet: what he hears then.
     pub(crate) back: Option<Back>,
     /// What the open sheet shows.
@@ -607,6 +625,18 @@ impl Ws {
         let account = self.login.file.as_ref().filter(|file| self.login.signed_in_id() == Some(file.key_id()));
         let is_mine = |file: RecoveryFile| account.is_some_and(|account| file.is_of(&account.public)) && newest.is_none_or(|made| made == file.made);
         self.recovery.is_made = Some(file.ok().flatten().is_some_and(is_mine));
+        self.look_keys();
+    }
+
+    /// Looks whether the keys of the servers and websites are in a backup that the newest code opens. No keyring is asked.
+    pub(crate) fn look_keys(&mut self) {
+        let here = self.services.proxy_home.clone().map(|home| azproxy::keychain::Keychain::noted(&azproxy::home::Home::new(home))).unwrap_or_default();
+        self.recovery.keys = if here.is_empty() {
+            KeysBackup::NoKeys
+        } else {
+            let file = recovery::load(&self.dir).ok().flatten().filter(|_| self.recovery.is_made == Some(true));
+            if file.is_some_and(|file| here.iter().all(|name| file.is_backed_up(OWNER, name))) { KeysBackup::Saved } else { KeysBackup::NotSaved }
+        };
     }
 
     fn recovery_job(&self, task: Task) -> WsJob {
@@ -664,6 +694,22 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
     }
 }
 
+/// The open point of the Overview until the keys of the servers and websites are in a backup: without them nobody changes those any more.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    match ws.recovery.keys {
+        KeysBackup::NotSaved if ws.has_sign_in() && ws.login.signed_in() => {
+            vec![Line { id: "keys:backup".to_string(), level: azworkspace_core::checks::Level::Warn, source: String::new(), words: Words::new("azworkspace-line-keys-backup"), fix: Some(Fix::SaveBackup), place: Place::Backup }]
+        }
+        KeysBackup::NotSaved | KeysBackup::NoKeys | KeysBackup::Saved => Vec::new(),
+    }
+}
+
+/// The way to a backup: the code first when there is none, then the sheet goes on to the backup.
+pub(crate) fn to_backup(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let act = if ws.recovery.is_made == Some(true) { RecoveryAct::OpenCopy } else { RecoveryAct::Open };
+    reduce(ws, act, out);
+}
+
 /// The account `account` proved its key: what is kept from now on is copied for it, and the copies that are missing are made. Nothing for somebody
 /// without a code.
 pub(crate) fn after_sign_in(ws: &mut Ws, account: &str, proof: Proof) -> Vec<WsJob> {
@@ -696,6 +742,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Err(words) if answer.done != Done::Copies => ws.recovery.problem = Some(words),
         Err(words) => ws.notice = Some(words),
     }
+    ws.look_keys();
     Next::nothing()
 }
 
@@ -759,7 +806,7 @@ pub(crate) fn code_field(ws: &Ws, app: &RefAny) -> Dom {
 }
 
 pub(crate) fn problem(words: &Words) -> Dom {
-    pieces::flex_row("gap: 8px; align-items: center;", vec![dot(azworkspace_core::checks::Level::Warn), plain(&say(words))]).with_id("workspace-recovery-problem")
+    pieces::flex_row("gap: 8px; align-items: center;", vec![dot(azworkspace_core::checks::Level::Warn), pieces::selectable(plain(&say(words)))]).with_id("workspace-recovery-problem")
 }
 
 /// The title (a key) and the content of the sheet.
@@ -770,7 +817,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
     let code = ws.recovery.code.as_ref().map(|code| code.to_string()).unwrap_or_default();
     // Four lines that a person can copy by hand.
     let groups: Vec<&str> = code.split('-').collect();
-    let lines: Vec<Dom> = groups.chunks(4).map(|line| pieces::block("font-family: monospace; font-size: 18px;", pieces::text(line.join("-")))).collect();
+    let lines: Vec<Dom> = groups.chunks(4).map(|line| pieces::block("font-family: monospace; font-size: 18px; user-select: text;", pieces::text(line.join("-")))).collect();
     let mut rows = vec![
         plain(&t("azworkspace-recovery-what")),
         crate::ws_look::code(&ws.dir.display().to_string()).with_id("workspace-recovery-folder"),

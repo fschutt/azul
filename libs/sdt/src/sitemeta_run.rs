@@ -19,6 +19,25 @@ pub enum Program {
     Module(String),
 }
 
+/// What a program needs of the engine besides WASIX.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Nothing,
+    /// The N-API of the engine: JavaScript runs in the V8 of the engine, outside of the sandbox of WebAssembly.
+    Napi,
+}
+
+impl Program {
+    /// What the program needs of the engine: of the tools of the store only `node` needs its N-API. `node-quickjs` brings its own JavaScript.
+    pub fn needs(&self) -> Needs {
+        match self {
+            Program::Package { tool, .. } if tool == "node" => Needs::Napi,
+            Program::Package { .. } | Program::Module(_) => Needs::Nothing,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
     Auto,

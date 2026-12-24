@@ -896,7 +896,8 @@ impl Exec for GuestExec<'_> {
         self.workspace.hosts = if closed { Vec::new() } else { grant.hosts };
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s);
         if let Some(keeper) = &self.keeper {
-            self.said = pass.as_ref().map(|pass| keeper.end(pass)).unwrap_or_default();
+            // the pass goes here, and with it the port of the door on the loopback
+            self.said = pass.take().map(|pass| keeper.end(&pass)).unwrap_or_default();
             self.said.notes.extend(keeper.told_of_the_loopback(&self.named));
         }
         let mut run = run?;
@@ -1311,20 +1312,19 @@ fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<Stri
 }
 
 /// How a step with exit status 0 ended by what its output says, and the text for its report: empty when it says nothing of a failure. In a guest
-/// the status can be a lie, so a failure that neither the script nor `continue-on-error` lets pass fails the step; on a machine of its own the
-/// status stands, and the line is a note.
+/// the status can be a lie, so a failure that the script does not let pass fails the step, and `continue-on-error` does with it what it does with
+/// every failure; on a machine of its own the status stands, and the line is a note.
 fn judge_output(said: &said::Said, planned: &Planned, script: &str, interpreter: &str, place: Place, read: &dyn Fn(&str) -> Option<String>) -> (StepEnd, String) {
-    let may_fail = matches!(&planned.act, Act::Run { keep_going: true, .. });
     let told = |failure: &said::Failure| format!("the output says that {} failed: \"{}\"", failure.runner, failure.line);
     if place == Place::Native {
         return (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}", told(failure))));
     }
-    let lets = |failure: &&said::Failure| may_fail || swallow::on_purpose(script, kind_of(interpreter), failure.programs, read);
+    let lets = |failure: &&said::Failure| swallow::on_purpose(script, kind_of(interpreter), failure.programs, read);
     if let Some(failure) = said.failures.iter().find(|failure| !lets(failure)) {
-        return (StepEnd::Failed, format!("exit 0, but {}", told(failure)));
+        let passes = if matches!(&planned.act, Act::Run { keep_going: true, .. }) { ", which continue-on-error lets pass" } else { "" };
+        return (StepEnd::Failed, format!("exit 0, but {}{passes}", told(failure)));
     }
-    let who = if may_fail { "continue-on-error lets" } else { "the script lets" };
-    (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}, which {who} pass", told(failure))))
+    (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}, which the script lets pass", told(failure))))
 }
 
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
@@ -1868,7 +1868,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let place = exec.place();
     // `timeout-minutes` of the job is for all of its steps together
     let time_of_job = Duration::from_secs(job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |minutes| u64::from(minutes) * 60));
-    let lanes = LaneModel::built_in();
+    let lanes = LaneModel::of_repository(&plan.root);
     let mut steps: Vec<StepReport> = Vec::new();
     let mut caches: Vec<CacheNote> = Vec::new();
     // the saves that wait for the end of the job: the key, the paths and the place in `caches`

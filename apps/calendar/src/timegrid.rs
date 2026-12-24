@@ -536,17 +536,22 @@ fn popover_panel(d: &Draft, app: &RefAny) -> Dom {
                     .with_id(ids::DRAFT_MORE)
                     .with_css("margin-right: auto;"),
             )
+            // Cancel and Save stay side by side at the right, also when longer words (German) put them below More options.
             .with_child(
-                Button::create(label("kit-button-cancel"))
-                    .with_on_click(app.clone(), on_draft_cancel)
-                    .dom()
-                    .with_id(ids::DRAFT_CANCEL),
-            )
-            .with_child(
-                Button::with_type(label("azcalendar-save"), ButtonType::Primary)
-                    .with_on_click(app.clone(), on_draft_save)
-                    .dom()
-                    .with_id(ids::DRAFT_SAVE),
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; margin-left: auto;")
+                    .with_child(
+                        Button::create(label("kit-button-cancel"))
+                            .with_on_click(app.clone(), on_draft_cancel)
+                            .dom()
+                            .with_id(ids::DRAFT_CANCEL),
+                    )
+                    .with_child(
+                        Button::with_type(label("azcalendar-save"), ButtonType::Primary)
+                            .with_on_click(app.clone(), on_draft_save)
+                            .dom()
+                            .with_id(ids::DRAFT_SAVE),
+                    ),
             ),
     )
 }

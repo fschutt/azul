@@ -3,7 +3,11 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::fixtures::{container, put, small_site, Keyset, SITE};
+use crate::{
+    fixtures::{container, put, small_site, Keyset, SITE},
+    localserve,
+    serve_command::serve_file,
+};
 
 fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
@@ -736,7 +740,7 @@ fn install_needs_its_server_and_a_key_and_status_of_an_unknown_proxy_says_what_t
 fn a_build_without_the_ssh_part_says_so_for_every_command_that_needs_it() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    for line in ["install --ssh root@example.org --key k", "connect place.txt --proxy web", "follow http://127.0.0.1:1/l/abcdefghijkl#pk=0000000000000000000000000000000000000000000000000000000000000000 --proxy web", "deploy site.sdt --proxy web", "status --proxy web"] {
+    for line in ["install --ssh root@example.org --key k", "connect place.txt --proxy web", "follow http://127.0.0.1:1/l/abcdefghijkl#pk=0000000000000000000000000000000000000000000000000000000000000000 --proxy web", "deploy site.sdt --proxy web", "status --proxy web", "cert example.test --acme --proxy web --dns-hook ./hook.sh --acme-directory https://127.0.0.1:1/dir"] {
         let (code, _, err) = go(&env, line);
         assert_eq!(code, 2, "{line}");
         assert!(err.contains("no ssh part"), "{err}");
@@ -926,6 +930,20 @@ mod cert_acme {
             let (code, out, err) = go(&env, line);
             assert_eq!(code, 64, "{line}: {err}");
             assert!(out.is_empty() && err.contains(says), "{line}: {out:?} {err:?}");
+        }
+        assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
+    }
+
+    /// The address of the authority answers nothing: a command that asked it first would fail with other words.
+    #[cfg(feature = "install")]
+    #[test]
+    fn no_certificate_is_asked_for_when_there_is_no_server_to_put_it_on() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        for (target, says) in [("--proxy nope", "there is no proxy \"nope\""), ("--network nope", "there is no network \"nope\"")] {
+            let (code, out, err) = go(&env, &format!("cert example.test --acme {target} --dns-hook ./hook.sh --accept-terms --acme-directory https://127.0.0.1:1/dir"));
+            assert_eq!(code, 2, "{target}: {err}");
+            assert!(out.is_empty() && err.contains(says), "{target}: {out:?} {err:?}");
         }
         assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
     }
@@ -1873,8 +1891,7 @@ fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
     assert!(code == 2 && format!("{out}{err}").contains("no database address"), "{code}: {out} {err}");
     let site = crate::store::Store::new(&root).site("shop.example.org").unwrap();
     assert!(site.current().unwrap().is_none());
-    let config = crate::relay::store::RelayConfig { engine: crate::relay::backend::BackendKind::MySql, mode: crate::relay::store::RelayMode::Text, address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
-    crate::relay::store::save_config(&site.relay_dir(), &config).unwrap();
+    crate::relay::store::save_config(&site.relay_dir(), &crate::fixtures::database_of_an_app()).unwrap();
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --setup-later --site shop.example.org --root {}", root.display()));
     assert!(code == 0 && out.contains("no server runs there now") && out.contains("Next: azproxy site setup shop.example.org setup.json --root ") && !out.contains("live for everybody"), "{code}: {out} {err}");
 }

@@ -2427,7 +2427,7 @@ fn gap_cover(look: &TabHeaderLook, how: LaneStyle, rect: &azul_core::geom::Logic
         rect.origin.x,
         rect.size.width,
         rect.size.height,
-        if look.header_css.is_empty() { "" } else { FLAT_STRIP_CSS }
+        if look.header_css.is_empty() { "" } else { EVEN_STRIP_CSS }
     );
     cover.root.set_css(&css);
     cover
@@ -2543,9 +2543,10 @@ fn scroll_selected_into_lane(
 /// How a stretch of leather under a tab row is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LaneStyle {
-    /// Flat leather, with no pillow: where the stretch borders another surface of the same leather (a
-    /// ribbon's band under a touch strip, the chevron's stretch beside the pills'), so that no shading
-    /// marks the seam.
+    /// Flat leather, evenly lit, with no pillow and no shade: where the stretch borders another surface of
+    /// the same leather (a ribbon's band under a touch strip, the chevron's stretch beside the pills', a cover
+    /// over a camera's gap). A light hangs over the middle of the surface it is given to: with one of its own
+    /// each stretch would be a lighter block with hard edges.
     pub(crate) flat: bool,
     /// Whether the golden line runs along the stretch's foot.
     pub(crate) rule: bool,
@@ -2569,10 +2570,14 @@ fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>, how: LaneStyle) 
     use crate::widgets::themes::decl;
 
     let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
-    let layers = decl::themed_layers(
-        vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather(), leather_shade()],
-        vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather(), leather_shade()],
-    );
+    let layers_over = |base: ColorU| {
+        let shade = (!how.flat).then(leather_shade);
+        [StyleBackgroundContent::Color(base), leather()]
+            .into_iter()
+            .chain(shade)
+            .collect::<Vec<_>>()
+    };
+    let layers = decl::themed_layers(layers_over(LEATHER_BASE.0), layers_over(LEATHER_BASE.1));
     let mut props = layers.to_vec();
     props.push(leather_highlight());
     let mut lane = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(props));
@@ -2581,7 +2586,7 @@ fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>, how: LaneStyle) 
         None => "left: 0px; width: 100%;".to_string(),
     };
     // The custom properties the leather's material reads (its tint), after its style.
-    let material = if how.flat && !look.header_css.is_empty() { FLAT_STRIP_CSS } else { look.header_css };
+    let material = if how.flat && !look.header_css.is_empty() { EVEN_STRIP_CSS } else { look.header_css };
     lane.root
         .set_css(&format!("position: absolute; top: 0px; bottom: 0px; {place} {material}"));
     if how.rule {
@@ -2683,9 +2688,9 @@ pub(crate) fn lane_fades_ends(
     #[allow(clippy::cast_precision_loss)] // 2px
     let foot = if rule { (PILL_RULE as f32).min(row.max(0.0)) } else { 0.0 };
     let fade = |left_side: bool, at: Option<f32>| {
-        // The colour the leather shows (its tint), not the base colour under it: a fade lighter than the
-        // leather is a pale patch at every end of a lane.
-        let (light, dark) = LEATHER_TINT;
+        // The colour the lit leather shows, not its tint: a fade of another colour than the leather is a
+        // patch at every end of a lane.
+        let (light, dark) = LEATHER_BASE;
         let clear = |c: ColorU| ColorU::new(c.r, c.g, c.b, 0);
         let layer = |c: ColorU| {
             if left_side {
@@ -3697,13 +3702,13 @@ pub(crate) use leather_tint_css;
 
 /// The leather's tint and its pillow: the strip rises from its edges, the golden line its seam.
 pub(crate) const PILL_STRIP_CSS: &str = concat!("--azul-pillow: 76px .07; ", leather_tint_css!());
-/// The same leather, flat: the tint without the pillow, for the stretches of a strip that border
-/// another surface of the same leather (the stretches of a touch strip, the band under it), so that
-/// no shading marks a seam.
+/// The same leather, flat: the tint without the pillow (a title bar).
 pub(crate) const FLAT_STRIP_CSS: &str = concat!("--azul-pillow: 0px 0; ", leather_tint_css!());
-/// The leather's tint, by day and by night, as colours: the pair [`leather_tint_css`] writes as text (the fades at the
-/// ends of a lane dissolve into it, a band of the ribbon fades into it).
-pub(crate) const LEATHER_TINT: (ColorU, ColorU) = (ColorU::rgb(0xE8, 0xED, 0xF4), ColorU::rgb(0x1C, 0x1D, 0x20));
+/// The same leather, flat and lit the same everywhere: for the stretches of a strip that border another
+/// surface of the same leather (the stretches of a touch strip, the band under it), so that neither a shade
+/// nor a light of its own marks a seam.
+pub(crate) const EVEN_STRIP_CSS: &str =
+    concat!("--azul-pillow: 0px 0; --azul-material-shine: 0; ", leather_tint_css!());
 /// The shade over the leather of a strip: a little lighter at its top edge, a little darker at its foot, so that the strip reads as a
 /// rounded band. It is the top layer of the leather's background.
 pub(crate) fn leather_shade() -> StyleBackgroundContent {
@@ -3726,7 +3731,8 @@ pub(crate) fn leather_highlight() -> CssPropertyWithConditions {
 }
 
 /// The colour under the leather, seen while the material renders (or without the materials feature): what the lit
-/// leather shows, a soft cool white by day and a deep charcoal at night.
+/// leather shows, a soft cool white by day and a deep charcoal at night. What dissolves into the leather (the fades at
+/// the ends of a lane and of a ribbon's band) takes it too.
 pub(crate) const LEATHER_BASE: (ColorU, ColorU) = (ColorU::rgb(0xEC, 0xEE, 0xF1), ColorU::rgb(0x1C, 0x1D, 0x1F));
 /// The golden line: aluminium tinted gold, lit along its own shape by a
 /// cushion bevel.

@@ -13,8 +13,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use zeroize::Zeroizing;
 
 use crate::{
-    checks::Level,
-    ssh_audit::{audit, read_config, AuditFix, AuditFs, AuditInput, AuditLimits, FileMeta},
+    ssh_audit::{audit, read_config, AuditFs, AuditInput, AuditLimits, AuditReport, ConfigIssue, FileMeta, KeyIssue},
     ssh_keys::{blob_of_line, generate, generate_as},
 };
 
@@ -95,11 +94,11 @@ fn encrypted_openssh(public_line: &str) -> String {
 }
 
 fn input() -> AuditInput {
-    AuditInput { home: PathBuf::from("/h"), ssh_dir: PathBuf::from("/h/.ssh"), agent_lines: Vec::new(), now: NOW }
+    AuditInput { home: PathBuf::from("/h"), ssh_dir: PathBuf::from("/h/.ssh"), agent_lines: Vec::new() }
 }
 
-fn has(report: &crate::ssh_audit::AuditReport, key: &str, path_end: &str) -> Option<(Level, AuditFix)> {
-    report.findings.iter().find(|f| f.words.key == key && f.path.ends_with(path_end)).map(|f| (f.level, f.fix))
+fn issues(report: &AuditReport, path_end: &str) -> Vec<KeyIssue> {
+    report.keys.iter().find(|k| k.path.ends_with(path_end)).map(|k| k.issues.clone()).unwrap_or_default()
 }
 
 #[test]
@@ -144,25 +143,27 @@ fn a_folder_with_every_kind_of_trouble() {
     assert_eq!(report.keys[3].encrypted, Some(true));
     assert_eq!(report.keys[3].algorithm, "ssh-ed25519");
 
-    assert_eq!(has(&report, "azworkspace-audit-dir-mode", ".ssh"), Some((Level::Fail, AuditFix::FixMode)));
-    assert_eq!(has(&report, "azworkspace-audit-file-mode", "work_rsa"), Some((Level::Fail, AuditFix::FixMode)));
-    assert_eq!(has(&report, "azworkspace-audit-rsa-short", "work_rsa"), Some((Level::Warn, AuditFix::Replace)));
-    assert_eq!(has(&report, "azworkspace-audit-rsa-weak", "tiny_rsa"), Some((Level::Fail, AuditFix::Replace)));
-    assert_eq!(has(&report, "azworkspace-audit-dsa", "old_dsa"), Some((Level::Fail, AuditFix::Replace)));
-    assert_eq!(has(&report, "azworkspace-audit-unencrypted", "id_ed25519"), Some((Level::Warn, AuditFix::MoveToKeyring)));
-    assert_eq!(has(&report, "azworkspace-audit-unencrypted", "work_rsa"), Some((Level::Warn, AuditFix::Replace)));
-    assert_eq!(has(&report, "azworkspace-audit-unencrypted", "locked"), None);
-    assert_eq!(has(&report, "azworkspace-audit-unencrypted", "old_dsa"), None);
-    assert_eq!(has(&report, "azworkspace-audit-hybrid", "box_pq"), Some((Level::Ok, AuditFix::Note)));
-    assert_eq!(has(&report, "azworkspace-audit-pq-possible", "id_ed25519"), Some((Level::Ok, AuditFix::Note)));
-    assert_eq!(has(&report, "azworkspace-audit-old", "id_ed25519"), Some((Level::Ok, AuditFix::Replace)));
-    assert_eq!(has(&report, "azworkspace-audit-duplicate", "backup_key"), Some((Level::Ok, AuditFix::KeepOne)));
-    assert_eq!(has(&report, "azworkspace-audit-unused", "locked"), Some((Level::Ok, AuditFix::Note)));
-    assert_eq!(has(&report, "azworkspace-audit-identity-missing", "config"), Some((Level::Warn, AuditFix::EditConfig)));
-    assert_eq!(report.findings.iter().filter(|f| f.words.key == "azworkspace-audit-option").count(), 2);
-    assert_eq!(has(&report, "azworkspace-audit-agent-only", ""), Some((Level::Ok, AuditFix::Note)));
-    // the worst come first
-    assert!(report.findings.windows(2).all(|w| w[0].level >= w[1].level));
+    // at each key what is wrong with it, the worst first, and nothing at a key that is fine
+    assert_eq!(issues(&report, "work_rsa"), vec![KeyIssue::Readable { mode: 0o644 }, KeyIssue::NoPassword, KeyIssue::Short { bits: 2048 }]);
+    assert_eq!(issues(&report, "tiny_rsa"), vec![KeyIssue::TooShort { bits: 1024 }, KeyIssue::NoPassword]);
+    assert_eq!(issues(&report, "old_dsa"), vec![KeyIssue::Broken]);
+    assert_eq!(issues(&report, "id_ed25519"), vec![KeyIssue::NoPassword]);
+    assert_eq!(issues(&report, "locked"), vec![]);
+    assert_eq!(report.keys[7].issues, vec![]);
+    // the folder and the config
+    assert_eq!(
+        report.config,
+        vec![
+            ConfigIssue::FolderReadable { folder: "/h/.ssh".to_string(), mode: 0o755 },
+            ConfigIssue::KeyMissing { file: "~/.ssh/gone".to_string(), hosts: vec!["vps".to_string(), "vps2".to_string()] },
+            ConfigIssue::HostsNotChecked { hosts: vec!["*".to_string()] },
+            ConfigIssue::ForwardedToAll,
+        ]
+    );
+    // the public line and its comment, from the file beside the key or from the key itself
+    assert_eq!((report.keys[2].public_line.as_deref(), report.keys[2].comment.as_str()), (Some(ed.public_line.as_str()), "me@laptop"));
+    assert_eq!(report.keys[3].comment, "");
+    assert_eq!(report.keys[7].comment, "agent");
     assert!(!report.truncated);
     // nothing of a private key is in the report
     let shown = format!("{report:?}");
@@ -210,5 +211,38 @@ fn the_config_reads_its_forms_and_lists_match_blocks() {
 #[test]
 fn no_folder_is_an_empty_report() {
     let report = audit(&MemFs::default(), &input(), &AuditLimits::default());
-    assert!(report.keys.is_empty() && report.findings.is_empty() && !report.truncated);
+    assert!(report.keys.is_empty() && report.config.is_empty() && !report.truncated);
+}
+
+#[test]
+fn a_public_file_of_another_key_does_not_name_this_one() {
+    let fs = MemFs::default();
+    fs.dir("/h/.ssh", 0o700);
+    let (mine, other) = (generate("mine").unwrap(), generate("other").unwrap());
+    fs.file("/h/.ssh/mixed", &mine.private_pem, 0o600, NOW);
+    fs.file("/h/.ssh/mixed.pub", &other.public_line, 0o644, NOW);
+    let report = audit(&fs, &input(), &AuditLimits::default());
+    assert_eq!(report.keys[0].fingerprint.as_deref(), Some(mine.fingerprint.as_str()));
+    assert_eq!(report.keys[0].comment, "");
+}
+
+#[test]
+fn the_file_of_a_security_key_needs_no_password() {
+    let fs = MemFs::default();
+    fs.dir("/h/.ssh", 0o700);
+    let mut blob = Vec::new();
+    string(&mut blob, b"sk-ssh-ed25519@openssh.com");
+    string(&mut blob, &[4u8; 32]);
+    string(&mut blob, b"ssh:");
+    let mut body = b"openssh-key-v1\0".to_vec();
+    string(&mut body, b"none");
+    string(&mut body, b"none");
+    string(&mut body, b"");
+    body.extend_from_slice(&1u32.to_be_bytes());
+    string(&mut body, &blob);
+    string(&mut body, &[9u8; 64]);
+    fs.file("/h/.ssh/id_ed25519_sk", &format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n", STANDARD.encode(body)), 0o600, NOW);
+    let report = audit(&fs, &input(), &AuditLimits::default());
+    assert_eq!(report.keys[0].algorithm, "sk-ssh-ed25519@openssh.com");
+    assert_eq!(report.keys[0].issues, vec![]);
 }

@@ -36,13 +36,18 @@ const LOOK_ALONE_MS: u64 = 5_000;
 const OTHERS_EVERY_MS: u64 = 10_000;
 /// Momentary messages without news: now and then, so that the others see that this one is there (ms).
 const MOMENT_IDLE_MS: u64 = 4_000;
+/// A device that said nothing for so long does not listen either, also when nobody said that its connection ended (ms). (A phone
+/// that sleeps is woken by the questions of its guests, one in [`LOOK_WITH_MS`].)
+const SILENT_MS: u64 = 20_000;
+/// Of two connections to one device, the one that was heard so much later is the one that leads there (ms).
+const LATER_MS: u64 = 5_000;
 /// The first word of a connection is said again until the other end answers (ms).
 const HELLO_EVERY_MS: u64 = 3_000;
 /// A connection that ends because of who is there stays up for so long, so that they hear it (ms).
 const OVER_MS: u64 = 1_500;
 /// The longest question that is kept until it is known who asks.
 const EARLY_BYTES: usize = 128;
-/// The name goes with so many momentary messages.
+/// The name goes with so many momentary messages, and with each after a pause.
 const NAME_EVERY: u64 = 20;
 /// How long the thread of the folder waits for the connection to the device the document lies on, before it says that it is not there.
 const HOST_WAIT: Duration = Duration::from_secs(6);
@@ -789,7 +794,7 @@ impl Together {
         for (actor, cursor) in session.roster.cursors(&session.replica) {
             // (A person may be there twice: the connection heard last is the one that counts.)
             let theirs = self.peers.iter().filter(|p| p.who.is_some_and(|w| w.1 == actor.person));
-            let Some(peer) = theirs.max_by_key(|p| p.heard) else { continue };
+            let Some(peer) = theirs.max_by_key(|p| (p.last.count > 0, p.heard)) else { continue };
             let Some((by, person, right)) = peer.who else { continue };
             let listed = self.table.names.get(&person.0).cloned();
             out.push(Other {
@@ -925,6 +930,12 @@ impl Together {
         self.phone_up();
     }
 
+    /// Every connection went, also those to whom nobody said yet who they are.
+    pub fn all_disconnected(&mut self) {
+        self.peers.clear();
+        self.phone_up();
+    }
+
     fn take_proof(&mut self, handle: u64, bytes: &[u8]) {
         if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
             // It goes out with the next look at the connections.
@@ -955,6 +966,7 @@ impl Together {
             self.bad(at, now);
             return;
         };
+        peer.heard = now;
         if matches!(frame, Frame::Sealed(_) | Frame::Answer(..)) {
             // Only who knows this device sends it that.
             peer.hello = None;
@@ -1124,11 +1136,23 @@ impl Together {
     pub fn tick(&mut self, now: u64) -> Report {
         let mut changed = self.hear_worker(now);
         self.keep_peers(now);
-        let standing = self.tick_session(&mut changed);
+        let standing = match self.tick_session(&mut changed) {
+            // The log is asked for now and then only: that nobody would answer is known sooner.
+            Standing::Saved | Standing::Saving if self.host_is_silent(now) => {
+                Standing::Offline(String::from("the device the document lies on says nothing"))
+            }
+            standing @ (Standing::Saved
+            | Standing::Saving
+            | Standing::Offline(_)
+            | Standing::NotSaved(_)
+            | Standing::ReadOnly
+            | Standing::NeedsNewerApp(_)
+            | Standing::WaitsForMembers) => standing,
+        };
         self.look(now);
         self.speak(now);
         if let Some(phone) = &self.phone {
-            let host = self.peers.iter().find(|p| self.host.as_ref().is_some_and(|h| h.contains(&p.node)));
+            let host = first_heard(self.peers.iter().filter(|p| self.host.as_ref().is_some_and(|h| h.contains(&p.node))));
             if let Some(host) = host.map(|p| p.handle) {
                 for (id, question) in phone.take_out() {
                     let bytes = Frame::Question(id, &question).encode(&self.doc);
@@ -1139,6 +1163,12 @@ impl Together {
         let right = self.me.and_then(|me| self.table.writers.get(&me)).map(|w| w.1);
         let alone = !self.peers.iter().any(|p| p.who.is_some());
         Report { changed, standing, right, alone }
+    }
+
+    /// The document lies on another device, and that one is not heard.
+    fn host_is_silent(&self, now: u64) -> bool {
+        let is_heard = |p: &Peer| p.who.is_some() && now.saturating_sub(p.heard) <= SILENT_MS;
+        self.host.as_ref().is_some_and(|host| !self.peers.iter().any(|p| host.contains(&p.node) && is_heard(p)))
     }
 
     fn tick_session(&mut self, changed: &mut bool) -> Standing {
@@ -1269,6 +1299,7 @@ impl Together {
                     Some((by, person, right)) => {
                         if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
                             peer.who = Some((by, Person(person), right));
+                            peer.heard = now;
                             for (id, bytes) in std::mem::take(&mut peer.early) {
                                 peer.questions.insert(id);
                                 self.jobs.give(Job::Question { handle, by, device: peer.node, id, bytes, now });
@@ -1276,6 +1307,7 @@ impl Together {
                             self.dialed.remove(&hex(&peer.node));
                             // The newcomer hears at once who is here.
                             self.said = None;
+                            self.names = 0;
                         }
                         self.make_room(by);
                     }
@@ -1451,10 +1483,13 @@ impl Together {
         Some(Frame::Sealed(&sealed).encode(&self.doc).into())
     }
 
-    /// One connection for each device, the oldest: two devices may have dialed each other at the same moment.
+    /// One connection for each device, the oldest: two devices may have dialed each other at the same moment. But a program that ended
+    /// without a word and began again has left one behind that leads nowhere, for as long as nobody says that it ended.
     fn handles(&self) -> Vec<(u64, Person)> {
-        let mut seen = BTreeSet::new();
-        self.peers.iter().filter(|p| p.who.is_some() && seen.insert(p.node)).filter_map(|p| Some((p.handle, p.who?.1))).collect()
+        let known = self.peers.iter().filter(|p| p.who.is_some());
+        let nodes: BTreeSet<[u8; 32]> = known.clone().map(|p| p.node).collect();
+        let leads = nodes.iter().filter_map(|node| first_heard(known.clone().filter(|p| p.node == *node)));
+        leads.filter_map(|p| Some((p.handle, p.who?.1))).collect()
     }
 
     fn speak(&mut self, now: u64) {
@@ -1493,9 +1528,10 @@ impl Together {
         self.count = now.max(self.count + 1);
         moment.count = self.count;
         moment.here = self.mouth.here.take().unwrap_or_default();
+        let is_quiet = now.saturating_sub(self.said_at) >= MOMENT_IDLE_MS / 2;
         self.said_at = now;
         self.names += 1;
-        if self.names % NAME_EVERY == 1 || self.names < 5 {
+        if is_quiet || self.names % NAME_EVERY == 1 || self.names < 5 {
             moment.name = Some(self.name.clone());
         }
         if let Some(bytes) = self.seal(&Inner::Moment(moment)) {
@@ -1514,6 +1550,12 @@ impl Drop for Together {
         }
         self.jobs.give(Job::Stop);
     }
+}
+
+/// The first of `peers` that was not heard much earlier than another one of them.
+fn first_heard<'a>(mut peers: impl Iterator<Item = &'a Peer> + Clone) -> Option<&'a Peer> {
+    let last = peers.clone().map(|p| p.heard).max()?;
+    peers.find(|p| last.saturating_sub(p.heard) <= LATER_MS)
 }
 
 fn key_of(node: &str) -> Option<[u8; 32]> {

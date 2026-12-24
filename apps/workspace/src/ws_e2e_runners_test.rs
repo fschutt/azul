@@ -25,7 +25,7 @@ fn every_scene_of_the_runners_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scenes_open_the_tab_their_names_say() {
-    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents"), ("ci-jobs", 6, "ci-jobs")] {
+    for (name, tab, view) in [("ci-jobs", 0, "ci-jobs"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("runners", 3, "runners"), ("agents", 4, "agents")] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.tab, tab, "{name}");
@@ -55,7 +55,6 @@ fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
         ("runner-detail", "runner"),
         ("sheet-secret-new", "secret-new"),
         ("sheet-secret-remove", "secret-remove"),
-        ("sheet-add-runner", "add-server"),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
@@ -68,9 +67,6 @@ fn the_forms_are_filled_the_way_the_pictures_need_them() {
     let mut ws = window();
     scene(&mut ws, "sheet-secret-new").expect("a scene");
     assert_eq!(ws.runners_ui.drafts.secret, "RELEASE_SIGNING_KEY");
-    scene(&mut ws, "sheet-add-runner").expect("a scene");
-    assert_eq!(ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));
-    assert_eq!(ws.drafts.server_host, "198.51.100.24");
 }
 
 #[test]

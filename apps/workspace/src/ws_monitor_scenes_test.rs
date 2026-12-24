@@ -40,12 +40,14 @@ fn the_scene_that_is_empty_has_no_numbers_at_all() {
 fn each_scene_opens_the_tab_it_is_named_for() {
     for (name, section, view) in [
         ("monitor-overview", Section::Overview, View::Graphs),
-        ("monitor-servers", Section::Servers, View::Graphs),
-        ("monitor-mail", Section::Mail, View::Graphs),
-        ("monitor-domains", Section::Domains, View::Graphs),
+        ("monitor-servers", Section::Overview, View::Graphs),
+        ("monitor-mail", Section::Overview, View::Graphs),
+        ("monitor-domains", Section::Overview, View::Graphs),
         ("monitor-alerts", Section::Overview, View::Alerts),
         ("monitor-editor", Section::Overview, View::Graphs),
         ("monitor-export", Section::Overview, View::Graphs),
+        ("monitor-arrange", Section::Overview, View::Graphs),
+        ("monitor-fresh", Section::Overview, View::Graphs),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");

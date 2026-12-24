@@ -111,7 +111,11 @@ pub struct Package {
 /// Where a static route reads its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// The files of the version: the prefix is the beginning of their path.
     Tree,
+    /// The files of this folder of the version stand below the prefix. What is not there is for the app.
+    Folder(String),
+    /// The files of a folder that stays across versions.
     Mount(String),
 }
 
@@ -428,6 +432,14 @@ fn parse_site(root: &Rd<'_>) -> Result<Site> {
     Ok(Site { name: name.to_string(), hosts, kind })
 }
 
+/// A folder written from another one, without the slash at its end: `dist/browser`, or `.` for that folder itself. `None` for a text that leads out of
+/// it or is no folder.
+fn folder_inside(text: &str) -> Option<&str> {
+    let clean = text.trim_end_matches('/');
+    let bad = clean.is_empty() || text.starts_with('/') || text.contains(['\\', '\0']) || clean.split('/').any(|part| part.is_empty() || part == ".." || (part == "." && clean != ".")) || text.chars().any(char::is_control);
+    (!bad).then_some(clean)
+}
+
 fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
     let known: &Known = match mode {
         Mode::Author => &PACKAGE_AUTHOR_KEYS,
@@ -437,10 +449,7 @@ fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
         return Ok(Package { root: ".".to_string(), exclude: Vec::new(), allow: Vec::new(), browser_check: true, browser_baseline: None, busy_banner: true });
     };
     let folder = rd.str_opt("root")?.unwrap_or(".");
-    let clean = folder.trim_end_matches('/');
-    if clean.is_empty() || folder.starts_with('/') || folder.contains(['\\', '\0']) || clean.split('/').any(|part| part.is_empty() || part == ".." || (part == "." && clean != ".")) || folder.chars().any(char::is_control) {
-        return Err(rd.fail("sdt-toml-value", "root", format!("root = {folder:?} is a folder inside FOLDER, written without a leading / and without .. (example: root = \"dist\")")));
-    }
+    let clean = folder_inside(folder).ok_or_else(|| rd.fail("sdt-toml-value", "root", format!("root = {folder:?} is a folder inside FOLDER, written without a leading / and without .. (example: root = \"dist\")")))?;
     let exclude = rd.strs_opt("exclude", 1024, 2048)?.unwrap_or_default();
     let allow = rd.strs_opt("allow", 256, 2048)?.unwrap_or_default();
     if let Some(path) = allow.iter().find(|path| !path.starts_with('/')) {
@@ -454,6 +463,19 @@ fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
     }
     let busy_banner = rd.bool_opt("busy_banner")?.unwrap_or(true);
     Ok(Package { root: clean.to_string(), exclude, allow, browser_check, browser_baseline, busy_banner })
+}
+
+/// Whether the folder `one` is `other` or lies in it.
+fn is_inside(one: &str, other: &str) -> bool {
+    one == other || one.strip_prefix(other).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `folder:NAME` (a folder of the package) or `mount:NAME`.
+fn source_of(text: &str) -> Option<Source> {
+    if let Some(folder) = text.strip_prefix("folder:") {
+        return folder_inside(folder).filter(|folder| *folder != "." && folder.len() <= 2048).map(|folder| Source::Folder(folder.to_string()));
+    }
+    text.strip_prefix("mount:").filter(|name| !name.is_empty() && name.len() <= 32).map(|name| Source::Mount(name.to_string()))
 }
 
 fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
@@ -504,15 +526,20 @@ fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
                     }
                     let from = match row.str_opt("from")? {
                         None | Some("tree") => Source::Tree,
-                        Some(other) => match other.strip_prefix("mount:") {
-                            Some(name) if !name.is_empty() && name.len() <= 32 => Source::Mount(name.to_string()),
-                            _ => return Err(row.fail("sdt-toml-value", "from", format!("from = {other:?} is \"tree\" or \"mount:NAME\" (example: from = \"mount:uploads\")"))),
-                        },
+                        Some(other) => source_of(other)
+                            .ok_or_else(|| row.fail("sdt-toml-value", "from", format!("from = {other:?} is \"tree\", \"folder:NAME\" or \"mount:NAME\" (example: from = \"folder:public\")")))?,
                     };
                     statics.push(StaticRoute { prefix: prefix.to_string(), from });
                 }
                 other => return Err(rd.fail("sdt-toml-type", "static", format!("item {} of static is {} and must be a prefix or a table", at + 1, other.kind()))),
             }
+        }
+    }
+    // A file has one address: a rule that closes it by the one would leave it open by the other.
+    let folders: Vec<&str> = statics.iter().filter_map(|route| if let Source::Folder(folder) = &route.from { Some(folder.as_str()) } else { None }).collect();
+    for (at, folder) in folders.iter().enumerate() {
+        if let Some(other) = folders.iter().skip(at + 1).find(|other| is_inside(folder, other) || is_inside(other, folder)) {
+            return Err(rd.fail("sdt-toml-value", "static", format!("folder:{folder} and folder:{other} in static share files, and a file has one address: name folders that lie beside each other")));
         }
     }
     Ok(Routes { index, not_found, error_403: page("error_403")?, error_500: page("error_500")?, error_503: page("error_503")?, deny, preview_only, statics })
@@ -952,7 +979,7 @@ fn check_kind(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
                 return Err(root.fail("sdt-toml-kind", "limit", format!("kind = \"{word}\" has no app: scope = \"app\" is for kind = \"wasix\"")));
             }
             if meta.routes.statics.iter().any(|route| route.from != Source::Tree) {
-                return Err(root.fail("sdt-toml-kind", "routes", format!("kind = \"{word}\" has no folder that keeps its files: from = \"mount:NAME\" is for kind = \"wasix\"")));
+                return Err(root.fail("sdt-toml-kind", "routes", format!("kind = \"{word}\" has no app beside its files: from = \"folder:NAME\" and from = \"mount:NAME\" are for kind = \"wasix\"; a {word} site names its folder in [package] root")));
             }
             if !meta.routes.deny.is_empty() || !meta.routes.preview_only.is_empty() {
                 let key = if meta.routes.deny.is_empty() { "preview_only" } else { "deny" };

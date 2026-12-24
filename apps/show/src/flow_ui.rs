@@ -29,7 +29,7 @@ use azul_appkit::{
     flow::{self, FlowOptions, Quick as TextTool},
     l10n::{label, t, t_args, Arg},
     pieces::clickable,
-    typeface::DOCUMENT_TEXT_CSS,
+    typeface::{bullet_of, with_bold_words, TextFace, DOCUMENT_TEXT_CSS, STACK},
 };
 
 use crate::{
@@ -276,12 +276,13 @@ pub fn page(app: &RefAny, d: &OpenDeck, phone: bool) -> Dom {
     let mut editor = RichTextEditor::create(session.state().clone())
         .with_id(AzString::from(HOST_ID))
         .with_accessibility_name(label("azshow-flow-name"))
-        .with_font_size(TEXT_PX);
+        .with_font_size(TEXT_PX)
+        .with_bullet(bullet_of(TextFace::Family(STACK)));
     match live {
         Some(app) => editor = editor.with_on_change(app.clone(), on_flow_change as RichTextEditorOnChangeCallbackType),
         None => editor = editor.with_read_only(true),
     }
-    let mut host = dress(editor.content_dom(), live, d, session);
+    let mut host = dress(with_bold_words(editor.content_dom(), TextFace::Family(STACK)), live, d, session);
     if let Some(app) = live {
         // after the editor's own: it has answered an undo key by then
         host = host

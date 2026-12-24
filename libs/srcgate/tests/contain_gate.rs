@@ -84,9 +84,14 @@ fn a_panic_hook_is_set_only_where_the_list_says() {
 }
 
 /// The engine is built by macros and features that the reader of the gates does not follow, so its files are read one by one.
+///
+/// It sets its hooks in one function, and calls that where an app is made and where the Sync SDK opens a drive: a
+/// program without a window reads the files of strangers too (ledger N181).
 #[test]
-fn the_engine_sets_a_panic_hook_in_app_create_only() {
+fn the_engine_sets_its_panic_hooks_in_one_place() {
     let mut found = Vec::new();
+    let mut setters = Vec::new();
+    let mut callers = Vec::new();
     let mut folders = vec!["dll/src", "layout/src", "core/src", "css/src"]
         .into_iter()
         .map(|dir| workspace().join(dir))
@@ -103,19 +108,37 @@ fn the_engine_sets_a_panic_hook_in_app_create_only() {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 read += 1;
                 let text = code(&std::fs::read_to_string(&path).unwrap_or_default());
+                let name = path
+                    .strip_prefix(workspace())
+                    .expect("below the workspace")
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if text.contains("panic::set_hook(") {
-                    let name = path.strip_prefix(workspace()).expect("below the workspace");
-                    found.push(name.to_string_lossy().replace('\\', "/"));
+                    found.push(name.clone());
+                }
+                for setter in ["logging::set_up_panic_hooks()", "telemetry::install_panic_hook()"] {
+                    if text.contains(setter) {
+                        setters.push(name.clone());
+                    }
+                }
+                if text.contains("panic_hooks::stand()") {
+                    callers.push(name);
                 }
             }
         }
     }
     found.sort();
+    callers.sort();
     assert!(read > 500, "the engine has more files than {read}");
-    // Both run in App::create, before `azlin_contain::window_created`.
     assert_eq!(
         found,
         ["dll/src/desktop/logging.rs", "layout/src/telemetry/mod.rs"]
+    );
+    // Both run in `panic_hooks::stand`, before `azlin_contain::engine_hooks_are_set`.
+    assert_eq!(setters, ["dll/src/desktop/panic_hooks.rs"; 2]);
+    assert_eq!(
+        callers,
+        ["dll/src/desktop/app.rs", "dll/src/unified/storage.rs"]
     );
 }
 

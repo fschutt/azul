@@ -104,12 +104,13 @@ pub fn overlay_bounds_of(window: LogicalSize, insets: [f32; 4], keyboard: f32) -
     )
 }
 
-/// Whether the window of the `<transient-window>` at `node` has a title bar:
-/// its `titlebar` attribute, else a dialog window (`anchor="dialog"`) has
-/// one and a popover none. On a window with one surface the engine draws what
-/// the title bar would have (a sheet's header).
+/// Whether the window of the `<transient-window>` at `node` has the system's
+/// title bar: only when its `titlebar` attribute says so. A popover and a
+/// dialog (`anchor="dialog"`) belong to the window they were opened from and
+/// are what their content draws, the title and the close box with it. (On a
+/// window with one surface the engine draws the header of a dialog's sheet.)
 #[must_use]
-pub fn transient_has_titlebar(styled: &StyledDom, node: NodeId, anchor: TransientAnchor) -> bool {
+pub fn transient_has_titlebar(styled: &StyledDom, node: NodeId) -> bool {
     use azul_core::dom::AttributeType;
     styled
         .node_data
@@ -121,7 +122,7 @@ pub fn transient_has_titlebar(styled: &StyledDom, node: NodeId, anchor: Transien
                 _ => None,
             })
         })
-        .unwrap_or(anchor == TransientAnchor::Dialog)
+        .unwrap_or(false)
 }
 
 /// The title of a transient window - a popup, a torn-off toplevel, a dialog
@@ -313,7 +314,7 @@ impl LayoutWindow {
                         .layout_results
                         .get(&DomId::ROOT_ID)
                         .is_some_and(|r| {
-                            transient_has_titlebar(&r.styled_dom, placement.node, placement.anchor)
+                            transient_has_titlebar(&r.styled_dom, placement.node)
                         });
                 let room = content_room(room, titled);
                 let measured = self.layout_transient_content(

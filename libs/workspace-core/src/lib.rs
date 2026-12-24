@@ -73,7 +73,7 @@
 //! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one call |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`signed_doc`] | a document signed by the key of the workspace, as a file: the shape, the signature, and the key that lives in the key store only |
-//! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
+//! | [`vm`] | "Add server": the vendors, their pages, prices and networks; ending a server that an earlier version ordered |
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
 //! | [`pages_sample`] | a workspace with pages and Pages VMs, for the pictures and the tests of the screens |
@@ -209,6 +209,7 @@ pub mod ssh_agent_peer;
 #[cfg(all(unix, feature = "russh"))]
 pub mod ssh_agent_server;
 pub mod ssh_audit;
+pub mod key_list;
 pub mod ssh_move;
 pub mod ssh_password;
 pub mod ssh_rotate;
@@ -231,6 +232,7 @@ pub mod test_mail;
 pub mod upgrade;
 pub mod upgrade_run;
 pub mod vm;
+pub mod who;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;

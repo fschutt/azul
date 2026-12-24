@@ -351,7 +351,10 @@ impl Keeper {
     pub fn let_in(&self, number: usize, label: &str, action: bool, names: &BTreeSet<String>) -> Result<Option<(Via, Pass)>, String> {
         let Some(door) = self.door.as_ref().filter(|_| !self.vault.is_sealed(names)) else { return Ok(None) };
         // a step that holds a value reaches GitHub, as it always did, and nothing else
-        let pass = door.step(number, label, action, self.vault.holds(names))?;
+        let mut pass = door.step(number, label, action, self.vault.holds(names))?;
+        if let Some(loopback) = &self.loopback {
+            door.on_the_loopback(loopback, &mut pass)?;
+        }
         Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), authority: door.certificate() }, pass)))
     }
 

@@ -159,7 +159,7 @@ fn a_review_is_written_and_taken_back_and_people_are_kept() {
 #[test]
 fn an_artifact_that_a_job_deletes_is_told_no_more_and_its_files_stay() {
     let bed = bed("artifact-gone");
-    let code = bed.run("change", "passed", "dist");
+    let code = bed.run("change", crate::end::Final::Passed, "dist");
     let list = || bed.get(&format!("/actions/runs/{}/artifacts", code.value()));
     let id = list()["artifacts"][0]["id"].to_string();
     assert_eq!(status(&bed, "DELETE", &format!("/actions/artifacts/{id}"), Value::Null), 204);

@@ -174,7 +174,7 @@ fn date_line(
         )
         .with_child(
             DatePicker::create(date.year().max(1) as u32, date.month(), date.day())
-                .with_week_start(crate::week::picker_week_start(week_first))
+                .with_week_start(azul_appkit::l10n::picker_week_start(week_first))
                 .with_accessibility_name(t_args(
                     "azcalendar-print-date-of",
                     &[("what", Arg::from(t(what)))],

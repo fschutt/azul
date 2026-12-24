@@ -11,7 +11,7 @@ A new workspace shows the list "Set up" on the Overview. Each entry is one thing
 3. Set up your first domain
 4. Set up your first mailbox
 5. Set up your first team
-6. Set up your first page
+6. Set up your first website
 7. Set up your first database
 
 A runner is a server you own. A mail server counts as the first one.
@@ -27,7 +27,7 @@ With a server, a domain and mailboxes in place, the Overview is the dashboard of
 
 - One line at the top says how the whole stands, for example "Everything is fine."
 - The list "Set up" keeps the entries that are left and is gone when all seven are done.
-- Servers, Domains, Mail, Updates, People and Pages each have a card with one status or number, and Open.
+- Servers, Domains, Mail, Updates, People and Websites each have a card with one status or number, and Open.
 - "Action items" lists what needs a look, each line with the button that fixes it.
 - Press "Check now" to check the setup again.
 

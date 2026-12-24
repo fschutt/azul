@@ -435,6 +435,21 @@ impl ExternalTexture {
         }
     }
 
+    /// A texture of the renderer's own in the place of an external one: the whole of it.
+    pub fn standing_in(texture: &Texture, image_rendering: ImageRendering) -> Self {
+        ExternalTexture {
+            id: texture.id,
+            target: texture.target,
+            uv_rect: TexelRect::new(
+                0.0,
+                0.0,
+                texture.size.width as f32,
+                texture.size.height as f32,
+            ),
+            image_rendering,
+        }
+    }
+
     #[cfg(feature = "replay")]
     pub fn internal_id(&self) -> gl::GLuint {
         self.id

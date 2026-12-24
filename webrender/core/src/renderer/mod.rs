@@ -474,6 +474,10 @@ struct TextureResolver {
     /// the output of the previous pass but are actually running in the first
     /// pass.
     dummy_cache_texture: Texture,
+
+    /// One clear pixel, drawn where the texture of an external image is not there. (Texture 0 in
+    /// its place reads as opaque black: a black surface where nothing would do.)
+    missing_external_image: Texture,
 }
 
 impl TextureResolver {
@@ -487,16 +491,27 @@ impl TextureResolver {
             None,
         );
         device.upload_texture_immediate(&dummy_cache_texture, &[0xff, 0xff, 0xff, 0xff]);
+        let missing_external_image = device.create_texture(
+            ImageBufferKind::Texture2D,
+            ImageFormat::RGBA8,
+            1,
+            1,
+            TextureFilter::Linear,
+            None,
+        );
+        device.upload_texture_immediate(&missing_external_image, &[0u8, 0, 0, 0]);
 
         TextureResolver {
             texture_cache_map: FastHashMap::default(),
             external_images: FastHashMap::default(),
             dummy_cache_texture,
+            missing_external_image,
         }
     }
 
     fn deinit(self, device: &mut Device) {
         device.delete_texture(self.dummy_cache_texture);
+        device.delete_texture(self.missing_external_image);
 
         for (_id, item) in self.texture_cache_map {
             device.delete_texture(item.texture);
@@ -4314,14 +4329,29 @@ impl Renderer {
                         "For ext_id:{:?}, channel:{}.",
                         ext_image.id, ext_image.channel_index
                     );
-                    // Just use 0 as the gl handle for this failed case.
-                    ExternalTexture::new(0, texture_target, image.uv, deferred_resolve.rendering)
+                    // Nothing is drawn there. (The shaders that sample another kind of texture
+                    // than 2D cannot read the clear pixel; no caller here sends one.)
+                    match texture_target {
+                        ImageBufferKind::Texture2D => ExternalTexture::standing_in(
+                            &self.texture_resolver.missing_external_image,
+                            deferred_resolve.rendering,
+                        ),
+                        ImageBufferKind::TextureRect
+                        | ImageBufferKind::TextureExternal
+                        | ImageBufferKind::TextureExternalBT709 => ExternalTexture::new(
+                            0,
+                            texture_target,
+                            image.uv,
+                            deferred_resolve.rendering,
+                        ),
+                    }
                 }
                 ExternalImageSource::RawData(_) => {
                     panic!("Raw external data is not expected for deferred resolves!");
                 }
             };
 
+            let uv_rect = texture.get_uv_rect();
             self.texture_resolver
                 .external_images
                 .insert(DeferredResolveIndex(i as u32), texture);
@@ -4331,7 +4361,7 @@ impl Renderer {
                 block_count: BLOCKS_PER_UV_RECT,
                 address: deferred_resolve.address,
             });
-            list.blocks.push(image.uv.into());
+            list.blocks.push(uv_rect.into());
             list.blocks.push([0f32; 4].into());
         }
 

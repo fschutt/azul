@@ -248,7 +248,7 @@ fn a_name_is_safe_in_a_file_name_and_in_the_list() {
         ("", "machine"),
         ("here", "here-machine"),
         ("-local-", "local-machine"),
-        ("büro", "b-ro"),
+        ("b\u{fc}ro", "b-ro"),
         ("fra1.example", "fra1.example"),
     ] {
         assert_eq!(clean_name(given), cleaned, "{given:?}");

@@ -50,7 +50,7 @@ pub(crate) fn page(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'
 /// A line with a box that is ticked or not, and what it says. Pressing it changes the switch.
 /// A switch that may not be changed is dim and does nothing.
 pub(crate) fn switch(app: &RefAny, id: &str, text: &str, on: bool, press: Act, enabled: bool) -> Dom {
-    let mark = if on { icon_in("check_box", "#3a5aaa") } else { icon_in("check_box_outline_blank", "#8a8a8a") };
+    let mark = if on { icon_in("check_box", "system:accent") } else { icon_in("check_box_outline_blank", "#8a8a8a") };
     let label = pieces::block("font-size: 14px; flex-grow: 1; min-width: 0px;", pieces::text(text));
     let dim = if enabled { "" } else { " opacity: 0.55;" };
     let inside = pieces::flex_row(&format!("gap: 8px; align-items: center; padding: 4px 2px; min-width: 0px;{dim}"), vec![mark, label]);
@@ -63,7 +63,7 @@ pub(crate) fn switch(app: &RefAny, id: &str, text: &str, on: bool, press: Act, e
 fn runner_row(row: &RunnerRow, index: usize) -> Dom {
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(row.host.as_str())),
+        pieces::selectable(pieces::address(row.host.as_str())),
     ];
     pieces::flex_row(ROW, vec![dot(row.level), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), muted(&ws_look::say(&row.state))]).with_id(format!("workspace-runner-row-{index}").as_str())
 }

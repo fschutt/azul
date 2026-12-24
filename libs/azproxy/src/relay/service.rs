@@ -23,17 +23,16 @@ use super::{
     audit::AuditLog,
     backend::{BackendConfig, BackendKind},
     build_pool_with,
-    command::{write_secret, APP_SECRET, CA_FILE},
+    command::{APP_SECRET, CA_FILE},
     front::{Front, Target, APP_USER},
     mysql::Dialer,
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy},
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
-    answers::{Answers, OwnersWord},
+    answers::{Answers, Hears, OwnersWord},
     config::NetworkPages,
     kept::{Rests, RESTS_IN_TURN_SECONDS, RESTS_SECONDS},
-    peers::told::Hears,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -330,21 +329,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
 
 /// The password of the app of the site at the door of its database.
 fn app_password(root: &Path, host: &str) -> Result<Zeroizing<String>, String> {
-    made_secret(root, host, APP_SECRET)
-}
-
-/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
-pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
-    let secrets = root.join("secrets");
-    if secrets.join(host).join(name).is_file() {
-        let bytes = Zeroizing::new(store::secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
-        if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
-            return Ok(Zeroizing::new(text.to_string()));
-        }
-    }
-    let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
-    write_secret(root, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
-    Ok(fresh)
+    store::made_secret(root, host, APP_SECRET)
 }
 
 fn pause(tries: u32) -> Duration {
@@ -356,7 +341,7 @@ fn pause(tries: u32) -> Duration {
 fn offered_by(live: &[Arc<Site>], previews: &[Arc<Site>]) -> Option<HashSet<String>> {
     let (mut found, mut any) = (HashSet::new(), false);
     for (site, shown) in live.iter().map(|site| (site, true)).chain(previews.iter().map(|site| (site, false))) {
-        match list_in(site) {
+        match store::list_in(site) {
             // A list that cannot be read offers nothing: refusing is the safe side.
             Some(text) => {
                 any = true;
@@ -367,14 +352,6 @@ fn offered_by(live: &[Arc<Site>], previews: &[Arc<Site>]) -> Option<HashSet<Stri
         }
     }
     any.then_some(found)
-}
-
-/// The list of statements in the package of a version, as text; empty for one that cannot be read, `None` for a package without one.
-pub(super) fn list_in(site: &Site) -> Option<String> {
-    let file = site.get("_azl/statements.toml")?;
-    let mut text = String::new();
-    let read = site.open(file).and_then(|file| std::io::Read::read_to_string(&mut std::io::Read::take(file, 1024 * 1024), &mut text));
-    Some(if read.is_ok() { text } else { String::new() })
 }
 
 impl Service {
@@ -415,6 +392,9 @@ impl Service {
         if let Some(answers) = shared.relay().and_then(|relay| relay.answers()) {
             let name = || shared.app_name().unwrap_or_else(|| shared.kept.host().to_string());
             answers.set_hears(shared.hub().map_or(Hears::All, |hub| hub.hears_everyone(&name())));
+            if let Some(target) = self.target() {
+                target.places.set_servers(shared.hub().map_or(1, |hub| hub.sharers(&name())));
+            }
         }
         shared.kept.set_rests(rests(shared, now));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
@@ -423,7 +403,10 @@ impl Service {
             if let Some(relay) = shared.relay() {
                 relay.answers().into_iter().for_each(|answers| answers.set_visited(shared.kept.is_visited_since(now.saturating_sub(VISITED_SECONDS))));
             }
-            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()))));
+            let answers = shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()));
+            let places = self.target().and_then(|target| target.places.words());
+            let words: Vec<String> = answers.into_iter().chain(places).collect();
+            self.counted = Some((Instant::now(), (!words.is_empty()).then(|| words.join("; "))));
         }
         if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {
             state.note = format!("{}; {words}", state.note);
@@ -432,11 +415,16 @@ impl Service {
             log(&format!("relay: {}: {}", state.word.text(), state.note));
             self.said = key;
         }
-        if let Some(target) = self.front.as_ref().and_then(|front| front.target().ok()) {
+        if let Some(target) = self.target() {
             target.troubles.news(Instant::now()).iter().for_each(|line| log(&format!("relay: {line}")));
         }
         // A disk that is full is said by the audit log.
         let _ = state.note_in(&store.relay_state_file());
+    }
+
+    /// The database behind the door of the app, when it has one.
+    fn target(&self) -> Option<Arc<Target>> {
+        self.front.as_ref().and_then(|front| front.target().ok())
     }
 
     /// Plans the next try, once for each: after 2, 4, 8, 16 and then every 30 seconds.

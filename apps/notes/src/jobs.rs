@@ -249,12 +249,14 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
     let state = &mut *guard;
     if state.close_refused {
         // The status said that the pages cannot be saved, and the user closes all the same.
+        azlin_together_ui::program::window_closes(state);
         return Update::DoNothing;
     }
     save_all(&mut info, &app, state, true);
     if nothing_on_the_way(state.saving.len(), state.moving) {
         // Nothing on the way (a dirty note whose file already says the
         // same is clean now): the close goes ahead.
+        azlin_together_ui::program::window_closes(state);
         return Update::DoNothing;
     }
     // The veto of the close (every backend honors it); the last save's

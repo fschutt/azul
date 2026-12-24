@@ -6,7 +6,10 @@ use std::{
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::relay::store::{approve_statement, disable_statement, save_config, BrowserAccess};
+use crate::relay::{
+    command::write_secret,
+    store::{approve_statement, disable_statement, save_config, BrowserAccess},
+};
 
 const HOST: &str = "wp.example.org";
 

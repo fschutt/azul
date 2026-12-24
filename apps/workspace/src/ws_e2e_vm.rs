@@ -1,53 +1,47 @@
-//! The scenes of "Order server" (the last tab of the Servers section): the providers with their
-//! lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits,
-//! an order whose answer was lost, a server that is ready, and the three sheets (a light, the
-//! confirmation, the confirmation after the price changed). The scenes of the other sections are in
-//! `ws_e2e`.
+//! The scenes of "Add server": the list of the vendors, the page with what to choose there and the key to paste, the address, the code
+//! of the server to compare, the end, the servers that an earlier version ordered, and the sheets.
 //!
-//! **No scene reaches a real provider.** The window of a scene has the simulators of the testbeds at
-//! the host names of the providers, a key store and a journal in memory, and a clock that only counts
-//! (`Services::sample`). The text a scene types as a token is the made-up token of the simulators.
-//! The key made for a server is a real key file, in a folder of the scene's own under the scratch
-//! folder.
+//! **No scene reaches a real provider and none opens a browser.** The window of a scene has the simulators of the testbeds at the host
+//! names of the companies, a key store and a list in memory (`Services::sample`). The token that belongs to an earlier server is the
+//! made-up one of the simulators. The key made for a server is a real key, in the key store of the scene.
 
 use azworkspace_core::{
     admin_model,
+    registrar::Money,
     vm::{
         lights::{Direction, Role},
-        list,
-        model::{Offer, ProviderId, Stock},
-        guided,
-        order::Order,
-        picker::{pick, Badge, Wish},
+        list::Sort,
+        model::ProviderId,
+        ordered::{Ending, VmIntent, VmJournalFile, VmState},
+        token::entry_name,
     },
 };
 
 use crate::{
-    ws::Ws,
-    ws_actions::{self, Act, Effect},
+    ws::{Field, Ws},
+    ws_actions::Act,
     ws_e2e::{press, reset, scratch},
-    ws_jobs::{self, WsJob},
-    ws_nav::{Section, View},
-    ws_vm_fakes::{Lose, SAMPLE_VM_TOKEN},
+    ws_flow::Flows,
+    ws_nav::Section,
     ws_vm_jobs::PENDING_FILE,
-    ws_vm_picker::{self, Step, VmAct, VmUi},
+    ws_vm_picker::{KeyState, Place, Step, VmAct, VmField, VmUi},
 };
 
 /// The scenes this file makes.
 static SCENES: &[&str] = &[
     "order",
     "order-pages",
-    "order-offers",
-    "order-token",
-    "order-guided",
-    "order-waiting",
-    "order-unknown",
-    "order-lost-before",
-    "order-guided-stock",
-    "order-ready",
+    "order-vendor",
+    "order-vendor-mails-password",
+    "order-own",
+    "order-address",
+    "order-address-password",
+    "order-check",
+    "order-done",
+    "order-earlier",
     "sheet-order-light",
-    "sheet-order-confirm",
-    "sheet-order-price-changed",
+    "sheet-order-end",
+    "sheet-order-end-by-hand",
 ];
 
 /// Whether `name` is one of them.
@@ -55,18 +49,27 @@ pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
 }
 
-/// What the state op calls the step of the page.
-pub(crate) fn step_name(vm: &VmUi) -> &'static str {
+/// What the state op calls the step of the flow.
+pub(crate) const fn step_name(vm: &VmUi) -> &'static str {
     match vm.step {
-        Step::List => "list",
-        Step::Offers(_) => "offers",
-        Step::Token(_) => "token",
-        Step::Guided => "guided",
+        Step::List(_) => "vendors",
+        Step::Make(_) => "make",
+        Step::Address(_) => "address",
+        Step::Look(_) => "check",
+    }
+}
+
+/// What the state op calls the place of the server.
+const fn place_name(vm: &VmUi) -> &'static str {
+    match vm.step {
+        Step::List(None) => "none",
+        Step::List(Some(Place::Own)) | Step::Make(Place::Own) | Step::Address(Place::Own) | Step::Look(Place::Own) => "own",
+        Step::List(Some(Place::At(vendor))) | Step::Make(Place::At(vendor)) | Step::Address(Place::At(vendor)) | Step::Look(Place::At(vendor)) => vendor.id,
     }
 }
 
 /// What the state op calls the role of the server that is looked for.
-pub(crate) fn role_name(role: Role) -> &'static str {
+pub(crate) const fn role_name(role: Role) -> &'static str {
     match role {
         Role::Mail => "mail",
         Role::Pages => "pages",
@@ -74,79 +77,111 @@ pub(crate) fn role_name(role: Role) -> &'static str {
     }
 }
 
-/// The keys "Order server" adds to the state op.
+const fn key_name(key: &KeyState) -> &'static str {
+    match key {
+        KeyState::NotMade => "not-made",
+        KeyState::Making => "making",
+        KeyState::Ready(_) => "ready",
+        KeyState::Failed(_) => "failed",
+    }
+}
+
+const fn sort_name(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Price => "price",
+        Sort::Name => "name",
+        Sort::Network => "network",
+    }
+}
+
+/// The keys "Add server" adds to the state op.
 pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     let vm = &ws.vm;
     let keys = serde_json::json!({
         "order_step": step_name(vm),
+        "order_place": place_name(vm),
         "order_role": role_name(vm.role),
-        "order_offers": vm.offers.len(),
+        "order_sort": sort_name(vm.sort),
+        "order_key": key_name(&vm.key),
+        "order_added": vm.added.is_some(),
         "order_made": vm.made.len(),
-        "order_sending": vm.sending,
-        "order_following": vm.following.is_some(),
-        "order_key": vm.key.is_some(),
     });
     if let (Some(into), Some(from)) = (state.as_object_mut(), keys.as_object()) {
         into.extend(from.iter().map(|(name, value)| (name.clone(), value.clone())));
     }
 }
 
-/// The window on the sample workspace, on the tab "Order server", for a server that is for `role`.
+/// The window on the sample workspace, on the flow "Add server", for a server that is for `role`.
 /// The scene has a folder of its own, and no key is left in it from an earlier look.
 pub(crate) fn start(ws: &mut Ws, name: &str, role: Role) {
     reset(ws, admin_model::sample());
     // a folder of the scene and of the thread that shows it: scenes shown at the same time (the tests of one process) pin their
     // servers' keys into known_hosts, and a key of another scene's web would make this server's key a changed one
     ws.dir = scratch().join(format!("vm-{name}-{:?}", std::thread::current().id()));
-    // a key left by an earlier look at the same scene would not belong to a new order, nor would the host key it pinned
-    let _gone = std::fs::remove_file(ws.dir.join(PENDING_FILE));
-    let _gone = std::fs::remove_file(ws.known_hosts());
-    ws.vm.role = role;
+    // a key left by an earlier look at the same scene would not belong to a new server, nor would the host key it pinned
+    let _gone = std::fs::remove_file(ws.dir.join(PENDING_FILE)); // drop: a scene that was never shown has none
+    let _gone = std::fs::remove_file(ws.known_hosts()); // drop: a scene that was never shown has none
     ws.open_section(Section::Servers);
-    ws.tab = Section::Servers.views().iter().position(|view| *view == View::Order).unwrap_or(0);
     press(ws, Act::Vm(VmAct::Load));
+    press(ws, Act::Vm(VmAct::Start));
+    press(ws, Act::Vm(VmAct::Role(role)));
 }
 
-/// The provider is opened; its token is typed as a user types it, and the offers are read.
-pub(crate) fn offers_of(ws: &mut Ws, provider: ProviderId) {
-    press(ws, Act::Vm(VmAct::Provider(provider)));
-    ws.drafts.vm_token = SAMPLE_VM_TOKEN.to_string();
-    press(ws, Act::Vm(VmAct::TokenSave));
+/// The page of the vendor `id` was opened; `address` was typed, and it is the server.
+pub(crate) fn server_at(ws: &mut Ws, id: &'static str, address: &str) {
+    press(ws, Act::Vm(VmAct::Open(id)));
+    press(ws, Act::Vm(VmAct::Next));
+    ws.keep_draft(&Field::Vm(VmField::Address), address);
+    press(ws, Act::Vm(VmAct::Add));
 }
 
-/// The offer of `provider` the page recommends; when it recommends none, the first one with stock.
-pub(crate) fn first_offer(ws: &Ws, provider: ProviderId) -> Option<Offer> {
-    let wish = Wish { providers: vec![provider], ..Wish::default() };
-    let rows: Vec<_> = pick(&ws.vm.offers, &wish).rows.into_iter().filter(|row| row.offer.stock != Stock::OutOfStock).collect();
-    let chosen = rows.iter().find(|row| row.badges.contains(&Badge::Recommended)).or_else(|| rows.first());
-    chosen.map(|row| row.offer.clone())
-}
-
-/// The first offer of `provider` is chosen and its confirmation is open.
-pub(crate) fn confirmation_of(ws: &mut Ws, provider: ProviderId) {
-    offers_of(ws, provider);
-    if let Some(offer) = first_offer(ws, provider) {
-        press(ws, Act::Vm(VmAct::Choose(offer.key())));
+/// A server that an earlier version ordered at `provider`: in the account of the simulator, in the list, and among the servers of the
+/// workspace. `state` is what the list says of it; its number is not known when the answer of the order was lost.
+///
+/// # Errors
+///
+/// The price of the scene is none.
+pub(crate) fn earlier(ws: &mut Ws, provider: ProviderId, seq: u64, state: VmState) -> Result<VmIntent, String> {
+    let price = Money::parse("5.99").ok_or("the price of the scene is none")?;
+    let name = format!("azlin-{seq}");
+    let sim = ws.services.vm.world.as_ref().and_then(|world| world.sim(provider)).cloned();
+    let number = sim.as_ref().map(|sim| sim.place(&name));
+    let intent = VmIntent {
+        seq,
+        provider,
+        name: name.clone(),
+        region: "nbg1".to_string(),
+        size: "cx23".to_string(),
+        price,
+        currency: "EUR".to_string(),
+        at: 1_796_000_000,
+        state,
+        server_id: number.filter(|_| state != VmState::Unknown),
+        key_id: None,
+        ipv4: (state != VmState::Unknown).then(|| format!("203.0.113.{}", 40 + seq % 100)),
+        delete_lost: false,
+    };
+    let store = ws.services.vm.journal_in(&ws.dir);
+    let mut file = VmJournalFile { intents: ws.vm.made.clone(), ..VmJournalFile::new() };
+    file.intents.push(intent.clone());
+    let _saved = store.save(&serde_json::to_vec(&file).unwrap_or_default()); // drop: the list of a scene is in memory
+    if intent.ending() == Ending::AtProvider {
+        let _kept = ws.services.keyring.set(&entry_name(provider), azworkspace_testbeds::vm_sim::TOKEN); // drop: the key store of a scene is in memory
     }
-}
-
-/// The button of the confirmation, as the window handles it, but only the call that makes the
-/// server is run: whatever follows it (the waiting, the look by name) is left for the caller. The
-/// jobs that were left are returned.
-pub(crate) fn order_only(ws: &mut Ws) -> Vec<WsJob> {
-    let Some(shown) = ws.vm.confirm.as_ref().map(Order::shown) else { return Vec::new() };
-    let jobs: Vec<WsJob> = ws_actions::reduce(ws, Act::Vm(VmAct::Order(shown))).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
-    let mut left = Vec::new();
-    for job in jobs {
-        let answer = ws_jobs::run(job, &ws.limits);
-        ws.one_less();
-        left.extend(ws_jobs::apply(ws, answer).jobs);
+    if let Some(host) = &intent.ipv4 {
+        let new = admin_model::NewServer { name, host: host.clone(), port: 22, user: "root".to_string(), roles: vec![admin_model::ServerRole::Pages] };
+        if let Ok(added) = ws.workspace.add_server(new, &ws.limits.clone()) {
+            if let Some(server) = ws.workspace.server_mut(&added.id) {
+                server.order = Some(seq);
+            }
+        }
     }
-    ws.busy = None;
-    left
+    press(ws, Act::Vm(VmAct::Load));
+    Ok(intent)
 }
 
 /// The simulator of `provider` of the window's web.
+#[cfg(test)]
 pub(crate) fn sim_of(ws: &Ws, provider: ProviderId) -> Option<azworkspace_testbeds::vm_sim::VmSim> {
     ws.services.vm.world.as_ref().and_then(|world| world.sim(provider)).cloned()
 }
@@ -156,92 +191,52 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
         "order" => start(ws, name, Role::Mail),
         "order-pages" => start(ws, name, Role::Pages),
-        "order-offers" => {
+        "order-vendor" => {
             start(ws, name, Role::Mail);
-            offers_of(ws, ProviderId::Hetzner);
+            press(ws, Act::Vm(VmAct::Open("hetzner")));
         }
-        "order-token" => {
+        "order-vendor-mails-password" => {
             start(ws, name, Role::Mail);
-            press(ws, Act::Vm(VmAct::Provider(ProviderId::Hetzner)));
+            press(ws, Act::Vm(VmAct::Open("netcup")));
         }
-        "order-guided" => {
+        "order-own" => {
             start(ws, name, Role::Mail);
-            press(ws, Act::Vm(VmAct::Provider(ProviderId::BuyVm)));
+            press(ws, Act::Vm(VmAct::Own));
         }
-        "order-waiting" => {
-            // the provider took the order and the server is not up yet: the app only looks
+        "order-address" | "order-address-password" => {
             start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
-            let _waiting = order_only(ws);
+            press(ws, Act::Vm(VmAct::Open(if name == "order-address" { "hetzner" } else { "netcup" })));
+            press(ws, Act::Vm(VmAct::Next));
+            ws.keep_draft(&Field::Vm(VmField::Address), "203.0.113.20");
         }
-        "order-unknown" => {
-            // the call went through and the answer was lost: nothing is ordered again
+        "order-check" | "order-done" => {
+            // the code of the server is shown; then the person said yes, and the first look is through
             start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
-            if let Some(world) = &ws.services.vm.world {
-                world.lose_next_create(Lose::After);
-            }
-            let _look = order_only(ws);
-        }
-        "order-lost-before" => {
-            // the call never reached the provider: no server was made. The user looked at the
-            // account, found none, and closed the order. Nothing was sent again.
-            start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
-            if let Some(world) = &ws.services.vm.world {
-                world.lose_next_create(Lose::Before);
-            }
-            let _look = order_only(ws);
-            let open = ws_vm_picker::open_order(ws).map(|intent| intent.seq);
-            if let Some(seq) = open {
-                press(ws, Act::Vm(VmAct::Dismiss(seq)));
+            server_at(ws, "hetzner", "203.0.113.20");
+            if name == "order-done" {
+                press(ws, Act::ConfirmHostKey);
             }
         }
-        "order-guided-stock" => {
-            // the shop of BuyVM has the plans of the place in stock while the watch is on: the page
-            // says which plan is back and nothing is added to a cart
-            start(ws, name, Role::Mail);
-            press(ws, Act::Vm(VmAct::Provider(ProviderId::BuyVm)));
-            let region = ws.vm.region.clone();
-            if let Some(world) = &ws.services.vm.world {
-                for plan in guided::BUYVM_PLANS.iter().filter(|plan| plan.region == region) {
-                    world.shop().set_available(plan.pid, 3);
-                }
-            }
-            press(ws, Act::Vm(VmAct::Watch(true)));
-            press(ws, Act::Vm(VmAct::WatchTick));
-        }
-        "order-ready" => {
-            // the whole way: the order, the waiting, and the server among the servers with its key
-            start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
-            let shown = ws.vm.confirm.as_ref().map(Order::shown);
-            if let Some(shown) = shown {
-                press(ws, Act::Vm(VmAct::Order(shown)));
-            }
+        "order-earlier" => {
+            // the page of the servers: one that the app can end, on its row, and one that is in no list and that only the person can end
+            start(ws, name, Role::Pages);
+            earlier(ws, ProviderId::Hetzner, 1, VmState::Ready)?;
+            earlier(ws, ProviderId::Linode, 2, VmState::Unknown)?;
+            ws.flows = Flows::default();
+            ws.server_open = ws.workspace.servers.iter().find(|server| server.order == Some(1)).map(|server| server.id.clone());
         }
         "sheet-order-light" => {
             start(ws, name, Role::Mail);
-            let entry = list::lines(Role::Mail, &ws.vm.offers).into_iter().find(|line| line.provider == Some(ProviderId::Hetzner)).map(|line| line.entry.id);
-            if let Some(entry) = entry {
-                press(ws, Act::Vm(VmAct::Light { entry, direction: Direction::Outbound }));
-            }
+            press(ws, Act::Vm(VmAct::Light { entry: "hetzner", direction: Direction::Outbound }));
         }
-        "sheet-order-confirm" => {
-            start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
+        "sheet-order-end" | "sheet-order-end-by-hand" => {
+            start(ws, name, Role::Pages);
+            let (provider, state) = if name == "sheet-order-end" { (ProviderId::Hetzner, VmState::Ready) } else { (ProviderId::Linode, VmState::Unknown) };
+            let seq = earlier(ws, provider, 1, state)?.seq;
+            ws.flows = Flows::default();
+            press(ws, Act::Vm(VmAct::AskEnd(seq)));
         }
-        "sheet-order-price-changed" => {
-            // the provider raised the price after the list was read: nothing is made, and the
-            // confirmation opens again with the new price
-            start(ws, name, Role::Mail);
-            confirmation_of(ws, ProviderId::Hetzner);
-            if let (Some(sim), Some(order)) = (sim_of(ws, ProviderId::Hetzner), ws.vm.confirm.as_ref()) {
-                sim.reprice(&order.offer().size.id, "9.99");
-            }
-            let _again = order_only(ws);
-        }
-        other => return Err(format!("no scene named {other} in Get a server")),
+        other => return Err(format!("no scene named {other} in Add server")),
     }
     Ok(())
 }
@@ -249,7 +244,3 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
 #[cfg(test)]
 #[path = "ws_e2e_vm_test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "ws_e2e_vm_stock_test.rs"]
-mod stock_tests;

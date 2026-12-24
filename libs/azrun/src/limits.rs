@@ -2,13 +2,6 @@
 //! no cap here crashes the program. The caps of one site's app (memory, time of a request, size of a body) are the site's own, from the
 //! `[run]` table of its sdt.toml, and are checked by the packager; these are the caps of the program that runs them.
 
-/// The files that the unit lets the runner open, and each process that it starts (`LimitNOFILE`). A system gives 1024 when nobody says more, and that
-/// is less than the caps below need.
-pub const UNIT_OPEN_FILES: u64 = 65_536;
-/// The most files that one connection of the proxy holds here: its socket twice (one end reads, one writes), and the one to the app with the body of a
-/// large request, or a picture of the site's folder in three formats.
-pub const FILES_OF_A_CONNECTION: usize = 5;
-
 /// The caps of one runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -155,6 +148,15 @@ impl Limits {
             "start-waiting" => self.start_waiting = check(0, 4096)? as usize,
             _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, workers, worker-rest-seconds, room-mb, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
         }
+        Ok(())
+    }
+
+    /// Whether the settings fit together, asked when the last one is set: a range of ports that moves is above its old end until both are written.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a range of ports that ends before it begins.
+    pub fn check(&self) -> Result<(), String> {
         if self.port_first > self.port_last {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));
         }

@@ -3916,12 +3916,12 @@ fn an_escape_at_the_owner_reaches_its_modal_dialogs_child_window_at_once() {
     );
 }
 
-// Modal dialog as an independent titled window over an inert parent
+// Modal dialog as a borderless window that belongs to its inert parent
 
-/// Verifies `showModal()` opens an independent titled `Dialog` window sized to its content,
+/// Verifies `showModal()` opens a borderless `Dialog` window sized to its content,
 /// centered over its parent, and not always-on-top globally.
 #[test]
-fn a_modal_dialog_opens_in_a_titled_window_of_its_own_centred_over_its_parent() {
+fn a_modal_dialog_opens_in_a_borderless_window_of_its_own_centred_over_its_parent() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
     let (_popup, popup_opts) = show_probe_dialog(&mut parent);
     let ws = &popup_opts.window_state;
@@ -3930,12 +3930,16 @@ fn a_modal_dialog_opens_in_a_titled_window_of_its_own_centred_over_its_parent() 
         WindowType::Dialog,
         "a dialog window, not a menu popup"
     );
-    assert_ne!(
+    assert_eq!(
         ws.flags.decorations,
         azul_core::window::WindowDecorations::None,
-        "the system's title bar and close box"
+        "no title bar of the system: the panel is the whole window"
     );
-    assert_eq!(ws.title.as_str(), "Delete file", "titled by the dialog");
+    assert_eq!(
+        ws.title.as_str(),
+        "Delete file",
+        "named by the dialog, for a screen reader and a list of windows"
+    );
     assert!(
         !ws.flags.is_always_on_top,
         "above its parent only, not above every program"

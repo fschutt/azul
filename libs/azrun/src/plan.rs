@@ -294,7 +294,8 @@ impl Plan {
         let health = meta.health.clone().unwrap_or(Health { path: "/".to_string(), expect: vec![200], wait_seconds: run.limits.start_seconds, interval_seconds: 10, fail_after: 3 });
         let statics = meta.routes.statics.iter().filter_map(|route| match &route.from {
             Source::Mount(name) => Some(MountRoute { prefix: route.prefix.clone(), mount: name.clone() }),
-            Source::Tree => None,
+            // The proxy gives these before it asks the app.
+            Source::Tree | Source::Folder(_) => None,
         });
         let statics: Vec<MountRoute> = statics.collect();
         Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone(), outside: announce.outside.clone(), apart: announce.apart })

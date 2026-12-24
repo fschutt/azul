@@ -97,7 +97,7 @@
 //! On stdout, for scripts: `AZDRIVE_PLACE quick-access | this-pc | <drive id> <prefix or />`,
 //! `AZDRIVE_LISTED <drive id> <prefix or /> <entries>`, `AZDRIVE_TREE <drive id>
 //! <prefix or /> <folders>`, `AZDRIVE_SELECTED <n> <first key or ->`, `AZDRIVE_LAYOUT <name>`,
-//! `AZDRIVE_SORT <column> <asc|desc>`, `AZDRIVE_GROUP <name>`, `AZDRIVE_PANES <nav> <preview> <details>`,
+//! `AZDRIVE_SORT <column> <asc|desc>`, `AZDRIVE_GROUP <name>`, `AZDRIVE_PANES <nav> <preview> <details> <auto|always|off>`,
 //! `AZDRIVE_TRANSFER <id> planned|conflict|done|failed|cancelled <n>`, `AZDRIVE_DONE <what> <key>`,
 //! `AZDRIVE_DELETED <n>`, `AZDRIVE_RENAMING <key>`, `AZDRIVE_PREVIEW <kind> <key>`,
 //! `AZDRIVE_CLIPBOARD copy|cut <n>`, `AZDRIVE_TESTED ok|error`, `AZDRIVE_ADDED <drive id>`,
@@ -346,11 +346,12 @@ mod recovery_keys;
 /// Recovery health: plain data in the settings.
 pub mod recovery_health;
 mod jobs;
-/// "New folder from template", "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+/// "New from template".
 mod new_website;
+/// "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod page_deploy;
 mod page_send;
-/// The templates of "New folder from template": plain data, capped.
+mod offers;
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -380,6 +381,7 @@ mod ui_dialogs;
 mod ui_find;
 mod ui_panes;
 mod follow;
+mod pane;
 mod share;
 mod ui_frame;
 mod ui_location;
@@ -473,7 +475,7 @@ use l10n::drive_error_text;
 use fileops::{ConflictChoice, Plan, SourceItem, TransferKind, TransferQueue};
 use jobs::{Done, FolderSize, Job, JobInit, Outcome, PreviewContent};
 use page_deploy::PageDone;
-use model::{Selection, Settings, TypeAhead};
+use model::{PaneWhen, Selection, Settings, TypeAhead};
 
 pub(crate) const USER_AGENT: &str = "AzDrive/0.2";
 /// The view settings' key in the data tree (layout, sort, columns, panes, pins). The app theme
@@ -528,6 +530,7 @@ pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<Strin
             text("prefix").unwrap_or("")
         )),
         ".saved_searches" => text("name").map(str::to_string),
+        ".not_now" => Some(format!("{}\u{0}{}", text("kind")?, text("folder")?)),
         ".recovery.drives" | ".recovery.pending" => text("drive_id").map(str::to_string),
         ".recovery.held" => Some(format!(
             "{}\u{0}{}",
@@ -1244,7 +1247,7 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
-    /// "New website": what it is made with, and its name (`new_website`).
+    /// "New from template": what the website is made with, and its name (`new_website`).
     NewWebsite(Box<new_website::Dialog>),
     /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
     PageSend(Box<page_send::Dialog>),
@@ -1437,6 +1440,8 @@ pub(crate) struct DriveState {
     /// What the folder view's scroll remembers: a phone's selection and preview follow the row at
     /// its top edge (`follow`).
     pub follow: follow::Follow,
+    /// The pane beside the files while it comes and goes by itself.
+    pub pane: pane::Pane,
     /// The system's text scale as the last build read it (1.0 the default): the lists whose lines are
     /// fixed boxes grow their lines with it (`model::grown`), the text itself the engine scales.
     pub text_scale: f32,
@@ -1593,6 +1598,8 @@ pub(crate) struct DriveState {
     pub git: ui_git::GitView,
     /// Whether the open folder and the selected one are websites (`website_folder`).
     pub website: website_folder::Looks,
+    /// What the open folder is offered for.
+    pub(crate) offers: offers::Offers,
     /// The repository's page of the open folder ([`forge_place`]).
     pub forge: forge_place::ForgeView,
     /// The command bar at the folder view's foot: its line, history and output.
@@ -1760,6 +1767,10 @@ impl DriveState {
     /// first item. On a phone the selection is the row at the top edge of the folder view - it
     /// follows the list's scroll (`follow`) - so the preview does too.
     pub fn preview_subject(&self) -> Option<&Entry> {
+        // A pane that comes and goes keeps its item until it goes.
+        if let Some(entry) = self.pane.item().filter(|_| self.settings.pane_when == PaneWhen::Auto).and_then(|key| self.entry(key)) {
+            return Some(entry);
+        }
         follow::subject(self.selected_entries().into_iter().next(), self.first_visible())
     }
 
@@ -1941,9 +1952,23 @@ impl DriveState {
         }
     }
 
-    /// Whether the preview pane (or the details pane, which takes its place) shows.
+    /// Whether the pane beside the files shows: the preview, or the details in its place.
     pub fn preview_shown(&self) -> bool {
-        self.settings.preview_pane || self.settings.details_pane
+        match self.settings.pane_when {
+            PaneWhen::Auto => self.pane.is_there() && self.has_room_for_pane(),
+            PaneWhen::Always => true,
+            PaneWhen::Off => false,
+        }
+    }
+
+    /// Whether the window has room for the pane.
+    pub(crate) fn has_room_for_pane(&self) -> bool {
+        pane::has_room(self.phone, (self.window_width, self.window_height), self.sidebar_px(), self.preview_px())
+    }
+
+    /// Whether the selection follows the scroll: on a phone, while the sheet shows what lies at the top edge.
+    pub(crate) fn follows_scroll(&self) -> bool {
+        follow::follows_scroll(self.phone) && self.preview_shown()
     }
 
     /// What the content pane has of a window `width` px wide: the window less the sidebar's
@@ -1978,6 +2003,10 @@ impl DriveState {
         height -= CHROME_PX + LEAF_FRAME_Y + ui_command_bar::height(self);
         if self.phone && self.preview_shown() {
             height -= self.preview_px();
+        }
+        // a phone's closed sidebar is a bar at the foot of the window, upright and sideways
+        if self.phone || ui_frame::touch_platform() {
+            height -= azul_appkit::phone::FOOT_BAR_PX;
         }
         width -= LEAF_FRAME_X;
         if self.message.is_some() {
@@ -2195,6 +2224,7 @@ pub(crate) fn stop_find(s: &mut DriveState) -> bool {
     };
     find.cancel.store(true, Ordering::SeqCst);
     s.selection = Selection::default();
+    s.pane.leave();
     s.clear_preview();
     true
 }
@@ -2759,6 +2789,7 @@ pub(crate) fn go(
     s.selection = Selection::default();
     s.selected_pin = None;
     s.grid_view = IconGridView::create();
+    s.pane.leave();
     s.clear_preview();
     s.thumbnails.clear();
     s.thumbnails_pending.clear();
@@ -3454,7 +3485,7 @@ fn scanned(
         ui_view::reveal_item(info, s, &key);
     }
     // A phone's list opens with its top row selected (the selection follows the top edge).
-    if follow::follows_scroll(s.phone) && s.selection.is_empty() {
+    if s.follows_scroll() && s.selection.is_empty() {
         if let Some(first) = keys.first() {
             s.selection.click(first);
             s.print_selection();
@@ -4225,6 +4256,7 @@ pub(crate) fn with_state(
         return Update::DoNothing;
     };
     f(info, &app, &mut guard);
+    ui_preview::come_and_go(info, &app, &mut guard);
     // What waited for the keyring starts when this action opened it (`lifecycle.rs`).
     lifecycle::drain(info, &app, &mut guard);
     // A dialog that waited for the one the user just closed.
@@ -4235,8 +4267,8 @@ pub(crate) fn with_state(
 /// The preview pane's width at the window's right until it is dragged (px): the widget's
 /// default, for the estimates of what the content pane has.
 const PREVIEW_WIDTH_PX: f32 = 320.0;
-/// The preview pane's height at a phone's foot until it is dragged (px).
-const PREVIEW_HEIGHT_PX: f32 = 168.0;
+/// The preview pane's height at a phone's foot until it is dragged (px): the widget's default too.
+const PREVIEW_HEIGHT_PX: f32 = 212.0;
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for the text that is no DOM text node (titles, tooltips, menus);
@@ -4367,6 +4399,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The notices at the window's foot, above where the status bar would be.
     if !s.toasts.is_empty() {
         body.add_child(ui_view::toasts(s, &app));
+    }
+    // What the open folder can do, when nothing else is said or asked.
+    if let Some(offer) = offers::toast(s, &app) {
+        body.add_child(offer);
     }
     if let Some(popup) = s.popup.as_ref() {
         let (title, panel) = ui_dialogs::popup_parts(popup, s, &app);
@@ -4642,6 +4678,7 @@ impl DriveState {
             sheet: None,
             can_share: false,
             follow: follow::Follow::default(),
+            pane: pane::Pane::default(),
             text_scale: 1.0,
             renaming: None,
             column_drag: None,
@@ -4718,6 +4755,7 @@ impl DriveState {
             access: access::Seen::new(),
             git: ui_git::GitView::default(),
             website: website_folder::Looks::default(),
+            offers: offers::Offers::default(),
             forge: forge_place::ForgeView::default(),
             command_bar: ui_command_bar::CommandBar::default(),
             archives: HashMap::new(),
@@ -4890,10 +4928,6 @@ pub fn start() {
     let mut settings = settings_base.clone();
     if let Some(layout) = args.layout {
         settings.layout = layout;
-    }
-    // The preview pane and the details pane share the right side (an older build showed both).
-    if settings.preview_pane && settings.details_pane {
-        settings.details_pane = false;
     }
     // A pane size from the file is capped, never trusted: a number that is no size is the widget's
     // default, one beyond the limit is the limit (the widget keeps the pane inside the window).

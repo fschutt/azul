@@ -12,8 +12,8 @@ use azul_core::{
     geom::{LogicalPosition, LogicalRect},
     hit_test::{DocumentId, PipelineId, TAG_TYPE_SCROLLBAR, TAG_TYPE_SCROLL_CONTAINER},
     resources::{
-        AddImage, ImageData as AzImageData, ImageDirtyRect, ImageKey, ImageRef, SyntheticItalics,
-        UpdateImage,
+        AddImage, ImageData as AzImageData, ImageDirtyRect, ImageKey, ImageRef, ImageRefHash,
+        ImageSlot, RendererResources, SyntheticItalics, UpdateImage,
     },
     window::{CursorPosition, DebugState},
 };
@@ -1086,13 +1086,8 @@ fn collect_image_resource_updates_and_halos(
     );
 
     // Renew texture-cache epochs for GL textures in active display lists so `remove_old_epochs` keeps them.
-    for image in images_in_display_list.iter().filter(|image| image.is_gl_texture()) {
-        let _ = crate::desktop::gl_texture_cache::keep_alive(
-            &layout_window.document_id,
-            &azul_core::resources::image_ref_hash_to_external_image_id(image.get_hash()),
-            layout_window.epoch,
-        );
-    }
+    // (What was added just now has this epoch already.)
+    renew_gl_textures(layout_window, images_in_display_list.iter());
 
     log_debug!(
         LogCategory::Rendering,
@@ -1596,8 +1591,11 @@ fn register_font_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransac
 fn register_image_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) {
     let follow_up = layout_window.gpu_state_manager.halos_owed;
     // --- Images ---
-    let (image_updates, live_image_hashes, halos) =
+    let (image_updates, mut live_image_hashes, halos) =
         collect_image_resource_updates_and_halos(layout_window, &layout_window.renderer_resources);
+    // The frame of a canvas nobody sees (`display: none`) is in no list, and has its key: deleted,
+    // it would come back under a new one with every frame, and all lists with it.
+    live_image_hashes.extend(overlay_frames(layout_window).into_values());
     {
         let state = &mut layout_window.gpu_state_manager;
         state.halo_follow_ups = if follow_up { state.halo_follow_ups + 1 } else { 0 };
@@ -2249,7 +2247,8 @@ fn nv12_add_images(
 pub struct OverlayUploads {
     /// A frame was uploaded: the transaction changes what is on screen.
     pub changed: bool,
-    /// True when a slot received a new `ImageKey`, requiring display lists to be resent once.
+    /// True when a frame is under another `ImageKey` than before (a slot's first frame, or a key
+    /// that changed hands: [`NamesSent`]), requiring display lists to be resent once.
     pub new_slot: bool,
 }
 
@@ -2257,6 +2256,8 @@ pub struct OverlayUploads {
 /// keys (`add_image` initially, `update_image` for subsequent dirty-rect updates).
 fn upload_overlay_images(layout_window: &mut LayoutWindow, txn: &mut WrTransaction) -> OverlayUploads {
     let namespace = layout_window.id_namespace;
+    let frames = overlay_frames(layout_window);
+    let names = NamesSent::of(&layout_window.renderer_resources, &frames);
     let LayoutWindow {
         ref mut content_overlay,
         ref mut renderer_resources,
@@ -2321,6 +2322,10 @@ fn upload_overlay_images(layout_window: &mut LayoutWindow, txn: &mut WrTransacti
             // The display list still pushes this tile as a YUV image.
             result.new_slot = true;
         }
+    }
+    match names.check(layout_window, &frames) {
+        SentLists::Right => {}
+        SentLists::Outdated => result.new_slot = true,
     }
     result
 }
@@ -3848,7 +3853,9 @@ pub(crate) fn build_lightweight_transaction(
         let dpi = layout_window.current_window_state.size.get_hidpi_factor();
         register_font_resources(layout_window, txn, dpi);
     }
-    if another_list || layout_window.gpu_state_manager.halos_owed {
+    // (Lists that are sent again for a key that changed hands can name a picture that has none.)
+    let renamed = textures.new_slot || overlay.new_slot;
+    if another_list || renamed || layout_window.gpu_state_manager.halos_owed {
         let _timed = gpu_time(GpuTime::Resources);
         register_image_resources(layout_window, txn);
     }
@@ -3968,15 +3975,30 @@ fn skip_scene_builder_unless_it_carries_resources(txn: &mut WrTransaction) -> bo
 
 /// Stamp GL textures referenced by display lists with the current epoch so `remove_old_epochs` retains them.
 fn renew_gl_textures_of_the_lists(layout_window: &LayoutWindow) {
-    for image in layout_window
-        .images_in_display_lists()
-        .filter(|image| image.is_gl_texture())
-    {
-        let _ = crate::desktop::gl_texture_cache::keep_alive(
-            &layout_window.document_id,
-            &azul_core::resources::image_ref_hash_to_external_image_id(image.get_hash()),
-            layout_window.epoch,
-        );
+    renew_gl_textures(layout_window, layout_window.images_in_display_lists());
+}
+
+/// Stamp the textures of `images` with the current epoch, each under the key the lists name it by:
+/// its own, or that of the slot that shows it. A key whose texture left the cache (another key named
+/// the picture for a while) gets it back: every picture the lists draw has a texture.
+fn renew_gl_textures<'a>(layout_window: &LayoutWindow, images: impl Iterator<Item = &'a ImageRef>) {
+    use azul_core::resources::DecodedImage;
+
+    use crate::desktop::gl_texture_cache;
+
+    let registered = &layout_window.renderer_resources.currently_registered_images;
+    for image in images {
+        let DecodedImage::Gl(texture) = image.get_data() else {
+            continue;
+        };
+        let Some(resolved) = registered.get(&image.get_hash()) else {
+            continue;
+        };
+        let id = gl_texture_cache::texture_id_of(resolved.key);
+        let (document, epoch) = (layout_window.document_id, layout_window.epoch);
+        if !gl_texture_cache::keep_alive(&document, &id, epoch) {
+            gl_texture_cache::insert_texture_by_id(document, id, epoch, texture.clone());
+        }
     }
 }
 
@@ -3987,6 +4009,10 @@ fn prepare_frame_content_gl(
     layout_window: &mut LayoutWindow,
     gl_context: &azul_core::gl::OptionGlContextPtr,
 ) -> bool {
+    // The window's own context is current here: what its handles put down can go.
+    if let Some(gl) = gl_context.as_ref() {
+        gl.delete_discarded();
+    }
     let lists_rebuilt = layout_window.prepare_frame_gl(gl_context);
 
     // Flush callback GL commands and reset GL bindings before WebRender samples the textures.
@@ -4004,9 +4030,215 @@ fn prepare_frame_content_gl(
     lists_rebuilt
 }
 
+/// The frame each slot of the content overlay shows now, whoever drew it: a node's picture or a
+/// background layer's.
+type OverlayFrames = BTreeMap<azul_core::resources::ImageSlot, azul_core::resources::ImageRefHash>;
+
+fn overlay_frames(layout_window: &LayoutWindow) -> OverlayFrames {
+    use azul_core::resources::ImageSlot;
+
+    let overlay = &layout_window.content_overlay;
+    overlay
+        .iter_images()
+        .map(|((dom, node), image)| (ImageSlot::Node(*dom, *node), image.get_hash()))
+        .chain(
+            overlay
+                .iter_backgrounds()
+                .map(|(slot, image)| (ImageSlot::Background(*slot), image.get_hash())),
+        )
+        .collect()
+}
+
+/// Whether the overlay holds the frames of `slot` (a text halo's are the lists').
+const fn is_overlay_slot(slot: &azul_core::resources::ImageSlot) -> bool {
+    use azul_core::resources::ImageSlot;
+
+    match slot {
+        ImageSlot::Node(..) | ImageSlot::Background(_) => true,
+        ImageSlot::TextHalo(_) => false,
+    }
+}
+
+/// How the lists that were sent name the frames of the overlay.
+///
+/// A picture is registered under ONE key, however many places show it. When one of these places
+/// shows another picture, the key can change hands, and a list that was sent before says the old
+/// one: it would draw another place's picture, or a key that has no texture.
+struct NamesSent {
+    /// The key each slot's frame was named by.
+    slots: Vec<(ImageSlot, ImageKey)>,
+    /// The key each of these frames was named by, and those of the frames to come (one can be a
+    /// picture of the DOM as well).
+    frames: Vec<(ImageRefHash, ImageKey)>,
+}
+
+/// Whether the lists that were sent can stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentLists {
+    /// Every picture they draw is under the key they name.
+    Right,
+    /// A picture is under another key now: they have to be sent again.
+    Outdated,
+}
+
+/// The key the lists name `frame` by.
+fn named_by(rr: &RendererResources, frame: &ImageRefHash) -> Option<ImageKey> {
+    let registered = &rr.currently_registered_images;
+    registered.get(frame).map(|resolved| resolved.key)
+}
+
+impl NamesSent {
+    /// Asked before the frames of the overlay (`frames`) are registered.
+    fn of(rr: &RendererResources, frames: &OverlayFrames) -> Self {
+        let shown: Vec<(ImageSlot, ImageRefHash)> = rr
+            .image_slots
+            .iter()
+            .filter(|(slot, _)| is_overlay_slot(slot))
+            .filter_map(|(slot, key)| Some((*slot, *rr.image_key_map.get(key)?)))
+            .collect();
+        Self {
+            slots: shown
+                .iter()
+                .filter_map(|(slot, frame)| Some((*slot, named_by(rr, frame)?)))
+                .collect(),
+            frames: shown
+                .iter()
+                .map(|(_, frame)| frame)
+                .chain(frames.values())
+                .filter_map(|frame| Some((*frame, named_by(rr, frame)?)))
+                .collect(),
+        }
+    }
+
+    /// Asked after they were registered.
+    fn check(&self, layout_window: &LayoutWindow, frames: &OverlayFrames) -> SentLists {
+        let rr = &layout_window.renderer_resources;
+        // (A slot without a frame is in no list.)
+        let slot_moved = self.slots.iter().any(|(slot, key)| {
+            let now = frames.get(slot).and_then(|frame| named_by(rr, frame));
+            now.is_some_and(|now| now != *key)
+        });
+        let frame_moved = self
+            .frames
+            .iter()
+            .any(|(frame, key)| named_by(rr, frame).is_some_and(|now| now != *key));
+        if slot_moved || frame_moved {
+            return SentLists::Outdated;
+        }
+        // A frame its slot let go, and nothing else had a key for. A list that draws it (it is a
+        // picture of the DOM as well) names the slot's key, which shows the slot's next frame.
+        let let_go: Vec<ImageRefHash> = self
+            .frames
+            .iter()
+            .map(|(frame, _)| *frame)
+            .filter(|frame| named_by(rr, frame).is_none())
+            .collect();
+        let still_drawn = !let_go.is_empty()
+            && layout_window
+                .images_in_display_lists()
+                .any(|image| let_go.contains(&image.get_hash()));
+        if still_drawn {
+            SentLists::Outdated
+        } else {
+            SentLists::Right
+        }
+    }
+}
+
+/// A rebuild numbers a DOM's nodes anew: the frame of a node that moved is in another slot now. The
+/// key goes with the frame, so the lists that name it stay right and nothing is sent again.
+fn take_keys_along(rr: &mut azul_core::resources::RendererResources, frames: &OverlayFrames) {
+    for (slot, frame) in frames {
+        let has_a_key = rr
+            .image_slots
+            .get(slot)
+            .is_some_and(|key| rr.image_key_map.contains_key(key));
+        if has_a_key {
+            continue;
+        }
+        let left_behind = rr
+            .image_slots
+            .iter()
+            .find(|(other, key)| {
+                is_overlay_slot(other)
+                    && !frames.contains_key(*other)
+                    && rr.image_key_map.get(*key) == Some(frame)
+            })
+            .map(|(other, key)| (*other, *key));
+        if let Some((from, key)) = left_behind {
+            rr.image_slots.remove(&from);
+            rr.image_slots.insert(*slot, key);
+        }
+    }
+}
+
+/// Let the keys of the slots go that the overlay has no frame for any more.
+///
+/// The lists name a frame by the one key it is registered under. If that was the key of a slot that
+/// is gone, and a slot that is still there shows the same frame, the frame is registered under the
+/// key of that slot from now on (only the textures of the overlay's slots are kept up to date). A
+/// frame no slot shows any more stays under its key, for the lists that may still draw it, until the
+/// image GC finds that none does.
+fn drop_keys_left_behind(
+    rr: &mut azul_core::resources::RendererResources,
+    frames: &OverlayFrames,
+    txn: &mut WrTransaction,
+    result: &mut OverlayUploads,
+) {
+    use azul_core::resources::{ImageRefHash, ImageSlot};
+
+    let left_behind: Vec<(ImageSlot, ImageKey)> = rr
+        .image_slots
+        .iter()
+        .filter(|(slot, _)| is_overlay_slot(slot) && !frames.contains_key(*slot))
+        .map(|(slot, key)| (*slot, *key))
+        .collect();
+    for (slot, key) in left_behind {
+        let Some(frame) = rr.image_key_map.get(&key).copied() else {
+            // The image GC deleted the key.
+            rr.image_slots.remove(&slot);
+            continue;
+        };
+        // A place kept for a picture to come is `reserve_image_places`' business.
+        if frame == ImageRefHash::PLACE {
+            continue;
+        }
+        let named_by_the_lists = rr
+            .currently_registered_images
+            .get(&frame)
+            .is_some_and(|resolved| resolved.key == key);
+        if named_by_the_lists {
+            let heir = rr
+                .image_slots
+                .iter()
+                .find(|(other, other_key)| {
+                    frames.contains_key(*other) && rr.image_key_map.get(*other_key) == Some(&frame)
+                })
+                .map(|(_, other_key)| *other_key);
+            let Some(heir) = heir else {
+                continue;
+            };
+            if let Some(resolved) = rr.currently_registered_images.get_mut(&frame) {
+                resolved.key = heir;
+            }
+        }
+        rr.image_slots.remove(&slot);
+        rr.image_key_map.remove(&key);
+        if let Some(chroma) = rr.nv12_chroma_keys.remove(&key) {
+            txn.delete_image(translate_image_key(chroma));
+        }
+        txn.delete_image(translate_image_key(key));
+        // (A transaction that changes nothing is not sent.)
+        result.changed = true;
+    }
+}
+
 /// Register content-overlay GL textures (image-node callbacks, background layers) under stable
 /// slot keys (`add_image` initially, `update_image` thereafter) and renew texture-cache epochs.
 /// Sets `changed` when textures differ from the last frame and `new_slot` when a new key is created.
+///
+/// After it, every frame of the overlay is registered under the key of a slot that shows it, and the
+/// texture cache has the texture of each such key: a list cannot name a key without a texture.
 fn register_overlay_textures(
     layout_window: &mut LayoutWindow,
     txn: &mut WrTransaction,
@@ -4015,22 +4247,23 @@ fn register_overlay_textures(
 
     use crate::desktop::gl_texture_cache;
 
+    let frames = overlay_frames(layout_window);
+    take_keys_along(&mut layout_window.renderer_resources, &frames);
+    let names = NamesSent::of(&layout_window.renderer_resources, &frames);
+
     // Collected first: the iteration borrows the window, the registration
     // mutates it. With each texture: whether it is sent again while the key
     // holds it already (a node's canvas, see above).
     let mut to_register: Vec<(
         azul_core::resources::ImageSlot,
-        azul_core::resources::ExternalImageId,
         azul_core::resources::ImageRefHash,
         azul_core::gl::Texture,
         bool,
     )> = Vec::new();
     for ((dom_id, node_id), image_ref) in layout_window.content_overlay.iter_images() {
         if let DecodedImage::Gl(texture) = image_ref.get_data() {
-            let id = gl_texture_cache::TextureSlotKey::new(*dom_id, *node_id).to_external_image_id();
             to_register.push((
                 azul_core::resources::ImageSlot::Node(*dom_id, *node_id),
-                id,
                 image_ref.get_hash(),
                 texture.clone(),
                 true,
@@ -4039,10 +4272,8 @@ fn register_overlay_textures(
     }
     for (slot, image_ref) in layout_window.content_overlay.iter_backgrounds() {
         if let DecodedImage::Gl(texture) = image_ref.get_data() {
-            let id = gl_texture_cache::background_texture_id(slot);
             to_register.push((
                 azul_core::resources::ImageSlot::Background(*slot),
-                id,
                 image_ref.get_hash(),
                 texture.clone(),
                 false,
@@ -4053,20 +4284,10 @@ fn register_overlay_textures(
     let namespace = layout_window.id_namespace;
     let mut result = OverlayUploads::default();
     let mut digest = FrameDigest::new();
-    for (slot, external_image_id, produced_hash, texture, sent_again) in to_register {
-        digest.push_u64(external_image_id.inner);
-        digest.push_u64(produced_hash.inner);
-
-        gl_texture_cache::insert_texture_by_id(
-            layout_window.document_id,
-            external_image_id,
-            layout_window.epoch,
-            texture.clone(),
-        );
-
+    for (slot, produced_hash, texture, sent_again) in to_register {
         let rr = &mut layout_window.renderer_resources;
         // Mint slot keys from `ImageKey::unique_image_slot` (WebRender uses the low 32 bits of
-        // `ImageKey.key`, while `ExternalImageId` stays derived from `(DomId, NodeId)` or slot hash).
+        // `ImageKey.key`).
         let image_key = match rr.image_slots.get(&slot) {
             Some(&key) if rr.image_key_map.contains_key(&key) => key,
             _ => {
@@ -4075,6 +4296,16 @@ fn register_overlay_textures(
                 key
             }
         };
+        let external_image_id = gl_texture_cache::texture_id_of(image_key);
+        digest.push_u64(external_image_id.inner);
+        digest.push_u64(produced_hash.inner);
+        gl_texture_cache::insert_texture_by_id(
+            layout_window.document_id,
+            external_image_id,
+            layout_window.epoch,
+            texture.clone(),
+        );
+
         let shown = rr.image_key_map.get(&image_key).copied();
         let new_frame = shown != Some(produced_hash);
         if !new_frame && !sent_again {
@@ -4091,6 +4322,12 @@ fn register_overlay_textures(
             ),
             normalized_uvs: false,
         });
+        // A video's tile that is a texture now: it has no chroma plane any more, and the lists draw
+        // it as a picture of one plane.
+        if let Some(chroma) = rr.nv12_chroma_keys.remove(&image_key) {
+            txn.delete_image(translate_image_key(chroma));
+            result.new_slot = true;
+        }
         match shown {
             Some(previous) => {
                 txn.update_image(wr_key, wr_descriptor, wr_data, &DirtyRect::All);
@@ -4117,6 +4354,11 @@ fn register_overlay_textures(
             },
         );
         rr.image_key_map.insert(image_key, produced_hash);
+    }
+    drop_keys_left_behind(&mut layout_window.renderer_resources, &frames, txn, &mut result);
+    match names.check(layout_window, &frames) {
+        SentLists::Right => {}
+        SentLists::Outdated => result.new_slot = true,
     }
 
     result.changed |= layout_window
@@ -4529,16 +4771,20 @@ mod gl_texture_lifetime_tests {
     use std::rc::Rc;
 
     use azul_core::{
-        dom::Dom,
+        dom::{Dom, DomId, NodeId},
         geom::{LogicalSize, PhysicalSize},
         gl::{GenericGlContext, GlContextPtr, Texture, TextureFlags},
-        resources::{image_ref_hash_to_external_image_id, ImageRef, RawImageFormat, RendererResources},
+        resources::{
+            image_ref_hash_to_external_image_id, ImageKey, ImageRef, ImageSlot, RawImageFormat,
+            RendererResources,
+        },
         styled_dom::StyledDom,
         window::RendererType,
     };
     use azul_css::props::basic::ColorU;
     use azul_layout::{
-        callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState,
+        callbacks::ExternalSystemCallbacks, managers::NodeIdMap, overlay::ContentChange,
+        window::LayoutWindow, window_state::FullWindowState,
     };
     use rust_fontconfig::FcFontCache;
 
@@ -4640,11 +4886,7 @@ mod gl_texture_lifetime_tests {
     /// Verify canvas slot `ImageKey`s use `unique_image_slot` and never collide with regular image `u32` keys.
     #[test]
     fn a_canvas_slot_has_an_image_key_no_image_has() {
-        use azul_core::{
-            dom::{DomId, NodeId},
-            resources::{ImageSlot, RawImage, RawImageData},
-        };
-        use azul_layout::overlay::ContentChange;
+        use azul_core::resources::{RawImage, RawImageData};
 
         let picture = |fill: u8| {
             ImageRef::new_rawimage(RawImage {
@@ -4737,6 +4979,336 @@ mod gl_texture_lifetime_tests {
         assert!(
             gl_texture_cache::get_texture(&id).is_none(),
             "a texture no display list has drawn for several frames is freed"
+        );
+    }
+
+    /// The canvas: an image node that draws 8 x 8 px.
+    fn canvas() -> Dom {
+        Dom::create_image(ImageRef::null_image(8, 8, RawImageFormat::RGBA8, Vec::new()))
+            .with_css("width: 8px; height: 8px;")
+    }
+
+    /// `frame` is what the canvas at `node` draws from now on.
+    fn draw(lw: &mut LayoutWindow, node: usize, frame: &ImageRef) {
+        let _ = lw.apply_content_change(ContentChange::Image {
+            dom_id: DomId::ROOT_ID,
+            node_id: NodeId::new(node),
+            image: frame.clone(),
+            dirty_rect: None,
+        });
+    }
+
+    /// The app builds `dom`: of the body's children, the one at `from` is at `to` now.
+    fn rebuild(lw: &mut LayoutWindow, dom: Dom, moved: &[(usize, usize)]) {
+        let moved = moved
+            .iter()
+            .map(|(from, to)| (NodeId::new(*from), NodeId::new(*to)));
+        let body = (NodeId::new(0), NodeId::new(0));
+        lw.remap_node_ids(
+            DomId::ROOT_ID,
+            &NodeIdMap::from_pairs(core::iter::once(body).chain(moved)),
+        );
+        lay_out(lw, dom);
+    }
+
+    /// [`send_frame`] with the frames of the overlay, as the GL frame path sends it.
+    fn send_frame_with_overlay(lw: &mut LayoutWindow) -> super::OverlayUploads {
+        let mut txn = WrTransaction::new();
+        let uploads = super::register_overlay_textures(lw, &mut txn);
+        send_frame(lw);
+        uploads
+    }
+
+    /// The key each GL picture of the lists is named by, in list order; each of them has a texture.
+    fn keys_of_the_lists(lw: &LayoutWindow) -> Vec<ImageKey> {
+        let registered = &lw.renderer_resources.currently_registered_images;
+        lw.images_in_display_lists()
+            .filter(|image| image.is_gl_texture())
+            .map(|image| {
+                let key = registered
+                    .get(&image.get_hash())
+                    .expect("a picture a list draws is registered")
+                    .key;
+                assert!(
+                    gl_texture_cache::get_texture(&gl_texture_cache::texture_id_of(key)).is_some(),
+                    "a list names {key:?}, which has no texture (WebRender would draw it black)"
+                );
+                key
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_canvas_that_moves_there_and_back_keeps_its_key_and_its_texture() {
+        // There and back: a page with a bar above the canvas, and without.
+        let alone = || Dom::create_body().with_child(canvas());
+        let below = || {
+            Dom::create_body()
+                .with_child(Dom::create_div())
+                .with_child(canvas())
+        };
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, alone());
+        draw(&mut lw, 1, &gl_image());
+        assert!(send_frame_with_overlay(&mut lw).new_slot, "its first frame");
+        let first = keys_of_the_lists(&lw);
+        assert_eq!(first.len(), 1, "the canvas is drawn");
+
+        for round in 0..3 {
+            for (dom, moved) in [(below(), (1, 2)), (alone(), (2, 1))] {
+                rebuild(&mut lw, dom, &[moved]);
+                // Its frame first, then new ones, and the frames WebRender draws in between.
+                for _ in 0..4 {
+                    assert!(!send_frame_with_overlay(&mut lw).new_slot, "nothing is sent anew");
+                    assert_eq!(keys_of_the_lists(&lw), first, "round {round}, {moved:?}");
+                    draw(&mut lw, moved.1, &gl_image());
+                }
+            }
+        }
+        assert_eq!(
+            lw.renderer_resources.image_slots.len(),
+            1,
+            "one canvas has one slot, wherever it was"
+        );
+    }
+
+    #[test]
+    fn a_frame_two_canvases_show_stays_when_the_one_it_was_named_by_goes() {
+        let two = || Dom::create_body().with_child(canvas()).with_child(canvas());
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, two());
+        let shared = gl_image();
+        draw(&mut lw, 1, &shared);
+        draw(&mut lw, 2, &shared);
+        let _ = send_frame_with_overlay(&mut lw);
+        let keys = keys_of_the_lists(&lw);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], keys[1], "one picture is registered under one key");
+        let named_by = lw
+            .renderer_resources
+            .image_slots
+            .iter()
+            .find(|(_, key)| **key == keys[0])
+            .map(|(slot, _)| *slot)
+            .expect("the key of one of the two");
+        let ImageSlot::Node(_, named_by) = named_by else {
+            panic!("a canvas's slot: {named_by:?}");
+        };
+        let stays = 3 - named_by.index();
+
+        rebuild(
+            &mut lw,
+            Dom::create_body().with_child(canvas()),
+            &[(stays, 1)],
+        );
+        let sent = send_frame_with_overlay(&mut lw);
+        assert!(sent.new_slot, "the lists name another key: they are sent again");
+        for _ in 0..4 {
+            let left = keys_of_the_lists(&lw);
+            assert_eq!(left.len(), 1);
+            assert_ne!(left[0], keys[0], "the key went with its canvas");
+            assert!(
+                !lw.renderer_resources.image_key_map.contains_key(&keys[0]),
+                "and is not kept for nobody"
+            );
+            let _ = send_frame_with_overlay(&mut lw);
+        }
+    }
+
+    /// The next frame of one of two places that show the same picture: the lists are sent again,
+    /// and each place names its own picture, for as many frames as one likes.
+    fn one_of_two_gets_another_picture(lw: &mut LayoutWindow, node: usize) {
+        let before = keys_of_the_lists(lw);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0], before[1], "one picture is registered under one key");
+        draw(lw, node, &gl_image());
+        assert!(
+            send_frame_with_overlay(lw).new_slot,
+            "one of the two is another picture now: the lists have to say so"
+        );
+        for _ in 0..4 {
+            let keys = keys_of_the_lists(lw);
+            assert_eq!(keys.len(), 2);
+            assert_ne!(keys[0], keys[1], "two pictures, two keys");
+            draw(lw, node, &gl_image());
+            assert!(!send_frame_with_overlay(lw).new_slot, "pixels under its key from now on");
+        }
+    }
+
+    #[test]
+    fn two_canvases_that_showed_one_frame_show_their_own_after_it() {
+        for node in [1, 2] {
+            let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+            lay_out(
+                &mut lw,
+                Dom::create_body().with_child(canvas()).with_child(canvas()),
+            );
+            let shared = gl_image();
+            draw(&mut lw, 1, &shared);
+            draw(&mut lw, 2, &shared);
+            let _ = send_frame_with_overlay(&mut lw);
+            one_of_two_gets_another_picture(&mut lw, node);
+        }
+    }
+
+    #[test]
+    fn a_picture_of_the_dom_keeps_its_texture_when_a_canvas_showed_it_too() {
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        let picture = gl_image();
+        lay_out(
+            &mut lw,
+            Dom::create_body()
+                .with_child(Dom::create_image(picture.clone()).with_css("width: 8px; height: 8px;"))
+                .with_child(canvas()),
+        );
+        let _ = send_frame_with_overlay(&mut lw);
+        let own = keys_of_the_lists(&lw);
+        assert_eq!(own.len(), 1, "the picture alone");
+        draw(&mut lw, 2, &picture);
+        assert!(send_frame_with_overlay(&mut lw).new_slot);
+        // Long enough for the cache to let the picture's first key go.
+        for _ in 0..4 {
+            let _ = send_frame_with_overlay(&mut lw);
+        }
+        one_of_two_gets_another_picture(&mut lw, 2);
+        assert_eq!(keys_of_the_lists(&lw)[0], own[0], "it is under its own key again");
+    }
+
+    #[test]
+    fn a_picture_the_dom_takes_over_from_a_canvas_is_not_the_canvas() {
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, Dom::create_body().with_child(canvas()));
+        let picture = gl_image();
+        draw(&mut lw, 1, &picture);
+        let _ = send_frame_with_overlay(&mut lw);
+        // The app puts the canvas's picture beside it: nothing of its own is registered for it.
+        rebuild(
+            &mut lw,
+            Dom::create_body()
+                .with_child(canvas())
+                .with_child(Dom::create_image(picture).with_css("width: 8px; height: 8px;")),
+            &[(1, 1)],
+        );
+        let _ = send_frame_with_overlay(&mut lw);
+        one_of_two_gets_another_picture(&mut lw, 1);
+    }
+
+    /// A picture in memory of one colour.
+    fn pixels(fill: u8) -> ImageRef {
+        use azul_core::resources::{RawImage, RawImageData};
+
+        ImageRef::new_rawimage(RawImage {
+            pixels: RawImageData::U8(vec![fill; 8 * 8 * 4].into()),
+            width: 8,
+            height: 8,
+            premultiplied_alpha: true,
+            data_format: RawImageFormat::RGBA8,
+            tag: Vec::new().into(),
+        })
+        .expect("a picture in memory")
+    }
+
+    /// One frame of the light path, without a GL context: whether it changes anything.
+    fn light_frame(lw: &mut LayoutWindow) -> bool {
+        let mut txn = WrTransaction::new();
+        super::build_lightweight_transaction(&mut txn, lw, &azul_core::gl::OptionGlContextPtr::None)
+            .expect("the light transaction")
+            .changed
+    }
+
+    #[test]
+    fn two_canvases_that_showed_the_same_pixels_show_their_own_after_it() {
+        let two = || Dom::create_body().with_child(canvas()).with_child(canvas());
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, two());
+        let shared = pixels(1);
+        draw(&mut lw, 1, &shared);
+        draw(&mut lw, 2, &shared);
+        assert!(light_frame(&mut lw));
+        draw(&mut lw, 1, &pixels(2));
+        let mut txn = WrTransaction::new();
+        let before = overlay_name(&lw, 1);
+        assert!(super::upload_overlay_images(&mut lw, &mut txn).new_slot, "the lists say so");
+        assert_ne!(overlay_name(&lw, 1), before, "the canvas is named by its own key");
+        assert_ne!(overlay_name(&lw, 1), overlay_name(&lw, 2));
+    }
+
+    /// The key the picture of the canvas at `node` is named by.
+    fn overlay_name(lw: &LayoutWindow, node: usize) -> ImageKey {
+        let slot = ImageSlot::Node(DomId::ROOT_ID, NodeId::new(node));
+        let rr = &lw.renderer_resources;
+        let shown = rr.image_slots.get(&slot).and_then(|key| rr.image_key_map.get(key));
+        super::named_by(rr, shown.expect("the canvas has a picture")).expect("and it is registered")
+    }
+
+    #[test]
+    fn a_canvas_nobody_sees_keeps_its_key_and_the_window_comes_to_rest() {
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(
+            &mut lw,
+            Dom::create_body()
+                .with_child(canvas())
+                .with_child(
+                    Dom::create_image(ImageRef::null_image(8, 8, RawImageFormat::RGBA8, Vec::new()))
+                        .with_css("width: 8px; height: 8px; display: none;"),
+                ),
+        );
+        draw(&mut lw, 1, &pixels(1));
+        draw(&mut lw, 2, &pixels(2));
+        for _ in 0..3 {
+            let _ = light_frame(&mut lw);
+        }
+        let hidden = overlay_name(&lw, 2);
+        for _ in 0..4 {
+            assert!(!light_frame(&mut lw), "nothing changed: nothing is sent");
+            assert_eq!(overlay_name(&lw, 2), hidden);
+        }
+    }
+
+    #[test]
+    fn a_video_tile_that_becomes_a_texture_is_drawn_as_one() {
+        use azul_core::resources::{Nv12Layout, RawImage, RawImageData};
+
+        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+        lay_out(&mut lw, Dom::create_body().with_child(canvas()));
+        let layout = Nv12Layout::new(8, 8);
+        let bytes = layout.y_len() + layout.uv_len();
+        let film = ImageRef::new_rawimage(RawImage {
+            pixels: RawImageData::U8(vec![128; bytes].into()),
+            width: 8,
+            height: 8,
+            premultiplied_alpha: true,
+            data_format: RawImageFormat::NV12Rec601Video,
+            tag: Vec::new().into(),
+        })
+        .expect("a film's frame");
+        draw(&mut lw, 1, &film);
+        let _ = send_frame_with_overlay(&mut lw);
+        assert_eq!(lw.renderer_resources.nv12_chroma_keys.len(), 1);
+        draw(&mut lw, 1, &gl_image());
+        assert!(send_frame_with_overlay(&mut lw).new_slot, "the lists draw two planes");
+        assert!(lw.renderer_resources.nv12_chroma_keys.is_empty());
+    }
+
+    #[test]
+    fn the_same_canvas_in_two_windows_has_a_texture_in_each() {
+        let mut windows: Vec<LayoutWindow> = (0..2)
+            .map(|_| LayoutWindow::new(FcFontCache::default()).expect("a layout window"))
+            .collect();
+        for lw in &mut windows {
+            lay_out(lw, Dom::create_body().with_child(canvas()));
+            draw(lw, 1, &gl_image());
+            let _ = send_frame_with_overlay(lw);
+        }
+        let ids: Vec<_> = windows
+            .iter()
+            .flat_map(keys_of_the_lists)
+            .map(gl_texture_cache::texture_id_of)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(
+            ids[0], ids[1],
+            "a renderer asks by the id alone: one id would be the first window's texture in both"
         );
     }
 }

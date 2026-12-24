@@ -7,7 +7,7 @@
 # a user with sudo without a password). This computer's own folder of azproxy is not used: the files of the try are in
 # target/azproxy-on-host-HOST, and stay there for you to read.
 # The programs are built when they are not given: AZPROXY (this computer) and AZPROXY_SERVER (a static Linux build,
-# cargo build --release --target x86_64-unknown-linux-musl -p azlin-azproxy --no-default-features).
+# cargo build --release --target x86_64-unknown-linux-musl -p azlin-azproxy --no-default-features --features server).
 # A host key is asked on the terminal the first time, as azproxy install always does.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ fi
 server="${AZPROXY_SERVER:-}"
 if [ -z "$server" ]; then
   (cd "$root" && rustup target add x86_64-unknown-linux-musl > /dev/null 2>&1 || true)
-  (cd "$root" && cargo build --release --target x86_64-unknown-linux-musl -p azlin-azproxy --no-default-features)
+  (cd "$root" && cargo build --release --target x86_64-unknown-linux-musl -p azlin-azproxy --no-default-features --features server)
   server="$root/target/x86_64-unknown-linux-musl/release/azproxy"
 fi
 

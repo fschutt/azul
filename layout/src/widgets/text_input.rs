@@ -2159,6 +2159,12 @@ pub extern "C" fn default_on_text_input(text_input: RefAny, info: CallbackInfo) 
     default_on_text_input_inner(text_input, info).unwrap_or(Update::DoNothing)
 }
 
+/// `text` in a field of one line: the line ends around it go, the ones inside are a space each.
+fn in_one_line(text: &str) -> String {
+    let lines: Vec<&str> = text.split(['\n', '\r']).filter(|line| !line.is_empty()).collect();
+    lines.join(" ")
+}
+
 fn default_on_text_input_inner(mut text_input: RefAny, mut info: CallbackInfo) -> Option<Update> {
     let mut text_input = text_input.downcast_mut::<TextInputStateWrapper>()?;
 
@@ -2168,7 +2174,7 @@ fn default_on_text_input_inner(mut text_input: RefAny, mut info: CallbackInfo) -
     // committed outside the record pipeline (deletion, programmatic edit) that
     // is already applied — adopt it and inform the user hook; `valid` cannot
     // veto what already happened.
-    let inserted_text = info
+    let mut inserted_text = info
         .get_text_changeset()
         .map_or_default(|c| c.inserted_text.as_str().to_string());
 
@@ -2211,12 +2217,17 @@ fn default_on_text_input_inner(mut text_input: RefAny, mut info: CallbackInfo) -
         return Some(result.update);
     }
 
-    // A single-line field never accepts a line separator: veto insertions
-    // carrying one (paste with newlines; the engine's Enter line break is
-    // already vetoed in the key handler).
-    if inserted_text.contains('\n') {
-        info.prevent_default();
-        return Some(Update::DoNothing);
+    // A field of one line holds no line end. A copied line often brings one, so a pasted text goes in without them; what is
+    // nothing else (Enter) is vetoed.
+    if inserted_text.contains(['\n', '\r']) {
+        inserted_text = in_one_line(&inserted_text);
+        let changeset = info.get_text_changeset().cloned().filter(|_| !inserted_text.is_empty());
+        let Some(mut changeset) = changeset else {
+            info.prevent_default();
+            return Some(Update::DoNothing);
+        };
+        changeset.inserted_text = AzString::from(inserted_text.as_str());
+        info.set_text_changeset(changeset);
     }
 
     if is_password {
@@ -4571,6 +4582,20 @@ mod autotest_generated {
                 .any(|c| matches!(c, CallbackChange::PreventDefault)),
             "the over-limit keystroke did not veto the engine changeset: {changes:?}",
         );
+    }
+
+    #[test]
+    fn a_pasted_line_end_goes_and_the_text_stays() {
+        assert_eq!(in_one_line("\n one\r\n\ntwo \n"), " one two ");
+        let (styled_dom, state) = rendered(TextInput::create());
+        let (_, changes, _) = run(Env::new(styled_dom).insert("a token\n"), |info| {
+            default_on_text_input(state.clone(), info)
+        });
+        assert_eq!(state_of(&state).get_text(), "a token");
+        assert!(changes.iter().any(|change| matches!(change, CallbackChange::SetTextChangeset { changeset } if changeset.inserted_text.as_str() == "a token")), "{changes:?}");
+        let (styled_dom, state) = rendered(TextInput::create());
+        let (_, changes, _) = run(Env::new(styled_dom).insert("\n"), |info| default_on_text_input(state.clone(), info));
+        assert!(state_of(&state).get_text().is_empty() && changes.iter().any(|change| matches!(change, CallbackChange::PreventDefault)), "{changes:?}");
     }
 
     // ==================================================================

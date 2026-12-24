@@ -314,19 +314,6 @@ fn an_order_names_only_what_the_step_takes_and_a_refusal_shows_no_value() {
 }
 
 #[test]
-fn every_stage_has_a_word_of_its_own_and_a_strange_word_is_no_good_end() {
-    for (at, stage) in STAGES.iter().enumerate() {
-        assert_eq!(Stage::from_word(stage.word()), *stage);
-        assert!(STAGES[..at].iter().all(|other| other.word() != stage.word()), "{}", stage.word());
-    }
-    for word in ["", "Done", "done ", "finished", Stage::NotKnown.word()] {
-        assert_eq!(Stage::from_word(word), Stage::NotKnown, "{word}");
-    }
-    assert!(!Stage::NotKnown.is_over() && Stage::NoAnswer(Silence::MaybeDone).is_over());
-    assert_eq!([Some(SET_UP), Some(EMPTY), Some(BUSY), Some(TAKEN), Some(1), Some(139), Some(UNSURE), None].map(Answer::of), [Answer::SetUp, Answer::Empty, Answer::Busy, Answer::Taken, Answer::No, Answer::No, Answer::Silent, Answer::Silent]);
-}
-
-#[test]
 fn php_never_writes_the_arguments_of_a_call_into_an_error() {
     let words = words(&["php".to_string(), "-c".to_string(), "/app/azrun.ini".to_string(), "/app/setup.php".to_string()]);
     assert_eq!(words[..5], ["php", "-d", "zend.exception_ignore_args=1", "-d", "display_errors=0"]);
@@ -348,4 +335,9 @@ fn the_call_over_the_socket_sets_a_site_up() {
     assert_eq!(reply.status, 200, "{}", reply.text());
     until("live", || state()["live"] == 1);
     assert_eq!((state()["versions"][0]["setup"]["state"].as_str(), lines(&db, "runs")), (Some("done"), 1));
+}
+
+#[test]
+fn a_step_that_ends_with_no_code_of_its_own_did_not_do_it_and_one_that_was_ended_is_silent() {
+    assert_eq!([Some(SET_UP), Some(EMPTY), Some(BUSY), Some(TAKEN), Some(1), Some(139), Some(UNSURE), None].map(Answer::of), [Answer::SetUp, Answer::Empty, Answer::Busy, Answer::Taken, Answer::No, Answer::No, Answer::Silent, Answer::Silent]);
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::scratch::Scratch;
+use crate::{end::Final, scratch::Scratch};
 
 #[test]
 fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
@@ -1507,15 +1507,15 @@ fn three_pushes_show_pending_then_red_then_green() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    for (state_word, want) in [(Some("failed"), "failure"), (Some("passed"), "success"), (None, "error")] {
+    for (end, want) in [(Some(Final::Failed("step 1 make: exit 2".to_string())), "failure"), (Some(Final::Passed), "success"), (None, "error")] {
         git(&work, &["commit", "--quiet", "--allow-empty", "-m", want]);
         git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/master"]);
         let sha = git(&work, &["rev-parse", "HEAD"]);
         look(&w, &mut state).unwrap();
         assert_eq!(tell_until(&mut state, &sha, "pending"), ["pending"]);
         let run = state.active["refs/heads/master"].run;
-        if let Some(word) = state_word {
-            fs::write(runs.folder(run).join("next.json"), format!("{{\"exit\": {}, \"jobs\": [{{\"file\": \"release.yml\", \"id\": \"a\", \"state\": \"{word}\"}}]}}", u8::from(word == "failed"))).unwrap();
+        if let Some(end) = end {
+            fs::write(runs.folder(run).join("next.json"), crate::end::tests::summary("release.yml", &[("a", end, Vec::new())]).to_string()).unwrap();
         }
         // the last one ends without a summary: nobody can say that it was good
         fs::write(runs.folder(run).join("go"), "").unwrap();

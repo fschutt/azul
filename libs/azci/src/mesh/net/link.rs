@@ -57,6 +57,8 @@ const DONE: u32 = 0;
 /// The time for the proofs of both sides on the machine that calls, and for one record of a talk to get going.
 const PROOF_TIME: Duration = Duration::from_secs(10);
 const RECORD_TIME: Duration = Duration::from_secs(60);
+/// The time for the close of a connection to come after the end of its first stream.
+const CLOSE_TIME: Duration = Duration::from_secs(2);
 
 /// The first byte of a piece of a log: the bytes as they are, or compressed with zstd.
 const PLAIN: u8 = 0;
@@ -209,6 +211,11 @@ impl Link {
         match proving.await {
             Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
             Err(error) => {
+                // A machine that lets nobody in ends the stream and closes the connection, and only the close says why. It can come a moment later.
+                if matches!(error, Fault::TurnedAway | Fault::Closed) {
+                    // drop: without a close the words are the ones for a link that was lost
+                    let _ = tokio::time::timeout(CLOSE_TIME, conn.closed()).await;
+                }
                 let none = broke_off(&conn, Sent::No, &error);
                 conn.close(VarInt::from_u32(DONE), b"no proof");
                 Err(none)

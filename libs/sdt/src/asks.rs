@@ -22,6 +22,7 @@ use crate::{
     app::Network,
     error::{Result, SdtError},
     sdtfile::SdtFile,
+    pack_checks::{why_suspect, SCAN_BYTES},
     path::secret_name,
     sitemeta::{HeaderRule, Routes, SiteMeta, Source},
     sitemeta_run::{LimitRule, MountSource, Port, Program, Rate, Relay, Run, RunLimits, When},
@@ -36,6 +37,10 @@ use crate::{
 
 /// The first line of the text form.
 pub const HEADER: &str = "azlin-asks 1";
+/// The most bytes of files with the name of a secret that are read to see whether they hold one, and what a small file counts as: 1,024 files. The
+/// others are judged by their name, so a package of somebody else cannot make the look slow.
+const LOOK_BYTES: u64 = 16 * 1024 * 1024;
+const LOOK_LEAST: u64 = 16 * 1024;
 /// The most lines of one page: 20,000 statements and what else it asks for.
 pub const MAX_ASKS: usize = 25_000;
 /// The most bytes of the text form that are read.
@@ -306,9 +311,22 @@ pub fn shown(text: &str) -> String {
 /// whose bytes are not the ones that were signed.
 pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
     let mut list = of_meta(&file.meta);
-    // the packager asks before it takes such a file; whoever made this one may have used another
-    let secret = file.index.entries.iter().filter(|entry| entry.part == Part::File && secret_name(&entry.path).is_some());
-    list.extend(secret.map(|entry| Ask::new(Group::Exposed, &["secret-file", &entry.path], None)));
+    // The packager asks before it takes such a file; whoever made this one may have used another.
+    let mut left = LOOK_BYTES;
+    for entry in file.index.entries.iter().filter(|entry| entry.part == Part::File) {
+        let Some(pattern) = secret_name(&entry.path) else { continue };
+        let cost = entry.unpacked.max(LOOK_LEAST);
+        // What a `.env` or a file of `.git/` holds does not change the answer.
+        let content = if !matches!(pattern, "*.pem" | "id_*") || entry.unpacked > SCAN_BYTES || cost > left {
+            None
+        } else {
+            left -= cost;
+            Some(file.read_verified(source, entry)?)
+        };
+        if why_suspect(&entry.path, content.as_deref()).is_some() {
+            list.push(Ask::new(Group::Exposed, &["secret-file", &entry.path], None));
+        }
+    }
     if let Some(entry) = file.index.find(ENTRY) {
         if entry.unpacked > MAX_BYTES {
             return Err(SdtError::input("sdt-asks-statements", format!("{ENTRY} is {} bytes and at most {MAX_BYTES} are read", entry.unpacked)));
@@ -357,8 +375,10 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
         list.push(Ask::new(Group::App, &["cache-mb"], Some(cache.max_mb)));
     }
     for route in statics {
-        if let Source::Mount(name) = &route.from {
-            list.push(Ask::new(Group::Exposed, &["stored-files", name, &route.prefix], None));
+        match &route.from {
+            Source::Mount(name) => list.push(Ask::new(Group::Exposed, &["stored-files", name, &route.prefix], None)),
+            // The files of the package itself, as a site of files only gives them.
+            Source::Tree | Source::Folder(_) => {}
         }
     }
     for redirect in redirects {

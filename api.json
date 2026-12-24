@@ -32339,7 +32339,7 @@
                             },
                             "set_accessibility_override": {
                                 "doc": [
-                                    "Tells this window which accessibility settings the system reports, whatever the platform says, and restyles it at once (a text scale changes every size of text).",
+                                    "Tells every window of the app which accessibility settings the system reports, whatever the platform says, and restyles them at once (a text scale changes every size of text).",
                                     "",
                                     "Every field of `preferences` that is not `Unknown` replaces what the system reported; the others keep the system's value. A later change of an overridden setting in the system does not show until the override is dropped (`reset` with empty `preferences`). It is the hook of the `set_system_accessibility` e2e op and of an app that offers its own large-text or high-contrast mode; a text scale outside `MIN_TEXT_SCALE` and `MAX_TEXT_SCALE` (`azul_css::accessibility`) is read as the nearest end of the range."
                                 ],
@@ -80150,6 +80150,13 @@
                                         "Background of selected text (`NSColor.selectedTextBackgroundColor`),",
                                         "as opposed to `selection_background`, the selected-content (row,",
                                         "item) colour."
+                                    ]
+                                },
+                                "text_selection_background_inactive": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "Background of selected text while the window does not have the keyboard",
+                                        "(`NSColor.unemphasizedSelectedTextBackgroundColor`)."
                                     ]
                                 },
                                 "icon": {
@@ -142114,6 +142121,12 @@
                                     "doc": [
                                         "Reference body font size in points (e.g. `11.0`) so run sizes scale proportionally to `font_size` and zoom; `0.0` derives it from `font_size` at 96 DPI (`font_size * 0.75`)."
                                     ]
+                                },
+                                "bullet": {
+                                    "type": "RichBullet",
+                                    "doc": [
+                                        "The bullet of a list item whose words have no font of their own."
+                                    ]
                                 }
                             }
                         ],
@@ -142610,6 +142623,37 @@
                                     "type": "DomVec"
                                 },
                                 "fn_body": "object.page_doms(page_starts, first_page, page_count)"
+                            },
+                            "set_bullet": {
+                                "doc": [
+                                    "The bullet of the list items: the one that goes with the font the editor stands in."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "bullet": "RichBullet"
+                                    }
+                                ],
+                                "fn_body": "object.set_bullet(bullet)"
+                            },
+                            "with_bullet": {
+                                "doc": [
+                                    "Builder method for `set_bullet`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "bullet": "RichBullet"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichTextEditor"
+                                },
+                                "fn_body": "object.with_bullet(bullet)"
                             },
                             "set_line_height": {
                                 "doc": [
@@ -144502,6 +144546,37 @@
                                     "type": "RichFont",
                                     "doc": [
                                         "The family and size typed text takes (the run's own, unless picked)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "RichBullet": {
+                        "doc": [
+                            "The bullet of the list items of an editor: it goes with the font of the text. An item whose first words have a font of their own",
+                            "has that font's disc, whatever the editor says."
+                        ],
+                        "external": "azul_layout::widgets::rich_text_editor::RichBullet",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Petals": {
+                                    "doc": [
+                                        "The four drawn petals: a text in the theme's own serif."
+                                    ]
+                                },
+                                "Disc": {
+                                    "doc": [
+                                        "The round bullet character of the text's own font."
                                     ]
                                 }
                             }
@@ -173777,8 +173852,8 @@
                                 },
                                 "RowMenuRequested": {
                                     "doc": [
-                                        "A right click on a row (or its rail button): the app opens the row's menu there",
-                                        "(`CallbackInfo::open_menu_for_hit_node`)."
+                                        "A right click on a row (or its rail button): the app opens the row's menu at the",
+                                        "pointer (`CallbackInfo::open_menu`)."
                                     ]
                                 },
                                 "RowDropped": {
@@ -262987,6 +263062,15 @@
                                         "- Default: React-style matching by node type and sibling position or explicit key, regardless of classes or CSS id; copied to each window on creation."
                                     ]
                                 },
+                                "user_select": {
+                                    "type": "StyleUserSelect",
+                                    "doc": [
+                                        "CSS `user-select` that the document of every window inherits (default: `Auto`, text is selectable as in a browser).",
+                                        "",
+                                        "- `None`: the text of the interface cannot be selected, not by a drag, a double click or Ctrl+A; content says `user-select: text`, and editable text stays selectable.",
+                                        "- Views, menus and popup windows inherit it too; a declaration in the document beats it. Copied to each window on creation."
+                                    ]
+                                },
                                 "log_level": {
                                     "type": "AppLogLevel",
                                     "doc": [
@@ -263524,6 +263608,50 @@
                                     ]
                                 },
                                 "fn_body": "object.set_theme_font(families)"
+                            },
+                            "with_user_select": {
+                                "doc": [
+                                    "Set the CSS `user-select` that the document of every window inherits (see `user_select`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "user_select": "StyleUserSelect"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "user_select": [
+                                        "`StyleUserSelect::None` for a program whose interface text cannot be selected."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "AppConfig",
+                                    "doc": [
+                                        "Updated `AppConfig` with `user_select` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_user_select(user_select)"
+                            },
+                            "set_user_select": {
+                                "doc": [
+                                    "In-place version of `with_user_select`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "user_select": "StyleUserSelect"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "user_select": [
+                                        "The CSS `user-select` that the document of every window inherits."
+                                    ]
+                                },
+                                "fn_body": "object.set_user_select(user_select)"
                             },
                             "with_theme_font": {
                                 "doc": [

@@ -208,7 +208,7 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
 fn a_folder_that_is_not_a_checkout_says_so() {
     let root = scratch("nogit");
     let why = Tree::read(&root.join("missing")).unwrap_err();
-    assert!(why.starts_with("git ") || why.starts_with("git:"), "{why}");
+    assert!(why.ends_with("missing is in no git repository"), "{why}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

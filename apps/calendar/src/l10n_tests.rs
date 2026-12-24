@@ -1,7 +1,6 @@
 //! AzCalendar's words in azul's localization: every key its source (and azlin-calendar-core's)
 //! names is in resources/en.ftl and resources/de.ftl and both parse; the engine gets them with
-//! appkit's; a language switch changes a label; the Language setting is a switch and a line of
-//! the settings file. No window.
+//! appkit's; a language switch changes a label; `--language` names the language of a run. No window.
 
 use std::path::Path;
 
@@ -14,7 +13,6 @@ use azul_appkit::{
 use crate::{
     args::Args,
     l10n::{sources, DE, EN},
-    settings,
 };
 
 /// A string that looks like a key and is no word: the event window's id (the debug server and
@@ -44,15 +42,13 @@ fn the_engine_gets_azcalendars_words_and_appkits_in_english_and_german() {
     }
 }
 
-/// `--language` picks the run's language; Options > Language keeps it in the settings file.
+/// `--language` picks the run's language; what is chosen in Options is the kit's, for every Azlin app.
 #[test]
-fn the_language_is_a_switch_and_a_line_of_the_settings_file() {
+fn the_language_is_a_switch() {
     let args = Args::parse(["--language", "de"]).unwrap();
     assert_eq!(args.language, Some(LanguagePref::German));
     assert!(Args::parse(["--language", "klingon"]).is_err());
-    let text = settings::with_line("", &settings::language_line(LanguagePref::English));
-    assert_eq!(settings::language(&text), LanguagePref::English);
-    assert_eq!(settings::language(""), LanguagePref::System, "the system's by default");
+    assert_eq!(args.for_kit(None).language, Some(LanguagePref::German));
 }
 
 /// What an import could not keep as it was (azlin-calendar-core's notes), and a file that is no

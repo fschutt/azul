@@ -1,6 +1,6 @@
 //! What the workspace file keeps about the keys in the keyring and the agent: the keys moved out
-//! of `~/.ssh` (where they were, which hosts use them, how far the move got) and each key's agent
-//! policy. Never a key: the keys are in the key store under their [`KeyRef::store_name`].
+//! of `~/.ssh` (where they were, which hosts use them, how far the move got), each key's agent
+//! policy, and when a key was made here. Never a key: the keys are in the key store under their [`KeyRef::store_name`].
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,9 @@ use crate::{
 
 /// Moved keys kept at most.
 pub const MAX_MOVED: usize = 64;
+
+/// Keys whose day is kept at most; past it the oldest is forgotten.
+pub const MAX_MADE: usize = 512;
 
 /// A key moved from a file into the key store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,12 +45,25 @@ pub struct SshVault {
     /// The agent starts when the person logs in (a login item), not only with the window.
     #[serde(default)]
     pub agent_at_login: bool,
+    /// When a key was made here, by its fingerprint, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub made: BTreeMap<String, u64>,
 }
 
 impl SshVault {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.moved.is_empty() && self.policies.is_empty() && !self.agent_at_login
+        self.moved.is_empty() && self.policies.is_empty() && !self.agent_at_login && self.made.is_empty()
+    }
+
+    /// Keeps when `key` was made here. A key without a fingerprint has no day.
+    pub fn note_made(&mut self, key: &KeyRef, at: u64) {
+        let Some(fingerprint) = &key.fingerprint else { return };
+        self.made.insert(fingerprint.clone(), at);
+        while self.made.len() > MAX_MADE {
+            let Some(oldest) = self.made.iter().min_by_key(|(_, at)| **at).map(|(fingerprint, _)| fingerprint.clone()) else { return };
+            self.made.remove(&oldest);
+        }
     }
 
     /// Adds a moved key, or replaces the one of the same fingerprint. Past [`MAX_MOVED`] the key is

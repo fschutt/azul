@@ -62,23 +62,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-guide-runner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-setup-card"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A new account: nothing is set up, and the guide has every first step"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-runner-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -87,7 +72,41 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-runner-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-server"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-setup-card"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-server",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-server"
       },
       {
         "op": "wait_frame"
@@ -107,16 +126,32 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
+        "path": "result.flow",
+        "equals": "server"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-other"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-own"
       },
       {
-        "op": "azworkspace_scene",
-        "name": "first-key"
+        "op": "print",
+        "text": "SHOT Add server: an existing server first, then the providers"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-vendor-own",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-vendor-own"
       },
       {
         "op": "wait_frame"
@@ -132,12 +167,37 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_settled",
+        "timeout_ms": 5000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "make"
+      },
+      {
         "op": "assert_exists",
-        "selector": "#workspace-key-other"
+        "selector": "#workspace-key-copy"
       },
       {
         "op": "print",
-        "text": "SHOT Add a server: a key was made"
+        "text": "SHOT An existing server: the key that the app made for it"
       },
       {
         "op": "take_screenshot"
@@ -237,7 +297,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-page-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -246,7 +306,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-page-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-website"
       },
       {
         "op": "wait_frame"
@@ -321,7 +407,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-database-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -330,7 +416,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-database-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-database",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-database"
       },
       {
         "op": "wait_frame"

@@ -27,7 +27,7 @@ use super::{
     peer::{lock, Peer},
     seat::Place,
 };
-use crate::{config::NetworkPages, sqlgate::resultcache::Tables};
+use crate::{answers::Hears, config::NetworkPages, sqlgate::resultcache::Tables};
 
 /// The most pieces that are asked for to fill one gap: more than a server keeps.
 const MOST_PIECES: usize = 8;
@@ -79,16 +79,6 @@ enum Filled {
     All,
     /// The server has them no more, says something else, or says nothing.
     Lost,
-}
-
-/// Whether this server hears what the others write to a site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[must_use]
-pub enum Hears {
-    #[default]
-    All,
-    /// One of them does not answer: what it wrote meanwhile nobody here knows.
-    NotAll,
 }
 
 /// Whether a server may have the site `name`: also one that did not say yet.
@@ -178,6 +168,15 @@ impl Hub {
     /// As [`Hub::hears`], for the database: the statements of a visitor go to it from the server he is at, also where the app runs on one server.
     pub fn hears_everyone(&self, name: &str) -> Hears {
         self.hears_who(|peer| may_have(peer, name))
+    }
+
+    /// At how many servers the app `name` may run at the same time, this one among them: they share what its database takes.
+    #[must_use]
+    pub fn sharers(&self, name: &str) -> usize {
+        match self.place(name) {
+            Place::Here | Place::There(_) => 1,
+            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.partners().iter().filter(|peer| may_have(peer, name)).count(),
+        }
     }
 
     fn hears_who(&self, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {

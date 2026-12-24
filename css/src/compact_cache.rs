@@ -1857,6 +1857,9 @@ pub struct CompactLayoutCache {
     ///
     /// Lets consumers skip viewport-size cache invalidation on resize when false.
     pub uses_viewport_units: bool,
+    /// True if a `font-size` in this document is measured by the size it is laid out in
+    /// (`vw`/`vh`/`vmin`/`vmax`): the cascade computes it to pixels, so a new size runs it again.
+    pub viewport_font_sizes: bool,
     /// Tier 1: ALL enum properties bitpacked into u64 per node (8 B/node)
     pub tier1_enums: Vec<u64>,
     /// Tier 2 hot: Layout-critical numeric dimensions per node (108 B/node)
@@ -1911,6 +1914,7 @@ impl CompactLayoutCache {
     pub const fn empty() -> Self {
         Self {
             uses_viewport_units: false,
+            viewport_font_sizes: false,
             tier1_enums: Vec::new(),
             tier2_dims: Vec::new(),
             tier2_cold: Vec::new(),
@@ -1932,6 +1936,7 @@ impl CompactLayoutCache {
     pub fn with_capacity(node_count: usize) -> Self {
         Self {
             uses_viewport_units: false,
+            viewport_font_sizes: false,
             tier1_enums: vec![0u64; node_count],
             tier2_dims: vec![CompactNodeProps::default(); node_count],
             tier2_cold: vec![CompactNodePropsCold::default(); node_count],

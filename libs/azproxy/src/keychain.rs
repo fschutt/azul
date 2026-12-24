@@ -257,6 +257,33 @@ impl Keychain {
         }
     }
 
+    /// Makes the owner key in the keyring when there is none. Never a file: a computer without a keyring gets none here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keychain::owner_keys`]; (1) too when there is no keyring, or when the entry that `home` names is gone from it.
+    pub fn make_owner_key(&self, home: &Home) -> Result<(), Failure> {
+        let file = home.owner_key_file();
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        if file.is_file() {
+            // a key of the first version: it is the one that counts, and this moves it
+            return self.owner_keys(home, false).map(|_held| ());
+        }
+        let ring = Ring(store.as_ref());
+        if ring.get().map_err(|error| failure(Custody::Shelf(error)))?.is_none() && is_in_keyring(&file) {
+            return Err(entry_gone("owner key", &file));
+        }
+        custody::owner_keys(&ring, true, &mut OsRng).map_err(failure)?;
+        // a keyring in memory is gone with the process: there is nothing to note
+        if store.protection() == Protection::Memory { Ok(()) } else { note_in_keyring(&file, OWNER_ITEM) }
+    }
+
+    /// The keys that this computer has, by their names in the keyring, as `home` notes it. The keyring is not asked.
+    #[must_use]
+    pub fn noted(home: &Home) -> Vec<&'static str> {
+        [(home.owner_key_file(), OWNER_ITEM), (home.control_key_file(), CONTROL_ITEM)].into_iter().filter(|(file, _)| file.is_file() || is_in_keyring(file)).map(|(_, item)| item).collect()
+    }
+
     /// Keeps the owner key `text` (the text of a key file, as pasted: the line ends may be spaces) in the keyring. It is
     /// checked first; the same key again changes nothing. Never a file.
     ///

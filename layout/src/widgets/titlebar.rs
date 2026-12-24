@@ -625,11 +625,9 @@ impl Titlebar {
         // and a WM-driven move is snap-aware and multi-monitor-correct where
         // a per-event position loop is not. The buttons opt out with
         // `no-drag`.
-        if show_buttons {
-            props.push(CssPropertyWithConditions::simple(CssProperty::AppRegion(
-                StyleAppRegionValue::Exact(StyleAppRegion::Drag),
-            )));
-        }
+        props.push(CssPropertyWithConditions::simple(CssProperty::AppRegion(
+            StyleAppRegionValue::Exact(StyleAppRegion::Drag),
+        )));
         props.push(CssPropertyWithConditions::simple(CssProperty::user_select(
             StyleUserSelect::None,
         )));
@@ -734,6 +732,11 @@ impl Titlebar {
         props.push(CssPropertyWithConditions::simple(
             CssProperty::const_overflow_x(LayoutOverflow::Hidden),
         ));
+        // The title hears drags itself (its callbacks move the window where the system does not), and a box that does is
+        // a control: it says that it is part of the bar.
+        props.push(CssPropertyWithConditions::simple(CssProperty::AppRegion(
+            StyleAppRegionValue::Exact(StyleAppRegion::Drag),
+        )));
         // No vertical padding: the bar centres the title's line box (see
         // `build_container_style`), whatever the font's line height is.
         CssPropertyWithConditionsVec::from_vec(props)
@@ -2146,16 +2149,12 @@ mod autotest_generated {
             }
         }
         v.push(CssProperty::const_cursor(StyleCursor::Grab));
-        // The BAR is the drag region now, not the title node - the strip
-        // either side of the text used to move nothing. CSD mode only: a
-        // title-only bar carries no controls to opt out of it.
-        if show_buttons {
-            v.push(CssProperty::AppRegion(
-                azul_css::props::property::StyleAppRegionValue::Exact(
-                    azul_css::props::style::transform::StyleAppRegion::Drag,
-                ),
-            ));
-        }
+        // The whole bar is the drag region, in both modes.
+        v.push(CssProperty::AppRegion(
+            azul_css::props::property::StyleAppRegionValue::Exact(
+                azul_css::props::style::transform::StyleAppRegion::Drag,
+            ),
+        ));
         v.push(CssProperty::user_select(StyleUserSelect::None));
         if t.padding_left > 0.0 {
             v.push(CssProperty::const_padding_left(
@@ -2201,6 +2200,12 @@ mod autotest_generated {
             StyleWhiteSpace::Nowrap,
         )));
         v.push(CssProperty::const_overflow_x(LayoutOverflow::Hidden));
+        // It has callbacks for a drag, and is part of the bar all the same.
+        v.push(CssProperty::AppRegion(
+            azul_css::props::property::StyleAppRegionValue::Exact(
+                azul_css::props::style::transform::StyleAppRegion::Drag,
+            ),
+        ));
         // No padding-top: the BAR centres the title vertically.
         v
     }
@@ -4415,11 +4420,10 @@ mod autotest_generated {
 /// window_drag_region(bar)
 /// ```
 ///
-/// It reuses the three callbacks the built-in `Titlebar` already uses, rather
-/// than a parallel implementation: `DragStart` begins a native interactive move
-/// where the platform offers one (Wayland has no other way — the compositor
-/// hides the window position), `Drag` carries the fallback path for X11 and
-/// Windows, and `DoubleClick` toggles the frame.
+/// The node says `-azul-app-region: drag`, so the system moves the window and
+/// answers the double click ([`crate::window_top`]). It has the three callbacks
+/// of the built-in `Titlebar` as well: they move the window where the desktop
+/// has no move of its own for a program, and in the headless runner.
 ///
 /// INTERACTIVE CHILDREN STILL WORK. A button inside the region keeps its own
 /// callbacks; this attaches to the node you pass, and a child that handles the
@@ -4433,7 +4437,7 @@ pub fn window_drag_region(dom: Dom) -> Dom {
         refany::{OptionRefAny, RefAny},
     };
 
-    dom.with_callbacks(
+    dom.with_css("-azul-app-region: drag;").with_callbacks(
         alloc::vec![
             CoreCallbackData {
                 event: EventFilter::Hover(HoverEventFilter::DragStart),
@@ -4910,7 +4914,8 @@ mod theme_tests {
     ];
 
     /// The title's metrics: the platform's centring and fit (its size and face are the chrome's in flora).
-    const TITLE_METRICS: [CssPropertyType; 4] = [
+    const TITLE_METRICS: [CssPropertyType; 5] = [
+        CssPropertyType::AppRegion,
         CssPropertyType::MinWidth,
         CssPropertyType::TextAlign,
         CssPropertyType::WhiteSpace,

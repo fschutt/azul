@@ -111,12 +111,3 @@ fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
     let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }).unwrap_err().to_string();
     assert!(why.contains("/nonexistent/tree") && why.contains("the walls of the app"), "{why}");
 }
-
-#[test]
-fn the_word_for_the_state_is_the_one_of_the_kernel() {
-    assert_eq!([0, 1, 3, 4, 7].map(Kept::of_landlock), [Kept::EngineOnly, Kept::Files, Kept::Files, Kept::FilesAndPorts, Kept::FilesAndPorts]);
-    for kept in Kept::ALL {
-        assert_eq!(Kept::of_word(kept.word()), Some(kept));
-    }
-    assert_eq!((Kept::of_word(""), Kept::of_word("files and more")), (None, None));
-}

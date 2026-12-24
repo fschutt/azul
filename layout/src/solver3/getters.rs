@@ -43,6 +43,7 @@ use azul_css::{
             StyleVerticalAlign, StyleVisibility, StyleWhiteSpace,
         },
     },
+    system::WindowActivation,
 };
 
 use crate::{
@@ -151,10 +152,13 @@ fn memoised_font_size(
         return None;
     }
     let cache = &styled_dom.css_property_cache.ptr;
+    // A size in `vw` is in pixels as soon as the document knows what it is laid out in
+    // (`StyledDom::set_document_size`). A caller who lays out one that was not told walks: the
+    // walk resolves it against the viewport the reader names.
     if cache
         .compact_cache
         .as_ref()
-        .is_none_or(|cc| cc.uses_viewport_units)
+        .is_none_or(|cc| cc.viewport_font_sizes && cache.document_size.is_none())
     {
         return None;
     }
@@ -177,8 +181,9 @@ fn memoised_font_size(
 
 /// [`get_element_font_size`] with the viewport units (`vw` / `vh` / `vmin` /
 /// `vmax`) of the node's and its ancestors' `font-size` resolved against
-/// `viewport` - the size the text is laid out in. (The plain getter resolves
-/// them against a zero viewport, to 0.)
+/// `viewport`, for a document that was not told the size it is laid out in
+/// (`StyledDom::set_document_size`; the plain getter resolves them to 0 there). One that was
+/// has them in pixels already, and both getters agree.
 #[must_use]
 pub fn get_element_font_size_in_viewport(
     styled_dom: &StyledDom,
@@ -723,7 +728,7 @@ fn compute_all_font_sizes_px(styled_dom: &StyledDom) -> Vec<f32> {
                             root_font_size,
                             containing_block_size: PhysicalSize::new(0.0, 0.0),
                             element_size: None,
-                            viewport_size: PhysicalSize::new(0.0, 0.0),
+                            viewport_size: document_size_of(styled_dom),
                         };
                         fast_fs =
                             Some(pv.resolve_with_context(&context, PropertyContext::FontSize));
@@ -751,7 +756,7 @@ fn compute_all_font_sizes_px(styled_dom: &StyledDom) -> Vec<f32> {
                     root_font_size,
                     containing_block_size: PhysicalSize::new(0.0, 0.0),
                     element_size: None,
-                    viewport_size: PhysicalSize::new(0.0, 0.0),
+                    viewport_size: document_size_of(styled_dom),
                 };
                 v.inner
                     .resolve_with_context(&context, PropertyContext::FontSize)
@@ -772,7 +777,18 @@ fn resolve_font_size_slow(
     dom_id: NodeId,
     node_state: &StyledNodeState,
 ) -> f32 {
-    resolve_font_size_slow_in_viewport(styled_dom, dom_id, node_state, PhysicalSize::new(0.0, 0.0))
+    resolve_font_size_slow_in_viewport(styled_dom, dom_id, node_state, document_size_of(styled_dom))
+}
+
+/// The size `styled_dom` is laid out in (`StyledDom::set_document_size`), zero for a document that
+/// was not told: what a `font-size` in `vw` is resolved against where the cascade did not (one a
+/// pseudo-state gives).
+fn document_size_of(styled_dom: &StyledDom) -> PhysicalSize {
+    styled_dom
+        .css_property_cache
+        .ptr
+        .document_size
+        .map_or(PhysicalSize::new(0.0, 0.0), |size| PhysicalSize::new(size.width, size.height))
 }
 
 /// How often a font size was resolved by the walk up the ancestor chain on
@@ -3750,6 +3766,69 @@ pub fn get_border_info(
     info
 }
 
+/// What a node paints in the colour of its text ([`get_used_text_color`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InTheTextColour {
+    /// Its text alone.
+    ItsText,
+    /// Its border, its background or its outline too: `currentcolor`.
+    ItsBoxToo,
+    /// What is drawn inside it too: an icon that is flooded with the text colour, an SVG shape.
+    WhatIsInsideToo,
+}
+
+/// What `node_id` paints in the colour of its text, for a change of that colour alone. (A colour that is not declared
+/// counts as the text's, also on a side that turns out to be transparent.)
+#[must_use]
+pub fn what_is_in_the_text_colour(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> InTheTextColour {
+    use azul_css::props::{
+        basic::color::is_current_color_token,
+        style::{border::BorderStyle, filter::StyleFilter, StyleBackgroundContent},
+    };
+
+    let flooded = get_filter(styled_dom, node_id, node_state).is_some_and(|filters| {
+        filters.as_ref().iter().any(|filter| matches!(filter, StyleFilter::Flood(color) if is_current_color_token(*color)))
+    });
+    if flooded || styled_dom.node_data.as_container()[node_id].get_svg_data().is_some() {
+        return InTheTextColour::WhatIsInsideToo;
+    }
+    let info = declared_border_info(styled_dom, node_id, node_state);
+    macro_rules! in_the_text_colour {
+        ($side:ident) => {{
+            let style = info.styles.$side.as_ref().and_then(|v| v.get_property()).map_or(BorderStyle::None, |s| s.inner);
+            !matches!(style, BorderStyle::None | BorderStyle::Hidden)
+                && info.colors.$side.as_ref().and_then(|v| v.get_property()).is_none()
+        }};
+    }
+    let border = in_the_text_colour!(top)
+        || in_the_text_colour!(right)
+        || in_the_text_colour!(bottom)
+        || in_the_text_colour!(left);
+    let background = own_background(styled_dom, node_id, node_state)
+        .0
+        .iter()
+        .any(|layer| matches!(layer, StyleBackgroundContent::Color(color) if is_current_color_token(*color)));
+    let outline = || {
+        outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+            cache.get_outline_style(data, id, state).copied()
+        })
+        .is_some_and(|style| !matches!(style.inner, BorderStyle::None | BorderStyle::Hidden))
+            && outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+                cache.get_outline_color(data, id, state).copied()
+            })
+            .is_none()
+    };
+    if border || background || outline() {
+        InTheTextColour::ItsBoxToo
+    } else {
+        InTheTextColour::ItsText
+    }
+}
+
 /// How the outline of a box is painted (CSS UI 4 s4), every length in px: `None` from
 /// [`get_outline_info`] when it paints nothing.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -4449,16 +4528,18 @@ pub fn get_selection_style(
     let node_data = &styled_dom.node_data.as_container()[node_id];
     let node_state = &StyledNodeState::default();
 
-    // Try to get selection background from CSS, otherwise use system color, otherwise hard-coded
-    // default
-    let default_bg = system_style
-        .and_then(|ss| ss.colors.selection_background.as_option().copied())
-        .unwrap_or(ColorU {
-            r: 51,
-            g: 153,
-            b: 255, // Standard blue selection color
-            a: 128, // Semi-transparent
-        });
+    // What the system paints selected text in, for the mode this document shows and for a window with or without the
+    // keyboard: its text selection, not the colour of a selected row (`SystemColors::selection_background`).
+    let context = styled_dom.css_property_cache.ptr.dynamic_context.as_deref();
+    let window = match context {
+        Some(context) if !context.window_focused => WindowActivation::Inactive,
+        _ => WindowActivation::Active,
+    };
+    let paint = system_style.map(|style| {
+        style.text_selection(context.map_or(style.mode, |context| context.mode), window)
+    });
+    // Without a system: a half transparent blue.
+    let default_bg = paint.map_or(ColorU { r: 51, g: 153, b: 255, a: 128 }, |paint| paint.background);
 
     // A `system:` keyword in either colour resolves against the cascade's
     // theme (the defaults below are concrete already).
@@ -4470,7 +4551,7 @@ pub fn get_selection_style(
         .map_or(default_bg, |c| system_colors_resolved(styled_dom, c).inner);
 
     // Try to get selection text color from CSS, otherwise use system color
-    let default_text = system_style.and_then(|ss| ss.colors.selection_text.as_option().copied());
+    let default_text = paint.and_then(|paint| paint.text.into_option());
 
     let text_color = styled_dom
         .css_property_cache
@@ -9707,24 +9788,65 @@ pub fn get_scrollbar_width_px(
     style.visual_width_px
 }
 
-/// Checks if text in a node is selectable based on CSS `user-select` property.
+/// Whether the text of a node can be selected: the used value of CSS `user-select` (CSS UI 4, section 6.1).
 ///
-/// Returns `true` if the text can be selected (default behavior),
-/// `false` if `user-select: none` is set.
+/// - `text` and `all` can, `none` cannot; the property is inherited.
+/// - `auto` takes the parent's answer, also where it is written below a `none`; at the root of a document it is
+///   what the document inherits (`AppConfig::user_select`, the host of a view), and without that it can.
+/// - Editable text can: an editing host has `user-select: text` as its default (`ua_css`).
 #[must_use]
 pub fn is_text_selectable(
     styled_dom: &StyledDom,
     node_id: NodeId,
     node_state: &StyledNodeState,
 ) -> bool {
-    let node_data = &styled_dom.node_data.as_container()[node_id];
+    let nodes = styled_dom.node_data.as_container();
+    let hierarchy = styled_dom.node_hierarchy.as_container();
+    let states = styled_dom.styled_nodes.as_container();
+    let cache = &styled_dom.css_property_cache.ptr;
+    let mut at = Some((node_id, node_state));
+    while let Some((node, state)) = at {
+        // Nobody above said anything either: the property is inherited.
+        let Some(said) = cache.get_user_select(&nodes[node], &node, state) else {
+            return true;
+        };
+        match said.get_property() {
+            Some(StyleUserSelect::None) => return false,
+            Some(StyleUserSelect::Text | StyleUserSelect::All) => return true,
+            // `initial` is `auto`.
+            Some(StyleUserSelect::Auto) | None => {}
+        }
+        at = hierarchy[node]
+            .parent_id()
+            .map(|parent| (parent, &states[parent].styled_node_state));
+    }
+    !cache.inherited_from_host.iter().any(|(_, value)| {
+        value
+            .property
+            .as_user_select()
+            .and_then(|v| v.get_property())
+            .is_some_and(|us| *us == StyleUserSelect::None)
+    })
+}
 
-    styled_dom
-        .css_property_cache
-        .ptr
-        .get_user_select(node_data, &node_id, node_state)
-        .and_then(|v| v.get_property())
-        .is_none_or(|us| *us != StyleUserSelect::None) // Default: text is selectable
+/// The cursor over the letters of a text node: the one its cascade says. The text cursor is the default of letters
+/// that can be selected; over the ones that cannot it is the arrow, so that what lies behind them (a text field around
+/// its hint, a row that opens something) shows its own.
+#[must_use]
+pub fn text_cursor_or_arrow(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+    cursor: StyleCursor,
+) -> StyleCursor {
+    match cursor {
+        StyleCursor::Text | StyleCursor::VerticalText
+            if !is_text_selectable(styled_dom, node_id, node_state) =>
+        {
+            StyleCursor::Default
+        }
+        other => other,
+    }
 }
 
 /// Checks if a node has the `contenteditable` attribute set directly.
@@ -10949,30 +11071,15 @@ pub fn get_counter_increment(
 /// ```
 #[must_use]
 pub fn is_node_contenteditable_inherited(styled_dom: &StyledDom, node_id: NodeId) -> bool {
-    use azul_core::{dom::AttributeType, layout_inputs::LayoutAttribute};
-
     let node_data_container = styled_dom.node_data.as_container();
     let hierarchy = styled_dom.node_hierarchy.as_container();
 
     let mut current_node_id = Some(node_id);
 
     while let Some(nid) = current_node_id {
-        let node_data = &node_data_container[nid];
-
-        // First check the direct contenteditable field (set via set_contenteditable())
-        // This takes precedence as it's the API-level setting
-        if node_data.is_contenteditable() {
-            return true;
-        }
-
-        // Then check for explicit contenteditable attribute on this node
-        // This handles HTML-style contenteditable="true" or contenteditable="false"
-        for attr in node_data.layout_attributes(LayoutAttribute::ContentEditable) {
-            if let AttributeType::ContentEditable(is_editable) = attr {
-                // If explicitly set to true, node is editable
-                // If explicitly set to false, node is NOT editable (blocks inheritance)
-                return *is_editable;
-            }
+        // An explicit `false` stops the inheritance, as `true` begins it.
+        if let Some(is_editable) = declared_contenteditable(&node_data_container[nid]) {
+            return is_editable;
         }
 
         // No explicit setting on this node, check parent for inheritance
@@ -11003,7 +11110,7 @@ pub fn node_has_callback_for(
 
 /// Whether `host` or anything INSIDE it holds focus.
 ///
-/// The companion to [`is_focus_within_or_above`], and the other half of the
+/// The companion to [`is_focus_on_an_editor_around`], and the other half of the
 /// same question. Focus can land above the prompt-carrying line (on the
 /// editable container) or below it (on the exact line the pointer hit), and
 /// which one happens is a function of where the value line ends up — so a
@@ -11044,33 +11151,54 @@ pub(crate) fn is_focus_within_subtree(styled_dom: &StyledDom, host: NodeId) -> b
     false
 }
 
-/// Whether the focused node is this node ITSELF or one of its ANCESTORS.
+/// What a node says about being editable itself: `Some(true)` for an editing host,
+/// `Some(false)` for a part that is not edited, `None` when it takes what is around it.
+fn declared_contenteditable(node_data: &azul_core::dom::NodeData) -> Option<bool> {
+    use azul_core::{dom::AttributeType, layout_inputs::LayoutAttribute};
+
+    // The flag set through the API comes before the attribute.
+    if node_data.is_contenteditable() {
+        return Some(true);
+    }
+    node_data
+        .layout_attributes(LayoutAttribute::ContentEditable)
+        .find_map(|attr| match attr {
+            AttributeType::ContentEditable(is_editable) => Some(*is_editable),
+            _ => None,
+        })
+}
+
+/// Whether the focus lies on `node_id` or on a node above it, up to the OUTERMOST editor
+/// `node_id` is part of.
 ///
 /// The engine placeholder's hide rule: widget focus lands on the editable
 /// CONTAINER above the prompt-carrying line, so "the host is focused" means
-/// "me or something above me is focused". Recomputed per display-list build,
+/// "me or an editor above me is focused". Recomputed per display-list build,
 /// which makes the rule latch-free by construction (the 2026-08-31
 /// whack-a-mole class: imperative show/hide overrides stuck forever).
 ///
+/// The walk counts nothing above that editor: a focused box AROUND a field (the window of a
+/// dialog, a form, a row of a list) edits none of the fields in it. It used to go on to the
+/// root of the document, and a press beside the fields of a dialog, which focuses the
+/// dialog's window, hid the prompts of all of them.
+///
 /// See [`is_focus_within_subtree`] for the downward half of the question.
-pub(crate) fn is_focus_within_or_above(styled_dom: &StyledDom, node_id: NodeId) -> bool {
+pub(crate) fn is_focus_on_an_editor_around(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let styled = styled_dom.styled_nodes.as_container();
-    if styled
-        .get(node_id)
-        .is_some_and(|n| n.styled_node_state.focused)
-    {
-        return true;
-    }
+    let node_data = styled_dom.node_data.as_container();
     let hierarchy = styled_dom.node_hierarchy.as_container();
-    let mut cur = hierarchy
-        .get(node_id)
-        .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
-    while let Some(p) = cur {
-        if styled.get(p).is_some_and(|n| n.styled_node_state.focused) {
-            return true;
+    // A focused node on the way counts once an editor is found at or above it.
+    let mut focus_seen = false;
+    let mut cur = Some(node_id);
+    while let Some(node) = cur {
+        focus_seen |= styled.get(node).is_some_and(|n| n.styled_node_state.focused);
+        match node_data.get(node).and_then(declared_contenteditable) {
+            Some(true) if focus_seen => return true,
+            Some(false) => return false,
+            Some(true) | None => {}
         }
         cur = hierarchy
-            .get(p)
+            .get(node)
             .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
     }
     false
@@ -13178,7 +13306,7 @@ mod autotest_generated {
     /// The memoised font sizes (one top-down pass, restored for native
     /// builds) agree with the walk up the ancestor chain for every node of a
     /// page that nests px, em, rem and % sizes; a page with a viewport unit in
-    /// a font size takes the walk, against the viewport it is laid out in.
+    /// a font size takes the walk until it knows the size it is laid out in.
     #[test]
     fn memoised_font_sizes_agree_with_the_ancestor_walk() {
         let mut dom = Dom::create_body().with_children(
@@ -13223,6 +13351,12 @@ mod autotest_generated {
         };
         let b = by_class(&sd, "b");
         assert_eq!(get_element_font_size(&sd, b, &state_of(&sd, b)), 15.0, "50% of 1.5em of 20px");
+        let c = by_class(&sd, "c");
+        assert_eq!(
+            get_element_font_size(&sd, c, &state_of(&sd, c)),
+            40.0,
+            "2rem of the root's 20px, whatever the parent's size"
+        );
 
         let mut vw = Dom::create_body()
             .with_children(vec![Dom::create_div().with_class("v".into())].into());
@@ -13233,6 +13367,17 @@ mod autotest_generated {
             get_element_font_size_in_viewport(&sd, v, &state_of(&sd, v), viewport),
             20.0,
             "2vw of a 1000 px viewport, not the memo's zero viewport"
+        );
+        // ... and one that knows its size has it in pixels, for every reader.
+        let mut sized = sd.clone();
+        let named = sized.set_document_size(azul_core::geom::LogicalSize::new(1000.0, 500.0));
+        assert!(named.contains(&v), "the node whose text has another size is named: {named:?}");
+        assert_eq!(get_element_font_size(&sized, v, &state_of(&sized, v)), 20.0);
+        assert!(
+            sized
+                .set_document_size(azul_core::geom::LogicalSize::new(1000.0, 900.0))
+                .is_empty(),
+            "no text of it is measured by the height"
         );
     }
 
@@ -13934,6 +14079,74 @@ mod autotest_generated {
 
         let sd = body_with_divs(1, "div { user-select: text; }");
         assert!(is_text_selectable(&sd, NodeId::new(1), &normal()));
+    }
+
+    /// `body > dom`, styled the way a window's page is.
+    fn page_of(dom: Dom) -> StyledDom {
+        StyledDom::create_from_dom(Dom::create_body().with_child(dom))
+    }
+
+    /// `auto` is what the parent answers (CSS UI 4, section 6.1), and content below an interface says `text`.
+    #[test]
+    fn auto_below_none_cannot_be_selected_and_text_below_none_can() {
+        let page = |inner: &str| {
+            let dom = Dom::create_div().with_css("user-select: none;").with_child(
+                Dom::create_div()
+                    .with_css(inner)
+                    .with_child(Dom::create_p_with_text("words")),
+            );
+            page_of(dom)
+        };
+        for (inner, can) in [
+            ("", false),
+            ("user-select: auto;", false),
+            ("user-select: initial;", false),
+            ("user-select: none;", false),
+            ("user-select: text;", true),
+            ("user-select: all;", true),
+        ] {
+            let sd = page(inner);
+            for node in 2..sd.node_data.len() {
+                assert_eq!(
+                    is_text_selectable(&sd, NodeId::new(node), &normal()),
+                    can,
+                    "`{inner}` below `none`, node {node}"
+                );
+            }
+        }
+    }
+
+    /// The text a person types is theirs, also in a program whose interface cannot be selected; a handle inside it is not.
+    #[test]
+    fn editable_text_can_be_selected_below_none() {
+        let mut editable = Dom::create_div().with_children(
+            vec![
+                Dom::create_p_with_text("typed"),
+                Dom::create_p_with_text("handle").with_css("user-select: none;"),
+            ]
+            .into(),
+        );
+        editable.root.set_contenteditable(true);
+        // body(0) > frame(1) > host(2) > p(3) > text(4), p(5) > text(6)
+        let sd = page_of(Dom::create_div().with_css("user-select: none;").with_child(editable));
+        let can = |i: usize| is_text_selectable(&sd, NodeId::new(i), &normal());
+        assert!(!can(1), "the frame");
+        assert!(can(2) && can(3) && can(4), "the host and what was typed into it");
+        assert!(!can(5) && !can(6), "a part that says `none` itself");
+    }
+
+    /// Letters that cannot be selected show no text cursor: the arrow, or the cursor of what lies behind them.
+    #[test]
+    fn the_text_cursor_stands_only_over_letters_that_can_be_selected() {
+        let sd = page_of(
+            Dom::create_div()
+                .with_child(Dom::create_p_with_text("content"))
+                .with_child(Dom::create_p_with_text("frame").with_css("user-select: none;")),
+        );
+        let over = |i: usize, cursor| text_cursor_or_arrow(&sd, NodeId::new(i), &normal(), cursor);
+        assert_eq!(over(3, StyleCursor::Text), StyleCursor::Text);
+        assert_eq!(over(5, StyleCursor::Text), StyleCursor::Default);
+        assert_eq!(over(5, StyleCursor::Pointer), StyleCursor::Pointer);
     }
 
     #[test]

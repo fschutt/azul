@@ -943,7 +943,6 @@ fn push_bottom_border_frame(v: &mut Vec<Cond>) {
 /// and small ribbon buttons.
 fn push_button_chassis(v: &mut Vec<Cond>, t: &RibbonTheme) {
     v.push(cond_border_box());
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(cond_bg(TRANSPARENT));
     push_box_border(v, TRANSPARENT);
     // Office 2010's lit buttons are softly rounded (2 px); 2013's are square.
@@ -1149,7 +1148,6 @@ fn theme_launcher_button(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_height(LayoutHeight::const_px(14))),
     ];
     push_padding(&mut v, 0, 0, 0, 0);
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(cond_bg(TRANSPARENT));
     push_box_border(&mut v, TRANSPARENT);
     push_chrome_hover_fill(&mut v, t);
@@ -1330,7 +1328,6 @@ fn theme_gallery_cell(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_width(LayoutWidth::const_px(120))),
     ];
     push_padding(&mut v, 2, 6, 2, 6);
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(Cond::simple(P::user_select(StyleUserSelect::None)));
     push_box_border(&mut v, TRANSPARENT);
     // Cells are divided by a thin rule on their right edge.
@@ -1445,7 +1442,6 @@ fn theme_gallery_spinner_button(t: &RibbonTheme) -> CssPropertyWithConditionsVec
         Cond::simple(P::const_width(LayoutWidth::const_px(14))),
     ];
     push_padding(&mut v, 0, 0, 0, 0);
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(cond_bg(TRANSPARENT));
     v.push(Cond::simple(P::const_border_top_width(
         LayoutBorderTopWidth::const_px(0),
@@ -4909,7 +4905,7 @@ impl Ribbon {
             // The leather's tint and its pillow: one surface from the top of
             // the strip down to the golden line, its seam.
             container.root.set_css(if touch {
-                crate::widgets::tabs::FLAT_STRIP_CSS
+                crate::widgets::tabs::EVEN_STRIP_CSS
             } else {
                 crate::widgets::tabs::PILL_STRIP_CSS
             });
@@ -5118,12 +5114,12 @@ fn lead_host(location: Dom) -> Dom {
 }
 
 /// The colours a fade at an end of the band dissolves into: the band's own surface, by day and by
-/// night. The leather's is its tint; any other band's is its background, a plain colour or the last
+/// night. The leather's is the one it shows; any other band's is its background, a plain colour or the last
 /// colour of a gradient face. `None` for a band whose surface is neither (no fade then: the band
 /// still scrolls).
 fn band_surface(leather: bool, style: &[Cond]) -> Option<(ColorU, ColorU)> {
     if leather {
-        return Some(crate::widgets::tabs::LEATHER_TINT);
+        return Some(crate::widgets::tabs::LEATHER_BASE);
     }
     let face = |dark: bool| -> Option<ColorU> {
         style

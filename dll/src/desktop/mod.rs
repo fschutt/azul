@@ -118,6 +118,8 @@ pub mod gl_texture_cache;
 pub mod gl_texture_integration;
 #[cfg(feature = "logging")]
 mod logging;
+/// The panic hooks of this library, set once and in their order.
+pub(crate) mod panic_hooks;
 /// Panics a caller catches itself - the panic hook logs them without the fatal dialog.
 pub mod recoverable_panic;
 /// Embedded Material Icons font (codegen-generated brotli asset; see module docs).

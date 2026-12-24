@@ -53,7 +53,7 @@ pub(crate) struct Services {
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
     pub(crate) sample_dns: Option<usize>,
-    /// What "Get a server" touches besides the web: the journal of the orders and the clock (and the simulators of a sample run).
+    /// What "Add server" touches besides the web: the list of the servers that an earlier version ordered (and the simulators of a sample run).
     pub(crate) vm: crate::ws_vm_fakes::VmServices,
     /// What "Get a domain" touches besides the web: the journals of the purchases and the clock (and the simulators of a sample run).
     pub(crate) buy: crate::ws_buy_fakes::BuyServices,
@@ -94,6 +94,8 @@ pub(crate) struct Services {
     pub(crate) ci_keyring: Option<Arc<dyn KeyringStore>>,
     /// Which account proved its key in this run: its keys are copied for the recovery code.
     pub(crate) proven: crate::ws_recovery::Proven,
+    /// The home of azproxy, which notes the keys of the servers and websites that this computer has. None in a sample run.
+    pub(crate) proxy_home: Option<PathBuf>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -160,6 +162,7 @@ impl Services {
         Services {
             ci_keyring: None,
             proven,
+            proxy_home: crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()),
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -241,7 +244,7 @@ impl Services {
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
         Services {
-            ssh: Arc::new(ws_fakes::SampleSsh::with_world(world.clone())),
+            ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
             http: Arc::new(ws_fakes::SampleHttp::with_worlds(world.clone(), buy_world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
@@ -265,6 +268,7 @@ impl Services {
             copies: Arc::new(crate::ws_mail_back::SampleCopies),
             ci_keyring: None,
             proven: crate::ws_recovery::Proven::default(),
+            proxy_home: None,
         }
     }
 
@@ -341,10 +345,8 @@ pub(crate) enum Field {
     Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
-    /// The token of a hosting company, typed or pasted on "Get a server". In memory only.
-    VmToken,
-    /// The address of a server pasted back from the order page of BuyVM.
-    VmAddress,
+    /// A text of "Add server".
+    Vm(crate::ws_vm_picker::VmField),
     /// The name of the server that is to be ended, typed again.
     VmEndName,
     /// A text of the form of the copy to the drive.
@@ -372,7 +374,7 @@ pub(crate) enum Field {
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
     /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
-    Ssh(crate::ws_sshagent::SshField),
+    Ssh(crate::ws_key_work::SshField),
     /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
     PageConnect(crate::ws_connect::ConnectField),
     /// A text of "Advanced" of a domain (the Cloudflare token: in memory only; the fields of one DNS record).
@@ -410,21 +412,17 @@ pub(crate) struct Drafts {
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
+    /// Whom the new address is for, as it was picked ([`crate::ws_people::whose`]).
+    pub(crate) whose: Option<crate::ws_people::Whose>,
     pub(crate) group_query: String,
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
-    /// The token of a hosting company: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) vm_token: String,
-    /// The address pasted back from the order page of BuyVM.
-    pub(crate) vm_address: String,
     pub(crate) vm_end_name: String,
     /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
     pub(crate) move_key: crate::ws_move_dns::KeyDraft,
     /// The zone file pasted for the move of a domain's DNS.
     pub(crate) move_file: String,
-    /// What the server of the form is for (`None`: the mail server, as the first setup has it).
-    pub(crate) server_role: Option<admin_model::ServerRole>,
     /// The texts of the form of the copy to the drive (the key is the public half).
     pub(crate) drive: crate::ws_drive::DriveDrafts,
     /// The texts typed in "Get a domain" (the key prints as `***`).
@@ -459,8 +457,6 @@ impl Drafts {
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
             Field::Mail(field) => self.mail.get(*field),
-            Field::VmToken => &self.vm_token,
-            Field::VmAddress => &self.vm_address,
             Field::VmEndName => &self.vm_end_name,
             Field::Drive(field) => self.drive.get(*field),
             Field::MoveKey => &self.move_key.0,
@@ -513,8 +509,6 @@ impl Drafts {
                 self.mail.set(*field, text);
                 return;
             }
-            Field::VmToken => &mut self.vm_token,
-            Field::VmAddress => &mut self.vm_address,
             Field::VmEndName => &mut self.vm_end_name,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
@@ -628,8 +622,6 @@ impl DomainView {
 pub(crate) enum Sheet {
     #[default]
     None,
-    /// Add a server by key.
-    AddServer,
     /// The name and the address of a server that is in the list.
     ChangeServer { id: String },
     /// The key of the server shown for the user to confirm (`changed`: another than before).
@@ -662,7 +654,7 @@ pub(crate) enum Sheet {
     Pages(crate::ws_pages::PageSheet),
     /// A sheet of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailSheet),
-    /// What the (?) of a light says, or the confirmation of an order ("Get a server").
+    /// What the (?) of a light says, or the end of a server that an earlier version ordered.
     Vm(crate::ws_vm_picker::VmSheet),
     /// The form of the copy to the drive, or the question before its inputs are forgotten.
     Drive(crate::ws_drive::DriveSheet),
@@ -746,6 +738,13 @@ pub(crate) const RELEASES_FILE: &str = "releases.json";
 pub(crate) fn sample_maker(workspace: &mut Workspace) {
     if !workspace.people.iter().any(|person| person.role >= azworkspace_core::admin_model::Role::Admin) && !workspace.names_an_account() {
         workspace.maker = Some(SAMPLE_ACCOUNT.to_string());
+    }
+}
+
+/// The samples and the pictures show every area. A scene of a first start puts the question back.
+pub(crate) fn sample_who(workspace: &mut Workspace) {
+    if workspace.who.is_open() {
+        workspace.who = azworkspace_core::who::Who::Experienced;
     }
 }
 
@@ -862,6 +861,14 @@ pub(crate) struct Ws {
     pub(crate) updates_ready: usize,
     /// The onboarding is on its pages (before the frame).
     pub(crate) onboarding_open: bool,
+    /// Whether that key is being made now.
+    pub(crate) key_work: crate::ws_servers::KeyWork,
+    /// "Advanced" of that key.
+    pub(crate) key_more: crate::ws_servers::KeyMore,
+    /// Which areas the sidebar lists.
+    pub(crate) listed: crate::ws_shown::Listed,
+    /// The flows that were begun, and the one in the content area.
+    pub(crate) flows: crate::ws_flow::Flows,
     pub(crate) onboard: crate::ws_onboard::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
@@ -869,7 +876,7 @@ pub(crate) struct Ws {
     pub(crate) runners_ui: crate::ws_runners::RunnersUi,
     /// What the Pages section has open and what its form holds.
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
-    /// What "Get a server" holds: the offers read, the order, the key made for the server.
+    /// What "Add server" holds: the step, the key made for the server, the servers that an earlier version ordered.
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
@@ -946,12 +953,15 @@ pub(crate) struct Ws {
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
     pub(crate) login_art_tried: bool,
+    /// The commands a phone's sheet shows ([`crate::ws_commands`]).
+    pub(crate) opened: Option<azul_appkit::commands::Opened<crate::ws_actions::Act>>,
 }
 
 impl Ws {
     /// Closes the open sheet. A sheet that holds typed keys forgets them.
     pub(crate) fn close_sheet(&mut self) {
         self.readable = Field::None;
+        self.opened = None;
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
@@ -973,7 +983,6 @@ impl Ws {
             }
             _ => {}
         }
-        self.drafts.server_role = None;
     }
 
     /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
@@ -1031,12 +1040,10 @@ impl Ws {
         true
     }
 
-    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. An order of a server is in the
-    /// journal, and the look at it begins anew with the next sign-in. One that is being sent right now goes on being sent: `sending`
-    /// ends with its answer, or a second order could follow.
+    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. The servers of an earlier version
+    /// are read anew with the next sign-in.
     pub(crate) fn let_go(&mut self) {
         self.fleet_ui.no_more();
-        self.vm.following = None;
         self.vm.loaded = false;
         self.buy.loaded = false;
     }
@@ -1054,6 +1061,7 @@ impl Ws {
         self.drafts = Drafts::default();
         self.field = Field::None;
         self.pending_key = None;
+        self.key_work = crate::ws_servers::KeyWork::Idle;
         crate::ws_host_login::nobody_waits(self);
         crate::ws_accounts::closed(self);
         self.connect_ui.forget();
@@ -1065,9 +1073,8 @@ impl Ws {
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
         self.site_ui.out.forget();
-        self.vm.session = None;
         self.buy.session = None;
-        self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
+        self.ssh_ui.signed_out();
         crate::ws_secrets::signed_out(self);
         // a check that goes on is stopped, and the tab starts over at the next sign-in
         self.ci_ui = crate::ws_ci::CiUi::default();
@@ -1156,6 +1163,9 @@ impl Ws {
         crate::ws_mail_relay::plan_all_spf(&mut ws);
         ws.notice = notice;
         ws.home = home;
+        if real {
+            crate::ws_host_deploy::read_folders(&mut ws);
+        }
         ws
     }
 
@@ -1166,6 +1176,7 @@ impl Ws {
     /// made by [`Ws::open`], which asks for the sign-in.
     pub(crate) fn with(dir: PathBuf, mut workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
         sample_maker(&mut workspace);
+        sample_who(&mut workspace);
         Ws::on(dir, workspace, limits, services, unreadable)
     }
 
@@ -1178,6 +1189,10 @@ impl Ws {
             dir,
             waiting: Vec::new(),
             onboarding_open: false,
+            key_work: crate::ws_servers::KeyWork::default(),
+            key_more: crate::ws_servers::KeyMore::default(),
+            listed: crate::ws_shown::Listed::default(),
+            flows: crate::ws_flow::Flows::default(),
             workspace,
             limits,
             services,
@@ -1255,6 +1270,7 @@ impl Ws {
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
             login_art_tried: false,
+            opened: None,
             proving: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),
@@ -1288,6 +1304,10 @@ impl Ws {
         if self.phone && self.view() == View::CiJobs && self.ci_ui.flow.take().is_some() {
             return true;
         }
+        if self.view() == View::Keys {
+            crate::ws_sshkeys::step_back(self);
+            return true;
+        }
         let elsewhere = self.section != Section::Overview;
         if elsewhere {
             self.open_section(Section::Overview);
@@ -1309,6 +1329,16 @@ impl Ws {
         // the token and the records of a domain are in memory only while its page is open
         self.zone_ui.forget();
         self.onboarding_open = false;
+        // a flow stays begun, and the Overview goes on with it
+        self.flows.hide();
+        // the next person is somebody else again until it is said
+        self.drafts.whose = None;
+    }
+
+    /// Opens `section` at `view`; at its first one while it does not have that one.
+    pub(crate) fn open_view(&mut self, section: Section, view: View) {
+        self.open_section(section);
+        self.tab = self.views().iter().position(|one| *one == view).unwrap_or(0);
     }
 
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
@@ -1324,7 +1354,7 @@ impl Ws {
             return false;
         }
         match (self.section, self.view()) {
-            (Section::Runners, View::Stores) | (Section::Servers, View::Order) => true,
+            (Section::Runners, View::Stores) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
             (Section::Servers, View::Versions) | (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
             _ => false,
@@ -1355,6 +1385,7 @@ impl Ws {
         lines.extend(crate::ws_host_mesh::lines(self));
         lines.extend(crate::ws_host_fleet::lines(self));
         lines.extend(crate::ws_access::lines(self));
+        lines.extend(crate::ws_recovery::lines(self));
         lines
     }
 

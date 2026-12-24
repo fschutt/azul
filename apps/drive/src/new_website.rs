@@ -1,4 +1,5 @@
-//! "New website": one window with the list of what a website is made with ([`azlin_sdt::starters`]), a name, and "Create". The folder is made in the
+//! "New from template": a menu with the templates that are used most, and "More templates", one window with the whole list
+//! ([`azlin_sdt::starters`]), a name, and "Create". Whoever chose a template in the menu is asked for the name alone. The folder is made in the
 //! open folder, or inside the folder that was right-clicked.
 //!
 //! The list, its order, its groups and the files are the shared table's: a row that is added there shows up here by itself. A WordPress comes
@@ -10,7 +11,8 @@ use std::collections::HashSet;
 
 use azlin_sdt::{
     parts::{self, Known, Part},
-    starters::{self, Group, Starter, STARTERS},
+    framework::Framework,
+    starters::{self, Group, MadeWith, Starter, STARTERS},
     SdtError,
 };
 use azul::{
@@ -43,6 +45,23 @@ pub(crate) enum NewIn {
     SelectedFolder,
 }
 
+/// What the menu offers, in the order of the list. The others are behind "More templates".
+pub(crate) const MOST_USED: [MadeWith; 8] = [
+    MadeWith::Framework(Framework::StaticHtml),
+    MadeWith::Framework(Framework::Astro),
+    MadeWith::Framework(Framework::NextJs),
+    MadeWith::Framework(Framework::React),
+    MadeWith::Framework(Framework::Vue),
+    MadeWith::Framework(Framework::Hugo),
+    MadeWith::Php,
+    MadeWith::WordPress,
+];
+
+/// The row of the list for `with`.
+pub(crate) fn starter_of(with: MadeWith) -> Option<&'static Starter> {
+    STARTERS.iter().find(|starter| starter.with == with)
+}
+
 /// Whether the window asks or works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -58,6 +77,8 @@ pub(crate) struct Dialog {
     folder: String,
     /// The name of that folder, for the title.
     place: String,
+    /// What was chosen in the menu: the window asks for the name alone.
+    fixed: Option<&'static Starter>,
     query: String,
     /// The chosen row of the shown ones.
     hot: usize,
@@ -208,7 +229,7 @@ impl Dialog {
     }
 
     fn chosen(&self) -> Option<&'static Starter> {
-        self.shown().get(self.hot).copied()
+        self.fixed.or_else(|| self.shown().get(self.hot).copied())
     }
 
     /// The window as a scene gives it. A scene has no words: the row is found in the whole list.
@@ -219,12 +240,12 @@ impl Dialog {
     pub(crate) fn of_scene(place: &Place, starter: &str, name: &str) -> Result<Dialog, String> {
         let Place::Folder { drive, prefix } = place else { return Err("a new website needs an open folder".to_string()) };
         let hot = STARTERS.iter().position(|one| one.id() == starter).ok_or_else(|| format!("nothing in the list has the id \"{starter}\""))?;
-        Ok(Dialog { drive_id: drive.clone(), folder: prefix.clone(), place: key::last_segment(prefix).to_string(), query: String::new(), hot, name: name.to_string(), stage: Stage::Choosing, error: Text::default() })
+        Ok(Dialog { drive_id: drive.clone(), folder: prefix.clone(), place: key::last_segment(prefix).to_string(), fixed: None, query: String::new(), hot, name: name.to_string(), stage: Stage::Choosing, error: Text::default() })
     }
 
-    /// The id of the chosen row, and the name, for a scene. A window with a search in it is none.
+    /// The id of the chosen row, and the name, for a scene. A window with a search in it is none, nor is one without the list.
     pub(crate) fn scene(&self) -> Option<(String, String)> {
-        let starter = STARTERS.get(self.hot).filter(|_| self.query.is_empty())?;
+        let starter = STARTERS.get(self.hot).filter(|_| self.query.is_empty() && self.fixed.is_none())?;
         Some((starter.id().to_string(), self.name.clone()))
     }
 
@@ -255,8 +276,8 @@ pub(crate) fn place(s: &DriveState, into: NewIn) -> Result<(String, String), &'s
     }
 }
 
-/// "New website": the window opens.
-pub(crate) fn open(s: &mut DriveState, into: NewIn) {
+/// The window opens: with the list, or for the template that was chosen in the menu.
+pub(crate) fn open(s: &mut DriveState, into: NewIn, with: Option<MadeWith>) {
     let (Ok((folder, place)), Some(drive_id)) = (place(s, into), s.current_drive_id()) else { return };
     let taken: Vec<String> = match into {
         NewIn::OpenFolder => s.entries.iter().map(|entry| entry.name.to_lowercase()).collect(),
@@ -264,7 +285,7 @@ pub(crate) fn open(s: &mut DriveState, into: NewIn) {
     };
     let name = fileops::new_name(&t("azdrive-website-name"), &|name: &str| taken.contains(&name.to_lowercase()));
     s.popups_opened += 1;
-    s.popup.open(Popup::NewWebsite(Box::new(Dialog { drive_id, folder, place, query: String::new(), hot: 0, name, stage: Stage::Choosing, error: Text::default() })));
+    s.popup.open(Popup::NewWebsite(Box::new(Dialog { drive_id, folder, place, fixed: with.and_then(starter_of), query: String::new(), hot: 0, name, stage: Stage::Choosing, error: Text::default() })));
 }
 
 /// "Create", and Enter in a field.
@@ -433,7 +454,11 @@ fn list(dialog: &Dialog, app: &RefAny) -> Dom {
 
 /// The title and the content of the window.
 pub(crate) fn dialog_parts(dialog: &Dialog, app: &RefAny) -> (String, Dom) {
-    let title = t_args("azdrive-website-title", &[("place", Arg::from(dialog.place.as_str()))]);
+    let place = Arg::from(dialog.place.as_str());
+    let title = match dialog.fixed {
+        Some(starter) => t_args("azdrive-website-title-of", &[("name", Arg::from(starter.name)), ("place", place)]),
+        None => t_args("azdrive-website-title", &[("place", place)]),
+    };
     let search = TextInput::create()
         .with_text(AzString::from(dialog.query.as_str()))
         .with_placeholder(l10n::label("azdrive-website-search"))
@@ -446,7 +471,11 @@ pub(crate) fn dialog_parts(dialog: &Dialog, app: &RefAny) -> (String, Dom) {
         .with_text(AzString::from(dialog.name.as_str()))
         .with_accessibility_name(l10n::label("azdrive-website-name-label"))
         .with_on_text_input(app.clone(), on_name as TextInputOnTextInputCallbackType);
-    let mut rows = vec![search, list(dialog, app), label("azdrive-website-name-label"), enter_presses(name, app.clone(), on_create).dom().with_id(AzString::from("__azdrive_website_name"))];
+    let mut rows = match dialog.fixed {
+        Some(_) => Vec::new(),
+        None => vec![search, list(dialog, app)],
+    };
+    rows.extend([label("azdrive-website-name-label"), enter_presses(name, app.clone(), on_create).dom().with_id(AzString::from("__azdrive_website_name"))]);
     if !dialog.error.is_empty() {
         rows.push(text_line(&dialog.error).with_css("color: system:danger;").with_id(AzString::from("__azdrive_website_error")));
     }

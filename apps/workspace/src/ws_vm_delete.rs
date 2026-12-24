@@ -1,24 +1,27 @@
-//! "End this server": a server that was ordered in this window is deleted at its provider, so that it stops to cost money.
+//! "Delete server": a server that an earlier version ordered is deleted at its provider, so that it stops to cost money.
 //!
 //! The way is: the sheet names the server, its address, its provider and price and what is on it; the person types the name of the server;
-//! the order engine writes `Deleting` into its journal, asks the provider and keeps the order until the provider says that the server is
-//! gone. A lost answer changes nothing: the button is there again, and a second try at a server that is gone is a success. Only then
-//! the server leaves the workspace, its networks and pages. A server that was not ordered here is never ended by the window.
+//! the list gets `Deleting`, the provider is asked, and the server stays in the list until the provider says that it is gone. A lost
+//! answer changes nothing: the button is there again, and a second try at a server that is gone is a success. Where the app cannot ask
+//! the provider (no token is kept) the person ends the server there and says so. Only then the server leaves the workspace, its networks
+//! and pages. A server that is not in that list is never ended by the window.
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::Command,
     l10n::{t, t_args, Arg},
     pieces,
 };
 use azworkspace_core::{
     admin_model::Server,
-    vm::order::{DeleteOrder, Deletion, ShownDelete, VmIntent},
+    vm::ordered::{DeleteOrder, Deletion, Ending, ShownDelete, VmIntent},
     words::Words,
 };
 
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{Act, Effect},
+    ws_commands::BUSY,
     ws_group_sheets::said,
     ws_host::next_of,
     ws_jobs::Next,
@@ -35,9 +38,9 @@ pub(crate) fn order_of<'a>(ws: &'a Ws, server: &Server) -> Option<&'a VmIntent> 
     ws.vm.made.iter().find(|intent| endable(intent) && server_of(ws, intent).is_some_and(|found| found.id == server.id))
 }
 
-/// Whether the server of an order can be ended here.
+/// Whether the server of an order may still cost money: it can be ended here, or said to be gone.
 pub(crate) fn endable(intent: &VmIntent) -> bool {
-    DeleteOrder::from_intent(intent).is_ok()
+    intent.ending() != Ending::Over
 }
 
 /// The button that opens the sheet; none for an order that has no server.
@@ -48,6 +51,11 @@ pub(crate) fn end_button(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Option<Dom
         return Some(idle_button(app, label, &id, act(VmAct::AskEnd(intent.seq)), "azworkspace-busy"));
     }
     endable(intent).then(|| button(app, label, &id, act(VmAct::AskEnd(intent.seq))))
+}
+
+/// The same for the menu of the server's row.
+pub(crate) fn end_command(ws: &Ws, intent: &VmIntent) -> Command<Act> {
+    Command::new(format!("workspace-order-end-{}", intent.seq), "azworkspace-vmp-end", "delete", act(VmAct::AskEnd(intent.seq))).held_while(ws.vm.ending.is_some(), BUSY)
 }
 
 fn intent(ws: &Ws, seq: u64) -> Option<&VmIntent> {
@@ -61,12 +69,13 @@ fn typed_right(ws: &Ws, intent: &VmIntent) -> bool {
 
 /// The rows of the sheet.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, seq: u64) -> Vec<Dom> {
-    let cancel = button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(VmAct::Cancel));
+    let cancel = button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(VmAct::CloseSheet));
     let Some((intent, order)) = intent(ws, seq).and_then(|intent| Some((intent, DeleteOrder::from_intent(intent).ok()?))) else {
         return vec![muted(&t("azworkspace-vmp-end-none")), controls(vec![cancel])];
     };
     let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(plain(&say(&order.confirm_words())));
+    let by_hand = ws.vm.by_hand == Some(seq);
+    rows.push(plain(&say(&order.confirm_words(if by_hand { Ending::ByHand } else { Ending::AtProvider }))));
     if let Some(server) = server_of(ws, intent) {
         let lines = ws.workspace.on_server(&server.id).lines();
         if !lines.is_empty() {
@@ -79,22 +88,17 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, seq: u64) -> Vec<Dom> {
     rows.push(muted(&t_args("azworkspace-vmp-end-price", &[("price", Arg::from(price.as_str())), ("currency", Arg::from(intent.currency.as_str())), ("provider", Arg::from(intent.provider.display()))])));
     rows.push(plain(&t_args("azworkspace-vmp-end-type", &[("name", Arg::from(intent.name.as_str()))])));
     rows.push(field(app, Field::VmEndName, &ws.drafts.vm_end_name, "azworkspace-vmp-end-name", "azworkspace-vmp-end-name-placeholder", "workspace-order-end-name", "gap: 3px;"));
-    let press = act(VmAct::End(order.shown()));
-    let end = if ws.vm.ending.is_none() { danger(app, "azworkspace-vmp-end-go", "workspace-order-end-go", press) } else { idle_button(app, "azworkspace-vmp-end-go", "workspace-order-end-go", press, "azworkspace-busy") };
-    // where a person ends it by hand: without a token, or with one that does not know the server
+    // only the person can end it: the last button closes the order on the word of the person
+    let (label, id, press) = if by_hand { ("azworkspace-vmp-end-gone", "workspace-order-end-gone", act(VmAct::Gone(seq))) } else { ("azworkspace-vmp-end-go", "workspace-order-end-go", act(VmAct::End(order.shown()))) };
+    let end = if ws.vm.ending.is_none() { danger(app, label, id, press) } else { idle_button(app, label, id, press, "azworkspace-busy") };
     let console = t_args("azworkspace-vmp-end-console", &[("provider", Arg::from(intent.provider.display()))]);
-    let mut buttons = vec![cancel, button_text(app, &console, "workspace-order-end-console", Act::OpenUrl(intent.provider.console().to_string()))];
-    if ws.vm.not_known == Some(seq) {
-        buttons.push(button(app, "azworkspace-vmp-end-gone", "workspace-order-end-gone", act(VmAct::Gone(seq))));
-    }
-    buttons.push(end);
-    rows.push(controls(buttons));
+    rows.push(controls(vec![cancel, button_text(app, &console, "workspace-order-end-console", Act::OpenUrl(intent.provider.console().to_string())), end]));
     rows
 }
 
-/// Whether the order `seq` may be closed on the word of the person: its provider did not know the server, and its name is typed.
+/// Whether the order `seq` may be closed on the word of the person: only the person can end it, and the name is typed.
 pub(crate) fn may_close(ws: &Ws, seq: u64) -> Result<(), Words> {
-    let found = intent(ws, seq).filter(|_| ws.vm.not_known == Some(seq) && ws.sheet == Sheet::Vm(VmSheet::End { seq }) && ws.vm.ending.is_none());
+    let found = intent(ws, seq).filter(|_| ws.vm.by_hand == Some(seq) && ws.sheet == Sheet::Vm(VmSheet::End { seq }) && ws.vm.ending.is_none());
     match found {
         None => Err(Words::new("azworkspace-vmp-end-none")),
         Some(intent) if !typed_right(ws, intent) => Err(Words::new("azworkspace-vmp-end-type").arg("name", &intent.name)),
@@ -105,7 +109,7 @@ pub(crate) fn may_close(ws: &Ws, seq: u64) -> Result<(), Words> {
 /// Opens the sheet of the order `seq`. What was typed for another server is gone.
 pub(crate) fn ask(ws: &mut Ws, seq: u64) {
     ws.drafts.vm_end_name.clear();
-    ws.vm.not_known = None;
+    ws.vm.by_hand = intent(ws, seq).filter(|intent| intent.ending() == Ending::ByHand).map(|intent| intent.seq);
     ws.notice = None;
     ws.sheet = Sheet::Vm(VmSheet::End { seq });
 }
@@ -141,7 +145,7 @@ pub(crate) fn ended(ws: &mut Ws, seq: u64, deletion: Deletion, next: &mut Next) 
     match deletion {
         Deletion::Deleted => {
             let done = Words::new("azworkspace-vmp-ended").arg("name", &intent.name).arg("provider", intent.provider.display());
-            ws.vm.not_known = None;
+            ws.vm.by_hand = None;
             let server = server_of(ws, &intent).map(|server| server.id.clone());
             let names = server.as_ref().and_then(|id| ws.workspace.on_server(id).names_words());
             if let Some(id) = server {
@@ -155,9 +159,9 @@ pub(crate) fn ended(ws: &mut Ws, seq: u64, deletion: Deletion, next: &mut Next) 
             ws.notice = Some(names.unwrap_or(done));
         }
         Deletion::Refused(words) => ws.notice = Some(words),
-        // the sheet stays: the person looks at the account, or pastes the right token
-        Deletion::NotKnown(words) => {
-            ws.vm.not_known = Some(seq);
+        // the sheet stays: the person ends the server at the provider and says so
+        Deletion::NotKnown(words) | Deletion::ByHand(words) => {
+            ws.vm.by_hand = Some(seq);
             ws.notice = Some(words);
         }
         // the journal says `Deleting`: the order stays in the list with the button

@@ -999,7 +999,7 @@ pub(crate) extern "C" fn hide_disabled_reason(_data: RefAny, mut info: CallbackI
 }
 
 /// A disabled button's face: `container` without its hover / pressed
-/// paint, dimmed. The focus ring stays: a disabled command keeps its
+/// paint, dimmed, under the arrow. The focus ring stays: a disabled command keeps its
 /// keyboard stop. Both themes apply it to the container they build, the
 /// caller's (a ribbon button's) included.
 pub(crate) fn disabled_style(container: &[CssPropertyWithConditions]) -> Vec<CssPropertyWithConditions> {
@@ -1017,6 +1017,7 @@ pub(crate) fn disabled_style(container: &[CssPropertyWithConditions]) -> Vec<Css
             inner: PercentageValue::const_new(40),
         },
     )));
+    out.push(CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)));
     out
 }
 
@@ -2589,6 +2590,25 @@ mod link_focus_tests {
         };
         assert!(underlined(ButtonType::Link));
         assert!(!underlined(ButtonType::Default) && !underlined(ButtonType::Primary), "these show their shape always");
+    }
+
+    /// The words of a link are underlined; under an icon alone the line would read as a stroke of it.
+    #[test]
+    fn an_icon_that_is_a_link_has_no_line_under_it() {
+        use azul_css::props::property::CssPropertyType;
+
+        use crate::widgets::themes::theme_checks::resolve;
+        for dark in [false, true] {
+            let line = |label: &str| {
+                let dom = Button::with_type(AzString::from(label), ButtonType::Link)
+                    .with_icon(AzString::from("close"))
+                    .with_theme(UiTheme::Flora)
+                    .dom();
+                resolve(&dom, CssPropertyType::TextDecoration, dark, None)
+            };
+            assert_eq!(line(""), None, "dark: {dark}");
+            assert!(line("Open").is_some(), "dark: {dark}");
+        }
     }
 
     #[test]

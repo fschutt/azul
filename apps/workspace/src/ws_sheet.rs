@@ -7,14 +7,16 @@
 
 use azul::{prelude::*, str::String as AzString};
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
 use azworkspace_core::advanced::Dot;
 
 use crate::{
-    ws::{Ask, Sheet, Ws},
+    ws::{Sheet, Ws},
     ws_actions::Act,
+    ws_commands::{again, page_bar},
     ws_frame,
     ws_group_sheets::{said, SAID},
     ws_look::{button, code, code_block, controls, heading, muted, plain, primary},
@@ -28,13 +30,13 @@ fn s(text: &str) -> AzString {
 fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
         Sheet::None => None,
-        // the first setup shows the key of the server on its page
-        Sheet::HostKey { .. } if ws.onboarding_open => None,
+        // the first setup and the flow show the key of the server on their page
+        Sheet::HostKey { .. } if ws.onboarding_open || crate::ws_vm_page::asks_code(ws) => None,
         Sheet::Question(act) => Some(crate::ws_question::sheet(ws, app, act)),
         Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
-        Sheet::AddServer | Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
+        Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
         Sheet::NewPassword(ask) => Some(crate::ws_password::sheet(app, ask)),
         Sheet::Groups(sheet) => Some(crate::ws_group_sheets::sheet(ws, app, sheet)),
         Sheet::Runners(sheet) => Some(crate::ws_host_runners::sheet(ws, app, sheet)),
@@ -68,13 +70,12 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
 /// A text of the lines to copy: what was copied, and the text for a look.
 fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
     let zone = title == "azworkspace-adv-sheet-zone";
-    let again = if zone { Act::CopyZone(name.to_string()) } else { Act::CopyAll(name.to_string()) };
-    let mut row = vec![primary(app, "azworkspace-adv-copy-again", "workspace-sheet-copy", again)];
-    if zone {
-        row.push(button(app, "azworkspace-adv-save", "workspace-sheet-save", Act::SaveZone(name.to_string())));
-    }
-    row.push(button(app, "azworkspace-adv-check", "workspace-sheet-check", Act::CheckLines(name.to_string())));
-    row.push(button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet));
+    let copy = if zone { Act::CopyZone(name.to_string()) } else { Act::CopyAll(name.to_string()) };
+    let list = Commands::of("workspace-sheet", name)
+        .main(Command::new("workspace-sheet-copy", "azworkspace-adv-copy-again", "content_copy", copy))
+        .with_some(zone.then(|| Command::new("workspace-sheet-save", "azworkspace-adv-save", "save", Act::SaveZone(name.to_string()))))
+        .with(again("workspace-sheet-check", "azworkspace-adv-check", Act::CheckLines(name.to_string())));
+    let row = vec![page_bar(app, &list), button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)];
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
         vec![
@@ -90,11 +91,7 @@ fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
 fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     let view = ws.domain_view_of(domain);
     let mut children = vec![heading(&t("azworkspace-adv-check-title"))];
-    children.push(controls(vec![
-        toggle(app, "azworkspace-adv-ask-zone", "workspace-ask-zone", Act::AskWho(domain.to_string(), Ask::ZoneServers), view.is_some_and(|v| v.ask == Ask::ZoneServers)),
-        toggle(app, "azworkspace-adv-ask-public", "workspace-ask-public", Act::AskWho(domain.to_string(), Ask::Public), view.is_some_and(|v| v.ask == Ask::Public)),
-        toggle(app, "azworkspace-adv-ask-one", "workspace-ask-one", Act::AskWho(domain.to_string(), Ask::OneServer), view.is_some_and(|v| v.ask == Ask::OneServer)),
-    ]));
+    children.push(controls(vec![muted(&t("azworkspace-adv-ask")), crate::ws_domains::ask_choice(app, domain, view.map(|v| v.ask))]));
     if let Some(adv) = view.and_then(|v| v.adv.as_ref()) {
         for server in &adv.servers {
             let line = if server.answered {
@@ -125,15 +122,6 @@ fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
         button(app, "azworkspace-adv-back-to-lines", "workspace-sheet-close", Act::CloseSheet),
     ]));
     pieces::column("gap: 8px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
-}
-
-/// A button that is pressed or not (the choice among a few).
-fn toggle(app: &RefAny, label: &str, id: &str, act: Act, on: bool) -> Dom {
-    if on {
-        primary(app, label, id, act)
-    } else {
-        button(app, label, id, act)
-    }
 }
 
 /// The provider's page that adds the lines. A sample run does not load a page: it shows the link.
@@ -167,7 +155,7 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
 pub(crate) fn is_open(ws: &Ws) -> bool {
     match &ws.sheet {
         Sheet::None => false,
-        Sheet::HostKey { .. } => !ws.onboarding_open,
+        Sheet::HostKey { .. } => !ws.onboarding_open && !crate::ws_vm_page::asks_code(ws),
         _ => true,
     }
 }

@@ -16,6 +16,9 @@
 //! typed ([`ScreenPoint`], [`ScreenRect`]), so a screen coordinate cannot be passed where
 //! a window's logical one is meant, nor a logical one where the native API wants pixels.
 //! The functions only compute, they never ask the system anything.
+//!
+//! `AppKit` speaks of points in a view's own coordinates, which count from the bottom
+//! as often as from the top: [`ViewSpace`] is the one bridge to those.
 
 use azul_core::{
     geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalPositionI32},
@@ -690,9 +693,109 @@ const fn place_on_axis(
     (start, len)
 }
 
+/// Where a view's own coordinates count their y from.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum ViewOrigin {
+    /// The bottom left corner, y grows upwards (an `AppKit` view, unless it is flipped).
+    BottomLeft,
+    /// The top left corner, y grows downwards.
+    TopLeft,
+}
+
+/// The own coordinates of the view that shows a window's content, as the view says them
+/// now: its bounds and the corner they count from.
+///
+/// The content hangs from the view's top edge. The height of the content (what it was last
+/// laid out for) is not the height of the view while a resize or another title bar is on
+/// its way, so a point is turned with the view's own height, never with the content's.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct ViewSpace {
+    /// The origin of the view's bounds: x and y.
+    pub origin: [f64; 2],
+    /// The height of the view's bounds.
+    pub height: f64,
+    /// The corner the bounds count from.
+    pub counts_from: ViewOrigin,
+}
+
+impl ViewSpace {
+    /// The y of a point `from_top` below the view's top edge - and, the turn being its own
+    /// inverse, how far below the top edge the y `from_top` is.
+    fn turned(&self, y: f64) -> f64 {
+        match self.counts_from {
+            ViewOrigin::BottomLeft => self.height - y,
+            ViewOrigin::TopLeft => y,
+        }
+    }
+
+    /// Where a point of the window's content is in the view's coordinates: x and y.
+    #[must_use]
+    pub fn view_point(&self, point: LogicalPosition) -> [f64; 2] {
+        [
+            self.origin[0] + f64::from(point.x),
+            self.origin[1] + self.turned(f64::from(point.y)),
+        ]
+    }
+
+    /// Where a point of the view (x and y in its coordinates) is in the window's content.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // logical px of a window
+    pub fn window_point(&self, point: [f64; 2]) -> LogicalPosition {
+        LogicalPosition::new(
+            (point[0] - self.origin[0]) as f32,
+            self.turned(point[1] - self.origin[1]) as f32,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A click 30 px below the top of a view of 600 px, and the same content point.
+    #[test]
+    fn a_point_of_the_content_hangs_from_the_top_of_its_view() {
+        let click = LogicalPosition::new(120.0, 30.0);
+        for (counts_from, y) in [(ViewOrigin::BottomLeft, 570.0), (ViewOrigin::TopLeft, 30.0)] {
+            let view = ViewSpace {
+                origin: [0.0, 0.0],
+                height: 600.0,
+                counts_from,
+            };
+            assert_eq!(view.view_point(click), [120.0, y], "{counts_from:?}");
+            assert_eq!(view.window_point([120.0, y]), click, "{counts_from:?}");
+        }
+    }
+
+    /// Bounds that do not start at 0 (a view scrolled by its bounds) move both ways alike.
+    #[test]
+    fn a_view_whose_bounds_start_elsewhere_is_turned_there() {
+        for counts_from in [ViewOrigin::BottomLeft, ViewOrigin::TopLeft] {
+            let view = ViewSpace {
+                origin: [10.0, -20.0],
+                height: 400.0,
+                counts_from,
+            };
+            let point = LogicalPosition::new(7.0, 90.0);
+            assert_eq!(view.window_point(view.view_point(point)), point, "{counts_from:?}");
+            assert_eq!(view.view_point(point)[0], 17.0);
+        }
+    }
+
+    /// The menu of a control opens under the control also while the window's content was laid
+    /// out for another height than its view has now: only the view's height counts.
+    #[test]
+    fn a_taller_view_moves_no_point_away_from_its_top() {
+        let under_a_button = LogicalPosition::new(16.0, 52.0);
+        for height in [572.0, 600.0, 900.0] {
+            let view = ViewSpace {
+                origin: [0.0, 0.0],
+                height,
+                counts_from: ViewOrigin::BottomLeft,
+            };
+            assert_eq!(height - view.view_point(under_a_button)[1], 52.0);
+        }
+    }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> LogicalRect {
         LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h))

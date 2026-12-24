@@ -189,6 +189,8 @@ pub struct RelayConfig {
     pub secret_columns: Vec<String>,
     pub tls: TlsMode,
     pub backend_timeout_s: u64,
+    /// The most connections to the database at the same time. How many there are follows from what the app uses and what the database takes
+    /// ([`super::places`]).
     pub pool_max: usize,
     pub audit_max_mb: u64,
     /// What a visitor's browser may do through `/_azl/sql` and the line.
@@ -257,7 +259,7 @@ impl Default for RelayConfig {
             secret_columns: vec!["password".to_string(), "password_hash".to_string(), "user_pass".to_string(), "user_activation_key".to_string(), "session_tokens".to_string(), "pass_hash".to_string(), "api_key".to_string(), "secret".to_string()],
             tls: TlsMode::VerifySystem,
             backend_timeout_s: 10,
-            pool_max: 8,
+            pool_max: super::places::MOST,
             audit_max_mb: 16,
             browser: BrowserAccess::Read,
             browser_text: false,
@@ -1137,4 +1139,26 @@ pub fn relay_config_summary(relay_dir: &Path) -> Json {
         "statements_total": statements.len(),
         "statements_disabled": disabled_count,
     })
+}
+
+/// The list of statements in the package of a version, as text; empty for one that cannot be read, `None` for a package without one.
+pub(crate) fn list_in(site: &crate::site::Site) -> Option<String> {
+    let file = site.get("_azl/statements.toml")?;
+    let mut text = String::new();
+    let read = site.open(file).and_then(|file| std::io::Read::read_to_string(&mut std::io::Read::take(file, 1024 * 1024), &mut text));
+    Some(if read.is_ok() { text } else { String::new() })
+}
+
+/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
+pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
+    let secrets = root.join("secrets");
+    if secrets.join(host).join(name).is_file() {
+        let bytes = Zeroizing::new(secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
+        if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
+            return Ok(Zeroizing::new(text.to_string()));
+        }
+    }
+    let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
+    secret_write(&secrets, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
+    Ok(fresh)
 }

@@ -133,7 +133,7 @@ def step(app):
 
 
 def next_to(app, want):
-    app.click(selector="#workspace-install-next")
+    app.click(selector="#workspace-flow-main")
     app.until("the step %s" % want, lambda: step(app) == want)
 
 
@@ -147,8 +147,8 @@ def open_install(app):
 def open_updates(app):
     """A start with apps installed opens the frame: the installed apps are the Updates section."""
     app.until("the frame", lambda: app.last("AZWORKSPACE_SCREEN") is not None)
-    app.click(selector="#workspace-nav-updates")
-    app.until("the apps", lambda: app.last("AZWORKSPACE_SECTION") == "updates")
+    app.click(selector="#workspace-nav-updates-1")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
 
 
 def checked(app, before):
@@ -210,11 +210,11 @@ def set_source(app, box, rel, out):
     next_to(app, "ready")
     app.until("Install held", lambda: app.shows("Set an update source on the Updates page first"))
     app.screenshot(os.path.join(out, "5b-install-held.png"))
-    app.click(selector="#workspace-install-next")
+    app.click(selector="#workspace-flow-main")
     app.frame(3)
     if step(app) != "ready":
         raise Failure("Install went on without an update source: %s" % step(app))
-    app.click(selector="#workspace-install-back")
+    app.click(selector="#workspace-flow-back")
     app.until("the Updates page again", lambda: step(app) == "channel")
     app.text_input("#workspace-source", url)
     app.key("return")
@@ -283,8 +283,8 @@ def walk_wizard(app, box, rel, out):
     app.screenshot(os.path.join(out, "4-components.png"))
 
     # The package manager's command follows the ticks.
-    app.click(selector="#workspace-install-back")
-    app.click(selector="#workspace-install-back")
+    app.click(selector="#workspace-flow-back")
+    app.click(selector="#workspace-flow-back")
     app.until("the package manager's page again", lambda: step(app) == "package-manager")
     app.click(selector="#workspace-pm-copy")
     copied = app.last("AZWORKSPACE_COPIED") or ""
@@ -310,7 +310,7 @@ def walk_wizard(app, box, rel, out):
     app.click(text="Show details")
     app.screenshot(os.path.join(out, "7-installed.png"))
     next_to(app, "finish")
-    app.must("click", selector="#workspace-install-finish")
+    app.must("click", selector="#workspace-flow-main")
     app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
 
 
@@ -382,13 +382,13 @@ def table(app, box, rel, writer_bytes, out):
 
     # AzTasks to beta: the beta's 0.3.0 at once, whatever the rollout.
     rel.publish("aztasks", "beta", "0.3.0", b"tasks 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
-    app.click(selector="#workspace-nav-updates-1")
-    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
+    app.click(selector="#workspace-nav-updates-2")
+    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 2")
     app.click_within("#workspace-channel-aztasks", "Beta")
     app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel aztasks beta")
     app.screenshot(os.path.join(out, "11-settings.png"))
-    app.click(selector="#workspace-nav-updates-0")
-    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 0")
+    app.click(selector="#workspace-nav-updates-1")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
     check(app)
     wait_row(app, "aztasks", "0.1.0 0.3.0 staged")
 

@@ -36,7 +36,7 @@ fn the_list_of_what_was_opened_last_is_read_at_the_next_start() {
     assert!(paths[0].ends_with("nightly.yml") && paths[1].ends_with("web-shop"), "the newest first: {paths:?}");
     let mut next = window();
     next.dir = before.dir.clone();
-    next.open_section(Section::Runners);
+    next.open_view(Section::Runners, View::Runs);
     let mut out = Vec::new();
     look_at_list(&mut next, &mut out);
     assert!(out.is_empty(), "the list is read when the tab opens");

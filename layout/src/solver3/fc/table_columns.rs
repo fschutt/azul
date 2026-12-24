@@ -50,9 +50,9 @@ use crate::{
         getters::{
             get_clear, get_css_border_bottom_width, get_css_border_top_width, get_css_box_sizing,
             get_css_height, get_css_padding_bottom, get_css_padding_top, get_css_width,
-            get_direction_property, get_display_property, get_element_font_size, get_float,
+            get_direction_property, get_display_property, get_float,
             get_list_style_position, get_list_style_type, get_overflow_x, get_overflow_y,
-            get_parent_font_size, get_root_font_size, get_style_properties, get_text_align,
+            get_parent_font_size, get_style_properties, get_text_align,
             get_text_box_edge_property, get_text_box_trim_property, get_text_orientation_property,
             get_unicode_bidi_property, get_vertical_align_property, get_visibility,
             get_white_space_property, get_writing_mode, MultiValue,
@@ -113,7 +113,7 @@ pub(super) fn calculate_column_widths_fixed<T: ParsedFontTrait>(
         available_width
     );
 
-    let widths = fixed_column_widths(ctx.styled_dom, tree, table_ctx, available_width);
+    let widths = fixed_column_widths(ctx.styled_dom, tree, table_ctx, available_width, ctx.viewport_size);
     for (col, width) in table_ctx.columns.iter_mut().zip(widths) {
         col.computed_width = Some(width);
     }
@@ -132,6 +132,7 @@ pub(crate) fn fixed_column_widths(
     tree: &LayoutTree,
     table_ctx: &TableLayoutContext,
     available_width: f32,
+    viewport: LogicalSize,
 ) -> Vec<f32> {
     let num_cols = table_ctx.columns.len();
     let collapsed = &table_ctx.collapsed_columns;
@@ -147,6 +148,7 @@ pub(crate) fn fixed_column_widths(
         tree,
         &table_ctx.column_boxes,
         num_cols,
+        viewport,
     )
     .into_iter()
     .enumerate()
@@ -178,7 +180,7 @@ pub(crate) fn fixed_column_widths(
         let Some(w) = fixed_layout_width(
             styled_dom,
             dom_id,
-            crate::solver3::table_width::specified_width(styled_dom, dom_id, h_extras),
+            crate::solver3::table_width::specified_width(styled_dom, dom_id, h_extras, viewport),
             h_extras,
             available_width,
         ) else {
@@ -272,9 +274,8 @@ pub(crate) fn fixed_table_content_width<T: ParsedFontTrait>(
     // basis here, and its columns' widths are the floor alone.
     let own = match get_css_width(ctx.styled_dom, dom_id, node_state) {
         MultiValue::Exact(LayoutWidth::Px(px)) => {
-            let em = get_element_font_size(ctx.styled_dom, dom_id, node_state);
-            let rem = get_root_font_size(ctx.styled_dom, node_state);
-            crate::solver3::calc::resolve_pixel_value_no_percent(&px, em, rem)
+            crate::solver3::calc::UnitSizes::of(ctx.styled_dom, dom_id, ctx.viewport_size)
+                .px(&px)
                 .filter(|w| w.is_finite())
                 .map_or(0.0, |w| {
                     let bp = table.box_props.unpack();
@@ -299,7 +300,7 @@ pub(crate) fn fixed_table_content_width<T: ParsedFontTrait>(
     } else {
         grid.h_spacing * (grid.columns.len() + 1) as f32
     };
-    let columns: f32 = fixed_column_widths(ctx.styled_dom, tree, grid, (own - spacing).max(0.0))
+    let columns: f32 = fixed_column_widths(ctx.styled_dom, tree, grid, (own - spacing).max(0.0), ctx.viewport_size)
         .iter()
         .sum();
     Some((columns + spacing).max(own))
@@ -545,17 +546,10 @@ pub(super) fn specified_length_height(
     else {
         return None;
     };
-    let em = get_element_font_size(styled_dom, dom_id, node_state);
-    let rem = get_root_font_size(styled_dom, node_state);
-    crate::solver3::calc::resolve_pixel_value_no_percent_with_viewport(
-        &px,
-        em,
-        rem,
-        viewport.width,
-        viewport.height,
-    )
-    .filter(|h| h.is_finite())
-    .map(|h| h.max(0.0))
+    crate::solver3::calc::UnitSizes::of(styled_dom, dom_id, viewport)
+        .px(&px)
+        .filter(|h| h.is_finite())
+        .map(|h| h.max(0.0))
 }
 
 /// A table cell's specified `height` as a BORDER-box length (`None` for
@@ -705,6 +699,7 @@ pub(super) fn calculate_column_widths_auto_with_width<T: ParsedFontTrait>(
             ctx.styled_dom,
             dom_id,
             h_extras,
+            ctx.viewport_size,
         ));
     }
     for (accumulator, width) in accumulators.iter_mut().zip(tw::column_element_widths(
@@ -712,6 +707,7 @@ pub(super) fn calculate_column_widths_auto_with_width<T: ParsedFontTrait>(
         tree,
         &table_ctx.column_boxes,
         num_cols,
+        ctx.viewport_size,
     )) {
         accumulator.add_width(width);
     }
@@ -742,7 +738,7 @@ pub(super) fn calculate_column_widths_auto_with_width<T: ParsedFontTrait>(
                 let bp = cell.box_props.unpack();
                 let h_extras =
                     bp.padding.left + bp.padding.right + bp.border.left + bp.border.right;
-                Some(tw::specified_width(ctx.styled_dom, dom_id, h_extras))
+                Some(tw::specified_width(ctx.styled_dom, dom_id, h_extras, ctx.viewport_size))
             })
             .unwrap_or(tw::SpecifiedWidth::Auto);
         tw::distribute_spanning_cell(

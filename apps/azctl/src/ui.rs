@@ -780,7 +780,7 @@ pub fn error_banner(s: &AzCtl, app: &RefAny, key: &str, what: &str, f: &Failure)
     }
     let mut lines = vec![hrow("gap: 8px; align-items: center; flex-wrap: wrap;", head)];
     if !b.sentence.is_empty() {
-        lines.push(para(b.sentence, "overflow-wrap: anywhere;"));
+        lines.push(para(b.sentence, "overflow-wrap: anywhere; user-select: text;"));
     }
     // a run that stopped halfway: what it had changed, and what is left to do by hand
     if !f.completed.is_empty() {
@@ -798,7 +798,7 @@ pub fn error_banner(s: &AzCtl, app: &RefAny, key: &str, what: &str, f: &Failure)
         lines.push(done);
     }
     if open && !b.details.is_empty() {
-        lines.push(para(b.details, &format!("{} overflow-wrap: anywhere;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
+        lines.push(para(b.details, &format!("{} overflow-wrap: anywhere; user-select: text;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
     }
     vcol(&format!("{} {}", look::BANNER, look::BANNER_BAD), lines).with_id(ids::id(ids::ERROR))
 }
@@ -884,7 +884,7 @@ pub fn outcome_banner(s: &AzCtl, o: &Outcome, app: &RefAny) -> Dom {
         col.add_child(para(l.clone(), "overflow-wrap: anywhere;"));
     }
     if open && !o.details.is_empty() {
-        col.add_child(para(o.details.clone(), &format!("{} overflow-wrap: anywhere;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
+        col.add_child(para(o.details.clone(), &format!("{} overflow-wrap: anywhere; user-select: text;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
     }
     col
 }
@@ -1063,13 +1063,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny, insets: azul_appkit::ui::TitleInsets) ->
     let names: Vec<&str> = choices.iter().map(String::as_str).collect();
     let mut env_line = hrow(
         &look::title_strip(insets),
-        vec![div(look::NO_DRAG).with_child(segmented(
-            &names,
-            s.env_index(&choices),
-            ids::ENV_SIDEBAR,
-            app,
-            Seg::Env,
-        ))],
+        vec![segmented(&names, s.env_index(&choices), ids::ENV_SIDEBAR, app, Seg::Env)],
     );
     if s.is_live() {
         env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));

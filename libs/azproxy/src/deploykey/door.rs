@@ -41,6 +41,7 @@ use super::{
     list,
     take::{self, Done, Shown, Use, NUMBER_ROOM},
     ticket::{self, Do, Signed, FRESH_SECONDS},
+    PATH,
 };
 use crate::{
     catchup::MOST_FILE_BYTES,
@@ -56,8 +57,6 @@ use crate::{
     visitor::throttle::{Action, Throttle},
 };
 
-/// The address, on every site.
-pub static PATH: &str = "/.well-known/azproxy-deploy";
 /// The signatures of listed keys that did not hold, of one address: at one site, and at all. Good ones are not counted, so whoever deploys often
 /// is not held up; behind a balancer that hides the visitors all of them are one address.
 pub static UPLOAD: Action = Action { word: "deploy", pair: 100, address: 200, account: u32::MAX };
@@ -75,7 +74,7 @@ pub const QUIET: Duration = Duration::from_millis(25);
 /// The longest an upload may take, whatever its size.
 const LONGEST: Duration = Duration::from_secs(3_600);
 /// How long an answer waits for the pages that the server makes before it goes live with a version. The other side is patient for longer.
-const MAKES_PAGES: Duration = Duration::from_secs(crate::kept::deploy::MOST_WAIT.as_secs() + 20);
+const MAKES_PAGES: Duration = Duration::from_secs(crate::shows::MOST_WAIT.as_secs() + 20);
 /// The seconds that the door stays shut after a start when no other server answers.
 pub const LONGEST_SILENCE: u64 = 600;
 /// The most lines for the log that wait.
@@ -189,7 +188,7 @@ impl Uploads {
     }
 
     fn read(&self, address: Option<IpAddr>) -> Option<Reading<'_>> {
-        let address = address.map(crate::server::address_key);
+        let address = address.map(crate::address::address_key);
         let mut unproven = locked(&self.unproven);
         if unproven.len() >= MOST_UNPROVEN || (address.is_some() && unproven.iter().filter(|other| **other == address).count() >= MOST_OF_ADDRESS) {
             return None;
@@ -459,7 +458,7 @@ impl Upload<'_> {
         }
         let wish = firstrun::Wish::from_json(&body).ok_or_else(|| refuse("deploy-ticket", "the order cannot be read"))?;
         // Every server of the site gets the same ticket, so the order has one number on all of them.
-        let sealed = firstrun::seal(&self.site.bridge_public()?, &ticket.site, azrun::setup::Do::Setup, ticket.nonce, &wish, &mut azul_crypto::rng::OsRng)?;
+        let sealed = firstrun::seal(&self.site.bridge_public()?, &ticket.site, azrun::words::Do::Setup, ticket.nonce, &wish, &mut azul_crypto::rng::OsRng)?;
         self.uploads.note(format!("{}: the deploy key {} ordered the setup of the site", ticket.site, key.name));
         firstrun::take(self.site, &ticket.site, &sealed, firstrun::Giver::Key, ticket.issued, now)?;
         Ok(answer(200, &json!({"v": 1, "did": "setup", "id": hex(&ticket.nonce)}), now))

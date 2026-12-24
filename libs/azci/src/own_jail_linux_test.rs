@@ -10,6 +10,8 @@ fn root(name: &str) -> (PathBuf, OwnedFd) {
     let root = fs::canonicalize(folder.join("root")).unwrap();
     std::os::unix::fs::symlink(root.parent().unwrap().join("outside"), root.join("link")).unwrap();
     std::os::unix::fs::symlink("../outside/file", root.join("file")).unwrap();
+    std::os::unix::fs::symlink("there", root.join("inner")).unwrap();
+    std::os::unix::fs::symlink("there/new", root.join("empty")).unwrap();
     let fd = handle(libc::AT_FDCWD, &root, NO_LINKS).unwrap();
     (root, fd)
 }
@@ -30,7 +32,7 @@ fn a_place_is_made_below_the_root() {
 #[test]
 fn no_link_and_no_way_up_leads_a_place_out_of_the_root() {
     let (folder, fd) = root("link");
-    for (to, is) in [("/link", true), ("/link/new", true), ("/link/new", false), ("/file", false), ("/link/file", false)] {
+    for (to, is) in [("/link", true), ("/link/new", true), ("/link/new", false), ("/file", false), ("/link/file", false), ("/inner", true), ("/inner", false), ("/inner/new", false), ("/empty", false), ("/empty", true)] {
         assert!(place(&fd, to, is).is_err(), "{to}");
     }
     for to in ["", "/", "/..", "/there/../../outside", "/./there"] {
@@ -38,6 +40,7 @@ fn no_link_and_no_way_up_leads_a_place_out_of_the_root() {
     }
     let outside = folder.parent().unwrap().join("outside");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "nothing was made there");
+    assert_eq!(fs::read_dir(folder.join("there")).unwrap().count(), 0, "nothing was made behind a link that stays in the box");
     assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "of the machine");
     fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
@@ -48,6 +51,21 @@ fn a_handle_is_never_one_of_a_link() {
     assert!(handle(libc::AT_FDCWD, &folder.join("link"), NO_LINKS).is_err());
     assert!(handle(libc::AT_FDCWD, &folder.join("link/file"), NO_LINKS).is_err());
     assert!(handle(libc::AT_FDCWD, &folder.join("there"), NO_LINKS).is_ok());
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_mount_shows_the_folder_below_and_never_the_whole_or_what_a_link_names() {
+    let (folder, fd) = root("source");
+    for how in [How::Write, How::Read, How::Over] {
+        let of = |below: &str| source(&Mount { from: folder.clone(), below: PathBuf::from(below), to: "/there".to_string(), how, upper: PathBuf::new() });
+        let there = fs::canonicalize(folder.join("there")).unwrap();
+        assert_eq!(fs::read_link(by_handle(&of("there").unwrap())).unwrap(), there, "{how:?}");
+        assert_eq!(fs::read_link(by_handle(&of("").unwrap())).unwrap(), fs::read_link(by_handle(&fd)).unwrap(), "{how:?}");
+        for below in ["link", "link/file", "file", "inner", "../outside", "nothing"] {
+            assert!(of(below).is_err(), "{how:?} {below}");
+        }
+    }
     fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 

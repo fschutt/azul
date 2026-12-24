@@ -12,7 +12,7 @@ use azul::{
 };
 use azul_appkit::{
     l10n::{t, t_args, t_text, Arg},
-    pieces::{clickable_as, text},
+    pieces::{clickable_as, selectable, text},
 };
 use azul_chat_core::{
     limits,
@@ -421,7 +421,7 @@ fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
     }
     // spaces and tabs that say something (a table, a piece of code) stay as they are written
     let kept = m.text.contains("  ") || m.text.contains('\t') || m.text.contains("\n ");
-    div(if kept { "c-text kept" } else { "c-text" }, parts)
+    selectable(div(if kept { "c-text kept" } else { "c-text" }, parts))
 }
 
 /// A mood sign, drawn.

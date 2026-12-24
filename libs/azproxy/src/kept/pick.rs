@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use super::rules::name_in_letters;
+
 /// The most links that are read from one page, and the most bytes of an address.
 const MOST_LINKS: usize = 2_000;
 const MOST_ADDRESS: usize = 1_024;
@@ -223,6 +225,20 @@ pub fn resolve(host: &str, on: &str, link: &str) -> Option<String> {
 pub fn is_a_page(address: &str) -> bool {
     let path = address.split('?').next().unwrap_or("").to_ascii_lowercase();
     !FILES.iter().any(|end| path.ends_with(end)) && !NOT_FOR_A_LOOK.iter().any(|part| path.contains(part)) && !path.split('/').any(|part| DEEDS.contains(&part))
+}
+
+/// `link` with the parts of its query that it does not repeat from the page it stands on, whose query is `own`; `None` when it adds none. Many an app
+/// writes the address of the page into its own links (to the form below it, to the next page), and so does everything that a visitor put into it.
+#[must_use]
+pub fn adds(own: &str, link: &str) -> Option<String> {
+    let (path, query) = link.split_once('?')?;
+    let own: Vec<(&str, Option<String>)> = own.split('&').filter(|part| !part.is_empty()).map(|part| (part, name_in_letters(part))).collect();
+    let is_own = |part: &str| {
+        let letters = name_in_letters(part);
+        own.iter().any(|(have, read)| *have == part || (read.is_some() && *read == letters))
+    };
+    let more: Vec<&str> = query.split('&').filter(|part| !part.is_empty() && !is_own(part)).collect();
+    (!more.is_empty()).then(|| format!("{path}?{}", more.join("&")))
 }
 
 /// What the page `on` of `host` points to.

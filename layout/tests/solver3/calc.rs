@@ -2,6 +2,7 @@ use azul_css::props::{
     basic::{FloatValue, PixelValue, SizeMetric, DEFAULT_FONT_SIZE},
     layout::{CalcAstItem, CalcAstItemVec},
 };
+use azul_core::geom::LogicalSize;
 use azul_layout::solver3::calc::*;
 
 /// Helper: create a `PixelValue` from metric + number.
@@ -19,19 +20,20 @@ fn items(v: Vec<CalcAstItem>) -> CalcAstItemVec {
 
 /// Helper: build a `CalcResolveContext` with default font sizes.
 fn ctx(ast: Vec<CalcAstItem>) -> CalcResolveContext {
-    CalcResolveContext {
-        items: items(ast),
-        em_size: DEFAULT_FONT_SIZE,
-        rem_size: DEFAULT_FONT_SIZE,
-    }
+    ctx_with_fonts(ast, DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE)
 }
 
 /// Helper: build a `CalcResolveContext` with custom font sizes.
 fn ctx_with_fonts(ast: Vec<CalcAstItem>, em: f32, rem: f32) -> CalcResolveContext {
     CalcResolveContext {
         items: items(ast),
-        em_size: em,
-        rem_size: rem,
+        units: UnitSizes {
+            em,
+            rem,
+            viewport: LogicalSize::new(1000.0, 500.0),
+            zoom: 1.0,
+            root_zoom: 1.0,
+        },
     }
 }
 

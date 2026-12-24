@@ -17,12 +17,12 @@ fn a_sign_out_keeps_the_writes_and_lets_go_of_the_rest() {
     next.jobs.push(WsJob::Mail(Box::new(crate::ws_mail_work::Job::Relay(crate::ws_mail_relay::Job::Keep { path: keep("relay"), text: String::new() }))));
     next.jobs.push(WsJob::MakeKey { label: "a key".to_string(), keyring: None });
     next.jobs.push(WsJob::Mail(Box::new(crate::ws_mail_work::Job::Port25(crate::ws_port25::Job::Keep { path: keep("port25"), text: String::new() }))));
-    (ws.vm.following, ws.vm.loaded, ws.vm.sending) = (Some(3), true, true);
+    (ws.vm.ending, ws.vm.loaded) = (Some(3), true);
     hold_back(&mut ws, &mut next);
     assert_eq!(next.jobs.len(), 2, "no work that needs a key or asks a server");
     assert!(next.jobs.iter().all(|job| after_sign_out(job) == AfterSignOut::Goes));
     // the order is in the journal: the next sign-in reads it and goes on. One that is being sent is not sent twice
-    assert_eq!((ws.vm.following, ws.vm.loaded, ws.vm.sending), (None, false, true));
+    assert_eq!((ws.vm.ending, ws.vm.loaded), (Some(3), false));
 }
 
 /// The work was thrown away without a word: nobody knew that the test mail, or the new key of the server, had not come to its end.

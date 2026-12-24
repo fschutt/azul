@@ -14,7 +14,6 @@
 
 pub mod callsql;
 pub mod client;
-pub mod command;
 pub mod counts;
 pub mod hand;
 pub mod jobs;
@@ -42,6 +41,8 @@ use azul_crypto::hash::sha256_parts;
 use zeroize::Zeroizing;
 
 use crate::{
+    address::address_key,
+    edge::Rate,
     http,
     relay::{
         route::{self, refusal, same_origin, Head},
@@ -49,13 +50,13 @@ use crate::{
         Relay, RelayHttpResponse, VisitorClaims,
     },
     rollout::{self, Chosen, Visit},
-    server::{address_key, Mode, Shared, Wire},
+    server::{Mode, Shared, Wire},
     site::Site,
     sites::Sites,
 };
 
 use self::{
-    counts::{network_of, Counts, Hold, Part, Rate, Shares, Who},
+    counts::{network_of, Counts, Hold, Part, Shares, Who},
     hand::{Entry, Hand},
     jobs::Jobs,
     mux::Refusal,

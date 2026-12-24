@@ -5,6 +5,7 @@
 //! - Surfaces and desktop integration: `xdg_toplevel`, `xdg_popup` menus/tooltips, clipboard/primary selection, KDE blur, and D-Bus inhibit.
 //! - Protocol constraints: client-side key repeat, compositor-controlled placement, and explicit `wl_buffer.release` ownership tracking.
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
 // OS-level trace uses a runtime switch instead of `feature = "logging"` so
@@ -1622,28 +1623,46 @@ impl PlatformWindow for WaylandWindow {
         unsafe { events::set_pointer_lock(self, data, locked) }
     }
 
-    fn handle_begin_interactive_move(&mut self) {
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
         // Wayland: use xdg_toplevel_move to let the compositor manage the window move.
         // This requires the toplevel handle, seat, and the serial from the last pointer event.
         let toplevel = self.xdg_toplevel;
         let seat = self.seat;
         let serial = self.pointer_state.serial;
-        if !toplevel.is_null() && !seat.is_null() && serial != 0 {
-            wl_trace!(
-                self.resources.linux().wl_trace,
-                "xdg_toplevel.move serial={serial} — compositor takes the grab"
-            );
-            unsafe {
-                (self.wayland.xdg_toplevel_move)(toplevel, seat, serial);
-            }
-        } else {
+        if toplevel.is_null() || seat.is_null() || serial == 0 {
             wl_trace!(
                 self.resources.linux().wl_trace,
                 "xdg_toplevel.move NOT sent: toplevel={:?} seat={:?} serial={serial}",
                 toplevel,
                 seat
             );
+            return WindowMove::Refused(MoveRefusal::NoPress);
         }
+        wl_trace!(
+            self.resources.linux().wl_trace,
+            "xdg_toplevel.move serial={serial} — compositor takes the grab"
+        );
+        unsafe {
+            (self.wayland.xdg_toplevel_move)(toplevel, seat, serial);
+        }
+        WindowMove::BySystem
+    }
+
+    fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
+        let serial = self.pointer_state.serial;
+        if self.xdg_toplevel.is_null() || self.seat.is_null() || serial == 0 {
+            return WindowMenu::None;
+        }
+        unsafe {
+            (self.wayland.xdg_toplevel_show_window_menu)(
+                self.xdg_toplevel,
+                self.seat,
+                serial,
+                at.x as i32,
+                at.y as i32,
+            );
+        }
+        WindowMenu::Shown
     }
 
     fn sync_window_state(&mut self) {
@@ -8434,9 +8453,22 @@ impl WaylandWindow {
         // The desktop's accessibility settings (the text size, the contrast, the motion ...): what the watcher
         // thread found since the last turn. The adoption restyles, and the pass tells the window's listeners.
         if let Some(reported) = self.preference_watcher.newest() {
-            if self.adopt_reported_preferences_and_tell(reported).is_some() {
+            if self.adopt_reported_preferences_and_tell(reported.preferences).is_some() {
                 self.needs_redraw.raise();
                 self.generate_frame_if_needed();
+            }
+            // Another accent or selection colour: the whole palette is read again.
+            match reported.palette {
+                super::system_style::PaletteNews::Same => {}
+                super::system_style::PaletteNews::Moved => {
+                    let style = super::system_style::restyled_in_new_colors(&self.common);
+                    self.snapshot_window_state_baseline("linux.palette_moved");
+                    if self.adopt_system_style(style) {
+                        let _ = self.process_window_events(0); // drop: the window is drawn again below in any case
+                        self.needs_redraw.raise();
+                        self.generate_frame_if_needed();
+                    }
+                }
             }
         }
     }
@@ -9296,7 +9328,9 @@ impl WaylandPopup {
 
 impl PlatformWindow for WaylandPopup {
     /// A popup is positioned by its parent surface, never dragged by a user.
-    fn handle_begin_interactive_move(&mut self) {}
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::Refused(MoveRefusal::FixedWindow)
+    }
 
     fn capture_screen_for_eyedropper(&mut self) -> Option<crate::desktop::eyedropper::Screenshot> {
         let scale = self

@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// The scenes of the monitor.
-pub(crate) static NAMES: [&str; 8] = [
+pub(crate) static NAMES: [&str; 10] = [
     "monitor-overview",
     "monitor-servers",
     "monitor-mail",
@@ -40,6 +40,8 @@ pub(crate) static NAMES: [&str; 8] = [
     "monitor-alerts",
     "monitor-editor",
     "monitor-export",
+    "monitor-arrange",
+    "monitor-fresh",
 ];
 
 const DAY: u64 = 86_400;
@@ -253,16 +255,35 @@ fn own_dashboard(ws: &mut Ws) -> Option<String> {
     Some(id)
 }
 
+/// The history of somebody who began today: three numbers that are zero, a quarter of an hour old.
+fn seed_fresh(ws: &mut Ws) {
+    let limits = MetricLimits::default();
+    let at = now() - 900;
+    let mut out = Collected::default();
+    for name in ["workspace.members.count", "workspace.servers.count", "workspace.domains.count"] {
+        out.put(&limits, name, &[], Kind::Gauge, 0.0);
+    }
+    let engine = &mut ws.monitor.engine;
+    engine.record(out, at);
+    engine.looked_at = at;
+}
+
 /// Puts the window into the scene `name`.
 pub(crate) fn apply(ws: &mut Ws, name: &str) {
+    if name == "monitor-fresh" {
+        reset(ws, Workspace::default());
+        seed_fresh(ws);
+        return open(ws, Section::Overview, View::Graphs);
+    }
     reset(ws, workspace());
     if name != "monitor-empty" {
         seed(ws);
     }
     match name {
-        "monitor-servers" => open(ws, Section::Servers, View::Graphs),
-        "monitor-mail" => open(ws, Section::Mail, View::Graphs),
-        "monitor-domains" => open(ws, Section::Domains, View::Graphs),
+        "monitor-servers" | "monitor-mail" | "monitor-domains" => {
+            open(ws, Section::Overview, View::Graphs);
+            ws.monitor.dashboard = name.trim_start_matches("monitor-").to_string();
+        }
         "monitor-alerts" => open(ws, Section::Overview, View::Alerts),
         "monitor-editor" => {
             open(ws, Section::Overview, View::Graphs);
@@ -276,6 +297,10 @@ pub(crate) fn apply(ws: &mut Ws, name: &str) {
                 editor.fail = "100".to_string();
                 ws.monitor.editor = Some(editor);
             }
+        }
+        "monitor-arrange" => {
+            open(ws, Section::Overview, View::Graphs);
+            ws.monitor.arranging = crate::ws_monitor::Arranging::On;
         }
         "monitor-export" => {
             open(ws, Section::Overview, View::Graphs);
@@ -314,6 +339,8 @@ pub(crate) fn state(ws: &Ws) -> serde_json::Value {
         "rules": m.engine.rules.len(),
         "gaps": m.engine.all_gaps().len(),
         "editor": m.editor.is_some(),
+        "arranging": m.arranging == crate::ws_monitor::Arranging::On,
+        "own": open_dashboard(ws).is_some_and(|dashboard| !dashboard.shipped),
         "export": m.export.is_some(),
         "import": m.import.is_some(),
         "kept": m.engine.is_kept(),

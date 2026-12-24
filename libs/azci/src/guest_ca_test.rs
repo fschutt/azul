@@ -156,6 +156,14 @@ fn behind_a_door_every_way_leads_to_its_authority() {
 }
 
 #[test]
+fn cargo_is_told_where_the_door_is_and_no_other_program_is() {
+    let proxy = |tools: &[&str], variables: &[(&str, &str)], door: bool| after(&job(tools, variables, shared(true, door)), "--env").into_iter().filter(|v| v.to_ascii_lowercase().contains("proxy")).collect::<Vec<_>>();
+    assert_eq!(proxy(&["cargo"], &[], true), ["CARGO_HTTP_PROXY=http://127.0.0.1:1"]);
+    assert_eq!(proxy(&["cargo"], &[("CARGO_HTTP_PROXY", "http://127.0.0.1:8080")], true), ["CARGO_HTTP_PROXY=http://127.0.0.1:8080"]);
+    assert!(proxy(&["cargo"], &[], false).is_empty() && proxy(&["curl", "node", "python"], &[], true).is_empty());
+}
+
+#[test]
 fn jobs_with_the_same_file_share_a_folder_and_a_door_gets_one_of_its_own() {
     let store = store("folder");
     let work = store.root.join("job");

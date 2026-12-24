@@ -114,7 +114,7 @@ fn server_row(st: &FleetUi, model: &Workspace, app: &RefAny, network: Option<&Ne
             level.map_or_else(grey_dot, dot),
             pieces::column(
                 "gap: 1px; flex-grow: 1; min-width: 150px;",
-                vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(name)), pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(host)), muted(&words)],
+                vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(name)), pieces::selectable(pieces::address(host)), muted(&words)],
             ),
             pieces::flex_row("gap: 6px; flex-wrap: wrap; min-width: 0px;", tags),
         ],

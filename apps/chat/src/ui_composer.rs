@@ -13,7 +13,7 @@ use azul::{
 };
 use azul_appkit::{
     l10n::{t, t_args, Arg},
-    pieces::{clickable_as, text},
+    pieces::{self, clickable_as, text},
 };
 use azul_chat_core::{people, space::{Person, Space, SpaceKind}};
 
@@ -169,7 +169,7 @@ pub(crate) fn said(s: &ChatApp) -> String {
 fn notice_bar(s: &ChatApp) -> Option<Dom> {
     let said = said(s);
     // (a dialog says it itself)
-    (!said.is_empty() && !s.dialog_open()).then(|| div("c-notice", vec![text(said)]).with_id(ids::STATUS))
+    (!said.is_empty() && !s.dialog_open()).then(|| pieces::selectable(div("c-notice", vec![text(said)])).with_id(ids::STATUS))
 }
 
 /// [`notice_bar`] for a page.

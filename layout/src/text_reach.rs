@@ -219,10 +219,6 @@ enum Width {
     OfItsContent,
 }
 
-const fn is_of_the_window(unit: SizeMetric) -> bool {
-    matches!(unit, SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax)
-}
-
 const fn is_of_its_content(width: &LayoutWidth) -> bool {
     matches!(width, LayoutWidth::MinContent | LayoutWidth::MaxContent | LayoutWidth::FitContent(_) | LayoutWidth::Calc(_))
 }
@@ -231,8 +227,6 @@ fn own_width(style: &ComputedLayoutStyle) -> Width {
     match &style.width {
         Some(width) if is_of_its_content(width) => Width::OfItsContent,
         Some(LayoutWidth::Px(width)) if width.to_percent().is_some() => Width::AShare,
-        // (One in a unit of the window reaches a flex box as `auto`: `taffy_bridge`, no viewport there.)
-        Some(LayoutWidth::Px(width)) if is_of_the_window(width.metric) => Width::OfItsContent,
         Some(LayoutWidth::Px(_)) => Width::Definite,
         _ => Width::OfWhatItStandsIn,
     }
@@ -413,11 +407,7 @@ impl Flex {
                 _ => 1.0,
             },
             has_definite_basis: match says(CssPropertyType::FlexBasis) {
-                // (One in a unit of the window reaches the layout as `auto`: `taffy_bridge`, no viewport there.)
-                Some(CssProperty::FlexBasis(v)) => matches!(
-                    v.get_property(),
-                    Some(LayoutFlexBasis::Exact(basis)) if !is_of_the_window(basis.metric)
-                ),
+                Some(CssProperty::FlexBasis(v)) => matches!(v.get_property(), Some(LayoutFlexBasis::Exact(_))),
                 _ => false,
             },
         })

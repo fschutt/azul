@@ -47,8 +47,6 @@ static LOOKS: [&str; 31] = [
     "azworkspace-relay-busy-test",
     "azworkspace-upgrade-busy-look",
     "azworkspace-vmp-busy-look",
-    "azworkspace-vmp-busy-open",
-    "azworkspace-vmp-busy-watch",
 ];
 
 /// Whether a job that changes something must not be cut off. What nobody wrote down here holds the window: a new job is asked about, not

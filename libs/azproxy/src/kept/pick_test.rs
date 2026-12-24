@@ -24,6 +24,23 @@ fn the_links_of_a_front_page_are_read_menu_first() {
 }
 
 #[test]
+fn a_link_says_only_what_it_adds_to_the_address_of_its_page() {
+    let cases = [
+        ("stand=fair&x=1", "/item?stand=fair", None),
+        ("stand=fair&x=1", "/item?x=1&stand=fair&buy=7", Some("/item?buy=7")),
+        ("stand=fair", "/item?stand=other", Some("/item?stand=other")),
+        ("stand=old+fair", "/item?st%61nd=old%20fair&page=2", Some("/item?page=2")),
+        ("", "/item?stand=fair", Some("/item?stand=fair")),
+        ("a=%ff", "/item?a=%fe", Some("/item?a=%fe")),
+        ("", "/item?", None),
+        ("a=1", "/item", None),
+    ];
+    for (own, link, wanted) in cases {
+        assert_eq!(adds(own, link).as_deref(), wanted, "{link} on ?{own}");
+    }
+}
+
+#[test]
 fn an_address_is_read_as_a_browser_reads_it() {
     let cases = [
         ("/a/b?x=1", "c", Some("/a/c")),
@@ -68,7 +85,7 @@ fn a_sitemap_gives_its_newest_pages_first_and_its_further_lists() {
 
 #[test]
 fn what_does_something_or_needs_a_login_is_no_page() {
-    for address in ["/wp-admin/edit.php", "/wp-login.php?x=1", "/account/logout", "/a.JPG", "/cart/", "/wp-json/wp/v2"] {
+    for address in ["/admin/posts.php", "/login.php?x=1", "/account/logout", "/a.JPG", "/cart/", "/item/5/delete"] {
         assert!(!is_a_page(address), "{address}");
     }
     assert!(is_a_page("/2026/12/hello-world/") && is_a_page("/product.php?id=5") && is_a_page("/"));

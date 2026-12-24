@@ -108,6 +108,42 @@
       },
       {
         "op": "azworkspace_scene",
+        "name": "settings-general"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-general"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "general"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Settings, General: the language, light or dark, the design"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
         "name": "settings-storage"
       },
       {
@@ -182,42 +218,6 @@
       {
         "op": "print",
         "text": "SHOT Settings, Services: what the app talks to, and why"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "settings-language"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-page-language"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.view",
-        "equals": "language"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Settings, Language"
       },
       {
         "op": "take_screenshot"

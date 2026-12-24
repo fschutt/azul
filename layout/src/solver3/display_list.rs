@@ -6268,6 +6268,7 @@ pub fn generate_display_list_impl<T: ParsedFontTrait + Sync + 'static>(
             );
             let canvas_rect = generator.ctx.canvas_rect;
             let root_box = generator.get_paint_rect(tree.root).unwrap_or(canvas_rect);
+            let mut sheen_drawn = false;
             for (i, layer) in layers.iter().enumerate() {
                 let repeat = layer_value(&repeats, layers.len(), i)
                     .unwrap_or(azul_css::props::style::StyleBackgroundRepeat::PatternRepeat);
@@ -6285,6 +6286,18 @@ pub fn generate_display_list_impl<T: ParsedFontTrait + Sync + 'static>(
                     layer,
                     &generator.ctx.resolved_content(),
                 );
+                // A material shines under the cursor as the canvas too
+                // (`DisplayListGenerator::paint_box_decorations`).
+                if !sheen_drawn {
+                    sheen_drawn = generator.push_material_sheen(
+                        &mut builder,
+                        source,
+                        &source_state,
+                        layer,
+                        canvas_rect,
+                        BorderRadius::default(),
+                    );
+                }
                 if let azul_css::props::style::StyleBackgroundContent::Color(c) = layer {
                     debug_info!(
                         generator.ctx,
@@ -7728,6 +7741,8 @@ where
                 .get_css_property_cache()
                 .get_cursor(node_data, &node_id, &styled_node_state)
             {
+                let cursor =
+                    super::getters::text_cursor_or_arrow(self.ctx.styled_dom, node_id, &styled_node_state, *cursor);
                 return match cursor {
                     StyleCursor::Default => CursorType::Default,
                     StyleCursor::Pointer => CursorType::Pointer,
@@ -7762,8 +7777,14 @@ where
             }
         }
 
-        // Default: Text cursor (I-beam) for text nodes
-        CursorType::Text
+        // Default: Text cursor (I-beam) for text nodes whose text can be selected
+        if node_data.is_none()
+            || super::getters::is_text_selectable(self.ctx.styled_dom, node_id, &styled_node_state)
+        {
+            CursorType::Text
+        } else {
+            CursorType::Default
+        }
     }
 
     /// Emits drawing commands for text selections only (not cursor).
@@ -8629,16 +8650,9 @@ where
                 .get_filter(node_data, &dom_id, node_state)
             {
                 if let Some(filter_vec) = filter_vec_value.get_property() {
-                    let current_color = || {
-                        let color = self
-                            .ctx
-                            .styled_dom
-                            .css_property_cache
-                            .ptr
-                            .get_text_color_or_default(node_data, &dom_id, node_state)
-                            .inner;
-                        super::getters::system_colors_resolved(self.ctx.styled_dom, color)
-                    };
+                    // (The one resolution of it: an icon follows a fade of the text beside it.)
+                    let current_color =
+                        || super::getters::get_used_text_color(self.ctx.styled_dom, dom_id, node_state);
                     let filters: Vec<_> = filter_vec
                         .as_ref()
                         .iter()
@@ -11993,8 +12007,9 @@ where
 
         // Focus can sit ABOVE the prompt line (on the editable container) or
         // INSIDE the host (on the very line the pointer hit); either means the
-        // field is being edited and the prompt stays hidden.
-        if super::getters::is_focus_within_or_above(self.ctx.styled_dom, dom_id)
+        // field is being edited and the prompt stays hidden. Focus on a box
+        // around the field (a dialog's window) edits no field.
+        if super::getters::is_focus_on_an_editor_around(self.ctx.styled_dom, dom_id)
             || super::getters::is_focus_within_subtree(self.ctx.styled_dom, host)
         {
             return;

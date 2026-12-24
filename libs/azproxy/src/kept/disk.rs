@@ -175,7 +175,7 @@ pub fn load(kept: &Kept, site_root: &Path, root: &[u8; 32], now: u64) -> usize {
             }
             let id = Id { root: *root, text: Arc::from(read.text.as_str()), door: read.class.door };
             // What its links say is known by no other page yet.
-            super::render::learn(kept, &id, &read.parts);
+            super::render::learn(kept, &id, &read.parts, read.made.says);
             let copy = read.parts.copy(read.class, Kind::Page, read.made);
             if read.made.on_write || !read.is_ours {
                 copy.make_old();

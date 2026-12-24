@@ -18,6 +18,12 @@ pub const PLACE_STATUS: AzString = AzString::from_const_str("__azdrive_place_sta
 pub const INFO_BAR: AzString = AzString::from_const_str("__azdrive_info_bar");
 /// The notices' toast stack at the window's foot.
 pub const TOASTS: AzString = AzString::from_const_str("__azdrive_toasts");
+/// What the open folder is offered for ([`crate::offers`]), and its buttons.
+pub const OFFER: AzString = AzString::from_const_str("__azdrive_offer");
+#[must_use]
+pub fn offer(label: &str) -> AzString {
+    AzString::from(format!("__{}", label.replace('-', "_")))
+}
 /// A picker's strip (`--pick`): the strip, the file name, the type filter, Open (Save, Select
 /// folder) and Cancel.
 pub const PICK_STRIP: AzString = AzString::from_const_str("__azdrive_pick_strip");
@@ -488,6 +494,9 @@ pub fn backstage_page(name: &str) -> AzString {
 pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azdrive_preview_pane");
 /// A phone's preview pane as a virtual view of its own (it draws the item at the list's top edge).
 pub const PREVIEW_VIEW: AzString = AzString::from_const_str("__azdrive_preview_view");
+/// The pane's cross, and the handle at the edge that brings it back.
+pub const PREVIEW_CLOSE: AzString = AzString::from_const_str("__azdrive_preview_close");
+pub const PREVIEW_HANDLE: AzString = AzString::from_const_str("__azdrive_preview_handle");
 /// Under the preview: the item's name, kind, what it is, Open and Copy link.
 pub const PREVIEW_INFO: AzString = AzString::from_const_str("__azdrive_preview_info");
 pub const PREVIEW_TEXT: AzString = AzString::from_const_str("__azdrive_preview_text");

@@ -345,13 +345,15 @@ extern "C" fn on_background_click(mut data: RefAny, mut info: CallbackInfo) -> U
         if s.current_drive().is_some() && !s.selection.is_empty() {
             s.selection.clear();
             s.print_selection();
-            s.clear_preview();
+            actions::request_preview(info, app, s);
         }
         s.selected_drive = None;
         s.selected_pin = None;
     })
 }
 
+/// A right click on the empty ground of a list: the folder's menu, where the pointer is (a menu
+/// opened for the hit node hangs under it, and the ground ends at the foot of the window).
 extern "C" fn on_background_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut app) = background_app(&mut data) else {
         return Update::DoNothing;
@@ -360,7 +362,7 @@ extern "C" fn on_background_menu(mut data: RefAny, mut info: CallbackInfo) -> Up
         s.selection.clear();
         s.selected_drive = None;
         let menu = actions::context_menu(app, s);
-        info.open_menu_for_hit_node(menu);
+        info.open_menu(menu);
     })
 }
 
@@ -482,7 +484,7 @@ extern "C" fn on_drive_menu(mut data: RefAny, mut info: CallbackInfo) -> Update 
     with_state(&mut app, &mut info, |info, app, s| {
         actions::select_drive(s, index);
         let menu = actions::context_menu(app, s);
-        info.open_menu_for_hit_node(menu);
+        info.open_menu(menu);
     })
 }
 
@@ -739,7 +741,7 @@ extern "C" fn on_item_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
             actions::click_item(info, app, s, &key, false, false);
         }
         let menu = actions::context_menu(app, s);
-        info.open_menu_for_hit_node(menu);
+        info.open_menu(menu);
     })
 }
 
@@ -1704,7 +1706,7 @@ fn group_header(s: &DriveState, app: &RefAny, label: &str, count: usize) -> Dom 
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
              height: {}px; padding: 0px 8px; flex-shrink: 0; font-size: 13px; font-weight: 600; \
-             cursor: default; {}",
+             {}",
             s.header_px(),
             look::ITEM
         ))

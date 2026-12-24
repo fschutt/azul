@@ -27,7 +27,7 @@ use azul_css::{
             StyleBorderBottomRightRadius, StyleBorderBottomStyle, StyleBorderLeftColor,
             StyleBorderLeftStyle, StyleBorderRightColor, StyleBorderRightStyle,
             StyleBorderTopColor, StyleBorderTopLeftRadius, StyleBorderTopRightRadius,
-            StyleBorderTopStyle, StyleBoxShadow,
+            StyleBorderTopStyle, StyleBoxShadow, StyleCursor,
         },
     },
     AzString,
@@ -405,6 +405,9 @@ pub(crate) fn build(
                 inner: FloatValue::new(card.flex_grow),
             }),
         ))];
+        if !callbacks.is_empty() {
+            props.push(CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Pointer)));
+        }
         props.extend_from_slice(CARD_BASE);
         props.extend_from_slice(style);
 

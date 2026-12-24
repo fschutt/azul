@@ -53,7 +53,7 @@ use azul::{
     prelude::*,
     str::{String as AzString, StringPair},
     vec::{DomVec, FluentArgKVVec, FmtArgVec, StringPairVec, StringVec},
-    widgets::{MoneyCurrency, MoneyInput, MoneyLocale},
+    widgets::{DatePickerWeekStart, MoneyCurrency, MoneyInput, MoneyLocale},
 };
 
 pub use azul_pim::said::{Said, SaidArg};
@@ -242,6 +242,23 @@ pub fn set_locale(locale: &str) -> FluentWordsGuard {
 #[must_use]
 pub fn locale() -> String {
     running_locale().unwrap_or_else(|| String::from("en-US"))
+}
+
+/// The day pickers' word for a week's first day.
+#[must_use]
+pub fn picker_week_start(first: chrono::Weekday) -> DatePickerWeekStart {
+    if first == chrono::Weekday::Mon {
+        DatePickerWeekStart::Monday
+    } else {
+        DatePickerWeekStart::Sunday
+    }
+}
+
+/// The day a week of a day picker starts on in the window's language and region (`azul_pim::dates::first_weekday`). For an app that has no
+/// setting of its own for it.
+#[must_use]
+pub fn week_start() -> DatePickerWeekStart {
+    picker_week_start(azul_pim::dates::first_weekday(&locale()))
 }
 
 /// Whether `text` is a key (`kit-general-theme`): lowercase letters, digits and hyphens, at

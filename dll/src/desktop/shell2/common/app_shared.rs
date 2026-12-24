@@ -15,6 +15,7 @@ use azul_core::{
     resources::{AppConfig, NaturalScroll},
     window::{DarkLightMode, OptionDarkLightMode},
 };
+use azul_css::accessibility::AccessibilityPreferences;
 use azul_layout::{appenv::GpuProvisionHooks, window::LayoutWindow};
 
 use crate::desktop::{app_settings::AppSettings, startup_timeline::StartupTimeline};
@@ -27,6 +28,8 @@ pub struct AppShared {
     mode: AtomicU8,
     /// The language the app chose; `None` follows the system's.
     locale: Mutex<Option<String>>,
+    /// The accessibility settings the app lays over what the system reports (its own size of the text).
+    accessibility_override: Mutex<AccessibilityPreferences>,
     /// The platform's natural-scrolling preference: `0` unknown, `1` classic, `2` natural.
     system_natural_scroll: AtomicU8,
     /// `AppConfig::synthesize_pinch_from_ctrl_wheel`.
@@ -92,6 +95,7 @@ impl AppShared {
         Self {
             mode: AtomicU8::new(mode_code(config.mode)),
             locale: Mutex::new(None),
+            accessibility_override: Mutex::new(AccessibilityPreferences::default()),
             system_natural_scroll: AtomicU8::new(0),
             synthesize_pinch_from_ctrl_wheel: config.synthesize_pinch_from_ctrl_wheel,
             expose_system_media_controls: config.expose_system_media_controls,
@@ -180,6 +184,20 @@ impl AppShared {
         *self.locale.lock().unwrap_or_else(PoisonError::into_inner) = chosen;
     }
 
+    /// The accessibility settings the app lays over what the system reports; the fields it does not
+    /// name are the system's.
+    #[must_use]
+    pub fn accessibility_override(&self) -> AccessibilityPreferences {
+        *self.accessibility_override.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The app lays `preferences` over what the system reports
+    /// (`CallbackInfo::set_accessibility_override`): a window built from now on starts with them,
+    /// and the windows already open adopt them through their own trigger.
+    pub fn set_accessibility_override(&self, preferences: AccessibilityPreferences) {
+        *self.accessibility_override.lock().unwrap_or_else(PoisonError::into_inner) = preferences;
+    }
+
     /// The platform's natural-scrolling preference, if one was read or reported: `Some(true)`
     /// natural, `Some(false)` classic.
     #[must_use]
@@ -225,6 +243,7 @@ impl AppShared {
         layout_window.set_app_settings(config);
         layout_window.set_app_e2e(config);
         layout_window.set_app_node_identity(config);
+        layout_window.set_app_user_select(config);
         layout_window.gpu_provision = self.gpu_provision;
         layout_window.mode = self.mode();
         layout_window

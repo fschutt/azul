@@ -49,10 +49,11 @@ struct How2 {
     resolve: u64,
 }
 
-/// A handle on `path` below `folder` that says where it is and reads nothing.
+/// A handle on `path` below `folder` that says where it is and reads nothing. With [`NO_LINKS`] a link is an error, also as the last part: with
+/// `O_NOFOLLOW` beside `O_PATH` the kernel would hand out a handle on the link itself.
 fn handle(folder: RawFd, path: &Path, resolve: u64) -> Done<OwnedFd> {
     let name = words(path.as_os_str().as_bytes())?;
-    let how = How2 { flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64, mode: 0, resolve };
+    let how = How2 { flags: (libc::O_PATH | libc::O_CLOEXEC) as u64, mode: 0, resolve };
     // SAFETY: the name and the struct live until the call returns, and the size is that of the struct.
     let fd = checked(&path.display().to_string(), unsafe { libc::syscall(libc::SYS_openat2, folder, name.as_ptr(), &raw const how, size_of::<How2>()) })?;
     // SAFETY: the kernel has just made this handle, and nobody else has it.
@@ -140,6 +141,12 @@ fn place(root: &OwnedFd, to: &str, folder: bool) -> Done<OwnedFd> {
         return Err(format!("{to} in the box is of another kind than what belongs there"));
     }
     Ok(at)
+}
+
+/// What a mount shows in the box: `below` in `from`, and never the whole of `from` in its place.
+fn source(one: &Mount) -> Done<OwnedFd> {
+    let base = handle(libc::AT_FDCWD, &one.from, NO_LINKS)?;
+    if one.below.as_os_str().is_empty() { Ok(base) } else { handle(base.as_raw_fd(), &one.below, NO_LINKS | BENEATH) }
 }
 
 fn overlay(target: &str, lower: &[PathBuf], upper: &Path) -> Done {
@@ -290,26 +297,18 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
         devices.push((name, device));
     }
     // step 6
-    let mut mounts: Vec<(&Mount, Option<OwnedFd>)> = Vec::new();
-    for one in &plan.mounts {
-        let source = if one.how == How::Over { None } else {
-            let base = handle(libc::AT_FDCWD, &one.from, NO_LINKS)?;
-            Some(if one.below.as_os_str().is_empty() { base } else { handle(base.as_raw_fd(), &one.below, NO_LINKS | BENEATH)? })
-        };
-        mounts.push((one, source));
-    }
+    let mut mounts = plan.mounts.iter().map(|one| Ok((one, source(one)?))).collect::<Done<Vec<(&Mount, OwnedFd)>>>()?;
     mounts.sort_by_key(|(one, _)| one.to.split('/').filter(|part| !part.is_empty()).count());
     overlay(plan.root.to_str().ok_or("the folder of the box is not UTF-8")?, &plan.layers, &plan.upper)?;
     let root = handle(libc::AT_FDCWD, &plan.root, NO_LINKS)?;
     own_files(&root, &devices, plan.shm_mb)?;
     for (one, source) in &mounts {
-        match source {
-            Some(source) => {
-                let target = place(&root, &one.to, is_folder(source)?)?;
-                bind(source, &target, NOSUID | NODEV | if one.how == How::Read { RDONLY } else { 0 }).map_err(|why| format!("{}: {why}", one.to))?;
-            }
-            None => overlay(&by_handle(&place(&root, &one.to, true)?), std::slice::from_ref(&one.from), &one.upper)?,
-        }
+        let target = place(&root, &one.to, is_folder(source)?)?;
+        match one.how {
+            How::Write => bind(source, &target, NOSUID | NODEV),
+            How::Read => bind(source, &target, NOSUID | NODEV | RDONLY),
+            How::Over => overlay(&by_handle(&target), &[PathBuf::from(by_handle(source))], &one.upper),
+        }.map_err(|why| format!("{}: {why}", one.to))?;
     }
     drop((mounts, devices));
     // step 8

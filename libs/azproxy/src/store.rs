@@ -18,9 +18,6 @@
 //!   incoming/                       the file being downloaded
 //!   versions/<n>-<root>/            a decoded version: site.idx and f/<number> for every file
 //! ```
-//!
-//! A proxy of the first version had one site and kept these files in the folder itself, without `sites/<host>/`.
-//! [`crate::migrate`] moves them into the folder of the host of the certificate.
 
 use std::{
     fs,
@@ -38,7 +35,7 @@ use azul_crypto::{
     sig::{sig_keygen, SigningKeys},
 };
 
-use crate::{place::Place, records, strict::Lines};
+use crate::{limits::Limits, place::Place, records, strict::Lines};
 
 /// The first line of `state/current`.
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
@@ -183,7 +180,7 @@ impl Store {
         self.state_dir().join("jobs.txt")
     }
 
-    /// The preview links that the running proxy has loaded ([`crate::rollout::loaded_previews`]).
+    /// The preview links that the running proxy has loaded ([`crate::plan::loaded_previews`]).
     #[must_use]
     pub fn loaded_previews_file(&self) -> PathBuf {
         self.state_dir().join("previews.txt")
@@ -356,15 +353,13 @@ impl Store {
     }
 
     /// The connections that are open, as the listeners last counted them: `connections.txt` in the folder of the proxy, for the store of
-    /// a site too. Not in `state/`: a `state/` in the folder of the proxy is a file of the first version, and [`crate::migrate`] would move
-    /// it into a site at every start.
+    /// a site too.
     #[must_use]
     pub fn connections_file(&self) -> PathBuf {
         self.keys.join(CONNECTIONS_FILE)
     }
 
-    /// Live memory pool status written beside `connections.txt` in the folder of the proxy (never under `state/`, because
-    /// [`crate::migrate`] treats `state/` there as a single-site v1 layout).
+    /// Live memory pool status written beside `connections.txt` in the folder of the proxy.
     #[must_use]
     pub fn memory_file(&self) -> PathBuf {
         self.keys.join(MEMORY_FILE)
@@ -651,6 +646,56 @@ impl Store {
 fn partial_process(name: &str) -> Option<u32> {
     let (_, tail) = name.strip_suffix(".partial")?.rsplit_once('.')?;
     tail.split('-').next()?.parse().ok()
+}
+
+/// Whether the proxy has room for the site `host`: a site that has its folder already always has. A new one is refused
+/// when the proxy has as many sites as the setting `sites` allows.
+///
+/// # Errors
+///
+/// A refusal (2) that names the setting and the sites there are.
+pub fn room_for(proxy: &Store, host: &str, limits: &Limits) -> Result<(), Failure> {
+    let names = proxy.site_names();
+    if names.iter().any(|name| name == host) || names.len() < limits.sites {
+        return Ok(());
+    }
+    Err(Failure::new(
+        exit::REFUSED,
+        "sites-full",
+        format!("this proxy serves {} sites already ({}) and the most is {} (setting sites): take a site away first, or raise sites", names.len(), names.join(", "), limits.sites),
+    ))
+}
+
+/// The site a command works on: the one that was named, or the only one the proxy has. A site that is named and has
+/// no folder yet is made when `create` is set (and there is room for it); otherwise it is an error.
+///
+/// # Errors
+///
+/// A usage failure (64) for a name that is no host name, for no site and none named, for several and none named, and
+/// for a name that is no site when `create` is not set; the refusal of [`room_for`].
+pub fn pick_site(proxy: &Store, named: Option<&str>, create: bool, limits: &Limits) -> Result<Store, Failure> {
+    let names = proxy.site_names();
+    match named {
+        Some(host) if create => {
+            room_for(proxy, host, limits)?;
+            proxy.ensure_site(host)
+        }
+        Some(host) if names.iter().any(|name| name == host) => proxy.site(host),
+        Some(host) => Err(Failure::usage(format!("this proxy has no site {host}{}", list_of(&names)))),
+        None => match names.as_slice() {
+            [only] => proxy.site(only),
+            [] => Err(Failure::usage("this proxy has no site yet: name the host of the first one with --site HOST (for example --site pages.example.org)")),
+            many => Err(Failure::usage(format!("this proxy has {} sites ({}): say which with --site HOST", many.len(), many.join(", ")))),
+        },
+    }
+}
+
+fn list_of(names: &[String]) -> String {
+    if names.is_empty() {
+        " and no site at all yet".to_string()
+    } else {
+        format!(" (it has: {})", names.join(", "))
+    }
 }
 
 #[cfg(test)]

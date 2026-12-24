@@ -49,6 +49,17 @@ pub struct Share {
     pub said: Option<&'static str>,
 }
 
+/// Whose document the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// It shows none: the sheet only opens the document of a link.
+    NoDocument,
+    /// One of this device, where its links are made.
+    Own,
+    /// One that came by a link: only its host makes links.
+    Guest,
+}
+
 /// A program with a Share sheet.
 pub trait ShareHost: Sized + 'static {
     fn share(&mut self) -> &mut Share;
@@ -153,14 +164,18 @@ fn person_row(p: &PersonHere) -> Dom {
     )
 }
 
-/// The sheet, over the window of the program. `is_guest`: the document came by a link; then only its host makes links.
+/// The sheet, over the window of the program.
 #[must_use]
-pub fn sheet<S: ShareHost>(share: &Share, live: Option<&LiveDoc>, is_guest: bool, app: &RefAny) -> Dom {
+pub fn sheet<S: ShareHost>(share: &Share, live: Option<&LiveDoc>, whose: Whose, app: &RefAny) -> Dom {
+    let makes_links = match whose {
+        Whose::Own => true,
+        Whose::NoDocument | Whose::Guest => false,
+    };
     let mut rows = Vec::new();
     if let Some(key) = live.and_then(|l| state_key(l.says())) {
         rows.push(block("padding: 6px 0px;", text(t(key))));
     }
-    if !is_guest {
+    if makes_links {
         rows.push(heading("azshare-link"));
         let link = |right: Right, words: &str, copy: &str, stop: &str| {
             flex_row(
@@ -193,7 +208,7 @@ pub fn sheet<S: ShareHost>(share: &Share, live: Option<&LiveDoc>, is_guest: bool
             act_button::<S>("azshare-join-button", JOIN, false, app, Act::Join),
         ],
     ));
-    if is_guest {
+    if !makes_links {
         if let Some(key) = share.said {
             rows.push(block("padding: 4px 0px;", text(t(key))));
         }

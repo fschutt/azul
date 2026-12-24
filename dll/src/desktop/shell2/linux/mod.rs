@@ -46,9 +46,29 @@ pub(crate) mod system_style {
         }
 
         /// Never finds a change.
-        pub(crate) fn newest(&self) -> Option<azul_css::accessibility::AccessibilityPreferences> {
+        pub(crate) fn newest(&self) -> Option<SettingsReport> {
             None
         }
+    }
+
+    /// As in the Linux module: what a watcher reports.
+    pub(crate) struct SettingsReport {
+        pub(crate) preferences: azul_css::accessibility::AccessibilityPreferences,
+        pub(crate) palette: PaletteNews,
+    }
+
+    /// As in the Linux module: whether the accent or the selection colour moved.
+    #[allow(dead_code)] // nobody reports here, the X11 window matches on both
+    pub(crate) enum PaletteNews {
+        Same,
+        Moved,
+    }
+
+    /// The style stays the one of the start.
+    pub(crate) fn restyled_in_new_colors(
+        common: &crate::desktop::shell2::common::event::CommonWindowState,
+    ) -> std::sync::Arc<azul_css::system::SystemStyle> {
+        std::sync::Arc::clone(&common.system_style)
     }
 }
 

@@ -107,7 +107,6 @@ pub(crate) fn needs_page(action: usize) -> bool {
         action,
         id::PIN
             | id::HISTORY
-            | id::SHARE
             | id::TRASH
             | id::MOVE
             | id::EXPORT_PDF

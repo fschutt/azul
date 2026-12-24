@@ -113,6 +113,29 @@ fn a_page_that_says_a_hash_apart_from_its_tag_keeps_the_files_it_names() {
 }
 
 #[test]
+fn a_hash_counts_for_the_page_unless_it_stands_in_the_tag_of_its_file() {
+    let tag = "<link href=https://cdn.test/grid.min.css integrity='sha384-x'>";
+    for own in ["", "<SCRIPT defer integrity=\"sha384-x sha384-y\" src = '/js/a@v1.min.js?v=2#x'></script>", "<link rel=modulepreload crossorigin href=\"b.mjs\" integrity=sha384-x>"] {
+        assert!(!says_hash_apart(format!("{tag}{own}").as_bytes()), "{own}");
+    }
+    for apart in [
+        "<script type=importmap>{'integrity':{'/a.js':'sha384-x'}}</script>",
+        "<script integrity='sha384-x' src=/run></script>",
+        "<script>s.integrity = 'sha384-x'</script>",
+        // A "less than", and the tag ends at the end of the script.
+        "<script>for(var i=1;i<3;i++){s.src='/js/'+i+'.js';s.integrity=['','sha384-x','sha384-y'][i];add(s)}</script>",
+        "<script>add('<script src=\"/js/'+v+'.js\" integrity=\"'+(v=='a'?'sha384-x':'sha384-y')+'\">')</script>",
+        // The `>` of the function ends what is looked at.
+        "<script integrity='sha384-x' onerror=\"load('/b.js').then(()=>1)\" src='/a.js'></script>",
+        "<script src='/app%40v1.js' integrity='sha384-x'></script>",
+        "<script src='{{asset}}.js' integrity='sha384-x'></script>",
+        "<img src='/a.js' integrity='sha384-x'>",
+    ] {
+        assert!(says_hash_apart(format!("{tag}{apart}").as_bytes()), "{apart}");
+    }
+}
+
+#[test]
 fn pictures_wait_for_each_other_when_they_are_large() {
     let (at_once, now, most) = (AtOnce::new(), AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|scope| {
@@ -221,6 +244,18 @@ fn a_script_at_the_top_that_knows_hashes_keeps_every_text() {
 fn site(more: &str) -> SiteMeta {
     let text = format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"a.test\"]\nkind = \"static\"\n{more}");
     azlin_sdt::sitemeta::parse(&text, &azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap()
+}
+
+#[test]
+fn a_closed_picture_in_a_folder_that_a_prefix_reads_gets_no_second_address() {
+    let dir = TempDir::new("smaller");
+    let long = "x".repeat(5000);
+    let files = walked(&dir, &[("/public/secret/d.png", &long), ("/public/b.png", &long)]);
+    let mut meta = site("");
+    meta.routes.statics.push(azlin_sdt::sitemeta::StaticRoute { prefix: "/".to_string(), from: azlin_sdt::sitemeta::Source::Folder("public".to_string()) });
+    meta.routes.deny.push("/secret/*".to_string());
+    let out = Smaller::new(None).optimize(&meta, &files).unwrap();
+    assert_eq!(out.fates.count(Step::Pictures, Fate::Left(Why::Closed)), 1, "{}", out.fates.report());
 }
 
 #[test]

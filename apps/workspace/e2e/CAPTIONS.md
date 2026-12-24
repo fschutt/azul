@@ -20,24 +20,24 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 
 ## workspace_desktop_ssh_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: mail1 is added with a new key and the Hetzner steps, the key goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.
 
-1. Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked
-2. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
-3. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
-4. Remove old key: the question before mail1 opens only with the post-quantum key
-5. Turn off passwords on mail1, after the sign-in with the key worked
+1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
+2. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
+3. Remove old key: the question before mail1 opens only with the post-quantum key
+4. Turn off passwords on mail1, after the sign-in with the key worked
 
-## workspace_desktop_ssh_agent
+## workspace_desktop_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's keys around mail1: the check of the keys, the key agent with its rules and its log, a sign request, the move of a key file into the keyring (backup, then the question before the file goes), and replacing a key on its hosts.
+The SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the list, one key with what can be done about it, replacing a key, the keys of one server, and the page while it looks and without a key.
 
-1. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
-2. Key agent: on, each key with its rules and wait, the signatures it gave, and the key moved into the keyring
-3. Sign request: which program and its parents, sign-in to mail1 as root, the key, with Allow once, Allow 10 minutes and Deny
-4. Move to keyring: the backup, here the paper code with its QR code
-5. Move to keyring: the test sign-in to mail1 passed, the question before the file is deleted
-6. Replace key: a new key on every host that uses the old one, the old one removed after the test
+1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
+2. SSH keys: the notes about the ssh config, unfolded
+3. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
+4. Replace key: a new key on every host that uses the old one, and what is lost, before anything happens
+5. One server: its key, Add key with password and Turn off passwords
+6. SSH keys: the list is there while this computer is still looked at
+7. SSH keys: no key yet
 
 ## workspace_desktop_versions
 
@@ -76,26 +76,25 @@ The Mail section on a desktop window (1280 x 800, flora): the people with their 
 
 ## workspace_desktop_updates_and_settings
 
-Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
+Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
 
 1. Updates: the installed apps and their versions
 2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-4. Settings, Services: what the app talks to, and why
-5. Settings, Language
+3. Settings, General: the language, light or dark, the design
+4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+5. Settings, Services: what the app talks to, and why
 
 ## workspace_desktop_sheets
 
-What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
+What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
-1. Add a server: its name, its address, the user and port, and the key
-2. Paste your own key: it stays on this computer and is never saved in the workspace file
-3. Is this your server? The code it shows, to compare with the code at the server company
-4. The code of the server is not the one confirmed: a warning and no way to go on
-5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. The question before a mailbox gets a new password, with the choice about app passwords
-7. The new password, shown once, and what ended with it
-8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+1. Paste your own key: it stays on this computer and is never saved in the workspace file
+2. Is this your server? The code it shows, to compare with the code at the server company
+3. The code of the server is not the one confirmed: a warning and no way to go on
+4. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
+5. The question before a mailbox gets a new password, with the choice about app passwords
+6. The new password, shown once, and what ended with it
+7. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
 
@@ -219,7 +218,7 @@ The People section on a desktop window (1280 x 800, flora): the people of the wo
 
 1. People: five people with their roles and groups; Ben is chosen, with what the role Member allows and Remove this person
 2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
-3. A workspace with nobody in it: one sentence and the button that adds the first person
+3. Nobody was added yet: the one who made the workspace is in the list, as its owner
 
 ## workspace_desktop_groups
 
@@ -280,7 +279,6 @@ The CI jobs tab of the Runners section on a desktop window (1280 x 800, flora): 
 4. One workflow file
 5. A folder without workflows
 6. What was opened last
-7. The repository that the program was started in
 
 ## workspace_phone_ci_jobs
 
@@ -303,13 +301,12 @@ The Agents tab of the Runners section on a desktop window (1280 x 800, flora): t
 
 ## workspace_desktop_runner_sheets
 
-What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name is removed, and the form that adds a computer as a runner.
+What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, and the question before a name is removed.
 
 1. One runner in a sheet
 2. A new secret name: the field with a name in it, and Add the name
 3. A text that looks like a secret was typed: it is refused and the field is empty again
 4. Remove a secret name: one question and a red button
-5. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_desktop_pages
 
@@ -345,7 +342,7 @@ The pages that people send to the admin, on a desktop window (1280 x 800, flora)
 
 ## workspace_desktop_page_sheets
 
-What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
+What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, and the question before a page is taken out.
 
 1. One page in a sheet: how it is served, its address, machines and versions
 2. Add a page: the file, the name and the address
@@ -356,7 +353,6 @@ What lies over the Pages section on a desktop window (1280 x 800, flora), as dia
 7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
 8. The versions of a page, newest first: the live one is marked, the others have Make live
 9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
-10. Add a web server: the form of a server with Web pages chosen, its name and address in it
 
 ## workspace_desktop_deploy_folder
 
@@ -401,13 +397,20 @@ The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list 
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
 
+## workspace_phone_keys
+
+The SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the list, one key, and the keys of one server.
+
+1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
+2. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
+3. One server: its key, Add key with password and Turn off passwords
+
 ## workspace_phone_ssh_keys
 
-SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1 at Hetzner is added with a new key, then signs in with the post-quantum key, and the old key is removed.
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1 at Hetzner signs in with the post-quantum key, and the old key is removed.
 
-1. Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked
-2. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
-3. Remove old key: the question before mail1 opens only with the post-quantum key
+1. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
+2. Remove old key: the question before mail1 opens only with the post-quantum key
 
 ## workspace_phone_ssh_password
 
@@ -453,26 +456,25 @@ The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people w
 
 ## workspace_phone_updates_and_settings
 
-Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
 
 1. Updates: the installed apps and their versions
 2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-4. Settings, Services: what the app talks to, and why
-5. Settings, Language
+3. Settings, General: the language, light or dark, the design
+4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+5. Settings, Services: what the app talks to, and why
 
 ## workspace_phone_sheets
 
-What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
+What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
-1. Add a server: its name, its address, the user and port, and the key
-2. Paste your own key: it stays on this computer and is never saved in the workspace file
-3. Is this your server? The code it shows, to compare with the code at the server company
-4. The code of the server is not the one confirmed: a warning and no way to go on
-5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. The question before a mailbox gets a new password, with the choice about app passwords
-7. The new password, shown once, and what ended with it
-8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+1. Paste your own key: it stays on this computer and is never saved in the workspace file
+2. Is this your server? The code it shows, to compare with the code at the server company
+3. The code of the server is not the one confirmed: a warning and no way to go on
+4. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
+5. The question before a mailbox gets a new password, with the choice about app passwords
+6. The new password, shown once, and what ended with it
+7. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
 
@@ -596,7 +598,7 @@ The People section on the phone's layout (Pixel 8, 412 x 915, flora): the people
 
 1. People: five people with their roles and groups; Ben is chosen
 2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
-3. A workspace with nobody in it: one sentence and the button that adds the first person
+3. Nobody was added yet: the one who made the workspace is in the list, as its owner
 
 ## workspace_phone_groups
 
@@ -660,13 +662,12 @@ The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915,
 
 ## workspace_phone_runner_sheets
 
-What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name is removed, and the form that adds a computer as a runner.
+What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, and the question before a name is removed.
 
 1. One runner in a sheet
 2. A new secret name: the field with a name in it, and Add the name
 3. A text that looks like a secret was typed: it is refused and the field is empty again
 4. Remove a secret name: one question and a red button
-5. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_phone_pages
 
@@ -701,7 +702,7 @@ The pages that people send to the admin, on a phone (flora): the page before req
 
 ## workspace_phone_page_sheets
 
-What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
+What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, and the question before a page is taken out.
 
 1. One page in a sheet: how it is served, its address, machines and versions
 2. Add a page: the file, the name and the address
@@ -712,7 +713,6 @@ What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flor
 7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
 8. The versions of a page, newest first: the live one is marked, the others have Make live
 9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
-10. Add a web server: the form of a server with Web pages chosen, its name and address in it
 
 ## workspace_phone_deploy_folder
 
@@ -806,26 +806,24 @@ The rest of the move of the DNS on a desktop window (1280 x 800, flora): the two
 
 ## workspace_desktop_vm_picker
 
-Get a server, the last tab of the Servers section, on a desktop window (1280 x 800, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as dialogs. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
+Add server on a desktop window (1280 x 800, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Get a server for mail: every provider with its two lights (a word, a shape and a question mark each), how it is ordered, and what is in stock
-2. The same list for a Pages server: the lights now look at the web ports, so they can differ
-3. The offers of one provider: place, size, price and tax, the facts of the row, and a Choose button; nothing is ordered by it
-4. The token step: how to make a token at the provider, one field that hides what is typed, and where the token is kept
-5. BuyVM, in five steps: choose the place, copy the public key, order on its page, paste the address, and watch the stock if you like
-6. What the outgoing light of a provider rests on: the word, why, each path with whether it is sure, and where the facts come from
-7. The confirmation: provider, place, size, system, price, currency and period in words of their own, your limits, and one button with the price on it
-8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
-9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
-10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
-11. The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked
-
-## workspace_desktop_vm_stock_and_lost
-
-Get a server on a desktop window (1280 x 800, flora): two states of the order path that the other file does not show. An order whose call never reached the provider is closed by the user after a look at the account: it leaves the list, with the notice that a new order asks again. The watch of BuyVM, switched on, tells that a plan is back in stock and adds nothing to a cart.
-
-1. The call never reached the provider: the user looked at the account, found no server and closed the order; it leaves the list, nothing was sent again and a new order asks again
-2. The watch is on and a plan of BuyVM is back in stock: the notice names the plan, the place and the price, and nothing is added to a cart
+1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+2. The same list for a web server: the lights look at the web ports
+3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
+4. The steps at netcup, which sends the address and a password by e-mail
+5. An existing server: the public key for it, and the way to use a key of its owner
+6. The address of the server from the page of the provider, and its name
+7. The same page for a server that comes with a root password: the app asks for it once
+8. The fingerprint of the new server, to compare with the one at the provider
+9. The server is confirmed and looked at: one line for each check, and Done
+10. Servers that an earlier version ordered: one on its row in the list, one that is in no list
+11. What the outgoing light of a provider rests on: the word, why, each port, and where the facts come from
+12. Delete server: what is on it, what it costs, its name to type, and one red button
+13. Delete server where only the person can: the page of the provider to open, and the word that the server is gone
+14. The list of the providers, dark
+15. The steps at Hetzner with the public key, dark
+16. The fingerprint to compare, dark
 
 ## workspace_phone_upgrade_card
 
@@ -892,26 +890,24 @@ The rest of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora
 
 ## workspace_phone_vm_picker
 
-Get a server, the last tab of the Servers section, on the phone's layout (Pixel 8, 412 x 915, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as bottom sheets. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
+Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Get a server for mail: every provider with its two lights (a word, a shape and a question mark each), how it is ordered, and what is in stock
-2. The same list for a Pages server: the lights now look at the web ports, so they can differ
-3. The offers of one provider: place, size, price and tax, the facts of the row, and a Choose button; nothing is ordered by it
-4. The token step: how to make a token at the provider, one field that hides what is typed, and where the token is kept
-5. BuyVM, in five steps: choose the place, copy the public key, order on its page, paste the address, and watch the stock if you like
-6. What the outgoing light of a provider rests on: the word, why, each path with whether it is sure, and where the facts come from
-7. The confirmation: provider, place, size, system, price, currency and period in words of their own, your limits, and one button with the price on it
-8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
-9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
-10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
-11. The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked
-
-## workspace_phone_vm_stock_and_lost
-
-Get a server on the phone's layout (Pixel 8, 412 x 915, flora): two states of the order path that the other file does not show. An order whose call never reached the provider is closed by the user after a look at the account: it leaves the list, with the notice that a new order asks again. The watch of BuyVM, switched on, tells that a plan is back in stock and adds nothing to a cart.
-
-1. The call never reached the provider: the user looked at the account, found no server and closed the order; it leaves the list, nothing was sent again and a new order asks again
-2. The watch is on and a plan of BuyVM is back in stock: the notice names the plan, the place and the price, and nothing is added to a cart
+1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+2. The same list for a web server: the lights look at the web ports
+3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
+4. The steps at netcup, which sends the address and a password by e-mail
+5. An existing server: the public key for it, and the way to use a key of its owner
+6. The address of the server from the page of the provider, and its name
+7. The same page for a server that comes with a root password: the app asks for it once
+8. The fingerprint of the new server, to compare with the one at the provider
+9. The server is confirmed and looked at: one line for each check, and Done
+10. Servers that an earlier version ordered: one on its row in the list, one that is in no list
+11. What the outgoing light of a provider rests on: the word, why, each port, and where the facts come from
+12. Delete server: what is on it, what it costs, its name to type, and one red button
+13. Delete server where only the person can: the page of the provider to open, and the word that the server is gone
+14. The list of the providers, dark
+15. The steps at Hetzner with the public key, dark
+16. The fingerprint to compare, dark
 
 ## workspace_desktop_monitor
 
@@ -1053,7 +1049,7 @@ The switch for guests on the Groups tab on the phone's layout (Pixel 8, 412 x 91
 
 ## workspace_desktop_buy_start
 
-Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. The limits of the spending. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. Get a domain, on the Domains section of a workspace with no domain. One field takes the name. One button asks the registry. Nothing is offered before that.
 2. The registry says the name looks free. Cloudflare and Epik are the two sellers. One field takes the key of the seller and hides what is typed. The key stays in the key store of this computer.
@@ -1064,11 +1060,10 @@ Get a domain on a desktop window (1280 x 800, flora). The start on the Domains s
 7. Cloudflare does not sell this ending through its interface. Azlin says so and offers the page of Cloudflare.
 8. The same offer on the web address page of the first setup, for a person with no domain. The price is asked at Cloudflare. The review button is the same.
 9. The second seller is Epik. It has the same cards, with its own key and its own price. It charges the balance of the Epik account.
-10. The card Spending limits holds the most one name may cost and the most one day may cost. They were typed as 80 and 150 and are kept in the folder of the workspace. Azlin stops a purchase above them.
 
 ## workspace_phone_buy_start
 
-Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. The limits of the spending. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. Get a domain, on the Domains section of a workspace with no domain. One field takes the name. One button asks the registry. Nothing is offered before that.
 2. The registry says the name looks free. Cloudflare and Epik are the two sellers. One field takes the key of the seller and hides what is typed. The key stays in the key store of this computer.
@@ -1079,7 +1074,6 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the
 7. Cloudflare does not sell this ending through its interface. Azlin says so and offers the page of Cloudflare.
 8. The same offer on the web address page of the first setup, for a person with no domain. The price is asked at Cloudflare. The review button is the same.
 9. The second seller is Epik. It has the same cards, with its own key and its own price. It charges the balance of the Epik account.
-10. The card Spending limits holds the most one name may cost and the most one day may cost. They were typed as 80 and 150 and are kept in the folder of the workspace. Azlin stops a purchase above them.
 
 ## workspace_desktop_buy_sheets
 
@@ -1099,7 +1093,7 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The confirmation
 
 ## workspace_desktop_buy_outcomes
 
-Get a domain on a desktop window (1280 x 800, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on a desktop window (1280 x 800, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. The seller answered 201 and the name is registered. The receipt shows the name, what was paid, the dates and the seller. One button uses the name in the workspace.
 2. The seller answered 202 and works on it. Azlin only looks, every few seconds. It does not buy again and has no button that could.
@@ -1111,11 +1105,10 @@ Get a domain on a desktop window (1280 x 800, flora). What comes back after the 
 8. The call never reached the seller, and Azlin does not know for sure. It asks by name and never buys again. Only you close the purchase, after a look at your account.
 9. The app was closed and opened again. Azlin read its journal and asked the seller by name. The purchase that is not known is still open. Nothing was bought again.
 10. You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again.
-11. The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought.
 
 ## workspace_phone_buy_outcomes
 
-Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. The seller answered 201 and the name is registered. The receipt shows the name, what was paid, the dates and the seller. One button uses the name in the workspace.
 2. The seller answered 202 and works on it. Azlin only looks, every few seconds. It does not buy again and has no button that could.
@@ -1127,7 +1120,6 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back 
 8. The call never reached the seller, and Azlin does not know for sure. It asks by name and never buys again. Only you close the purchase, after a look at your account.
 9. The app was closed and opened again. Azlin read its journal and asked the seller by name. The purchase that is not known is still open. Nothing was bought again.
 10. You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again.
-11. The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought.
 
 ## workspace_desktop_buy_expiry
 
@@ -1369,8 +1361,8 @@ Open website file on a desktop window (1280 x 800, flora): the sheet says the na
 
 The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
 
-1. A new account: nothing is set up, and the guide has every first step
-2. Add a server: a key was made
+1. Add server: an existing server first, then the providers
+2. An existing server: the key that the app made for it
 3. The code of the server, to compare
 4. The server is in the list
 5. The same new owner may add a page
@@ -1408,16 +1400,18 @@ Open website file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet s
 
 The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
 
-1. A new account: nothing is set up, and the guide has every first step
-2. Add a server: a key was made
-3. The code of the server, to compare
-4. The server is in the list
-5. The same new owner may add a page
-6. And a database
-7. The page of the first site: its servers show a self-signed certificate that was made by hand
-8. Connect: the servers are too old, and Update servers stands right there
-9. The certificate that was made by hand stops the last step; Replace orders one that the server renews
-10. All green: a certificate of Let's Encrypt, renewed by the server
+1. Add server: an existing server first, then the providers
+2. An existing server: the key that the app made for it
+3. The address of the server
+4. The fingerprint of the server, to compare
+5. The server is confirmed and looked at
+6. The server is in the list
+7. The same new owner may add a page
+8. And a database
+9. The page of the first site: its servers show a self-signed certificate that was made by hand
+10. Connect: the servers are too old, and Update servers stands right there
+11. The certificate that was made by hand stops the last step; Replace orders one that the server renews
+12. All green: a certificate of Let's Encrypt, renewed by the server
 
 ## workspace_desktop_access
 

@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_sheets",
-    "description": "What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.",
+    "description": "What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.",
     "only_on": [
       "linux",
       "windows",
@@ -47,46 +47,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-add-server"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-connect"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-sheet-close"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Add a server: its name, its address, the user and port, and the key"
-      },
-      {
-        "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",

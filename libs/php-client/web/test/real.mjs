@@ -268,9 +268,10 @@ const rounds = {
     const other = await browser.tab();
     await browser.go(other, `${ORIGIN}/`);
     await until("the page of the good version", async () => (await browser.run(other, CSS)) === "good");
-    assert.equal((await browser.run(other, STATE)).cur, good.v);
+    await until("and it is the browser's version", async () => (await browser.run(other, STATE))?.cur === good.v); // the page of the server can be there first
+    await browser.run(other, "void (self.stays = true)");
     await pause(3000);
-    assert.equal(await browser.run(other, CSS), "good", "and it does not go on loading");
+    assert.deepEqual([await browser.run(other, CSS), await browser.run(other, "self.stays")], ["good", true], "and it does not go on loading");
     await browser.close(other);
     await proxy.switch("on");
     return {};
@@ -473,6 +474,7 @@ try {
       console.log(JSON.stringify({ browser: kind, round: name, ok: false, error: String(error?.stack || error).slice(0, 1200) }));
       server.instead = () => null;
       server.cut = () => false;
+      await proxy.switch("on").catch(() => {}); // the next round begins as if this one had not been
     }
   }
 } finally {
