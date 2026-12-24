@@ -11,12 +11,14 @@ use std::{
 };
 
 use azproxy::{
+    app_install,
     home::{home_dir, Home},
     install::{self, Event, InstallArgs},
     keychain::Keychain,
-    server_program::{ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
+    server_program::{self, ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
 };
 use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
+use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
@@ -301,7 +303,7 @@ impl InstallBackend for AzproxyInstall {
             release: RELEASE_KEY.map(str::to_string),
             now: azproxy::clock::now(),
         };
-        let args = install_args(plan, key, Some(source));
+        let args = install_args(plan, key, Some(source.clone()));
         let confirmed = plan.host_key.clone();
         let mut step: Option<u8> = None;
         let mut on = |event: &Event| {
@@ -314,13 +316,20 @@ impl InstallBackend for AzproxyInstall {
         };
         let done = install::run_in_process(ssh.as_ref(), &home, &args, self.exe_dir.as_deref(), &mut |seen| seen.fingerprint == confirmed, &mut on);
         match done {
-            Ok(installed) => Ok(Installed {
-                version: installed.version,
-                changed: installed.changed,
-                answers_on: Some(HTTPS_PORT),
-                next: Some(format!("azproxy status --proxy {}", installed.name)),
-                in_the_way: installed.firewall,
-            }),
+            Ok(installed) => {
+                // a website that is a program (one with a database) runs only where the app runner is
+                let runner = server_program::newest(&source)
+                    .and_then(|release| app_install::add(ssh.as_ref(), &home, &source, &release, &installed.name, &mut OsRng, &mut |_| {}))
+                    .err()
+                    .map(|failure| failure.message.chars().take(MAX_TEXT_CHARS).collect::<String>());
+                Ok(Installed {
+                    version: installed.version,
+                    changed: installed.changed,
+                    answers_on: Some(HTTPS_PORT),
+                    next: Some(format!("azproxy status --proxy {}", installed.name)),
+                    in_the_way: installed.firewall.into_iter().chain(runner).reduce(|all, more| format!("{all}; {more}")),
+                })
+            }
             Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
         }
     }

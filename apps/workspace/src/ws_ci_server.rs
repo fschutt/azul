@@ -116,7 +116,7 @@ pub(crate) struct SampleCiServers(pub(crate) u64);
 
 impl CiServers for SampleCiServers {
     fn fetch(&self, _node: &str, repository: &Repository) -> Result<Fetched, Words> {
-        let text = r#"{"allow": ["crates.io"]}"#;
+        let text = r#"{"version": 1, "network": {"allow": ["crates.io"]}}"#;
         let proposal = Proposal::first(repository.name(), Holds::Network, "main", "4f1c2b7a9d0e6f3582c1b4a7d9e0f3c6a5b8d7e2", Some(text)).map_err(failed)?;
         Ok(Fetched::Here(Box::new(Found { repository: repository.clone(), workflows: 1, proposal })))
     }

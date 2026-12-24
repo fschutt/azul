@@ -11,7 +11,7 @@ use azci::{
     job::Code,
     mesh::net::over_ssh::{first_line, Brought, Listens},
     runs_answer,
-    workflows_view::{self, propose_there, Approved, Waits},
+    workflows_view::{self, propose_there, Approved, Proposal, Waits},
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
@@ -104,8 +104,11 @@ systemd-run --user --quiet --collect --working-directory=\"$PWD\" --setenv=PATH=
     )
 }
 
+/// What a repository opens: its name, the main branch, the commit and the azci.json there.
+type Propose = fn(&str, &str, &str, Option<&str>) -> Result<Proposal, String>;
+
 /// What the server read of the repository.
-fn fetched(repository: &Repository, said: &str) -> Result<Fetched, Words> {
+fn fetched(repository: &Repository, said: &str, propose: Propose) -> Result<Fetched, Words> {
     let (lines, file) = match said.split_once(&format!("\n{FILE}\n")) {
         Some((lines, file)) => (lines, Some(file)),
         None => (said, None),
@@ -116,7 +119,7 @@ fn fetched(repository: &Repository, said: &str) -> Result<Fetched, Words> {
     }
     let (Some(main), Some(commit)) = (value(MAIN), value(COMMIT)) else { return Err(failed("the server did not name the main branch")) };
     let workflows = value(WORKFLOWS).and_then(|count| count.parse().ok()).unwrap_or(0);
-    let proposal = propose_there(repository.name(), main, commit, file).map_err(failed)?;
+    let proposal = propose(repository.name(), main, commit, file).map_err(failed)?;
     Ok(Fetched::Here(Box::new(Found { repository: repository.clone(), workflows, proposal })))
 }
 
@@ -138,7 +141,7 @@ fn ran(ssh: &dyn SshTransport, target: &Target, script: &str, timeout: Duration)
 
 impl CiServers for AzciServers {
     fn fetch(&self, node: &str, repository: &Repository) -> Result<Fetched, Words> {
-        fetched(repository, &self.run(node, &fetch_script(repository), CLONE_TIMEOUT)?.stdout)
+        fetched(repository, &self.run(node, &fetch_script(repository), CLONE_TIMEOUT)?.stdout, propose_there)
     }
 
     fn start(&self, node: &str, found: &Found, keys: Option<Arc<dyn KeyringStore>>) -> Result<(), Words> {

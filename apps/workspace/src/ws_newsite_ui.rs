@@ -9,6 +9,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
+    half::Need,
     networks::NetworkKind,
     new_site::{DomainLook, OrderEnd, LANGUAGES},
     pages::Page,
@@ -20,6 +21,7 @@ use crate::{
     ws_actions::Act,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
+    ws_half::HalfAct,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
     ws_newsite::{NewAct, NewField, NewSheet, NewUi, Ordered, Pick},
     ws_pages::page_name,
@@ -71,6 +73,8 @@ fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> 
     }
     if proxies.is_empty() {
         rows.push(muted(&t("azworkspace-file-no-servers")).with_id("workspace-newsite-no-servers"));
+        let add = Act::Half(HalfAct::Get { need: Need::WebServer, whom: Vec::new() });
+        rows.push(controls(vec![primary(app, "azworkspace-pages-vm-add", "workspace-newsite-add-server", add)]));
     }
     rows.extend(database(st, model, app));
     // where the work is: the steps before this one are done
