@@ -69,7 +69,7 @@ impl SecretServices {
     /// The real world: the stores of the shared library in `root` (`~/.azlin/ci`), opened by the
     /// first call on a worker, the keyring of the system, and its question to the person.
     pub(crate) fn real_in(root: PathBuf, keyring: Arc<dyn KeyringStore>) -> SecretServices {
-        let system = Arc::new(SystemCheck::default());
+        let system = Arc::new(SystemCheck::of_this_computer());
         SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: system.clone(), system: Some(system), keeper: Some(root) }
     }
 

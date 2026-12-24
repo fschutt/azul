@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use azworkspace_core::{
     account::{self, AccountFile},
     account_remove,
-    accounts_here::{folder_of, AccountsHere, Known, Told},
+    accounts_here::{folder_of, AccountsHere, Known},
     admin_model,
     words::Words,
 };
@@ -149,6 +149,7 @@ pub(crate) fn cancel(ws: &mut Ws) {
         ws.login.wait.end();
         ws.login.step = Step::Cancelled;
         leave_work(ws);
+        ws.close_password();
         ws.close_keyring();
         crate::ws_login_log::note(&ws.home, "sign-in", ws.login.file.as_ref().map(AccountFile::key_id).unwrap_or_default(), "cancelled");
     }
@@ -156,6 +157,9 @@ pub(crate) fn cancel(ws: &mut Ws) {
 
 /// A step of the timer: whether a sentence about an answer that does not come is due now.
 pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
+    if ws.password_field().is_some() {
+        ws.login.wait.goes_on(now);
+    }
     let is_late = ws.login.wait.turns_late(now);
     if is_late {
         ws.login.no_answer();
@@ -454,11 +458,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // he wanted a recovery code before the account goes from this computer
     next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
     let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
-    // a computer that has no way to ask says so once, and not at every sign-in
-    let said = answer.said.filter(|words| words.key != ws_login::NOBODY_ASKED || crate::ws_accounts::tell_once(ws, Told::NobodyAsks));
     let said = match back {
-        Some(back) => crate::ws_recovery::words_of_back(&back, said),
-        None => said,
+        Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),
+        None => answer.said,
     };
     if said.is_some() {
         ws.notice = said;

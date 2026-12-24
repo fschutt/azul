@@ -62,7 +62,8 @@ fn waits(job: &WsJob) -> Waits {
     match job {
         WsJob::Login(job) => Waits::UntilStopped(job.stop.clone()),
         WsJob::Account(job) => Waits::UntilStopped(job.stop().clone()),
-        WsJob::Save { .. } | WsJob::Monitor(_) | WsJob::Runs(_) | WsJob::Team(_) | WsJob::Ci(_) => Waits::Not,
+        // the work that asks waits, and not the window for this
+        WsJob::Password(_) | WsJob::Save { .. } | WsJob::Monitor(_) | WsJob::Runs(_) | WsJob::Team(_) | WsJob::Ci(_) => Waits::Not,
         WsJob::File(job) if job.is_quiet() => Waits::Not,
         WsJob::Ssh(job) if job.is_look() => Waits::Not,
         WsJob::File(_)
