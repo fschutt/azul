@@ -207,6 +207,10 @@ fn a_website_with_its_file_that_is_not_built_says_what_to_type() {
     let ask = |place: &str, files: &[(&str, &str)]| {
         let own = FILE.replace("PLACE", place);
         let mut all = vec![("azproxy.json", own.as_str())];
+        // the package alone may be a tool that uses Astro
+        if files.contains(&("package.json", PACKAGE)) {
+            all.push(("astro.config.mjs", "x"));
+        }
         all.extend_from_slice(files);
         let dir = fixture("project-to-build", &all);
         let not = not_built(dir.path(), &limits).unwrap();
