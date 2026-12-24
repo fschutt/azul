@@ -140,30 +140,30 @@ fn a_server_that_does_not_answer_is_unreachable() {
 }
 
 #[test]
-fn azci_installs_in_process_and_a_server_without_a_key_is_refused() {
+fn azci_installs_in_an_account_of_its_own_and_a_server_that_did_not_join_is_not_done() {
     let dir = TempDir::new("install-real-azci");
     let exe_dir = dir.path().join("bin");
     std::fs::create_dir_all(&exe_dir).unwrap();
     let release_hex = write_signed_azci(&exe_dir);
     let ssh = Arc::new(ScriptedSsh::new(vec![
+        ok(""), // the account of azci, made by root
         ok("Linux x86_64\n"),
         ok(""),
         ok("AZ-STATE=changed\n"),
         ok("yes\n"),
         ok("hello from AzCI\n"),
         ok("azci=0.1.0+g0123456789ab\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\nkvm=yes\n"),
+        Output { code: 1, stderr: "unknown command `__join`\n".to_string(), ..ok("") },
+        ok(""), // the box of native jobs, once, by root
     ]));
     let home_dir = home(&dir);
     let backend = AzproxyInstall::at(home_dir.clone(), ssh.clone()).with_exe_dir(exe_dir).with_azci_release_key(release_hex);
     let (stages, result) = install(&backend, &plan(Program::Azci, SEEN));
     assert_eq!(stages, vec![1, 2, 3, 4]);
-    let installed = result.unwrap();
-    assert_eq!(installed.version, "azci 0.1.0+g0123456789ab");
-    assert!(installed.changed);
-    assert_eq!(installed.answers_on, None);
-    assert_eq!(installed.next.as_deref(), Some("azci run --node web1 -- 'ls'"));
+    assert_eq!(result, Err(InstallError::NotJoined("unknown command `__join`".to_string())), "a server outside of the network is not done");
+    assert!(ssh.answers.lock().unwrap().is_empty());
     assert_eq!(ssh.copies.lock().unwrap().len(), 1);
-    assert!(home_dir.join("azci/nodes/web1").is_file());
+    assert!(std::fs::read_to_string(home_dir.join("azci/nodes/web1")).unwrap().contains("azci@203.0.113.12"), "azci has an account of its own");
 
     let mut keyless = plan(Program::Azproxy, SEEN);
     keyless.key_store = None;

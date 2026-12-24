@@ -16,10 +16,11 @@ use azproxy::{
     keychain::Keychain,
     server_program::{ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
 };
+use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
-    ssh::SshTransport,
+    ssh::{SshTransport, Target},
     words::Words,
 };
 
@@ -31,6 +32,12 @@ const TRY_LATER: i32 = 75;
 /// Where a server for pages answers its visitors: on every address it has, with HTTPS on 443 and the redirect on 80.
 static EVERY_ADDRESS: &str = "0.0.0.0";
 const HTTPS_PORT: u16 = 443;
+
+/// The account that azci gets on a server that the person signs in to as root: whoever can push to a repository runs programs in it.
+static AZCI_USER: &str = "azci";
+
+/// The network of azci that this computer makes when it is in none.
+static FIRST_NETWORK: &str = "main";
 
 /// The most characters of what azproxy or azci said that a failure keeps for the log.
 const MAX_TEXT_CHARS: usize = 300;
@@ -48,6 +55,9 @@ pub(crate) struct AzproxyInstall {
     keyring: Option<Arc<dyn KeyringStore>>,
     /// The keyring of azproxy's own keys (`io.azlin.azproxy`): the control key the proxy is told to take records from.
     owner_keyring: Option<Arc<dyn KeyringStore>>,
+    /// The folder of azci with the keys of this computer in its network, and the keyring where they may be instead. It never asks the person.
+    azci_mesh: Option<PathBuf>,
+    azci_keys: Option<Arc<dyn KeyringStore>>,
     /// The transport of a test; none: OpenSSH for a key file, the key store for a key the app keeps.
     ssh: Option<Arc<dyn SshTransport>>,
     /// Optional release key hex override for azci tests.
@@ -58,7 +68,7 @@ pub(crate) struct AzproxyInstall {
 impl AzproxyInstall {
     /// azproxy's home and azci's store as their command lines find them, the folder of this program, and the keyrings.
     /// Reads the environment only; creates no folders.
-    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>, owner_keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyInstall {
+    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>, owner_keyring: Option<Arc<dyn KeyringStore>>, azci_keys: Option<Arc<dyn KeyringStore>>) -> AzproxyInstall {
         let config_home = variable("XDG_CONFIG_HOME");
         #[cfg(windows)]
         let config_home = config_home.or_else(|| variable("LOCALAPPDATA"));
@@ -68,6 +78,8 @@ impl AzproxyInstall {
             exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
             keyring,
             owner_keyring,
+            azci_mesh: MeshHome::dir_in(&variable).ok(),
+            azci_keys,
             ssh: None,
             #[cfg(test)]
             azci_release_key: None,
@@ -79,6 +91,8 @@ impl AzproxyInstall {
     pub(crate) fn at(home: PathBuf, ssh: Arc<dyn SshTransport>) -> AzproxyInstall {
         AzproxyInstall {
             azci_store: Some(home.join("azci")),
+            azci_mesh: Some(home.join("azci-mesh")),
+            azci_keys: None,
             home: Some(home),
             exe_dir: None,
             keyring: None,
@@ -100,6 +114,18 @@ impl AzproxyInstall {
         self
     }
 
+    /// This computer in its network of azci. One that is in none makes one: its key signs who is in and what a repository may do.
+    fn mesh_home(&self) -> Result<MeshHome, InstallError> {
+        let failed = |text: String| InstallError::Failed { step: None, text };
+        let dir = self.azci_mesh.clone().ok_or_else(|| failed("azci has no folder for its network".to_string()))?;
+        let home = match &self.azci_keys {
+            Some(keys) => MeshHome::for_signing(dir, keys.clone()),
+            None => MeshHome::without_keyring(dir),
+        };
+        let network = network::own_or_new(&home, FIRST_NETWORK).map_err(failed)?;
+        if network.owner_here { Ok(home) } else { Err(InstallError::NotJoined(over_ssh::NotJoined::NotOwner { keeper: network.keeper_name, network: network.name }.to_string())) }
+    }
+
     /// The transport and the `--key` of the plan.
     fn transport(&self, plan: &InstallPlan) -> Result<(Arc<dyn SshTransport>, PathBuf), InstallError> {
         let key = match (&plan.key_store, &plan.key_file) {
@@ -115,6 +141,36 @@ impl AzproxyInstall {
         }
         Ok((Arc::new(KeySsh::new(self.keyring.clone())), key))
     }
+}
+
+/// Makes the account of azci on a server whose root account the person has: it opens with the keys that open root, and its services go on without a login.
+static ACCOUNT_SCRIPT: &str = "set -eu
+id azci >/dev/null 2>&1 || useradd --create-home --shell /bin/bash azci
+folder=$(getent passwd azci | cut -d: -f6)
+install -d -m 700 -o azci -g azci \"$folder/.ssh\"
+install -m 600 -o azci -g azci \"$HOME/.ssh/authorized_keys\" \"$folder/.ssh/authorized_keys\"
+command -v loginctl >/dev/null 2>&1 && loginctl enable-linger azci
+exit 0
+";
+
+/// What `sudo azci native box` does for the account: once, right after the program was put there. Programs of the account can write that file later, and root runs
+/// none of theirs.
+static BOX_SCRIPT: &str = "set -eu
+user=$(id -u azci)
+[ ! -e \"/var/lib/azci-native-box/$user\" ] || exit 0
+folder=$(getent passwd azci | cut -d: -f6)
+SUDO_USER=azci SUDO_UID=$user \"$folder/.local/bin/azci\" native box
+";
+
+/// The root account of the server of `plan`, with the host keys that azci keeps.
+fn root_target(plan: &InstallPlan, host: &str, key: &Path, store_root: &Path) -> Target {
+    Target { host: host.to_string(), port: plan.ssh_port, user: "root".to_string(), key_path: key.to_path_buf(), known_hosts: store_root.join("known_hosts") }
+}
+
+/// Runs a script of this file as root; `Err` has the first line of what went wrong.
+fn as_root(ssh: &dyn SshTransport, root: &Target, script: &str) -> Result<(), String> {
+    let out = ssh.run(root, script, azci::install::SCRIPT_TIMEOUT).map_err(|words| words.to_string())?;
+    if out.code == 0 { Ok(()) } else { Err(over_ssh::first_line(&out.stderr)) }
 }
 
 /// The arguments of `azproxy install --ssh` for the plan: the login, the key, the name of the program, the host key the person
@@ -158,6 +214,18 @@ impl InstallBackend for AzproxyInstall {
         if plan.program == Program::Azci {
             let store_root = self.azci_store.clone().ok_or_else(|| InstallError::Failed { step: None, text: "azci has no store folder".to_string() })?;
             let (ssh, key) = self.transport(plan)?;
+            let mesh = self.mesh_home()?;
+            let root = plan.login.strip_prefix("root@").map(|host| root_target(plan, host, &key, &store_root));
+            let plan = match &root {
+                Some(root) => {
+                    azci::install::trust_host(ssh.as_ref(), &store_root, &root.host, root.port, Some(&plan.host_key), &mut |seen| seen.fingerprint == plan.host_key)
+                        .map_err(|failure| error_of(&failure.code, failure.exit, &failure.message, None))?;
+                    as_root(ssh.as_ref(), root, ACCOUNT_SCRIPT).map_err(|text| InstallError::Failed { step: Some(1), text })?;
+                    InstallPlan { login: format!("{AZCI_USER}@{}", root.host), ..plan.clone() }
+                }
+                None => plan.clone(),
+            };
+            let plan = &plan;
             #[cfg(test)]
             let release_key = self.azci_release_key.clone();
             #[cfg(not(test))]
@@ -173,15 +241,19 @@ impl InstallBackend for AzproxyInstall {
                     }
                 }
             };
-            let done = azci::install::run_in_process(ssh.as_ref(), &store_root, &args, self.exe_dir.as_deref(), &mut |seen| seen.fingerprint == confirmed, &mut on);
+            let done = azci::install::run_in_process(ssh.as_ref(), &store_root, &mesh, &args, self.exe_dir.as_deref(), &mut |seen| seen.fingerprint == confirmed, &mut on);
             return match done {
-                Ok(installed) => Ok(Installed {
-                    version: installed.version,
-                    changed: installed.changed,
-                    answers_on: None,
-                    next: Some(installed.next),
-                    in_the_way: None,
-                }),
+                Ok(installed) => {
+                    // jobs that run on the machine itself need this once, from root
+                    let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, BOX_SCRIPT).err());
+                    match installed.joined {
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
+                            Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })
+                        }
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) => Err(InstallError::NotJoined(why)),
+                        Err(why) => Err(InstallError::NotJoined(why.to_string())),
+                    }
+                }
                 Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
             };
         }

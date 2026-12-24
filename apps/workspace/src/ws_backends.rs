@@ -74,7 +74,7 @@ impl Backends {
             connect: Arc::new(azproxy()),
             databases: Arc::new(AzproxyDatabases::new(azproxy())),
             fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), keyring.clone(), ssh.clone())),
-            install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
+            install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()), Some(timer_keyring.clone()))),
             site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy())),
             runs: Arc::new(AzciRuns::of_this_computer()),
             times: Arc::new(crate::ws_times::AzciTimes(crate::ws_mesh_real::store_root())),

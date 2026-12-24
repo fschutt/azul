@@ -280,6 +280,35 @@ fn json_line(value: &Value) {
 // ---------------------------------------------------------------------------------------------------------------
 // network create
 
+/// Makes the network `network` with this machine, called `machine`, as the first one: the owner key is made here.
+fn create(home: &Home, network: &str, machine: &str) -> Result<Summary, String> {
+    if let Some(have) = summary(home)? {
+        return Err(format!("This machine is in {} (id {}) already; azci leave takes it out first", have.name, have.id));
+    }
+    // First, because the owner key that is here can be the one of the list that is left, and before a key is made: that list makes the founding fail, and the
+    // next try would find the owner key of a network that never was.
+    match Unnamed::of(home)? {
+        Unnamed::Nothing => {}
+        Unnamed::Rest => return Err(name_lost(home)),
+    }
+    if home.owner_key_file().is_file() {
+        return Err(format!("{} holds the owner key of an earlier network; move the file away to found a new one", home.owner_key_file().display()));
+    }
+    let identity = keys::load_or_create(home)?;
+    let owner = keys::create_owner(home)?;
+    members::found(home, &owner, &identity, &clean_name(machine), network)?;
+    summary(home)?.ok_or_else(|| "the list of the new network is not there".to_string())
+}
+
+/// The network of this machine; a machine in none makes one of the name `network` first. For AzWorkspace, which asks nothing about it.
+pub fn own_or_new(home: &Home, network: &str) -> Result<Summary, String> {
+    match current(home)? {
+        Some(Current::Listed(have)) => Ok(have),
+        Some(Current::NoList { why, .. }) => Err(why),
+        None => create(home, &names::check(network)?, &client::hostname()),
+    }
+}
+
 /// `azci network create NAME [--name MACHINE] [--json] [--firewall ask|yes|no]`: this machine makes the network and installs its
 /// listener service.
 pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
@@ -291,23 +320,7 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let [asked] = args.as_slice() else { return Err(format!("{usage}; NAME is the name of the new network, for example home or office")) };
     let network = names::check(asked)?;
     let home = Home::open()?;
-    if let Some(have) = summary(&home)? {
-        return Err(format!("This machine is in {} (id {}) already; azci leave takes it out first", have.name, have.id));
-    }
-    // First, because the owner key that is here can be the one of the list that is left, and before a key is made: that list makes the founding fail, and the
-    // next try would find the owner key of a network that never was.
-    match Unnamed::of(&home)? {
-        Unnamed::Nothing => {}
-        Unnamed::Rest => return Err(name_lost(&home)),
-    }
-    if home.owner_key_file().is_file() {
-        return Err(format!("{} holds the owner key of an earlier network; move the file away to found a new one", home.owner_key_file().display()));
-    }
-    let identity = keys::load_or_create(&home)?;
-    let wanted = clean_name(&machine.unwrap_or_else(client::hostname));
-    let owner = keys::create_owner(&home)?;
-    members::found(&home, &owner, &identity, &wanted, &network)?;
-    let have = summary(&home)?.ok_or("the list of the new network is not there")?;
+    let have = create(&home, &network, &machine.unwrap_or_else(client::hostname))?;
     let installed = listener::install_here(store, mode);
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
@@ -888,97 +901,6 @@ fn already_in(store: &Store, mode: firewall::Mode, have: &Summary, json_out: boo
     crate::say(&format!("This machine is in {} (id {}) already.", have.name, have.id));
     say_installed(&installed);
     Ok(code_of(&installed))
-}
-
-/// A machine that ssh reached joins the network of this machine in one step: the machine asks (`azci join NAME --at ...` runs there),
-/// this machine compares the code that the machine prints with the code of the request it holds and accepts. The lines that
-/// the machine printed.
-pub fn bring_over_ssh(_store: &Store, node: &Node) -> Result<Vec<String>, String> {
-    node.check_cli_key()?;
-    use std::{
-        io::Read,
-        process::Stdio,
-        sync::mpsc::{self, RecvTimeoutError},
-        time::Instant,
-    };
-    let home = Home::open()?;
-    let Some(have) = summary(&home)? else {
-        return Err(format!("{}; azci install --ssh then adds the machine to it", client::no_network(&home)));
-    };
-    if !have.owner_here {
-        return Err(format!("{} accepts new machines into {}: run azci install --ssh there", have.keeper_name, have.name));
-    }
-    let port = listener::running_port(&home, now_s()).ok_or("the listener of this machine is not running: azci network create NAME or azci join NAME starts it")?;
-    // the address of this machine as the other machine sees it
-    let said = node.ssh("echo \"${SSH_CONNECTION%% *}\"").stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
-    let seen = String::from_utf8_lossy(&said.stdout).trim().to_string();
-    let ip: std::net::IpAddr = seen.parse().map_err(|_| format!("{} did not tell the address of this machine ({seen:?})", node.login))?;
-    let args: Vec<String> = [
-        "join",
-        have.name.as_str(),
-        "--at",
-        &format!("{}@{}", have.this_dial, SocketAddr::new(ip, port)),
-        "--id",
-        have.id.as_str(),
-        "--name",
-        node.name.as_str(),
-    ]
-    .iter()
-    .map(|a| (*a).to_string())
-    .collect();
-    let mut child = node.azci(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ssh: {e}"))?;
-    let out = child.stdout.take().ok_or("ssh gave no output")?;
-    let mut err = child.stderr.take().ok_or("ssh gave no error output")?;
-    let (tx, rx) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let errors = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = err.read_to_string(&mut text);
-        text
-    });
-    let squash = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    let handle = clean_name(&node.name).replace('.', "-");
-    let (mut lines, mut code, mut accepted) = (Vec::new(), None::<String>, false);
-    let began = Instant::now();
-    loop {
-        match rx.recv_timeout(Duration::from_millis(300)) {
-            Ok(line) => {
-                if let Some(text) = line.trim().strip_prefix("code:") {
-                    code = Some(squash(text));
-                }
-                lines.push(line);
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        if accepted {
-            continue;
-        }
-        if let Some(code) = &code {
-            let same = |r: &Value| r.get("handle").and_then(Value::as_str) == Some(handle.as_str()) && r.get("code").and_then(Value::as_str).is_some_and(|c| squash(c) == *code);
-            if super::cli::open_requests_now().iter().any(same) {
-                super::cli::decide_now(&handle, "accept")?;
-                accepted = true;
-            }
-        }
-        if !accepted && began.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            return Err(format!("this machine did not see the request of {} within 2 minutes; the listener of this machine must be running", node.name));
-        }
-    }
-    let status = child.wait().map_err(|e| format!("ssh: {e}"))?;
-    let errors = errors.join().unwrap_or_default();
-    if !status.success() {
-        let why = errors.lines().next().or_else(|| lines.last().map(String::as_str)).unwrap_or("it failed");
-        return Err(why.to_string());
-    }
-    Ok(lines)
 }
 
 /// The id and the address of the listener of a machine that ssh reaches: `azci network --json` there says its id and its port.

@@ -3556,6 +3556,7 @@ azworkspace-program-step-install = Set up service
 azworkspace-program-step-check = Test program
 azworkspace-program-failed = The install stopped. The log has the reason.
 azworkspace-program-failed-at = The install stopped at step { $step } of { $of }. The log has the reason.
+azworkspace-program-not-joined = azci is installed, but the server is not in your network: { $why }
 azworkspace-program-unreachable = The server does not answer.
 azworkspace-program-host-key-changed = The host key of the server has changed since you confirmed it. Check that it is still your server.
 azworkspace-program-not-built = This version of Azlin cannot install { $what } yet.

@@ -3556,6 +3556,7 @@ azworkspace-program-step-install = Dienst einrichten
 azworkspace-program-step-check = Programm testen
 azworkspace-program-failed = Die Installation wurde abgebrochen. Das Protokoll nennt den Grund.
 azworkspace-program-failed-at = Die Installation wurde bei Schritt { $step } von { $of } abgebrochen. Das Protokoll nennt den Grund.
+azworkspace-program-not-joined = azci ist installiert, aber der Server ist nicht in Ihrem Netzwerk: { $why }
 azworkspace-program-unreachable = Der Server antwortet nicht.
 azworkspace-program-host-key-changed = Der Host-Schlüssel des Servers hat sich geändert, seit Sie ihn bestätigt haben. Prüfen Sie, ob das noch Ihr Server ist.
 azworkspace-program-not-built = Diese Version von Azlin kann { $what } noch nicht installieren.

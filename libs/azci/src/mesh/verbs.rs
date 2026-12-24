@@ -49,32 +49,32 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
     let node = node::add_node(store, &add)?;
     // the machine joins the network of this one: its service starts with the join; a machine that cannot keep a service says why and
     // stays an ssh machine
-    let joined = join_network(store, &node);
+    let joined = join_network(&node);
     let next = format!("azci run --node {} -- 'ls'", node.name);
     if json_out {
-        let (lines, why) = match &joined {
-            Ok(lines) => (Some(lines.clone()), None),
-            Err(why) => (None, Some(why.clone())),
+        let (line, why) = match &joined {
+            Ok(brought) => (Some(brought.to_string()), None),
+            Err(why) => (None, Some(why.to_string())),
         };
-        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": lines, "join_error": why}));
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": line, "join_error": why}));
     } else {
         match &joined {
-            Ok(lines) => lines.iter().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
+            Ok(brought) => crate::say(&format!("{}: {brought}", node.name)),
             Err(why) => eprintln!("AzCI: {}: it did not join the network: {why}", node.name),
         }
     }
     Ok(0)
 }
 
-/// The machine that was installed over ssh joins the network of this machine; the lines it printed.
-fn join_network(store: &Store, node: &Node) -> Result<Vec<String>, String> {
-    #[cfg(feature = "mesh")]
-    return super::net::network::bring_over_ssh(store, node);
-    #[cfg(not(feature = "mesh"))]
-    {
-        let _ = (store, node);
-        Err("this build of azci has no network".to_string())
-    }
+/// The machine that was installed over ssh joins the network of this machine.
+#[cfg(feature = "mesh")]
+fn join_network(node: &Node) -> Result<super::net::over_ssh::Brought, super::net::over_ssh::NotJoined> {
+    super::net::over_ssh::bring_node(node)
+}
+
+#[cfg(not(feature = "mesh"))]
+fn join_network(_: &Node) -> Result<String, String> {
+    Err("this build of azci has no network".to_string())
 }
 
 /// `azci list` and `azci remove`.

@@ -24,7 +24,10 @@ pub use crate::program_source::MachineUpdate;
 use crate::{
     clock, fsio,
     job::Store,
-    mesh::verbs,
+    mesh::{
+        net::over_ssh::{self, Brought, NoReach, NotJoined},
+        verbs,
+    },
     node::{self, Node},
     private,
     program_source::{self, Source},
@@ -116,8 +119,8 @@ pub struct Installed {
     pub changed: bool,
     /// Human-readable `/dev/kvm` summary from `node::kvm_line`.
     pub kvm_line: String,
-    /// Calm note when automatic mesh join cannot run over buffered `SshTransport::run`.
-    pub join_error: Option<String>,
+    /// Whether the machine is in the network of this computer now, or why not. Without it azci is there, and takes jobs over ssh only.
+    pub joined: Result<Brought, NotJoined>,
     /// Suggested next command.
     pub next: String,
 }
@@ -523,10 +526,12 @@ fn copy_program(ssh: &dyn SshTransport, target: &Target, binary: &Path, program:
 /// 1. Verify and pin host key (before emitting step 1), ask `uname -sm`, locate and verify the signed binary.
 /// 2. Stage to `/tmp/azlin-stage.azci-<hex>` via `ssh.copy_file`, verify sha384 on the host, replace `~/.local/bin/azci`.
 /// 3. Ensure Wasmer (`__has-wasmer`, local cached `__take-wasmer`, or `__setup`).
-/// 4. Run a smoke job via remote `tar`, query `__facts`, save `<store_root>/nodes/<name>` and `update/seen.tsv`.
+/// 4. Run a smoke job via remote `tar`, query `__facts`, save `<store_root>/nodes/<name>` and `update/seen.tsv`. Then the machine joins the
+///    network of `home`.
 pub fn run_in_process(
     ssh: &dyn SshTransport,
     store_root: &Path,
+    home: &MeshHome,
     args: &InstallArgs,
     beside: Option<&Path>,
     ask: &mut dyn FnMut(&HostKey) -> bool,
@@ -620,8 +625,16 @@ pub fn run_in_process(
     let reported = facts.as_deref().map(update::parse_reported).unwrap_or_default();
     let version = if reported.azci.is_empty() { "azci".to_string() } else { format!("azci {}", reported.azci) };
     let next = format!("azci run --node {name} -- 'ls'");
-    let join_error = Some("installed as an SSH node; automatic mesh join requires interactive SSH (run `azci join` on the machine or `azci install --ssh` from a terminal)".to_string());
-    Ok(Installed { name, login, ssh_port, version, changed, kvm_line, join_error, next })
+    // the same transport and the same target as every step before: a machine with another host key than the confirmed one gets nothing
+    let joined = over_ssh::bring(home, &name, over_ssh::address_of(host, ssh_port), &mut |words, text| {
+        let script = format!("{THERE_BIN} {} <<'AZCI-TEXT'\n{text}\nAZCI-TEXT\n", words.join(" "));
+        let out = ssh.run(&target, &script, SCRIPT_TIMEOUT).map_err(|words| NoReach::Lost(describe_ssh(&words)))?;
+        if out.code == 0 { Ok(out.stdout) } else { Err(NoReach::Ended(over_ssh::first_line(&out.stderr))) }
+    });
+    if let Err(why) = &joined {
+        on(&Event::Note(format!("{name} did not join the network: {why}")));
+    }
+    Ok(Installed { name, login, ssh_port, version, changed, kvm_line, joined, next })
 }
 
 /// Why a connection that used a classical key exchange is refused. `None` when the node may use one, and when the transport names no exchange.

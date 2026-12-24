@@ -22,6 +22,11 @@ use crate::{
 const FP: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
 const HOST_LINE: &str = "203.0.113.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD";
 
+/// The home of a computer that is in no network.
+fn no_network(dir: &Path) -> MeshHome {
+    MeshHome::at(dir.join("mesh"))
+}
+
 fn scratch(name: &str) -> Scratch {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-install-tests")
@@ -142,7 +147,7 @@ fn host_key_mismatch_and_unconfirmed_stop_before_step_one() {
         release_key: Some(key_hex(&release)),
     };
     let mut steps = Vec::new();
-    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+    let err = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |e| {
         if let Event::Step { step, .. } = e {
             steps.push(*step);
         }
@@ -155,7 +160,7 @@ fn host_key_mismatch_and_unconfirmed_stop_before_step_one() {
 
     // ask returning false when host_key is None
     let args_ask = InstallArgs { host_key: None, ..args.clone() };
-    let err = run_in_process(&ssh, &store_root, &args_ask, None, &mut |_| false, &mut |e| {
+    let err = run_in_process(&ssh, &store_root, &no_network(&dir), &args_ask, None, &mut |_| false, &mut |e| {
         if let Event::Step { step, .. } = e {
             steps.push(*step);
         }
@@ -167,7 +172,7 @@ fn host_key_mismatch_and_unconfirmed_stop_before_step_one() {
     // pre-pinned different key in known_hosts also refuses before step 1
     fs::create_dir_all(&store_root).unwrap();
     ssh::pin(&store_root.join("known_hosts"), &host_key(FP)).unwrap();
-    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+    let err = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |e| {
         if let Event::Step { step, .. } = e {
             steps.push(*step);
         }
@@ -189,7 +194,7 @@ fn unreachable_server_returns_exit_75_before_step_one() {
         ..InstallArgs::default()
     };
     let mut steps = Vec::new();
-    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+    let err = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |e| {
         if let Event::Step { step, .. } = e {
             steps.push(*step);
         }
@@ -230,7 +235,7 @@ fn store_key_validation_round_trip_and_cli_refusal() {
         host_key: Some(FP.to_string()),
         ..InstallArgs::default()
     };
-    let err = run_in_process(&ssh, &dir.join("store"), &bad, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    let err = run_in_process(&ssh, &dir.join("store"), &no_network(&dir), &bad, None, &mut |_| true, &mut |_| {}).unwrap_err();
     assert_eq!(err.exit, EXIT_USAGE);
 }
 
@@ -250,7 +255,7 @@ fn wrong_release_signature_and_missing_key_are_refused() {
         release_key: Some(key_hex(&real)),
         ..InstallArgs::default()
     };
-    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    let err = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
     assert_eq!(err.code, "release-record");
     assert_eq!(err.exit, EXIT_REFUSED);
 }
@@ -272,11 +277,11 @@ fn wrong_os_or_arch_is_refused() {
         release_key: Some(key_hex(&release)),
         ..InstallArgs::default()
     };
-    assert_eq!(run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "unsupported-machine");
+    assert_eq!(run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "unsupported-machine");
 
     // Wrong CPU binary
     let (ssh, _) = ScriptedSsh::new(vec![Ok(ok("Linux x86_64\n"))]);
-    assert_eq!(run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "wrong-cpu");
+    assert_eq!(run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "wrong-cpu");
 }
 
 #[test]
@@ -304,7 +309,7 @@ fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
         release_key: Some(key_hex(&release)),
     };
     let mut steps = Vec::new();
-    let installed = run_in_process(&ssh, &store_root, &args, None, &mut |seen| seen.fingerprint == FP, &mut |e| {
+    let installed = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |seen| seen.fingerprint == FP, &mut |e| {
         if let Event::Step { step, .. } = e {
             steps.push(*step);
         }
@@ -316,7 +321,7 @@ fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
     assert_eq!(installed.ssh_port, 2222);
     assert_eq!(installed.version, "azci 0.1.0+g0123456789ab");
     assert!(installed.changed);
-    assert!(installed.join_error.is_some());
+    assert!(matches!(installed.joined, Err(NotJoined::NoNetwork(_))), "{:?}", installed.joined);
 
     let st = state.lock().unwrap();
     assert_eq!(st.copies.len(), 1);
@@ -344,7 +349,7 @@ fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
         Ok(ok("hello from AzCI\n")), // smoke
         Ok(ok(facts)), // __facts
     ]);
-    let installed2 = run_in_process(&ssh2, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap();
+    let installed2 = run_in_process(&ssh2, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap();
     assert!(!installed2.changed);
     assert!(state2.lock().unwrap().runs.iter().any(|r| r.contains("__setup")));
 }
@@ -366,7 +371,7 @@ fn a_classical_key_exchange_is_refused_before_the_program_is_sent() {
         allow_classical_kex: false,
         release_key: Some(key_hex(&release)),
     };
-    let why = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    let why = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
     assert_eq!(why.code, "ssh-kex", "{}", why.message);
     assert!(why.message.contains("curve25519-sha256") && why.message.contains("--allow-classical-kex"), "{}", why.message);
     assert!(state.lock().unwrap().copies.is_empty());
@@ -631,7 +636,7 @@ fn an_install_over_a_working_node_puts_the_old_program_back_when_the_new_one_fai
     let args = install_args(&bin, &release);
     let run = |answers: Vec<WordsOutcome<Output>>| {
         let (ssh, state) = ScriptedSsh::new(answers);
-        let failed = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+        let failed = run_in_process(&ssh, &store_root, &no_network(&dir), &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
         let runs = state.lock().unwrap().runs.clone();
         (failed, runs)
     };
@@ -728,7 +733,7 @@ fn a_connection_that_drops_after_the_copy_takes_the_stage_folder_away() {
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.12")),
         Ok(ok("")), // rm -rf stage
     ]);
-    assert!(run_in_process(&ssh, &store_root, &install_args(&bin, &release), None, &mut |_| true, &mut |_| {}).is_err());
+    assert!(run_in_process(&ssh, &store_root, &no_network(&dir), &install_args(&bin, &release), None, &mut |_| true, &mut |_| {}).is_err());
     let last = state.lock().unwrap().runs.last().cloned().unwrap();
     assert!(last.starts_with("rm -rf ") && last.contains("/tmp/azlin-stage.azci-"), "{last}");
 }

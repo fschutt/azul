@@ -44,6 +44,7 @@ pub mod link;
 pub mod members;
 pub mod names;
 pub mod network;
+pub mod over_ssh;
 pub mod pair;
 pub mod relay;
 pub mod release;

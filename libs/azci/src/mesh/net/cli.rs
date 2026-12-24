@@ -64,6 +64,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     let result = match sub {
         "serve" => serve_command(store, rest),
         "__serve" => daemon_command(store, rest),
+        "__join" => super::over_ssh::command(store, rest),
         "create" if name == "network" => network::create_command(store, rest),
         "show" if name == "network" => network::show_command(rest),
         "remove" if name == "network" => network::remove_command(store, rest),
