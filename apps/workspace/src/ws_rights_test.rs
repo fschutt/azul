@@ -13,6 +13,7 @@ use crate::{
     ws_actions::{reduce, Effect},
     ws_groups::{GroupSheet, PeopleAct},
     ws_login::{Answer, Came, Doing, Folder, LoginAct, SignedIn, Step},
+    ws_people::Whose,
 };
 
 /// A workspace with an owner and a member, each with the account that is given.
@@ -278,7 +279,8 @@ fn an_owner_says_which_one_he_is() {
     assert_eq!((ws.actor(), ws.actor_role()), ("ben@example.org".to_string(), Some(Role::Owner)));
 }
 
-/// Whoever has just made a workspace is its owner, also before there is anybody in it, and the first person he adds is himself.
+/// Whoever has just made a workspace is its owner, also before there is anybody in it, and whoever they add is a member: also the first one. Their own
+/// entry is the one that they say is theirs.
 #[test]
 fn whoever_makes_a_workspace_is_its_owner() {
     let dir = TempDir::new("rights-new");
@@ -290,14 +292,86 @@ fn whoever_makes_a_workspace_is_its_owner() {
     crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
-    for name in ["anna", "ben"] {
+    let entries = |ws: &Ws| ws.workspace.people.iter().map(|person| (person.local_part.clone(), person.role, person.account.clone())).collect::<Vec<_>>();
+    let add = |ws: &mut Ws, name: &str| {
         ws.drafts.person_local = name.to_string();
-        let effects = reduce(&mut ws, Act::AddPerson);
+        let effects = reduce(ws, Act::AddPerson);
         assert!(effects.iter().any(|effect| matches!(effect, Effect::Save)), "{name}");
-    }
+    };
+    add(&mut ws, "lena");
+    assert_eq!((ws.workspace.maker.as_deref(), ws.actor_role()), (Some(anna.as_str()), Some(Role::Owner)), "she stays who she is");
+    assert_eq!(entries(&ws), [("lena".to_string(), Role::Member, None)]);
+    reduce(&mut ws, Act::PickWhose(Whose::Mine));
+    reduce(&mut ws, Act::Open(crate::ws_nav::Section::Mail));
+    add(&mut ws, "ben");
+    assert_eq!(ws.workspace.people[1].role, Role::Member, "what was picked goes with the page");
+    reduce(&mut ws, Act::AddMyself);
+    add(&mut ws, "anna");
     assert_eq!(ws.workspace.maker, None);
-    assert_eq!(ws.workspace.people.iter().map(|person| (person.local_part.as_str(), person.role, person.account.clone())).collect::<Vec<_>>(), [("anna", Role::Owner, Some(anna)), ("ben", Role::Member, None)]);
+    assert_eq!(entries(&ws)[2], ("anna".to_string(), Role::Owner, Some(anna.clone())));
     assert_eq!(ws.actor(), "anna@example.org");
+    // she has her entry: from now on everybody is somebody else, whatever was picked
+    reduce(&mut ws, Act::PickWhose(Whose::Mine));
+    add(&mut ws, "carla");
+    assert_eq!(entries(&ws)[3], ("carla".to_string(), Role::Member, None));
+}
+
+/// Lena works for the one who made the workspace, and was added first. She opens it with her own account: she changes no server and no person.
+#[test]
+fn the_first_person_who_is_added_changes_no_servers_and_no_people() {
+    let dir = TempDir::new("rights-lena");
+    let lena = account_on(&dir);
+    let limits = Limits::default();
+    let mut workspace = Workspace { maker: Some("maria-key".to_string()), ..Workspace::default() };
+    workspace.add_domain("example.org", &limits).unwrap();
+    save(&dir, &workspace);
+    let mut maria = start(&dir);
+    maria.login.step = Step::SignedIn(Account { key_id: "maria-key".to_string(), ..made_now().0 });
+    maria.drafts.person_local = "lena".to_string();
+    reduce(&mut maria, Act::AddPerson);
+    let mut workspace = maria.workspace.clone();
+    assert_eq!((maria.actor_role(), workspace.people[0].role, workspace.people[0].account.clone()), (Some(Role::Owner), Role::Member, None));
+    workspace.people[0].account = Some(lena);
+    save(&dir, &workspace);
+    let mut ws = start(&dir);
+    assert_eq!((ws.actor().as_str(), ws.actor_role()), ("lena@example.org", Some(Role::Member)));
+    let before = ws.workspace.clone();
+    let herself = || "lena@example.org".to_string();
+    for (act, why) in [(Act::AddServerSheet, ANY), (Act::SubmitServer, ANY), (Act::RemoveDomain("example.org".to_string()), ANY), (Act::AddPerson, GROUPS)] {
+        assert_eq!(key_of(refused(&ws, &act)).as_deref(), Some(why), "{act:?}");
+    }
+    let changes = [
+        PeopleAct::AskRole { person: herself(), role: Role::Owner },
+        PeopleAct::ConfirmRole,
+        PeopleAct::IsMe(herself()),
+        PeopleAct::NotMe,
+        PeopleAct::Offboard(herself()),
+    ];
+    for act in changes {
+        ws.login.step = Step::SignedIn(Account { key_id: ws.login.signed_in_id().unwrap().to_string(), ..made_now().0 });
+        reduce(&mut ws, Act::People(act.clone()));
+        assert_eq!((&ws.workspace.people, &ws.workspace.maker, ws.groups_ui.role_ask.clone()), (&before.people, &before.maker, None), "{act:?}");
+        assert!(ws.notice.is_some() || act == PeopleAct::ConfirmRole, "{act:?}: it says why");
+    }
+}
+
+/// A workspace whose first person got the account of the one who made it: she says that it is not her, and is the owner without an entry.
+#[test]
+fn an_owner_takes_her_account_back_from_the_wrong_entry() {
+    let dir = TempDir::new("rights-not-me");
+    let maria = account_on(&dir);
+    save(&dir, &team(Some(&maria), None));
+    let mut ws = start(&dir);
+    ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now().0 });
+    assert_eq!(ws.actor(), "anna@example.org");
+    assert!(reduce(&mut ws, Act::Ask(Box::new(Act::People(PeopleAct::NotMe)))).is_empty(), "a question first");
+    assert_eq!(ws.workspace.maker, None);
+    assert_eq!(reduce(&mut ws, Act::Sure(Box::new(Act::People(PeopleAct::NotMe)))), [Effect::Save]);
+    assert_eq!((ws.workspace.maker.as_deref(), ws.actor_role(), ws.workspace.people[0].role), (Some(maria.as_str()), Some(Role::Owner), Role::Member));
+    assert_eq!(refused(&ws, &Act::AddServerSheet), None);
+    // and the entry that is hers
+    assert_eq!(reduce(&mut ws, Act::People(PeopleAct::IsMe("ben@example.org".to_string()))), [Effect::Save]);
+    assert_eq!((ws.actor().as_str(), ws.actor_role(), ws.workspace.people[0].role), ("ben@example.org", Some(Role::Owner), Role::Member));
 }
 
 /// The node with the id `id` in `dom`.

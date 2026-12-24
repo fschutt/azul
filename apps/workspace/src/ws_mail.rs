@@ -20,6 +20,7 @@ use crate::{
     ws_lines::{self, mail_state, setup_steps, Line, MailState, StepState},
     ws_look::{self, button, card, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
     ws_nav::{Section, View},
+    ws_people::Whose,
     Manager,
 };
 
@@ -107,8 +108,17 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let chips = domains.iter().enumerate().map(|(i, domain)| crate::ws_groups_ui::chip(app, &domain.name, &format!("workspace-person-domain-{i}"), Act::PickPersonDomain(domain.name.clone()), open.as_deref() == Some(domain.name.as_str()))).collect();
         add.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
-    let more = if ws.team.file.is_some() { "azworkspace-person-then-invite" } else { "azworkspace-person-then-share" };
-    add.push(muted(&t(more)).with_id("workspace-person-and-then"));
+    let whose = crate::ws_people::whose(ws, Whose::SomebodyElse);
+    if crate::ws_people::is_unlisted(ws) {
+        add.push(crate::ws_people::whose_row(app, whose));
+    }
+    match whose {
+        Whose::Mine => {}
+        Whose::SomebodyElse => {
+            let more = if ws.team.file.is_some() { "azworkspace-person-then-invite" } else { "azworkspace-person-then-share" };
+            add.push(muted(&t(more)).with_id("workspace-person-and-then"));
+        }
+    }
     add.push(controls(vec![
         field(app, Field::PersonName, &ws.drafts.person_name, "azworkspace-person-name", "azworkspace-person-name-placeholder", "workspace-person-name", "gap: 3px; flex-grow: 1; min-width: 160px;"),
         field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-person-local", "azworkspace-person-local-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 140px;"),

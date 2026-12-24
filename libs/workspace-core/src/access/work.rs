@@ -490,7 +490,8 @@ impl Workspace {
     /// The person is unknown, the last owner or admin, or the actor.
     pub fn check_removal(&self, c: &GroupCtx<'_>, address: &str) -> Outcome<()> {
         let person = self.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
-        if !self.people.iter().any(|p| p.role >= Role::Admin && !same(&p.address(), &person.address())) {
+        // the account that made the workspace and has no entry among the people is an owner
+        if self.maker.is_none() && !self.people.iter().any(|p| p.role >= Role::Admin && !same(&p.address(), &person.address())) {
             return Err(Words::new("azworkspace-access-last-admin"));
         }
         if same(&person.address(), c.actor) {

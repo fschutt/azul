@@ -53,6 +53,7 @@ fn anna(computer: &Computer, dir: &TempDir) -> Ws {
     let mut ws = computer.start(dir);
     press(&mut ws, Act::Login(LoginAct::Create));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
+    press_one(&mut ws, Act::AddMyself);
     ws.drafts.person_local = "anna".to_string();
     press_one(&mut ws, Act::AddPerson);
     ws.running = 0;

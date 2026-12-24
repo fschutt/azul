@@ -24,6 +24,7 @@ use crate::{
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_nav::{Section, View},
     ws_onboard::{self, Beside, Quick},
+    ws_people::Whose,
     ws_servers, ws_sheet, Manager,
 };
 
@@ -288,8 +289,17 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             let mut rows = vec![controls(vec![
                 field(app, Field::FirstAddress, &ws.drafts.first_address, "azworkspace-ob-first-label", "azworkspace-ob-first-placeholder", "workspace-ob-first", "gap: 3px; flex-grow: 1;"),
             ])];
+            let whose = crate::ws_people::whose(ws, Whose::Mine);
+            if crate::ws_people::is_unlisted(ws) {
+                rows.push(crate::ws_people::whose_row(app, whose));
+            }
             if !local.is_empty() {
-                rows.push(plain(&t_args("azworkspace-ob-first-preview", &[("address", Arg::from(format!("{local}@{domain}")))])).with_id("workspace-ob-first-preview"));
+                let address = format!("{local}@{domain}");
+                let words = match (whose, ws.workspace.person(&address)) {
+                    (Whose::SomebodyElse, None) => "azworkspace-ob-first-preview-other",
+                    (Whose::Mine, _) | (Whose::SomebodyElse, Some(_)) => "azworkspace-ob-first-preview",
+                };
+                rows.push(plain(&t_args(words, &[("address", Arg::from(address))])).with_id("workspace-ob-first-preview"));
             }
             rows.push(muted(&t("azworkspace-ob-first-password")));
             rows
