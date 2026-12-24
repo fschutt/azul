@@ -724,3 +724,36 @@ fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
     assert!(fleet.pinned.is_empty());
     assert!(said.len() == 1 && said[0].contains("pinned.txt is damaged"), "{said:?}");
 }
+
+#[test]
+fn a_site_with_a_fault_is_looked_at_again_after_a_pause_and_ends_when_the_proxy_ends() {
+    let stop = AtomicBool::new(false);
+    let mut looks = 0;
+    let mut said = Vec::new();
+    follow(
+        &stop,
+        &mut |log| {
+            looks += 1;
+            log(&format!("look {looks}"));
+            assert!(looks > 1, "a fault for the test");
+        },
+        &mut |line| said.push(line.to_string()),
+    );
+    assert_eq!((looks, said.len()), (2, 3), "{said:?}");
+    assert!(said[1].contains("serve_test.rs:") && said[1].ends_with("the next one is in 1 s"), "{said:?}");
+    // The end of the proxy does not wait for the pause.
+    let began = Instant::now();
+    let mut faults = 0;
+    follow(
+        &stop,
+        &mut |_| {
+            faults += 1;
+            if faults == 3 {
+                stop.store(true, Ordering::SeqCst);
+            }
+            panic!("a fault for the test")
+        },
+        &mut |_| {},
+    );
+    assert!(faults == 3 && began.elapsed() < Duration::from_secs(6), "{faults} {:?}", began.elapsed());
+}

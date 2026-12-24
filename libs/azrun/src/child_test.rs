@@ -54,7 +54,7 @@ fn a_process_that_ignores_term_is_killed_after_the_grace() {
     let status = child.end(Duration::from_millis(300));
     assert!(started.elapsed() < Duration::from_secs(5));
     let text = describe(status);
-    assert!(text.contains("signal 9") || text.contains("exit code"), "{text}");
+    assert!(text.contains("signal 9 SIGKILL") || text.contains("exit code"), "{text}");
 }
 
 #[test]

@@ -763,7 +763,7 @@ fn accept(listener: &UnixListener, shared: &Arc<Shared>, stop: &AtomicBool) {
         let own = Arc::clone(shared);
         let started = thread::Builder::new().name("azl-relay-app".to_string()).spawn(move || {
             // A client that goes away in the middle ends its thread, and nothing is left to say to it.
-            let _ = serve(&stream, &own, number);
+            crate::fault::hold(&azlin_contain::Wall::new(), "one connection to a database", || drop(serve(&stream, &own, number)));
             own.waited(number);
         });
         if started.is_err() {

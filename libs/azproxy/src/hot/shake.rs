@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_contain::Wall;
+
 use super::{
     poll::{For, Poll},
     Desk, Fresh, Hot,
@@ -34,11 +36,12 @@ pub(super) struct Shaker {
     /// The ones that nobody has begun.
     line: VecDeque<Fresh>,
     next: u64,
+    wall: Wall,
 }
 
 impl Shaker {
     pub fn new(poll: Poll, desk: Arc<Desk<Fresh>>, lane: Arc<Lane>, hot: Arc<Hot>) -> Shaker {
-        Shaker { poll, desk, lane, hot, held: HashMap::new(), line: VecDeque::new(), next: 0 }
+        Shaker { poll, desk, lane, hot, held: HashMap::new(), line: VecDeque::new(), next: 0, wall: Wall::new() }
     }
 
     pub fn run(mut self, stop: &AtomicBool) {
@@ -77,8 +80,17 @@ impl Shaker {
         }
     }
 
-    /// Goes on with a handshake; `waits` is what the set waits for on its behalf, `None` for one that is not in it.
+    /// [`Shaker::go_on`]. A panic over the bytes of one client closes his connection, and the others of this thread stay.
     fn step(&mut self, key: u64, fresh: Fresh, waits: Option<For>) {
+        let wall = self.wall.clone();
+        if let Err(fault) = wall.hold(|| self.go_on(key, fresh, waits)) {
+            crate::fault::say(&"one handshake", &fault);
+            self.desk.gone();
+        }
+    }
+
+    /// Goes on with a handshake; `waits` is what the set waits for on its behalf, `None` for one that is not in it.
+    fn go_on(&mut self, key: u64, fresh: Fresh, waits: Option<For>) {
         let Fresh { shake, until, rest } = fresh;
         let Some((config, certificates)) = self.lane.tls() else { return self.desk.gone() };
         let (shake, wanted): (Shake, For) = match shake.step(config, certificates) {
@@ -88,8 +100,9 @@ impl Shaker {
                 if waits.is_some() {
                     self.poll.remove(stream.socket());
                 }
-                self.desk.gone();
                 self.hot.park(rest.line(crate::server::Wire::Tls(stream)));
+                // After it: a panic before is counted by [`Shaker::step`].
+                self.desk.gone();
                 return;
             }
             // The connection is closed; the alert that says why was sent.

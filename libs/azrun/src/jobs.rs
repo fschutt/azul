@@ -186,18 +186,26 @@ pub struct Schedule {
     wake: Condvar,
 }
 
+/// The jobs of the version do not run any more by themselves, and the state of each says so.
+fn no_clock(instance: &Instance, note: &str) {
+    instance.logs().line("job", note);
+    for job in instance.plan.run.jobs.iter().filter(|job| job.when != When::BeforeSwitch) {
+        instance.job_stands(&job.name, LastRun::NoClock, note);
+    }
+}
+
 impl Schedule {
     /// Starts the thread that runs the `after-start` jobs once and the `every` jobs on their clock, until [`Schedule::stop`].
     #[must_use]
     pub fn start(instance: &Arc<Instance>, kill_after: Duration, paused_until: Option<Instant>) -> Arc<Schedule> {
         let schedule = Arc::new(Schedule { stopped: Mutex::new(false), held_until: Mutex::new(None), paused_until: Mutex::new(paused_until), wake: Condvar::new() });
         let (thread_schedule, thread_instance) = (Arc::clone(&schedule), Arc::clone(instance));
-        if let Err(error) = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after)) {
-            let note = format!("the thread of the jobs cannot be started: {error}");
-            instance.logs().line("job", &note);
-            for job in instance.plan.run.jobs.iter().filter(|job| job.when != When::BeforeSwitch) {
-                instance.job_stands(&job.name, LastRun::NoClock, &note);
+        if let Err(error) = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || {
+            if let Err(fault) = azlin_contain::on_this_thread(|| thread_schedule.run(&thread_instance, kill_after)) {
+                no_clock(&thread_instance, &format!("a fault of azrun at {} ended the clock of the jobs", crate::fault::place(&fault)));
             }
+        }) {
+            no_clock(instance, &format!("the thread of the jobs cannot be started: {error}"));
         }
         schedule
     }

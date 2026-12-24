@@ -17,6 +17,8 @@ pub(crate) mod guest;
 pub mod host;
 #[cfg(all(feature = "sandbox", target_os = "linux"))]
 pub mod inside;
+#[cfg(any(test, all(feature = "sandbox", target_os = "linux")))]
+mod kept;
 pub mod pool;
 #[cfg(all(feature = "sandbox", target_os = "linux"))]
 pub mod readonly;

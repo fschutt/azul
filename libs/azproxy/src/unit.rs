@@ -265,6 +265,8 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
     let open_files = crate::limits::UNIT_OPEN_FILES;
     // The program says that its listeners answer ([`azrun::watchdog`]); one that hangs is started again.
     let watchdog = azrun::unit::WATCHDOG_SECONDS;
+    // However often it ends, it is started again: every site waits for it.
+    let restart = azrun::unit::RESTART_LINES;
     if instance.mode() == Mode::User {
         // A unit of the user names the home as %h. The manager of a user cannot make namespaces, so the unit keeps to what
         // the kernel enforces without them: no new privileges and a filter of the system calls.
@@ -272,13 +274,13 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
             "[Unit]
 Description=azproxy: serves the newest verified .sdt file of a drive as static pages{which}
 Documentation=man:azproxy(1)
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=%h/{USER_BIN} serve --config %h/{USER_CONFIG_DIR}/azproxy{suffix}.conf --root {root}
 Restart=on-failure
-RestartSec=5
-WatchdogSec={watchdog}
+{restart}WatchdogSec={watchdog}
 NotifyAccess=main
 UMask=0077
 RuntimeDirectory=azproxy{suffix}
@@ -306,6 +308,7 @@ Description=azproxy: serves the newest verified .sdt file of a drive as static p
 Documentation=man:azproxy(1)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -313,8 +316,7 @@ User={user}
 Group={user}
 ExecStart={BINARY_PATH} serve --config {config} --root {root}
 Restart=on-failure
-RestartSec=5
-WatchdogSec={watchdog}
+{restart}WatchdogSec={watchdog}
 NotifyAccess=main
 # When the memory of the server runs out, the apps end before the proxy.
 OOMScoreAdjust=-900

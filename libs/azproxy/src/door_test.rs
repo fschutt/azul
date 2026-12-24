@@ -124,3 +124,17 @@ fn what_a_program_says_ends_at_its_end_at_the_limit_or_with_the_time() {
     drop(far);
     assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::Gone);
 }
+
+#[test]
+fn a_fault_over_one_program_costs_its_connection_and_the_door_stays_open() {
+    let socket = folder("fault").join("a.sock");
+    let serve: Serve = Arc::new(|mut stream: UnixStream, _: &Guest| {
+        let mut word = [0u8; 2];
+        stream.read_exact(&mut word).unwrap();
+        assert_ne!(&word, b"no", "a fault for the test");
+        stream.write_all(&word).unwrap();
+    });
+    let _door = Door::open(&socket, None, "try", Most { connections: 4, full: b"full" }, serve).unwrap();
+    assert!(say(&mut UnixStream::connect(&socket).unwrap(), b"no").is_empty(), "it is closed");
+    assert_eq!(say(&mut UnixStream::connect(&socket).unwrap(), b"ok"), b"ok");
+}

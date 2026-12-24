@@ -115,6 +115,7 @@ tested: azlin-mesh            # counted_tests (the network between servers: the 
 tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
 tested: azlin-qr-read         # app_tests (codes through a camera's eyes, and pictures made to freeze or end the reader)
 tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)
+tested: azlin-service-parent  # app_tests (a service that really crashes: signals, a panic, a killed process, the end of its parent)
 tested: azlin-start-mode      # app_tests (window, help or command line)
 tested: azlin-tls             # app_tests (the TLS policy)
 tested: azlin-trust           # app_tests, the libraries of the programs (the trust section of the shared config: read, broken, misspelt)

@@ -282,3 +282,60 @@ fn the_result_comes_when_the_last_thread_has_ended() {
     assert_eq!(result, Ok(7));
     assert_eq!(hear.try_recv(), Ok(()), "it had ended before");
 }
+
+#[test]
+fn a_panic_of_one_visitor_is_an_error_on_the_same_thread() {
+    let here = thread::current().id();
+    let place = place(on_this_thread(|| -> u32 {
+        assert_eq!(thread::current().id(), here);
+        panic!("as planned")
+    }));
+    assert!(place.starts_with("lib_test.rs:"), "{place}");
+    assert_eq!(on_this_thread(|| 7), Ok(7), "the thread goes on");
+}
+
+#[test]
+fn a_wall_inside_a_wall_leaves_the_outer_one_standing() {
+    let result = on_this_thread(|| {
+        assert!(on_this_thread(|| -> u32 { panic!("the inner one") }).is_err());
+        WATCH.with(|watch| watch.borrow().is_some())
+    });
+    assert_eq!(result, Ok(true));
+    assert!(WATCH.with(|watch| watch.borrow().is_none()));
+}
+
+/// Runs this test alone in a process that has [`others_end_the_program`], and gives how it ended.
+fn as_a_server(test: &str, body: fn()) -> std::process::ExitStatus {
+    const CHILD: &str = "AZLIN_CONTAIN_SERVER_TEST";
+    if std::env::var(CHILD).is_ok_and(|name| name == test) {
+        others_end_the_program();
+        body();
+        std::process::exit(0);
+    }
+    std::process::Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", &format!("tests::{test}"), "--nocapture"])
+        .env(CHILD, test)
+        .output()
+        .expect("a second process of the tests")
+        .status
+}
+
+#[test]
+fn a_server_goes_on_after_the_panic_of_a_visitor() {
+    let ended = as_a_server("a_server_goes_on_after_the_panic_of_a_visitor", || {
+        let visitor = thread::spawn(|| on_this_thread(|| panic!("as planned")).is_err());
+        assert!(visitor.join().expect("the thread of the visitor goes on"));
+    });
+    assert!(ended.success(), "{ended}");
+}
+
+#[test]
+fn a_server_ends_when_another_of_its_threads_panics() {
+    let ended = as_a_server("a_server_ends_when_another_of_its_threads_panics", || {
+        // Nobody asks how this thread ended, as nobody asks the one that takes the connections.
+        drop(thread::spawn(|| panic!("as planned")).join());
+    });
+    assert!(!ended.success() && ended.code() != Some(1), "{ended}");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(6), "{ended}");
+}

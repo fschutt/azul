@@ -291,3 +291,36 @@ fn the_job_line_has_no_port_and_the_same_environment() {
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
 }
+
+/// Starts the app under a supervisor that has a fault in its first `faults` starts, one second after the app began.
+fn start_with_faults(rig: &crate::testkit::Rig, faults: usize) -> Arc<Instance> {
+    let plan = plan(rig, 1, "memory_mb = 64", "");
+    let mounts = mounts::prepare(&rig.ctx.home, &plan, false, 1000).unwrap();
+    let starts = std::sync::atomic::AtomicUsize::new(0);
+    Instance::start_with(plan, &rig.ctx, &rig.site, mounts, false, move |instance| {
+        assert!(starts.fetch_add(1, Ordering::SeqCst) >= faults, "a fault for the test");
+        instance.supervise();
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_fault_in_the_supervisor_of_an_app_costs_a_new_start_and_not_the_runner() {
+    let rig = rig(test_limits());
+    let instance = start_with_faults(&rig, 1);
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!(get(instance.port().unwrap(), "/ok").0, 200);
+    assert_eq!(instance.view()["restarts"].as_u64(), Some(1));
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(10)));
+}
+
+#[test]
+fn an_app_whose_supervisor_has_a_fault_each_time_fails_and_says_where() {
+    let rig = rig(test_limits());
+    let instance = start_with_faults(&rig, usize::MAX);
+    assert!(instance.wait_ended(Duration::from_secs(30)));
+    let State::Failed(why) = instance.state() else { panic!("{:?}", instance.state()) };
+    assert!(why.contains("a fault at instance_test.rs:"), "{why}");
+    assert_eq!(rig.ctx.ports.leased(), 0);
+}

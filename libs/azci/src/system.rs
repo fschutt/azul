@@ -362,29 +362,7 @@ pub fn signal_of(_status: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-/// The names of the signals that end a command, by number.
-static SIGNAL_NAMES: [(i32, &str); 12] = [
-    (1, "SIGHUP"),
-    (2, "SIGINT"),
-    (3, "SIGQUIT"),
-    (4, "SIGILL"),
-    (6, "SIGABRT"),
-    (7, "SIGBUS"),
-    (8, "SIGFPE"),
-    (9, "SIGKILL"),
-    (11, "SIGSEGV"),
-    (13, "SIGPIPE"),
-    (14, "SIGALRM"),
-    (15, "SIGTERM"),
-];
-
-/// A signal as its number and its name: `9 SIGKILL`; the number alone for a number that the table lacks.
-pub fn signal_text(number: i32) -> String {
-    match SIGNAL_NAMES.iter().find(|(n, _)| *n == number) {
-        Some((_, name)) => format!("{number} {name}"),
-        None => number.to_string(),
-    }
-}
+pub use azlin_service_parent::signal_text;
 
 /// Runs `command` in a process group of its own, and ends the group when it takes longer than `limit`: `SIGTERM`, and `SIGKILL`
 /// after `grace`. The exit code; `LIMIT_EXIT` when the limit ended it, and `None` when a signal ended it on its own.

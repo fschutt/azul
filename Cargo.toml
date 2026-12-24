@@ -39,6 +39,7 @@ members = [
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace
     "libs/page-approval", # azlin-page-approval: "Send to admin": the signed request and decision, the folder on the drive, the review from the verified .sdt; shared by AzDrive and AzWorkspace
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
+    "libs/service-parent", # azlin-service-parent: the process above a service (azproxy serve, azrun serve, the listener of azci): it starts the service again after a crash and passes the signals on; nothing under systemd and launchd
     "libs/start-mode", # azlin-start-mode: the one rule that decides whether a start of a program with a window and a command line opens the window, prints the short help or runs the command line (terminal, the word `gui`, a display); no dependencies besides the console call of Windows
     "libs/app-identity", # azlin-app-identity: the id, the names and the icon of an Azlin app at run time, from the app.toml and icon.png next to its crate
     "libs/app-release", # azlin-app-release: how the Azlin apps get their updates (the signed list of the releases, the keys that lead to it, the download, the package, the swap), and the program that signs a release; no libazul

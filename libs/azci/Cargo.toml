@@ -44,6 +44,8 @@ install = ["dep:azlin-workspace-core"]
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
 azlin-secrets = { path = "../../libs/azlin-secrets" }
+# The process above the listener and the watcher, which starts them again after a crash (nothing under systemd and launchd), and the names of the signals.
+azlin-service-parent = { path = "../../libs/service-parent" }
 # The one rule that decides whether a start opens the window, prints the short help or runs the command line.
 azlin-start-mode = { path = "../../libs/start-mode", optional = true }
 # What every program an agent may call has the same: who calls, the hint once per session, the MCP server loop and the skill verb.

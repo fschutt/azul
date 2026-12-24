@@ -48,7 +48,8 @@ cargo run --locked --release -p azul-doc -- codegen all
 # A Windows computer serves no site itself: the program there is without the feature `server`.
 features=(--features desktop)
 [ -z "$exe" ] || features=(--no-default-features --features desktop)
-RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy "${features[@]}"
+# a panic unwinds, as in the programs for servers: it costs one request (libs/azrun/src/fault.rs)
+CARGO_PROFILE_RELEASE_PANIC=unwind RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy "${features[@]}"
 cp "target/release/azproxy$exe" "$out/$name$exe"
 
 sha() {

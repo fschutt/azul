@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_contain::Wall;
+
 use crate::{
     cap::{Caps, Group, Place},
     engine::Line,
@@ -104,11 +106,11 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
     let watch = line.panic_tag.clone().map(Watch::new);
     if let Some(out) = child.stdout.take() {
         let (logs, secrets, talk) = (Arc::clone(logs), all.clone(), talk.cloned());
-        readers.push(std::thread::spawn(move || pump(out, &logs, "app", &secrets, line_bytes, None, talk.as_ref())));
+        readers.push(std::thread::spawn(move || crate::fault::hold("azrun", &Wall::new(), "the log of one process", || pump(out, &logs, "app", &secrets, line_bytes, None, talk.as_ref()))));
     }
     if let Some(err) = child.stderr.take() {
         let (logs, secrets, watch) = (Arc::clone(logs), all, watch.clone());
-        readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref(), None)));
+        readers.push(std::thread::spawn(move || crate::fault::hold("azrun", &Wall::new(), "the log of one process", || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref(), None))));
     }
     // At most 16 KiB and a few names: it fits into the pipe, so a process that does not read it holds nobody up. One that ended already
     // is judged by its code.
@@ -256,7 +258,7 @@ pub fn describe(status: Option<ExitStatus>) -> String {
         Some(status) => match status.code() {
             Some(code) => format!("exit code {code}"),
             None => match std::os::unix::process::ExitStatusExt::signal(&status) {
-                Some(signal) => format!("ended by signal {signal}"),
+                Some(signal) => format!("ended by signal {}", azlin_service_parent::signal_text(signal)),
                 None => "ended".to_string(),
             },
         },

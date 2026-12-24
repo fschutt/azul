@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_contain::Wall;
+
 use super::{
     poll::{For, Poll},
     Desk,
@@ -120,13 +122,15 @@ pub(super) struct Worker {
     out: Vec<u8>,
     now: u64,
     serial: u64,
+    /// A panic over the bytes of one visitor closes his connection, and the others of this thread stay.
+    wall: Wall,
     /// Which of the workers it is: each adds to counters of its own ([`crate::numbers::lane`]).
     number: usize,
 }
 
 impl Worker {
     pub fn new(poll: Poll, desk: Arc<Desk<Line>>, lane: Arc<Lane>, number: usize) -> Worker {
-        Worker { number, poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
+        Worker { wall: Wall::new(), number, poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
     }
 
     pub fn run(mut self, stop: &AtomicBool) {
@@ -206,7 +210,17 @@ impl Worker {
     fn turn(&mut self, key: u64) {
         let Ok(at) = usize::try_from(key) else { return };
         let Some(mut conn) = self.held.get_mut(at).and_then(Option::take) else { return };
-        let turn = self.go_on(&mut conn, key).unwrap_or(Turn::Gone);
+        let wall = self.wall.clone();
+        let turn = match wall.hold(|| self.go_on(&mut conn, key)) {
+            Ok(turn) => turn.unwrap_or(Turn::Gone),
+            Err(fault) => {
+                crate::fault::say(&"one connection", &fault);
+                // It may have been taken out while the panic came.
+                self.buffer = vec![0; READ_BYTES];
+                self.seat = Seat::default();
+                Turn::Gone
+            }
+        };
         match turn {
             Turn::Waits(what) => {
                 if conn.waits != what {
@@ -465,6 +479,8 @@ impl Worker {
 
     /// Bytes of a client came. `None` when the connection goes on at once.
     fn came(&mut self, conn: &mut Conn, bytes: &[u8], budget: &mut usize) -> io::Result<Option<Turn>> {
+        #[cfg(test)]
+        assert!(!bytes.starts_with(tests::FAULT), "a fault for the test");
         if !conn.line.rest.is_empty() {
             conn.line.rest.extend_from_slice(bytes);
             return Ok(None);

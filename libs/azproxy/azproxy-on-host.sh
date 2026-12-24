@@ -29,6 +29,7 @@ login="${target%%:*}"
 ssh_port=22
 case "$target" in *:*) ssh_port="${target##*:}" ;; esac
 
+export CARGO_PROFILE_RELEASE_PANIC=unwind # as the programs for servers are built (libs/azproxy/build-servers.sh)
 azproxy="${AZPROXY:-}"
 if [ -z "$azproxy" ]; then
   (cd "$root" && cargo build --release -p azlin-azproxy)

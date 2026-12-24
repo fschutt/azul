@@ -249,7 +249,11 @@ impl Runner<'_> {
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
         // A site that is new, or that was not loaded when the ports opened ([`crate::serve::load_first`]).
-        crate::serve::load_first(self.store, self.limits, self.shared, self.memory, log);
+        // A version that this program has a fault with must not keep the loop below from the next one.
+        let wall = azlin_contain::Wall::new();
+        if let Err(fault) = wall.hold(|| crate::serve::load_first(self.store, self.limits, self.shared, self.memory, log)) {
+            log(&format!("a fault of this program at {} ended the loading of the version that is here; a newer one is looked for", crate::fault::place(&fault)));
+        }
         self.note_memory();
         // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).
         let mut serving = crate::serving::Holder::take(self.store);
@@ -274,7 +278,7 @@ impl Runner<'_> {
             for line in crate::deploykey::take::settle(self.store, self.limits, clock()) {
                 log(&line);
             }
-            let planned = self.take_plan();
+            let planned = wall.hold(|| self.take_plan()).unwrap_or_else(|fault| Some(format!("a fault of this program at {}: the plan of this site is not taken", crate::fault::place(&fault))));
             if planned != last_plan {
                 if let Some(note) = &planned {
                     log(note);

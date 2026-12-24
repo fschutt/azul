@@ -1,0 +1,31 @@
+[package]
+name = "azlin-service-parent"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The small process above a service: a program that has to keep running (azproxy serve, azrun serve, the listener of
+    azci) starts its own file again as the service, waits for it, starts it again after a crash with a growing pause,
+    and passes the signals on. Under systemd and launchd it does nothing: they are that process already.
+"""
+publish = false
+
+[lib]
+name = "azlin_service_parent"
+path = "src/lib.rs"
+
+# Processes that really crash: the test starts its own file as a service, without the threads of the usual test program, which would take the
+# signals.
+[[test]]
+name = "crash"
+path = "src/crash_test.rs"
+harness = false
+
+# Signals, and the word of the kernel that a process ends with its parent. The same version as azci and azrun.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Waiting for the end of the process above. The same version as azlin-start-mode.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading"] }

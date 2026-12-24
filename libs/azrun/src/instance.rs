@@ -299,7 +299,12 @@ impl Instance {
     }
 
     /// [`Instance::start`] for an app that may have workers, or not.
-    pub(crate) fn start_as(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool) -> Result<Arc<Instance>, String> {
+    pub(crate) fn start_as(plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool) -> Result<Arc<Instance>, String> {
+        Instance::start_with(plan, ctx, site, mounts, many, Instance::supervise)
+    }
+
+    /// [`Instance::start_as`] with `supervise` as the work of the supervisor.
+    fn start_with(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool, supervise: impl Fn(Arc<Instance>) + Send + 'static) -> Result<Arc<Instance>, String> {
         let mut doors = Vec::new();
         let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
         for (socket, port) in ways {
@@ -345,7 +350,7 @@ impl Instance {
         ctx.crews.join(&instance.workers);
         instance.site.join(&instance);
         let supervised = Arc::clone(&instance);
-        thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.supervise()).map_err(|error| format!("cannot start a thread: {error}"))?;
+        thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.keep(&supervise)).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(instance)
     }
 
@@ -835,6 +840,37 @@ impl Instance {
             drop(permit);
             if cleared > 0 {
                 self.note(&format!("{cleared} lock(s) that an ended process left on a database removed"));
+            }
+        }
+    }
+
+    /// Supervises, and again after a fault of this program: it costs this version its process, and the other sites notice nothing.
+    fn keep(self: Arc<Instance>, supervise: &dyn Fn(Arc<Instance>)) {
+        let limits = &self.ctx.limits;
+        let mut faults = 0;
+        loop {
+            let began = Instant::now();
+            let Err(fault) = azlin_contain::on_this_thread(|| supervise(Arc::clone(&self))) else { return };
+            let place = crate::fault::place(&fault);
+            faults = if began.elapsed() > Duration::from_secs(limits.failed_window_seconds) { 1 } else { faults + 1 };
+            if faults >= limits.failed_starts {
+                return self.fail(format!("azrun has a fault at {place}, {faults} times"));
+            }
+            let wait = limits.restart_wait(faults);
+            self.note(&format!("azrun has a fault at {place}: the app starts again in {wait} seconds"));
+            {
+                // Its process went with the thread that had it.
+                let mut live = self.lock();
+                (live.port, live.pid, live.cap_mib, live.healthy, live.restart_wanted) = (None, None, None, false, None);
+                live.last_end = format!("a fault of azrun at {place}");
+                live.restarts += 1;
+            }
+            self.turn(&State::Ready, State::Starting);
+            let until = Instant::now() + Duration::from_secs(wait);
+            while Instant::now() < until {
+                if self.pause(Duration::from_millis(100)) {
+                    return self.finish(State::Stopped);
+                }
             }
         }
     }

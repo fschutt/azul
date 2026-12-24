@@ -68,6 +68,8 @@ pub enum Why {
     NeverHealthy,
     /// There was no process: the engine could not be started.
     NotStarted,
+    /// The runner itself has a fault, and it ended the thread of this process.
+    Fault,
 }
 
 impl Why {
@@ -75,7 +77,7 @@ impl Why {
     fn is_no_start(self, was_ready: bool) -> bool {
         match self {
             // Where there is no memory for it, the next one is no better off.
-            Why::NeverHealthy | Why::NotStarted | Why::Ended(End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory) => true,
+            Why::NeverHealthy | Why::NotStarted | Why::Fault | Why::Ended(End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory) => true,
             Why::Ended(End::OwnCap { .. } | End::Status(_) | End::NotKnown | End::CauseNotRead(_)) => !was_ready,
             Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::NoConnection | Why::VersionStops => false,
         }
@@ -98,6 +100,7 @@ impl fmt::Display for Why {
             Why::Ended(how @ (End::Status(_) | End::NotKnown | End::CauseNotRead(_))) => write!(f, "the process ended on its own ({how})"),
             Why::NeverHealthy => f.write_str("it did not get healthy"),
             Why::NotStarted => f.write_str("the engine cannot be started"),
+            Why::Fault => f.write_str("azrun has a fault"),
         }
     }
 }
@@ -508,7 +511,14 @@ impl Instance {
         let Some(id) = self.workers.enter(lease.port(), phpwire::cache_mb(&self.plan, &self.run_dir)) else { return };
         let this = Arc::clone(self);
         let started = thread::Builder::new().name(format!("azrun-worker-v{}-{id}", self.plan.version)).spawn(move || {
-            let why = this.work(id, lease.port());
+            let why = azlin_contain::on_this_thread(|| this.work(id, lease.port())).unwrap_or_else(|fault| {
+                this.note(&format!("worker {id}: azrun has a fault at {}", crate::fault::place(&fault)));
+                // The process went with the work; its place at the gate did not.
+                if this.workers.look(id, |worker| worker.ready) == Some(true) {
+                    this.site.gate.take_place();
+                }
+                Why::Fault
+            });
             this.note(&format!("worker {id} ended: {why}"));
             drop(lease);
             this.workers.gone(id, why);

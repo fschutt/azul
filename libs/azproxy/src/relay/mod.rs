@@ -457,9 +457,11 @@ impl VisitorTransaction {
     fn execute(&self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.in_time()?;
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = inner.as_mut().ok_or_else(transaction_over)?.execute_in(kind, sql, args, row_cap);
-        if result.as_ref().is_err_and(RelayError::is_connection_error) {
-            *inner = None;
+        // It is put back after a whole answer: after a panic in between the next statement would read the rest of this one.
+        let mut open = inner.take().ok_or_else(transaction_over)?;
+        let result = open.execute_in(kind, sql, args, row_cap);
+        if !result.as_ref().is_err_and(RelayError::is_connection_error) {
+            *inner = Some(open);
         }
         result
     }

@@ -680,8 +680,8 @@ The owner publishes a bundle at a public link, the same kind of link a page has.
 * `--out FILE` of `site remove` and `set` adds the new records to the file that is there (the oldest go when the file
   is full), so that a proxy that was offline takes what it missed. A file of records is for one proxy.
 * New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, and
-  the service manager starts it again (the unit has `Restart=on-failure` and waits 5 seconds). A proxy that was started
-  without a service manager has to be started again by hand.
+  the service manager starts it again (the unit has `Restart=on-failure` and waits a second). A proxy that was started
+  without a service manager is started again by the process above it.
 * `azproxy status` has a line `control` with the link and how the last look went. A bundle that was refused as a whole is
   not asked for again until it changes, except when the proxy has no owner key yet: the key that comes later must take it.
 

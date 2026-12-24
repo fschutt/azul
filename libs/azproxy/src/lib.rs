@@ -84,6 +84,8 @@ pub mod firstrun_order;
 pub mod follow;
 pub mod help;
 #[cfg(feature = "server")]
+pub mod fault;
+#[cfg(feature = "server")]
 pub mod functions;
 pub mod home;
 pub mod lock;

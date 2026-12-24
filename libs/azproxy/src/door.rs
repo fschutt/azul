@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_contain::Wall;
+
 /// The device and the number of a socket.
 pub type Mark = (u64, u64);
 
@@ -248,7 +250,7 @@ fn accept(listener: &UnixListener, stop: &AtomicBool, name: &'static str, most: 
             }
         }
         let serve = Arc::clone(serve);
-        let started = thread::Builder::new().name(name.to_string()).spawn(move || serve(stream, &guest));
+        let started = thread::Builder::new().name(name.to_string()).spawn(move || crate::fault::hold(&Wall::new(), format_args!("one connection of {name}"), || serve(stream, &guest)));
         if let Err(error) = started {
             eprintln!("azproxy: {name}: no thread for a connection: {error}");
         }
