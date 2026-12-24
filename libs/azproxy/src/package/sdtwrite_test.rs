@@ -50,10 +50,14 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
     assert_eq!(runtime_line(), "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c\" }", "the pin of the template php");
 }
 
+/// The line of the file that begins with `key`.
+fn line(text: &str, key: &str) -> String {
+    text.lines().find(|line| line.starts_with(key)).unwrap_or_default().to_string()
+}
+
 #[test]
 fn an_installer_in_a_folder_of_the_site_is_reached_by_no_visitor() {
     let spec = |found: &Detection| sdt_toml(&Spec { name: "shop", host: "shop.example.test", detection: found, rules: &Rules::default(), statics: Vec::new(), health: "/index.php".into(), allow: Vec::new(), set_up: false, uses_database: true });
-    let line = |text: &str, key: &str| text.lines().find(|line| line.starts_with(key)).unwrap_or_default().to_string();
     let mut found = detection(Framework::RawPhp, "", 0);
     let plain = spec(&found);
     parses(&plain);
