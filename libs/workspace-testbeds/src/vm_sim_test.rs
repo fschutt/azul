@@ -103,7 +103,7 @@ fn a_refusal_and_a_wrong_token_leave_the_server_in_the_list() {
         let account = Account::new(dialect);
         account.sim.trouble_next(Trouble::Refuses(423));
         assert!(matches!(account.end(TOKEN), Deletion::Failed(_)), "{dialect:?}");
-        assert!(matches!(account.end("another-token-0123456789"), Deletion::Failed(words) if words.key == "azworkspace-vm-err-token"));
+        assert!(matches!(account.end("another-token-0123456789"), Deletion::ByHand(words) if words.key == "azworkspace-vm-err-token"));
         assert_eq!((account.names().len(), account.state()), (2, VmState::Ready));
     }
 }

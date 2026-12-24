@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_page_sheets",
-    "description": "What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.",
+    "description": "What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, and the question before a page is taken out.",
     "only_on": [
       "linux",
       "windows",
@@ -534,54 +534,6 @@
       {
         "op": "print",
         "text": "SHOT Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-pages-vm-add"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-role-pages"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-role-runner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-role-mail"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-name"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Add a web server: the form of a server with Web pages chosen, its name and address in it"
       },
       {
         "op": "take_screenshot"

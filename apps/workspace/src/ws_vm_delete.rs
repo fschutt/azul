@@ -67,7 +67,8 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, seq: u64) -> Vec<Dom> {
         return vec![muted(&t("azworkspace-vmp-end-none")), controls(vec![cancel])];
     };
     let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(plain(&say(&order.confirm_words())));
+    let by_hand = ws.vm.by_hand == Some(seq);
+    rows.push(plain(&say(&order.confirm_words(if by_hand { Ending::ByHand } else { Ending::AtProvider }))));
     if let Some(server) = server_of(ws, intent) {
         let lines = ws.workspace.on_server(&server.id).lines();
         if !lines.is_empty() {
@@ -81,7 +82,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, seq: u64) -> Vec<Dom> {
     rows.push(plain(&t_args("azworkspace-vmp-end-type", &[("name", Arg::from(intent.name.as_str()))])));
     rows.push(field(app, Field::VmEndName, &ws.drafts.vm_end_name, "azworkspace-vmp-end-name", "azworkspace-vmp-end-name-placeholder", "workspace-order-end-name", "gap: 3px;"));
     // only the person can end it: the last button closes the order on the word of the person
-    let (label, id, press) = if ws.vm.by_hand == Some(seq) { ("azworkspace-vmp-end-gone", "workspace-order-end-gone", act(VmAct::Gone(seq))) } else { ("azworkspace-vmp-end-go", "workspace-order-end-go", act(VmAct::End(order.shown()))) };
+    let (label, id, press) = if by_hand { ("azworkspace-vmp-end-gone", "workspace-order-end-gone", act(VmAct::Gone(seq))) } else { ("azworkspace-vmp-end-go", "workspace-order-end-go", act(VmAct::End(order.shown()))) };
     let end = if ws.vm.ending.is_none() { danger(app, label, id, press) } else { idle_button(app, label, id, press, "azworkspace-busy") };
     let console = t_args("azworkspace-vmp-end-console", &[("provider", Arg::from(intent.provider.display()))]);
     rows.push(controls(vec![cancel, button_text(app, &console, "workspace-order-end-console", Act::OpenUrl(intent.provider.console().to_string())), end]));

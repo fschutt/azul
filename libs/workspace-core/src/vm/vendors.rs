@@ -74,12 +74,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The price of a month as digits (`5.99`).
-    #[must_use]
-    pub fn price(&self) -> String {
-        format!("{}.{:02}", self.cents / 100, self.cents % 100)
-    }
-
     /// The price without tax in hundredths of a euro, roughly: what [`super::list::Sort::Price`] compares.
     #[must_use]
     pub const fn net_euro_cents(&self) -> u64 {

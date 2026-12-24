@@ -72,7 +72,7 @@ fn end(fake: &Fake, journal: &VmJournal<'_>, seq: u64) -> Deletion {
 }
 
 fn refused() -> Said {
-    Err(NotDeleted::Refused(Words::new("azworkspace-vm-err-token")))
+    Err(NotDeleted::Refused(Words::new("azworkspace-vm-err-rate")))
 }
 
 fn no_answer() -> Said {
@@ -88,7 +88,7 @@ fn a_delete_needs_its_own_confirmation_and_takes_the_key_with_it() {
     let order = DeleteOrder::from_intent(&intent).unwrap();
     let shown = order.shown();
     assert_eq!((shown.provider.as_str(), shown.name.as_str(), shown.address.as_str()), ("Hetzner Cloud", "azlin-000001", "203.0.113.10"));
-    assert_eq!(order.confirm_words().key, "azworkspace-vm-delete-confirm");
+    assert_eq!(order.confirm_words(Ending::AtProvider).key, "azworkspace-vm-delete-confirm");
     let mut wrong = shown.clone();
     wrong.address = "203.0.113.11".to_string();
     assert_eq!(ConfirmedDelete::press(&order, &wrong).unwrap_err().key, "azworkspace-vm-end-mismatch");
@@ -194,12 +194,22 @@ fn a_server_without_a_number_is_ended_by_hand_and_nothing_is_sent() {
     let fake = Fake::new(Ok(Deleted::Done));
     let intent = journal.intent(1).unwrap();
     assert_eq!(intent.ending(), Ending::ByHand);
-    assert_eq!(DeleteOrder::from_intent(&intent).unwrap().confirm_words().key, "azworkspace-vm-unknown");
+    assert_eq!(DeleteOrder::from_intent(&intent).unwrap().confirm_words(Ending::ByHand).key, "azworkspace-vm-end-by-hand");
     assert!(matches!(end(&fake, &journal, 1), Deletion::ByHand(words) if words.key == "azworkspace-vm-end-by-hand"));
     assert!(fake.calls().is_empty());
     assert_eq!(journal.intent(1).unwrap(), intent);
     journal.gone(1).unwrap();
     assert_eq!(journal.intent(1).unwrap().ending(), Ending::Over);
+}
+
+#[test]
+fn a_token_that_no_longer_counts_leaves_the_end_to_the_person_and_the_list_as_it_was() {
+    let store = holding(vec![at_hetzner(1, VmState::Ready, Some("42"))]);
+    let journal = VmJournal::new(&store);
+    let fake = Fake::new(Err(NotDeleted::ByHand(Words::new("azworkspace-vm-err-token"))));
+    assert!(matches!(end(&fake, &journal, 1), Deletion::ByHand(words) if words.key == "azworkspace-vm-err-token"));
+    let after = journal.intent(1).unwrap();
+    assert_eq!((after.state, after.delete_lost), (VmState::Ready, false));
 }
 
 #[test]

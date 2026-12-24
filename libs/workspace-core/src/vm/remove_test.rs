@@ -59,7 +59,7 @@ fn a_key_that_stays_does_not_make_a_deleted_server_exist() {
 }
 
 #[test]
-fn a_refusal_is_a_refusal_in_the_form_of_each_provider_and_the_key_stays() {
+fn a_token_that_no_longer_counts_leaves_the_server_to_the_person_and_the_key_stays() {
     let answers: [(ProviderId, Value); 4] = [
         (ProviderId::Hetzner, json!({ "error": { "code": "unauthorized", "message": "unable to authenticate" } })),
         (ProviderId::Vultr, json!({ "error": "Invalid API token.", "status": 401 })),
@@ -68,7 +68,7 @@ fn a_refusal_is_a_refusal_in_the_form_of_each_provider_and_the_key_stays() {
     ];
     for (provider, body) in answers {
         let stub = Stub::new(move |_| reply(401, &body));
-        let Err(NotDeleted::Refused(words)) = at(&stub, provider).delete("42", Some("7")) else { panic!("{provider:?}") };
+        let Err(NotDeleted::ByHand(words)) = at(&stub, provider).delete("42", Some("7")) else { panic!("{provider:?}") };
         assert_eq!((words.key.as_str(), words.get("provider")), ("azworkspace-vm-err-token", Some(provider.display())));
         assert_eq!(stub.calls().len(), 1, "the key stays while the server does");
     }
@@ -86,10 +86,16 @@ fn a_failure_on_the_providers_side_and_a_lost_answer_may_have_deleted_it() {
 }
 
 #[test]
+fn a_provider_that_asks_to_wait_did_nothing_and_may_do_it_later() {
+    let stub = Stub::new(|_| reply(429, &json!({ "error": { "code": "rate_limit_exceeded", "message": "limit" } })));
+    assert!(matches!(at(&stub, ProviderId::Hetzner).delete("42", None), Err(NotDeleted::Refused(words)) if words.key == "azworkspace-vm-err-rate"));
+}
+
+#[test]
 fn an_id_that_could_bend_a_path_is_refused_before_any_call() {
     let stub = Stub::new(|_| empty(204));
     for bad in ["", "..", "1/../2", "1?x=y", "1 2", "1%2f2"] {
-        assert!(matches!(at(&stub, ProviderId::Vultr).delete(bad, None), Err(NotDeleted::Refused(_))), "{bad:?}");
+        assert!(matches!(at(&stub, ProviderId::Vultr).delete(bad, None), Err(NotDeleted::ByHand(_))), "{bad:?}");
     }
     assert!(stub.calls().is_empty());
     // a key id that could do it is not sent, and the server is deleted all the same

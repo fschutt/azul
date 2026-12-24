@@ -296,15 +296,14 @@ impl DeleteOrder {
         ShownDelete { provider: self.intent.provider.display().to_string(), name: self.intent.name.clone(), address: self.intent.ipv4.clone().unwrap_or_default() }
     }
 
-    /// The sentence of the confirmation screen.
+    /// The sentence of the confirmation screen: what the app is about to do, or, for `Ending::ByHand`, what the person does.
     #[must_use]
-    pub fn confirm_words(&self) -> Words {
+    pub fn confirm_words(&self, how: Ending) -> Words {
         let shown = self.shown();
-        let key = match self.intent.ending() {
-            Ending::AtProvider => "azworkspace-vm-delete-confirm",
-            Ending::ByHand | Ending::Over => "azworkspace-vm-unknown",
-        };
-        Words::new(key).arg("name", &shown.name).arg("provider", &shown.provider).arg("address", &shown.address)
+        match how {
+            Ending::AtProvider => Words::new("azworkspace-vm-delete-confirm").arg("name", &shown.name).arg("provider", &shown.provider).arg("address", &shown.address),
+            Ending::ByHand | Ending::Over => by_hand_words(&shown.name, &shown.provider),
+        }
     }
 }
 
@@ -328,6 +327,11 @@ impl ConfirmedDelete {
     }
 }
 
+/// The person deletes the server `name` on the page of `provider` and says so in the app.
+fn by_hand_words(name: &str, provider: &str) -> Words {
+    Words::new("azworkspace-vm-end-by-hand").arg("name", name).arg("provider", provider)
+}
+
 /// What a delete came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Deletion {
@@ -336,8 +340,8 @@ pub enum Deletion {
     /// The provider knows no such server with this token, and nothing says that an earlier delete did it: a token of another project or
     /// account gives the same answer. The order stays as it was, and the person looks at the account.
     NotKnown(Words),
-    /// The app cannot ask the provider: no token is kept, or the number of the server was never known. Nothing was sent. The person ends the
-    /// server on the page of the provider and says so here.
+    /// The app cannot do it: no token is kept, the provider does not take the one that is, or the number of the server was never known.
+    /// The person ends the server on the page of the provider and says so here.
     ByHand(Words),
     /// Nothing was sent: the order is not in the list, or the list cannot be saved.
     Refused(Words),
@@ -349,7 +353,7 @@ impl Deletion {
     /// The app cannot ask `provider` about the server `name`.
     #[must_use]
     pub fn by_hand(provider: ProviderId, name: &str) -> Deletion {
-        Deletion::ByHand(Words::new("azworkspace-vm-end-by-hand").arg("name", name).arg("provider", provider.display()))
+        Deletion::ByHand(by_hand_words(name, provider.display()))
     }
 }
 
@@ -393,6 +397,11 @@ pub fn delete(at: &dyn Remover, confirmed: ConfirmedDelete, journal: &VmJournal<
             // drop: the list says `Deleting` then, which keeps the server in it
             let _ = journal.change(wanted.seq, |i| (i.state, i.delete_lost) = (before, false));
             Deletion::Failed(words)
+        }
+        Err(NotDeleted::ByHand(words)) => {
+            // drop: the list says `Deleting` then, which keeps the server in it
+            let _ = journal.change(wanted.seq, |i| (i.state, i.delete_lost) = (before, false));
+            Deletion::ByHand(words)
         }
         Err(NotDeleted::NoAnswer(words)) => {
             // drop: without the mark the next try asks the person instead of taking the server for deleted

@@ -19,8 +19,11 @@ use crate::{limits::Limits, stalwart_plan::Secret, words::Words};
 /// Why there is no deletion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotDeleted {
-    /// Nothing was sent, or the provider said that it did nothing.
+    /// Nothing was sent, or the provider said that it did nothing. The same call may do it later.
     Refused(Words),
+    /// The same, and no try with what is kept here will ever do it: the provider does not take the token, or the number of the
+    /// server is no number. The person ends the server on the page of the provider.
+    ByHand(Words),
     /// The answer was lost, or the provider failed on its side: it may have done it.
     NoAnswer(Words),
 }
@@ -113,7 +116,7 @@ impl Remover for ServerApi<'_> {
     }
 
     fn delete(&self, id: &str, key_id: Option<&str>) -> Result<Deleted, NotDeleted> {
-        let id = path_id(id).map_err(NotDeleted::Refused)?;
+        let id = path_id(id).map_err(NotDeleted::ByHand)?;
         let reply = self.api.delete(&format!("{}/{id}", self.place.servers)).map_err(|lost| match lost {
             Lost::NotSent(words) => NotDeleted::Refused(words),
             Lost::NoAnswer(words) => NotDeleted::NoAnswer(words),
@@ -128,9 +131,8 @@ impl Remover for ServerApi<'_> {
             let words = self.api.failure_words(error);
             return Err(match kind {
                 ErrorKind::ServerSide | ErrorKind::Other => NotDeleted::NoAnswer(words),
-                ErrorKind::InvalidToken
-                | ErrorKind::NoPermission
-                | ErrorKind::NeedsAccountStep
+                ErrorKind::InvalidToken | ErrorKind::NoPermission => NotDeleted::ByHand(words),
+                ErrorKind::NeedsAccountStep
                 | ErrorKind::QuotaExceeded
                 | ErrorKind::Unavailable
                 | ErrorKind::RateLimited

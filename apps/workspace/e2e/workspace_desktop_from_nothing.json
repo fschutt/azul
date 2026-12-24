@@ -107,12 +107,12 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
+        "path": "result.flow",
+        "equals": "server"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-other"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-own"
       },
       {
         "op": "azworkspace_scene",
@@ -133,7 +133,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-key-other"
+        "selector": "#workspace-key-paste"
       },
       {
         "op": "print",
