@@ -45,6 +45,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
     std::fs::write(tools.join(hex), b"webc").unwrap();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{hex}") };
+    plan.run.env.extend([("MAIL_ENCRYPTION", ""), ("TITLE", " Kestrel ")].map(|(name, value)| (name.to_string(), value.to_string())));
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string(), "-t".to_string(), "/app".to_string()];
     let secrets_dir = scratch.path().join("secrets");
@@ -59,7 +60,10 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     // The engine reads it from a file that nobody else reads, and gives it to the guest; its own environment has none.
     let file = scratch.path().join("run/env-server");
     assert!(text.contains(&format!("--env-file {}", file.display())), "{text}");
-    assert!(std::fs::read_to_string(&file).unwrap().lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
+    let held = std::fs::read_to_string(&file).unwrap();
+    assert!(held.lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
+    // The engine refuses `--env NAME=` and would take the spaces away, so such a value is in the file too.
+    assert!(held.contains("MAIL_ENCRYPTION=\"\"\n") && held.contains("TITLE=\" Kestrel \"\n") && !text.contains("MAIL_ENCRYPTION") && !text.contains("TITLE"), "{text}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o400);
     assert!(line.env.iter().all(|(_, value)| !value.contains("the-secret-value")));
     assert!(line.env.iter().any(|(name, _)| name == "WASMER_CACHE_DIR"));

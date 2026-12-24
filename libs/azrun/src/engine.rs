@@ -115,7 +115,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
     for word in command {
         words.push(expand(word, &plan.host, port, &[])?);
     }
-    // Plain variables go on the line as --env; the ones that hold a secret go into the file that the engine reads.
+    // Plain variables go on the line as --env; the ones that hold a secret go into the file that the engine reads, with the ones that a line cannot hold.
     let mut plain: Vec<(String, String)> = Vec::new();
     let mut hidden: Vec<(String, String)> = Vec::new();
     for (name, value) in &plan.run.env {
@@ -171,6 +171,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
+            // The engine refuses a variable without a value on its line, and takes the spaces around a value away. From the file it gets both as they are.
+            let (plain, exact): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(_, value)| !value.is_empty() && value.trim() == value);
+            hidden.extend(exact);
             for (name, value) in &plain {
                 argv.push("--env".to_string());
                 argv.push(format!("{name}={value}"));
