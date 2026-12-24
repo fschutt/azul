@@ -64,7 +64,7 @@ fn a_name_with_an_address_of_every_server_that_answered_has_no_dns_line() {
 fn a_missing_address_and_a_stranger_are_named_with_the_install_that_writes_the_records() {
     let servers = [seen("fra1", "203.0.113.10", true), seen("sfo1", "198.51.100.7", true)];
     let line = status_line("main.example.org", "main", &addresses(&["203.0.113.10", "192.0.2.99"]), &servers).unwrap();
-    assert_eq!(line, "DNS: main.example.org lacks A 198.51.100.7 of sfo1; has 192.0.2.99, which is no server of main. Fix: azproxy install --ssh root@203.0.113.10 --network main --token - < TOKEN-FILE\n");
+    assert_eq!(line, "DNS: main.example.org lacks A 198.51.100.7 of sfo1; has 192.0.2.99, which is no server of main. Fix: azproxy install root@203.0.113.10 --network main --token - < TOKEN-FILE\n");
 }
 
 #[test]
@@ -255,5 +255,5 @@ mod cloudflare {
 fn a_name_with_no_address_says_so() {
     let servers = [seen("fra1", "203.0.113.10", true)];
     let line = status_line("main.example.org", "main", &[], &servers).unwrap();
-    assert!(line.starts_with("DNS: main.example.org has no address; lacks A 203.0.113.10 of fra1. Fix: azproxy install --ssh root@203.0.113.10"), "{line}");
+    assert!(line.starts_with("DNS: main.example.org has no address; lacks A 203.0.113.10 of fra1. Fix: azproxy install root@203.0.113.10"), "{line}");
 }

@@ -196,7 +196,7 @@ fn the_picture_ranks_the_servers_by_the_distance_of_their_places_and_names_who_o
     assert_eq!(mesh.orders, [("a.test".to_string(), orderer::orderer(&names, "a.test").unwrap().to_string()), ("b.test".to_string(), orderer::orderer(&names, "b.test").unwrap().to_string())]);
     let lines = mesh.lines();
     assert!(lines.contains(&format!("us-east    San Francisco (37.77,-122.42); nearest: eu-west {}, ap-south {}\n", km_text(san_francisco.distance_km(&frankfurt)), km_text(san_francisco.distance_km(&singapore)))), "{lines}");
-    assert!(lines.contains("web4       no place given: azproxy install --ssh USER@HOST --name web4 --location LAT,LON\n"), "{lines}");
+    assert!(lines.contains("web4       no place given: azproxy install USER@HOST --name web4 --location LAT,LON\n"), "{lines}");
     assert!(lines.contains("Certificates are ordered: a.test by "), "{lines}");
     let json = mesh.to_json();
     assert_eq!(json["network"], "main");

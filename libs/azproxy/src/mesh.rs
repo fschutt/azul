@@ -214,7 +214,7 @@ impl Mesh {
                         if nearest.is_empty() { place.words() } else { format!("{}; nearest: {}", place.words(), nearest.join(", ")) }
                     }
                     (None, Some(problem)) => format!("the place file cannot be read ({problem})"),
-                    (None, None) => format!("no place given: azproxy install --ssh USER@HOST --name {} --location LAT,LON", member.name),
+                    (None, None) => format!("no place given: azproxy install USER@HOST --name {} --location LAT,LON", member.name),
                 };
                 text.push_str(&format!("  {:<width$}   {what}\n", member.name));
             }

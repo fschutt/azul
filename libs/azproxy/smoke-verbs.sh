@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The verbs of the list, against the sshd of a CI runner: install without --key (the key of ~/.ssh), install --lan, list
-# --json, update for one proxy and for all, discover and announce on the runner's own network, and remove (refused while a
+# --json, install again over a server that is there, discover and announce on the runner's own network, and remove (refused while a
 # proxy is in a network; then the service is stopped and does not start again, nothing on the server is deleted). Two proxies
 # are installed as in smoke-rollout.sh (the first has the old names, the second is an instance). It edits ~/.ssh, adds two
 # users and two services, and opens two ports. Runners only. Run it on its own runner.
@@ -68,16 +68,10 @@ if "$azproxy" install --server nope --binary "$server" > "$base/nope.log" 2>&1; 
 has 'no server "nope"' "$base/nope.log"
 test ! -e "$AZPROXY_HOME/lock" || { echo "FAIL: the lock of the folder was not put back"; exit 1; }
 
-echo "== update: one proxy, then all of them, and as JSON"
-"$azproxy" update one --binary "$server" > "$base/update1.log" 2>&1 || { cat "$base/update1.log"; exit 1; }
-cat "$base/update1.log"
-has 'unchanged: it was as wanted' "$base/update1.log"
-"$azproxy" update --binary "$server" > "$base/update2.log" 2>&1 || { cat "$base/update2.log"; exit 1; }
-cat "$base/update2.log"
-has '2 of 2 servers have the new version' "$base/update2.log"
-"$azproxy" update --json --binary "$server" > "$base/update.json" 2> "$base/update.err" || { cat "$base/update.json" "$base/update.err"; exit 1; }
-cat "$base/update.json"
-has '"ok": true' "$base/update.json"
+echo "== install again over a server that is there: it stays as it was wanted"
+"$azproxy" install --ssh "$login" --name one --binary "$server" > "$base/again.log" 2>&1 || { cat "$base/again.log"; exit 1; }
+cat "$base/again.log"
+has 'unchanged: it was as wanted' "$base/again.log"
 test "$(active azproxy.service)" = active
 test "$(active azproxy-two.service)" = active
 
@@ -157,4 +151,4 @@ has 'one-' "$base/removed.log"
 has 'two-' "$base/removed.log"
 if "$azproxy" remove one --yes > "$base/remove-again.log" 2>&1; then echo "FAIL: a proxy that was removed was removed again"; exit 1; fi
 has 'there is no proxy' "$base/remove-again.log"
-echo "ok: install without --key, with --lan and with --server, list --json, status (short, json and long), update, discover and announce, remove, and remove --uninstall"
+echo "ok: install without --key, with --lan and with --server, list --json, status (short, json and long), discover and announce, remove, and remove --uninstall"

@@ -284,7 +284,7 @@ fn servers_that_this_computer_has_no_login_for_are_named_with_what_to_do() {
     assert_eq!(leave(&servers, &second, "one", now).unwrap(), ["two"], "two has no login here, so it was not told");
     let failure = proxylist::publish_now(&servers, &second, "main").unwrap_err();
     assert_eq!((failure.code.as_str(), proxylist::last_change(&second, "main").unwrap()), ("nobody-says", proxylist::Change::HereOnly));
-    assert!(failure.message.contains("has no login for the servers") && failure.message.ends_with("Next: azproxy install --ssh USER@SERVER --name two --network main"), "{}", failure.message);
+    assert!(failure.message.contains("has no login for the servers") && failure.message.ends_with("Next: azproxy install USER@SERVER --name two --network main"), "{}", failure.message);
 }
 
 /// The last server of a network was taken out while it did not answer. Later it is told, and does not go on as a network of its own.

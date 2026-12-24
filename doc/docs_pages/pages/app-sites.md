@@ -14,10 +14,10 @@ A site whose app has a setup step (`run.setup`) is closed until the step has run
 
 ## Set up
 
-1. Install the proxy with the runner. `--runner-files` names the folder with `azrun-<triple>` and `wasmer-<triple>` for the server, and a folder `tools` with the packages that the site names. The default is the folder of this program:
+1. Install the proxy with the runner. azrun, its engine and PHP come from the newest signed release. `--runner-files DIR` takes them from a folder of your own: `azrun-<triple>` and `wasmer-<triple>` for the server, and a folder `tools` with the packages that the site names:
 
 ```bash
-azproxy install --server pages --public --runner --runner-files ~/azrun-files
+azproxy install --server pages --public --runner
 ```
 
 2. Write the folder of the template:

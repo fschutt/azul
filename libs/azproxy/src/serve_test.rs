@@ -10,7 +10,7 @@ use azul_storage::{testing::TempDir, Credentials};
 
 use super::*;
 use crate::{
-    fixtures::{container, keyset, open, put, small_site, Keyset, SITE},
+    fixtures::{container, keyset, put, small_site, Keyset, SITE},
     link::PublicLink,
     link_sim::{Fault, LinkSim},
     place::{Place, Source},

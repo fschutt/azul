@@ -180,7 +180,7 @@ pub fn status_line(name: &str, network: &str, found: &[IpAddr], servers: &[Seen]
     // A server that answered writes the records of the whole network again; the token comes on the standard input only.
     if found.is_empty() || !lacking.is_empty() || !strangers.is_empty() {
         if let Some(server) = servers.iter().find(|server| server.answered) {
-            fixes.push(format!("azproxy install --ssh {} --network {network} --token - < TOKEN-FILE", server.login));
+            fixes.push(format!("azproxy install {} --network {network} --token - < TOKEN-FILE", server.login));
         }
     }
     let fix = if fixes.is_empty() { String::new() } else { format!(". Fix: {}", fixes.join(" ; ")) };

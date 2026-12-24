@@ -845,3 +845,77 @@ fn a_package_that_cannot_be_written_changes_nothing() {
     assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Php, "8.4")]).unwrap_err().code, "disk");
     assert_eq!(server.files(), before);
 }
+
+// ---- the command ----
+
+/// Runs `azproxy update` for the servers and gives the status, the output and the lines beside it.
+fn told(world: &World, ssh: &Scripted, servers: &[&str], wish: Wish, json: bool) -> (Result<i32, Failure>, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = command(ssh, &world.home, &world.source, &names(servers), wish, json, &mut out, &mut err);
+    (status, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn an_update_says_from_which_version_to_which_and_a_check_changes_nothing() {
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), lost()]);
+    let world = World::new(&ssh);
+    let (status, out, err) = told(&world, &ssh, &["a", "b"], Wish::Check, false);
+    assert!(out.starts_with("a  azproxy 0.2.0 -> 0.3.0\nb  no answer: ") && out.ends_with("\nNext: azproxy update\n"), "{out}");
+    assert_eq!((status.unwrap(), err.as_str()), (exit::TRY_LATER, ""), "one of the servers was not asked");
+    assert_eq!((ssh.scripts().len(), ssh.copies().len()), (2, 0), "each server was looked at once, and nothing was sent");
+}
+
+#[test]
+fn an_update_of_servers_that_have_the_release_sends_nothing() {
+    let ssh = Scripted::new(7);
+    let world = World::new(&ssh);
+    let ssh = ssh.answering(vec![look_of(&world.new), look_of(&world.new)]);
+    let (status, out, _) = told(&world, &ssh, &["a", "b"], Wish::Update, false);
+    assert_eq!((status.unwrap(), out.as_str()), (exit::OK, "a  up to date (0.3.0)\nb  up to date (0.3.0)\n"));
+    assert_eq!((ssh.scripts().len(), ssh.copies().len()), (2, 0));
+}
+
+#[test]
+fn an_update_with_json_is_one_object_with_a_row_for_each_server() {
+    let ssh = Scripted::new(7);
+    let world = World::new(&ssh);
+    let ssh = ssh.answering(vec![look_of(&world.new), look_of(OLD_SHA)]);
+    let (status, out, err) = told(&world, &ssh, &["a", "b"], Wish::Check, true);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((status.unwrap(), &value["release"], &value["servers"][0]["state"], &value["servers"][1]["state"]), (exit::OK, &"0.3.0".into(), &"current".into(), &"outdated".into()));
+    assert_eq!(value["servers"][1]["message"], "azproxy 0.2.0 -> 0.3.0");
+    assert!(out.starts_with("{\n  \"") && out.ends_with("\n}\n") && err.starts_with("a  up to date"), "{out}{err}");
+}
+
+#[test]
+fn a_rollback_of_a_server_that_keeps_nothing_says_so_and_ends_with_its_status() {
+    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), output(48, "", "AZ-ERROR=nothing-kept\n"), output(0, "", "")]);
+    let world = World::new(&ssh);
+    let (status, out, _) = told(&world, &ssh, &["a"], Wish::Back, false);
+    assert_eq!(status.unwrap(), exit::REFUSED);
+    assert_eq!(out, "a  not changed: the server keeps no older program to go back to\nNext: azproxy status\n");
+}
+
+#[test]
+fn a_computer_without_servers_is_told_how_to_add_one() {
+    let ssh = Scripted::new(7);
+    let failure = told(&World::new(&ssh), &ssh, &[], Wish::Update, false).0.unwrap_err();
+    assert_eq!((failure.code.as_str(), failure.exit), ("no-proxies", exit::REFUSED));
+    assert!(failure.message.contains("azproxy install USER@HOST"), "{}", failure.message);
+}
+
+/// The runner is one step with its engine and its PHP; a server without it has only azproxy to bring forward.
+#[test]
+fn every_way_a_server_can_stand_has_its_word() {
+    let ssh = Scripted::new(7);
+    let world = World::new(&ssh);
+    let seen = |text: &str| crate::fleet::parse_look(&Output { stdout: text.to_string(), ..Output::default() });
+    let of = |text: &str| Way::of(Ok(seen(text)), &world.release);
+    let new = &world.new;
+    assert_eq!(of(&format!("ARCH=x86_64\nAZPROXY_SHA={new}\nAZPROXY_VERSION=azproxy 0.3.0\n")), Way::Newest);
+    assert_eq!(of(&format!("ARCH=x86_64\nAZPROXY_SHA={OLD_SHA}\nAZPROXY_VERSION=azproxy 0.3.0\n")), Way::Forward("azproxy 0.3.0 -> another build of 0.3.0".to_string()));
+    assert_eq!(of("ARCH=x86_64\n"), Way::NoProgram, "azproxy is not there");
+    assert_eq!(of("ARCH=riscv64\nAZPROXY_VERSION=azproxy 0.2.0\n"), Way::NoProgram);
+    let words: Vec<&str> = [Way::Newest, Way::Forward(String::new()), Way::NoProgram, Way::Silent(Failure::new(exit::TRY_LATER, "ssh", "off"))].iter().map(Way::word).collect();
+    assert_eq!(words, ["current", "outdated", "no-program", "no-answer"]);
+}

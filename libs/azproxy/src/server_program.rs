@@ -147,6 +147,18 @@ impl Release {
         self.needs_client > CLIENT_LEVEL
     }
 
+    /// Refuses a release that this program is too old for.
+    ///
+    /// # Errors
+    ///
+    /// (2, `needs-newer`) as [`Release::needs_newer`].
+    pub fn usable(&self) -> Result<(), Failure> {
+        if self.needs_newer() {
+            return Err(refused("needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", self.version)));
+        }
+        Ok(())
+    }
+
     /// The file of `part` for a server of `triple`, when the release has one.
     #[must_use]
     pub fn file(&self, part: Part, triple: &str) -> Option<&Listed> {
@@ -357,9 +369,7 @@ pub fn program(source: &ServerSource, release: &Release, part: Part, triple: &st
 /// manifest that is older than one that was seen (nothing is kept then); (74) the disk.
 pub fn fetch(source: &ServerSource, triple: &str) -> Result<PathBuf, Failure> {
     let release = newest(source)?;
-    if release.needs_newer() {
-        return Err(refused("needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
-    }
+    release.usable()?;
     program(source, &release, Part::Proxy, triple)
 }
 

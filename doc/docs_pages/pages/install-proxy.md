@@ -26,7 +26,7 @@ One proxy serves many sites, each by its host. A site has its own folder, `/var/
 2. Install the proxy. `--public` turns HTTPS on for every address, on port 443, with port 80 for the redirect:
 
 ```bash
-azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --public
+azproxy install root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --public
 ```
 
 The terminal shows the fingerprint of the host key and asks you to confirm it. `--host-key SHA256:...` takes the fingerprint as your provider shows it and asks nothing.
@@ -50,9 +50,10 @@ azproxy list
 azproxy status
 ```
 
-Bring every proxy to the program on this computer:
+Bring your servers to the newest signed release. `--check` says what each one runs and changes nothing. `azproxy update` updates one server first, asks each of its sites again 20 seconds later, and then goes on with the others. When a site stops answering, the program of before runs again:
 
 ```bash
+azproxy update --check
 azproxy update
 ```
 
@@ -65,8 +66,8 @@ azproxy remove pages --uninstall
 Make a group of servers. A network is a name for proxies that get the same pages. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
 
 ```bash
-azproxy install --ssh root@203.0.113.7 --key ~/.ssh/id_ed25519 --name us-east --public --network main --location 37.77,-122.42 --label "San Francisco"
-azproxy install --ssh root@203.0.113.8 --key ~/.ssh/id_ed25519 --name eu-west --public --network main --location 52.52,13.40 --label "Berlin"
+azproxy install root@203.0.113.7 --key ~/.ssh/id_ed25519 --name us-east --public --network main --location 37.77,-122.42 --label "San Francisco"
+azproxy install root@203.0.113.8 --key ~/.ssh/id_ed25519 --name eu-west --public --network main --location 52.52,13.40 --label "Berlin"
 azproxy status --network main
 azproxy deploy ./site --network main
 ```
@@ -76,20 +77,20 @@ azproxy deploy ./site --network main
 Run a second proxy on one server. It gets the service `azproxy-NAME`, the user `azproxy-NAME`, the folder `/var/lib/azproxy-NAME` and the settings file `/etc/azproxy/azproxy-NAME.conf`:
 
 ```bash
-azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --instance two --port 8081
+azproxy install root@pages.example.org --key ~/.ssh/id_ed25519 --instance two --port 8081
 ```
 
 Make DNS records for a network. `--dns NAME` gives the network a name with an address record for each server, so a browser that finds one address dead tries the next. With `--token - < FILE` the records are written at Cloudflare. The token needs the permission Zone DNS Edit:
 
 ```bash
-azproxy install --ssh root@203.0.113.8 --name eu-west --public --network main --dns main.pages.example.org --token - < cloudflare-token.txt
+azproxy install root@203.0.113.8 --name eu-west --public --network main --dns main.pages.example.org --token - < cloudflare-token.txt
 ```
 
 Find a machine on your local network, for debugging:
 
 ```bash
 azproxy discover
-azproxy install --ssh USER@NAME --lan
+azproxy install USER@NAME --lan
 ```
 
 ## Reference
@@ -122,7 +123,7 @@ Other verbs:
 
 - `azproxy network create NAME [PROXY...]`, `network add NAME PROXY...`, `network remove NAME PROXY...`, `network list`, `network show NAME`: edit the networks by hand. A network holds at most 15 proxies; a proxy may be in two networks.
 - `azproxy list [--json]`: the proxies installed from this computer.
-- `azproxy update [NAME...] [--binary FILE]`: run `install` again for each proxy.
+- `azproxy update [NAME... | --network NAME] [--check | --rollback] [--json]`: bring all your servers, the named ones or those of a network to the newest signed release. `--rollback` starts the programs again that ran before the last update. For a program that you built yourself, run `azproxy install USER@HOST --binary FILE` again.
 - `azproxy remove NAME [--uninstall | --forget] [--yes] [--token -]`: stop a proxy and take it out of your list. A proxy that leaves a network is taken out of the network, and the other servers get the list without it.
 - `azproxy discover [--seconds N]` and `azproxy announce [--name NAME] [--ssh-port N] [--port N] [--seconds N]`: find machines on the local network (UDP port 47317).
 

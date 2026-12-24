@@ -16,7 +16,7 @@
 //!
 //! It can be run again and again: what is as wanted is left alone, and a program that changed restarts the service.
 //!
-//! AzWorkspace has no folder with the files: [`add`] takes them from the signed release.
+//! The files come from the signed release, or from a folder that a person names ([`Stock`]).
 
 use std::path::{Path, PathBuf};
 
@@ -35,7 +35,7 @@ use crate::{
     install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
     random::hex_token,
     remote::{link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
-    server_program::{program, Part, Release, ServerSource},
+    server_program::{newest, program, Part, Release, ServerSource},
     unit::{Instance, Mode},
 };
 
@@ -60,23 +60,84 @@ pub struct Files {
 ///
 /// A failure (2) that says which file is missing and how to make it, or that the folder `tools/` holds more files than one install puts
 /// in the tools folder.
-pub fn find_files(folder: Option<&Path>, triple: &str) -> Result<Files, Failure> {
-    let Some(folder) = folder else { return Err(no_folder(triple)) };
-    let find = |name: String, how: &str| -> Result<PathBuf, Failure> {
+pub fn find_files(folder: &Path, triple: &str) -> Result<Files, Failure> {
+    let find = |name: String| -> Result<PathBuf, Failure> {
         let file = folder.join(&name);
         if file.is_file() {
             Ok(file)
         } else {
-            Err(Failure::new(exit::REFUSED, "no-runner-files", format!("there is no {name} in {}. {how}", folder.display())))
+            Err(Failure::new(exit::REFUSED, "no-runner-files", format!("there is no {name} in {}. Leave --runner-files out, and azproxy takes the app runner from the signed release", folder.display())))
         }
     };
-    let azrun = find(format!("azrun-{triple}"), &format!("Build it: cargo zigbuild --release --target {triple} -p azlin-azrun --features sandbox, and copy target/{triple}/release/azrun there as azrun-{triple}"))?;
-    let engine = find(format!("wasmer-{triple}"), "It is the engine that the tools store holds for this CPU")?;
+    let azrun = find(format!("azrun-{triple}"))?;
+    let engine = find(format!("wasmer-{triple}"))?;
     Ok(Files { azrun, engine, tools: tools_of(folder)? })
 }
 
-fn no_folder(triple: &str) -> Failure {
-    Failure::new(exit::REFUSED, "no-runner-files", format!("the runner is installed from a folder that holds azrun-{triple}, wasmer-{triple} and a folder tools with the packages: give it with --runner-files DIR"))
+/// Where the files of the runner come from.
+#[derive(Clone, Copy, Debug)]
+pub enum Stock<'a> {
+    /// A folder of this computer, laid out as [`find_files`] reads it.
+    Folder(&'a Path),
+    /// The newest signed release.
+    Release(&'a ServerSource),
+}
+
+impl<'a> Stock<'a> {
+    /// The folder `named` by the person, else the folder `beside` this program when a runner and an engine lie in it, else the release. The
+    /// server is not asked anything for it.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) for a folder that is none or holds too many packages, and for a build that cannot check a release.
+    pub fn find(named: Option<&'a Path>, beside: Option<&'a Path>, source: Option<&'a ServerSource>) -> Result<Stock<'a>, Failure> {
+        if let Some(folder) = named.or_else(|| beside.filter(|folder| holds_a_runner(folder))) {
+            check_folder(folder)?;
+            return Ok(Stock::Folder(folder));
+        }
+        source
+            .filter(|source| source.release.is_some())
+            .map(Stock::Release)
+            .ok_or_else(|| Failure::new(exit::REFUSED, "no-runner-files", "this build of azproxy has no key to check a release with: name a folder with azrun-TRIPLE, wasmer-TRIPLE and a folder tools with the packages: --runner-files DIR"))
+    }
+
+    /// Gets the files for the server described by `facts` and reads them once, before anything is copied to the server.
+    ///
+    /// # Errors
+    ///
+    /// As [`find_files`], [`of_release`] and the checks of the programs: a file that is missing, built for another CPU or larger than the cap.
+    pub fn prepare(self, facts: &Facts) -> Result<Prepared, Failure> {
+        let files = match self {
+            Stock::Folder(folder) => find_files(folder, facts.triple)?,
+            Stock::Release(source) => newest(source).and_then(|release| release.usable().and_then(|()| of_release(source, &release, facts.triple))).map_err(|failure| or_by_hand(failure, source, facts.triple))?,
+        };
+        read(files, &facts.arch)
+    }
+}
+
+fn holds_a_runner(folder: &Path) -> bool {
+    // drop: a folder beside the program that cannot be read offers no runner, and the signed release is taken
+    let names: Vec<String> = std::fs::read_dir(folder).map(|entries| entries.filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    ["azrun-", "wasmer-"].iter().all(|start| names.iter().any(|name| name.starts_with(start)))
+}
+
+/// The three files of the runner in `release`, fetched where this computer does not keep them yet: azrun, its engine and PHP.
+///
+/// # Errors
+///
+/// As [`program`].
+fn of_release(source: &ServerSource, release: &Release, triple: &str) -> Result<Files, Failure> {
+    let [azrun, engine, php] = [Part::Runner, Part::Engine, Part::Php].map(|part| program(source, release, part, triple));
+    Ok(Files { azrun: azrun?, engine: engine?, tools: vec![php?] })
+}
+
+/// Without a way to the download, the sentence says which files a person can bring.
+fn or_by_hand(failure: Failure, source: &ServerSource, triple: &str) -> Failure {
+    if failure.code != "source-unreachable" {
+        return failure;
+    }
+    let message = format!("{}. From another computer: the files stand in {}/azproxy/manifest. Put them into one folder as azrun-{triple}, wasmer-{triple} and tools/php, and add --runner-files DIR", failure.message, source.base.trim_end_matches('/'));
+    Failure { message, ..failure }
 }
 
 /// The packages of the folder `tools/` of `folder`, in the order of their names. A file whose name starts with a dot (`.DS_Store`, a
@@ -99,8 +160,7 @@ fn tools_of(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
 /// # Errors
 ///
 /// A failure (2) that names the folder and what to do.
-pub fn check_folder(folder: Option<&Path>) -> Result<(), Failure> {
-    let Some(folder) = folder else { return Err(no_folder("TRIPLE")) };
+fn check_folder(folder: &Path) -> Result<(), Failure> {
     if !folder.is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-runner-files", format!("{} is not a folder: give the folder that holds azrun-TRIPLE, wasmer-TRIPLE and tools with --runner-files DIR", folder.display())));
     }
@@ -128,20 +188,11 @@ impl Prepared {
     }
 }
 
-/// Looks for the files for the server described by `facts` and reads them once, before anything is copied to the server.
-///
-/// # Errors
-///
-/// As [`find_files`] and the checks of the programs: a file that is missing, built for another CPU or larger than the cap.
-pub fn prepare(folder: Option<&Path>, facts: &Facts) -> Result<Prepared, Failure> {
-    read(find_files(folder, facts.triple)?, &facts.arch)
-}
-
 /// Reads the files of the runner for a server of the CPU `arch`.
 ///
 /// # Errors
 ///
-/// As [`prepare`], for a file that is missing, built for another CPU or larger than the cap.
+/// A failure (2) for a file that is missing, built for another CPU or larger than the cap.
 pub fn read(files: Files, arch: &str) -> Result<Prepared, Failure> {
     let azrun_sha = digest_of(&files.azrun, Some(arch))?;
     let engine_sha = digest_of(&files.engine, Some(arch))?;
@@ -305,8 +356,8 @@ pub fn add(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: 
         fleet::Standing::Unknown if release.file(Part::Proxy, &seen.triple).is_none() => return Err(Failure::new(exit::REFUSED, "no-server-build", format!("the release {} has no program for a server like {name}", release.version))),
         fleet::Standing::Absent | fleet::Standing::Unknown => return Err(Failure::new(exit::REFUSED, "unknown-proxy", format!("{name} does not say which azproxy it runs: look at it with azproxy status"))),
     }
-    let [azrun, engine, php] = [Part::Runner, Part::Engine, Part::Php].map(|part| program(source, release, part, &seen.triple));
-    let prepared = read(Files { azrun: azrun?, engine: engine?, tools: vec![php?] }, seen.triple.split('-').next().unwrap_or_default())?;
+    // drop: a split has a first part always, and an empty CPU is refused by the check of the programs
+    let prepared = read(of_release(source, release, &seen.triple)?, seen.triple.split('-').next().unwrap_or_default())?;
     run(&remote, &instance, &prepared, rng, on)
 }
 

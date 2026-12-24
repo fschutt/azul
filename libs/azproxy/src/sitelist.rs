@@ -1219,7 +1219,7 @@ impl Listing {
             (None, None, _, _) if without.is_some() => without.map_or_else(String::new, |(host, renews)| if renews { format!("Next: azproxy cert {host} --acme{scope}") } else { format!("Next: azproxy cert{scope} --site {host} --cert FILE --key FILE") }),
             (None, None, Some(_), _) => "Next: azproxy site list".to_string(),
             (None, None, None, Some(_)) => "Next: azproxy site list".to_string(),
-            _ if total == 0 => "Next: azproxy install --ssh USER@HOST".to_string(),
+            _ if total == 0 => "Next: azproxy install USER@HOST".to_string(),
             _ => format!("Next: azproxy deploy FOLDER --site HOST{}", for_deploy(scope)),
         };
         text.push_str(&format!("{next}\n"));
@@ -1531,7 +1531,7 @@ mod remote_list {
             Scope::All => {
                 let all = home.names();
                 if all.is_empty() {
-                    return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no proxy on this computer. Install one: azproxy install --ssh USER@HOST"));
+                    return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no proxy on this computer. Install one: azproxy install USER@HOST"));
                 }
                 all
             }

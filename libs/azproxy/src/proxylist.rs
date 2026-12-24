@@ -928,7 +928,7 @@ mod owner {
         let words = match servers.iter().find(|server| !is_leaving(home, name, server)) {
             // The same command again would ask nobody.
             Some(first) if !servers.iter().any(|server| home.record(server).is_ok()) => {
-                format!("this computer has no login for the servers that could say who is in {name} now ({which}), so no server list was signed. Next: azproxy install --ssh USER@SERVER --name {first} --network {name}")
+                format!("this computer has no login for the servers that could say who is in {name} now ({which}), so no server list was signed. Next: azproxy install USER@SERVER --name {first} --network {name}")
             }
             _ => format!("no server that could say who is in {name} now answers ({which}), so no server list was signed. Next: the same command again when one of them answers. For a server that is gone for good: azproxy remove NAME --forget"),
         };

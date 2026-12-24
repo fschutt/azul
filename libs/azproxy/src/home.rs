@@ -397,7 +397,7 @@ impl Home {
     ///
     /// A failure (2) when there is no such proxy, with what to run; (78) for a record that is damaged.
     pub fn record(&self, name: &str) -> Result<ProxyRecord, Failure> {
-        let unknown = || Failure::new(exit::REFUSED, "unknown-proxy", format!("there is no proxy {name:?} on this computer. Install one: azproxy install --ssh USER@HOST --key FILE --name {name}"));
+        let unknown = || Failure::new(exit::REFUSED, "unknown-proxy", format!("there is no proxy {name:?} on this computer. Install one: azproxy install USER@HOST --key FILE --name {name}"));
         if !valid_name(name) {
             return Err(unknown());
         }
@@ -495,7 +495,7 @@ impl Home {
     ///
     /// A failure (2) when there is no such server, with what to run; (78) for a file that is damaged.
     pub fn server(&self, name: &str) -> Result<ServerEntry, Failure> {
-        let unknown = || Failure::new(exit::REFUSED, "unknown-server", format!("there is no server {name:?} in the list of this computer (the list is written by AzWorkspace into {}). Name the server by its login instead: azproxy install --ssh USER@HOST", self.servers_dir().display()));
+        let unknown = || Failure::new(exit::REFUSED, "unknown-server", format!("there is no server {name:?} in the list of this computer (the list is written by AzWorkspace into {}). Name the server by its login instead: azproxy install USER@HOST", self.servers_dir().display()));
         if !valid_name(name) {
             return Err(unknown());
         }

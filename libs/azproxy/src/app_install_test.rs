@@ -15,6 +15,7 @@ use crate::{
 
 const PROBE: &str = "KERNEL=Linux\nARCH=x86_64\nPRIVILEGE=root\nSYSTEMD=1\nINSTALLED=\nSTAGE=ok\n";
 const TRIPLE: &str = "x86_64-unknown-linux-musl";
+const NOW: u64 = 1_800_000_000;
 
 fn elf(machine: u16) -> Vec<u8> {
     let mut bytes = vec![0u8; 64];
@@ -52,29 +53,26 @@ fn folder(dir: &TempDir, tools: &[&str]) -> PathBuf {
 #[test]
 fn the_files_of_the_runner_are_named_for_the_cpu_and_a_missing_one_says_how_to_get_it() {
     let dir = TempDir::new("app-install");
-    let none = find_files(None, TRIPLE).unwrap_err();
-    assert!(none.code == "no-runner-files" && none.message.contains("--runner-files DIR") && none.message.contains(&format!("azrun-{TRIPLE}")), "{}", none.message);
-
     let empty = dir.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    let no_azrun = find_files(Some(&empty), TRIPLE).unwrap_err();
-    assert!(no_azrun.message.contains(&format!("there is no azrun-{TRIPLE}")) && no_azrun.message.contains("cargo zigbuild --release") && no_azrun.message.contains("--features sandbox"), "{}", no_azrun.message);
+    let no_azrun = find_files(&empty, TRIPLE).unwrap_err();
+    assert!(no_azrun.message.contains(&format!("there is no azrun-{TRIPLE}")) && no_azrun.message.contains("Leave --runner-files out"), "{}", no_azrun.message);
 
     let full = folder(&dir, &["b", "a"]);
     std::fs::remove_file(full.join(format!("wasmer-{TRIPLE}"))).unwrap();
-    assert!(find_files(Some(&full), TRIPLE).unwrap_err().message.contains(&format!("there is no wasmer-{TRIPLE}")));
+    assert!(find_files(&full, TRIPLE).unwrap_err().message.contains(&format!("there is no wasmer-{TRIPLE}")));
 
     std::fs::write(full.join(format!("wasmer-{TRIPLE}")), elf(0x3e)).unwrap();
     std::fs::write(full.join("tools").join(".DS_Store"), "x").unwrap();
     std::fs::write(full.join("tools").join(".b.part"), "x").unwrap();
-    let found = find_files(Some(&full), TRIPLE).unwrap();
+    let found = find_files(&full, TRIPLE).unwrap();
     assert_eq!(found.azrun, full.join(format!("azrun-{TRIPLE}")));
     assert_eq!(found.tools, vec![full.join("tools").join("a"), full.join("tools").join("b")], "the packages are taken in the order of their names, and a file that starts with a dot is none");
 
     for number in 0..=TOOLS_MAX {
         std::fs::write(full.join("tools").join(format!("p{number:02}")), "x").unwrap();
     }
-    assert_eq!(find_files(Some(&full), TRIPLE).unwrap_err().code, "too-many-tools");
+    assert_eq!(find_files(&full, TRIPLE).unwrap_err().code, "too-many-tools");
 }
 
 #[test]
@@ -207,6 +205,43 @@ fn a_folder_that_is_missing_is_refused_before_the_first_connection() {
     let none = go(&bench).0.unwrap_err();
     assert_eq!(none.code, "no-runner-files", "{}", none.message);
     assert!(bench.ssh.scripts.lock().unwrap().is_empty());
+}
+
+/// A customer has no folder with the files (N542): azrun, the engine and PHP come from the release, each with the SHA-256 that was signed.
+#[test]
+fn install_with_a_runner_and_no_folder_takes_the_files_of_the_signed_release() {
+    let good = output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.3.0\nAZ-STATE=changed\n", "");
+    let mut bench = bench(vec![good], &["one"]);
+    let dir = TempDir::new("app-install-release");
+    let hash = |bytes: &[u8]| hex(&Suite::V1.digest(&[bytes]));
+    let (program, php) = (elf(0x3e), b"the package php".to_vec());
+    let (server, runner) = (hash(&program), hash(&php));
+    let text = format!(
+        "azlin-install-manifest 2\nprogram azproxy\nversion 0.3.0\nserial 9\nissued {NOW}\nnext azproxy --help\nfile server-x86_64-linux proxy {server} 64\nfile runner-x86_64-linux runner {server} 64\nfile engine-x86_64-linux engine {server} 64\nfile package-php php {runner} {}\n",
+        php.len()
+    );
+    let source = crate::scripted::signed_source(&dir, &text, &[("proxy", program.as_slice()), ("runner", program.as_slice()), ("engine", program.as_slice()), ("php", php.as_slice())], NOW);
+    bench.args.runner_files = None;
+    bench.args.server_source = Some(source.clone());
+    go(&bench).0.unwrap();
+    let copies = bench.ssh.copies.lock().unwrap().clone();
+    let from: Vec<String> = copies.iter().skip(1).map(|(local, _)| local.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(from, [format!("azrun-{TRIPLE}"), format!("wasmer-{TRIPLE}"), format!("php-{TRIPLE}")]);
+    assert!(bench.ssh.scripts.lock().unwrap()[4].contains(&runner), "the server checks the package against the hash of the release");
+    // Where the download cannot be reached, the sentence names the files a person can bring.
+    let gone = or_by_hand(Failure::new(exit::TRY_LATER, "source-unreachable", "off"), &source, TRIPLE);
+    assert!(gone.message.contains("/azproxy/manifest") && gone.message.contains(&format!("azrun-{TRIPLE}, wasmer-{TRIPLE} and tools/php")) && gone.message.ends_with("--runner-files DIR"), "{}", gone.message);
+    // A damaged release says what it is, and no file is asked for.
+    assert_eq!(or_by_hand(Failure::config("manifest", "bad"), &source, TRIPLE).message, "bad");
+}
+
+#[test]
+fn a_folder_beside_the_program_counts_when_a_runner_and_an_engine_lie_in_it() {
+    let dir = TempDir::new("app-install-beside");
+    let beside = folder(&dir, &[]);
+    assert!(matches!(Stock::find(None, Some(&beside), None).unwrap(), Stock::Folder(found) if found == beside));
+    std::fs::remove_file(beside.join(format!("wasmer-{TRIPLE}"))).unwrap();
+    assert_eq!(Stock::find(None, Some(&beside), None).unwrap_err().code, "no-runner-files", "a build without a key cannot check a release");
 }
 
 #[test]

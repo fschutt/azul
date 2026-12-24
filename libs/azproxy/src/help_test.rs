@@ -26,7 +26,7 @@ fn a_flag_is_named_once_for_each_command_and_every_usage_line_names_the_flags_th
         }
     }
     let install = find("install").unwrap();
-    for needed in ["--ssh", "--key"] {
+    for needed in ["USER@HOST", "--key"] {
         assert!(install.usage.contains(needed));
     }
 }
@@ -90,9 +90,9 @@ fn every_verb_line_is_one_line_and_the_verbs_that_another_verb_covers_name_it() 
 #[test]
 fn a_command_help_has_the_usage_the_flags_and_the_examples() {
     let text = command_help(find("install").unwrap());
-    assert!(text.starts_with("azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE]"));
+    assert!(text.starts_with("azproxy install (USER@HOST[:PORT] | --server NAME) [--key FILE]"));
     assert!(text.contains("  --ssh USER@HOST[:PORT]") && text.contains("  --host-key SHA256:..."));
-    assert!(text.contains("Examples:\n  azproxy install --ssh root@pages.example.org"));
+    assert!(text.contains("Examples:\n  azproxy install root@pages.example.org"));
     assert!(!command_help(find("version").unwrap()).contains("Options:"));
 }
 

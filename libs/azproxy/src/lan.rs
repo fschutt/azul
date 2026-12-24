@@ -37,7 +37,7 @@ pub fn found_text(found: &[Found], seconds: u64) -> String {
         let proxy = if one.announcement.port == 0 { String::new() } else { format!("  proxy on port {}", one.announcement.port) };
         text.push_str(&format!("{:<16} {:<15}  ssh {}{proxy}  {} {}\n", one.announcement.name, one.address, one.announcement.ssh_port, one.announcement.program, one.announcement.version));
     }
-    text.push_str(&format!("Next: azproxy install --ssh USER@{} --lan\n", found[0].announcement.name));
+    text.push_str(&format!("Next: azproxy install USER@{} --lan\n", found[0].announcement.name));
     text
 }
 

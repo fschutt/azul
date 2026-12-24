@@ -193,7 +193,7 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
         }
     }
     for member in foreign {
-        say(out, &format!("  {member:<16} no login on this computer: azproxy install --ssh USER@SERVER --name {member} --network {name}\n"))?;
+        say(out, &format!("  {member:<16} no login on this computer: azproxy install USER@SERVER --name {member} --network {name}\n"))?;
     }
     Ok(exit::OK)
 }

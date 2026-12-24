@@ -51,7 +51,7 @@ fn the_list_has_one_row_for_each_record_with_its_networks_and_a_row_for_a_record
 #[test]
 fn an_empty_list_says_how_to_make_the_first_one_and_the_json_has_the_same_rows() {
     let (_dir, home) = home_with(&[]);
-    assert_eq!(list_text(&list(&home)), "no proxies yet\nNext: azproxy install --ssh USER@HOST --name web1\n");
+    assert_eq!(list_text(&list(&home)), "no proxies yet\nNext: azproxy install USER@HOST --name web1\n");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&list_json(&[])).unwrap(), serde_json::json!({ "machines": [] }));
     let (_dir, home) = home_with(&[("one", "u@one.example.org")]);
     let json: serde_json::Value = serde_json::from_str(&list_json(&list(&home))).unwrap();
@@ -62,7 +62,6 @@ fn an_empty_list_says_how_to_make_the_first_one_and_the_json_has_the_same_rows()
 
 #[cfg(feature = "install")]
 mod remote {
-    use azul_crypto::rng::OsRng;
     use azworkspace_core::ssh::pin;
 
     use super::*;
@@ -263,78 +262,5 @@ mod remote {
         assert_eq!(home.names(), ["one"]);
         let ssh = Scripted::new(1).answering(vec![output(41, "", "AZ-ERROR=no-sudo\n")]);
         assert_eq!(remove(&ssh, &home, "one", How::Stop, 1).unwrap_err().code, "no-sudo");
-    }
-
-    fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>> {
-        vec![
-            output(0, "KERNEL=Linux\nARCH=x86_64\nPRIVILEGE=sudo\nSYSTEMD=1\nINSTALLED=\nSTAGE=ok\n", ""),
-            output(0, &format!("BRIDGE_PUBLIC={}\nLINK_ID={}\nVERSION=azproxy 0.2.0\nAZ-STATE={changed}\n", "ab".repeat(32), "ab".repeat(48)), ""),
-            output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\n", ""),
-        ]
-    }
-
-    fn elf() -> Vec<u8> {
-        let mut bytes = vec![0u8; 64];
-        bytes[..4].copy_from_slice(b"\x7fELF");
-        bytes[4] = 2;
-        bytes[5] = 1;
-        bytes[6] = 1;
-        bytes[16] = 2;
-        bytes[18..20].copy_from_slice(&0x3eu16.to_le_bytes());
-        bytes
-    }
-
-    #[test]
-    fn update_runs_install_again_from_the_record_for_one_proxy_or_for_all_and_one_failure_stops_no_other() {
-        let (dir, home) = home_with(&[("one", "u@example.org"), ("two", "u@example.org")]);
-        let binary = dir.path().join("azproxy");
-        std::fs::write(&binary, elf()).unwrap();
-        let key = dir.path().join("key");
-        std::fs::write(&key, "k").unwrap();
-        for name in ["one", "two"] {
-            let mut known = home.record(name).unwrap();
-            known.key = key.clone();
-            home.save_record(&known).unwrap();
-        }
-        let ssh = Scripted::new(1);
-        pinned(&home, &ssh);
-        // `one` is brought to the new program; the answers of `two` are missing, so it fails.
-        *ssh.answers.lock().unwrap() = answers("changed");
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let done = update(&ssh, &home, &[], Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
-        assert_eq!(done.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
-        let first = done[0].result.as_ref().unwrap();
-        assert_eq!((first.name.as_str(), first.version.as_str(), first.changed), ("one", "azproxy 0.2.0", true));
-        assert!(done[1].result.is_err());
-        let err = String::from_utf8(err).unwrap();
-        assert!(err.contains("azproxy: two: "), "{err}");
-        assert!(String::from_utf8(out).unwrap().contains("azproxy 0.2.0 is installed on u@example.org as \"one\" (changed)"));
-        assert_eq!(home.record("one").unwrap().version, "azproxy_0.2.0");
-        // The settings are not rewritten for the first proxy of a server: no port and no bind are given.
-        assert!(ssh.scripts()[1].contains("FORCE=0"), "{}", ssh.scripts()[1]);
-    }
-
-    #[test]
-    fn update_of_an_instance_gives_its_own_port_and_names_and_an_unknown_name_is_a_failure_of_that_one() {
-        let dir = TempDir::new("azproxy-machines");
-        let home = Home::new(dir.path().join("home"));
-        let key = dir.path().join("key");
-        std::fs::write(&key, "k").unwrap();
-        let binary = dir.path().join("azproxy");
-        std::fs::write(&binary, elf()).unwrap();
-        let mut second = record("second", "u@example.org", Some("two"));
-        second.key = key;
-        home.save_record(&second).unwrap();
-        let ssh = Scripted::new(1).answering(answers("unchanged"));
-        pinned(&home, &ssh);
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let names = ["second".to_string(), "nope".to_string()];
-        let done = update(&ssh, &home, &names, Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
-        assert_eq!(done[0].result.as_ref().unwrap().instance.as_deref(), Some("two"));
-        assert_eq!(done[1].result.as_ref().unwrap_err().code, "unknown-proxy");
-        let install = &ssh.scripts()[1];
-        assert!(install.contains("PORT=8081") && install.contains("azproxy-two"), "{install}");
-        let none = Home::new(dir.path().join("empty"));
-        assert_eq!(update(&ssh, &none, &[], None, None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap_err().code, "no-proxies");
     }
 }

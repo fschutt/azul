@@ -20,6 +20,7 @@ use azworkspace_core::{
 use crate::{
     home::{Home, ProxyRecord},
     proxylist::{self, ProxyList, LIST_HEADER},
+    server_program::ServerSource,
     store::Store,
 };
 
@@ -93,6 +94,18 @@ impl SshTransport for Scripted {
 
 pub fn output(code: i32, stdout: &str, stderr: &str) -> Outcome<Output> {
     Ok(Output { code, stdout: stdout.to_string(), stderr: stderr.to_string(), ..Output::default() })
+}
+
+/// A source in the folder `source` of `dir`: the manifest `text`, signed by a new release key, and the `files` that it names.
+pub fn signed_source(dir: &TempDir, text: &str, files: &[(&str, &[u8])], now: u64) -> ServerSource {
+    let keys = azul_crypto::sig::sig_keygen(azul_crypto::registry::SUITE_STRONG_1024, &mut azul_crypto::rng::OsRng).unwrap().1;
+    let signature = azul_crypto::sig::sign(&azul_crypto::Policy::strongest(), &keys, crate::server_program::DOMAIN, text.as_bytes(), &mut azul_crypto::rng::OsRng).unwrap().to_bytes();
+    let folder = dir.path().join("source/azproxy");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, bytes) in files.iter().chain(&[("manifest", text.as_bytes()), ("manifest.sig", signature.as_slice())]) {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    ServerSource { base: format!("file://{}", dir.path().join("source").display()), cache: dir.path().join("programs"), release: Some(azlin_sdt::text::hex(&keys.verify_keys().to_bytes())), now }
 }
 
 impl Scripted {

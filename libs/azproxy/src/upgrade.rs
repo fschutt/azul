@@ -38,7 +38,7 @@ use azworkspace_core::{
 
 use crate::{
     app_install::ENGINE_PATH,
-    fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
+    fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     outcome,
@@ -454,7 +454,7 @@ fn refusal(word: &str) -> Option<Failure> {
         "not-this" => refused("not-this", "the server does not hold the program of this update"),
         "late" => failed("late", "the update came too late and did nothing"),
         "nothing-kept" => refused("nothing-kept", "the server keeps no older program to go back to"),
-        "shared" => refused("shared-program", "several proxies of the server share the program: update the server by hand"),
+        "shared" => refused("shared-program", "several proxies on this server share the program: install each of them again with azproxy install USER@HOST --instance NAME"),
         "older" => refused("release-older", "the server had a newer release than this one"),
         "stopped" => refused("stopped", "the proxy is stopped on the server: start it first"),
         "not-installed" => failed("not-installed", "azproxy is not installed on the server, or the user who signs in may not read it"),
@@ -521,14 +521,6 @@ fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instanc
         record.version = running.version;
         let _ = home.save_record(&record);
     }
-}
-
-/// Refuses a release that this program is too old for.
-fn usable(release: &Release) -> Result<(), Failure> {
-    if release.needs_newer() {
-        return Err(Failure::new(exit::REFUSED, "needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
-    }
-    Ok(())
 }
 
 /// The script that makes the folder of one update and says how much room there is, in KiB.
@@ -627,7 +619,7 @@ pub fn upgrade(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, relea
 /// [`upgrade`] with the wait between two looks at a lost script handed in.
 #[allow(clippy::too_many_arguments)]
 fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng, pause: &mut dyn FnMut()) -> Result<Outcome, Failure> {
-    usable(release)?;
+    release.usable()?;
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
@@ -724,11 +716,11 @@ impl Step {
             Step::Watching => "updated; its sites are asked once more".to_string(),
             Step::Updated => "updated".to_string(),
             Step::Current => "up to date already".to_string(),
-            Step::RolledBack(why) => format!("rolled back: {}", why.text()),
-            Step::TakenBack => "rolled back with the others".to_string(),
+            Step::RolledBack(why) => format!("went back to the program of before: {}", why.text()),
+            Step::TakenBack => "went back to the program of before, with the others".to_string(),
             Step::Failed(why) => format!("not changed: {why}"),
-            Step::Broken(why) => format!("DOES NOT ANSWER after the rollback: {}", why.text()),
-            Step::Unknown(why) => format!("LOOK AT IT, nobody knows what it runs: {why}"),
+            Step::Broken(why) => format!("DOWN: the program of before does not run either: {}", why.text()),
+            Step::Unknown(why) => format!("LOOK AT IT, it did not say what it runs: {why}"),
             Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),
         }
@@ -880,76 +872,171 @@ impl Hands for Fleet<'_> {
     }
 }
 
-/// `azproxy update --network NAME [--check | --rollback]`.
+/// What `azproxy update` does with the servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Brings them to the newest release.
+    Update,
+    /// Says what each one runs, and changes nothing.
+    Check,
+    /// Starts the programs again that ran before the last update.
+    Back,
+}
+
+impl Step {
+    /// The word of the JSON output.
+    #[must_use]
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Step::Updating => "updating",
+            Step::Watching => "watching",
+            Step::Updated => "updated",
+            Step::Current => "current",
+            Step::RolledBack(_) => "rolled-back",
+            Step::TakenBack => "taken-back",
+            Step::Failed(_) => "failed",
+            Step::Broken(_) => "broken",
+            Step::Unknown(_) => "unknown",
+            Step::NoProgram => "no-program",
+            Step::Skipped => "skipped",
+        }
+    }
+}
+
+/// How the programs of a server stand against a release, for a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Way {
+    /// Every program is the one of the release, or a newer one.
+    Newest,
+    /// `azproxy 0.3.1 -> 0.3.2, azrun 0.3.1 -> 0.3.2`.
+    Forward(String),
+    /// The release has no program for it, or it did not say what it runs.
+    NoProgram,
+    /// It did not answer.
+    Silent(Failure),
+}
+
+impl Way {
+    fn of(seen: Result<Seen, Failure>, release: &Release) -> Way {
+        let seen = match seen {
+            Ok(seen) => seen,
+            Err(failure) => return Way::Silent(failure),
+        };
+        let mut steps = Vec::new();
+        for (part, standing) in [(Part::Proxy, seen.standing(Part::Proxy, release)), (Part::Runner, seen.runner_standing(release))] {
+            match (part, standing) {
+                (_, Standing::Outdated) => {
+                    let here = seen.part(part).and_then(|running| running.version.rsplit(' ').next()).filter(|version| !version.is_empty()).unwrap_or("?");
+                    steps.push(if here == release.version { format!("{} {here} -> another build of {here}", part.bin()) } else { format!("{} {here} -> {}", part.bin(), release.version) });
+                }
+                // A server without the app runner has nothing to bring forward there; one without azproxy is not a server of ours yet.
+                (_, Standing::Current | Standing::Newer) | (Part::Runner | Part::Engine | Part::Php, Standing::Absent) => {}
+                (Part::Proxy, Standing::Absent) | (_, Standing::Unknown) => return Way::NoProgram,
+            }
+        }
+        if steps.is_empty() { Way::Newest } else { Way::Forward(steps.join(", ")) }
+    }
+
+    const fn word(&self) -> &'static str {
+        match self {
+            Way::Newest => "current",
+            Way::Forward(_) => "outdated",
+            Way::NoProgram => "no-program",
+            Way::Silent(_) => "no-answer",
+        }
+    }
+
+    fn text(&self, release: &Release) -> String {
+        match self {
+            Way::Newest => format!("up to date ({})", release.version),
+            Way::Forward(steps) => steps.clone(),
+            Way::NoProgram => format!("the release {} has no program for it", release.version),
+            Way::Silent(failure) => format!("no answer: {}", failure.message),
+        }
+    }
+}
+
+/// `azproxy update [NAME... | --network NAME] [--check | --rollback]`, for the servers `names`. With `json` the lines go to `err` and one object with
+/// a row for each server to `out`.
 ///
 /// # Errors
 ///
-/// A network that is not there (2), a release that cannot be read or needs a newer program, the output (74).
+/// No server at all (2), a release that cannot be read or needs a newer program, the output (74).
 #[allow(clippy::too_many_arguments)]
-pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, network: &str, check: bool, back: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names: &[String], wish: Wish, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let say = |out: &mut dyn Write, line: String| out.write_all(line.as_bytes()).map_err(|error| Failure::io("the output", &error));
-    let members = home.network(network)?.members;
-    if back {
-        let mut worst = exit::OK;
-        for name in &members {
-            let line = match roll_back_now(ssh, home, name) {
-                Ok(Outcome::Done(_)) => format!("{name}: the programs of before run again\n"),
-                Ok(outcome) => {
-                    worst = exit::FAILED;
-                    match outcome {
-                        Outcome::RolledBack { why, .. } => format!("{name}: the programs of before did not run ({}), the new ones run again\n", why.text()),
-                        Outcome::Broken { why } => format!("{name}: {}\n", Step::Broken(why).text()),
-                        Outcome::Unknown { why } => format!("{name}: {}\n", Step::Unknown(why).text()),
-                        Outcome::Done(_) | Outcome::Unchanged | Outcome::NoProgram => format!("{name}: nothing was changed\n"),
-                    }
-                }
+    let row = |name: &str, state: &str, text: &str| serde_json::json!({ "name": name, "state": state, "message": text });
+    let wide = names.iter().map(|name| name.len()).max().unwrap_or(0);
+    if names.is_empty() {
+        return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no server to update. Add one: azproxy install USER@HOST"));
+    }
+    if wish == Wish::Back {
+        let (mut worst, mut rows) = (exit::OK, Vec::new());
+        for name in names {
+            let step = match roll_back_now(ssh, home, name) {
+                Ok(Outcome::Done(_)) => Step::TakenBack,
+                Ok(Outcome::RolledBack { why, .. }) => Step::Failed(format!("the programs of before did not run ({}), the new ones run again", why.text())),
+                Ok(Outcome::Broken { why }) => Step::Broken(why),
+                Ok(Outcome::Unknown { why }) => Step::Unknown(why),
+                Ok(Outcome::Unchanged | Outcome::NoProgram) => Step::Failed("there was nothing to go back to".to_string()),
                 Err(failure) => {
                     worst = failure.exit;
-                    format!("{name}: {}\n", failure.message)
+                    Step::Failed(failure.message)
                 }
             };
-            say(out, line)?;
+            if step != Step::TakenBack && worst == exit::OK {
+                worst = exit::FAILED;
+            }
+            let text = if step == Step::TakenBack { "the programs of before run again".to_string() } else { step.text() };
+            say(if json { &mut *err } else { &mut *out }, format!("{name:<wide$}  {text}\n"))?;
+            rows.push(row(name, step.word(), &text));
+        }
+        if json {
+            say(out, crate::json::pretty(&serde_json::json!({ "servers": rows })))?;
+        } else {
+            say(out, "Next: azproxy status\n".to_string())?;
         }
         return Ok(worst);
     }
     let release = newest(source)?;
-    if !check {
-        usable(&release)?;
+    let ways: Vec<(&String, Way)> = names.iter().map(|name| (name, Way::of(look(ssh, home, name), &release))).collect();
+    let silent = ways.iter().find_map(|(_, way)| if let Way::Silent(failure) = way { Some(failure.exit) } else { None });
+    let waits = ways.iter().any(|(_, way)| matches!(way, Way::Forward(_)));
+    for (name, way) in &ways {
+        say(if json { &mut *err } else { &mut *out }, format!("{name:<wide$}  {}\n", way.text(&release)))?;
     }
-    if check {
-        say(out, format!("the newest release is {} (serial {})\n", release.version, release.serial))?;
-        for name in &members {
-            let line = match look(ssh, home, name) {
-                Err(failure) => failure.message,
-                Ok(seen) => [Part::Proxy, Part::Runner]
-                    .into_iter()
-                    .filter_map(|part| Some((seen.part(part)?, seen.standing(part, &release))))
-                    .map(|(running, standing)| {
-                        let word = match standing {
-                            Standing::Current => "up to date",
-                            Standing::Outdated => "out of date",
-                            Standing::Newer => "newer than the release",
-                            Standing::Absent | Standing::Unknown => "not in the release",
-                        };
-                        format!("{} ({}) {word}", running.version, running.sha256.get(..8).unwrap_or("?"))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            };
-            say(out, format!("{name}: {line}\n"))?;
+    if wish == Wish::Check || !waits {
+        if json {
+            let rows: Vec<_> = ways.iter().map(|(name, way)| row(name, way.word(), &way.text(&release))).collect();
+            say(out, crate::json::pretty(&serde_json::json!({ "release": release.version, "servers": rows })))?;
+        } else if waits {
+            say(out, "Next: azproxy update\n".to_string())?;
         }
-        return Ok(exit::OK);
+        return Ok(silent.unwrap_or(exit::OK));
     }
+    release.usable()?;
+    // A server that is down when the run begins stops nobody: it is told apart from one that fails in the middle of it.
+    let turn: Vec<String> = ways.iter().filter(|(_, way)| matches!(way, Way::Forward(_))).map(|(name, _)| (*name).clone()).collect();
     let mut hands = Fleet { ssh, home, source, release: &release, wait: CANARY_WAIT };
-    let done = rollout(&mut hands, &members, &mut |name, step| {
-        let _ = writeln!(err, "{name}: {}", step.text());
+    let done = rollout(&mut hands, &turn, &mut |name, step| {
+        // drop: a reader that went away ends no update that is under way
+        let _ = writeln!(err, "{name:<wide$}  {}", step.text());
     });
-    if done.complete() {
-        say(out, format!("{network} runs {}\n", release.version))?;
-        return Ok(exit::OK);
+    if json {
+        let rows: Vec<_> = ways
+            .iter()
+            .map(|(name, way)| match done.servers.iter().find(|(server, _)| server == *name) {
+                Some((_, step)) => row(name, step.word(), &step.text()),
+                None => row(name, way.word(), &way.text(&release)),
+            })
+            .collect();
+        say(out, crate::json::pretty(&serde_json::json!({ "release": release.version, "servers": rows })))?;
+    } else if done.complete() {
+        say(out, format!("{} of {} servers run {}\nNext: azproxy status\n", names.len() - ways.iter().filter(|(_, way)| matches!(way, Way::Silent(_) | Way::NoProgram)).count(), names.len(), release.version))?;
+    } else {
+        say(out, format!("{} is not on every server: the line of each one says what it runs\nNext: azproxy status\n", release.version))?;
     }
-    say(out, format!("{network} does not run {} on every server: the line of each server says what it runs\n", release.version))?;
-    Ok(exit::FAILED)
+    Ok(if done.complete() { silent.unwrap_or(exit::OK) } else { exit::FAILED })
 }
 
 /// The script of the second look: the service is active and was not started again since the update, and each site is asked once

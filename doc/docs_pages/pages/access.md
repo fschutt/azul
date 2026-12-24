@@ -110,7 +110,7 @@ Pin who may publish. A proxy that follows a link keeps the publisher id after th
 Refuse browsers without a post-quantum key exchange:
 
 ```bash
-azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --public --tls-require-post-quantum
+azproxy install root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --public --tls-require-post-quantum
 ```
 
 Invite a person to a site for your team, or sign everybody out:

@@ -85,7 +85,7 @@ pub fn list(home: &Home) -> Vec<Machine> {
 #[must_use]
 pub fn list_text(machines: &[Machine]) -> String {
     if machines.is_empty() {
-        return "no proxies yet\nNext: azproxy install --ssh USER@HOST --name web1\n".to_string();
+        return "no proxies yet\nNext: azproxy install USER@HOST --name web1\n".to_string();
     }
     let mut text = String::new();
     for machine in machines {
@@ -120,26 +120,21 @@ pub fn list_json(machines: &[Machine]) -> String {
             })
         })
         .collect();
-    serde_json::to_string_pretty(&serde_json::json!({ "machines": rows })).unwrap_or_default() + "\n"
+    crate::json::pretty(&serde_json::json!({ "machines": rows }))
 }
 
 #[cfg(feature = "install")]
-pub use remote_part::{remove, remove_script, update, How, Removed, Stopped, Updated};
+pub use remote_part::{remove, remove_script, How, Removed, Stopped};
 
 #[cfg(feature = "install")]
 mod remote_part {
-    use std::{
-        io::Write,
-        path::{Path, PathBuf},
-    };
+    use std::path::PathBuf;
 
     use azdrive_cli::tools::exit::{self, Failure};
-    use azul_crypto::Rng;
     use azworkspace_core::ssh::{HostKey, SshTransport, Target};
 
     use crate::{
         home::{split_login, Home},
-        install::{self, InstallArgs, Installed},
         remote::{pick, Remote, SCRIPT_SECONDS},
         unit::{Instance, Mode, BINARY_PATH},
     };
@@ -420,48 +415,6 @@ mod remote_part {
         };
         let deleted = if uninstalled { deleted_parts(&instance, !program_kept) } else { Vec::new() };
         Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled, deleted })
-    }
-
-    /// What `update` did for one proxy.
-    #[derive(Debug)]
-    pub struct Updated {
-        pub name: String,
-        pub result: Result<Installed, Failure>,
-    }
-
-    /// Brings the program on the server of each named proxy (all of them when `names` is empty) to the one on this computer:
-    /// `install` again, from the record. The settings on the server stay as they are. A proxy that fails does not stop the
-    /// others; each failure is a line on `err`. `ask` is the answer to "is this your server" for a host key that is new (the
-    /// first argument is the login), which a proxy installed from this computer never needs.
-    ///
-    /// # Errors
-    ///
-    /// A failure (2) when there is no proxy to update.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(ssh: &dyn SshTransport, home: &Home, names: &[String], binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Updated>, Failure> {
-        let names: Vec<String> = if names.is_empty() { home.names() } else { names.to_vec() };
-        if names.is_empty() {
-            return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no proxy to update. Install one: azproxy install --ssh USER@HOST"));
-        }
-        let mut done = Vec::new();
-        for name in names {
-            let result = update_one(ssh, home, &name, binary, beside, source, ask, rng, out, err);
-            if let Err(failure) = &result {
-                let _ = writeln!(err, "azproxy: {name}: {}", failure.message);
-            }
-            done.push(Updated { name, result });
-        }
-        Ok(done)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn update_one(ssh: &dyn SshTransport, home: &Home, name: &str, binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
-        let record = home.record(name)?;
-        let label = record.login.clone();
-        // An instance needs its port, and gets the one it has: what is on the server is written again as it is.
-        let (port, bind) = if record.instance.is_some() { (Some(record.port), Some(record.bind.clone())) } else { (None, None) };
-        let args = InstallArgs { ssh: format!("{}:{}", record.login, record.ssh_port), key: record.key.clone(), name: Some(record.name.clone()), binary: binary.map(Path::to_path_buf), port, bind, instance: record.instance.clone(), server_source: source.cloned(), ..InstallArgs::default() };
-        install::run(ssh, home, &args, beside, &mut |key| ask(&label, key), rng, out, err)
     }
 }
 

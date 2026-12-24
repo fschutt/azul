@@ -28,7 +28,7 @@ For several servers, put them in a network. Websites show "All 3 servers agree" 
 ## Reference
 Sub-pages: Web servers, Networks (from the second network on).
 Buttons: Add website, Set address, Change address, Copy DNS records, Make live, Roll back, Rename, Pause, Go on, Remove.
-Terminal lines shown in the app: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy site mode HOST staged|auto --network NAME`, `azproxy preview --site HOST --version N --minutes M --network NAME`, `azproxy status --proxy NAME`.
+Terminal lines shown in the app: `azproxy install USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy site mode HOST staged|auto --network NAME`, `azproxy preview --site HOST --version N --minutes M --network NAME`, `azproxy status --proxy NAME`.
 The folder of the websites: `~/.azlin/pages`.
 
 ## Limits

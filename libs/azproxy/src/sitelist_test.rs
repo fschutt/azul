@@ -291,7 +291,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
     assert!(text.contains("\nweb1 needs a look: pages.example.org certificate 12 days: renew it; b.example.org the plan file is damaged: line 2; c.example.org certificate 12 days: renew it; 1 more.\n"), "{text}");
     assert!(!text.contains("localhost certificate") && !text.contains("localhost no"), "{text}");
     let nothing = Listing { proxies: Vec::new() };
-    assert_eq!(nothing.status_text(None, ""), "0 servers, 0 sites\nNext: azproxy install --ssh USER@HOST\n");
+    assert_eq!(nothing.status_text(None, ""), "0 servers, 0 sites\nNext: azproxy install USER@HOST\n");
     let empty = Listing { proxies: vec![proxy("web1", Vec::new())] };
     assert_eq!(empty.status_text(None, " --proxy web1"), "1 server, 0 sites\n  web1   web1.example.org   ok       no site yet\nThe server is ok.\nNext: azproxy deploy FOLDER --site HOST\n");
 }

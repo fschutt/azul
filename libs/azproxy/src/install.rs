@@ -1,4 +1,4 @@
-//! `azproxy install --ssh USER@HOST`: put the program on a server and start it as a service, or bring one
+//! `azproxy install USER@HOST`: put the program on a server and start it as a service, or bring one
 //! that is there to this version. It can be run again and again: what is as wanted is left alone, and the
 //! last line of the script says whether anything changed. The steps are the same as `azci node add`: a count
 //! in front of each, a check at the end, and the next command as the last line.
@@ -72,7 +72,7 @@ pub struct InstallArgs {
     pub instance: Option<String>,
     /// Put the app runner on the server too (`--runner`, see [`crate::app_install`]).
     pub runner: bool,
-    /// The folder with the programs and packages of the runner (`--runner-files`); the folder of this program when not given.
+    /// The folder with the programs and packages of the runner (`--runner-files`); when not given, see [`crate::app_install::Stock::find`].
     pub runner_files: Option<PathBuf>,
     /// The share of the memory of the server for the apps, in percent (`--runner-memory`); what the server has when not given.
     pub runner_memory: Option<u64>,
@@ -811,11 +811,8 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     if args.runner_memory.is_some() && !args.runner {
         return Err(Failure::usage("install --runner-memory goes with --runner: it is the share of the memory for the app runner"));
     }
-    // The folder of the runner files is looked at before the server is asked anything.
-    let runner_folder = args.runner_files.as_deref().or(beside);
-    if args.runner {
-        crate::app_install::check_folder(runner_folder)?;
-    }
+    // Where the files of the runner come from is known before the server is asked anything.
+    let stock = if args.runner { Some(crate::app_install::Stock::find(args.runner_files.as_deref(), beside, args.server_source.as_ref())?) } else { None };
     let target = Target { host: host.to_string(), port: ssh_port, user: user.to_string(), key_path: key, known_hosts: home.known_hosts() };
     let remote = Remote::new(ssh, target);
     remote.validate()?;
@@ -839,7 +836,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         }
     }
     // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
-    let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?.with_memory(args.runner_memory)) } else { None };
+    let runner_files = stock.map(|stock| stock.prepare(&facts)).transpose()?.map(|files| files.with_memory(args.runner_memory));
 
     let binary = find_binary(args.binary.as_deref(), beside, args.server_source.as_ref(), facts.triple)?;
     let bytes = perm::read_capped(&binary, BINARY_MAX)?;

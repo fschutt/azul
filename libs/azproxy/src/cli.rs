@@ -294,7 +294,7 @@ fn deploy_scope(home: &Home, parsed: &Parsed, host: &str) -> Result<(Parsed, Opt
         (None, Some(binding)) => binding.network.clone(),
         (None, None) => match home.network_names().as_slice() {
             [one] => one.clone(),
-            [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install --ssh USER@HOST adds a server), or say the server: --proxy NAME")),
+            [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install USER@HOST adds a server), or say the server: --proxy NAME")),
             many => return Err(Failure::usage(format!("deploy: say which network: --network NAME (the networks: {})", many.join(", ")))),
         },
     };
@@ -1746,14 +1746,10 @@ fn port_of(parsed: &Parsed, command: &str, flag: &str, default: u16, least: u16)
     }
 }
 
-fn json_text(value: &serde_json::Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_default() + "\n"
-}
-
 fn discover_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     let seconds = seconds_of(parsed, "discover", lan::DISCOVER_SECONDS, lan::DISCOVER_SECONDS_MAX)?;
     let found = lan::discover(&lan::DiscoverSettings::lan(std::time::Duration::from_secs(seconds)))?;
-    say(out, &if parsed.has("json") { json_text(&lan::found_json(&found, seconds)) } else { lan::found_text(&found, seconds) })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&lan::found_json(&found, seconds)) } else { lan::found_text(&found, seconds) })?;
     Ok(exit::OK)
 }
 
@@ -1776,7 +1772,7 @@ fn announce_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
 fn to_give_the_list(home: &Home, network: &str, first: &str, missing: &[String]) -> String {
     match missing.iter().find(|member| home.record(member).is_ok()) {
         Some(member) => format!("azproxy network add {network} {member}   (until this command ends with 0)"),
-        None => format!("azproxy install --ssh USER@SERVER --name {first} --network {network}"),
+        None => format!("azproxy install USER@SERVER --name {first} --network {network}"),
     }
 }
 
@@ -1890,7 +1886,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
         let mut value = removed.to_json();
         value["networks_left"] = serde_json::json!(networks);
-        say(out, &json_text(&value))?;
+        say(out, &crate::json::pretty(&value))?;
     } else {
         say(out, &String::from_utf8_lossy(&lines))?;
         say(out, &removed.to_text())?;
@@ -1975,34 +1971,24 @@ fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource 
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = CliSsh::of(env);
-    if let Some(network) = parsed.value("network") {
-        if !parsed.positionals.is_empty() || parsed.has("binary") || parsed.has("json") || (parsed.has("check") && parsed.has("rollback")) {
-            return Err(Failure::usage("update --network NAME goes with --check or --rollback and with nothing else"));
-        }
-        return crate::upgrade::command(&ssh, &home, &server_source(&home, env), network, parsed.has("check"), parsed.has("rollback"), out, err);
-    }
-    if parsed.has("check") || parsed.has("rollback") {
-        return Err(Failure::usage("update --check and --rollback need --network NAME"));
-    }
-    let binary = parsed.value("binary").map(PathBuf::from);
-    let json = parsed.has("json");
-    let beside = env.exe_dir.as_deref();
-    let done = if json {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
-    } else {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
+    let wish = match (parsed.has("check"), parsed.has("rollback")) {
+        (true, true) => return Err(Failure::usage("update: --check changes nothing and --rollback does: give one of them")),
+        (true, false) => crate::upgrade::Wish::Check,
+        (false, true) => crate::upgrade::Wish::Back,
+        (false, false) => crate::upgrade::Wish::Update,
     };
-    let names: Vec<&str> = done.iter().map(|one| one.name.as_str()).collect();
-    let mut rows = done.iter();
-    let answers = Answers::ask(&names, |_| rows.next().map_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not updated")), |one| outcome::of(one.result.clone())));
-    env.heard.note(&answers);
-    if json {
-        return answers.finish_json(out, |installed| installed.to_json().to_string()).map(End::code).map_err(|error| Failure::io("the output", &error));
-    }
-    if names.len() > 1 {
-        say(out, &format!("{}\nNext: azproxy status\n", outcome::summary(&answers, "servers have the new version")))?;
-    }
-    Ok(answers.end().code())
+    let names = match (parsed.value("network"), parsed.positionals.as_slice()) {
+        (Some(_), [_, ..]) => return Err(Failure::usage("update: give the names of the servers or --network NAME, one of the two")),
+        (Some(network), []) => home.network(network)?.members,
+        (None, []) => home.names(),
+        (None, names) => {
+            for name in names {
+                home.record(name)?;
+            }
+            names.to_vec()
+        }
+    };
+    crate::upgrade::command(&ssh, &home, &server_source(&home, env), &names, wish, parsed.has("json"), out, err)
 }
 
 #[cfg(not(feature = "install"))]
@@ -2120,11 +2106,16 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         }
     }
     let server = parsed.value("server").map(|name| home.server(name)).transpose()?;
-    let ssh_target = match (parsed.value("ssh"), &server) {
-        (Some(_), Some(_)) => return Err(Failure::usage("install: give --ssh USER@HOST or --server NAME, not both")),
+    let named = match (parsed.value("ssh"), parsed.positionals.first()) {
+        (Some(_), Some(_)) => return Err(Failure::usage("install: name the server once: azproxy install USER@HOST")),
+        (Some(target), None) => Some(target),
+        (None, target) => target.map(String::as_str),
+    };
+    let ssh_target = match (named, &server) {
+        (Some(_), Some(_)) => return Err(Failure::usage("install: give USER@HOST or --server NAME, not both")),
         (Some(target), None) => target.to_string(),
         (None, Some(entry)) => format!("{}:{}", entry.login, entry.ssh_port),
-        (None, None) => return Err(Failure::usage("install: --ssh USER@HOST or --server NAME is needed. Try: azproxy help install")),
+        (None, None) => return Err(Failure::usage("install: say which server: azproxy install USER@HOST")),
     };
     let key = match (parsed.value("key"), server.as_ref().and_then(|entry| entry.key.as_ref().map(|key| (entry.name.as_str(), key)))) {
         (Some(key), _) => PathBuf::from(key),
@@ -2593,7 +2584,7 @@ fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, e
     // Nobody has the new list, and this computer can give it to nobody either.
     if let Some(first) = published.as_ref().filter(|_| members.members.is_empty()).and_then(|done| done.others.first()) {
         // drop: a reader that went away ends no command that is under way
-        let _ = writeln!(err, "azproxy: this computer has no login for the servers that stay in {network}, so they do not know of the change\nNext: azproxy install --ssh USER@SERVER --name {first} --network {network}   (it gives {first} the list, and the others have it from there)");
+        let _ = writeln!(err, "azproxy: this computer has no login for the servers that stay in {network}, so they do not know of the change\nNext: azproxy install USER@SERVER --name {first} --network {network}   (it gives {first} the list, and the others have it from there)");
     }
     Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
 }
@@ -3270,7 +3261,7 @@ fn site_list(parsed: &Parsed, env: &Env, host: Option<&str>, out: &mut dyn Write
     // The text of site show names the sites there are when the one asked for is not there, so it needs all of them.
     let (listing, scope, network) = site_listing(parsed, env, if parsed.has("json") { host } else { None })?;
     let text = match (parsed.has("json"), host) {
-        (true, _) => json_text(&with_network(listing.to_json(), network.as_deref())),
+        (true, _) => crate::json::pretty(&with_network(listing.to_json(), network.as_deref())),
         (false, Some(host)) => listing.show_text(host, env.now, &scope)?,
         (false, None) => listing.text(network.as_deref(), &scope),
     };
@@ -3950,7 +3941,7 @@ fn site_pinned(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, F
                 Err(why) => serde_json::json!({ "name": proxy.proxy, "address": proxy.address, "reachable": false, "pinned": serde_json::Value::Null, "error": why }),
             })
             .collect();
-        say(out, &json_text(&with_network(serde_json::json!({ "proxies": proxies }), network.as_deref())))?;
+        say(out, &crate::json::pretty(&with_network(serde_json::json!({ "proxies": proxies }), network.as_deref())))?;
     } else {
         for proxy in &listing.proxies {
             match &proxy.sites {
@@ -4079,7 +4070,7 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
         let limits = limits_of(parsed, &config)?;
         if parsed.has("json") {
             let listing = sitelist::list_root(&store, env.now, parsed.value("site"))?;
-            say(out, &json_text(&listing.to_json()))?;
+            say(out, &crate::json::pretty(&listing.to_json()))?;
         } else {
             commands::status(&store, &config, &limits, env.now, parsed.value("site"), out)?;
         }
@@ -4182,7 +4173,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         if let Some((name, line)) = &dns {
             value["dns"] = serde_json::json!({ "name": name, "problem": line.as_deref().map(str::trim_end) });
         }
-        say(out, &json_text(&value))?;
+        say(out, &crate::json::pretty(&value))?;
     } else {
         let mut extra = mesh.map_or_else(String::new, |mesh| mesh.lines());
         for proxy in listing.proxies.iter().filter(|_| network.is_some()) {

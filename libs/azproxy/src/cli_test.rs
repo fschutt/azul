@@ -84,7 +84,7 @@ fn no_arguments_help_and_version_print_the_text_and_succeed() {
     let (code, all, _) = go(&env, "help all");
     assert_eq!(code, 0);
     assert!(all.contains("Every verb:") && all.contains("In this version:") && all.contains("  accept       "), "{all}");
-    assert!(go(&env, "help install").1.starts_with("azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE]"));
+    assert!(go(&env, "help install").1.starts_with("azproxy install (USER@HOST[:PORT] | --server NAME) [--key FILE]"));
     assert_eq!(go(&env, "install --help").1, go(&env, "help install").1);
     assert!(go(&env, "help limits").1.contains("header-bytes"));
     assert_eq!(go(&env, "version").1, format!("azproxy {}\n", env!("CARGO_PKG_VERSION")));
@@ -730,9 +730,13 @@ fn install_needs_its_server_and_a_key_and_status_of_an_unknown_proxy_says_what_t
     let (code, _, err) = go(&env, "install --ssh root@example.org");
     assert_eq!(code, 2);
     assert!(err.contains("give one with --key FILE"), "{err}");
+    // The server is the word after the command, and --ssh says the same: both get as far as the key.
+    assert_eq!(go(&env, "install root@example.org"), (code, String::new(), err));
+    assert_eq!(go(&env, "install root@example.org --ssh root@example.org --key k").0, 64, "the server is named once");
+    assert!(go(&env, "install").2.contains("azproxy install USER@HOST"));
     let (code, _, err) = go(&env, "status --proxy nope");
     assert_eq!(code, 2);
-    assert!(err.contains("azproxy install --ssh"), "{err}");
+    assert!(err.contains("azproxy install USER@HOST"), "{err}");
 }
 
 #[cfg(not(feature = "install"))]
@@ -1654,7 +1658,7 @@ fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_anot
     {
         let (code, _, err) = go(&env, "status --server nope");
         assert_eq!(code, 2);
-        assert!(err.contains("azproxy install --ssh"), "{err}");
+        assert!(err.contains("azproxy install USER@HOST"), "{err}");
     }
     let direct = args::parse(help::find("deploy").unwrap(), &words("--percent 5 --site a.test --version 2 --server web")).unwrap();
     assert_eq!(direct.value("proxy"), Some("web"));
@@ -2222,7 +2226,7 @@ fn install_from_the_list_of_servers_says_what_is_wrong_before_it_connects() {
     let home = Home::new(env.home.clone().unwrap());
     let (code, _, err) = go(&env, "install --server pages");
     assert_eq!(code, 2);
-    assert!(err.contains("no server \"pages\"") && err.contains("azproxy install --ssh USER@HOST"), "{err}");
+    assert!(err.contains("no server \"pages\"") && err.contains("azproxy install USER@HOST"), "{err}");
     let entry = ServerEntry { name: "pages".to_string(), login: "root@pages.example.org".to_string(), ssh_port: 2222, host_key: None, key: Some(KeyRef::Store("azlin-workspace-ssh-main-3f9a".to_string())), written_by: Some("AzWorkspace 0.1.0".to_string()) };
     home.save_server(&entry).unwrap();
     let (code, _, err) = go(&env, "install --server pages --ssh root@example.org");
@@ -2631,7 +2635,7 @@ mod deploy_acme {
         let second = servers.computer("second", &first, &["one"]);
         let missing = ["four".to_string(), "one".to_string()];
         assert_eq!(to_give_the_list(&second, "main", "four", &missing), "azproxy network add main one   (until this command ends with 0)");
-        assert_eq!(to_give_the_list(&second, "main", "four", &missing[..1]), "azproxy install --ssh USER@SERVER --name four --network main");
+        assert_eq!(to_give_the_list(&second, "main", "four", &missing[..1]), "azproxy install USER@SERVER --name four --network main");
     }
 
     /// The last server that this computer has a login for is taken out: none of those that stay hears of it from here.
@@ -2643,7 +2647,7 @@ mod deploy_acme {
         let second = servers.computer("second", &first, &["two"]);
         assert_eq!(typed(&servers, &second, "add main two").0.unwrap(), 0);
         let (_, shown, _) = typed(&servers, &second, "show main");
-        assert!(shown.contains("proxies 3 of at most 15\n") && shown.contains("  one              no login on this computer: azproxy install --ssh USER@SERVER --name one --network main\n"), "{shown}");
+        assert!(shown.contains("proxies 3 of at most 15\n") && shown.contains("  one              no login on this computer: azproxy install USER@SERVER --name one --network main\n"), "{shown}");
         let (status, out, err) = typed(&servers, &second, "remove main two");
         assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
         let (_, shown, _) = typed(&servers, &second, "show main");

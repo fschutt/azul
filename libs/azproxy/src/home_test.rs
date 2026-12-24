@@ -108,7 +108,7 @@ fn records_are_saved_listed_and_read_back_and_an_unknown_name_says_what_to_run()
     assert!(home.names().is_empty());
     let unknown = home.record("web").unwrap_err();
     assert_eq!((unknown.exit, unknown.code.as_str()), (2, "unknown-proxy"));
-    assert!(unknown.message.contains("azproxy install --ssh"), "{}", unknown.message);
+    assert!(unknown.message.contains("azproxy install USER@HOST"), "{}", unknown.message);
     home.save_record(&record()).unwrap();
     home.save_record(&ProxyRecord { name: "alpha".to_string(), ..record() }).unwrap();
     assert_eq!(home.names(), ["alpha", "web"]);
@@ -268,7 +268,7 @@ fn the_servers_of_the_list_are_saved_listed_read_back_and_taken_out() {
     assert!(home.server_names().is_empty());
     let failure = home.server("pages").unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "unknown-server"));
-    assert!(failure.message.contains("azproxy install --ssh USER@HOST") && failure.message.contains("servers"), "{}", failure.message);
+    assert!(failure.message.contains("azproxy install USER@HOST") && failure.message.contains("servers"), "{}", failure.message);
     home.save_server(&entry()).unwrap();
     assert_eq!(home.servers_dir(), dir.path().join("servers"));
     assert_eq!(home.server_names(), ["pages"]);

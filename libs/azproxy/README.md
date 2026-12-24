@@ -169,7 +169,7 @@ state folder `/var/lib/azproxy` and the settings file `/etc/azproxy/azproxy.conf
 instance:
 
 ```text
-azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --instance two --port 8081
+azproxy install root@pages.example.org --key ~/.ssh/id_ed25519 --instance two --port 8081
 ```
 
 An instance has names of its own, made from its name: the service `azproxy-two.service`, the user `azproxy-two`, the state
@@ -195,7 +195,7 @@ installed. The others run the old program until they are installed again.
 On a server where the login has no root and no `sudo`, the proxy runs as a service of that user:
 
 ```text
-azproxy install --ssh me@pages.example.org --mode user --public --https-port 8443 --redirect-port 8081
+azproxy install me@pages.example.org --mode user --public --https-port 8443 --redirect-port 8081
 ```
 
 Every file is in the home of the user: the program `~/.local/bin/azproxy`, the settings `~/.config/azproxy/azproxy.conf`,
@@ -312,7 +312,7 @@ azproxy status --network main
 
 ### A new server in one command
 
-`azproxy install --ssh root@IP --key FILE --public --network main --location 37.77,-122.42 --label "San Francisco"` puts the
+`azproxy install root@IP --key FILE --public --network main --location 37.77,-122.42 --label "San Francisco"` puts the
 program on the server and then puts the server in the network `main` (the network is made when there is none) and keeps its
 place. The flags are read before the server is touched: a place out of range (the latitude is from -90 to 90, the longitude
 from -180 to 180, at most 6 digits after the point), a label of more than 64 characters or a full network named with `--name`
@@ -581,8 +581,8 @@ keyring does (its prompt, its entry) is untested until `azproxy package` runs wi
 
 ## The program for a server
 
-`install` and `update` copy `azproxy-<triple>` (a static musl build, keys in files) to the server: the file `--binary` names, else
-the one beside this program, else the one of the signed manifest of the release. That manifest is the one of the install
+`install` copies `azproxy-<triple>` (a static musl build, keys in files) to the server: the file `--binary` names, else the one
+beside this program, else the one of the signed manifest of the release. `update` always takes the one of the manifest. That manifest is the one of the install
 scripts: `<source>/azproxy/manifest` and `manifest.sig` (the source is `AZLIN_INSTALL_SOURCE`, else `https://tools.azlin.io/install`),
 signed by the release key under `azlin-install-manifest v1`, suite 3. Its line `file server-x86_64-linux NAME SHA256 SIZE` (or
 `server-aarch64-linux`) names the program; its size and SHA-256 are checked, and it is kept in `programs/` of the folder of
@@ -710,7 +710,7 @@ link through the simulator, a deploy of a file, and a second site with its own p
 authority (Pebble) on two servers, issue and renewal, and with `--here` as an ordinary user on one. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions,
-`deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
+`deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`discover`, `announce`, `remove`). Also runners
 only.
 
 To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,
