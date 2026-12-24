@@ -5,7 +5,10 @@
 //! keeps it; the other one gets a new number, and the old number names both ([`Found::Several`]). Nobody is led to the wrong one without a
 //! word.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -179,6 +182,10 @@ pub struct Book {
     /// The tasks without a number, and the number that they had.
     loose: BTreeMap<Uid, Option<u64>>,
     unsaved: Unsaved,
+    /// The file that is being written at this moment. Only when it is there it counts as saved.
+    writing: Option<Writing>,
+    /// Whoever writes the files of this project holds it: one at a time, and never while he waits for the book.
+    saver: Arc<Mutex<()>>,
     events: Vec<Event>,
     /// The project is read for the first time: nobody is told what happened in it before.
     is_first: bool,
@@ -196,6 +203,14 @@ struct Unsaved {
     loose: BTreeSet<Uid>,
 }
 
+/// A file of the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writing {
+    Project,
+    Number(u64),
+    Loose(Uid),
+}
+
 impl Book {
     fn empty(id: ProjectId, me: Person, clock: Clock) -> Book {
         Book {
@@ -209,6 +224,8 @@ impl Book {
             homes: BTreeMap::new(),
             loose: BTreeMap::new(),
             unsaved: Unsaved::default(),
+            writing: None,
+            saver: Arc::default(),
             events: Vec::new(),
             is_first: true,
             mark: 0,
@@ -873,20 +890,29 @@ impl Book {
     /// Whether the folder has everything.
     #[must_use]
     pub fn is_saved(&self) -> bool {
-        !self.unsaved.project && self.unsaved.numbers.is_empty() && self.unsaved.loose.is_empty()
+        self.writing.is_none() && !self.unsaved.project && self.unsaved.numbers.is_empty() && self.unsaved.loose.is_empty()
+    }
+
+    /// The lock of whoever writes the files of this project.
+    pub(crate) fn saver(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.saver)
     }
 
     /// Writes what is new to the folder of this computer. What another process of this computer wrote there in the meantime is taken in.
     ///
     /// # Errors
     ///
-    /// Something could not be written. It stays open, and the next call tries again.
+    /// Something could not be written, or another thread is writing at this moment. It stays open, and the next call tries again.
     pub fn save(&mut self, shelf: &dyn Shelf) -> Result<(), ShelfTrouble> {
+        if self.writing.is_some() {
+            // It cannot be waited for: it needs the book to end.
+            return Err(ShelfTrouble::Other("the project is being saved at this moment".to_owned()));
+        }
         while let Some(errand) = self.errand() {
             match errand.run(shelf) {
                 Ok(done) => self.done(done),
                 Err(why) => {
-                    self.undone(&errand);
+                    self.undone();
                     return Err(why);
                 }
             }
@@ -896,6 +922,19 @@ impl Book {
 
     /// The next file that the folder has to get. It is written without the book, so that nobody waits for the disk.
     pub(crate) fn errand(&mut self) -> Option<Errand> {
+        // Of a thread that ended badly.
+        self.undone();
+        let errand = self.next_errand()?;
+        self.writing = Some(match &errand {
+            Errand::Project { .. } => Writing::Project,
+            Errand::Number { number, .. } => Writing::Number(*number),
+            Errand::Loose { loose, .. } => Writing::Loose(loose.task.uid),
+            Errand::Forget { uid, .. } => Writing::Loose(*uid),
+        });
+        Some(errand)
+    }
+
+    fn next_errand(&mut self) -> Option<Errand> {
         if std::mem::take(&mut self.unsaved.project) {
             if let Some(project) = self.project.clone() {
                 let known = &self.project_known;
@@ -924,11 +963,12 @@ impl Book {
             return Some(Errand::Number { name: self.number_file(number), project: self.id, number, kept });
         }
         let uid = self.unsaved.loose.pop_first()?;
-        Some(Errand::Forget { name: self.loose_file(uid), uid })
+        Some(Errand::Forget { name: self.loose_file(uid), uid, task: self.tasks.get(&uid).cloned() })
     }
 
     /// Takes in what the folder had more than the book.
     pub(crate) fn done(&mut self, done: Done) {
+        self.writing = None;
         match done {
             Done::Nothing => {}
             Done::Project(theirs) => {
@@ -940,14 +980,11 @@ impl Book {
                 self.project_known.ahead();
                 self.project_mark = self.next_mark();
             }
+            Done::Loose(loose) => self.beside(loose),
             Done::Number { number, more, also, other } => {
                 if let Some(other) = other {
                     // It was laid beside its old file until its own one is written.
-                    let uid = other.uid;
-                    if self.join(other).got {
-                        self.ahead(uid);
-                    }
-                    self.unsaved.loose.insert(uid);
+                    self.beside(Loose { task: other, was: Some(number) });
                 }
                 let has_more = more.is_some() || !also.is_empty();
                 if let Some(task) = more {
@@ -962,19 +999,36 @@ impl Book {
         }
     }
 
-    /// The file could not be written: it stays open.
-    pub(crate) fn undone(&mut self, errand: &Errand) {
-        match errand {
-            Errand::Project { .. } => self.unsaved.project = true,
-            Errand::Loose { loose, .. } => {
-                self.unsaved.loose.insert(loose.task.uid);
+    /// Takes in a task that lies in a file of its own in the folder. Its file goes when the one of its number has all of it. A task that has no
+    /// number in this book, because another process of this computer made it, gets one from here, and its old number leads to it too.
+    fn beside(&mut self, Loose { task, was }: Loose) {
+        let uid = task.uid;
+        if self.join(task).got {
+            self.ahead(uid);
+        }
+        if !self.homes.contains_key(&uid) {
+            self.loose.entry(uid).or_insert(was);
+            if let Some((number, here)) = was.and_then(|was| Some((was, self.numbers.get_mut(&was)?))) {
+                if here.also.insert(uid) {
+                    here.known.ahead();
+                    self.unsaved.numbers.insert(number);
+                }
             }
-            Errand::Number { number, .. } => {
-                self.unsaved.numbers.insert(*number);
+        }
+        self.unsaved.loose.insert(uid);
+    }
+
+    /// The file that was being written is not there: it stays open.
+    pub(crate) fn undone(&mut self) {
+        match self.writing.take() {
+            Some(Writing::Project) => self.unsaved.project = true,
+            Some(Writing::Number(number)) => {
+                self.unsaved.numbers.insert(number);
             }
-            Errand::Forget { uid, .. } => {
-                self.unsaved.loose.insert(*uid);
+            Some(Writing::Loose(uid)) => {
+                self.unsaved.loose.insert(uid);
             }
+            None => {}
         }
     }
 }
@@ -984,7 +1038,8 @@ pub(crate) enum Errand {
     Project { name: String, kept: Kept<Project> },
     Loose { name: String, loose: Loose },
     Number { name: String, project: ProjectId, number: u64, kept: Kept<Slot> },
-    Forget { name: String, uid: Uid },
+    /// `task`: what the file of its number has, or more.
+    Forget { name: String, uid: Uid, task: Option<Task> },
 }
 
 /// What came of it: what the folder had more, from another process of this computer.
@@ -992,6 +1047,7 @@ pub(crate) enum Errand {
 pub(crate) enum Done {
     Nothing,
     Project(Project),
+    Loose(Loose),
     Number { number: u64, more: Option<Task>, also: BTreeSet<Uid>, other: Option<Task> },
 }
 
@@ -1003,7 +1059,7 @@ impl Errand {
                 let mut kept = kept.clone();
                 let mut got = false;
                 shelf.change(name, &mut |old| {
-                    if let Some(old) = parse::<Kept<Project>>(name, old) {
+                    if let Some(old) = parse::<Kept<Project>>(name, old)? {
                         got = kept.is.sheet.merge(&old.is.sheet).got;
                         kept.is_ahead |= got;
                     }
@@ -1015,7 +1071,7 @@ impl Errand {
             Errand::Number { name, project, number, kept } => {
                 let mut kept = kept.clone();
                 let holder = kept.is.task.as_ref().map(|task| task.uid);
-                let before = parse::<Kept<Slot>>(name, shelf.load(name)?).and_then(|kept| kept.is.task);
+                let before = parse::<Kept<Slot>>(name, shelf.load(name)?)?.and_then(|kept| kept.is.task);
                 // The file has another task. That one is laid beside it until its own file is written.
                 let other = before.filter(|before| Some(before.uid) != holder);
                 if let Some(task) = other.clone() {
@@ -1024,11 +1080,14 @@ impl Errand {
                 }
                 let (mut got, mut also) = (false, BTreeSet::new());
                 shelf.change(name, &mut |old| {
-                    if let Some(old) = parse::<Kept<Slot>>(name, old) {
-                        if let (Some(ours), Some(old)) = (kept.is.task.as_mut(), old.is.task) {
-                            if ours.uid == old.uid {
-                                got = ours.sheet.merge(&old.sheet).got;
+                    if let Some(old) = parse::<Kept<Slot>>(name, old)? {
+                        match (kept.is.task.as_mut(), old.is.task) {
+                            (Some(ours), Some(old)) if ours.uid == old.uid => got = ours.sheet.merge(&old.sheet).got,
+                            (Some(_) | None, Some(old)) if other.as_ref() != Some(&old) => {
+                                // It came in the moment since the file was looked at. The next call lays it beside.
+                                return Err(ShelfTrouble::Other("another window wrote it at the same moment".to_owned()));
                             }
+                            (Some(_) | None, Some(_) | None) => {}
                         }
                         also = old.is.also.into_iter().filter(|uid| Some(*uid) != holder && !kept.is.also.contains(uid)).collect();
                         kept.is.also.extend(also.iter().copied());
@@ -1038,14 +1097,28 @@ impl Errand {
                 })?;
                 Ok(Done::Number { number: *number, more: kept.is.task.filter(|_| got), also, other })
             }
-            Errand::Forget { name, .. } => shelf.forget(name).map(|()| Done::Nothing),
+            Errand::Forget { name, task, .. } => {
+                let mut more = None;
+                shelf.forget(name, &mut |bytes| match parse::<Loose>(name, Some(bytes.to_vec())) {
+                    Ok(Some(loose)) => {
+                        // Another process of this computer may have changed the task since.
+                        let is_known = task.clone().is_some_and(|mut task| !task.sheet.merge(&loose.task.sheet).got);
+                        more = Some(loose).filter(|_| !is_known);
+                        is_known
+                    }
+                    Ok(None) => true,
+                    // It is of a newer version, which takes it away itself.
+                    Err(ShelfTrouble::Full | ShelfTrouble::NoRight | ShelfTrouble::Other(_)) => false,
+                })?;
+                Ok(more.map_or(Done::Nothing, Done::Loose))
+            }
         }
     }
 }
 
 fn save_loose(shelf: &dyn Shelf, name: &str, mut loose: Loose) -> Result<(), ShelfTrouble> {
     shelf.change(name, &mut |old| {
-        if let Some(old) = parse::<Loose>(name, old) {
+        if let Some(old) = parse::<Loose>(name, old)? {
             // drop: the file is written whole in any case
             let _: Merged = loose.task.sheet.merge(&old.task.sheet);
         }
@@ -1160,11 +1233,17 @@ fn care(is_ahead: bool) -> Care {
     if is_ahead { Care::OnlyCopy } else { Care::OnTheDrive }
 }
 
-/// A file of the folder, if it can be read. One that cannot is written anew.
-fn parse<T: DeserializeOwned>(name: &str, bytes: Option<Vec<u8>>) -> Option<T> {
-    match file::read::<T>(name, &bytes?) {
-        Read::Is(it) => Some(it),
-        Read::Newer(_) | Read::Damaged(_) => None,
+/// A file of the folder, if it can be read. One that is damaged is written anew.
+///
+/// # Errors
+///
+/// A newer version of AzTasks wrote it: this one must not write over it.
+fn parse<T: DeserializeOwned>(name: &str, bytes: Option<Vec<u8>>) -> Result<Option<T>, ShelfTrouble> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    match file::read::<T>(name, &bytes) {
+        Read::Is(it) => Ok(Some(it)),
+        Read::Damaged(_) => Ok(None),
+        Read::Newer(_) => Err(ShelfTrouble::Other("a newer version of AzTasks wrote it".to_owned())),
     }
 }
 

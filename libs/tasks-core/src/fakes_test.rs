@@ -298,9 +298,12 @@ impl Shelf for Disk {
         Ok(())
     }
 
-    fn forget(&self, name: &str) -> Result<(), ShelfTrouble> {
+    fn forget(&self, name: &str, can_go: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), ShelfTrouble> {
         let mut files = locked(&self.0);
         files.can_write()?;
+        if !files.files.get(name).is_some_and(|bytes| can_go(bytes)) {
+            return Ok(());
+        }
         if let Some(before) = files.files.remove(name) {
             files.unsafe_yet.push((name.to_owned(), Some(before)));
         }

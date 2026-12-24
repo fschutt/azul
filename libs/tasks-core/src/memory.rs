@@ -92,8 +92,11 @@ impl Shelf for Memory {
         Ok(())
     }
 
-    fn forget(&self, name: &str) -> Result<(), ShelfTrouble> {
-        self.held().files.remove(name);
+    fn forget(&self, name: &str, can_go: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), ShelfTrouble> {
+        let mut held = self.held();
+        if held.files.get(name).is_some_and(|bytes| can_go(bytes)) {
+            held.files.remove(name);
+        }
         Ok(())
     }
 

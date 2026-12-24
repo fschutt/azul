@@ -217,12 +217,12 @@ pub trait Shelf: Send + Sync {
     /// As [`Shelf::change`].
     fn change_own(&self, name: &str, change: &mut ChangingOwn<'_>) -> Result<(), ShelfTrouble>;
 
-    /// Takes a file away.
+    /// Takes a file away, if `can_go` says so of what is in it. No other process changes it in between.
     ///
     /// # Errors
     ///
     /// It is still there.
-    fn forget(&self, name: &str) -> Result<(), ShelfTrouble>;
+    fn forget(&self, name: &str, can_go: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), ShelfTrouble>;
 
     /// The names of the files that begin with `below`.
     ///
