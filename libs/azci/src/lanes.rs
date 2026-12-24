@@ -179,11 +179,12 @@ impl LaneModel {
 
     /// The built-in numbers for a job of the repository at `root`. A command without `-p` compiles the crates of that repository, and the table
     /// knows only the ones that were measured: of the entry `workspace` it keeps what the packages of the repository compile, by its Cargo.lock.
-    /// Of a crate that nobody has measured nothing is said, the job tries it.
+    /// Of the others nothing is said, the job tries them: nobody has measured them, or they come from elsewhere, where a project may take only a
+    /// small part of them (its features).
     pub fn of_repository(root: &Path) -> LaneModel {
         let mut model = LaneModel::built_in();
         let own = cache_meta::read_lock(root).map(|text| cache_meta::own_packages(&text)).unwrap_or_default();
-        let listed = model.packages.iter().filter(|(package, _)| own.contains(*package)).flat_map(|(_, crates)| crates.iter().cloned());
+        let listed = model.packages.iter().filter(|(package, _)| *package != WORKSPACE && own.contains(*package)).flat_map(|(_, crates)| crates.iter().cloned());
         let compiled: BTreeSet<String> = listed.chain(own.iter().map(|package| package.replace('-', "_"))).collect();
         if let Some(all) = model.packages.get_mut(WORKSPACE) {
             all.retain(|name| compiled.contains(name));

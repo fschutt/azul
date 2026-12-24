@@ -157,7 +157,8 @@ fn a_command_without_a_package_is_judged_by_the_packages_of_its_own_repository()
     };
     let package = |name: &str, source: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n");
     let from_the_registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
-    let shop = package("shop", "") + &package("azul-dll", from_the_registry);
+    // `workspace` is a name that a package may have, too
+    let shop = package("shop", "") + &package("workspace", "") + &package("azul-dll", from_the_registry);
     for lock in [None, Some("no lock file ["), Some(shop.as_str())] {
         let lanes = with(lock);
         assert_eq!(lanes.crates_in(&whole), [], "{lock:?}");
@@ -167,6 +168,13 @@ fn a_command_without_a_package_is_judged_by_the_packages_of_its_own_repository()
     // a repository with one of the measured packages compiles the crates of that one
     let css = with(Some(&package("azul-css", "")));
     assert_eq!(names(&css.crates_in(&commands("cargo build --release"))), ["azul_css/build"]);
+    // a lock file that is a link is not read: it may lead to any file of this machine, also to one without an end
+    #[cfg(unix)]
+    {
+        std::fs::rename(top.join("Cargo.lock"), top.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", top.join("Cargo.lock")).unwrap();
+        assert_eq!(LaneModel::of_repository(&top).crates_in(&commands("cargo build --release")), []);
+    }
     let _ = std::fs::remove_dir_all(&top);
 }
 
