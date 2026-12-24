@@ -129,7 +129,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Keep these. You need them to go back."
+        "text": "Keep these in case you undo the move."
       },
       {
         "op": "assert_response",
@@ -393,7 +393,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Cloudflare was asked to check."
+        "text": "Cloudflare was asked to check the domain"
       },
       {
         "op": "assert_response",

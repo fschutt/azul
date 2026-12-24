@@ -163,7 +163,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "DNSSEC is off. You can go on."
+        "text": "DNSSEC is off"
       },
       {
         "op": "assert_response",

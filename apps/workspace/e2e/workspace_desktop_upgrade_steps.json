@@ -125,7 +125,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "There is room for the copies."
+        "text": "Enough space for the copies"
       },
       {
         "op": "assert_response",
@@ -133,7 +133,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No earlier upgrade is waiting."
+        "text": "No unfinished upgrade on the server"
       },
       {
         "op": "assert_response",
@@ -213,7 +213,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "There is not enough room on the server."
+        "text": "There is not enough space on the server"
       },
       {
         "op": "assert_response",
@@ -281,7 +281,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No server changes were applied."
+        "text": "Nothing was changed on the server."
       },
       {
         "op": "assert_response",
@@ -373,7 +373,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Incoming mail waits for a while. Senders try again later."
+        "text": "Incoming mail is delayed. The sending servers try again by themselves."
       },
       {
         "op": "assert_response",

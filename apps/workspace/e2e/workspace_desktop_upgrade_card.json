@@ -149,7 +149,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "An upgrade was begun here and may not be finished."
+        "text": "An upgrade was started here and may not be finished."
       },
       {
         "op": "assert_response",

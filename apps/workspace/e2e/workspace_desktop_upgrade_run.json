@@ -193,7 +193,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your copy from before is in /var/backups/azlin/v1.2.4-v2.0.1."
+        "text": "The backup is in /var/backups/azlin/v1.2.4-v2.0.1."
       },
       {
         "op": "assert_response",
@@ -277,7 +277,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The upgrade did not work."
+        "text": "The upgrade failed."
       },
       {
         "op": "assert_response",
@@ -293,7 +293,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The data of the failed try is in"
+        "text": "The data of the failed attempt is in"
       },
       {
         "op": "assert_response",
@@ -437,7 +437,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The server may still be finishing"
+        "text": "The server may still be working on it."
       },
       {
         "op": "assert_response",
@@ -597,7 +597,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin does the steps that are left."
+        "text": "Azlin does the remaining steps."
       },
       {
         "op": "assert_response",
@@ -721,7 +721,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old version v1.2.4 runs again, with your mail as it was."
+        "text": "The mail server runs v1.2.4 again, with your mail as it was before the upgrade."
       },
       {
         "op": "assert_response",
