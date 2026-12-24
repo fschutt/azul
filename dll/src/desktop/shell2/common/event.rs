@@ -419,11 +419,9 @@ fn apply_focus_restyle_in_dom(
 
     if restyle_result.needs_layout {
         ProcessEventResult::ShouldIncrementalRelayout
-    } else if restyle_result.gpu_only_changes {
-        gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
     } else {
-        // Paint-only property changes (e.g., border color) are not GPU-cacheable and do not
-        // trigger layout; rebuild this DOM's display list directly.
+        // Also when only `transform` / `opacity` values changed: the caret, the ring and the
+        // prompt of an empty field are built from the focus, whatever the style says about it.
         repaint_restyled_dom(layout_window, dom_id)
     }
 }

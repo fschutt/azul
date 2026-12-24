@@ -10949,30 +10949,15 @@ pub fn get_counter_increment(
 /// ```
 #[must_use]
 pub fn is_node_contenteditable_inherited(styled_dom: &StyledDom, node_id: NodeId) -> bool {
-    use azul_core::{dom::AttributeType, layout_inputs::LayoutAttribute};
-
     let node_data_container = styled_dom.node_data.as_container();
     let hierarchy = styled_dom.node_hierarchy.as_container();
 
     let mut current_node_id = Some(node_id);
 
     while let Some(nid) = current_node_id {
-        let node_data = &node_data_container[nid];
-
-        // First check the direct contenteditable field (set via set_contenteditable())
-        // This takes precedence as it's the API-level setting
-        if node_data.is_contenteditable() {
-            return true;
-        }
-
-        // Then check for explicit contenteditable attribute on this node
-        // This handles HTML-style contenteditable="true" or contenteditable="false"
-        for attr in node_data.layout_attributes(LayoutAttribute::ContentEditable) {
-            if let AttributeType::ContentEditable(is_editable) = attr {
-                // If explicitly set to true, node is editable
-                // If explicitly set to false, node is NOT editable (blocks inheritance)
-                return *is_editable;
-            }
+        // An explicit `false` stops the inheritance, as `true` begins it.
+        if let Some(is_editable) = declared_contenteditable(&node_data_container[nid]) {
+            return is_editable;
         }
 
         // No explicit setting on this node, check parent for inheritance
@@ -11003,7 +10988,7 @@ pub fn node_has_callback_for(
 
 /// Whether `host` or anything INSIDE it holds focus.
 ///
-/// The companion to [`is_focus_within_or_above`], and the other half of the
+/// The companion to [`is_focus_on_an_editor_around`], and the other half of the
 /// same question. Focus can land above the prompt-carrying line (on the
 /// editable container) or below it (on the exact line the pointer hit), and
 /// which one happens is a function of where the value line ends up — so a
@@ -11044,33 +11029,54 @@ pub(crate) fn is_focus_within_subtree(styled_dom: &StyledDom, host: NodeId) -> b
     false
 }
 
-/// Whether the focused node is this node ITSELF or one of its ANCESTORS.
+/// What a node says about being editable itself: `Some(true)` for an editing host,
+/// `Some(false)` for a part that is not edited, `None` when it takes what is around it.
+fn declared_contenteditable(node_data: &azul_core::dom::NodeData) -> Option<bool> {
+    use azul_core::{dom::AttributeType, layout_inputs::LayoutAttribute};
+
+    // The flag set through the API comes before the attribute.
+    if node_data.is_contenteditable() {
+        return Some(true);
+    }
+    node_data
+        .layout_attributes(LayoutAttribute::ContentEditable)
+        .find_map(|attr| match attr {
+            AttributeType::ContentEditable(is_editable) => Some(*is_editable),
+            _ => None,
+        })
+}
+
+/// Whether the focus lies on `node_id` or on a node above it, up to the OUTERMOST editor
+/// `node_id` is part of.
 ///
 /// The engine placeholder's hide rule: widget focus lands on the editable
 /// CONTAINER above the prompt-carrying line, so "the host is focused" means
-/// "me or something above me is focused". Recomputed per display-list build,
+/// "me or an editor above me is focused". Recomputed per display-list build,
 /// which makes the rule latch-free by construction (the 2026-08-31
 /// whack-a-mole class: imperative show/hide overrides stuck forever).
 ///
+/// The walk counts nothing above that editor: a focused box AROUND a field (the window of a
+/// dialog, a form, a row of a list) edits none of the fields in it. It used to go on to the
+/// root of the document, and a press beside the fields of a dialog, which focuses the
+/// dialog's window, hid the prompts of all of them.
+///
 /// See [`is_focus_within_subtree`] for the downward half of the question.
-pub(crate) fn is_focus_within_or_above(styled_dom: &StyledDom, node_id: NodeId) -> bool {
+pub(crate) fn is_focus_on_an_editor_around(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let styled = styled_dom.styled_nodes.as_container();
-    if styled
-        .get(node_id)
-        .is_some_and(|n| n.styled_node_state.focused)
-    {
-        return true;
-    }
+    let node_data = styled_dom.node_data.as_container();
     let hierarchy = styled_dom.node_hierarchy.as_container();
-    let mut cur = hierarchy
-        .get(node_id)
-        .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
-    while let Some(p) = cur {
-        if styled.get(p).is_some_and(|n| n.styled_node_state.focused) {
-            return true;
+    // A focused node on the way counts once an editor is found at or above it.
+    let mut focus_seen = false;
+    let mut cur = Some(node_id);
+    while let Some(node) = cur {
+        focus_seen |= styled.get(node).is_some_and(|n| n.styled_node_state.focused);
+        match node_data.get(node).and_then(declared_contenteditable) {
+            Some(true) if focus_seen => return true,
+            Some(false) => return false,
+            Some(true) | None => {}
         }
         cur = hierarchy
-            .get(p)
+            .get(node)
             .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
     }
     false

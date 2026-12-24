@@ -11993,8 +11993,9 @@ where
 
         // Focus can sit ABOVE the prompt line (on the editable container) or
         // INSIDE the host (on the very line the pointer hit); either means the
-        // field is being edited and the prompt stays hidden.
-        if super::getters::is_focus_within_or_above(self.ctx.styled_dom, dom_id)
+        // field is being edited and the prompt stays hidden. Focus on a box
+        // around the field (a dialog's window) edits no field.
+        if super::getters::is_focus_on_an_editor_around(self.ctx.styled_dom, dom_id)
             || super::getters::is_focus_within_subtree(self.ctx.styled_dom, host)
         {
             return;
