@@ -447,7 +447,12 @@ pub fn write_private_file(dir: &Path, stem: &str, extension: &str, bytes: &[u8])
         }
         match options.open(&path) {
             Ok(mut file) => {
-                file.write_all(bytes).map_err(|_| failed())?;
+                if azul_storage::durable::make_file_private(&path).and_then(|()| file.write_all(bytes)).is_err() {
+                    drop(file);
+                    // drop: what is left has no whole key in it, and the failed write is the answer
+                    let _ = fs::remove_file(&path);
+                    return Err(failed());
+                }
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

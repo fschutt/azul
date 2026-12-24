@@ -554,7 +554,7 @@ fn open_append_private(path: &Path) -> std::io::Result<fs::File> {
 
 #[cfg(not(unix))]
 fn open_append_private(path: &Path) -> std::io::Result<fs::File> {
-    OpenOptions::new().create(true).append(true).open(path)
+    azul_storage::durable::open_private(path, OpenOptions::new().create(true).append(true))
 }
 
 /// Verifies the whole log: every segment that is kept as one chain, from the place its anchor names to the newest entry.
