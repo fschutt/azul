@@ -165,6 +165,9 @@ fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
     }
     if found.is_empty() {
         list.push(muted(&t("azworkspace-groups-add-none")));
+        if ws.actor_role().is_some_and(|role| role.allows(azworkspace_core::admin_model::Action::ManagePeople)) {
+            list.push(controls(vec![button(app, "azworkspace-person-add-title", "workspace-group-new-person", Act::Team(crate::ws_team::TeamAct::AddPerson))]));
+        }
     }
     if found.len() > SHOWN {
         list.push(muted(&t_args("azworkspace-groups-add-more", &[("count", Arg::from(found.len() - SHOWN))])));
