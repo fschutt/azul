@@ -483,6 +483,13 @@ pub fn lock_packages(text: &str) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+/// The packages of a Cargo.lock that are the project's own: those without a `source`. None in a file that is no Cargo.lock.
+pub fn own_packages(text: &str) -> std::collections::BTreeSet<String> {
+    let table: toml::Table = text.parse().unwrap_or_default();
+    let packages = table.get("package").and_then(|p| p.as_array()).map_or(&[][..], Vec::as_slice);
+    packages.iter().take(MOST_PACKAGES).filter(|p| p.get("source").is_none()).filter_map(|p| Some(p.get("name")?.as_str()?.to_string())).collect()
+}
+
 /// The file `Cargo.lock` at `root`, read up to its limit.
 pub fn read_lock(root: &Path) -> Option<String> {
     let path = root.join("Cargo.lock");

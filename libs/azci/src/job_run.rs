@@ -1867,7 +1867,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let place = exec.place();
     // `timeout-minutes` of the job is for all of its steps together
     let time_of_job = Duration::from_secs(job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |minutes| u64::from(minutes) * 60));
-    let lanes = LaneModel::built_in();
+    let lanes = LaneModel::of_repository(&plan.root);
     let mut steps: Vec<StepReport> = Vec::new();
     let mut caches: Vec<CacheNote> = Vec::new();
     // the saves that wait for the end of the job: the key, the paths and the place in `caches`
