@@ -15,6 +15,7 @@
       variables of a tool, which azci fills with secrets, have to be the ones of tools.json. A digest of tools-withdrawn.json is refused in every
       case, unless its line is the one that says it is withdrawn. A tool of the previous list may be missing only when tools-gone.json names it with this
       digest or tools-withdrawn.json does, and the line that tools-gone.json gives in its place has to be there.
+      A tool has one build for a guest on the list, besides the lines that say they are withdrawn.
 Exit codes: 0 good, 1 refused, 2 usage or an unreadable file.
 """
 import argparse
@@ -139,6 +140,17 @@ def lost(text, previous, gone, denied):
     return problems
 
 
+def doubled(text):
+    """One line for each tool with more than one build for a guest: azci copies every build of a name that the list has, and a machine gets the
+    old one too. A line that says it is withdrawn does not count."""
+    _, tools, _ = lists.parse_tools_list(text)
+    builds = {}
+    for name, version, target in sorted(tools):
+        if target.startswith("wasm32-wasix"):
+            builds.setdefault(name, []).append(f"{version} {target}")
+    return [f"{name}: {' and '.join(found)} are on the list, the old one belongs into tools-gone.json" for name, found in builds.items() if len(found) > 1]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="The record of the uploaded tools and their builds.")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -174,6 +186,7 @@ def main(argv=None):
         release_check.verify(release_check.release_key(args.key), previous.read_bytes(), pathlib.Path(f"{previous}.sig").read_bytes())
         problems = untraced(args.text.read_text(), previous.read_text(), held, withdrawn_digests(), declared_variables())
         problems += lost(args.text.read_text(), previous.read_text(), lists.left_off(), withdrawn_digests())
+        problems += doubled(args.text.read_text())
     except release_check.Refused as why:
         print(f"store_held: {previous} is not the last signed list: {why}", file=sys.stderr)
         return 1
@@ -181,7 +194,7 @@ def main(argv=None):
         print(f"store_held: {type(why).__name__}: {why}", file=sys.stderr)
         return 1 if args.verb in ("add", "leave-out") and isinstance(why, ValueError) and not isinstance(why, json.JSONDecodeError) else 2
     if problems:
-        print(f"store_held: {len(problems)} of the list cannot be traced to a build or are lost, so it is not to be signed:", *problems, sep="\n  ", file=sys.stderr)
+        print(f"store_held: {len(problems)} of the list cannot be traced to a build, are lost or stand there twice, so it is not to be signed:", *problems, sep="\n  ", file=sys.stderr)
         return 1
     print(f"every new tool and module of {args.text} is traced to a build, and no line is lost without a reason (against {previous.name})")
     return 0

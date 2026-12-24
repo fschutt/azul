@@ -146,6 +146,14 @@
    "reason": "the package of the Wasmer registry: node made files under a wrong name when two of its threads used relative names, and could wait for a child process that had ended"
   },
   {
+   "name": "node-tools",
+   "version": "1.0.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:0b93f87ea1ef150c296deeb1d0f5ffdd36db4912197b6bc9df5b50c95ad423158722d5033a21b96cdff5d57c3231a574",
+   "instead": "node-tools 1.1.0 wasm32-wasix",
+   "reason": "it had no npm and no npx, so a job got the pnpm of the package node under the name npm"
+  },
+  {
    "name": "openssl",
    "version": "3.0.17",
    "target": "wasm32-wasix",

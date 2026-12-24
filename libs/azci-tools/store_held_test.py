@@ -97,6 +97,14 @@ class StoreHeldTest(unittest.TestCase):
         self.assertEqual([p.split(": ")[1].split(",")[0] for p in mod.lost(OLD, OLD, gone, {})], ["tools-gone.json says it is gone", "it is gone"])
         self.assertIn("is not on the list", mod.lost(HEAD, OLD, gone, {})[0])
 
+    def test_a_tool_has_one_build_for_a_guest_on_the_list(self):
+        def text(*lines):
+            return HEAD + "".join(f"tool {name} {target} sha384:{n:03} -\n" for n, (name, target) in enumerate(lines))
+
+        self.assertEqual(mod.doubled(text(("npm 1", "wasm32-wasix"), ("npm 2", "wasm32-wasix"))), ["npm: 1 wasm32-wasix and 2 wasm32-wasix are on the list, the old one belongs into tools-gone.json"])
+        self.assertEqual(len(mod.doubled(text(("npm 1", "wasm32-wasix"), ("npm 1", "wasm32-wasix-e83")))), 1)
+        self.assertEqual(mod.doubled(text(("npm 1", "withdrawn/wasm32-wasix/old"), ("npm 2", "wasm32-wasix"), ("wasmer 7", "x86_64-unknown-linux-gnu"), ("wasmer 7", "aarch64-apple-darwin"))), [])
+
     def test_a_withdrawn_tool_stays_withdrawn_on_the_next_list(self):
         before = OLD + "tool dash 2 withdrawn/wasm32-wasix/failing-tests-pass sha384:bbb -\n"
         self.assertIn("does not name it any more", mod.lost(NEW, before, {}, {})[0])
