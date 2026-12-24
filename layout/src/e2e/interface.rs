@@ -9,7 +9,13 @@
 //! {"test":"mail","is":"pressable","pointer":"default","words":"Reply","at":"div.az-button > div.bar"}
 //! {"test":"mail","is":"switched_off","pointer":"default","words":"Send","at":"div.az-button > div.bar"}
 //! {"test":"mail","is":"selection","can_be_selected":"no","words":"Inbox","at":"p.row > div.sidebar"}
+//! {"test":"mail","is":"top","free":640,"of":1180}
+//! {"test":"mail","is":"dead","by":"no_drag","wide":48,"words":"","at":"div.tools > div.bar"}
+//! {"test":"mail","is":"covered","what":"letters","words":"Settings","at":"p > div.page"}
 //! ```
+//!
+//! The last three are of the strip along the top that moves the window ([`crate::window_top`]): how much of it one can take
+//! hold of, what lies in it and neither moves the window nor answers a press, and what the window's own buttons cover.
 //!
 //! No scene says a word for it, so it covers what any scene ever shows. `scripts/ci/interface_gate.py` reads the file.
 
@@ -30,7 +36,11 @@ use azul_core::{
 use azul_css::props::style::StyleCursor;
 use serde::Serialize;
 
-use crate::{solver3::getters::is_text_selectable, window::LayoutWindow};
+use crate::{
+    solver3::getters::is_text_selectable,
+    window::LayoutWindow,
+    window_top::{ContentPart, CoveredPart, WindowTop},
+};
 
 /// The most letters of a node's text a line carries.
 const MOST_WORDS: usize = 80;
@@ -64,6 +74,28 @@ pub(super) enum Pointer {
     Own,
 }
 
+/// What makes a piece of the strip along the top dead: it does not move the window and does nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeadBy {
+    /// The page takes a box out of the strip in which nothing can be pressed.
+    NoDrag,
+    /// Text of the interface that can be selected.
+    Text,
+}
+
+/// What the window's own buttons cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Below {
+    /// Something one presses.
+    Control,
+    /// Letters.
+    Letters,
+    /// A box whose content passes there while one scrolls it.
+    Scrolled,
+}
+
 /// One thing a window shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
@@ -76,6 +108,12 @@ pub(super) enum Seen {
     SwitchedOff { pointer: Pointer, words: String, at: String },
     /// A block that is selected now.
     Selection { can_be_selected: Selectable, words: String, at: String },
+    /// The strip along the top that moves the window: how many px of it do, and how wide it is beside the window's buttons.
+    Top { free: u32, of: u32 },
+    /// A piece of that strip that is dead, and how wide it is.
+    Dead { by: DeadBy, wide: u32, words: String, at: String },
+    /// Something that stands below the window's own buttons.
+    Covered { what: Below, words: String, at: String },
 }
 
 /// A line of the report.
@@ -136,7 +174,46 @@ pub(super) fn shown(window: &LayoutWindow) -> Vec<Seen> {
         }
     }
     seen.extend(selected(window));
+    seen.extend(top(window));
     seen
+}
+
+/// The strip along the top of the window; nothing when it has none (a phone, a menu, a window with the system's bar).
+fn top(window: &LayoutWindow) -> Vec<Seen> {
+    let WindowTop::Strip { free, width, taken, covered, .. } = window.window_top(&window.current_window_state) else {
+        return Vec::new();
+    };
+    let named = |node: DomNodeId| {
+        let styled = &window.layout_results.get(&node.dom)?.styled_dom;
+        let page = Page { window, dom: node.dom, styled };
+        let id = node.node.into_crate_internal()?;
+        Some((page.words(id), page.place(id)))
+    };
+    let dead = taken.into_iter().filter_map(|piece| {
+        let by = match piece.by {
+            ContentPart::NoDrag => DeadBy::NoDrag,
+            ContentPart::Text => DeadBy::Text,
+            ContentPart::Edits | ContentPart::Control | ContentPart::OwnMenu => return None,
+        };
+        let (words, at) = piece.node.and_then(named)?;
+        Some(Seen::Dead { by, wide: whole(piece.to - piece.from), words, at })
+    });
+    let below = covered.into_iter().filter_map(|found| {
+        let what = match found.what {
+            CoveredPart::Control => Below::Control,
+            CoveredPart::Letters => Below::Letters,
+            CoveredPart::Scrolled => Below::Scrolled,
+        };
+        let (words, at) = named(found.node)?;
+        Some(Seen::Covered { what, words, at })
+    });
+    [Seen::Top { free: whole(free), of: whole(width) }].into_iter().chain(dead).chain(below).collect()
+}
+
+/// `px` as a whole number, for a line that stands in the report once.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // rounded, and a width is not below 0
+fn whole(px: f32) -> u32 {
+    px.max(0.0).round() as u32
 }
 
 /// The blocks of the current selection. A caret selects nothing.
