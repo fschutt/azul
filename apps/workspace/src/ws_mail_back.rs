@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use azul::prelude::*;
-use azul_appkit::l10n::t;
+use azul_appkit::{commands::Command, l10n::t};
 use azmail_core::{
     azlin::AzlinSession,
     mail_drive::{self, SettingsPut},
@@ -30,10 +30,10 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Busy, Services, Ws},
-    ws_actions::{work, Effect},
+    ws_actions::{work, Act, Effect},
+    ws_commands::BUSY,
     ws_drive::{act, close_sheet, refused, DriveAct, Job},
     ws_group_sheets::said,
-    ws_groups_ui::gbutton,
     ws_jobs::{Next, WsJob},
     ws_look::{self, button, controls, plain, primary},
     ws_team_mail::TellJob,
@@ -323,14 +323,11 @@ pub(crate) fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 // ---- what is shown ----
 
-/// The button of one mailbox.
-pub(crate) fn ask_button(ws: &Ws, app: &RefAny, address: &str, id: &str) -> Dom {
-    let press = act(DriveAct::AskBack(address.to_string()));
-    if ws.running > 0 {
-        ws_look::idle_button(app, "azworkspace-back-ask", id, press, "azworkspace-busy")
-    } else {
-        gbutton(app, "azworkspace-back-ask", id, press, ws.may_change_drive(), "azworkspace-drive-not-allowed")
-    }
+/// The command of one mailbox.
+pub(crate) fn ask(ws: &Ws, address: &str, id: &str) -> Command<Act> {
+    Command::new(id, "azworkspace-back-ask", "restore", act(DriveAct::AskBack(address.to_string())))
+        .held_while(!ws.may_change_drive(), "azworkspace-drive-not-allowed")
+        .held_while(ws.running > 0, BUSY)
 }
 
 /// The question.

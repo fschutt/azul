@@ -67,39 +67,39 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-ses"
+        "selector": ".offers-workspace-relay-pick-ses"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-mailgun"
+        "selector": ".offers-workspace-relay-pick-mailgun"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-postmark"
+        "selector": ".offers-workspace-relay-pick-postmark"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-sendgrid"
+        "selector": ".offers-workspace-relay-pick-sendgrid"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-brevo"
+        "selector": ".offers-workspace-relay-pick-brevo"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-mailjet"
+        "selector": ".offers-workspace-relay-pick-mailjet"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-smtp2go"
+        "selector": ".offers-workspace-relay-pick-smtp2go"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-resend"
+        "selector": ".offers-workspace-relay-pick-resend"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-pick-own"
+        "selector": ".offers-workspace-relay-pick-own"
       },
       {
         "op": "assert_exists",
@@ -187,15 +187,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-host-us"
+        "selector": ".offers-workspace-relay-host-us"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-host-eu"
+        "selector": ".offers-workspace-relay-host-eu"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-port-587"
+        "selector": ".offers-workspace-relay-port-587"
       },
       {
         "op": "assert_exists",
@@ -271,15 +271,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-port-587"
+        "selector": ".offers-workspace-relay-port-587"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-port-465"
+        "selector": ".offers-workspace-relay-port-465"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-port-2525"
+        "selector": ".offers-workspace-relay-port-2525"
       },
       {
         "op": "assert_exists",
@@ -307,7 +307,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-relay-port-25"
+        "selector": ".offers-workspace-relay-port-25"
       },
       {
         "op": "find_node_by_text",

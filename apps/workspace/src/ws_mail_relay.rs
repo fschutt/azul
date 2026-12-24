@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{self, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -39,8 +40,9 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
+    ws_commands::{card_bar, choice, BUSY},
     ws_jobs::{self, Next, WsJob},
-    ws_look::{self, button, button_text, card, code, controls, dot, field, heading, idle_button, line_row, muted, plain, primary, primary_text, secret_field},
+    ws_look::{self, button, button_text, card, code, controls, dot, field, heading, idle_button, line_row, muted, plain, primary, secret_field},
     ws_mail_work::{MailAct, MailField, MailSheet},
     Manager,
 };
@@ -669,9 +671,28 @@ pub(crate) fn cards(m: &Manager, app: &RefAny) -> Vec<Dom> {
     ws.workspace.domains.iter().enumerate().map(|(i, d)| domain_card(ws, app, i, &d.name)).collect()
 }
 
-fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
+/// What can be done with the way the mail of `domain` goes out. All of it but the text to copy needs the server.
+fn domain_commands(ws: &Ws, i: usize, domain: &str) -> Commands<Act> {
     let ui = &ws.mail_ui.relay;
     let busy = ws.running > 0 || ui.pending.is_some();
+    let no_server = server_of(ws, domain).is_err();
+    let of = |name: &str, label: &str, icon: &'static str, go: fn(String) -> RelayAct| Command::new(format!("workspace-relay-{name}-{i}"), label, icon, act(go(domain.to_string())));
+    let on_server = |command: Command<Act>| command.held_while(no_server, "azworkspace-relay-need-server");
+    let list = Commands::of(format!("workspace-relay-{i}"), domain);
+    let Some(entry) = ui.settings.for_domain(domain) else {
+        return list.main(on_server(of("setup", "azworkspace-relay-setup", "alt_route", RelayAct::Open)));
+    };
+    let copy = mail_relay::include_to_copy(entry)
+        .map(|include| of("copy", &t_args("azworkspace-relay-copy-include", &[("include", Arg::from(include.as_str()))]), "content_copy", RelayAct::CopyInclude));
+    let off = Command::new(format!("workspace-relay-off-{i}"), "azworkspace-relay-off", "undo", Act::Ask(Box::new(act(RelayAct::SwitchOff(domain.to_string())))));
+    list.main(on_server(of("test", "azworkspace-relay-test", "send", RelayAct::TestSaved)).held_while(busy, BUSY))
+        .with(on_server(of("change", "azworkspace-relay-change", "edit", RelayAct::Open)))
+        .with_some(copy)
+        .danger(on_server(off).held_while(busy, BUSY))
+}
+
+fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
+    let ui = &ws.mail_ui.relay;
     let server = server_of(ws, domain).is_ok();
     let mut children = vec![heading(&t_args("azworkspace-relay-title", &[("domain", Arg::from(domain))])), muted(&t(PLAIN_TRUTH))];
     if let Some(words) = &ui.unreadable {
@@ -681,11 +702,6 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
     match ui.settings.for_domain(domain) {
         None => {
             children.push(plain(&t("azworkspace-relay-direct")).with_id(format!("workspace-relay-direct-{i}").as_str()));
-            if server {
-                children.push(controls(vec![button(app, "azworkspace-relay-setup", &format!("workspace-relay-setup-{i}"), act(RelayAct::Open(domain.to_string())))]));
-            } else {
-                children.push(muted(&t("azworkspace-relay-need-server")).with_id(format!("workspace-relay-need-server-{i}").as_str()));
-            }
         }
         Some(entry) => {
             let name = entry.preset().map_or_else(|| entry.host.clone(), |p| p.name.to_string());
@@ -700,22 +716,11 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
             for (n, check) in mail_relay::relay_checks(entry, spf.as_deref()).iter().enumerate() {
                 children.push(line_row(&format!("workspace-relay-check-{i}-{n}"), check.level, "", &ws_look::say(&check.words), Vec::new()));
             }
-            let mut row = Vec::new();
-            if let Some(include) = mail_relay::include_to_copy(entry) {
-                row.push(button_text(app, &t_args("azworkspace-relay-copy-include", &[("include", Arg::from(include.as_str()))]), &format!("workspace-relay-copy-{i}"), act(RelayAct::CopyInclude(domain.to_string()))));
-            }
-            if server {
-                let (test, off) = (act(RelayAct::TestSaved(domain.to_string())), act(RelayAct::SwitchOff(domain.to_string())));
-                let (test_id, off_id) = (format!("workspace-relay-test-{i}"), format!("workspace-relay-off-{i}"));
-                row.push(if busy { idle_button(app, "azworkspace-relay-test", &test_id, test, "azworkspace-busy") } else { button(app, "azworkspace-relay-test", &test_id, test) });
-                row.push(button(app, "azworkspace-relay-change", &format!("workspace-relay-change-{i}"), act(RelayAct::Open(domain.to_string()))));
-                row.push(if busy { idle_button(app, "azworkspace-relay-off", &off_id, off, "azworkspace-busy") } else { button(app, "azworkspace-relay-off", &off_id, off) });
-            }
-            children.push(controls(row));
-            if !server {
-                children.push(muted(&t("azworkspace-relay-need-server")).with_id(format!("workspace-relay-need-server-{i}").as_str()));
-            }
         }
+    }
+    children.push(card_bar(app, &domain_commands(ws, i, domain)));
+    if !server {
+        children.push(muted(&t("azworkspace-relay-need-server")).with_id(format!("workspace-relay-need-server-{i}").as_str()));
     }
     card(&format!("workspace-relay-{i}"), children)
 }
@@ -760,17 +765,19 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Dom {
         return pieces::column("gap: 10px; padding: 4px 4px 12px 4px;", vec![controls(vec![button(app, "azworkspace-close", "workspace-relay-close", act(RelayAct::Close))])]);
     };
     let mut children = vec![heading(&t_args("azworkspace-relay-form-heading", &[("domain", Arg::from(form.domain.as_str()))])), muted(&t(PLAIN_TRUTH)), plain(&t("azworkspace-relay-steps"))];
-    children.push(plain(&t("azworkspace-relay-which")));
-    let mut picks = Vec::new();
-    for preset in &mail_relay::RELAY_PRESETS {
-        let chosen = form.choice == Choice::Preset(preset.id.to_string());
-        let id = format!("workspace-relay-pick-{}", preset.id);
-        let pick = act(RelayAct::Pick(Some(preset.id.to_string())));
-        picks.push(if chosen { primary_text(app, preset.name, &id, pick) } else { button_text(app, preset.name, &id, pick) });
+    let mut services: Vec<commands::Choice<Act>> =
+        mail_relay::RELAY_PRESETS.iter().map(|preset| commands::Choice::new(format!("workspace-relay-pick-{}", preset.id), preset.name, act(RelayAct::Pick(Some(preset.id.to_string()))))).collect();
+    services.push(commands::Choice::new("workspace-relay-pick-own", "azworkspace-relay-own", act(RelayAct::Pick(None))));
+    let chosen = match &form.choice {
+        Choice::Unchosen => None,
+        Choice::Preset(id) => mail_relay::RELAY_PRESETS.iter().position(|preset| preset.id == id),
+        Choice::Own => Some(mail_relay::RELAY_PRESETS.len()),
+    };
+    // while nothing is chosen the list says the question itself
+    if chosen.is_some() {
+        children.push(plain(&t("azworkspace-relay-which")));
     }
-    let own = act(RelayAct::Pick(None));
-    picks.push(if form.choice == Choice::Own { primary_text(app, &t("azworkspace-relay-own"), "workspace-relay-pick-own", own) } else { button_text(app, &t("azworkspace-relay-own"), "workspace-relay-pick-own", own) });
-    children.push(controls(picks));
+    children.push(controls(vec![choice(app, "workspace-relay-pick", "azworkspace-relay-which", &services, chosen)]));
     match &form.choice {
         Choice::Unchosen => {}
         Choice::Preset(id) => {
@@ -799,6 +806,13 @@ fn user_row(ws: &Ws, app: &RefAny) -> Dom {
     field(app, Field::Mail(MailField::RelayUser), &ws.drafts.mail.relay_user, "azworkspace-relay-user", "azworkspace-relay-user-placeholder", "workspace-relay-user", "gap: 3px; max-width: 420px;")
 }
 
+/// The port, one of a few.
+fn port_choice(app: &RefAny, form: &Form, ports: &[(u16, Security)]) -> [Dom; 2] {
+    let options: Vec<commands::Choice<Act>> = ports.iter().map(|(port, security)| commands::Choice::new(format!("workspace-relay-port-{port}"), port_label(*port, *security), act(RelayAct::Port(*port)))).collect();
+    let at = ports.iter().position(|(port, _)| form.port == *port);
+    [plain(&t("azworkspace-relay-port")), controls(vec![choice(app, "workspace-relay-ports", "azworkspace-relay-port", &options, at)])]
+}
+
 fn preset_form(ws: &Ws, app: &RefAny, form: &Form, preset: &'static RelayPreset) -> Vec<Dom> {
     let mut out = vec![muted(&t(preset.get_key)).with_id("workspace-relay-get-key")];
     let unverified = unverified_words(preset);
@@ -815,31 +829,13 @@ fn preset_form(ws: &Ws, app: &RefAny, form: &Form, preset: &'static RelayPreset)
     out.push(controls(links));
     if preset.hosts.len() > 1 {
         out.push(plain(&t("azworkspace-relay-region")));
-        let hosts = preset
-            .hosts
-            .iter()
-            .map(|h| {
-                let id = format!("workspace-relay-host-{}", h.id);
-                let go = act(RelayAct::Host(h.host.to_string()));
-                if form.host == h.host { primary_text(app, h.label, &id, go) } else { button_text(app, h.label, &id, go) }
-            })
-            .collect();
-        out.push(controls(hosts));
+        let hosts: Vec<commands::Choice<Act>> = preset.hosts.iter().map(|h| commands::Choice::new(format!("workspace-relay-host-{}", h.id), h.label, act(RelayAct::Host(h.host.to_string())))).collect();
+        let at = preset.hosts.iter().position(|h| form.host == h.host);
+        out.push(controls(vec![choice(app, "workspace-relay-hosts", "azworkspace-relay-region", &hosts, at)]));
     } else if let Some(only) = preset.hosts.first() {
         out.push(code(only.host).with_id("workspace-relay-host-fixed"));
     }
-    out.push(plain(&t("azworkspace-relay-port")));
-    let ports = preset
-        .ports
-        .iter()
-        .map(|o| {
-            let id = format!("workspace-relay-port-{}", o.port);
-            let go = act(RelayAct::Port(o.port));
-            let label = port_label(o.port, o.security);
-            if form.port == o.port { primary_text(app, &label, &id, go) } else { button_text(app, &label, &id, go) }
-        })
-        .collect();
-    out.push(controls(ports));
+    out.extend(port_choice(app, form, &preset.ports.iter().map(|o| (o.port, o.security)).collect::<Vec<_>>()));
     match preset.user {
         mail_relay::UserIs::Fixed(user) => out.push(muted(&t_args("azworkspace-relay-user-fixed", &[("user", Arg::from(user))])).with_id("workspace-relay-user-fixed")),
         mail_relay::UserIs::Typed => out.push(user_row(ws, app)),
@@ -851,17 +847,7 @@ fn preset_form(ws: &Ws, app: &RefAny, form: &Form, preset: &'static RelayPreset)
 fn own_form(ws: &Ws, app: &RefAny, form: &Form) -> Vec<Dom> {
     let mut out = vec![muted(&t("azworkspace-relay-get-own")).with_id("workspace-relay-get-key")];
     out.push(field(app, Field::Mail(MailField::RelayHost), &ws.drafts.mail.relay_host, "azworkspace-relay-host", "azworkspace-relay-host-placeholder", "workspace-relay-host", "gap: 3px; max-width: 420px;"));
-    out.push(plain(&t("azworkspace-relay-port")));
-    let ports = OWN_PORTS
-        .iter()
-        .map(|port| {
-            let id = format!("workspace-relay-port-{port}");
-            let go = act(RelayAct::Port(*port));
-            let label = port_label(*port, mail_relay::security_of(*port));
-            if form.port == *port { primary_text(app, &label, &id, go) } else { button_text(app, &label, &id, go) }
-        })
-        .collect();
-    out.push(controls(ports));
+    out.extend(port_choice(app, form, &OWN_PORTS.map(|port| (port, mail_relay::security_of(port)))));
     out.push(user_row(ws, app));
     out.extend(secret_rows(ws, app));
     out
@@ -889,13 +875,13 @@ fn result_and_buttons(ws: &Ws, app: &RefAny, form: &Form) -> Vec<Dom> {
 
 /// "Use a relay instead", for the port 25 card: opens the sheet for the domain of the mail server.
 /// Nothing when that domain has a relay already or the server is not ready.
-pub(crate) fn instead_button(ws: &Ws, app: &RefAny) -> Option<Dom> {
+pub(crate) fn instead(ws: &Ws) -> Option<Command<Act>> {
     let server = crate::ws_lines::mail_server(&ws.workspace)?.id.clone();
     let domain = ws_jobs::mail_domain_of(ws, &server)?;
     if ws.mail_ui.relay.unreadable.is_some() || ws.mail_ui.relay.settings.for_domain(&domain).is_some() || server_of(ws, &domain).is_err() {
         return None;
     }
-    Some(button(app, "azworkspace-port25-use-relay", "workspace-port25-use-relay", act(RelayAct::Open(domain))))
+    Some(Command::new("workspace-port25-use-relay", "azworkspace-port25-use-relay", "alt_route", act(RelayAct::Open(domain))))
 }
 
 /// The name of the sheet for the state op.

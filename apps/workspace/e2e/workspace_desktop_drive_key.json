@@ -113,11 +113,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-change"
+        "selector": ".offers-workspace-drive-key-change"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-take"
+        "selector": ".offers-workspace-drive-key-take"
       },
       {
         "op": "assert_not_exists",
@@ -173,7 +173,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-add"
+        "selector": ".offers-workspace-drive-key-add"
       },
       {
         "op": "assert_not_exists",
