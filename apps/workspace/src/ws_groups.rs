@@ -539,7 +539,8 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             }
         }
         PeopleAct::IsMe(address) => {
-            let result = if crate::ws_people::is_unlisted(ws) { ws.workspace.maker_is(&address) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+            let may = ws.workspace.person(&address).is_some_and(|person| crate::ws_people::may_be_me(ws, person));
+            let result = if may { ws.workspace.maker_is(&address) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
             if worked(ws, result.map(|()| Vec::new()), out) {
                 ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, &address, azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
                 ws.groups_ui.person = Some(address);
@@ -548,7 +549,11 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
         PeopleAct::NotMe => {
             let account = ws.login.signed_in_id().unwrap_or_default().to_string();
             let result = if ws.team.file.is_some() { Err(Words::new("azworkspace-people-not-me-shared")) } else { ws.workspace.not_me(&account) };
-            worked(ws, result.map(|_address| Vec::new()), out);
+            let entry = result.as_ref().ok().cloned();
+            if worked(ws, result.map(|_address| Vec::new()), out) {
+                // the page shows the entry: its role, its groups and what it still holds
+                ws.groups_ui.person = entry;
+            }
         }
         PeopleAct::OpenGroup(id) => {
             ws.groups_ui.group = Some(id.clone());
