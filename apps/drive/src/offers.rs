@@ -9,10 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use azul::{
-    prelude::*,
-    widgets::{ButtonOnClickCallbackType, ButtonType},
-};
+use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, widgets::ButtonType};
 use azul_appkit::l10n::t;
 use serde::{Deserialize, Serialize};
 
@@ -200,7 +197,7 @@ pub(crate) fn toast(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let card = Dom::create_div()
         .with_id(ids::OFFER)
         .with_css(if s.phone { look::OFFER_PHONE } else { look::OFFER })
-        .with_child(Dom::create_text(t(kind.title())).with_css(look::OFFER_TITLE))
+        .with_child(Dom::create_span_with_text(t(kind.title())).with_css(look::OFFER_TITLE))
         .with_child(buttons);
     Some(Dom::create_div().with_css(if s.phone { look::OFFER_PLACE_PHONE } else { look::OFFER_PLACE }).with_child(card))
 }

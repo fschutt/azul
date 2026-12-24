@@ -106,6 +106,7 @@ fn rich(tmp: &TempDir) -> DriveScene {
                 .collect(),
         }),
         toasts: vec!["Copied 3 files".to_string()],
+        offer: None,
     }
 }
 
