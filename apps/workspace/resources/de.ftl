@@ -1881,8 +1881,7 @@ azworkspace-runners-settings-too-new = Diese Einstellungsdatei hat das Format { 
 azworkspace-runners-settings-unverified = Die Signatur der Einstellungen konnte nicht bestätigt werden. Grund: { $why }.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
-azworkspace-section-runners = Runner
-azworkspace-view-runners = Runner
+azworkspace-section-runners = CI
 azworkspace-view-runs = Ausführungen
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten

@@ -199,7 +199,7 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
         let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(who)).copied().collect::<Vec<_>>();
         Section::all().filter(|section| section.is_for().fits(who)).flat_map(of).collect::<Vec<View>>()
     };
-    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Pages, View::SiteVisitors, View::People, View::Updates, View::Apps, View::Services, View::Language]);
+    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::Updates, View::Apps, View::Services, View::Language]);
     assert_eq!(views(Who::Team), [View::Overview, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::Services, View::Language]);
 }
 

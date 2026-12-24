@@ -179,7 +179,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview domains mail people pages updates settings"
+        "equals": "overview domains mail pages people updates settings"
       },
       {
         "op": "azworkspace_state"
@@ -187,7 +187,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "website email people files"
+        "equals": "website email files people"
       },
       {
         "op": "assert_not_exists",
@@ -335,7 +335,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview servers domains runners pages databases updates settings"
+        "equals": "overview domains pages databases servers runners updates settings"
       },
       {
         "op": "azworkspace_state"
@@ -343,7 +343,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "website ci database server"
+        "equals": "website database server ci"
       },
       {
         "op": "assert_not_exists",
@@ -413,7 +413,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview servers domains mail people runners pages databases updates settings"
+        "equals": "overview domains mail pages people databases servers runners updates settings"
       },
       {
         "op": "azworkspace_state"
@@ -421,7 +421,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "website email ci files people server domain database"
+        "equals": "domain email website files people database server ci"
       },
       {
         "op": "assert_not_exists",

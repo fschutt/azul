@@ -105,7 +105,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-setup"
+        "selector": "#workspace-page-mail"
       },
       {
         "op": "azworkspace_state"
@@ -113,11 +113,11 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "setup"
+        "equals": "mail"
       },
       {
         "op": "print",
-        "text": "SHOT Set up: the steps in order, the finished ones done, the next one marked with its button"
+        "text": "SHOT Mail while it is set up: how it stands, the steps in order with the button of the next one, and the pages below"
       },
       {
         "op": "take_screenshot"

@@ -1881,8 +1881,7 @@ azworkspace-runners-settings-too-new = This settings file has layout { $version 
 azworkspace-runners-settings-unverified = The signature of the settings could not be checked. Reason: { $why }.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
-azworkspace-section-runners = Runners
-azworkspace-view-runners = Runners
+azworkspace-section-runners = CI
 azworkspace-view-runs = Runs
 azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
