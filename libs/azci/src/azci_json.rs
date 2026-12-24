@@ -125,7 +125,8 @@ pub enum Ask {
     /// The secrets also go to the commits of this branch: its name, or how it begins and a `*`.
     Branch(String),
     /// More of the machine for a native job than the little that every one gets.
-    Native(#[serde(with = "limits_text")] Limits),
+    #[serde(with = "limits_text")]
+    Native(Limits),
     /// The result of each run beside its commit, on the server of the repository.
     CommitStatus,
     /// A job passes although azci leaves this step of it out.
