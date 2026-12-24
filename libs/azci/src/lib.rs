@@ -353,6 +353,23 @@ fn store_check() -> Result<u8, String> {
     }
 }
 
+/// The exit code with which the listener asks for a new start: a part of it has a fault.
+pub const STARTS_AGAIN: u8 = 75;
+/// The same for the process above the listener.
+pub static ASKS_FOR_A_START: [i32; 1] = [STARTS_AGAIN as i32];
+
+/// Whether the first two words start a program that keeps running: the listener of the network and the watcher of a repository. One that no
+/// service manager started gets a process above it that starts it again after a crash.
+#[must_use]
+pub fn keeps_running(first: Option<&std::ffi::OsStr>, second: Option<&std::ffi::OsStr>) -> bool {
+    let word = |word: Option<&std::ffi::OsStr>| word.and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_string();
+    match word(first).as_str() {
+        "__serve" | "__ci-watch" => true,
+        "mesh" => word(second) == "serve",
+        _ => false,
+    }
+}
+
 pub fn command(args: &[String]) -> Result<u8, String> {
     // `azci help`, `azci help COMMAND`, `azci COMMAND --help`: the help comes before any folder is opened
     if let Some(answer) = help::requested(args) {

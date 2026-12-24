@@ -94,7 +94,7 @@ pub fn unit_text(manager: Manager, unit: &Unit) -> String {
             // what its native jobs may take of the machine all together
             let slice = if unit.args.iter().any(|arg| arg == "--native") { format!("Slice={}\n", crate::own_limits::SLICE) } else { String::new() };
             format!(
-                "[Unit]\nDescription={}\n\n[Service]\nType=simple\n{slice}{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription={}\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\n{slice}{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=30\n\n[Install]\nWantedBy=default.target\n",
                 unit.about.replace('\n', " "),
                 // the whole line is the path: with quotes it would not begin with a slash
                 unit.folder.display().to_string().replace('%', "%%"),

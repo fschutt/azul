@@ -59,6 +59,7 @@ use super::{
     link::{Heard, Link, Question, Talk, BUSY, LEFT, NOT_A_MEMBER, NO_LIST},
     members::{self, Member, Network, Role, Took, View},
     pair::{self, Asking},
+    parts::Parts,
     release,
     rights::{self, Offered},
     seal,
@@ -734,16 +735,24 @@ impl Server {
     // -------------------------------------------------------------------------------------------------------
     // the network
 
-    /// Accepts connections until the endpoint is closed.
-    pub async fn run(self: Arc<Self>, endpoint: Endpoint) {
+    /// Accepts connections until the endpoint is closed, or a part of the listener has a fault. Says which.
+    pub async fn run(self: Arc<Self>, endpoint: Endpoint) -> String {
         *locked(&self.endpoint) = Some(endpoint.clone());
         self.take_up_again();
-        let _senders = Ending(tokio::spawn(self.clone().watch_senders()));
-        let _awake = Ending(tokio::spawn(self.clone().watch_sleep()));
+        let mut parts = Parts::default();
+        parts.start("the machines that may send jobs", self.clone().watch_senders());
+        parts.start("the sleep of this machine", self.clone().watch_sleep());
         let mut asked = self.awake.look(now_ms());
         // a machine that was off may have missed that another one was taken out, so it asks before it answers anybody
         let door = Door::new(vec![self.ask_first(&endpoint).await]);
-        while let Some(incoming) = endpoint.accept().await {
+        loop {
+            let incoming = tokio::select! {
+                incoming = endpoint.accept() => match incoming {
+                    Some(incoming) => incoming,
+                    None => return "its connection to the network was closed".to_string(),
+                },
+                fault = parts.fault() => return fault,
+            };
             // and so may one that slept
             let mut slept = self.awake.sleeps.subscribe();
             self.awake.look(now_ms());
@@ -1699,15 +1708,6 @@ struct Hello {
     commit: String,
     net: Option<Net>,
     listen: Option<u16>,
-}
-
-/// A task that ends with the value.
-struct Ending(tokio::task::JoinHandle<()>);
-
-impl Drop for Ending {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 /// Where the log of a job is streamed from, and what the end of the connection means for the job.

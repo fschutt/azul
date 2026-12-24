@@ -10,6 +10,12 @@ fn main() -> ExitCode {
     if azci::engine_embedded::is_run_call(std::env::args_os().nth(1).as_deref()) {
         return azci::engine_embedded::run_hidden();
     }
+    // the listener and the watcher keep running: what no service manager started gets a process above it that starts it again after a crash
+    if azci::keeps_running(std::env::args_os().nth(1).as_deref(), std::env::args_os().nth(2).as_deref()) {
+        if let azlin_service_parent::Part::Over(code) = azlin_service_parent::begin("AzCI", &azci::ASKS_FOR_A_START) {
+            std::process::exit(code);
+        }
+    }
     // every file of AzCI is 0600 and every folder 0700, whatever the umask of the user; a program that does the work of the user gets
     // the umask of the user back (an AzCI that started this one has told it in the variable)
     let closed = azci::private::close_umask();

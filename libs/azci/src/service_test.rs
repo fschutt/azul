@@ -26,6 +26,16 @@ fn a_systemd_unit_runs_the_program_in_the_folder_and_keeps_it_running() {
     assert!(text.contains("ExecStart=/home/me/.local/bin/azci __ci-watch ci:push --remote origin\n"), "{text}");
     assert!(text.contains("Environment=\"AZCI_HOME=/home/me/azci home\"\n"), "{text}");
     assert!(text.contains("Restart=on-failure") && text.contains("WantedBy=default.target"), "{text}");
+    let (before, service) = text.split_once("[Service]").unwrap();
+    assert!(before.contains("\nStartLimitIntervalSec=0\n") && service.contains("\nRestartSec=1\n"), "one that ends often comes back all the same: {text}");
+}
+
+#[test]
+fn what_keeps_running_is_told_by_its_first_words() {
+    let keeps = |words: &[&str]| crate::keeps_running(words.first().map(std::ffi::OsStr::new), words.get(1).map(std::ffi::OsStr::new));
+    // the first word of the unit above, and of every other service of AzCI
+    assert!(keeps(&[unit().args[0].as_str()]) && keeps(&["__serve"]) && keeps(&["mesh", "serve"]));
+    assert!(!keeps(&[]) && !keeps(&["mesh"]) && !keeps(&["mesh", "status"]) && !keeps(&["run", "serve"]) && !keeps(&["__ci-job"]));
 }
 
 #[test]

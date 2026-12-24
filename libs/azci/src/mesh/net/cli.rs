@@ -41,6 +41,7 @@ use super::{
     keys::{self, Identity, Owner},
     members::{self, clean_name, Role},
     names, network, pair, relay, release,
+    parts::Parts,
     serve::{self, Config, Server},
     util::{s, Home},
 };
@@ -223,7 +224,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
     let server = Server::new(Config { home, identity, owner, name: name.clone(), exec, store: Some(store.clone()), limit_bytes: limit, request_lifetime: lifetime, quiet: false })?;
     let for_bind = keys::load_or_create(&server.home)?;
     let rt = runtime()?;
-    rt.block_on(async move {
+    let ended = rt.block_on(async move {
         let bound = endpoint::bind_announcing(&for_bind, conf.relay.as_deref(), how.port, &net_name, &net_id).await?;
         let port = endpoint::port_of(&bound.endpoint).unwrap_or(0);
         if let Some(note) = &bound.lan_note {
@@ -238,16 +239,17 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let beating = how.beat.then(|| {
+        let mut parts = Parts::default();
+        if how.beat {
             let server = server.clone();
-            tokio::spawn(async move {
+            parts.start("its sign of life", async move {
                 loop {
                     // drop: a listener whose sign of life is not written is shown as one that does not run
                     let _ = listener::write_beat(&server.home, port, &server.lets_in());
                     tokio::time::sleep(Duration::from_secs(listener::BEAT_S)).await;
                 }
-            })
-        });
+            });
+        }
         if founded {
             server.say(&format!("created the network {net_name} (id {net_id}): this machine (\"{name}\") holds its owner key ({}).", server.home.owner_key_file().display()));
         }
@@ -274,26 +276,27 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         }
         let quiet = Arc::new(std::sync::atomic::AtomicBool::new(false));
         crate::lan::answer_in_the_background(store, &name, quiet.clone());
-        let watching = tokio::spawn(server.clone().watch());
-        let sums = tokio::spawn(super::stats_net::watch(server.clone(), bound.endpoint.clone()));
-        let step = tokio::spawn(server.clone().keep_in_step(bound.endpoint.clone()));
-        tokio::select! {
-            _ = server.clone().run(bound.endpoint.clone()) => {}
-            _ = stop.notified() => {}
-        }
+        parts.start("the requests to join", server.clone().watch());
+        parts.start("the numbers of the machines", super::stats_net::watch(server.clone(), bound.endpoint.clone()));
+        parts.start("the list of members", server.clone().keep_in_step(bound.endpoint.clone()));
+        // Only a person ends it here (a service is ended by a signal): after any other end the listener is started again.
+        let ended = tokio::select! {
+            why = server.clone().run(bound.endpoint.clone()) => Err(format!("the listener ended: {why}")),
+            why = parts.fault() => Err(format!("the listener ended: {why}")),
+            _ = stop.notified() => Ok(()),
+        };
         quiet.store(true, std::sync::atomic::Ordering::Relaxed);
-        watching.abort();
-        sums.abort();
-        step.abort();
-        if let Some(beating) = beating {
-            beating.abort();
+        drop(parts);
+        if how.beat {
             listener::clear_beat(&server.home);
         }
         server.shutdown();
         bound.endpoint.close().await;
-        Ok::<(), String>(())
+        Ok::<_, String>(ended)
     })?;
-    Ok(0)
+    let Err(why) = ended else { return Ok(0) };
+    eprintln!("AzCI: {why}");
+    Ok(crate::STARTS_AGAIN)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
