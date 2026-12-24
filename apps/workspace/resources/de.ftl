@@ -3540,6 +3540,7 @@ azworkspace-pages-delivery-missed-and-unsure = Die Änderung ist auf { $done } v
 azworkspace-pages-backend-unreachable = Kein Server antwortet
 azworkspace-pages-backend-not-built = Diese Version von Azlin kann { $what } noch nicht steuern.
 azworkspace-pages-backend-failed = Die Server haben einen Fehler gemeldet. Das Protokoll nennt den Grund.
+azworkspace-pages-backend-servers-old = Zuerst die Server aktualisieren
 azworkspace-pages-backend-no-site = Die Server haben die Website { $host } nicht.
 azworkspace-pages-backend-no-version = Die Server haben die Version { $version } nicht.
 azworkspace-pages-backend-previews-full = Eine Website kann höchstens { $max } Vorschau-Links gleichzeitig haben. Zuerst einen beenden.

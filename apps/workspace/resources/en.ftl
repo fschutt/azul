@@ -3540,6 +3540,7 @@ azworkspace-pages-delivery-missed-and-unsure = The change reached { $done } of {
 azworkspace-pages-backend-unreachable = No server answered
 azworkspace-pages-backend-not-built = This version of Azlin cannot control { $what } yet.
 azworkspace-pages-backend-failed = The servers reported an error. The log has the reason.
+azworkspace-pages-backend-servers-old = Update the servers first
 azworkspace-pages-backend-no-site = The servers do not have the website { $host }.
 azworkspace-pages-backend-no-version = The servers do not have version { $version }.
 azworkspace-pages-backend-previews-full = A website may have at most { $max } preview links at once. End one first.

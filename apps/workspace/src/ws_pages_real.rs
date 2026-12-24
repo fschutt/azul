@@ -342,10 +342,13 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                     Cause::MemoryFull => refused = Some("azworkspace-pages-backend-memory-full"),
                     // a server of an older azproxy does not know the record
                     Cause::Unsupported => refused = Some("azworkspace-requests-old-server"),
+                    Cause::TooOld => refused = Some("azworkspace-pages-backend-servers-old"),
+                    // the file has a setting that only a newer azproxy reads
+                    Cause::Unlisted(ref code) if code == "sdt-toml-version" => refused = Some("azworkspace-pages-backend-servers-old"),
                     Cause::AccessUnsure => refused = Some("azworkspace-pages-backend-access-unsure"),
                     Cause::AccessMissing => refused = Some("azworkspace-pages-backend-access-missing"),
                     // Every other cause has its sentence, and no words of its own in this window.
-                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::TooOld | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
+                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
                 delivery.missed.push(server.clone());
             }

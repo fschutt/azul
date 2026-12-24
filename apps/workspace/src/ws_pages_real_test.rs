@@ -434,6 +434,11 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
     let old = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::Unsupported, "an unknown kind of record")))]), &members).unwrap_err();
     assert_eq!(old, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-requests-old-server")));
+    // AzWorkspace was updated and the servers were not: its templates have settings that they cannot read
+    for cause in [Cause::TooOld, Cause::Unlisted("sdt-toml-version".to_string())] {
+        let row = Answer::Refused(Reason::new(cause, "min_azproxy = \"9.0.0\" asks for a newer azproxy than 0.3.2: azproxy update"));
+        assert_eq!(delivery_of(&ran(1, &[("web1", row)]), &members).unwrap_err(), PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-servers-old")));
+    }
     let mut pinned = site("shop.example.org", 3, &[]);
     pinned.pinned = true;
     pinned.memory_index_bytes = 512;
