@@ -619,7 +619,7 @@ pub static COMMANDS: [Command; 46] = [
     },
     Command {
         name: "hosts",
-        summary: "the hosts that the app of a site reaches, and the ones it did not get to",
+        summary: "the hosts that the app of a site reaches, and the ones it was refused",
         usage: "hosts --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]",
         details: "The app of a site has no way to the network. It reaches the hosts that stand in run.reach of its azproxy.json, over HTTPS and through azproxy, which it finds in HTTPS_PROXY. The name in the HTTPS has to be the one it asked for. You see these hosts and say yes to them when the version is deployed; another list is another version.\n\nazproxy looks the name up itself, and a name that leads to an address of a private network, to the server itself or to the metadata of a cloud is refused. A refused host is shown here at most once in an hour for each version.",
         flags: &HOSTS_FLAGS,

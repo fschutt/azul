@@ -64,6 +64,15 @@ pub fn inside_scope(path: &str, scope: &str) -> bool {
     }
 }
 
+/// Whether a file with this name is a key of SSH: `id_ed25519`, `id_rsa_old.txt`, `id_work`, `id_work.pub`. The texts of a program in Indonesian have
+/// such a name too (`id_ID.php`, `id_ID/`), and so has its code (`id_map.php`): what holds a key all the same is found by its content.
+fn is_ssh_key(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("id_") else { return false };
+    let (stem, ending) = rest.split_once('.').unwrap_or((rest, ""));
+    let is_region = stem.len() == 2 && stem.bytes().all(|byte| byte.is_ascii_uppercase());
+    ["rsa", "dsa", "ecdsa", "ed25519", "xmss"].iter().any(|kind| stem.starts_with(kind)) || (!is_region && matches!(ending, "" | "pub" | "key" | "old" | "bak" | "ppk"))
+}
+
 /// Why the builder refuses this path unless the owner names it (section 2.6, rule 3): a folder or a
 /// file whose name says it holds a secret. `None` for every other path.
 #[must_use]
@@ -75,7 +84,7 @@ pub fn secret_name(path: &str) -> Option<&'static str> {
         if segment.ends_with(".pem") {
             return Some("*.pem");
         }
-        if segment.starts_with("id_") {
+        if is_ssh_key(segment) {
             return Some("id_*");
         }
         if segment == ".git" {
