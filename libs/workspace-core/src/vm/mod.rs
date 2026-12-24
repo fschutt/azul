@@ -1,49 +1,42 @@
-//! Getting a server: the user has a domain and no server, and orders one at a provider with the
-//! provider's own account. Everything the user pays for goes to the provider through the user's
-//! own token. The app takes no payment and keeps no token in a file.
+//! Getting a server: a person orders one on the page of a vendor, with an account and a payment of
+//! their own. The app shows the vendors, opens the page and takes the address of the new server. It
+//! places no order and asks for no access to the account.
 //!
 //! | module | what it holds |
 //! |---|---|
-//! | [`model`] | providers, places, sizes, prices, offers and what a server looks like |
-//! | [`api`] | the web side the providers share: the token header, caps, the list of failures |
-//! | [`cloud_init`] | the host key an order carries as cloud-init user data, pinned before the first connection and replaced in the first session |
-//! | [`provider`] | [`provider::VmProvider`]: what the app asks of a provider, as one trait |
-//! | [`hetzner`], [`vultr`], [`digitalocean`], [`linode`] | the four providers with a programming interface; Linode gets no cloud-init user data (its metadata service is in some regions only), so its first connection asks for the fingerprint |
-//! | [`order`] | the billed actions: confirmation, caps, journal, receipt, one open order, delete |
-//! | [`ending`] | what is on a server, for the sheet that ends it |
-//! | [`token`] | the token in the keyring, and the sentence that says which permission to give it |
-//! | [`facts`] | what the picker says in plain words before ordering: port 25, reverse name, IPv4, taxes |
-//! | [`picker`] | the rows of the "Get a server" page: filter, sort, cheapest, the facts per row |
-//! | [`guided`] | BuyVM: no programming interface, so the order page opens in the browser and the address is pasted back |
+//! | [`vendors`] | the vendors: what a small server costs, where it can stand, the page to open and the steps there |
+//! | [`list`] | the list of the page: the vendors with their two lights, in the order the person chose |
+//! | [`lights`] | the inbound and outbound light of a vendor for the role of the server, from the facts and from what was measured |
 //! | [`unblock`] | per provider: what a new server can reach, how a closed port is opened, the support page, what they ask for, and the ready ticket text |
-//! | [`lights`] | the inbound and outbound light of a provider for the role of the server, from those facts and from what was measured |
-//! | [`list`] | the provider list of "Get a server": the two lights per provider for the role, how the app orders there, stock as a badge |
-//! | [`stock`] | BuyVM: the polite reader of the public order page and the watcher that tells when a plan is back |
+//! | [`paste_places`] | where a person puts the public key at a hosting company |
+//! | [`address`] | the address typed or pasted back |
+//! | [`facts`] | where the reverse DNS of a server is set |
+//! | [`ending`] | what is on a server, for the sheet that ends it |
 //!
-//! The providers differ in their JSON and nothing else: each is one implementation of the trait
-//! behind the `Transport` seam of the storage crate, so a test (or the local stack of the
-//! testbeds) answers the calls without a network. Every call that starts a bill goes through
-//! [`order::Orderer`].
+//! An earlier version ordered servers itself, with a token of the provider. What is left of it can
+//! only end such a server:
+//!
+//! | module | what it holds |
+//! |---|---|
+//! | [`model`] | the five providers of that version |
+//! | [`ordered`] | the list of those servers, and deleting one |
+//! | [`remove`] | the delete call of each provider |
+//! | [`api`] | the web side of that call: the token header, caps, the list of failures |
+//! | [`token`] | the tokens in the keyring: read for a delete, taken away when no server needs them |
 
+pub mod address;
 pub mod api;
-pub mod cloud_init;
-pub mod digitalocean;
 pub mod ending;
 pub mod facts;
-pub mod guided;
-pub mod hetzner;
 pub mod lights;
-pub mod linode;
 pub mod list;
 pub mod model;
-pub mod order;
+pub mod ordered;
 pub mod paste_places;
-pub mod picker;
-pub mod provider;
-pub mod stock;
+pub mod remove;
 pub mod token;
 pub mod unblock;
-pub mod vultr;
+pub mod vendors;
 
 #[cfg(test)]
 #[path = "stub_net_test.rs"]
