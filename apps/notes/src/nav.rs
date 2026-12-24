@@ -571,7 +571,7 @@ pub(crate) static MORE: [MoreRow; 17] = [
 pub(crate) fn needs_page(action: MoreAction) -> bool {
     matches!(
         action,
-        MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::ExportText | MoreAction::Share | MoreAction::History
+        MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::ExportText | MoreAction::History
     )
 }
 

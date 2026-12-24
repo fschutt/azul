@@ -23,7 +23,7 @@ use crate::{
     doc::{LiveDoc, Says, Trouble},
     home::Home,
     live::Relay,
-    share::{self, Act, Share, ShareHost},
+    share::{self, Act, Share, ShareHost, Whose},
     start::{How, Starting, Wish},
 };
 
@@ -389,8 +389,13 @@ pub fn toggle_sheet<P: Program>(app: &mut P) -> Update {
 #[must_use]
 pub fn sheet<P: Program>(app: &P, data: &RefAny) -> Option<Dom> {
     let all = app.with_others();
-    let id = app.shown().unwrap_or_default();
-    all.share.open.then(|| share::sheet::<P>(&all.share, all.of(&id), is_guest(&id), data))
+    let shown = app.shown();
+    let whose = match shown.as_deref() {
+        None => Whose::NoDocument,
+        Some(id) if is_guest(id) => Whose::Guest,
+        Some(_) => Whose::Own,
+    };
+    all.share.open.then(|| share::sheet::<P>(&all.share, shown.and_then(|id| all.of(&id)), whose, data))
 }
 
 impl<P: Program> ShareHost for P {

@@ -444,6 +444,7 @@ fn the_exports_and_the_history_need_a_page_and_nothing_else_does() {
         MoreAction::ImportOther,
         MoreAction::Palette,
         MoreAction::Settings,
+        MoreAction::Share,
         MoreAction::Close,
     ] {
         assert!(!needs_page(action), "{action:?}");
