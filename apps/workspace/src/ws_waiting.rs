@@ -2,6 +2,8 @@
 //! pages. An order never closes what the person has open: a password that is shown once would be gone, and so would a form that is half
 //! typed. It waits until the sheet, the first setup or the install is closed, and until somebody is signed in.
 
+use std::path::{Path, PathBuf};
+
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
 
@@ -9,9 +11,10 @@ use crate::{
     wish::Wish,
     ws::{Sheet, Ws},
     ws_actions::{self, Act},
+    ws_ci::CiAct,
     ws_deploy::{DeployAct, DeploySheet},
     ws_look,
-    ws_nav::Section,
+    ws_nav::{Section, View},
     ws_newsite::NewSheet,
     ws_pages::PageSheet,
     Manager,
@@ -49,8 +52,8 @@ fn has_form(ws: &Ws, folder: &str) -> bool {
 pub(crate) fn add(ws: &mut Ws, wish: Wish) {
     let is_new = match &wish {
         Wish::Window => false,
-        Wish::Deploy(folder) if has_form(ws, folder) => false,
-        Wish::Screen(_) | Wish::Update(_) | Wish::Deploy(_) => !ws.waiting.iter().any(|order| order.wish == wish),
+        Wish::Deploy(folder) | Wish::RollOut(folder) if has_form(ws, folder) => false,
+        Wish::Screen(_) | Wish::Update(_) | Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => !ws.waiting.iter().any(|order| order.wish == wish),
     };
     if is_new && ws.waiting.len() < MOST {
         let account = account_of(ws);
@@ -58,11 +61,11 @@ pub(crate) fn add(ws: &mut Ws, wish: Wish) {
     }
 }
 
-/// The folder was taken already, and its form cannot open now: it is the next one.
-pub(crate) fn put_back(ws: &mut Ws, folder: String) {
+/// The order was taken already, and what it wants cannot open now: it is the next one.
+fn put_back(ws: &mut Ws, wish: Wish) {
     // after a sleep nobody is signed in, and the login screen still names the account that was
     let account = account_of(ws).or_else(|| ws.login.file.as_ref().map(|file| file.key_id().to_string()));
-    ws.waiting.insert(0, Order { wish: Wish::Deploy(folder), account });
+    ws.waiting.insert(0, Order { wish, account });
 }
 
 /// Somebody is there: what another account sent is left out, and what came before the sign-in belongs to this one.
@@ -104,7 +107,7 @@ pub(crate) fn makes_room(ws: &mut Ws, folder: &str) -> bool {
     let was_asked = matches!(&ws.sheet, Sheet::Deploy(DeploySheet::Into { folder: asked }) if asked == folder);
     let has_room = was_asked && !ws_actions::nobody_acts(ws) || nothing_is_open(ws);
     if !has_room {
-        put_back(ws, folder.to_string());
+        put_back(ws, Wish::Deploy(folder.to_string()));
     }
     has_room
 }
@@ -135,6 +138,22 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
             Due::Shown
         }
         Wish::Deploy(folder) => Due::Act(Act::Deploy(DeployAct::Folder(folder))),
+        Wish::RollOut(folder) => Due::Act(Act::Deploy(DeployAct::RollOutFolder(folder))),
+        Wish::Jobs(folder) => {
+            m.ws.open_section(Section::Runners);
+            m.ws.tab = m.ws.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0);
+            Due::Act(Act::Ci(CiAct::Open(PathBuf::from(folder))))
+        }
+    }
+}
+
+/// The order that `act` was made of.
+fn order_of(act: Act) -> Option<Wish> {
+    match act {
+        Act::Deploy(DeployAct::Folder(folder)) => Some(Wish::Deploy(folder)),
+        Act::Deploy(DeployAct::RollOutFolder(folder)) => Some(Wish::RollOut(folder)),
+        Act::Ci(CiAct::Open(folder)) => folder.into_os_string().into_string().ok().map(Wish::Jobs),
+        _ => None,
     }
 }
 
@@ -152,8 +171,8 @@ pub(crate) fn go_on(app: &mut RefAny, info: &mut CallbackInfo, when: When) -> Up
     let updated = ws_actions::run(app, info, act.clone());
     if let Some(mut m) = app.downcast_mut::<Manager>() {
         // the computer slept, and the action found that nobody is signed in any more
-        if let (true, Act::Deploy(DeployAct::Folder(folder))) = (m.ws.login.shown(), act) {
-            put_back(&mut m.ws, folder);
+        if let (true, Some(wish)) = (m.ws.login.shown(), order_of(act)) {
+            put_back(&mut m.ws, wish);
         }
     }
     updated
@@ -165,7 +184,7 @@ pub(crate) fn line(ws: &Ws) -> Option<Dom> {
         Wish::Window => return None,
         Wish::Screen(name) => Section::all().find(|section| section.name() == name).map_or_else(|| name.clone(), |section| t(section.def().name)),
         Wish::Update(_) => t(Section::Updates.def().name),
-        Wish::Deploy(folder) => std::path::Path::new(folder).file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned()),
+        Wish::Deploy(folder) | Wish::RollOut(folder) | Wish::Jobs(folder) => Path::new(folder).file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned()),
     };
     Some(ws_look::muted(&t_args("azworkspace-waiting", &[("what", Arg::from(what))])).with_id("workspace-waiting"))
 }

@@ -61,10 +61,30 @@ fn a_website_with_more_files_than_one_look_takes_is_one() {
 
 const LONG: Duration = Duration::from_secs(60);
 
+/// The look without the CI jobs and the pages.
+fn at(folder: &Path) -> Found {
+    Found::only(look(folder))
+}
+
 /// A look at a disk that sleeps.
-fn slow(folder: &Path) -> Look {
+fn slow(folder: &Path) -> Found {
     std::thread::sleep(Duration::from_millis(50));
-    look(folder)
+    at(folder)
+}
+
+#[test]
+fn ci_jobs_are_the_workflow_files_of_a_repository() {
+    let of = |files: &[(&str, &str)]| {
+        let dir = TempDir::new("azdrive-jobs-look");
+        put(dir.path(), files);
+        jobs(dir.path())
+    };
+    assert_eq!(of(&[(".github/workflows/ci.yml", "jobs: {}")]), Jobs::Some);
+    assert_eq!(of(&[(".forgejo/workflows/build.yaml", ""), ("src/main.rs", "")]), Jobs::Some);
+    assert_eq!(of(&[(".github/workflows/README.md", ""), (".github/dependabot.yml", "")]), Jobs::None);
+    // settings alone run nothing, and a project deeper in the folder is another one
+    assert_eq!(of(&[("azci.json", "{}"), ("app/.github/workflows/ci.yml", "")]), Jobs::None);
+    assert_eq!(jobs(Path::new("/nowhere/at/all")), Jobs::None);
 }
 
 #[test]
@@ -72,20 +92,21 @@ fn a_look_that_takes_too_long_holds_nothing_up_and_its_answer_is_taken_in() {
     let dir = TempDir::new("azdrive-site-late");
     put(dir.path(), &[("site/index.html", "a"), ("letters/a.txt", "a")]);
     let (site, letters) = (dir.path().join("site"), dir.path().join("letters"));
-    let html = Look::Site(Framework::StaticHtml);
+    let html = Found::only(Look::Site(Framework::StaticHtml));
+    let nothing = Found::only(Look::NoWebsite);
     let mut looks = Looks::default();
     let (known, late) = look_within(&mut looks, &site, Duration::ZERO, slow);
     looks.open = Some((site.clone(), known));
     assert_eq!(known, Known::Looking);
     // the same folder again: one look is enough. Another folder has its own look meanwhile.
-    assert!(matches!(look_within(&mut looks, &site, LONG, look), (Known::Looking, None)));
-    assert!(matches!(look_within(&mut looks, &letters, LONG, look), (Known::Seen(Look::NoWebsite), None)));
+    assert!(matches!(look_within(&mut looks, &site, LONG, at), (Known::Looking, None)));
+    assert!(matches!(look_within(&mut looks, &letters, LONG, at), (Known::Seen(found), None) if found == nothing));
     let (folder, found) = late.expect("a look runs on").wait();
     assert_eq!((&folder, found), (&site, html));
-    looks.selected = Some((letters.clone(), Known::Seen(Look::NoWebsite)));
+    looks.selected = Some((letters.clone(), Known::Seen(nothing)));
     assert_eq!(take_in(&mut looks, &folder, found), []);
     assert_eq!(looks.open, Some((site.clone(), Known::Seen(html))));
-    assert_eq!(looks.selected, Some((letters, Known::Seen(Look::NoWebsite))), "the answer is about the other folder");
+    assert_eq!(looks.selected, Some((letters, Known::Seen(nothing))), "the answer is about the other folder");
     assert!(looks.late.is_empty());
 }
 
@@ -94,12 +115,12 @@ fn a_disk_that_is_gone_holds_four_looks_and_the_next_folder_has_its_turn_after_t
     let mut looks = Looks::default();
     let folder = |nr: usize| PathBuf::from(format!("/nowhere/{nr}"));
     let late: Vec<_> = (0..MOST_LATE).map(|nr| look_within(&mut looks, &folder(nr), Duration::ZERO, slow).1.expect("a look runs on")).collect();
-    let (known, more) = look_within(&mut looks, &folder(9), LONG, look);
+    let (known, more) = look_within(&mut looks, &folder(9), LONG, at);
     assert!(known == Known::NotLooked && more.is_none());
     looks.selected = Some((folder(9), known));
     for look in late {
         let (folder, found) = look.wait();
-        assert_eq!((found, take_in(&mut looks, &folder, found)), (Look::Unreadable, vec![Which::Selected]));
+        assert_eq!((found, take_in(&mut looks, &folder, found)), (Found::only(Look::Unreadable), vec![Which::Selected]));
     }
     assert!(looks.late.is_empty());
 }
@@ -111,8 +132,8 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     let mut s = crate::scene::DriveScene { sandbox, ..Default::default() }.into_state().unwrap_or_else(|why| panic!("no state: {why}"));
     let home = s.local_root(s.slot_index(HOME_ID).unwrap()).unwrap();
     put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("site/news/hugo.toml", "title = \"a\""), ("site/news/content/a.md", "a"), ("site/letters/a.txt", "a")]);
-    let see = |s: &mut DriveState, which: Which| assert!(super::see(s, which, LONG, look).is_none());
-    let html = Known::Seen(Look::Site(Framework::StaticHtml));
+    let see = |s: &mut DriveState, which: Which| assert!(super::see(s, which, LONG, at).is_none());
+    let html = Known::Seen(Found::only(Look::Site(Framework::StaticHtml)));
     s.place = Place::folder(HOME_ID, "site/");
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
     see(&mut s, Which::Open);
@@ -125,10 +146,10 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     s.selection.set(vec!["site/news/".to_string()]);
     assert_eq!(of(&s), Known::NotLooked, "what was seen of the open folder says nothing of the selected one");
     see(&mut s, Which::Selected);
-    assert_eq!(of(&s), Known::Seen(Look::Site(Framework::Hugo)));
+    assert_eq!(of(&s), Known::Seen(Found::only(Look::Site(Framework::Hugo))));
     s.selection.set(vec!["site/letters/".to_string()]);
     see(&mut s, Which::Selected);
-    assert_eq!((of(&s), offer(&s)), (Known::Seen(Look::NoWebsite), Offer::Package));
+    assert_eq!((of(&s), offer(&s)), (Known::Seen(Found::only(Look::NoWebsite)), Offer::Package));
     // two rows are no folder to deploy: the open one is taken
     s.selection.set(vec!["site/letters/".to_string(), "site/news/".to_string()]);
     see(&mut s, Which::Selected);

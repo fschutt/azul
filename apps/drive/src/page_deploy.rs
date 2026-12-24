@@ -450,7 +450,7 @@ pub(crate) enum PageDone {
     /// "Send to admin" ([`crate::page_send`]).
     Send(Box<crate::page_send::Done>),
     /// What a folder is, when the look at it took longer than the window waits ([`crate::website_folder`]).
-    Looked(PathBuf, website_folder::Look),
+    Looked(PathBuf, website_folder::Found),
     /// AzWorkspace, which got a folder, ended.
     AzWorkspace(website_folder::End),
 }

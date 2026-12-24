@@ -1164,6 +1164,9 @@ impl Ws {
         crate::ws_mail_relay::plan_all_spf(&mut ws);
         ws.notice = notice;
         ws.home = home;
+        if real {
+            crate::ws_host_deploy::read_folders(&mut ws);
+        }
         ws
     }
 

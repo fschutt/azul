@@ -179,6 +179,7 @@ pub mod this_computer;
 pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
+pub mod websites;
 pub mod window_place;
 #[cfg(all(test, feature = "app"))]
 mod l10n_tests;

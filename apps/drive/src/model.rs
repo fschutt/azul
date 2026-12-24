@@ -1045,6 +1045,8 @@ pub struct Settings {
     /// The page that opens the links of an encrypted drive (`links`): whoever runs a server can have one of
     /// their own.
     pub link_page: String,
+    /// The folders that answered an offer with "Not now", the newest first (`offers`).
+    pub not_now: Vec<crate::offers::NotNow>,
 }
 
 /// The settings file is a document several windows (processes) change: it is saved by merging
@@ -1084,6 +1086,7 @@ impl Default for Settings {
             density: Density::Normal,
             residence_country: None,
             link_page: String::from(LINK_PAGE),
+            not_now: Vec::new(),
         }
     }
 }

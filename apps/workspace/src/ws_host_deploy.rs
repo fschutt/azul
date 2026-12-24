@@ -2,13 +2,16 @@
 //! hands the screen, and what it does with what the screen asks. A call goes to a worker; its answer comes back through
 //! [`apply`].
 
+use std::path::Path;
+
 use azul::prelude::*;
+use azul_appkit::websites;
 use azworkspace_core::networks::MemberChange;
 
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, work_quietly, Effect},
-    ws_deploy::{self, Answer, DeployAct, DeploySheet, Out},
+    ws_deploy::{self, Answer, DeployAct, DeploySheet, Out, FIRST_SHARE},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
@@ -34,6 +37,49 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::NewPage { folder, .. } | Out::NewSite { folder, .. } if !crate::ws_waiting::makes_room(ws, &folder) => {}
         Out::NewPage { folder, address } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder, address }), out),
         Out::NewSite { folder, address, setup } => crate::ws_host_newsite::reduce(ws, NewAct::OpenFor(Box::new(FromFolder { folder, address, setup })), out),
+        Out::From { page, folder } => made_from(ws, page, folder),
+        Out::Gone { host } if ws.services.is_real() => said(websites::forget(&ws.home, &host)),
+        Out::Gone { .. } => {}
+        Out::RollOut { page } => {
+            let has_room = match &ws.sheet {
+                Sheet::None => true,
+                // a phone went back to the page
+                Sheet::Pages(PageSheet::Page { id }) => *id == page,
+                // the version waits, and "Roll out" stands on its page
+                _ => false,
+            };
+            if has_room {
+                reduce(ws, DeployAct::Sheet(DeploySheet::Rollout { page }), out);
+                reduce(ws, DeployAct::Percent(FIRST_SHARE), out);
+            }
+        }
+    }
+}
+
+/// `page` was made from `folder`: its form starts with it, and AzDrive knows the folder as one that is live.
+pub(crate) fn made_from(ws: &mut Ws, page: String, folder: String) {
+    let host = ws.workspace.page(&page).map(|page| page.address.clone()).filter(|host| !host.is_empty());
+    // a sample run writes nothing down
+    if let (true, Some(host)) = (ws.services.is_real(), host) {
+        said(websites::remember(&ws.home, Path::new(&folder), &host));
+    }
+    ws.deploy_ui.paths.insert(page, folder);
+}
+
+/// The list only saves the person a question: a disk that does not take it stops nothing.
+fn said(written: std::io::Result<()>) {
+    if let Err(error) = written {
+        eprintln!("[azworkspace] {}: {error}", websites::FILE);
+    }
+}
+
+/// The folders that the pages were made from last, as the runs before this one wrote them down.
+pub(crate) fn read_folders(ws: &mut Ws) {
+    for website in websites::read(&ws.home) {
+        let page = ws.workspace.pages.list.iter().find(|page| page.address == website.host).map(|page| page.id.clone());
+        if let (Some(page), Ok(folder)) = (page, website.folder.into_os_string().into_string()) {
+            ws.deploy_ui.paths.entry(page).or_insert(folder);
+        }
     }
 }
 
@@ -90,7 +136,7 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
 pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
     // a folder that has no page to go to is said where the person is
-    let goes = matches!(act, DeployAct::Folder(_)) && ws_deploy::takes_no_folder(&ws.workspace, &facts!(ws, pre, false)).is_none();
+    let goes = matches!(act, DeployAct::Folder(_) | DeployAct::RollOutFolder(_)) && ws_deploy::takes_no_folder(&ws.workspace, &facts!(ws, pre, false)).is_none();
     if goes {
         ws.open_section(Section::Pages);
     }

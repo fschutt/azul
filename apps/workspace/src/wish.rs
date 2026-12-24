@@ -1,4 +1,5 @@
-//! What AzWorkspace is started for: its window, a page of it, an update that an app asks for, or a folder that AzDrive wants deployed.
+//! What AzWorkspace is started for: its window, a page of it, an update that an app asks for, or a folder of AzDrive: a website that is deployed or
+//! rolled out, or CI jobs that are run.
 //!
 //! One AzWorkspace at a time works on the files of the workspace (`azul_appkit::one_program`): a second start hands its wish to the window that
 //! is open already, as a short text, and ends.
@@ -15,6 +16,10 @@ pub enum Wish {
     Update(String),
     /// This folder on a page (`--deploy`).
     Deploy(String),
+    /// The same, and then to a few of the visitors first (`--rollout`).
+    RollOut(String),
+    /// The CI jobs of this folder (`--ci`).
+    Jobs(String),
 }
 
 impl Wish {
@@ -26,6 +31,8 @@ impl Wish {
             Wish::Screen(name) => format!("screen\n{name}"),
             Wish::Update(key) => format!("update\n{key}"),
             Wish::Deploy(folder) => format!("deploy\n{folder}"),
+            Wish::RollOut(folder) => format!("rollout\n{folder}"),
+            Wish::Jobs(folder) => format!("ci\n{folder}"),
         }
     }
 
@@ -36,6 +43,8 @@ impl Wish {
             Some(("screen", name)) if !name.is_empty() => Some(Wish::Screen(name.to_string())),
             Some(("update", key)) if !key.is_empty() => Some(Wish::Update(key.to_string())),
             Some(("deploy", folder)) if !folder.is_empty() => Some(Wish::Deploy(folder.to_string())),
+            Some(("rollout", folder)) if !folder.is_empty() => Some(Wish::RollOut(folder.to_string())),
+            Some(("ci", folder)) if !folder.is_empty() => Some(Wish::Jobs(folder.to_string())),
             None if text.is_empty() => Some(Wish::Window),
             Some(_) | None => None,
         }

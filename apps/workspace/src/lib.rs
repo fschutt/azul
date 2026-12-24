@@ -344,13 +344,13 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     }
 }
 
-/// Puts the window of a start where `wish` says. A folder to deploy waits until its form can show ([`ws_waiting`]).
+/// Puts the window of a start where `wish` says. A folder of AzDrive waits until its form or its jobs can show ([`ws_waiting`]).
 fn take_wish(m: &mut Manager, wish: Wish) {
     match wish {
         Wish::Window => begin(m, None, false),
         Wish::Screen(name) => begin(m, Some(&name), false),
         Wish::Update(_) => begin(m, None, true),
-        Wish::Deploy(_) => {
+        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => {
             begin(m, None, false);
             ws_waiting::add(&mut m.ws, wish);
         }

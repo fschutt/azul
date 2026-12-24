@@ -1747,7 +1747,8 @@ pub fn civil_date(unix: u64) -> (i32, u32, u32, u32) {
 }
 
 /// Takes the own switches of AzWorkspace out of `argv` (without the program name): `--apply <key>`, an app's "Update now" (the app's key,
-/// `azwriter`), and `--deploy <folder>`, AzDrive's "Deploy to AzPages". The rest, in order, is azlin-appkit's.
+/// `azwriter`), and what AzDrive offers for a folder: `--deploy <folder>`, `--rollout <folder>` and `--ci <folder>`. The rest, in order, is
+/// azlin-appkit's.
 ///
 /// # Errors
 ///
@@ -1770,9 +1771,13 @@ where
                 let key = value.or_else(|| argv.next()).ok_or("--apply needs an app's key")?;
                 Wish::Update(entry(&key).ok_or_else(|| format!("--apply: no app is called {key:?}"))?.key.to_string())
             }
-            "--deploy" => {
-                let folder = value.or_else(|| argv.next()).ok_or("--deploy needs a folder")?;
-                Wish::Deploy(folder_of(&folder)?)
+            "--deploy" | "--rollout" | "--ci" => {
+                let folder = folder_of(flag, &value.or_else(|| argv.next()).ok_or_else(|| format!("{flag} needs a folder"))?)?;
+                match flag {
+                    "--rollout" => Wish::RollOut(folder),
+                    "--ci" => Wish::Jobs(folder),
+                    _ => Wish::Deploy(folder),
+                }
             }
             _ => {
                 rest.push(word);
@@ -1780,20 +1785,20 @@ where
             }
         };
         if wish != Wish::Window {
-            return Err("--apply and --deploy: one of them at a time".to_string());
+            return Err("--apply, --deploy, --rollout and --ci: one of them at a time".to_string());
         }
         wish = next;
     }
     Ok((wish, rest))
 }
 
-/// The folder of `--deploy` from the top of the disk: the window that shows it may have been started in another folder.
-fn folder_of(typed: &str) -> Result<String, String> {
-    let folder = std::path::absolute(typed).map_err(|error| format!("--deploy {typed:?}: {error}"))?;
+/// The folder of the switch `flag` from the top of the disk: the window that shows it may have been started in another folder.
+fn folder_of(flag: &str, typed: &str) -> Result<String, String> {
+    let folder = std::path::absolute(typed).map_err(|error| format!("{flag} {typed:?}: {error}"))?;
     if !folder.is_dir() {
-        return Err(format!("--deploy: there is no folder {typed:?}"));
+        return Err(format!("{flag}: there is no folder {typed:?}"));
     }
-    folder.into_os_string().into_string().map_err(|_| format!("--deploy: the name of {typed:?} is not UTF-8"))
+    folder.into_os_string().into_string().map_err(|_| format!("{flag}: the name of {typed:?} is not UTF-8"))
 }
 
 /// The update source as the user typed it: `None` for an empty field (no source), the address
@@ -3322,6 +3327,10 @@ mod model_tests {
         // a folder that is named from here is said from the top of the disk
         let (wish, _) = split_switches(["--deploy", "."]).unwrap();
         assert!(matches!(wish, Wish::Deploy(folder) if std::path::Path::new(&folder).is_absolute()));
+        // what AzDrive offers beside it
+        assert_eq!(split_switches(["--rollout", &text]).unwrap().0, Wish::RollOut(text.clone()));
+        assert_eq!(split_switches([format!("--ci={text}")]).unwrap().0, Wish::Jobs(text.clone()));
+        assert!(split_switches(["--ci", &text, "--rollout", &text]).is_err());
     }
 
     #[test]
