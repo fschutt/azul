@@ -1,8 +1,27 @@
 LLVM 23.1.7: one program answers to the names of a compiler and a linker on Linux.
 
 llvm-driver: cc, gcc, gcc-13, c++, g++, cpp and TRIPLE-gcc start clang, ld and TRIPLE-ld start lld. llvm-strings becomes a part of the program
-(GENERATE_DRIVER), as the other binary tools are.
+(GENERATE_DRIVER), as the other binary tools are. driver.cpp: the program starts itself as the command it was started by
+(/usr/bin/cc -cc1 ...), so the name of the tool must not stand in front of the arguments.
 
+diff --git a/clang/tools/driver/driver.cpp b/clang/tools/driver/driver.cpp
+index d4d913a..4de014c 100644
+--- a/clang/tools/driver/driver.cpp
++++ b/clang/tools/driver/driver.cpp
+@@ -366,7 +366,13 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
+   // PrependArg which should be clang-*. Checking just CanonicalPrefixes is
+   // safe even in the normal case because PrependArg will be null so
+   // setPrependArg will be a no-op.
++#if defined(__wasi__)
++  // The program finds itself as the command it was started by (/usr/bin/cc), not
++  // as "llvm" behind a link: a second name would be an argument too many.
++  if (ToolContext.NeedsPrependArg)
++#else
+   if (ToolContext.NeedsPrependArg || CanonicalPrefixes)
++#endif
+     TheDriver.setPrependArg(ToolContext.PrependArg);
+ 
+   insertTargetAndModeArgs(TargetAndMode, Args, SavedStrings);
 diff --git a/llvm/tools/llvm-driver/llvm-driver.cpp b/llvm/tools/llvm-driver/llvm-driver.cpp
 index 14ce162..8c750ea 100644
 --- a/llvm/tools/llvm-driver/llvm-driver.cpp

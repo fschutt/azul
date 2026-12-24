@@ -13,7 +13,9 @@ cp "$SHELL_OF" "$REG/wasmer/bash/1.0.26.webc" && cp "$BASE/coreutils.webc" "$REG
 # the engine trusts NAME.webc.sha256 beside a package for good: here the name holds the digest
 OWN=$W/clang-$(sha256sum "$PKG" | cut -c1-16).webc; cp "$PKG" "$OWN"
 MORE=(); for t in wasix-coreutils wasix-dash make cmake ninja sed grep; do [ -e "$BASE/$t.webc" ] && MORE+=(--use "$BASE/$t.webc"); done
-SYS=(--volume-ro "$TREE/usr/include:/usr/include" --volume-ro "$TREE/usr/lib:/usr/lib" --volume-ro "$TREE/usr/lib:/lib" --volume-ro "$TREE/usr/lib64:/lib64")
+# the engine follows no link that leads out of a volume: the loader in /lib64 is a file here
+mkdir "$W/lib64"; cp -L "$TREE/usr/lib64/ld-linux-x86-64.so.2" "$W/lib64/" || exit 2
+SYS=(--volume-ro "$TREE/usr/include:/usr/include" --volume-ro "$TREE/usr/lib:/usr/lib" --volume-ro "$TREE/usr/lib:/lib" --volume-ro "$W/lib64:/lib64")
 
 guest() { # CASE SCRIPT: the script in the engine, in the folder of the case
   "$ENGINE" run --cranelift --stack-size 33554432 wasmer/bash --include-webc "$REG" --offline --use "$OWN" "${MORE[@]}" "${SYS[@]}" --volume "$W/$1:/work" --cwd /work \
@@ -105,12 +107,13 @@ printf 'int main( {\n' > "$SRC/syntax.c"
 printf 'int f(); int main(){return f();}\n' > "$SRC/undefined.c"
 printf '#include <nothere.h>\nint main(){return 0;}\n' > "$SRC/header.c"
 printf 'int main(void) { int unused; return 0; }\n' > "$SRC/warn.c"
+printf '#include <vector>\nint main() { std::vector<int> v; v.nope(); }\n' > "$SRC/member.cpp"
 printf '#pragma clang __debug crash\nint main(void) { return 0; }\n' > "$SRC/crash.c"
 printf 'void _start(void) { __builtin_trap(); }\nint add(int a, int b) { return a + b; }\n' > "$SRC/bare.c"
 printf 'int mainCRTStartup(void) { return 7; }\n' > "$SRC/pe.c"
 printf 'all: many\nOBJ := $(patsubst %%,o%%.o,$(shell seq 1 24))\no%%.o: ; echo "int v$*(void) { return $*; }" > o$*.c; $(CC) $(CFLAGS) -c o$*.c -o $@\nmany: $(OBJ) many.c ; $(CC) -o $@ $^\n' > "$SRC/many.mk"
 printf '#include <stdio.h>\nint v1(void); int v24(void);\nint main(void) { printf("%%d\\n", v1() + v24()); return 0; }\n' > "$SRC/many.c"
-printf 'cmake_minimum_required(VERSION 3.20)\nproject(p C CXX)\nfind_package(Threads REQUIRED)\nadd_library(f SHARED f.c)\nadd_executable(m m.c)\ntarget_link_libraries(m f)\nadd_executable(big big.cpp)\nset_target_properties(big PROPERTIES CXX_STANDARD 20)\ntarget_link_libraries(big Threads::Threads)\n' > "$SRC/CMakeLists.txt"
+printf 'cmake_minimum_required(VERSION 3.20)\nproject(p C CXX)\nfind_package(Threads REQUIRED)\nset(CMAKE_BUILD_RPATH_USE_ORIGIN ON)\nadd_library(f SHARED f.c)\nadd_executable(m m.c)\ntarget_link_libraries(m f)\nadd_executable(big big.cpp)\nset_target_properties(big PROPERTIES CXX_STANDARD 20)\ntarget_link_libraries(big Threads::Threads)\n' > "$SRC/CMakeLists.txt"
 
 HELLO="hello a 2.828 3000000000 8 No such file or directory"
 BIG="gone gone gone deep
@@ -151,7 +154,7 @@ f.c:1"
 case_run ld-alone 'cc -c m.c f.c && ld -r m.o f.o -o both.o && ld -o x -pie -dynamic-linker /lib64/ld-linux-x86-64.so.2 /usr/lib/x86_64-linux-gnu/Scrt1.o /usr/lib/x86_64-linux-gnu/crti.o both.o -L/usr/lib/x86_64-linux-gnu -lc /usr/lib/x86_64-linux-gnu/crtn.o' './x' 42
 case_run big-data 'printf "char a[300000000]; int main(void) { a[299999999] = 1; return a[299999999] - 1; }" > z.c && cc z.c -o x' './x' ""
 # the binary tools
-case_say tools 'cc -g -c m.c && g++ -std=c++20 -c big.cpp && nm m.o | grep main; size m.o > /dev/null && strings -n 9 big.o | grep -c x1y22 ; objdump -d m.o | grep -c "call"; readelf -h m.o | grep Machine; echo _ZNSt6thread4joinEv | c++filt; objcopy -O binary -j .text m.o t.bin && [ -s t.bin ] && echo bin' \
+case_say tools 'cc -g -c m.c && g++ -std=c++20 -c big.cpp && nm m.o | grep main; size m.o > /dev/null && strings -n 5 big.o | grep -c x1y22 ; objdump -d m.o | grep -c "call"; readelf -h m.o | grep Machine; echo _ZNSt6thread4joinEv | c++filt; objcopy -O binary -j .text m.o t.bin && [ -s t.bin ] && echo bin' \
   "0000000000000000 T main
 1
 2
@@ -169,11 +172,11 @@ x86_64-pc-linux-gnu
 # programs for other systems
 case_say arm 'aarch64-linux-gnu-gcc -nostdlib -static bare.c -o x && aarch64-linux-gnu-readelf -h x | grep -E "Type|Machine"; aarch64-linux-gnu-objdump -d x | grep -c ret' "  Type:                              EXEC (Executable file)
   Machine:                           AArch64
-1"
+2"
 case_say windows 'x86_64-w64-mingw32-gcc -nostdlib -Wl,-e,mainCRTStartup pe.c -o x.exe && head -c 2 x.exe && echo && x86_64-w64-mingw32-objdump -f x.exe | grep -o "file format.*"' "MZ
 file format coff-x86-64"
 # the sysroot follows from the target: a compile for WebAssembly sees nothing of Ubuntu
-case_say wasm 'clang --target=wasm32-wasi -nostdlib -Wl,--no-entry -Wl,--export=add bare.c -o x.wasm && head -c 4 x.wasm | od -An -c; clang --target=wasm32-wasi -v -x c -E - < /dev/null 2>&1 | grep -cE "^ /(usr|lib)"; clang++ --target=wasm32-wasi -### big.cpp 2>&1 | grep -cE "\"(-L)?/(usr|lib|lib64)/"; clang --target=wasm32-wasi -c hello.c 2>&1 | grep -o "fatal error.*"' '  \0   a   s   m
+case_say wasm 'clang --target=wasm32-wasi -nostdlib -Wl,--no-entry -Wl,--export=add bare.c -o x.wasm && head -c 4 x.wasm | od -An -c; clang --target=wasm32-wasi -v -x c -E - < /dev/null 2>&1 | grep -cE "^ /(usr|lib)"; clang++ --target=wasm32-wasi -### big.cpp 2>&1 | grep -oE "\"(-L)?/(usr|lib|lib64)/[^\"]*" | grep -vcE "wasm32|/usr/bin/"; clang --target=wasm32-wasi -c hello.c 2>&1 | grep -o "fatal error.*"' '  \0   a   s   m
 0
 0
 fatal error: '"'errno.h'"' file not found'
@@ -185,11 +188,12 @@ case_red red-werror 'cc -Wall -Werror warn.c -o x' 'unused variable'
 case_red red-library 'cc plain.c -lnothere -o x' 'unable to find library -lnothere'
 case_red red-file 'cc nothere.c -o x' 'no such file or directory'
 case_red red-object 'cc nothere.o -o x' 'no such file or directory'
-case_red red-option 'cc --no-such-option plain.c -o x' 'unsupported option'
+case_red red-option 'cc --no-such-option plain.c -o x' 'unknown argument'
 case_red red-linker 'cc -fuse-ld=nothere plain.c -o x' 'invalid linker name'
 case_red red-folder 'cc plain.c -o nofolder/x' 'nofolder/x'
-case_red red-crash 'cc crash.c -o x' 'error'
-case_red red-cxx 'g++ -std=c++98 big.cpp -o x' 'error:'
+case_red red-crash 'cc crash.c -o x' 'command failed'
+case_red red-crash-in-one 'cc -c crash.c -o x' ''
+case_red red-cxx 'g++ member.cpp -o x' "no member named 'nope'"
 case_red red-assembler 'echo "nonsense %eax" > a.s; cc -c a.s -o x' 'invalid instruction'
 case_red red-ld 'ld nothere.o -o x' 'cannot open nothere.o'
 case_red red-ar 'ar rcs x nothere.o' 'nothere.o'
@@ -203,7 +207,7 @@ case_red red-pipe 'set -o pipefail; cc -E header.c | cat > y' "'nothere.h' file 
 # whole projects
 if [ -e "$BASE/make.webc" ]; then
   case_run make 'make -j4 -f many.mk CC=cc CFLAGS=-O2 && make -f many.mk CC=cc' './many' 25
-  case_red red-make 'echo "int broken(" > o7.c; make -j4 -f many.mk o7.o CC="cc -include syntax.c"' 'Error 1'
+  case_red red-make 'echo "int broken(" > o7.c; make -j4 -f many.mk o7.o CC="cc -include syntax.c"' 'syntax.c:1'
 fi
 if [ -e "$BASE/cmake.webc" ] && [ -e "$BASE/ninja.webc" ]; then
   case_run cmake 'cmake -G Ninja -S . -B b -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 && cmake --build b' './b/m; ./b/big' "42

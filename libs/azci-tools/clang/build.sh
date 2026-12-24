@@ -46,10 +46,10 @@ EOF
   FLAGS="-ffile-prefix-map=$SRC=. -DCLANG_BUILD_STATIC"
   # sections: the linker leaves out what no command needs. The stack is the one a Linux program has (8 MiB); clang recurses deep in templates.
   run configure env -u CC -u CXX -u AR -u NM -u RANLIB cmake -S llvm -B "$B" "${COMMON[@]}" -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" \
-    -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=8388608 -Wl,--max-memory=4294967296" -DCMAKE_TOOLCHAIN_FILE="$B/toolchain.cmake" -DCMAKE_INSTALL_PREFIX=/clang \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=8388608 -Wl,--max-memory=4294967296 -Wl,--strip-all" -DCMAKE_TOOLCHAIN_FILE="$B/toolchain.cmake" -DCMAKE_INSTALL_PREFIX=/clang \
     -DLLVM_NATIVE_TOOL_DIR="$N/bin" -DLLVM_TOOL_LLVM_DRIVER_BUILD=ON -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF \
     -DLLVM_HOST_TRIPLE=wasm32-unknown-wasi -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-pc-linux-gnu -DLLVM_ENABLE_THREADS=OFF -DLLVM_ENABLE_PIC=OFF \
-    -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DHAVE_SIGALTSTACK=OFF -DLLVM_ENABLE_WARNINGS=OFF -DLLVM_BUILD_LLVM_DYLIB=OFF \
+    -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DHAVE_SIGALTSTACK=OFF -DHAVE_DLOPEN=OFF -DLLVM_ENABLE_WARNINGS=OFF -DLLVM_BUILD_LLVM_DYLIB=OFF \
     -DLLVM_FORCE_VC_REVISION="" -DLLVM_FORCE_VC_REPOSITORY="" -DLLVM_APPEND_VC_REV=OFF \
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_PLUGIN_SUPPORT=OFF -DCLANG_ENABLE_LIBXML2=OFF -DCLANG_DEFAULT_LINKER=lld \
     -DCLANG_RESOURCE_DIR="/clang/lib/clang/$(sed -n 's/^ *set(LLVM_VERSION_MAJOR \([0-9]*\)).*/\1/p' cmake/Modules/LLVMVersion.cmake)"
@@ -62,7 +62,7 @@ install)
   P=$B/bin/llvm
   [ "$(head -c 4 "$P" | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "clang: $P is no wasm file" >&2; exit 5; }
   mkdir -p "$AZCI_STAGE/bin"
-  "${WASIXCC_LLVM_LOCATION:?}/bin/llvm-strip" --strip-all -o "$AZCI_STAGE/bin/llvm" "$P"; chmod 0755 "$AZCI_STAGE/bin/llvm"
+  install -m 0755 "$P" "$AZCI_STAGE/bin/llvm"
   run install env DESTDIR="$B/dest" cmake --install "$B" --component clang-resource-headers
   cp -R "$B"/dest/clang/lib "$AZCI_STAGE/"
   cp LICENSE.TXT "$AZCI_STAGE/LICENSE.TXT"

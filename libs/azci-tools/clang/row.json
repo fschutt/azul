@@ -19,13 +19,13 @@
  "patches": [
   {
    "file": "libs/azci-tools/clang/patches/0001-wasix-host.patch",
-   "sha384": "764d78b54a76bc2499e36eada571ff6a3a7a95cb013c0035eb4dacda89d14529bd65c7b5fd8f7489a7af8667562eb267",
+   "sha384": "0380070819c09b996346f1d963ea8139d9e06161de7812e5628c7fa93b9eb543916b482a7b707c87a716090f53fb8ea1",
    "upstream": null,
    "why": "a WASIX host: files are read and written instead of mapped, no setjmp, the program finds itself over PATH, no musttail"
   },
   {
    "file": "libs/azci-tools/clang/patches/0002-one-program-many-names.patch",
-   "sha384": "d04374eab03624d044d33be7e9d7291e10776e994925ef05aec16208a3ca8fb267b9d4ce57ffd7c76d029f70db929d07",
+   "sha384": "ce5a35a884811ccf6a48992cf83b1516ad37adbd42579e1cd98a2773c0a9e3307e17349422c2eca2d66a929c134a7fd5",
    "upstream": null,
    "why": "cc, gcc, c++, g++, cpp and ld are names of clang and lld; strings becomes a part of the one program"
   }

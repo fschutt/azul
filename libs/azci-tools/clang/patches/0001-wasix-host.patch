@@ -2,8 +2,9 @@ LLVM 23.1.7 for a WASIX host (wasixcc 0.4.7, no wasm exceptions, no asyncify, no
 
 bit.h: WASIX has endian.h. CrashRecoveryContext: Enable() does nothing, there is no setjmp; clang starts one program per job, a crash ends
 that program. MemoryBuffer, FileOutputBuffer: files are read and written, not mapped (a shared mapping does not write back). Path.inc: the
-program finds itself over PATH, because argv[0] may be a path of the host; statvfs has no f_flags. Interp.cpp: musttail needs the tail-call
-feature, without it the interpreter of constant expressions takes its loop, as on i386.
+program finds itself over PATH, because argv[0] may be a path of the host; statvfs has no f_flags. Program.inc: programs start with
+posix_spawn; there is no fork, so a detached child or one with a memory limit is refused. Interp.cpp: musttail needs the tail-call feature,
+without it the interpreter of constant expressions takes its loop, as on i386.
 
 diff --git a/clang/lib/AST/ByteCode/Interp.cpp b/clang/lib/AST/ByteCode/Interp.cpp
 index 46d161e..bfa130c 100644
@@ -33,10 +34,21 @@ index 3ac23d6..1fe6471 100644
  #include <endian.h>
  #elif defined(_AIX)
 diff --git a/llvm/lib/Support/CrashRecoveryContext.cpp b/llvm/lib/Support/CrashRecoveryContext.cpp
-index 493ba95..dd65864 100644
+index 493ba95..e2563a7 100644
 --- a/llvm/lib/Support/CrashRecoveryContext.cpp
 +++ b/llvm/lib/Support/CrashRecoveryContext.cpp
-@@ -142,6 +142,11 @@ CrashRecoveryContext *CrashRecoveryContext::GetCurrent() {
+@@ -76,8 +76,10 @@ public:
+     CRC->RetCode = RetCode;
+ 
+     // Jump back to the RunSafely we were called under.
++#if !defined(__wasi__) // Enable() does nothing there: no context gets here.
+     if (ValidJumpBuffer)
+       longjmp(JumpBuffer, 1);
++#endif
+ 
+     // Otherwise let the caller decide of the outcome of the crash. Currently
+     // this occurs when using SEH on Windows with MSVC or clang-cl.
+@@ -142,6 +144,11 @@ CrashRecoveryContext *CrashRecoveryContext::GetCurrent() {
  }
  
  void CrashRecoveryContext::Enable(bool NeedsPOSIXUtilitySignalHandling) {
@@ -120,3 +132,22 @@ index d019673..6ade43f 100644
  #elif defined(__MVS__)
    // The file system can have an arbitrary structure on z/OS; must go with the
    // conservative answer.
+diff --git a/llvm/lib/Support/Unix/Program.inc b/llvm/lib/Support/Unix/Program.inc
+index 489ca03..584bb74 100644
+--- a/llvm/lib/Support/Unix/Program.inc
++++ b/llvm/lib/Support/Unix/Program.inc
+@@ -257,7 +257,14 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+ #endif // HAVE_POSIX_SPAWN
+ 
+   // Create a child process.
++#if defined(__wasi__)
++  // This build has no fork. Only a caller that wants a detached child or a
++  // limit on its memory gets here: refuse it, do not start it without them.
++  errno = ENOTSUP;
++  int child = -1;
++#else
+   int child = fork();
++#endif
+   switch (child) {
+   // An error occurred:  Return to the caller.
+   case -1:
