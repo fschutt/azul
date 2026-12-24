@@ -83,23 +83,23 @@ fn is_ssh_key(name: &str) -> bool {
 /// file whose name says it holds a secret. `None` for every other path.
 #[must_use]
 pub fn secret_name(path: &str) -> Option<&'static str> {
-    let mut key = None;
+    // The packager lets a file with one of these two names in when it holds no key, so a `.env` in such a folder has to be called a `.env`.
+    let (mut pem, mut key) = (None, None);
     for segment in path.split('/') {
         if segment == ".env" {
             return Some(".env");
         }
-        if segment.ends_with(".pem") {
-            return Some("*.pem");
-        }
         if segment == ".git" {
             return Some(".git/");
         }
-        // The packager lets a file with this name in when it holds no key, so a `.env` in such a folder has to be called a `.env`.
+        if segment.ends_with(".pem") {
+            pem = Some("*.pem");
+        }
         if is_ssh_key(segment) {
             key = Some("id_*");
         }
     }
-    key
+    pem.or(key)
 }
 
 /// The `Content-Type` of a file by its extension. `text/*` carries `charset=utf-8`; `.wasm` is

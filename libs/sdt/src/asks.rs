@@ -37,6 +37,10 @@ use crate::{
 
 /// The first line of the text form.
 pub const HEADER: &str = "azlin-asks 1";
+/// The most bytes of files with the name of a secret that are read to see whether they hold one, and what a small file counts as: 1,024 files. The
+/// others are judged by their name, so a package of somebody else cannot make the look slow.
+const LOOK_BYTES: u64 = 16 * 1024 * 1024;
+const LOOK_LEAST: u64 = 16 * 1024;
 /// The most lines of one page: 20,000 statements and what else it asks for.
 pub const MAX_ASKS: usize = 25_000;
 /// The most bytes of the text form that are read.
@@ -308,8 +312,15 @@ pub fn shown(text: &str) -> String {
 pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
     let mut list = of_meta(&file.meta);
     // The packager asks before it takes such a file; whoever made this one may have used another.
+    let mut left = LOOK_BYTES;
     for entry in file.index.entries.iter().filter(|entry| entry.part == Part::File && secret_name(&entry.path).is_some()) {
-        let content = if entry.unpacked > SCAN_BYTES { None } else { Some(file.read_verified(source, entry)?) };
+        let cost = entry.unpacked.max(LOOK_LEAST);
+        let content = if entry.unpacked > SCAN_BYTES || cost > left {
+            None
+        } else {
+            left -= cost;
+            Some(file.read_verified(source, entry)?)
+        };
         if why_suspect(&entry.path, content.as_deref()).is_some() {
             list.push(Ask::new(Group::Exposed, &["secret-file", &entry.path], None));
         }

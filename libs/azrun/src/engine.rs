@@ -171,7 +171,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
-            // The engine refuses a variable without a value on its line, and takes the spaces around a value away. From the file it gets both as they are.
+            // The engine refuses a variable without a value on its line, and takes the spaces at the end of one away. From the file it gets both as they are.
             let (plain, exact): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(_, value)| !value.is_empty() && value.trim() == value);
             hidden.extend(exact);
             for (name, value) in &plain {

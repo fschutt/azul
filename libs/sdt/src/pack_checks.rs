@@ -555,13 +555,14 @@ fn private_key_line(bytes: &[u8]) -> Option<u32> {
     found.hits.iter().find(|hit| hit.has_body).or(found.hits.last().filter(|_| found.truncated)).map(|hit| hit.line)
 }
 
-/// Whether a file that has the name of an SSH key is none: it is text, without the words of a private key anywhere, and it does not begin as one
-/// that was written as base64, the form in which keys are given to a CI.
+/// Whether a file that has the name of an SSH key is none: it is text, and nowhere in it is anything that stands in the forms a key is kept in.
 fn is_no_key(bytes: &[u8]) -> bool {
+    // The words of a key, the same two as base64 ("-----BEGI", "PuTTY-Use"), the form in which keys are given to a CI, the body of a key of OpenSSH
+    // without its first line ("openssh-key-v"), and a key of age.
+    let words = [KEY_WORDS, PUTTY_WORDS, b"LS0tLS1CRUdJ", b"UHVUVFktVXNl", b"b3BlbnNzaC1rZXktd", b"AGE-SECRET-KEY-"];
     let is_text = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
-    // "-----BEGI" and "PuTTY-Use"
-    let is_coded = [&b"LS0tLS1CRUdJ"[..], b"UHVUVFktVXNl"].iter().any(|begin| bytes.trim_ascii_start().starts_with(begin));
-    is_text && !is_coded && find(bytes, KEY_WORDS, 0).is_none() && find(bytes, PUTTY_WORDS, 0).is_none()
+    // The body of every other key begins with these letters.
+    is_text && !bytes.trim_ascii_start().starts_with(b"MII") && words.iter().all(|word| find(bytes, word, 0).is_none())
 }
 
 /// Whether a `.pem` holds certificates or public keys and nothing that is private.

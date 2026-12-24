@@ -733,7 +733,6 @@ fn rewritten(head: Vec<Vec<u8>>, sender: &str) -> Vec<Vec<u8>> {
         match name_of(&field).unwrap_or_default().as_str() {
             "from" if from.is_none() => from = Some(String::from_utf8_lossy(&field[field.iter().position(|byte| *byte == b':').map_or(0, |at| at + 1)..]).into_owned()),
             "from" | "sender" | "return-path" | "bcc" | "resent-from" | "resent-sender" | "resent-bcc" | "dkim-signature" => {}
-            "message-id" | "in-reply-to" | "references" => out.push(with_host_of(sender, field)),
             name => {
                 answers |= name == "reply-to";
                 out.push(field);
@@ -741,22 +740,30 @@ fn rewritten(head: Vec<Vec<u8>>, sender: &str) -> Vec<Vec<u8>> {
         }
     }
     let (name, address) = from.as_deref().map(parts_of).unwrap_or_default();
-    out.push(if name.is_empty() { format!("From: <{sender}>") } else { format!("From: {name} <{sender}>") }.into_bytes());
     // An address that ends with `.invalid` is one that nobody has: the app had no sender of its own.
-    if !answers && !address.eq_ignore_ascii_case(sender) && is_address(&address) && !address.to_ascii_lowercase().ends_with(".invalid") {
+    let nobody = address.rsplit_once('@').map(|(_, host)| host).filter(|host| host.to_ascii_lowercase().ends_with(".invalid"));
+    if let (Some(nobody), Some((_, own))) = (nobody, sender.rsplit_once('@')) {
+        for field in &mut out {
+            if matches!(name_of(field).as_deref(), Some("message-id" | "in-reply-to" | "references")) {
+                *field = with_host(std::mem::take(field), nobody, own);
+            }
+        }
+    }
+    out.push(if name.is_empty() { format!("From: <{sender}>") } else { format!("From: {name} <{sender}>") }.into_bytes());
+    if !answers && !address.eq_ignore_ascii_case(sender) && is_address(&address) && nobody.is_none() {
         out.push(format!("Reply-To: <{address}>").into_bytes());
     }
     out
 }
 
-/// The ids of mails in a field, `<1@site.invalid>`: the app made them from the address that nobody has, and what filters mails looks at the host. It
-/// becomes the one of the sender, in each field in the same way, so an answer still finds its mail.
-fn with_host_of(sender: &str, field: Vec<u8>) -> Vec<u8> {
-    let (Ok(text), Some((_, own))) = (std::str::from_utf8(&field), sender.rsplit_once('@')) else { return field };
+/// A field with ids of mails, `<1@site.invalid>`. The app made them from the address that nobody has, and what filters mails looks at the host: it
+/// becomes the one of the sender. The ids of others stay.
+fn with_host(field: Vec<u8>, nobody: &str, own: &str) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(&field) else { return field };
     let mut out = String::with_capacity(field.len());
     for id in text.split_inclusive('>') {
         match id.strip_suffix('>').and_then(|id| id.rsplit_once('@')) {
-            Some((before, host)) if host.to_ascii_lowercase().ends_with(".invalid") => out.extend([before, "@", own, ">"]),
+            Some((before, host)) if host.eq_ignore_ascii_case(nobody) => out.extend([before, "@", own, ">"]),
             Some(_) | None => out.push_str(id),
         }
     }

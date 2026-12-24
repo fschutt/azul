@@ -89,6 +89,9 @@ fn the_names_of_secrets_are_found_in_any_segment() {
     assert_eq!(secret_name("/sub/.git/HEAD"), Some(".git/"));
     // A folder with the name of a key does not hide what is in it.
     assert_eq!(secret_name("/id_shop/.env"), Some(".env"));
+    assert_eq!(secret_name("/ca.pem/.env"), Some(".env"));
+    assert_eq!(secret_name("/ca.pem/.git/config"), Some(".git/"));
+    assert_eq!(secret_name("/ca.pem/id_rsa"), Some("*.pem"));
     assert_eq!(secret_name("/id_shop/.git/config"), Some(".git/"));
     assert_eq!(secret_name("/id_shop/server.pem"), Some("*.pem"));
     for fine in ["/index.html", "/identity.html", "/env.js", "/.gitignore", "/pem.txt", "/.environment", "/vendor/nesbot/carbon/src/Carbon/Lang/id_ID.php", "/languages/id_ID/messages.mo", "/id_ID.mo", "/lib/id_map.php"] {
