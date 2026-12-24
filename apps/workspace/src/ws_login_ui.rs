@@ -187,7 +187,7 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         if let Some(file) = st.file.as_ref().filter(|_| doing == Doing::LogIn && !st.is_by_code) {
             rows.push(pieces::block("font-size: 18px; font-weight: bold; min-width: 0px;", pieces::text(ws_accounts::title(&st.accounts, file.key_id()))).with_id("workspace-login-account"));
         }
-        rows.extend(ws_accounts::waiting(app, words, waits));
+        rows.extend(ws_accounts::waiting(ws, app, words, waits));
         return rows;
     }
     let mut rows = Vec::new();

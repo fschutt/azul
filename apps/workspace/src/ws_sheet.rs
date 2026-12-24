@@ -26,8 +26,11 @@ fn s(text: &str) -> AzString {
     AzString::from(text)
 }
 
-/// The title (a key) and the content of the open sheet, if one is open.
+/// The title (a key) and the content of the open sheet, if one is open. The question who somebody is comes before it.
 fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
+    if let Some(field) = ws.password_field().filter(|_| ws.sheet != Sheet::ForgetAccount) {
+        return Some(crate::ws_person_ui::sheet(ws, app, field));
+    }
     match &ws.sheet {
         Sheet::None => None,
         // the first setup and the flow show the key of the server on their page
@@ -155,6 +158,7 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
 /// Whether a sheet lies over the page. What there is to tell stands in it then, and not in the window behind it too.
 pub(crate) fn is_open(ws: &Ws) -> bool {
     match &ws.sheet {
+        _ if ws.password_field().is_some() => true,
         Sheet::None => false,
         Sheet::HostKey { .. } => !ws.onboarding_open && !crate::ws_vm_page::asks_code(ws),
         _ => true,

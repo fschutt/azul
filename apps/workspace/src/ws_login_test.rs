@@ -171,6 +171,9 @@ fn a_key_that_is_read_in_silence_signs_nobody_in() {
         (BiometricResult::Failed, Some(Refusal::WrongPassword)),
         (BiometricResult::Error, Some(Refusal::NotAsked)),
         (BiometricResult::LockedOut, Some(Refusal::WrongPassword)),
+        // a computer without a finger and without a password
+        (BiometricResult::Unavailable, Some(Refusal::NobodyAsks)),
+        (BiometricResult::NotEnrolled, Some(Refusal::NobodyAsks)),
     ];
     for (says, expected) in answers {
         let system = Arc::new(SystemCheck::default());
@@ -183,12 +186,6 @@ fn a_key_that_is_read_in_silence_signs_nobody_in() {
         };
         assert_eq!(refusal, expected, "{says:?}");
     }
-    // a computer without a password: he comes in, and hears that everybody does
-    let system = Arc::new(SystemCheck::default());
-    let question = SystemCheck::question(Some(&system), &Guard::Nobody).expect("a dialog");
-    system.answered(BiometricResult::Unavailable);
-    let answer = log_in(question);
-    assert!(matches!(answer.came, Came::SignedIn(_)) && answer.said == Some(Words::new(NOBODY_ASKED)));
     // a window without a dialog lets nobody in
     assert_eq!(SystemCheck::question(None, &Guard::Nobody).err(), Some(Refusal::NotAsked));
 }

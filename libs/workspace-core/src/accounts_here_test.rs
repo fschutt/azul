@@ -36,7 +36,7 @@ fn what_was_said_once_is_known_after_a_restart() {
     assert!(list.tells(Told::LocksByItself) && !list.tells(Told::LocksByItself));
     list.save(dir.path(), &Limits::default()).expect("saved");
     let mut list = AccountsHere::load(dir.path());
-    assert!(!list.tells(Told::LocksByItself) && list.tells(Told::NobodyAsks), "each is said by itself");
+    assert!(!list.tells(Told::LocksByItself));
 }
 
 #[test]

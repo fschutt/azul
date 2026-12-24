@@ -53,7 +53,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     let mut root = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; background: system:window-background; color: system:text;")
         .with_child(pieces::flex_row("align-items: stretch; flex-grow: 1; min-height: 0px;", row));
-    if ws.phone && !matches!(ws.sheet, Sheet::None | Sheet::HostKey { .. }) {
+    if ws.phone && (ws.password_field().is_some() || !matches!(ws.sheet, Sheet::None | Sheet::HostKey { .. })) {
         if let Some(sheet) = ws_sheet::phone(ws, app, info) {
             root.add_child(sheet);
         }
