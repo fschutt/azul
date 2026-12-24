@@ -458,18 +458,17 @@ fn a_signed_program_binds_the_key_to_the_person() {
     assert!(ws.login.shown() && step_words(&ws) == "azworkspace-login-closed");
 }
 
-/// A computer that has no way to ask: he comes in, and hears once that everybody does.
+/// A computer that has no way to ask, no finger and no password: nobody comes in, and the page says what helps.
 #[test]
-fn a_computer_that_cannot_ask_says_so_once() {
+fn a_computer_that_cannot_ask_signs_nobody_in() {
     let _english = crate::l10n::in_english();
     let (mac, home) = (Mac::new(), TempDir::new("ways-cannot-ask"));
     create(&mut mac.start(&home));
     mac.at_dialog(AtDialog::CannotBeAsked);
-    for said in [Some("azworkspace-login-nobody-asked"), None] {
+    for _ in 0..2 {
         let mut ws = mac.start(&home);
         press(&mut ws, login(LoginAct::LogIn));
-        assert!(ws.login.signed_in());
-        assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), said);
+        assert!(ws.login.shown() && step_words(&ws) == "azworkspace-login-nobody-asks");
     }
 }
 

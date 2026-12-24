@@ -4,6 +4,7 @@
 //! | module | what it holds |
 //! |---|---|
 //! | [`words`] | a problem or a line to show, as a localization key and its arguments |
+//! | [`local_account`] | whether a password is the one of the account that somebody uses this computer with (PAM on Linux) |
 //! | [`limits`] | the realistic caps of every input, with one place to override them |
 //! | [`checks`] | the check list: one row per thing looked at, with its level and the fix the app offers |
 //! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
@@ -137,6 +138,7 @@ pub mod databases;
 pub mod databases_backend;
 pub mod databases_backend_fake;
 pub mod limits;
+pub mod local_account;
 pub mod move_dns;
 pub mod page_link;
 pub mod cli_line;

@@ -70,7 +70,7 @@ fn a_question_that_did_not_work_is_no_yes() {
         (BiometricResult::Failed, Said::No(Refusal::WrongPassword)),
         (BiometricResult::LockedOut, Said::No(Refusal::WrongPassword)),
         (BiometricResult::Cancelled, Said::No(Refusal::Closed)),
-        (BiometricResult::Unavailable, Said::CannotAsk),
+        (BiometricResult::Unavailable, Said::No(Refusal::NobodyAsks)),
         (BiometricResult::Authenticated, Said::Yes),
     ] {
         let question = Question::InDialog(Arc::new(ask_one(&system)));
@@ -88,4 +88,116 @@ fn a_computer_that_cannot_ask_is_known_after_its_first_answer() {
     system.answered(BiometricResult::Unavailable);
     assert_eq!(system.wait(asked.number, Duration::ZERO), Err(CheckError::Unavailable));
     assert!(!system.can_ask() && !asked.can_ask());
+}
+
+// ---- the password of the local account ----
+
+/// A computer that checks passwords: "right" is the one.
+#[derive(Debug)]
+struct Computer(Checked);
+
+impl Passwords for Computer {
+    fn way(&self) -> PasswordWay {
+        PasswordWay::Pam
+    }
+
+    fn check(&self, password: &Zeroizing<String>) -> Checked {
+        if password.as_str() == "right" { Checked::Right } else { self.0.clone() }
+    }
+}
+
+fn with_password(otherwise: Checked) -> Arc<SystemCheck> {
+    Arc::new(SystemCheck::with(Arc::new(Computer(otherwise))))
+}
+
+fn types(system: &Arc<SystemCheck>, password: &str) {
+    let job = SystemCheck::typed(system, Zeroizing::new(password.to_owned())).expect("the field waits");
+    assert_eq!(system.password_field(), Some(PasswordField::Checks));
+    assert!(SystemCheck::typed(system, Zeroizing::new("right".to_owned())).is_none(), "one password at a time");
+    check_password(&job);
+}
+
+#[test]
+fn a_computer_without_a_finger_asks_for_the_password() {
+    for says in [BiometricResult::Unavailable, BiometricResult::NotEnrolled, BiometricResult::Error, BiometricResult::Failed, BiometricResult::LockedOut] {
+        let system = with_password(Checked::Wrong);
+        let question = Question::InDialog(Arc::new(ask_one(&system)));
+        assert_eq!(system.password_field(), None);
+        system.answered(says);
+        assert_eq!(system.password_field(), Some(PasswordField::Waits), "{says:?}");
+        types(&system, "wrong");
+        assert_eq!(system.password_field(), Some(PasswordField::WasWrong), "{says:?}");
+        types(&system, "right");
+        assert_eq!(system.password_field(), None);
+        assert_eq!(question.wait(), Said::Yes, "{says:?}");
+        assert!(system.can_ask());
+    }
+    let system = with_password(Checked::Wrong);
+    let question = Question::InDialog(Arc::new(ask_one(&system)));
+    system.answered(BiometricResult::Cancelled);
+    assert_eq!((system.password_field(), question.wait()), (None, Said::No(Refusal::Closed)), "he said no: nothing else asks him");
+}
+
+#[test]
+fn nothing_but_the_right_password_is_a_yes() {
+    let closed = || Said::No(Refusal::Closed);
+    // too many wrong ones
+    let system = with_password(Checked::Wrong);
+    let question = Question::InDialog(Arc::new(ask_one(&system)));
+    system.answered(BiometricResult::Unavailable);
+    assert!(SystemCheck::typed(&system, Zeroizing::new(String::new())).is_none(), "an empty one is none");
+    for _ in 0..MOST_TRIES {
+        types(&system, "wrong");
+    }
+    assert_eq!((system.password_field(), question.wait()), (None, Said::No(Refusal::WrongPassword)));
+    // the computer cannot check it after all
+    for (checked, said) in [(Checked::NotChecked(azworkspace_core::local_account::Cause::NoWay), Refusal::NobodyAsks), (Checked::LockedOut, Refusal::WrongPassword)] {
+        let system = with_password(checked);
+        let question = Question::InDialog(Arc::new(ask_one(&system)));
+        system.answered(BiometricResult::Unavailable);
+        types(&system, "wrong");
+        assert_eq!(question.wait(), Said::No(said));
+    }
+    // he closes the field while the right one is checked
+    let system = with_password(Checked::Wrong);
+    let question = Question::InDialog(Arc::new(ask_one(&system)));
+    system.answered(BiometricResult::Unavailable);
+    let job = SystemCheck::typed(&system, Zeroizing::new("right".to_owned())).expect("the field waits");
+    system.close_field();
+    check_password(&job);
+    assert_eq!(question.wait(), closed());
+    // and its yes is none for the next question
+    let next = ask_one(&system);
+    system.answered(BiometricResult::Unavailable);
+    check_password(&job);
+    assert_eq!(system.password_field(), Some(PasswordField::Waits));
+    system.close_field();
+    assert_eq!(next.confirm(&Words::new("azworkspace-kept-check-show")), Err(CheckError::Cancelled));
+}
+
+#[test]
+fn a_question_that_nobody_waits_for_leaves_nothing_open() {
+    // the work ended before the system answered: the dialog stands there, and no other question is asked
+    let system = with_password(Checked::Wrong);
+    drop(ask_one(&system));
+    assert!(matches!(SystemCheck::begin(&system), Begun::StillOpen));
+    system.answered(BiometricResult::Unavailable);
+    assert_eq!(system.password_field(), None, "nobody waits for a password");
+    // the work ended with the field open
+    let asked = ask_one(&system);
+    system.answered(BiometricResult::Unavailable);
+    assert!(matches!(SystemCheck::begin(&system), Begun::StillOpen));
+    assert_eq!(system.wait(asked.number, Duration::ZERO), Err(CheckError::Cancelled));
+    assert_eq!(system.password_field(), None);
+    let asked = ask_one(&system);
+    system.answered(BiometricResult::Unavailable);
+    drop(asked);
+    assert_eq!(system.password_field(), None);
+    drop(ask_one(&system));
+}
+
+#[test]
+fn a_typed_password_is_never_printed() {
+    let draft = crate::ws_person_ui::PasswordDraft::of("right");
+    assert_eq!(format!("{draft:?}"), "PasswordDraft(***)");
 }

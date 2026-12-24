@@ -5,6 +5,9 @@
 //! Verification runs on a spawned thread and posts results to the shared queue; because Windows
 //! availability does not report modality, `Available` maps to `BiometricKind::Fingerprint`.
 //!
+//! A prompt that allows the device credential asks for the password of the user where Windows Hello is not set up
+//! (`windows_password.rs`).
+//!
 //! `UserConsentVerifier` is only a boolean consent gate (Windows Hello accepts a PIN as well as
 //! biometrics and returns no key material); secret storage must use a protected keyring item.
 
@@ -46,27 +49,38 @@ pub fn probe_availability() -> BiometricKind {
 /// Show the Hello prompt; deliver the outcome async via the result channel.
 pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>) {
     let message = HSTRING::from(prompt.reason.as_str());
+    let has_password = prompt.allow_device_credential;
     let results = results.clone();
     std::thread::spawn(move || {
-        let result = run(message).unwrap_or(BiometricResult::Error);
+        let parent = foreground();
+        let result = match run(parent, &message) {
+            // Windows Hello asked, and this is its answer
+            Ok(result @ (BiometricResult::Authenticated | BiometricResult::Cancelled | BiometricResult::Failed | BiometricResult::LockedOut | BiometricResult::Error | BiometricResult::FellBackToPasscode)) => result,
+            Ok(BiometricResult::Unavailable | BiometricResult::NotEnrolled) | Err(_) if has_password => super::windows_password::ask(parent, &message),
+            Ok(result @ (BiometricResult::Unavailable | BiometricResult::NotEnrolled)) => result,
+            Err(_) => BiometricResult::Error,
+        };
         results.push(result);
     });
 }
 
-fn run(message: HSTRING) -> windows::core::Result<BiometricResult> {
+/// The foreground window: the app's, when the user triggered the prompt.
+fn foreground() -> HWND {
+    let raw = crate::desktop::shell2::windows::dlopen::Win32Libraries::shared()
+        .map_or(core::ptr::null_mut(), |win32| unsafe { (win32.user32.GetForegroundWindow)() });
+    HWND(raw as *mut core::ffi::c_void)
+}
+
+fn run(hwnd: HWND, message: &HSTRING) -> windows::core::Result<BiometricResult> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     // Desktop path: activation factory -> interop -> RequestVerificationForWindowAsync.
     let interop: IUserConsentVerifierInterop =
         factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
-    // Foreground window = the app's window when the user triggered the prompt.
-    let raw = crate::desktop::shell2::windows::dlopen::Win32Libraries::shared()
-        .map_or(core::ptr::null_mut(), |win32| unsafe { (win32.user32.GetForegroundWindow)() });
-    let hwnd = HWND(raw as *mut core::ffi::c_void);
     // The interop method is generic over the return interface, so name the type.
     let op: IAsyncOperation<UserConsentVerificationResult> =
-        unsafe { interop.RequestVerificationForWindowAsync(hwnd, &message)? };
+        unsafe { interop.RequestVerificationForWindowAsync(hwnd, message)? };
     Ok(match pollster::block_on(op.into_future())? {
         UserConsentVerificationResult::Verified => BiometricResult::Authenticated,
         UserConsentVerificationResult::Canceled => BiometricResult::Cancelled,

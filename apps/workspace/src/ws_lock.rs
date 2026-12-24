@@ -137,6 +137,7 @@ impl crate::ws::Drafts {
         ] {
             secrets_flow::wipe(secret);
         }
+        self.local_password = Default::default();
         self.cf_token = crate::ws_cloudflare::PastedKey::None;
         self.secrets.wipe_secrets();
     }
@@ -158,6 +159,7 @@ impl Ws {
         if self.accounts_ui.removes() {
             crate::ws_accounts::closed(self);
         }
+        self.close_password();
         self.forget_secrets();
         self.opened = None;
         crate::ws_team::locked(self);

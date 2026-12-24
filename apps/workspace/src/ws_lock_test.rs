@@ -115,6 +115,12 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
 /// code of somebody else do not let anybody in, and neither does the right code after a no.
 #[test]
 fn where_the_question_does_not_work_the_code_is_the_way_in() {
+    for (computer, refusal) in [(AtDialog::IsBroken, Refusal::NotAsked), (AtDialog::CannotBeAsked, Refusal::NobodyAsks)] {
+        only_his_code_comes_in(computer, &refusal);
+    }
+}
+
+fn only_his_code_comes_in(computer: AtDialog, refusal: &Refusal) {
     let _english = crate::l10n::in_english();
     let (mac, home, mut ws, id) = signed_in("lock-broken");
     let code = write_down(&mut ws);
@@ -134,10 +140,10 @@ fn where_the_question_does_not_work_the_code_is_the_way_in() {
         with_code(&mut ws, &code);
         assert!(ws.login.shown(), "{no:?}");
     }
-    mac.at_dialog(AtDialog::IsBroken);
+    mac.at_dialog(computer);
     for act in [LoginAct::LogIn, LoginAct::Create] {
         login(&mut ws, act.clone());
-        assert_eq!(ws.login.refusal(), Some(&Refusal::NotAsked), "{act:?}");
+        assert_eq!(ws.login.refusal(), Some(refusal), "{act:?}");
     }
     std::fs::copy(file(&other_home), file(&home)).unwrap();
     with_code(&mut ws, &other_code);
