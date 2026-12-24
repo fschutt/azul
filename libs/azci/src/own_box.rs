@@ -506,6 +506,32 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|e| fsio::io_error(path, &e))
 }
 
+/// Where `path` lies in the checkout `files`, which has no link in its path, by whatever name the way there goes. From there on nothing is followed: an
+/// earlier job can have put links into the checkout.
+fn below_checkout(path: &Path, files: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    let above: Vec<&Path> = path.ancestors().collect();
+    let (at, real) = above.into_iter().rev().find_map(|at| Some((at, fs::canonicalize(at).ok().filter(|real| real.starts_with(files))?)))?;
+    Some(real.strip_prefix(files).ok()?.join(path.strip_prefix(at).ok()?))
+}
+
+/// The rustup of the person as the box gets it: the folder of its toolchains, and its program without a link in its path. In the checkout no link leads
+/// to either of them, and the folder does not hold the checkout: the box would show what is hidden there.
+fn rustup_of(folder: PathBuf, program: &Path, files: &Path) -> Result<(PathBuf, PathBuf), String> {
+    if files.starts_with(canonical(&folder)?) {
+        return Err(format!("the checkout lies in RUSTUP_HOME, {}: the native box does not show it", folder.display()));
+    }
+    for one in [folder.as_path(), program] {
+        if let Some(there) = below_checkout(one, files).map(|below| files.join(below)) {
+            if canonical(&there)? != there {
+                return Err(format!("{}: a link leads there, and in the checkout none is followed", there.display()));
+            }
+        }
+    }
+    let program = canonical(program)?;
+    Ok((folder, program))
+}
+
 /// The last lines that say something, for an error.
 fn last_lines(text: &str) -> String {
     let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).rev().take(3).collect();
@@ -758,7 +784,9 @@ impl Sealed {
         let checkout = checkout_of(outside.repo);
         let home = |name: &str, below: &str| std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(below)));
         let theirs = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir()).zip(home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file()));
-        let (rustup, proxy) = theirs.map_or((None, None), |(folder, file)| (Some(folder), Some(file)));
+        // the folder of a person was looked at without a link in its path: one that is there now has come since, and opening it fails
+        let files = if outside.persons.is_some() { outside.files.to_path_buf() } else { canonical(outside.files)? };
+        let (rustup, proxy) = theirs.map(|(folder, file)| rustup_of(folder, &file, &files)).transpose()?.unzip();
         // a machine without Rust: the box gets a rustup, and what it fetches stays with the cargo folder of the repository
         let brings = proxy.is_none();
         let proxy = match proxy {
@@ -835,14 +863,12 @@ impl Sealed {
         mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
         mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let limits = outside.limits;
-        // the folder of a person was looked at without a link in its path: one that is there now has come since, and opening it fails
-        let files = if outside.persons.is_some() { outside.files.to_path_buf() } else { canonical(outside.files)? };
         let mounts = mounts.into_iter().map(|(from, to, how)| {
             let how = match how { "rw" => How::Write, "ro" => How::Read, _ => How::Over };
             // below the checkout an earlier job can have left links: that part of the path is not followed here
-            let (from, below) = match from.strip_prefix(outside.files) {
-                Ok(below) => (files.clone(), below.to_path_buf()),
-                Err(_) => (canonical(&from)?, PathBuf::new()),
+            let (from, below) = match from.strip_prefix(outside.files).map(Path::to_path_buf).ok().or_else(|| below_checkout(&from, &files)) {
+                Some(below) => (files.clone(), below),
+                None => (canonical(&from)?, PathBuf::new()),
             };
             Ok(Mount { from, below, to, how, upper: PathBuf::new() })
         }).collect::<Result<Vec<Mount>, String>>()?;

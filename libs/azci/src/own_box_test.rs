@@ -97,3 +97,39 @@ fn sudo_of_a_box_runs_what_it_is_asked_and_never_nothing() {
     assert_eq!(run(&["-s", "echo", "two", "words"], ""), (0, "two words\n".to_string()));
     assert_eq!((run(&[], "").0, run(&["-E"], "").0, run(&["-v"], "").0), (1, 1, 0));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_rustup_in_the_checkout_is_found_by_every_name_and_no_link_leads_out_of_it() {
+    use std::os::unix::fs::symlink;
+    let base = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-box-rustup-{}", std::process::id())));
+    fs::create_dir_all(&*base).unwrap();
+    let base = canonical(&base).unwrap();
+    let files = base.join("home/p");
+    for folder in ["home/p/.git", "home/p/tools/cargo/bin", "home/p/tools/rustup", "home/.rustup", "home/.cargo/bin", "home/secret"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    for file in ["home/p/.git/config", "home/p/tools/cargo/bin/rustup", "home/.cargo/bin/real"] {
+        fs::write(base.join(file), "x").unwrap();
+    }
+    symlink("home", base.join("other")).unwrap();
+    symlink("home/p/tools", base.join("tools")).unwrap();
+    symlink("real", base.join("home/.cargo/bin/rustup")).unwrap();
+    symlink("../secret", files.join("planted")).unwrap();
+    symlink("../.git/config", files.join("tools/program")).unwrap();
+    for (path, below) in [("home/p/tools/rustup", Some("tools/rustup")), ("other/p/tools/rustup", Some("tools/rustup")), ("tools/rustup", Some("tools/rustup")), ("other/p/planted", Some("planted")), ("other/p", Some("")), ("home/.rustup", None), ("home", None), ("home/secret", None)] {
+        assert_eq!(below_checkout(&base.join(path), &files), below.map(PathBuf::from), "{path}");
+    }
+    let of = |folder: &str, program: &str| rustup_of(base.join(folder), &base.join(program), &files);
+    assert_eq!(of("home/.rustup", "home/.cargo/bin/rustup").unwrap(), (base.join("home/.rustup"), base.join("home/.cargo/bin/real")));
+    assert_eq!(of("other/p/tools/rustup", "other/p/tools/cargo/bin/rustup").unwrap().1, files.join("tools/cargo/bin/rustup"));
+    for (folder, program, says) in [
+        ("other/p/planted", "home/.cargo/bin/rustup", "in the checkout none is followed"),
+        ("home/.rustup", "other/p/tools/program", "in the checkout none is followed"),
+        ("other/p", "home/.cargo/bin/rustup", "the checkout lies in RUSTUP_HOME"),
+        ("other", "home/.cargo/bin/rustup", "the checkout lies in RUSTUP_HOME"),
+    ] {
+        let why = of(folder, program).unwrap_err();
+        assert!(why.contains(says), "{folder} {program}: {why}");
+    }
+}
