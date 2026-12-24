@@ -154,7 +154,7 @@ pub fn without_user_info(url: &str) -> (String, bool) {
 /// git in `repo`, with what the repository could make it run turned off.
 fn git(repo: &Path) -> Command {
     let mut command = Command::new("git");
-    command
+    azlin_start_mode::no_console_window(&mut command)
         .arg("-C")
         .arg(repo)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.quotePath=false", "-c", "log.showSignature=false"])

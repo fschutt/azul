@@ -84,6 +84,8 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 azlin-mesh = { path = "../mesh" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
+# A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
+azlin-start-mode = { path = "../start-mode" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with
